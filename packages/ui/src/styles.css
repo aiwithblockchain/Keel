@@ -259,6 +259,12 @@ p {
   pointer-events: none;
 }
 
+.ghost.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .secondary {
   display: flex;
   align-items: center;
