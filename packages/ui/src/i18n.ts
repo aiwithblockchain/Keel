@@ -1,0 +1,360 @@
+
+export type Locale = "en" | "zh-Hans";
+
+/** en is the fallback; zh-Hans follows a Simplified Chinese OS locale. */
+export function resolveLocale(input?: string | null): Locale {
+  const value = String(input ?? "").toLowerCase();
+  if (value === "zh" || value === "zh-cn" || value === "zh-sg") {
+    return "zh-Hans";
+  }
+  if (value.startsWith("zh-hans")) {
+    return "zh-Hans";
+  }
+  return "en";
+}
+
+export interface DocContent {
+  title: string;
+  body: string;
+}
+
+export interface Strings {
+  brand: string;
+  back: string;
+  close: string;
+  continue: string;
+  retry: string;
+
+  stepOf: (step: number, total: number) => string;
+
+  onboarding: {
+    title: string;
+    lede: string;
+    create: { title: string; body: string };
+    importChoice: { title: string; body: string };
+    gateHint: string;
+    dataNote: string;
+    consent: {
+      acceptLabel: string;
+      before: string;
+      terms: string;
+      between1: string;
+      privacy: string;
+      between2: string;
+      community: string;
+      after: string;
+    };
+    age: string;
+    termsGate: {
+      title: string;
+      body: string;
+      confirm: string;
+      cancel: string;
+    };
+    mnemonic: {
+      title: string;
+      lede: string;
+      written: string;
+    };
+    confirm: {
+      title: string;
+      lede: string;
+      word: (position: number) => string;
+      wrong: (position: number) => string;
+      incomplete: string;
+    };
+    importStep: {
+      title: string;
+      lede: string;
+      label: string;
+      placeholder: string;
+      invalid: string;
+    };
+    previewFailed: string;
+    password: {
+      title: string;
+      lede: (min: number) => string;
+      label: string;
+      confirmLabel: string;
+      tooShort: (min: number) => string;
+      mismatch: string;
+      failed: string;
+    };
+    done: {
+      title: string;
+      nameLabel: string;
+      namePlaceholder: string;
+      nameHint: string;
+      addressLabel: string;
+      start: string;
+    };
+    docs: {
+      terms: DocContent;
+      privacy: DocContent;
+      community: DocContent;
+    };
+    startupFailed: string;
+  };
+
+  lock: {
+    title: string;
+    timeoutLede: string;
+    defaultLede: string;
+    bioInvalidated: string;
+    passwordLabel: string;
+    passwordPlaceholder: string;
+    unlock: string;
+    usePassword: string;
+    useBiometrics: string;
+    softLede: string;
+    softUnavailable: string;
+    emptyPassword: string;
+    wrongPassword: string;
+    failed: string;
+    lockFailedTitle: string;
+    lockFailedLede: string;
+  };
+
+  home: {
+    unlocked: string;
+    lockNow: string;
+  };
+}
+
+const en: Strings = {
+  brand: "Keel",
+  back: "Back",
+  close: "Close",
+  continue: "Continue",
+  retry: "Retry",
+  stepOf: (step, total) => `${step} / ${total}`,
+  onboarding: {
+    title: "Create or import",
+    lede: "Your identity is created on this device.",
+    create: {
+      title: "Create new identity",
+      body: "You’ll write down 12 words, then set a password.",
+    },
+    importChoice: {
+      title: "Import recovery phrase",
+      body: "Restore an existing address with your recovery phrase.",
+    },
+    gateHint: "Accept the terms below to continue.",
+    dataNote:
+      "Keel sends your chat address, nickname, profile photo, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.",
+    consent: {
+      acceptLabel: "Accept the terms",
+      before: "I accept the ",
+      terms: "Terms of Service",
+      between1: ", ",
+      privacy: "Privacy Policy",
+      between2: " and ",
+      community: "Community Guidelines",
+      after: ".",
+    },
+    age: "You must be 17 or older.",
+    termsGate: {
+      title: "Accept the terms?",
+      body: "To create or import an identity you need to accept the Terms of Service, Privacy Policy and Community Guidelines.",
+      confirm: "Agree and continue",
+      cancel: "Not now",
+    },
+    mnemonic: {
+      title: "Your recovery phrase",
+      lede: "Write these 12 words down. Never share them.",
+      written: "I wrote it down",
+    },
+    confirm: {
+      title: "Confirm 3 words",
+      lede: "Select the correct word at each position.",
+      word: (position) => `Word #${position}`,
+      wrong: (position) => `Wrong word at position ${position}. Try again.`,
+      incomplete: "Confirm all 3 words.",
+    },
+    importStep: {
+      title: "Import recovery phrase",
+      lede: "Enter your 12, 15, 18, 21 or 24-word phrase.",
+      label: "Recovery phrase",
+      placeholder: "anchor brisket candle …",
+      invalid: "Enter 12, 15, 18, 21 or 24 words.",
+    },
+    previewFailed: "Couldn’t show your recovery phrase. Try again.",
+    password: {
+      title: "Set a local password",
+      lede: (min) => `At least ${min} characters. The server never sees it.`,
+      label: "Password",
+      confirmLabel: "Confirm password",
+      tooShort: (min) => `Use at least ${min} characters.`,
+      mismatch: "The two passwords do not match.",
+      failed: "Something went wrong. Try again.",
+    },
+    done: {
+      title: "You’re set",
+      nameLabel: "Your name",
+      namePlaceholder: "e.g. alice",
+      nameHint: "Your contacts will see this name.",
+      addressLabel: "Your address",
+      start: "Start",
+    },
+    docs: {
+      terms: {
+        title: "Terms of Service",
+        body: "Placeholder for review. Final text is pending legal review. It will cover acceptable use, zero tolerance for CSAM, reporting, blocking, account deletion, membership, and the product boundary: Keel is an identity wallet and does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction.",
+      },
+      privacy: {
+        title: "Privacy Policy",
+        body: "Placeholder for review. It will describe local metadata, the nickname and profile photo stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration.",
+      },
+      community: {
+        title: "Community Guidelines",
+        body: "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools.",
+      },
+    },
+    startupFailed: "Keel couldn’t start. Try again.",
+  },
+  lock: {
+    title: "Locked",
+    timeoutLede: "Locked after inactivity. Enter your password to continue.",
+    defaultLede: "Keel is locked. Enter your password to continue.",
+    bioInvalidated:
+      "Biometric sign-in was reset. Unlock with your password, then re-enable it in Settings.",
+    passwordLabel: "Password",
+    passwordPlaceholder: "Password",
+    unlock: "Unlock",
+    usePassword: "Use password",
+    useBiometrics: "Use biometrics",
+    softLede: "Use biometrics to continue.",
+    softUnavailable: "Biometrics are not available. Use your password.",
+    emptyPassword: "Enter your password.",
+    wrongPassword: "Incorrect password.",
+    failed: "Something went wrong. Try again.",
+    lockFailedTitle: "Couldn’t lock",
+    lockFailedLede:
+      "Your vault may still be unlocked. Try again before leaving the app.",
+  },
+  home: {
+    unlocked: "Unlocked",
+    lockNow: "Lock now",
+  },
+};
+
+const zhHans: Strings = {
+  brand: "Keel",
+  back: "返回",
+  close: "关闭",
+  continue: "继续",
+  retry: "重试",
+  stepOf: (step, total) => `${step} / ${total}`,
+  onboarding: {
+    title: "创建或导入",
+    lede: "你的身份将在此设备上创建。",
+    create: {
+      title: "创建新身份",
+      body: "你会记下 12 个词，然后设置密码。",
+    },
+    importChoice: {
+      title: "导入恢复短语",
+      body: "用恢复短语恢复已有地址。",
+    },
+    gateHint: "请先接受下方条款再继续。",
+    dataNote:
+      "Keel 会将你的聊天地址、昵称、头像、消息元数据和推送令牌发送到自有中继，用于投递消息和通知。加密消息在 7 天后或送达时删除。在你继续之前不会发送任何内容。",
+    consent: {
+      acceptLabel: "接受条款",
+      before: "我接受",
+      terms: "《服务条款》",
+      between1: "、",
+      privacy: "《隐私政策》",
+      between2: "和",
+      community: "《社区准则》",
+      after: "。",
+    },
+    age: "你必须年满 17 岁。",
+    termsGate: {
+      title: "接受条款？",
+      body: "要创建或导入身份，你需要接受《服务条款》、《隐私政策》和《社区准则》。",
+      confirm: "同意并继续",
+      cancel: "暂不",
+    },
+    mnemonic: {
+      title: "你的恢复短语",
+      lede: "写下这 12 个词，切勿分享。",
+      written: "我已写下",
+    },
+    confirm: {
+      title: "确认 3 个词",
+      lede: "在每个位置选出正确的词。",
+      word: (position) => `第 ${position} 个词`,
+      wrong: (position) => `第 ${position} 个词不正确，请重试。`,
+      incomplete: "请确认全部 3 个词。",
+    },
+    importStep: {
+      title: "导入恢复短语",
+      lede: "输入 12、15、18、21 或 24 个词。",
+      label: "恢复短语",
+      placeholder: "anchor brisket candle …",
+      invalid: "请输入 12、15、18、21 或 24 个词。",
+    },
+    previewFailed: "无法显示恢复短语，请重试。",
+    password: {
+      title: "设置本地密码",
+      lede: (min) => `至少 ${min} 个字符。服务器永远看不到它。`,
+      label: "密码",
+      confirmLabel: "确认密码",
+      tooShort: (min) => `请至少使用 ${min} 个字符。`,
+      mismatch: "两次输入的密码不一致。",
+      failed: "出了点问题，请重试。",
+    },
+    done: {
+      title: "大功告成",
+      nameLabel: "你的名字",
+      namePlaceholder: "例如 alice",
+      nameHint: "你的联系人会看到这个名字。",
+      addressLabel: "你的地址",
+      start: "开始",
+    },
+    docs: {
+      terms: {
+        title: "服务条款",
+        body: "评审占位文本，最终文本待法务审核。将涵盖可接受使用、对 CSAM 零容忍、举报、拉黑、账号删除、会员，以及产品边界：Keel 是身份钱包，不提供支付、转账、gas 代付、代币发行或任何链上交易。",
+      },
+      privacy: {
+        title: "隐私政策",
+        body: "评审占位文本。将说明本地元数据、存储在中继上的昵称与头像、推送令牌、举报证据、保留期、GDPR/CCPA 权利与联系渠道。最终文本待法务审核与运营配置。",
+      },
+      community: {
+        title: "社区准则",
+        body: "评审占位文本。禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。",
+      },
+    },
+    startupFailed: "Keel 无法启动，请重试。",
+  },
+  lock: {
+    title: "已锁定",
+    timeoutLede: "因长时间未活动已锁定。输入密码以继续。",
+    defaultLede: "Keel 已锁定。输入密码以继续。",
+    bioInvalidated:
+      "生物识别登录已被重置。请用密码解锁，然后在设置中重新开启。",
+    passwordLabel: "密码",
+    passwordPlaceholder: "密码",
+    unlock: "解锁",
+    usePassword: "使用密码",
+    useBiometrics: "使用生物识别",
+    softLede: "使用生物识别继续。",
+    softUnavailable: "生物识别不可用。请使用密码。",
+    emptyPassword: "请输入密码。",
+    wrongPassword: "密码不正确。",
+    failed: "出了点问题，请重试。",
+    lockFailedTitle: "无法锁定",
+    lockFailedLede: "保险库可能仍处于解锁状态。请在离开应用前重试。",
+  },
+  home: {
+    unlocked: "已解锁",
+    lockNow: "立即锁定",
+  },
+};
+
+export const STRINGS: Record<Locale, Strings> = {
+  en,
+  "zh-Hans": zhHans,
+};

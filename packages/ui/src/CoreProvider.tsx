@@ -1,14 +1,14 @@
 import { createContext, useContext, type ReactNode } from "react";
 
-import type { CoreClient } from "@keel/contracts";
+import type { VaultCoreClient } from "./types.ts";
 
-const CoreContext = createContext<CoreClient | null>(null);
+const CoreContext = createContext<VaultCoreClient | null>(null);
 
 export function CoreProvider({
   client,
   children,
 }: {
-  client: CoreClient;
+  client: VaultCoreClient;
   children: ReactNode;
 }) {
   return (
@@ -16,7 +16,7 @@ export function CoreProvider({
   );
 }
 
-export function useCore(): CoreClient {
+export function useCore(): VaultCoreClient {
   const client = useContext(CoreContext);
   if (!client) {
     throw new Error("CoreProvider is missing");

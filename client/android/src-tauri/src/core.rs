@@ -496,11 +496,10 @@ impl CoreInner {
                 }
                 LoadedVault::Unloaded => unreachable!("ensure_loaded sets a state"),
                 LoadedVault::Ready(vault) => {
-                    if vault.is_locked() {
-                        vault.unlock(password).map_err(error::keystore_error)?
-                    } else {
-                        UnlockOutcome::Unlocked
-                    }
+                    // Always verify, even if the vault is still unlocked in
+                    // memory: a failed lock must not turn any password into a
+                    // way back in.
+                    vault.unlock(password).map_err(error::keystore_error)?
                 }
             }
         };

@@ -18,4 +18,5 @@ src-tauri/gen/schemas/
 *.pem
 *.p12
 .artifacts/
+screenshots/
 .DS_Store

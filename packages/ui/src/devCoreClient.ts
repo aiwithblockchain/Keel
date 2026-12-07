@@ -1,13 +1,45 @@
 import {
+  CONTRACT_VERSION,
   UI_EVENTS,
-  type CoreClient,
+  type CommandError,
+  type CoreInitResponse,
+  type MnemonicPreviewResponse,
+  type PushState,
   type UiEventName,
+  type VaultAddressResponse,
+  type VaultCommitRequest,
+  type VaultImportRequest,
+  type VaultLockReason,
+  type VaultStatus,
 } from "@keel/contracts";
+
+import type { VaultCoreClient } from "./types.ts";
 
 type AnyHandler = (payload: unknown) => void;
 
 const DEV_EVENT = "keel:dev-event";
 const UI_EVENT_NAMES = new Set<string>(Object.values(UI_EVENTS));
+
+const FAKE_WORDS = [
+  "anchor",
+  "brisket",
+  "candle",
+  "drift",
+  "ember",
+  "fathom",
+  "granite",
+  "hollow",
+  "ivory",
+  "juniper",
+  "kettle",
+  "lantern",
+];
+
+const FAKE_ADDRESS = "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
+
+function invalidInput(): CommandError {
+  return { code: "INVALID_INPUT" };
+}
 
 function isUiEventName(value: unknown): value is UiEventName {
   return typeof value === "string" && UI_EVENT_NAMES.has(value);
@@ -28,13 +60,15 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
       return typeof payload.code === "string";
     case "push-wake":
     case "soft-locked":
+    case "media-upload-progress":
+    case "media-download-progress":
       return true;
     default:
       return false;
   }
 }
 
-export interface DevCoreClient extends CoreClient {
+export interface DevCoreClient extends VaultCoreClient {
   /** Removes the dev event bridge and drops all subscribers. */
   dispose(): void;
 }
@@ -42,14 +76,17 @@ export interface DevCoreClient extends CoreClient {
 /**
  * Dev-only stand-in for the Rust core.
  *
- * It never invokes commands. Subscribe works, and the browser harness can emit
- * a UI event with
+ * Vault commands are in-memory fakes so the library can run in a browser; the
+ * UI event bridge accepts
  * `window.dispatchEvent(new CustomEvent("keel:dev-event", { detail: { name, payload } }))`.
- * Platform shells supply the real CoreClient; this module is not part of the
- * library entry.
+ * Platform shells supply the real VaultCoreClient; this module is not part of
+ * the library entry.
  */
 export function createDevCoreClient(): DevCoreClient {
   const handlers = new Map<UiEventName, Set<AnyHandler>>();
+  let initialized = false;
+  let unlocked = false;
+  let preview: string[] | null = null;
 
   const onDevEvent = (event: Event) => {
     const detail = (
@@ -75,6 +112,20 @@ export function createDevCoreClient(): DevCoreClient {
     window.addEventListener(DEV_EVENT, onDevEvent);
   }
 
+  const status = (): VaultStatus => ({
+    state: !initialized ? "uninitialized" : unlocked ? "unlocked" : "locked",
+    biometric: "unsupported",
+    strongBiometric: false,
+    hasPattern: false,
+    duressEnabled: false,
+  });
+
+  const push: PushState = {
+    enabled: false,
+    permission: "undetermined",
+    tokenAvailable: false,
+  };
+
   return {
     subscribeUiEvent(name, handler) {
       const set = handlers.get(name) ?? new Set<AnyHandler>();
@@ -85,6 +136,74 @@ export function createDevCoreClient(): DevCoreClient {
         set.delete(stored);
       };
     },
+
+    async coreInit(): Promise<CoreInitResponse> {
+      return { contractVersion: CONTRACT_VERSION, vault: status(), push };
+    },
+
+    async vaultStatus() {
+      return status();
+    },
+
+    async vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse> {
+      if (initialized) {
+        throw invalidInput();
+      }
+      preview = [...FAKE_WORDS];
+      return { words: [...preview] };
+    },
+
+    async vaultCancelPreview() {
+      preview = null;
+    },
+
+    async vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse> {
+      if (initialized || !preview || request.confirm.length !== 3) {
+        throw invalidInput();
+      }
+      initialized = true;
+      unlocked = true;
+      preview = null;
+      return { address: FAKE_ADDRESS };
+    },
+
+    async vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse> {
+      if (initialized) {
+        throw invalidInput();
+      }
+      if (!(request.words.length >= 12 && request.words.length <= 24)) {
+        throw invalidInput();
+      }
+      initialized = true;
+      unlocked = true;
+      return { address: FAKE_ADDRESS };
+    },
+
+    async vaultUnlock(password) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (!password) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      unlocked = true;
+      return status();
+    },
+
+    async vaultLock(_reason: VaultLockReason) {
+      // Dev-only fault injection for UI verification; not part of the library
+      // entry or any product build.
+      if (
+        typeof window !== "undefined" &&
+        (window as unknown as { __keelTestFailLock?: boolean })
+          .__keelTestFailLock
+      ) {
+        throw { code: "INTERNAL" } satisfies CommandError;
+      }
+      unlocked = false;
+      return status();
+    },
+
     dispose() {
       if (typeof window !== "undefined") {
         window.removeEventListener(DEV_EVENT, onDevEvent);

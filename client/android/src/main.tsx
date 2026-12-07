@@ -1,3 +1,7 @@
+// Development-only verification harness, served by the Vite dev server at
+// /harness.html. It is not a build input, so production bundles and the APK
+// contain only the product entry (index.html → product.tsx).
+
 import type { CommandError, CoreInitResponse, PushState, VaultStatus } from "@keel/contracts";
 
 import { createAndroidCoreClient } from "./core";
@@ -11,7 +15,7 @@ if (app) {
   app.innerHTML = `
     <main class="keel">
       <header class="keel-header">
-        <strong>Keel</strong>
+        <strong>Keel harness</strong>
         <span id="contract">Android shell</span>
       </header>
 

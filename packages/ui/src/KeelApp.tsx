@@ -1,112 +1,219 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import {
-  CONTRACT_VERSION,
-  UI_EVENTS,
-  type UiEventName,
-  type UiEventPayloads,
-  type VaultLockReason,
-} from "@keel/contracts";
+import type { VaultLockReason, VaultState } from "@keel/contracts";
 
 import { useCore } from "./CoreProvider.tsx";
+import { HomeScreen } from "./HomeScreen.tsx";
+import { LockScreen } from "./LockScreen.tsx";
+import { Onboarding } from "./Onboarding.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { STRINGS, resolveLocale } from "./i18n.ts";
+import "./styles.css";
 
-type LastEvent = {
-  [K in UiEventName]: { name: K; payload: UiEventPayloads[K] };
-}[UiEventName];
+type Boot = "loading" | "ready" | "failed";
 
-type LockState =
-  | { kind: "unknown" }
-  | { kind: "soft" }
-  | { kind: "hard"; reason: VaultLockReason }
-  | null;
+type Lock = {
+  mode: "hard" | "soft" | "failed";
+  reason: VaultLockReason;
+};
 
-export function KeelApp() {
-  const platform = usePlatform();
+export interface KeelAppProps {
+  appVersion?: string;
+  /** OS locale from the shell; falls back to navigator.language. */
+  locale?: string;
+}
+
+export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const core = useCore();
-  const [lastEvent, setLastEvent] = useState<LastEvent | null>(null);
-  // TODO: initialize from core_init/VaultStatus. Until that is wired, the
-  // vault must never be treated as unlocked.
-  const [lock, setLock] = useState<LockState>({ kind: "unknown" });
+  const platform = usePlatform();
+  const osLocale =
+    locale ??
+    (typeof navigator !== "undefined" && navigator.language
+      ? navigator.language
+      : "en");
+  const resolvedLocale = resolveLocale(osLocale);
+  const t = useMemo(() => STRINGS[resolvedLocale], [resolvedLocale]);
 
   useEffect(() => {
-    const unsubscribers = [
-      core.subscribeUiEvent("push-wake", (payload) => {
-        setLastEvent({ name: "push-wake", payload });
-      }),
-      core.subscribeUiEvent("bio-invalidated", (payload) => {
-        setLastEvent({ name: "bio-invalidated", payload });
-      }),
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = resolvedLocale;
+    }
+  }, [resolvedLocale]);
+
+  const [boot, setBoot] = useState<Boot>("loading");
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [vault, setVault] = useState<VaultState>("locked");
+  const [lock, setLock] = useState<Lock | null>(null);
+  const [bioInvalid, setBioInvalid] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    core
+      .coreInit({ locale: osLocale, appVersion })
+      .then((response) => {
+        if (cancelled) {
+          return;
+        }
+        setVault(response.vault.state);
+        setLock(null);
+        setBoot("ready");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBoot("failed");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core, osLocale, appVersion, bootAttempt]);
+
+  // Reconcile after returning to the foreground: a dropped app-locked event
+  // must not leave the unlocked UI visible. The core applies the hard lock on
+  // resume, so re-check once the resume handler has had time to run.
+  useEffect(() => {
+    let active = true;
+    const check = () => {
+      if (!active) {
+        return;
+      }
+      core
+        .vaultStatus()
+        .then((status) => {
+          if (!active) {
+            return;
+          }
+          if (status.state === "uninitialized") {
+            setVault("uninitialized");
+            setLock(null);
+          } else if (status.state === "locked") {
+            setVault("locked");
+            // Upgrade a soft lock to hard once the core reports locked.
+            setLock((current) =>
+              current?.mode === "hard"
+                ? current
+                : { mode: "hard", reason: current?.reason ?? "background" },
+            );
+          }
+        })
+        .catch(() => undefined);
+    };
+    const stop = platform.subscribeAppState((state) => {
+      if (state !== "active") {
+        return;
+      }
+      check();
+      window.setTimeout(check, 1500);
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [core, platform]);
+
+  useEffect(() => {
+    const stops = [
       core.subscribeUiEvent("app-locked", (payload) => {
-        setLastEvent({ name: "app-locked", payload });
-        setLock({ kind: "hard", reason: payload.reason });
+        setVault("locked");
+        setLock({ mode: "hard", reason: payload.reason });
       }),
-      core.subscribeUiEvent("soft-locked", (payload) => {
-        setLastEvent({ name: "soft-locked", payload });
-        setLock({ kind: "soft" });
+      core.subscribeUiEvent("soft-locked", () => {
+        setLock({ mode: "soft", reason: "background" });
+      }),
+      core.subscribeUiEvent("bio-invalidated", () => {
+        setBioInvalid(true);
       }),
     ];
     return () => {
-      for (const unsubscribe of unsubscribers) {
-        unsubscribe();
+      for (const stop of stops) {
+        stop();
       }
     };
   }, [core]);
 
+  if (boot === "failed") {
+    return (
+      <div className="keel-app">
+        <div className="page">
+          <div className="content">
+            <p className="hint">{t.onboarding.startupFailed}</p>
+            <div className="divider" />
+            <button
+              className="primary"
+              type="button"
+              onClick={() => {
+                setBoot("loading");
+                setBootAttempt((attempt) => attempt + 1);
+              }}
+            >
+              {t.retry}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (boot === "loading") {
+    return (
+      <div className="keel-app">
+        <div className="page">
+          <div className="content" />
+        </div>
+      </div>
+    );
+  }
+
+  const locked = lock !== null || vault === "locked";
+
   return (
-    <main className="keel-app">
-      <header className="keel-header">
-        <strong>Keel</strong>
-        <span>
-          {platform.kind} · contract v{CONTRACT_VERSION}
-        </span>
-      </header>
-
-      {lock === null ? (
-        <section className="keel-panel">
-          <h1>Chats</h1>
-          <p>Home placeholder.</p>
-          {/* TODO: simulated UI lock request until vault_lock is wired. */}
-          <button
-            type="button"
-            onClick={() => setLock({ kind: "hard", reason: "manual" })}
-          >
-            Lock (simulated)
-          </button>
-          <p className="keel-events">
-            Events: {Object.values(UI_EVENTS).join(" · ")}
-          </p>
-        </section>
-      ) : lock.kind === "soft" ? (
-        <section className="keel-panel">
-          <h1>Biometric required</h1>
-          <p>Soft lock placeholder.</p>
-          {/* TODO: wire to vault_unlock_biometric. */}
-          <button type="button" disabled>
-            Use biometrics
-          </button>
-        </section>
+    <div className="keel-app">
+      {locked ? (
+        <LockScreen
+          core={core}
+          t={t}
+          mode={lock?.mode ?? "hard"}
+          reason={lock?.reason ?? "manual"}
+          bioInvalid={bioInvalid}
+          onUsePassword={() =>
+            setLock({ mode: "hard", reason: lock?.reason ?? "background" })
+          }
+          onUnlocked={() => {
+            setVault("unlocked");
+            setLock(null);
+          }}
+          onResetToOnboarding={() => {
+            setVault("uninitialized");
+            setLock(null);
+            setBioInvalid(false);
+          }}
+          onLockRetried={() =>
+            setLock({ mode: "hard", reason: lock?.reason ?? "manual" })
+          }
+        />
+      ) : vault === "uninitialized" ? (
+        <Onboarding
+          core={core}
+          t={t}
+          onComplete={() => {
+            setVault("unlocked");
+            setLock(null);
+          }}
+        />
       ) : (
-        <section className="keel-panel">
-          <h1>Locked</h1>
-          <p>
-            {lock.kind === "hard"
-              ? `Reason: ${lock.reason}.`
-              : "Waiting for core_init / VaultStatus."}
-          </p>
-          {/* TODO: wire to vault_unlock. */}
-          <button type="button" disabled>
-            Unlock
-          </button>
-        </section>
+        <HomeScreen
+          core={core}
+          t={t}
+          onLocked={(reason, failed) => {
+            setVault("locked");
+            setLock(
+              failed
+                ? { mode: "failed", reason }
+                : { mode: "hard", reason },
+            );
+          }}
+        />
       )}
-
-      <p className="keel-events">
-        Last event:{" "}
-        {lastEvent
-          ? `${lastEvent.name} ${JSON.stringify(lastEvent.payload)}`
-          : "none"}
-      </p>
-    </main>
+    </div>
   );
 }

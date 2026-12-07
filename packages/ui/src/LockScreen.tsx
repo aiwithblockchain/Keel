@@ -1,0 +1,201 @@
+import { useEffect, useState } from "react";
+
+import type { CommandError, VaultLockReason } from "@keel/contracts";
+
+import type { Strings } from "./i18n.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import type { VaultCoreClient } from "./types.ts";
+
+export function LockScreen({
+  core,
+  t,
+  mode,
+  reason,
+  bioInvalid,
+  onUnlocked,
+  onUsePassword,
+  onResetToOnboarding,
+  onLockRetried,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  mode: "hard" | "soft" | "failed";
+  reason: VaultLockReason;
+  bioInvalid: boolean;
+  onUnlocked: () => void;
+  onUsePassword: () => void;
+  onResetToOnboarding: () => void;
+  onLockRetried: () => void;
+}) {
+  const copy = t.lock;
+  const platform = usePlatform();
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  // Biometrics are enabled from Settings (outside this slice) and the shell
+  // has no biometric unlock bridge yet, so neither lock screen offers it.
+  const canBiometric = false;
+
+  // Keep the typed password out of memory/DOM while the app is backgrounded.
+  // The error stays: a lock failure must still be explained on return.
+  useEffect(() => {
+    const clear = () => {
+      setPassword("");
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        clear();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  // The lock screen cannot be dismissed with the system back button.
+  useEffect(() => platform.subscribeBackButton(() => true), [platform]);
+
+  function unlock() {
+    if (busy) {
+      return;
+    }
+    if (!password) {
+      setError(copy.emptyPassword);
+      return;
+    }
+    setError("");
+    setBusy(true);
+    core
+      .vaultUnlock(password)
+      .then((status) => {
+        setPassword("");
+        if (status.state === "unlocked") {
+          onUnlocked();
+        } else {
+          setError(copy.failed);
+        }
+      })
+      .catch((failure: CommandError) => {
+        setPassword("");
+        if (failure?.code === "AUTH_FAILED") {
+          setError(copy.wrongPassword);
+          // A duress unlock wipes the vault and reports AUTH_FAILED; if that
+          // happened, go back to onboarding rather than staying on the lock.
+          void core
+            .vaultStatus()
+            .then((status) => {
+              if (status.state === "uninitialized") {
+                onResetToOnboarding();
+              }
+            })
+            .catch(() => undefined);
+        } else {
+          setError(copy.failed);
+        }
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  }
+
+  function retryLock() {
+    if (busy) {
+      return;
+    }
+    setError("");
+    setBusy(true);
+    core
+      .vaultLock("manual")
+      .then(() => onLockRetried())
+      .catch(() => setError(copy.failed))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <div className="lock-screen">
+      <div className="lock-brand">
+        <span className="brand-mark">K</span>
+        <strong>{t.brand}</strong>
+      </div>
+
+      {mode === "failed" ? (
+        <>
+          <div className="lock-head">
+            <h1>{copy.lockFailedTitle}</h1>
+            <p className="lede">{copy.lockFailedLede}</p>
+          </div>
+          <div className="lock-main">
+            {error ? <p className="lock-error">{error}</p> : null}
+            <button
+              className={`primary${busy ? " disabled" : ""}`}
+              type="button"
+              disabled={busy}
+              onClick={retryLock}
+            >
+              {t.retry}
+            </button>
+          </div>
+        </>
+      ) : mode === "soft" ? (
+        <>
+          <div className="lock-head">
+            <h1>{copy.title}</h1>
+            <p className="lede">
+              {canBiometric ? copy.softLede : copy.softUnavailable}
+            </p>
+          </div>
+          <div className="lock-main soft">
+            {canBiometric ? (
+              <button className="primary" type="button" disabled>
+                {copy.useBiometrics}
+              </button>
+            ) : null}
+            <button className="ghost" type="button" onClick={onUsePassword}>
+              {copy.usePassword}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="lock-head">
+            <h1>{copy.title}</h1>
+            <p className="lede">
+              {reason === "timeout" ? copy.timeoutLede : copy.defaultLede}
+            </p>
+            {bioInvalid ? (
+              <p className="lede bio-note">{copy.bioInvalidated}</p>
+            ) : null}
+          </div>
+          <div className="lock-main">
+            <div className="field">
+              <label htmlFor="keel-lock-password">{copy.passwordLabel}</label>
+              <input
+                id="keel-lock-password"
+                type="password"
+                value={password}
+                placeholder={copy.passwordPlaceholder}
+                autoComplete="current-password"
+                onChange={(event) => setPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    unlock();
+                  }
+                }}
+              />
+            </div>
+            {error ? <p className="lock-error">{error}</p> : null}
+            <button
+              className={`primary${busy ? " disabled" : ""}`}
+              type="button"
+              disabled={busy}
+              onClick={unlock}
+            >
+              {copy.unlock}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,692 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import type { Strings } from "./i18n.ts";
+import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import type { VaultCoreClient } from "./types.ts";
+
+type Step = 1 | 2 | 3 | 4;
+type Mode = "create" | "import";
+
+type ConfirmItem = {
+  pos: number;
+  answer: string;
+  options: string[];
+};
+
+type DocKey = "terms" | "privacy" | "community";
+
+/**
+ * Builds the three confirmation prompts the same way the prototype does:
+ * three distinct positions, four shuffled options each, drawn from the
+ * previewed words.
+ */
+function buildConfirm(words: string[]): ConfirmItem[] {
+  const positions: number[] = [];
+  while (positions.length < 3) {
+    const pos = Math.floor(Math.random() * words.length);
+    if (!positions.includes(pos)) {
+      positions.push(pos);
+    }
+  }
+  positions.sort((a, b) => a - b);
+  return positions.map((pos) => {
+    const answer = words[pos];
+    const options = [answer];
+    while (options.length < 4) {
+      const word = words[Math.floor(Math.random() * words.length)];
+      if (!options.includes(word)) {
+        options.push(word);
+      }
+    }
+    for (let i = options.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const swap = options[i];
+      options[i] = options[j];
+      options[j] = swap;
+    }
+    return { pos, answer, options };
+  });
+}
+
+function displayAddress(address: string): string {
+  return address.replace(/^keel/, "KL");
+}
+
+function splitWords(text: string): string[] {
+  return text.trim().split(/\s+/).filter(Boolean);
+}
+
+export function Onboarding({
+  core,
+  t,
+  onComplete,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  onComplete: (address: string) => void;
+}) {
+  const copy = t.onboarding;
+  const platform = usePlatform();
+  const importChoice = copy.importChoice;
+  const [step, setStep] = useState<Step>(1);
+  const [mode, setMode] = useState<Mode | null>(null);
+  const [terms, setTerms] = useState(false);
+  const [nudge, setNudge] = useState(false);
+  const [gateOpen, setGateOpen] = useState(false);
+  const [pendingMode, setPendingMode] = useState<Mode | null>(null);
+  const [doc, setDoc] = useState<DocKey | null>(null);
+  const [words, setWords] = useState<string[]>([]);
+  const [items, setItems] = useState<ConfirmItem[]>([]);
+  const [mnemonicSeen, setMnemonicSeen] = useState(false);
+  const [picked, setPicked] = useState<Record<number, string>>({});
+  const [importText, setImportText] = useState("");
+  const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState("");
+  const [nickname, setNickname] = useState("alice");
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [enterBusy, setEnterBusy] = useState(false);
+  // Incremented whenever local secrets are dropped so in-flight commands can
+  // discard their results instead of restoring cleared state.
+  const generation = useRef(0);
+  const cancelOnReturn = useRef(false);
+
+  // Backgrounding drops the words, password and confirmation state. The core
+  // preview is cancelled only after returning to the foreground: cancelling it
+  // from the background would drop FLAG_SECURE while the DOM may still render
+  // the words, which is the window the secure-screen bridge protects.
+  useEffect(() => {
+    const clearSecrets = () => {
+      if (step >= 4) {
+        return;
+      }
+      generation.current += 1;
+      setWords([]);
+      setItems([]);
+      setPicked({});
+      setPassword("");
+      setPassword2("");
+      setImportText("");
+      setMnemonicSeen(false);
+      setStep(1);
+      setMode(null);
+      cancelOnReturn.current = true;
+    };
+    const releaseOnReturn = () => {
+      if (cancelOnReturn.current && document.visibilityState !== "hidden") {
+        cancelOnReturn.current = false;
+        void core.vaultCancelPreview().catch(() => undefined);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        clearSecrets();
+      } else {
+        releaseOnReturn();
+      }
+    };
+    // Desktop can lose focus without a visibility change. Clear the local
+    // secrets then too, but only for a real window blur: on Android the soft
+    // keyboard can blur the input while the window keeps focus, and that must
+    // not reset the flow.
+    const onBlur = () => {
+      if (!document.hasFocus()) {
+        clearSecrets();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", clearSecrets);
+    window.addEventListener("pageshow", releaseOnReturn);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", clearSecrets);
+      window.removeEventListener("pageshow", releaseOnReturn);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [core, step]);
+
+  // Leaving the flow while the app is still visible (component unmount, e.g.
+  // after a successful create) cancels the preview; a background unmount is
+  // handled by the visibility path above so FLAG_SECURE survives.
+  const modeRef = useRef<Mode | null>(null);
+  modeRef.current = mode;
+  useEffect(
+    () => () => {
+      if (
+        modeRef.current === "create" &&
+        document.visibilityState !== "hidden"
+      ) {
+        void core.vaultCancelPreview().catch(() => undefined);
+      }
+    },
+    [core],
+  );
+
+  useEffect(() => {
+    const stop = platform.subscribeBackButton(() => {
+      if (busy || enterBusy) {
+        return true;
+      }
+      if (gateOpen) {
+        declineGate();
+        return true;
+      }
+      if (doc) {
+        setDoc(null);
+        return true;
+      }
+      if (step === 2 || step === 3) {
+        goBack();
+        return true;
+      }
+      return false;
+    });
+    return stop;
+  }, [platform, gateOpen, doc, step, busy, enterBusy]);
+
+  const pickedItems = useMemo(
+    () =>
+      items
+        .filter((item) => picked[item.pos] === item.answer)
+        .map((item) => ({ index: item.pos, word: item.answer })),
+    [items, picked],
+  );
+  const confirmComplete = items.length === 3 && pickedItems.length === 3;
+
+  async function enterMode(next: Mode) {
+    if (enterBusy) {
+      return;
+    }
+    setError("");
+    setNudge(false);
+    setMode(next);
+    setMnemonicSeen(false);
+    setPicked({});
+    if (next === "create") {
+      const startGeneration = generation.current;
+      setEnterBusy(true);
+      try {
+        const preview = await core.vaultPreviewMnemonic();
+        if (
+          startGeneration !== generation.current ||
+          document.visibilityState === "hidden"
+        ) {
+          if (startGeneration !== generation.current) {
+            // The UI already dropped its secrets while this command was in
+            // flight, but the core may have stored the preview after the
+            // earlier cancel. Retire it again; while hidden, let the
+            // foreground handler do it so FLAG_SECURE stays up.
+            cancelOnReturn.current = true;
+            if (document.visibilityState !== "hidden") {
+              cancelOnReturn.current = false;
+              void core.vaultCancelPreview().catch(() => undefined);
+            }
+          }
+          return;
+        }
+        setWords(preview.words);
+        setItems(buildConfirm(preview.words));
+        setStep(2);
+      } catch {
+        if (startGeneration === generation.current) {
+          setMode(null);
+          setError(copy.previewFailed);
+        }
+      } finally {
+        setEnterBusy(false);
+      }
+    } else {
+      setImportText("");
+      setStep(2);
+    }
+  }
+
+  function choose(next: Mode) {
+    if (!terms) {
+      setPendingMode(next);
+      setGateOpen(true);
+      return;
+    }
+    void enterMode(next);
+  }
+
+  function acceptGate() {
+    setTerms(true);
+    setGateOpen(false);
+    const next = pendingMode;
+    setPendingMode(null);
+    if (next) {
+      void enterMode(next);
+    }
+  }
+
+  function declineGate() {
+    setGateOpen(false);
+    setPendingMode(null);
+    setNudge(true);
+  }
+
+  function goBack() {
+    setError("");
+    if (step === 2) {
+      if (mode === "create") {
+        void core.vaultCancelPreview().catch(() => undefined);
+      }
+      setStep(1);
+      setMode(null);
+      setWords([]);
+      setItems([]);
+      setPicked({});
+      setMnemonicSeen(false);
+      setImportText("");
+      return;
+    }
+    if (step === 3) {
+      setStep(2);
+      setPassword("");
+      setPassword2("");
+    }
+  }
+
+  function pickWord(item: ConfirmItem, word: string) {
+    if (word === item.answer) {
+      setPicked((current) => ({ ...current, [item.pos]: word }));
+      setError("");
+      return;
+    }
+    setPicked((current) => {
+      const next = { ...current };
+      delete next[item.pos];
+      return next;
+    });
+    setError(copy.confirm.wrong(item.pos + 1));
+  }
+
+  function continueFromConfirm() {
+    if (!confirmComplete) {
+      setError(copy.confirm.incomplete);
+      return;
+    }
+    setError("");
+    setStep(3);
+  }
+
+  function continueFromImport() {
+    const parsed = splitWords(importText);
+    const allowed = [12, 15, 18, 21, 24];
+    if (!allowed.includes(parsed.length)) {
+      setError(copy.importStep.invalid);
+      return;
+    }
+    setError("");
+    setStep(3);
+  }
+
+  async function submitPassword() {
+    if (!isPasswordLongEnough(password)) {
+      setError(copy.password.tooShort(MIN_PASSWORD_CHARS));
+      return;
+    }
+    if (password !== password2) {
+      setError(copy.password.mismatch);
+      return;
+    }
+    if (busy) {
+      return;
+    }
+    const submitGeneration = generation.current;
+    setError("");
+    setBusy(true);
+    try {
+      const response =
+        mode === "import"
+          ? await core.vaultImport({
+              words: splitWords(importText),
+              password,
+            })
+          : await core.vaultCommit({ password, confirm: pickedItems });
+      if (submitGeneration !== generation.current) {
+        // The app was backgrounded mid-command and the UI already cleared
+        // its secrets. If the vault was in fact created, leave onboarding.
+        try {
+          const status = await core.vaultStatus();
+          if (status.state !== "uninitialized") {
+            onComplete(response.address);
+          }
+        } catch {
+          // Status is best effort here; the vault stays locked otherwise.
+        }
+        return;
+      }
+      setAddress(response.address);
+      setWords([]);
+      setItems([]);
+      setPicked({});
+      setImportText("");
+      setPassword("");
+      setPassword2("");
+      setStep(4);
+    } catch {
+      if (submitGeneration === generation.current) {
+        setError(copy.password.failed);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const contentClass = step === 1 ? "content ob-content" : "content";
+
+  return (
+    <div className="page">
+      <div className={contentClass}>
+        <div className="ob-top">
+          <div className="ob-brand">
+            <span className="brand-mark">K</span>
+            <strong>{t.brand}</strong>
+          </div>
+          <span className="ob-step">{t.stepOf(step, 4)}</span>
+        </div>
+        <div className="ob-bar">
+          <div className="progress">
+            <i style={{ width: `${Math.round((step / 4) * 100)}%` }} />
+          </div>
+        </div>
+
+        {step === 1 ? (
+          <>
+            <h1 className="ob-title">{copy.title}</h1>
+            <p className="ob-lede">{copy.lede}</p>
+            <div className="choice-row">
+              <button
+                className={`choice${mode === "create" ? " selected" : ""}`}
+                type="button"
+                disabled={enterBusy}
+                onClick={() => choose("create")}
+              >
+                <span>
+                  <strong>{copy.create.title}</strong>
+                  <span>{copy.create.body}</span>
+                </span>
+              </button>
+              <button
+                className={`choice${mode === "import" ? " selected" : ""}`}
+                type="button"
+                disabled={enterBusy}
+                onClick={() => choose("import")}
+              >
+                <span>
+                  <strong>{importChoice.title}</strong>
+                  <span>{importChoice.body}</span>
+                </span>
+              </button>
+            </div>
+            {error ? <p className="gate-hint">{error}</p> : null}
+            {nudge && !terms ? (
+              <p className="gate-hint">{copy.gateHint}</p>
+            ) : null}
+            <div className="ob-spacer" />
+            <p className="data-note">{copy.dataNote}</p>
+            <div
+              className={`consent${terms ? " on" : ""}${
+                nudge && !terms ? " nudge" : ""
+              }`}
+            >
+              <button
+                className="cbox"
+                type="button"
+                aria-pressed={terms}
+                aria-label={copy.consent.acceptLabel}
+                onClick={() => {
+                  setTerms((value) => !value);
+                  setNudge(false);
+                }}
+              >
+                <span className="box">{terms ? "✓" : ""}</span>
+              </button>
+              <span onClick={() => setTerms((value) => !value)}>
+                {copy.consent.before}
+                <button
+                  className="link"
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDoc("terms");
+                  }}
+                >
+                  {copy.consent.terms}
+                </button>
+                {copy.consent.between1}
+                <button
+                  className="link"
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDoc("privacy");
+                  }}
+                >
+                  {copy.consent.privacy}
+                </button>
+                {copy.consent.between2}
+                <button
+                  className="link"
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDoc("community");
+                  }}
+                >
+                  {copy.consent.community}
+                </button>
+                {copy.consent.after}
+              </span>
+            </div>
+            <p className="age">{copy.age}</p>
+          </>
+        ) : null}
+
+        {step === 2 && mode === "import" ? (
+          <>
+            <h1 className="ob-title">{copy.importStep.title}</h1>
+            <p className="ob-lede">{copy.importStep.lede}</p>
+            <div className="field">
+              <label htmlFor="keel-import-words">{copy.importStep.label}</label>
+              <textarea
+                id="keel-import-words"
+                value={importText}
+                placeholder={copy.importStep.placeholder}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                onChange={(event) => setImportText(event.target.value)}
+              />
+            </div>
+            {error ? <p className="keel-error-hint">{error}</p> : null}
+            <div className="divider" />
+            <button className="primary" type="button" onClick={continueFromImport}>
+              {t.continue}
+            </button>
+            <div className="space-8" />
+            <button className="ghost" type="button" onClick={goBack}>
+              {t.back}
+            </button>
+          </>
+        ) : null}
+
+        {step === 2 && mode === "create" && !mnemonicSeen ? (
+          <>
+            <h1 className="ob-title">{copy.mnemonic.title}</h1>
+            <p className="ob-lede">{copy.mnemonic.lede}</p>
+            <div className="word-grid">
+              {words.map((word, index) => (
+                <div className="word" key={`${index}-${word}`}>
+                  <b>{index + 1}</b>
+                  {word}
+                </div>
+              ))}
+            </div>
+            <button
+              className="primary"
+              type="button"
+              onClick={() => {
+                setMnemonicSeen(true);
+                setError("");
+              }}
+            >
+              {copy.mnemonic.written}
+            </button>
+            <div className="space-8" />
+            <button className="ghost" type="button" onClick={goBack}>
+              {t.back}
+            </button>
+          </>
+        ) : null}
+
+        {step === 2 && mode === "create" && mnemonicSeen ? (
+          <>
+            <h1 className="ob-title">{copy.confirm.title}</h1>
+            <p className="ob-lede">{copy.confirm.lede}</p>
+            {items.map((item) => (
+              <div className="confirm-block" key={item.pos}>
+                <p className="tiny">{copy.confirm.word(item.pos + 1)}</p>
+                <div className="confirm-row">
+                  {item.options.map((option) => (
+                    <button
+                      className={`word${
+                        picked[item.pos] === option ? " selected" : ""
+                      }`}
+                      type="button"
+                      key={option}
+                      onClick={() => pickWord(item, option)}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {error ? <p className="keel-error-hint">{error}</p> : null}
+            <div className="divider" />
+            <button
+              className={`primary${confirmComplete ? "" : " disabled"}`}
+              type="button"
+              disabled={!confirmComplete}
+              onClick={continueFromConfirm}
+            >
+              {t.continue}
+            </button>
+            <div className="space-8" />
+            <button className="ghost" type="button" onClick={goBack}>
+              {t.back}
+            </button>
+          </>
+        ) : null}
+
+        {step === 3 ? (
+          <>
+            <h1 className="ob-title">{copy.password.title}</h1>
+            <p className="ob-lede">{copy.password.lede(MIN_PASSWORD_CHARS)}</p>
+            <div className="field">
+              <label htmlFor="keel-password">{copy.password.label}</label>
+              <input
+                id="keel-password"
+                type="password"
+                value={password}
+                autoComplete="new-password"
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="keel-password2">{copy.password.confirmLabel}</label>
+              <input
+                id="keel-password2"
+                type="password"
+                value={password2}
+                autoComplete="new-password"
+                onChange={(event) => setPassword2(event.target.value)}
+              />
+            </div>
+            {error ? <p className="keel-error-hint">{error}</p> : null}
+            <div className="divider" />
+            <button
+              className={`primary${busy ? " disabled" : ""}`}
+              type="button"
+              disabled={busy}
+              onClick={() => void submitPassword()}
+            >
+              {t.continue}
+            </button>
+            <div className="space-8" />
+            <button className="ghost" type="button" onClick={goBack}>
+              {t.back}
+            </button>
+          </>
+        ) : null}
+
+        {step === 4 ? (
+          <>
+            <h1 className="ob-title">{copy.done.title}</h1>
+            <div className="field">
+              <label htmlFor="keel-nickname">{copy.done.nameLabel}</label>
+              <input
+                id="keel-nickname"
+                value={nickname}
+                placeholder={copy.done.namePlaceholder}
+                autoComplete="nickname"
+                onChange={(event) => setNickname(event.target.value)}
+              />
+            </div>
+            <p className="hint done-hint">{copy.done.nameHint}</p>
+            <div className="identity-card">
+              <div className="tiny">{copy.done.addressLabel}</div>
+              <div className="identity-addr mono">
+                {displayAddress(address)}
+              </div>
+            </div>
+            <button
+              className="primary"
+              type="button"
+              onClick={() => onComplete(address)}
+            >
+              {copy.done.start}
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {gateOpen ? (
+        <div className="dialog-wrap show" role="dialog" aria-modal="true">
+          <div className="dialog">
+            <h2>{copy.termsGate.title}</h2>
+            <p>{copy.termsGate.body}</p>
+            <div className="dialog-actions">
+              <button className="primary" type="button" onClick={acceptGate}>
+                {copy.termsGate.confirm}
+              </button>
+              <button className="secondary" type="button" onClick={declineGate}>
+                {copy.termsGate.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {doc ? (
+        <div className="sheet-wrap show" role="dialog" aria-modal="true">
+          <div className="sheet doc">
+            <div className="sheet-head">
+              <h2>{copy.docs[doc].title}</h2>
+              <button className="ghost" type="button" onClick={() => setDoc(null)}>
+                {t.close}
+              </button>
+            </div>
+            <p>{copy.docs[doc].body}</p>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

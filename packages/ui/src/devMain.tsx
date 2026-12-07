@@ -26,7 +26,7 @@ createRoot(container).render(
   <StrictMode>
     <PlatformProvider adapter={platform}>
       <CoreProvider client={core}>
-        <KeelApp />
+        <KeelApp appVersion="dev" />
       </CoreProvider>
     </PlatformProvider>
   </StrictMode>,
