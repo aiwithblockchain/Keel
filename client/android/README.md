@@ -1,0 +1,14 @@
+# Keel Android 壳
+
+## 构建与校验
+
+- 构建：`npm run tauri -- android build --debug`
+- 安装：`adb install -r <apk>`
+- 校验：`npm run check`（targetSdk、minSdk、release cleartext、备份开关、16 KB ELF 对齐、zipalign）
+- 静态校验：`bash scripts/check-android.sh --static`（不依赖 APK，CI 使用；APK 对齐与 zipalign 会显式跳过）
+
+## 注意事项
+
+- `src-tauri/gen/android` 由 Tauri 生成并纳入版本管理。执行 `tauri android init`、删除后重生成或升级 CLI 后，`targetSdk` 会回到模板默认值 37，必须改回 36 并重新运行 `npm run check`。
+- 16 KB 页对齐由 `src-tauri/build.rs` 的 linker 参数保证；当前构建环境使用 NDK 27.0.12077973（NDK 28 已安装但未启用）。
+- CSP 允许源：`'self'`（脚本、连接）、`'self' 'unsafe-inline'`（样式）、`data:`（图片/字体）、`ipc:` 与 `http://ipc.localhost`（Tauri IPC）。

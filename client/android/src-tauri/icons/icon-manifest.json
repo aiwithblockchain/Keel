@@ -1,0 +1,7 @@
+{
+  "default": "../../../../design/logo/export/ios/AppIcon-1024.png",
+  "bg_color": "#0B1220",
+  "android_bg": "../../../../design/logo/export/adaptive/mipmap-xxxhdpi/ic_launcher_background.png",
+  "android_fg": "../../../../design/logo/export/adaptive/mipmap-xxxhdpi/ic_launcher_foreground.png",
+  "android_monochrome": "../../../../design/logo/export/monochrome/mipmap-xxxhdpi/ic_launcher_monochrome.png"
+}

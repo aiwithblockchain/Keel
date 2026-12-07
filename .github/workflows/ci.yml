@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 说明：
+# - 当前三个 job 都不需要 macOS：keel-platform-ios 只是纯 Rust stub，未链接
+#   Security.framework / objc2。iOS 平台层接入真实 FFI 后，rust job 必须迁到
+#   macOS runner（或 self-hosted macOS）。
+# - Android APK 构建、16 KB 对齐、zipalign 与真机冷启动属于手动检查（见
+#   client/android/README.md）；CI 只跑不依赖 APK 的静态守卫，不接触签名密钥。
+# - 不在 CI 中存放任何密钥、keystore 或签名配置。
+
+jobs:
+  rust:
+    name: rust (fmt, test, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo test
+        run: cargo test -p keel-contracts -p keel-platform -p keel-platform-ios -p keel-core
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  node:
+    name: node (typecheck, ui build, contract sync)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.0"
+          cache: npm
+      - name: Install toolchain from rust-toolchain.toml
+        # check:contracts 会调用 cargo run 对比 Rust/TS 契约，需要 1.97.1。
+        run: rustup show
+      - name: npm ci
+        run: npm ci
+      - name: typecheck
+        run: npm run typecheck -w @keel/contracts -w @keel/ui
+      - name: build UI
+        run: npm run build -w @keel/ui
+      - name: check contracts
+        run: npm run check:contracts -w @keel/contracts
+
+  android-static:
+    name: android static guard (APK checks manual)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static Android checks
+        run: bash client/android/scripts/check-android.sh --static
