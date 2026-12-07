@@ -471,6 +471,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-session"
+version = "0.1.0"
+dependencies = [
+ "keel-contracts",
+ "keel-core",
+ "zeroize",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

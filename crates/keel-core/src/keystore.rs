@@ -25,14 +25,14 @@ pub const KDF_T_COST: u32 = 3;
 pub const KDF_MAX_T_COST: u32 = 10;
 pub const KDF_P_COST: u32 = 1;
 pub const KDF_MAX_P_COST: u32 = 4;
-pub const MIN_PASSWORD_CHARS: usize = 10;
+pub const MIN_PASSWORD_CHARS: usize = 8;
 
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const MWK_LEN: usize = 32;
 const LSK_LEN: usize = 32;
 const SENTINEL_LEN: usize = 32;
-const MAX_KEYSTORE_BYTES: usize = 64 * 1024;
+pub const MAX_KEYSTORE_BYTES: usize = 64 * 1024;
 
 const AAD_DOMAIN: &[u8] = b"keel-keystore-v1";
 const AAD_PAYLOAD: &[u8] = b"payload";
@@ -51,6 +51,8 @@ pub enum KeystoreError {
     InvalidInput,
     /// The password is shorter than [`MIN_PASSWORD_CHARS`].
     WeakPassword,
+    /// The supplied password does not open the keystore.
+    WrongPassword,
     /// The duress password must differ from the normal password.
     DuressSameAsPassword,
     /// The vault was destroyed by a duress unlock or an explicit wipe.
@@ -80,6 +82,7 @@ impl fmt::Display for KeystoreError {
         match self {
             Self::InvalidInput => f.write_str("invalid keystore input"),
             Self::WeakPassword => f.write_str("password is too short"),
+            Self::WrongPassword => f.write_str("password does not match"),
             Self::DuressSameAsPassword => {
                 f.write_str("duress password must differ from the password")
             }
@@ -230,6 +233,9 @@ impl fmt::Debug for Vault {
 
 impl Vault {
     /// Creates a new keystore for `mnemonic`, protected by `password`.
+    ///
+    /// The returned vault is already unlocked: creation holds the mnemonic and
+    /// the MWK, so deriving the session secrets needs no second Argon2 run.
     pub fn create(mnemonic: &Mnemonic, password: &str) -> Result<Self, KeystoreError> {
         let material = Material::random()?;
         Self::create_with_material(mnemonic, password, &material)
@@ -334,6 +340,15 @@ impl Vault {
         self.keystore.bio = None;
     }
 
+    /// Removes the biometric wrap and returns its blob reference.
+    ///
+    /// Call this before [`Vault::wipe`] on a duress unlock so the shell can
+    /// delete the OS keychain entry. Returns `None` when no biometric wrap is
+    /// present.
+    pub fn take_biometric_blob(&mut self) -> Option<String> {
+        self.keystore.bio.take().map(|bio| bio.blob_ref)
+    }
+
     /// Whether the vault currently holds unlocked secrets.
     pub fn is_locked(&self) -> bool {
         self.unlocked.is_none()
@@ -373,6 +388,33 @@ impl Vault {
             .as_ref()
             .map(|unlocked| unlocked.duress_enabled)
             .ok_or(KeystoreError::Locked)
+    }
+
+    /// Exports the BIP-39 phrase after verifying `password`.
+    ///
+    /// The caller must hand the phrase to the UI and drop it immediately; it
+    /// must never be logged.
+    pub fn export_mnemonic(&self, password: &str) -> Result<Zeroizing<String>, KeystoreError> {
+        Ok(self.mnemonic_for_password(password)?.phrase()?)
+    }
+
+    /// Exports the wallet private key as lowercase hex after verifying
+    /// `password`.
+    pub fn export_wallet_key(&self, password: &str) -> Result<Zeroizing<String>, KeystoreError> {
+        let mnemonic = self.mnemonic_for_password(password)?;
+        let key = keys::wallet_key(&mnemonic)?;
+        Ok(hex_encode(key.secret_bytes()))
+    }
+
+    fn mnemonic_for_password(&self, password: &str) -> Result<Mnemonic, KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        let salt = self.salt()?.to_vec();
+        let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
+        let (_index, mwk) = self.open_password_slot_indexed(&kek[..])?;
+        let payload = self.decrypt_payload(&mwk)?;
+        Ok(Mnemonic::from_entropy(&payload.entropy)?)
     }
 
     /// Enables the duress password for an existing keystore.
@@ -489,6 +531,81 @@ impl Vault {
             unlocked.duress_enabled = false;
         }
         Ok(())
+    }
+
+    /// Replaces the normal password without touching the duress password.
+    ///
+    /// The salt and MWK are kept: the duress slot is sealed with a key derived
+    /// from the same salt, so rotating either would require the duress password,
+    /// which the request does not carry. The new KEK is tried against both
+    /// slots under both labels first. Opening the duress label is rejected so a
+    /// duress password can never become the normal password; opening the
+    /// password label is rejected because that is not a change. Only the
+    /// password slot is re-sealed with a fresh nonce, and the replaced slot is
+    /// zeroized before it is dropped.
+    ///
+    /// The biometric wrap is removed as a conservative policy: the password
+    /// changed, so the user re-enables biometric unlock with the new password.
+    /// Its blob reference is returned so the caller can delete that OS keychain
+    /// entry.
+    pub fn change_password(
+        &mut self,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<Option<String>, KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        validate_password(new_password)?;
+
+        let version = self.keystore.v as u8;
+        let salt = self.salt()?.to_vec();
+        let old_kek = derive_kek(old_password, &salt, &self.keystore.kdf)?;
+        let (password_index, mwk) = self.open_password_slot_indexed(&old_kek[..])?;
+
+        // A malformed or migrated file must not carry a second password slot,
+        // or the old password would keep working after the change.
+        for (index, slot) in self.keystore.wraps.iter().enumerate() {
+            if index == password_index {
+                continue;
+            }
+            let sealed = slot.clone_sealed()?;
+            if open(version, &old_kek[..], &sealed, AAD_PASSWORD).is_ok() {
+                return Err(KeystoreError::Corrupt);
+            }
+        }
+
+        let new_kek = derive_kek(new_password, &salt, &self.keystore.kdf)?;
+        let mut opens_password = false;
+        let mut opens_duress = false;
+        for slot in &self.keystore.wraps {
+            let sealed = slot.clone_sealed()?;
+            opens_password |= open(version, &new_kek[..], &sealed, AAD_PASSWORD).is_ok();
+            opens_duress |= open(version, &new_kek[..], &sealed, AAD_DURESS).is_ok();
+        }
+        if opens_duress {
+            return Err(KeystoreError::DuressSameAsPassword);
+        }
+        if opens_password {
+            return Err(KeystoreError::InvalidInput);
+        }
+
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce).map_err(|_| KeystoreError::RandomUnavailable)?;
+        let password_ct = seal(version, &new_kek[..], &nonce, &mwk[..], AAD_PASSWORD)?;
+
+        for (index, wrap) in self.keystore.wraps.iter_mut().enumerate() {
+            if index == password_index {
+                wrap.nonce.zeroize();
+                wrap.ct.zeroize();
+                wrap.nonce = nonce.to_vec();
+                wrap.ct = password_ct;
+                break;
+            }
+        }
+        nonce.zeroize();
+
+        Ok(self.keystore.bio.take().map(|bio| bio.blob_ref))
     }
 
     fn install_slots(
@@ -678,7 +795,11 @@ impl Vault {
 
         Ok(Self {
             keystore,
-            unlocked: None,
+            unlocked: Some(Unlocked {
+                lsk: Zeroizing::new(material.lsk),
+                comm: keys::comm_key(mnemonic)?,
+                duress_enabled,
+            }),
             destroyed: false,
         })
     }
@@ -709,6 +830,22 @@ impl Vault {
             }
         }
         Err(KeystoreError::InvalidInput)
+    }
+
+    fn open_password_slot_indexed(
+        &self,
+        kek: &[u8],
+    ) -> Result<(usize, Zeroizing<Vec<u8>>), KeystoreError> {
+        let version = self.keystore.v as u8;
+        for (index, slot) in self.keystore.wraps.iter().enumerate() {
+            let sealed = slot.clone_sealed()?;
+            if let Ok(mwk) = open(version, kek, &sealed, AAD_PASSWORD)
+                && mwk.len() == MWK_LEN
+            {
+                return Ok((index, mwk));
+            }
+        }
+        Err(KeystoreError::WrongPassword)
     }
 
     fn decrypt_payload(&self, mwk: &[u8]) -> Result<PayloadPlain, KeystoreError> {
@@ -756,6 +893,16 @@ fn validate_password(password: &str) -> Result<(), KeystoreError> {
         return Err(KeystoreError::WeakPassword);
     }
     Ok(())
+}
+
+fn hex_encode(bytes: &[u8]) -> Zeroizing<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn validate_structure(keystore: &KeystoreFile) -> Result<(), KeystoreError> {
@@ -1558,8 +1705,7 @@ mod tests {
         let mut vault =
             Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
 
-        assert!(vault.is_locked());
-        assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+        // Creation returns an unlocked vault; unlock is exercised after a lock.
         assert!(!vault.is_locked());
         assert_eq!(vault.has_duress(), Ok(false));
         assert_eq!(vault.comm_key().expect("comm").secret_bytes().len(), 32);
@@ -1570,6 +1716,10 @@ mod tests {
         assert!(vault.is_locked());
         assert_eq!(vault.comm_key().unwrap_err(), KeystoreError::Locked);
         assert_eq!(vault.lsk().unwrap_err(), KeystoreError::Locked);
+
+        assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+        assert!(!vault.is_locked());
+        assert_eq!(vault.address().expect("address"), COMM_ADDRESS);
     }
 
     #[test]
@@ -1603,6 +1753,7 @@ mod tests {
         let mut vault = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
             .expect("create");
 
+        vault.lock();
         assert_eq!(vault.has_duress().unwrap_err(), KeystoreError::Locked);
         assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
         assert_eq!(vault.has_duress(), Ok(true));
@@ -1702,6 +1853,157 @@ mod tests {
         assert_eq!(
             Vault::from_bytes(&bytes).unwrap_err(),
             KeystoreError::UnsupportedKdf
+        );
+    }
+
+    #[test]
+    fn change_password_replaces_the_password() {
+        let mut vault =
+            Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
+        assert!(
+            vault
+                .change_password(PASSWORD, "a brand new secret")
+                .expect("change")
+                .is_none()
+        );
+
+        let bytes = vault.to_bytes().expect("bytes");
+        let mut restored = Vault::from_bytes(&bytes).expect("parse");
+        assert_eq!(
+            restored.unlock(PASSWORD),
+            Ok(UnlockOutcome::InvalidPassword)
+        );
+        assert_eq!(
+            restored.unlock("a brand new secret"),
+            Ok(UnlockOutcome::Unlocked)
+        );
+        assert_eq!(restored.address().expect("address"), COMM_ADDRESS);
+    }
+
+    #[test]
+    fn change_password_keeps_the_duress_password() {
+        let mut vault = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
+            .expect("create");
+        vault
+            .change_password(PASSWORD, "a brand new secret")
+            .expect("change");
+        vault.lock();
+
+        assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::InvalidPassword));
+        assert_eq!(
+            vault.unlock("a brand new secret"),
+            Ok(UnlockOutcome::Unlocked)
+        );
+        vault.lock();
+        assert_eq!(vault.unlock(DURESS), Ok(UnlockOutcome::Duress));
+
+        let mut other = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
+            .expect("create");
+        assert_eq!(
+            other.change_password(PASSWORD, DURESS).unwrap_err(),
+            KeystoreError::DuressSameAsPassword
+        );
+        assert_eq!(other.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+    }
+
+    #[test]
+    fn change_password_rejects_bad_input() {
+        let mut vault =
+            Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
+
+        assert_eq!(
+            vault
+                .change_password("definitely not the password", "a brand new secret")
+                .unwrap_err(),
+            KeystoreError::WrongPassword
+        );
+        assert_eq!(
+            vault.change_password(PASSWORD, PASSWORD).unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+        assert_eq!(
+            vault.change_password(PASSWORD, "short").unwrap_err(),
+            KeystoreError::WeakPassword
+        );
+        assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+    }
+
+    #[test]
+    fn change_password_clears_the_biometric_wrap() {
+        let mut vault =
+            Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
+        vault.keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "bio-ref".to_string(),
+        });
+
+        let removed = vault
+            .change_password(PASSWORD, "a brand new secret")
+            .expect("change");
+        assert_eq!(removed.as_deref(), Some("bio-ref"));
+        assert!(vault.keystore.bio.is_none());
+        assert_eq!(vault.keystore.wraps.len(), 2);
+        for wrap in &vault.keystore.wraps {
+            assert_eq!(wrap.ct.len(), MWK_LEN + 16);
+            assert_eq!(wrap.nonce.len(), NONCE_LEN);
+        }
+        assert_eq!(vault.keystore.payload.nonce.len(), NONCE_LEN);
+    }
+
+    #[test]
+    fn take_biometric_blob_removes_the_wrap() {
+        let mut vault =
+            Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
+        vault.keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "bio-ref".to_string(),
+        });
+
+        assert_eq!(vault.take_biometric_blob().as_deref(), Some("bio-ref"));
+        assert!(vault.keystore.bio.is_none());
+        assert!(vault.take_biometric_blob().is_none());
+    }
+
+    #[test]
+    fn exports_the_mnemonic_and_wallet_key() {
+        let vault =
+            Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
+
+        let phrase = vault.export_mnemonic(PASSWORD).expect("mnemonic");
+        assert_eq!(
+            phrase.as_str(),
+            test_mnemonic().phrase().expect("phrase").as_str()
+        );
+
+        let expected = keys::wallet_key(&test_mnemonic()).expect("wallet");
+        let exported = vault.export_wallet_key(PASSWORD).expect("wallet key");
+        assert_eq!(
+            exported.as_str(),
+            hex_encode(expected.secret_bytes()).as_str()
+        );
+
+        assert_eq!(
+            vault.export_mnemonic("wrong password value").unwrap_err(),
+            KeystoreError::WrongPassword
+        );
+        assert_eq!(
+            vault.export_wallet_key("wrong password value").unwrap_err(),
+            KeystoreError::WrongPassword
+        );
+    }
+
+    #[test]
+    fn accepts_eight_character_passwords() {
+        for password in ["abcdefgh", "abcdefghi"] {
+            let mut vault = Vault::create_with_material(&test_mnemonic(), password, &material())
+                .expect("create");
+            vault.lock();
+            assert_eq!(vault.unlock(password), Ok(UnlockOutcome::Unlocked));
+        }
+
+        assert_eq!(
+            Vault::create_with_material(&test_mnemonic(), "abcdefg", &material()).unwrap_err(),
+            KeystoreError::WeakPassword
         );
     }
 

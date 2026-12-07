@@ -1,0 +1,12 @@
+[package]
+name = "keel-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+keel-contracts = { path = "../keel-contracts" }
+keel-core = { path = "../keel-core" }
+zeroize = "1"

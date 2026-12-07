@@ -1,0 +1,762 @@
+//! Platform-agnostic vault session and command semantics.
+//!
+//! Shells inject platform facts through [`SessionEnv`] and own lifecycle
+//! events, biometric prompts, and push registration. Everything in this crate
+//! is synchronous; callers run it off their UI thread.
+
+#![forbid(unsafe_code)]
+
+mod store;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use keel_contracts::CONTRACT_VERSION;
+use keel_contracts::core::CoreInitResponse;
+use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::push::PushState;
+use keel_contracts::vault::{
+    BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
+    VaultCommitRequest, VaultExportMnemonicResponse, VaultExportWalletKeyResponse,
+    VaultImportRequest, VaultState, VaultStatus,
+};
+use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
+use zeroize::Zeroizing;
+
+pub use store::{FileStore, StoreError};
+
+/// Platform facts the shell supplies for status responses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BiometricSnapshot {
+    pub availability: BiometricAvailability,
+    pub strong: bool,
+}
+
+/// Platform state injected into the session.
+///
+/// Implementations only report values; no platform call happens in the core.
+pub trait SessionEnv: Send + Sync {
+    fn biometric(&self) -> BiometricSnapshot;
+    fn push_state(&self) -> PushState;
+    /// Deletes the OS keychain entry for a removed biometric wrap.
+    ///
+    /// The default is a no-op for shells that have not wired biometrics yet;
+    /// a shell that enables biometric unlock must override it so a duress wipe
+    /// also removes the wrapped key.
+    fn delete_biometric(&self, blob_ref: &str) {
+        let _ = blob_ref;
+    }
+}
+
+enum Loaded {
+    Unloaded,
+    Absent,
+    Ready(Box<Vault>),
+}
+
+/// Vault operations behind the `vault_*` commands, shared by every shell.
+///
+/// A `VaultSession` owns one keystore path. Shells must create exactly one
+/// session per path per process: a second session would keep its own in-memory
+/// copy and could keep unlocking after the first one performed a duress wipe.
+pub struct VaultSession {
+    store: FileStore,
+    env: Arc<dyn SessionEnv>,
+    vault: Mutex<Loaded>,
+    /// Serializes first-run creation so concurrent commits cannot both pass the
+    /// existence check and overwrite each other.
+    bootstrap: Mutex<()>,
+    /// Entropy of an in-progress create flow; never persisted or logged.
+    preview: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    /// Set when a duress wipe could not remove the keystore file. Unlock stays
+    /// closed for this process so a failed wipe never falls back to the normal
+    /// password.
+    wipe_failed: AtomicBool,
+}
+
+impl VaultSession {
+    pub fn new(store: FileStore, env: Arc<dyn SessionEnv>) -> Self {
+        Self {
+            store,
+            env,
+            vault: Mutex::new(Loaded::Unloaded),
+            bootstrap: Mutex::new(()),
+            preview: Mutex::new(None),
+            wipe_failed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn core_init(
+        &self,
+        locale: &str,
+        app_version: &str,
+    ) -> Result<CoreInitResponse, CommandError> {
+        validate_init(locale, app_version)?;
+        Ok(CoreInitResponse {
+            contract_version: CONTRACT_VERSION,
+            vault: self.status()?,
+            push: self.env.push_state(),
+        })
+    }
+
+    pub fn status(&self) -> Result<VaultStatus, CommandError> {
+        let (state, duress_enabled) = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            match &*slot {
+                Loaded::Absent => (VaultState::Uninitialized, false),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) if vault.is_locked() => (VaultState::Locked, false),
+                Loaded::Ready(vault) => (VaultState::Unlocked, vault.has_duress().unwrap_or(false)),
+            }
+        };
+        let biometric = self.env.biometric();
+        Ok(VaultStatus {
+            state,
+            biometric: biometric.availability,
+            strong_biometric: biometric.strong,
+            has_pattern: false,
+            duress_enabled,
+        })
+    }
+
+    pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
+        let mnemonic = Mnemonic::generate().map_err(|_| internal())?;
+        let phrase = mnemonic.phrase().map_err(|_| internal())?;
+        let words: Vec<String> = phrase.split(' ').map(str::to_owned).collect();
+        *self.lock_preview() = Some(Zeroizing::new(mnemonic.entropy().to_vec()));
+        Ok(MnemonicPreviewResponse { words })
+    }
+
+    /// Drops the previewed entropy; zeroized on drop.
+    pub fn cancel_preview(&self) {
+        *self.lock_preview() = None;
+    }
+
+    pub fn commit(
+        &self,
+        request: VaultCommitRequest,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        let _bootstrap = self.lock_bootstrap();
+        if self.store.exists() {
+            return Err(invalid_input());
+        }
+        // Validate against a copy first: a wrong confirmation must not discard
+        // the preview, or a retry would need a freshly generated mnemonic.
+        let entropy = {
+            let preview = self.lock_preview();
+            preview
+                .as_ref()
+                .map(|entropy| Zeroizing::new(entropy.to_vec()))
+                .ok_or_else(invalid_input)?
+        };
+        let mnemonic = Mnemonic::from_entropy(&entropy).map_err(|_| invalid_input())?;
+        validate_confirmation(&mnemonic, &request.confirm)?;
+        *self.lock_preview() = None;
+        self.create_and_persist(&mnemonic, &request.password)
+    }
+
+    pub fn import(
+        &self,
+        request: VaultImportRequest,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        let _bootstrap = self.lock_bootstrap();
+        if self.store.exists() {
+            return Err(invalid_input());
+        }
+        if !(12..=24).contains(&request.words.len()) {
+            return Err(invalid_input());
+        }
+        let phrase = Zeroizing::new(request.words.join(" "));
+        let mnemonic = Mnemonic::parse(&phrase).map_err(|_| invalid_input())?;
+        self.create_and_persist(&mnemonic, &request.password)
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let outcome = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    if vault.is_locked() {
+                        vault.unlock(password).map_err(map_keystore)?
+                    } else {
+                        UnlockOutcome::Unlocked
+                    }
+                }
+            }
+        };
+
+        match outcome {
+            UnlockOutcome::Unlocked => self.status(),
+            UnlockOutcome::InvalidPassword => Err(CommandError::new(ErrorCode::AuthFailed)),
+            UnlockOutcome::Duress => {
+                let removed_bio = {
+                    let mut slot = self.lock_vault();
+                    let removed = match &mut *slot {
+                        Loaded::Ready(vault) => vault.take_biometric_blob(),
+                        _ => None,
+                    };
+                    if let Loaded::Ready(vault) = &mut *slot {
+                        vault.wipe();
+                    }
+                    *slot = Loaded::Absent;
+                    removed
+                };
+                if let Some(blob) = removed_bio {
+                    self.env.delete_biometric(&blob);
+                }
+                *self.lock_preview() = None;
+                if !self.store.wipe() {
+                    // Fail closed: a wipe that leaves a loadable keystore behind
+                    // must never fall back to the normal password.
+                    self.wipe_failed.store(true, Ordering::SeqCst);
+                    return Err(internal());
+                }
+                Err(CommandError::new(ErrorCode::AuthFailed))
+            }
+        }
+    }
+
+    pub fn lock(&self) -> Result<VaultStatus, CommandError> {
+        {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            if let Loaded::Ready(vault) = &mut *slot {
+                vault.lock();
+            }
+        }
+        self.status()
+    }
+
+    /// Returns the removed biometric blob reference, if any.
+    pub fn change_password(
+        &self,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<Option<String>, CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &mut *slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => self.apply_and_persist(vault, |vault| {
+                vault.change_password(old_password, new_password)
+            }),
+        }
+    }
+
+    /// Returns the removed biometric blob reference, if any.
+    pub fn enable_duress(
+        &self,
+        password: &str,
+        duress_password: &str,
+    ) -> Result<Option<String>, CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &mut *slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => self.apply_and_persist(vault, |vault| {
+                vault.enable_duress(password, duress_password)
+            }),
+        }
+    }
+
+    pub fn export_mnemonic(
+        &self,
+        password: &str,
+    ) -> Result<VaultExportMnemonicResponse, CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &*slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => {
+                let phrase = vault.export_mnemonic(password).map_err(map_keystore)?;
+                let words: Vec<String> = phrase.split(' ').map(str::to_owned).collect();
+                Ok(VaultExportMnemonicResponse { words })
+            }
+        }
+    }
+
+    pub fn export_wallet_key(
+        &self,
+        password: &str,
+    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &*slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => {
+                let private_key = vault.export_wallet_key(password).map_err(map_keystore)?;
+                Ok(VaultExportWalletKeyResponse {
+                    private_key: private_key.to_string(),
+                })
+            }
+        }
+    }
+
+    fn create_and_persist(
+        &self,
+        mnemonic: &Mnemonic,
+        password: &str,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        // Creation returns an unlocked vault, so no second Argon2 run is needed.
+        let vault = Vault::create(mnemonic, password).map_err(map_keystore)?;
+        self.persist(&vault)?;
+        let address = vault.address().map_err(map_keystore)?;
+        *self.lock_vault() = Loaded::Ready(Box::new(vault));
+        *self.lock_preview() = None;
+        self.wipe_failed.store(false, Ordering::SeqCst);
+        Ok(VaultAddressResponse { address })
+    }
+
+    /// Applies a keystore mutation and persists it. On a write failure the
+    /// in-memory vault is restored from the bytes still on disk, so memory and
+    /// storage never disagree.
+    fn apply_and_persist<T>(
+        &self,
+        vault: &mut Vault,
+        apply: impl FnOnce(&mut Vault) -> Result<T, KeystoreError>,
+    ) -> Result<T, CommandError> {
+        let before = Zeroizing::new(vault.to_bytes().map_err(map_keystore)?);
+        let result = apply(vault).map_err(map_keystore)?;
+        let bytes = match vault.to_bytes() {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(error) => {
+                *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+                return Err(map_keystore(error));
+            }
+        };
+        if self.store.save(&bytes).is_err() {
+            *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+            return Err(internal());
+        }
+        Ok(result)
+    }
+
+    fn persist(&self, vault: &Vault) -> Result<(), CommandError> {
+        let bytes = Zeroizing::new(vault.to_bytes().map_err(map_keystore)?);
+        self.store.save(&bytes).map_err(|_| internal())
+    }
+
+    fn ensure_loaded(&self, slot: &mut Loaded) -> Result<(), CommandError> {
+        if !matches!(slot, Loaded::Unloaded) {
+            return Ok(());
+        }
+        match self.store.load().map_err(|_| internal())? {
+            Some(bytes) => {
+                let bytes = Zeroizing::new(bytes);
+                let vault = Vault::from_bytes(&bytes).map_err(map_keystore)?;
+                *slot = Loaded::Ready(Box::new(vault));
+            }
+            None => *slot = Loaded::Absent,
+        }
+        Ok(())
+    }
+
+    fn lock_vault(&self) -> MutexGuard<'_, Loaded> {
+        match self.vault.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_bootstrap(&self) -> MutexGuard<'_, ()> {
+        match self.bootstrap.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_preview(&self) -> MutexGuard<'_, Option<Zeroizing<Vec<u8>>>> {
+        match self.preview.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+fn validate_confirmation(
+    mnemonic: &Mnemonic,
+    confirm: &[MnemonicConfirmation],
+) -> Result<(), CommandError> {
+    if confirm.len() != 3 {
+        return Err(invalid_input());
+    }
+    let phrase = mnemonic.phrase().map_err(|_| internal())?;
+    let words: Vec<&str> = phrase.split(' ').collect();
+    for entry in confirm {
+        let expected = words
+            .get(usize::from(entry.index))
+            .ok_or_else(invalid_input)?;
+        if entry.word.trim() != *expected {
+            return Err(invalid_input());
+        }
+    }
+    Ok(())
+}
+
+fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
+    let locale_ok = !locale.is_empty()
+        && locale.len() <= 35
+        && locale
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    let version_ok = !app_version.is_empty()
+        && app_version.len() <= 64
+        && !app_version.chars().any(char::is_control);
+    if locale_ok && version_ok {
+        Ok(())
+    } else {
+        Err(invalid_input())
+    }
+}
+
+fn invalid_input() -> CommandError {
+    CommandError::new(ErrorCode::InvalidInput)
+}
+
+fn internal() -> CommandError {
+    CommandError::new(ErrorCode::Internal)
+}
+
+fn map_keystore(error: KeystoreError) -> CommandError {
+    match error {
+        KeystoreError::InvalidInput
+        | KeystoreError::WeakPassword
+        | KeystoreError::Mnemonic(_)
+        | KeystoreError::DuressSameAsPassword => invalid_input(),
+        KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
+        KeystoreError::Locked => CommandError::new(ErrorCode::VaultLocked),
+        _ => internal(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use keel_contracts::push::NotificationPermission;
+    use keel_core::keystore::MAX_KEYSTORE_BYTES;
+
+    use super::*;
+
+    const PASSWORD: &str = "correct horse battery staple";
+    const DURESS: &str = "a different secret phrase";
+
+    struct Env;
+
+    impl SessionEnv for Env {
+        fn biometric(&self) -> BiometricSnapshot {
+            BiometricSnapshot {
+                availability: BiometricAvailability::Unsupported,
+                strong: false,
+            }
+        }
+
+        fn push_state(&self) -> PushState {
+            PushState {
+                enabled: false,
+                permission: NotificationPermission::Undetermined,
+                token_available: false,
+            }
+        }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("keel-session-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open_session(dir: &TestDir) -> VaultSession {
+        VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        )
+    }
+
+    fn words() -> Vec<String> {
+        Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn import_words(session: &VaultSession, password: &str) -> VaultAddressResponse {
+        session
+            .import(VaultImportRequest {
+                words: words(),
+                password: password.to_string(),
+            })
+            .expect("import")
+    }
+
+    #[test]
+    fn core_init_reports_contract_version_and_state() {
+        let dir = TestDir::new("init");
+        let session = open_session(&dir);
+        let response = session.core_init("zh-Hans-CN", "0.1.0").expect("init");
+        assert_eq!(response.contract_version, CONTRACT_VERSION);
+        assert_eq!(response.vault.state, VaultState::Uninitialized);
+        assert_eq!(response.vault.biometric, BiometricAvailability::Unsupported);
+        assert!(!response.vault.has_pattern);
+        assert!(session.core_init("", "0.1.0").is_err());
+    }
+
+    #[test]
+    fn first_run_flow_persists_and_unlocks() {
+        let dir = TestDir::new("first-run");
+        let session = open_session(&dir);
+
+        let preview = session.preview_mnemonic().expect("preview");
+        assert_eq!(preview.words.len(), 12);
+        let confirm = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: preview.words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: preview.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: preview.words[11].clone(),
+            },
+        ];
+        let created = session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm,
+            })
+            .expect("commit");
+        assert!(created.address.starts_with("keel1"));
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert!(dir.path().join("keystore.v1").exists());
+
+        session.lock().expect("lock");
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        assert_eq!(
+            session.unlock("wrong password value").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+
+        let reloaded = open_session(&dir);
+        assert_eq!(reloaded.status().expect("status").state, VaultState::Locked);
+        assert_eq!(
+            reloaded.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn import_rejects_a_second_vault_and_bad_confirmations() {
+        let dir = TestDir::new("import");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+
+        let second = session.import(VaultImportRequest {
+            words: words(),
+            password: "another good password".to_string(),
+        });
+        assert_eq!(second.unwrap_err().code, ErrorCode::InvalidInput);
+
+        let preview = session.preview_mnemonic().expect("preview");
+        let wrong = vec![MnemonicConfirmation {
+            index: 0,
+            word: preview.words[1].clone(),
+        }];
+        let commit = session.commit(VaultCommitRequest {
+            password: PASSWORD.to_string(),
+            confirm: wrong,
+        });
+        assert_eq!(commit.unwrap_err().code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn change_password_and_exports_use_the_password() {
+        let dir = TestDir::new("change");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        let exported = session.export_mnemonic(PASSWORD).expect("mnemonic");
+        assert_eq!(exported.words, words());
+        let key = session.export_wallet_key(PASSWORD).expect("wallet key");
+        assert_eq!(key.private_key.len(), 64);
+        assert!(key.private_key.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            session
+                .export_mnemonic("wrong password value")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session
+                .change_password("wrong password value", "a brand new secret")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+
+        session
+            .change_password(PASSWORD, "a brand new secret")
+            .expect("change");
+        session.lock().expect("lock");
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.unlock("a brand new secret").expect("unlock").state,
+            VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn a_wrong_confirmation_keeps_the_preview_for_a_retry() {
+        let dir = TestDir::new("retry");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+        let wrong = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: "zzzz".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: preview.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: preview.words[11].clone(),
+            },
+        ];
+        assert_eq!(
+            session
+                .commit(VaultCommitRequest {
+                    password: PASSWORD.to_string(),
+                    confirm: wrong,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+
+        let confirm = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: preview.words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: preview.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: preview.words[11].clone(),
+            },
+        ];
+        let created = session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm,
+            })
+            .expect("retry commit");
+        assert!(created.address.starts_with("keel1"));
+    }
+
+    #[test]
+    fn file_store_rejects_oversized_files_and_wipes_temp_siblings() {
+        let dir = TestDir::new("store");
+        let store = FileStore::new(dir.path().join("keystore.v1"));
+
+        std::fs::write(store.path(), vec![0u8; MAX_KEYSTORE_BYTES + 1]).expect("write");
+        assert!(matches!(store.load(), Err(StoreError::TooLarge)));
+        std::fs::remove_file(store.path()).expect("remove");
+
+        std::fs::write(store.path(), b"keystore").expect("write");
+        let sibling = dir.path().join("keystore.v1.tmp.123.0");
+        std::fs::write(&sibling, b"partial").expect("sibling");
+        assert!(store.wipe());
+        assert!(!store.path().exists());
+        assert!(!sibling.exists());
+    }
+
+    #[test]
+    fn change_password_respects_duress_and_wipes_on_duress_unlock() {
+        let dir = TestDir::new("duress");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        assert!(
+            session
+                .enable_duress(PASSWORD, DURESS)
+                .expect("enable")
+                .is_none()
+        );
+
+        assert_eq!(
+            session.change_password(PASSWORD, DURESS).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        session
+            .change_password(PASSWORD, "a brand new secret")
+            .expect("change");
+        session.lock().expect("lock");
+
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.unlock("a brand new secret").expect("unlock").state,
+            VaultState::Unlocked
+        );
+        session.lock().expect("lock");
+
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+    }
+}
