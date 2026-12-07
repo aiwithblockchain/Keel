@@ -899,7 +899,7 @@
         '</div>' +
         (S.termsNudge && !S.terms ? '<p class="gate-hint">Accept the terms below to continue.</p>' : '') +
         '<div class="ob-spacer"></div>' +
-        '<p class="data-note">Keel sends your chat address, nickname, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
+        '<p class="data-note">Keel sends your chat address, nickname, profile photo, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
         '<div class="consent ' + (S.terms ? "on" : "") + (S.termsNudge && !S.terms ? " nudge" : "") + '">' +
           '<button class="cbox" data-action="terms-toggle" aria-pressed="' + (S.terms ? "true" : "false") + '" aria-label="Accept the terms"><span class="box">' + (S.terms ? "✓" : "") + '</span></button>' +
           '<span data-action="terms-toggle">I accept the <button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button>, <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button> and <button class="link" data-action="open-doc" data-doc="community">Community Guidelines</button>.</span>' +
@@ -1260,7 +1260,7 @@
             '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "Unnamed") + '</span><span class="tiny">›</span></span>' +
           '</button>' +
           '<div class="identity-actions">' +
-            '<span class="tiny">Shared with your contacts.</span>' +
+            '<span class="tiny">Name and photo are shared with your contacts.</span>' +
             '<button class="ghost identity-photo" data-action="avatar-menu"' + (S.avatarBusy ? " disabled" : "") + '>' + (S.avatar ? "Change photo" : "Add photo") + '</button>' +
           '</div>' +
         '</div>';
@@ -1270,8 +1270,8 @@
           '<button class="avatar-btn" data-action="avatar-menu" aria-label="' + (S.avatar ? "Change photo" : "Add photo") + '"' + (S.avatarBusy ? " disabled" : "") + '>' + avatarHTML() + '</button>' +
           nameBlock +
         '</div>' +
-        (S.avatarBusy ? '<p class="hint" style="margin:-6px 4px 10px">Saving photo…</p>' : "") +
-        (S.avatarError ? '<div class="notice pending" style="margin:-6px 0 12px">' + esc(S.avatarError) + '</div>' : "") +
+        (S.avatarBusy ? '<p class="hint" style="margin:-6px 4px 10px">Uploading photo…</p>' : "") +
+        (S.avatarError ? '<div class="notice pending" style="margin:-6px 0 12px">' + esc(S.avatarError) + ' <button class="btn-sm" data-action="avatar-menu" style="margin-left:8px">Retry</button></div>' : "") +
         '<div class="group-title">Address</div>' +
         '<div class="account-card">' +
           '<div class="addr" style="font-size:13px;color:var(--ice)">' + esc(displayAddr(ADDR.alice)) + '</div>' +
@@ -1302,7 +1302,7 @@
           '<ul class="hint" style="margin:8px 0 0 16px;padding:0;line-height:1.7">' +
             '<li>This device: keys, wallet and messages are erased.</li>' +
             (server
-              ? '<li>Server: directory, membership, devices, messages and media are deleted.</li>'
+              ? '<li>Server: account profile and photo, directory, membership, devices, messages and media are deleted.</li>'
               : '<li>Server: your account stays until you delete it explicitly.</li>') +
             '<li>Report evidence is retained under the compliance policy.</li>' +
             '<li>Without your recovery phrase, a deleted account cannot be restored.</li>' +
@@ -1573,7 +1573,7 @@
           '<button class="choice" data-action="avatar-pick"><span><strong>Take photo</strong><span>Demo camera</span></span><span>→</span></button>' +
           (S.avatar ? '<button class="choice" data-action="avatar-remove"><span><strong>Remove photo</strong><span>Back to default</span></span><span>→</span></button>' : "") +
         '</div>' +
-        '<p class="hint" style="margin-top:12px">Demo only — no camera or photo library opens. Photos stay on this device.</p></div>');
+        '<p class="hint" style="margin-top:12px">Demo only — no camera or photo library opens. Photos upload to Keel’s server so your contacts can see them.</p></div>');
     } else if(S.modal === "avatar-preview"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         '<div style="display:flex;justify-content:center;margin:8px 0 14px"><span class="avatar avatar-photo" style="width:96px;height:96px;font-size:34px;border-radius:24px">' + initials(S.nickname || "You") + '</span></div>' +
@@ -1759,7 +1759,7 @@
   function docHTML(){
     const docs = {
       terms: ["Terms of Service", "Placeholder for review. Final text is pending legal review. It will cover acceptable use, zero tolerance for CSAM, reporting, blocking, account deletion, membership, and the product boundary: Keel is an identity wallet and does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction."],
-      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
+      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname and profile photo stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
       community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools."],
       licenses: ["Licenses", "Prototype placeholder. Third-party licenses will be listed in the production build."],
       boundary: ["Product boundary", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
@@ -2781,13 +2781,13 @@
         break;
       case "avatar-menu": S.modal = "avatar"; S.avatarError = ""; render(); break;
       case "avatar-pick":
-        if(!S.online){ S.avatarError = "Offline — photo not changed."; S.modal = null; render(); return; }
+        if(!S.online){ S.avatarError = "Offline — photo upload disabled."; S.modal = null; render(); return; }
         S.avatarChoice = "demo";
         S.modal = "avatar-preview";
         render();
         break;
       case "avatar-save":
-        if(!S.online){ S.avatarError = "Offline — photo not saved."; S.modal = null; render(); return; }
+        if(!S.online){ S.avatarError = "Offline — photo upload disabled."; S.modal = null; render(); return; }
         S.modal = null;
         S.avatarBusy = true;
         S.avatarError = "";
@@ -2795,7 +2795,7 @@
         setTimeout(function(){
           S.avatarBusy = false;
           S.avatar = "demo";
-          toast("Photo updated (demo)");
+          toast("Photo uploaded (demo)");
           render();
         }, 900);
         break;
@@ -2809,7 +2809,7 @@
         S.avatar = null;
         S.modal = null;
         S.avatarError = "";
-        toast("Default avatar restored");
+        toast("Default avatar restored (demo)");
         render();
         break;
       case "modal-expiry": S.modal = "expiry"; render(); break;

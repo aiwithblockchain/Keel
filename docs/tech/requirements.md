@@ -417,11 +417,14 @@ R2：加密媒体
 | POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
 | POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑 |
 | POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
-| GET | `/v1/membership` | access token | 获取签名 entitlement |
+| GET | `/v1/account` | access token | 读取自己的账号：昵称、头像地址、签名 entitlement、设备摘要；取代原 `/v1/membership` |
+| PATCH | `/v1/account` | access token | 更新昵称（明文） |
+| PUT | `/v1/account/avatar` | access token | 上传头像（明文图片，≤2 MB，JPEG / PNG / WebP） |
+| DELETE | `/v1/account/avatar` | access token | 恢复默认头像（删除 R2 对象） |
+| GET | `/v1/profile/{address}` | access token | 读取他人昵称与头像地址（仅联系人或消息请求方） |
+| GET | `/v1/avatar/{address}` | access token | 读取头像图片（按关系授权） |
 | POST | `/v1/report` | access token | 提交地址级举报证据 |
-| POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据；仅用户选择“同时删服务端”时调用；响应含 `alreadyAccepted` |
-| GET | `/v1/profile/{address}` | access token | 读取昵称（明文，按地址） |
-| PUT | `/v1/profile` | access token | 更新昵称（明文，按地址） |
+| POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据（含 account 行与头像 R2 对象）；仅用户选择“同时删服务端”时调用；响应含 `alreadyAccepted` |
 
 > G1–G4 的签名/令牌/删除/媒体 URL 定稿见 2.11。
 
@@ -432,28 +435,31 @@ R2：加密媒体
 - 联网时额外询问“是否同时删除服务端账号”，默认关闭；用户确认后才构造并提交通信钥匙签名的删除请求。
 - 执行顺序（选择删服务端时）：验证密码 → 构造并提交通信钥匙签名的删除请求 → 服务端受理并返回任务 id → 本地擦除。**不得先销毁签名钥匙**，否则服务端无法验证且会留下无法删除的残留数据。
 - 离线：只允许本地擦除；服务端账号保留，之后可用助记词找回。界面必须说明服务端未删除。
-- 签名证明（通信钥匙挑战签名）→ 删除 D1 目录/会员/设备/推送令牌、两个 DO 的消息与关系、R2 媒体对象；本地走擦除流程。
+- 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、两个 DO 的消息与关系、R2 媒体与头像对象；本地走擦除流程。
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`；响应含 `alreadyAccepted`；`deletion_jobs` 独立保留 7 天。
 - 删除操作异步执行；服务端受理并返回任务 id 后，客户端可立即完成本地擦除，不等待异步任务完成，不阻塞退出。删除请求幂等。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
 - 状态：服务端接口待实现（仅有 `/v1/account/delete` 轮廓）；客户端入口与服务端实现均未开始。
 
-#### 2.4.9 昵称同步（2026-12-07 已确认）
+#### 2.4.9 个人资料与账号（昵称 / 头像，2026-12-07 已确认；同日更新为头像上服务端）
 
-- 昵称由中继**明文**存储，按地址索引：`GET /v1/profile/{address}` 读取，`PUT /v1/profile` 更新；鉴权沿用 access token。
-- 不做 E2E 加密、不做逐次签名；传输安全由 WSS/HTTPS 提供。服务端与运维可读昵称，这是已接受的产品取舍。
-- 可见范围：已接受联系人与消息请求方；联系人在打开会话时拉取并本地缓存，更新在下次拉取生效。
-- 限制：长度 1–32 字符，去首尾空白，拒绝控制字符；更新按地址限流；昵称不参与地址发现。
-- 删除：仅清本地时服务端昵称保留；确认删除服务端账号时一并删除。隐私政策与首启数据使用说明必须包含昵称。
-- 头像首期仍为本地昵称首字母，不上传。
-- 状态：接口与客户端未开始；IPC 是否新增 profile 命令待提案（与契约 v3 的 D12 对应）。
+- 服务端按地址维护统一账号：D1 `accounts(address PRIMARY KEY, display_name, avatar_key, updated_at)`；会员、设备/推送令牌、删除任务按同一地址关联，删除服务端账号时一并清理。
+- 昵称与头像均为**明文**存储，不做 E2E、不做逐次签名；传输安全由 WSS/HTTPS 提供。服务端与运维可读，这是已接受的产品取舍。
+- 读取：`GET /v1/account` 返回自己的昵称、头像地址与签名 entitlement（取代原 `/v1/membership`）；`GET /v1/profile/{address}` 返回联系人或消息请求方的昵称与头像地址。可见范围仅已接受联系人与消息请求双方。
+- 更新：`PATCH /v1/account` 更新昵称；`PUT /v1/account/avatar` 上传头像；`DELETE /v1/account/avatar` 恢复默认。鉴权沿用 access token。
+- 头像存储：R2 对象 `avatars/{address}/{sha256}.{ext}`，明文图片，`avatar_key` 写入 D1。`GET /v1/avatar/{address}` 校验查看者与该地址的关系后返回图片，`Cache-Control: private, max-age=300`；无头像返回 404，客户端回退昵称首字母。
+- 限制：昵称 1–32 字符，去首尾空白，拒绝控制字符；头像 JPEG / PNG / WebP，≤2 MB，客户端上传前缩到 512×512；服务端拒绝超限，按地址限流。
+- 审核：昵称与头像为 UGC，可举报、可拉黑；服务端可下架违规头像/昵称；CSAM 走 10.14 流程。头像不参与地址发现。
+- 删除：仅清本地时服务端资料保留；确认删除服务端账号时删除 `accounts` 行与 R2 头像对象。隐私政策与首启数据使用说明必须包含昵称和头像。
+- 客户端：WebView 不直接访问 Cloudflare；access token 只在 core 内存，refresh 只在系统钥匙串。资料读写经 core IPC `account_get` / `account_update` / `profile_get`（契约 v3 D12），头像 handle 由平台选择器提供、core 读取并上传。
+- 状态：接口与客户端未开始；契约提案见 [v3 草案 D12](../contract/v3-draft.md)。
 
 ### 2.5 会员与防骚扰
 
 #### 2.5.1 会员执行
 
-- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`。
+- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`；与 `accounts` 同地址关联，`GET /v1/account` 聚合返回签名 entitlement。
 - iOS StoreKit 与网页购买统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，网页购买用 webhook 校验签名并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认）
 - 服务端签发 entitlement：
 
@@ -728,7 +734,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤、24h 冷却 | 待实现；运营后台待运营 |
 | D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述 | 待实现；年龄已确认 |
 | D16 | 账号删除 | App 内删除，密码确认；默认只清本地，联网可选删服务端 | 待实现 |
-| D17 | 昵称 / 头像 | 首期提供；昵称由中继明文同步，头像仍本地；审核与存储细节待运营 | 已确认方向（2026-12-07） |
+| D17 | 昵称 / 头像 | 首期提供；昵称与头像由中继明文存储（头像 R2）、服务端可读；审核与存储细节待运营 | 已确认方向（2026-12-07）；头像已改为服务端 |
 | D18 | CSAM / NCMEC / 执法请求 | 建立专项流程 | 待法务 + 待运营 |
 | D19 | Google Play 合规 | UGC、Data safety、内容分级、账号删除 | 待实现 + 待运营 |
 | D20 | 协议缺口 G1–G4（登录签名、refresh、账号删除、媒体下载 URL） | 按 2026-12-07 定稿写入 2.11 | 已确认 |
@@ -740,8 +746,8 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 2`；22 条命令、4 个 UI 事件、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
-- 媒体增量已于 2026-12-07 冻结：新增 `media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令与 2 个进度事件；代码合并后命令 22 → 26、事件 4 → 6，`CONTRACT_VERSION` 升 3。文档冻结不代表已实现。
+- 契约版本 `CONTRACT_VERSION = 2`；22 条命令（v3 删除 3 条图案命令后为 19 条）、4 个 UI 事件、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 媒体增量已于 2026-12-07 冻结：新增 `media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令与 2 个进度事件；图案命令删除后命令 19 → 23、事件 4 → 6，`CONTRACT_VERSION` 升 3。文档冻结不代表已实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 4 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
@@ -750,7 +756,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 非法锁档位由 `settings_update` 返回 `INVALID_INPUT`；通知权限被拒返回 `NOTIFICATION_DENIED` 且推送保持 disabled。
 - 错误码统一：同一条件在命令错误与 UI 事件中使用同一字符串；生物识别密钥失效为 `BIOMETRIC_KEY_INVALIDATED`，生物识别锁定为 `BIOMETRIC_LOCKOUT`（可带 `retryAfterMs`）。
 - `CommandError.message` 必须是用户安全、可本地化的文本，不得包含平台错误详情、密钥、token 或完整地址。
-- `vault_commit` / `vault_import` 返回 `VaultAddressResponse { address }`；不新增第 23 条命令。
+- `vault_commit` / `vault_import` 返回 `VaultAddressResponse { address }`；不新增单独命令。
 - Rust 枚举使用 `#[non_exhaustive]`，TS 联合类型不保证可穷举；消费方必须提供 default 分支，新增成员视为向后兼容。
 
 ### 2.11 协议定稿（G1–G4，2026-12-07）

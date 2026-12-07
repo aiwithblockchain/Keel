@@ -276,7 +276,7 @@ interface MediaDownloadProgressPayload {
 
 约束：
 
-- 新增后 UI 事件由 4 个变为 6 个；命令由 22 条变为 26 条。文档已冻结；代码合并后 `CONTRACT_VERSION` 升 3。
+- 图案命令删除（D11）后，命令由 19 条变为 23 条；UI 事件由 4 个变为 6 个。文档已冻结；代码合并后 `CONTRACT_VERSION` 升 3。
 - 每个 `taskId` 只允许一个终止事件；`completed` / `failed` / `cancelled` 互斥，终止后忽略迟到事件。
 - payload 不得包含明文、内容密钥、完整密文、地址或 token；只允许计数与 id。
 - 进度可合并/节流；UI 不得假设每个字节都有事件。
@@ -356,7 +356,7 @@ interface MediaCancelResponse {
 
 - `packages/contracts`：`commands.ts` 增加 4 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 补媒体相关错误码（复用 v3 2.9 提案）；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
 - `CoreClient` / 客户端绑定：新增 `mediaUpload`、`mediaDownload`、`mediaAck`、`mediaCancel` 方法；`subscribeUiEvent` 复用现有入口。
-- `check-contracts.mjs` / `contract_dump`：目录清单 22 → 26，补 DTO/命令映射校验（当前只校验目录）。
+- `check-contracts.mjs` / `contract_dump`：目录清单 19 → 23（先删除三条图案命令，再按 D11 执行），补 DTO/命令映射校验（当前只校验目录）。
 - UI：上传/下载进度、取消、失败重试、会员限制、格式/大小错误文案；大文件只接收 handle，明文清理。
 
 ### 7.3 四端

@@ -2,13 +2,13 @@
 
 > 状态：**建议 / 待确认**（媒体 v3 已于 2026-12-07 冻结）。本文只盘点原型暴露的 IPC 缺口，不修改 contracts，不改变 `CONTRACT_VERSION = 2`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
-> 除媒体 v3 已冻结的 4 条命令外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。
+> 除媒体 v3 已冻结的 4 条命令与已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12：昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`。
 
 ## 0. 图例
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | 22 条现有命令中存在，请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案命令后为 19 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -20,7 +20,7 @@
 > 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 提案为准。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. 现有 22 条命令
+## 1. 现有 22 条命令（v3 删除 #14–16 后为 19 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -39,17 +39,17 @@
 | 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | |
 | 12 | `vault_change_password` | `VaultChangePasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
 | 13 | `vault_enable_duress` | `VaultEnableDuressRequest` | `—*`（建议 `void`） | ST-04 | 自毁密码不得与正常密码相同 |
-| 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
-| 15 | `vault_verify_pattern` | `VaultVerifyPatternRequest { pattern }` | `—*`（建议 `void` / `{ ok }`） | LK-02 | **响应类型待确认** |
-| 16 | `vault_clear_pattern` | `PasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
-
-> 14–16 三条图案命令已随产品移除（2026-12-07）进入待废弃状态；在废弃提案（v3 D11）落地前，代码仍保留，UI 不再调用。
+| 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义；**v3 删除（D11）** |
+| 15 | `vault_verify_pattern` | `VaultVerifyPatternRequest { pattern }` | `—*`（建议 `void` / `{ ok }`） | LK-02 | **响应类型待确认**；**v3 删除（D11）** |
+| 16 | `vault_clear_pattern` | `PasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义；**v3 删除（D11）** |
 | 17 | `vault_export_mnemonic` | `PasswordRequest` | `VaultExportMnemonicResponse` | ST-01 | 导出后清 JS 状态；Security 页不再提供入口 |
 | 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01 | 仅主私钥 |
 | 19 | `push_status` | `{}` | `PushState` | ST-00 | 响应 DTO 存在 |
 | 20 | `push_set_enabled` | `PushSetEnabledRequest { enabled }` | `PushState*` | ST-00 | 响应映射未冻结；权限拒绝返回 `NOTIFICATION_DENIED` |
 | 21 | `settings_get` | `{}` | `Settings` | ST-00 | 当前只有 3 个字段 |
 | 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；非法锁档位返回 `INVALID_INPUT` |
+
+> 14–16 三条图案命令已随产品移除（2026-12-07）；D11 已定：v3 直接删除命令与 DTO，不留兼容壳。代码目前仍在契约层保留，UI 不再调用。
 
 ## 2. 页面 / 操作 → IPC
 
@@ -65,7 +65,7 @@
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
 | OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
 | OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
-| 生物识别（设置内） | `vault_enable_biometric` | 已有 | `{ password }` → `VaultStatus` | 首启不再出现；入口在 ST-04；图案已移除（2026-12-07），相关命令废弃另行提案 |
+| 生物识别（设置内） | `vault_enable_biometric` | 已有 | `{ password }` → `VaultStatus` | 首启不再出现；入口在 ST-04；图案已移除（2026-12-07），三条图案命令随 v3 直接删除（D11） |
 
 ### 2.2 Chats 与会话
 
@@ -104,17 +104,20 @@
 |---|---|---|---|---|
 | ST-00 读取设置 | `settings_get` | 已有 | `{}` → `Settings` | 需扩展通知预览、声音等字段（待确认）；无语言字段 |
 | ST-00 修改设置 | `settings_update` | 已有 | `{ patch }` → `Settings` | 当前仅 3 个字段 |
+| ST-00 读取账号与会员 | `account_get` | 缺失·提案 | `{}` → `{ address, profile, membership, push, unread, pendingRequests }` | 取代 `account_summary_get`；会员与资料聚合读取（D12） |
+| ST-00 修改昵称/头像 | `account_update` | 缺失·提案 | `{ displayName?, avatar?, removeAvatar? }` → `AccountProfile` | 头像由 core 读取 handle 并上传；≤2 MB、JPEG/PNG/WebP、客户端缩到 512×512（D12） |
+| CH-00/CH-02 显示对方资料 | `profile_get` | 缺失·提案 | `{ address }` → `{ displayName, avatarUrl? }` | 仅联系人与消息请求方可见；头像 URL 短期有效 |
 | ST-00 推送状态 | `push_status` | 已有 | `{}` → `PushState` | |
-| ST-00 会员状态 | `membership_get` | 缺失 | `{}` → `MembershipState` | 见 3.6 |
+| ST-00 会员状态 | `account_get` / `membership_get` | 缺失 | `account_get` 已聚合；`membership_get` 可保留为轻量端点 | 见 3.6 |
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
 | ST-01 删除账号入口 | `account_delete` | 缺失 | 见 3.7 | 入口本身不需要 IPC |
-| ST-02 提交删除 | `account_delete` | 缺失 | `{ password }` → `{ taskId, acceptedAt }` | 默认只清本地，不调用；仅用户确认“同时删服务端”时调用，先签名提交再本地擦除；离线只清本地 |
+| ST-02 提交删除 | `account_delete` | 缺失 | `{ password, deleteServer }` → `{ taskId?, acceptedAt?, alreadyAccepted? }` | `deleteServer=false` 只清本地、不发请求、无 `taskId`；true 时先签名提交再本地擦除；离线只清本地 |
 | ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 仅删服务端时存在异步任务；本地擦除完成后即可回 OB-01 |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
 | ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有 | `{ password }` → `VaultStatus` | |
-| ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待废弃 | — | 图案已从产品移除（2026-12-07）；命令废弃方式待提案（D11） |
+| ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
 | ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `{ unblockedAt, cooldownUntil }` | 24 小时冷却 |
 | ST-06 恢复购买 | `membership_restore` | 缺失 | `{}` → `MembershipState` | iOS StoreKit；错误需可区分 |
@@ -214,7 +217,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `account_delete` | `{ password }` | `{ taskId, acceptedAt }` | 缺失·需调整 | 仅“同时删服务端”时调用；默认只清本地；先签名提交再本地擦除；离线只清本地 |
+| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | 缺失·需调整 | 默认 `deleteServer=false` 只清本地；true 时先签名提交再本地擦除；离线只清本地（D11 已定） |
 | `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed"; step?: string }` | 缺失 | 仅删服务端时存在；本地擦除在受理后执行 |
 
 ### 3.8 目录与设置扩展
@@ -222,20 +225,21 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `directory_lookup` | `{ address }` | `{ exists: boolean; suites: number[] }` | 缺失 | 精确匹配；不返回相似地址 |
-| `settings_update` 扩展 | `{ patch: { displayName?, notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；`displayName` 由中继明文同步、联系人可见（见 3.9） |
+| `settings_update` 扩展 | `{ patch: { notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；昵称改走 `account_update`（见 3.9），不放进设置补丁 |
 | 条款接受 | 本地存储或 `settings_update` 扩展 | — | 待确认 | 版本化；是否上报服务端待法务/产品确认 |
 
 ### 3.9 个人资料（昵称 / 头像）
 
 | 建议 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `profile_get` | `{ address? }` | `{ displayName }` | 待确认 | 昵称由中继明文存储、按地址下发；已接受联系人与请求方可见（2026-12-07 已定） |
-| `profile_update` | `{ displayName }` | `{ displayName }` | 待确认 | 不做 E2E、不做逐次签名；WS/HTTPS 传输加密，鉴权沿用登录态 |
+| `account_get` | `{}` | `{ address, profile, membership, push, unread, pendingRequests }` | 缺失·提案 | 取代 `account_summary_get`；账号资料与会员聚合 |
+| `account_update` | `{ displayName?, avatar?, removeAvatar? }` | `AccountProfile` | 缺失·提案 | 昵称与头像写入；`avatar` 为 `{ handle, mime }`，core 读取并上传；≤2 MB、JPEG/PNG/WebP、客户端缩到 512×512 |
+| `profile_get` | `{ address }` | `{ displayName, avatarUrl? }` | 缺失·提案 | 联系人与消息请求方公开资料；头像 URL 短期有效 |
 | `avatar_pick` | `{ source: "library" \| "camera" }` | `{ handle }` | 待确认 | 系统选择器/相机，可能属于 `PlatformAdapter` |
-| `avatar_upload` | `{ handle, mime, size }` | `{ avatarId, url? }` | 待确认 | 头像首期仍本地（昵称首字母），不上传；格式/大小待定 |
+| `avatar_upload` | — | — | 不采用 | 由 `account_update` 承载，不单独成命令 |
 | `profile_report` | 复用 `report_submit`（target 为 peer） | `{ reportId }` | 待确认 | 昵称/头像为 UGC，可举报、可拉黑；冒充处置随 10.2/10.3 |
 
-> 资料分发（2026-12-07 已定）：昵称走服务端明文同步，传输安全由 WSS/HTTPS 提供，不做 E2E 或逐次签名；头像首期仍本地。界面应写“联系人可见”，隐私披露需包含昵称。
+> 资料分发（2026-12-07 已定，D12）：昵称与头像统一进服务端 account，明文存储；传输安全由 WSS/HTTPS 提供，不做 E2E 或逐次签名。头像由 Cloudflare R2 存储，客户端经 core 上传，access token 不进 WebView。界面写 “Name and photo are shared with your contacts.”，隐私披露包含昵称与头像。
 
 ### 3.10 系统设置页（平台能力，非 core 命令）
 
@@ -291,7 +295,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - 本文不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 保持 2。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、22 → N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、19 → 23 / 19 → N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -303,7 +307,7 @@ interface PlatformAdapter {
 | P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
 | P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v) |
 | P1 | `membership_get/restore`、`membership_purchase` | 会员与审核付费墙 |
-| P1 | `profile_get/update`、`avatar_pick/upload` | 设置资料页与头像 |
+| P1 | `account_get/update`、`profile_get`、`avatar_pick` | 设置资料页、头像与联系人展示 |
 | P1 | `PlatformAdapter.openAppSettings` | 通知/麦克风权限被拒后的恢复路径 |
 | P1 | `directory_lookup`、`message_retry` | 添加联系人与离线体验；`message_decrypt` 不再需要 |
 | P2 | 媒体组（契约已冻结）、`conversation_mark_read` | 阶段一后续；字段表见 [媒体契约增量](media-v3-draft.md) |
@@ -315,7 +319,7 @@ interface PlatformAdapter {
 |---|---|---|
 | I1 | `requests_list` 是否并入 `conversations_list` | 决定首屏一次调用还是两次 |
 | I2 | `conversation_get` 是否必要 | 列表已带摘要时可省略 |
-| I3 | 图案移除后 `vault_verify_pattern` 的废弃方式 | 命令废弃另行提案；软锁改用 `vault_unlock_biometric` |
+| I3 | 图案移除后 `vault_verify_pattern` 的废弃方式 | 已定（2026-12-07）：v3 直接删除三条图案命令与 DTO（D11）；软锁改用 `vault_unlock_biometric` |
 | I4 | 删除账号是否允许离线排队 | 已定（2026-12-07）：离线只清本地；删服务端必须联网并先签名 |
 | I5 | `membership_manage` / `media_pick` 是否进 CoreClient | 架构分层 |
 | I6 | 媒体下载进度用事件还是 channel | 已定：两个进度事件；取消新增 `media_cancel`（2026-12-07） |
@@ -324,7 +328,7 @@ interface PlatformAdapter {
 | I9 | `message_send` 是否统一承载文字与媒体 | 影响 DTO 复杂度 |
 | I10 | ack 与已读是否合并 | 影响未读数与隐私 |
 | I11 | 昵称是否同步给联系人 | 已定（2026-12-07）：同步；中继明文存储、按地址下发，不做 E2E 与逐次签名 |
-| I12 | 昵称/头像的分发方式与头像格式/大小 | 昵称走服务端；头像首期仍本地首字母，不上传 |
+| I12 | 昵称/头像的分发方式与头像格式/大小 | 已定（2026-12-07）：统一进服务端 account；头像 R2 明文存储，JPEG/PNG/WebP、≤2 MB、客户端缩到 512×512；客户端经 core，token 不进 WebView |
 | I13 | `openAppSettings` 是否只做 `PlatformAdapter` 能力，还是需要 core 包装命令 | 分层与双端实现；当前提案不进 `CoreClient` |
 | I14 | 媒体契约增量的开放问题 | 已关闭（2026-12-07）：取消 `media_cancel`、中继只暴露 `kind=media` + 密文大小、ack/tombstone 按增量文档；媒体契约已冻结 |
 
@@ -333,7 +337,9 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | 未改 contracts |
-| 现有 22 条命令盘点 | 已完成（文档） | 以当前 TS 契约为准 |
+| 现有 22 条命令盘点 | 已完成（文档） | 以当前 TS 契约为准；v3 删除 3 条图案命令后为 19 条 |
+| 图案命令删除 | 已定（2026-12-07） | D11：命令与 DTO 直接删除；未改 contracts，合并时随 `CONTRACT_VERSION` 升 3 |
+| 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
 | 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 2 |
 | `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 2 |
