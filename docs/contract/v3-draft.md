@@ -3,11 +3,11 @@
 > 状态：**草案 / 待确认**。本文不修改 `crates/keel-contracts` 或 `packages/contracts`，
 > 不改变 `CONTRACT_VERSION`（当前为 2），也不表示任何命令已实现。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
-> 页面与点击预算见 [../PROTOTYPE.md](../PROTOTYPE.md)，现有缺口盘点见 [../IPC-MATRIX.md](../IPC-MATRIX.md)。
+> 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
 - 命令名：`snake_case`；JSON 字段：`camelCase`；UI 事件：`kebab-case`。
 - 所有响应失败时统一返回 `CommandError { code, message?, retryAfterMs? }`。
-- 本文命令与 [../IPC-MATRIX.md](../IPC-MATRIX.md) 的建议存在命名差异，以本文（v3 提案）为准；最终命名待确认。
+- 本文命令与 [IPC 矩阵](ipc-matrix.md) 的建议存在命名差异，以本文（v3 提案）为准；最终命名待确认。
 
 ## 1. 现有 22 条命令（v2，已存在，不在本草案修改范围）
 
@@ -39,7 +39,7 @@
 ## 2. P0 缺口命令（提案）
 
 > 每条都标注状态；「建议响应」是轮廓，不是最终 DTO。本期基线按 P0 规划下列命令；
-> 它们与 [../IPC-MATRIX.md](../IPC-MATRIX.md) 第 5.2 节的产品优先级并不完全一致（矩阵把会员、目录、
+> 它们与 [IPC 矩阵](ipc-matrix.md) 第 5.2 节的产品优先级并不完全一致（矩阵把会员、目录、
 > `message_decrypt` 列为 P1，媒体组列为 P2），实际排期以评审确认为准。
 
 ### 2.1 账号与首屏
@@ -202,7 +202,7 @@ interface MembershipState {
 1. **只增不改**：v3 只新增命令、DTO 与错误码；现有 22 条命令的名称、请求/响应语义与错误码不变。
 2. **版本升级**：`CONTRACT_VERSION` 从 2 升到 3 仅在双端实现合并后执行；本草案期间保持 2，避免 `check:contracts` 与 `contract_dump` 失配。
 3. **命令目录同步**：新增前需同时更新 Rust `commands.rs`、TS `commands.ts`、`contract_dump`、`check-contracts.mjs` 与 22 → N 的目录断言。
-4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 IPC-MATRIX 5.1）。
+4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
 6. **回滚**：v3 客户端连 v2 核心时，缺失命令按 `INTERNAL` 处理并隐藏入口；不引入运行时探测式降级。
 7. **命名冻结**：本节命令名在评审通过前都可改；冻结后按 snake_case 只增不改。

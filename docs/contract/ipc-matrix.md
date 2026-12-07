@@ -1,0 +1,275 @@
+# Keel 页面 / 操作 ↔ IPC 命令矩阵
+
+> 状态：**建议 / 待确认**。本文只盘点原型暴露的 IPC 缺口，不修改 contracts，不改变 `CONTRACT_VERSION = 2`。
+> 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
+> 所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。
+
+## 0. 图例
+
+| 现状 | 含义 |
+|---|---|
+| 已有 | 22 条现有命令中存在，请求/响应 DTO 明确 |
+| 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
+| 缺失 | 原型需要，但当前命令目录没有 |
+| 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
+
+> 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准。
+> 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
+
+## 1. 现有 22 条命令
+
+来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
+
+| # | 命令 | 请求 | 响应 | 原型使用 | 备注 |
+|---|---|---|---|---|---|
+| 1 | `core_init` | `CoreInitRequest { locale, appVersion }` | `CoreInitResponse { contractVersion, vault, push }` | 启动 | 请求/响应均已定义；`locale` 由 shell 读取 OS locale，是语言唯一来源 |
+| 2 | `vault_status` | `{}` | `VaultStatus*` | 启动、设置 | 响应 DTO 存在，映射未冻结 |
+| 3 | `vault_preview_mnemonic` | `{}` | `MnemonicPreviewResponse { words }` | OB-04 | 只在创建流程调用 |
+| 4 | `vault_commit` | `VaultCommitRequest { password, confirm }` | `VaultAddressResponse { address }` | OB-04/05 | 返回地址 |
+| 5 | `vault_cancel_preview` | `{}` | `—*`（建议 `void`） | OB-04 返回 | 响应未定义 |
+| 6 | `vault_import` | `VaultImportRequest { words, password }` | `VaultAddressResponse` | OB-04b/05 | 返回地址 |
+| 7 | `vault_unlock` | `PasswordRequest { password }` | `VaultStatus*` | LK-01 | 错误统一 `AUTH_FAILED` |
+| 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别 |
+| 9 | `vault_lock` | `VaultLockRequest { reason }` | `VaultStatus*` | 手动锁定 | reason 进入 `app-locked` |
+| 10 | `vault_enable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | 需先验证密码 |
+| 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | |
+| 12 | `vault_change_password` | `VaultChangePasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
+| 13 | `vault_enable_duress` | `VaultEnableDuressRequest` | `—*`（建议 `void`） | ST-04 | 自毁密码不得与正常密码相同 |
+| 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
+| 15 | `vault_verify_pattern` | `VaultVerifyPatternRequest { pattern }` | `—*`（建议 `void` / `{ ok }`） | LK-02 | **响应类型待确认** |
+| 16 | `vault_clear_pattern` | `PasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
+| 17 | `vault_export_mnemonic` | `PasswordRequest` | `VaultExportMnemonicResponse` | ST-01/ST-04 | 导出后清 JS 状态 |
+| 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01/ST-04 | 仅主私钥 |
+| 19 | `push_status` | `{}` | `PushState` | ST-00 | 响应 DTO 存在 |
+| 20 | `push_set_enabled` | `PushSetEnabledRequest { enabled }` | `PushState*` | ST-00 | 响应映射未冻结；权限拒绝返回 `NOTIFICATION_DENIED` |
+| 21 | `settings_get` | `{}` | `Settings` | ST-00 | 当前只有 3 个字段 |
+| 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；非法锁档位返回 `INVALID_INPUT` |
+
+## 2. 页面 / 操作 → IPC
+
+> 下表中的“已有”仅表示命令常量存在；带 `*` 的响应映射仍待确认，详见表 1。所有“建议请求/响应”均为提案。
+
+### 2.1 首启
+
+| 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
+|---|---|---|---|---|
+| OB-01 接受条款 | 本地状态（可选 `settings_update` 扩展） | 待确认 | `{ patch: { termsVersion, acceptedAt } }` | 条款接受可只存本地；若服务端需记录，另议 |
+| OB-02 创建身份 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | |
+| OB-02 导入身份 | `vault_import` | 已有 | `{ words, password }` → `{ address }` | 先校验再提交 |
+| OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
+| OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
+| OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
+| 生物识别 / 图案（设置内） | `vault_enable_biometric` / `vault_set_pattern` | 已有 | `{ password }` → `VaultStatus`；`{ password, pattern }` → `void` | 首启不再出现；入口在 ST-04 |
+
+### 2.2 Chats 与会话
+
+| 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
+|---|---|---|---|---|
+| CH-00 加载会话列表 | `conversations_list` | 缺失 | `{}` → `{ conversations: ConversationSummary[] }` | 需要未读数、最后消息摘要、pending 状态 |
+| CH-00 加载请求区 | `requests_list` | 缺失 | `{}` → `{ requests: MessageRequest[] }` | 或由 `conversations_list` 一并返回；需确认 |
+| CH-00 空态 | 无 | — | — | 只显示“New chat”主操作 |
+| CH-00 错误/重试 | `conversations_list` | 缺失 | 同上；错误返回 `CommandError` | `NETWORK` 可重试，`INTERNAL` 显示编号 |
+| CH-00 离线 | 无 | — | — | 读缓存；不伪装发送成功 |
+| CH-01 接受请求 | `requests_accept` | 缺失 | `{ peer }` → `{ conversation }` | 服务端双向写关系；见 TECH 2.4.4 |
+| CH-01 拒绝请求 | `requests_reject` | 缺失 | `{ peer }` → `{ blockedAt }` | 拒绝即默认拉黑；发送方只看到通用失败 |
+| CH-01 举报请求 | `report_submit` | 缺失 | 见 3.4 | 与消息举报共用命令，target 为 `peer` |
+| CH-02 打开会话 | `conversation_get` + `messages_list` | 缺失 | `{ address }` → `ConversationDetail`；`{ address, before?, limit }` → `{ messages }` | 也可只保留 `messages_list`，由列表项带摘要 |
+| CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, serverSeq?, status }` | 首条请求也走同一命令，由服务端判定 |
+| CH-02 收到消息 | `messages_list` / `push-wake` | 缺失 | 见事件映射 | 不把内容放进推送 |
+| CH-02 确认持久化 | `messages_ack` | 缺失 | `{ ids }` → `{ acked }` | 收到并写入本地后再 ack |
+| CH-02 自动解密关闭 | `message_decrypt` | 缺失 | `{ id }` → `{ text }` | 明文只在内存 |
+| CH-02 重试未送达 | `message_retry` | 缺失 | `{ id }` → `{ status }` | 复用同一消息 id |
+| CH-02 标记已读 | `conversation_mark_read` | 缺失 | `{ address }` → `{ unread: 0 }` | ack 是送达删除，不等同已读 |
+| CH-02 附件入口（会员） | `media_pick` + `media_send` | 缺失/待确认 | 见 3.5 | 系统选择器可能属于平台层 |
+| CH-03 地址校验 | `directory_lookup` | 缺失 | `{ address }` → `{ exists, suites }` | 精确匹配；不返回相似地址 |
+| CH-03 发起会话 | `message_send` | 缺失 | 同上 | 首条只允许 text |
+| CH-04 提交举报 | `report_submit` | 缺失 | 见 3.4 | 选择分类即提交 |
+| CH-05 消息菜单 | 本地 + `message_decrypt` | 缺失 | `{ id }` → `{ text }` | Reply/Copy 本地完成 |
+| CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
+| CH-07 举报回执 | `report_submit` 响应 | 缺失 | `{ reportId, receivedAt }` | 不承诺处理结果 |
+
+### 2.3 设置
+
+| 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
+|---|---|---|---|---|
+| ST-00 读取设置 | `settings_get` | 已有 | `{}` → `Settings` | 需扩展通知预览、声音等字段（待确认）；无语言字段 |
+| ST-00 修改设置 | `settings_update` | 已有 | `{ patch }` → `Settings` | 当前仅 3 个字段 |
+| ST-00 推送状态 | `push_status` | 已有 | `{}` → `PushState` | |
+| ST-00 会员状态 | `membership_get` | 缺失 | `{}` → `MembershipState` | 见 3.6 |
+| ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
+| ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
+| ST-01 删除账号入口 | `account_delete` | 缺失 | 见 3.7 | 入口本身不需要 IPC |
+| ST-02 提交删除 | `account_delete` | 缺失 | `{ password }` → `{ taskId, acceptedAt }` | 离线不提交；先签名后本地擦除 |
+| ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 异步任务 |
+| ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
+| ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
+| ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有 | `{ password }` → `VaultStatus` | |
+| ST-04 图案设置/清除 | `vault_set_pattern` / `vault_clear_pattern` | 已有 | 见 DTO | |
+| ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
+| ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `{ unblockedAt, cooldownUntil }` | 24 小时冷却 |
+| ST-06 恢复购买 | `membership_restore` | 缺失 | `{}` → `MembershipState` | iOS StoreKit；错误需可区分 |
+| ST-06 管理订阅 | `membership_manage` | 待确认 | `{}` → `{ opened: boolean }` | 可能属于平台适配器，不是 core IPC |
+| ST-07 帮助与举报 | 无（系统邮件/浏览器） | — | — | 邮箱/URL 待运营配置 |
+| ST-08 关于 | `core_init` 已带版本 | 已有 | — | 产品边界文案本地内置 |
+| ST-09 演示模式 | 无（仅演示包） | — | — | 不进生产 IPC；原型本地状态 |
+
+### 2.4 锁与推送
+
+| 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
+|---|---|---|---|---|
+| LK-01 密码解锁 | `vault_unlock` | 已有 | `{ password }` → `VaultStatus` | 错误统一文案 |
+| LK-01 生物识别解锁 | `vault_unlock_biometric` | 已有 | `{}` → `VaultStatus` | 失败回退密码 |
+| LK-01 锁状态 | `vault_status` | 已有 | `{}` → `VaultStatus` | |
+| LK-02 图案解锁 | `vault_verify_pattern` | 已有·待确认 | `{ pattern }` → `void`/`{ ok }` | 响应类型待定 |
+| 手动锁定 | `vault_lock` | 已有 | `{ reason: "manual" }` → `VaultStatus` | 触发 `app-locked` |
+| 推送开关 | `push_set_enabled` | 已有 | `{ enabled }` → `PushState` | |
+
+## 3. 建议新增命令（原型暴露的缺口）
+
+> 命名与 DTO 只是建议；新增前需架构评审、双端同步、升级 `CONTRACT_VERSION`，并补 `check:contracts` 的 payload 校验。
+
+### 3.1 会话与消息
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `conversations_list` | `{}` | `{ conversations: ConversationSummary[] }` | 缺失 | 含未读、最后消息摘要、`pending`/`blocked` 状态 |
+| `conversation_get` | `{ address }` | `ConversationDetail` | 待确认 | 若列表已带详情可省略 |
+| `conversation_mark_read` | `{ address }` | `{ unread: 0 }` | 缺失 | 与 `messages_ack` 区分 |
+| `messages_list` | `{ address, before?, limit }` | `{ messages: Message[], hasMore }` | 缺失 | 按 `server_seq` 排序 |
+| `message_send` | `{ to, clientId, kind: "text", text }` | `{ id, serverSeq?, status }` | 缺失 | 首条请求同命令；重试复用 `id` |
+| `message_retry` | `{ id }` | `{ status }` | 缺失 | 不自动重发 |
+| `messages_ack` | `{ ids }` | `{ acked }` | 缺失 | 持久化后 ack |
+| `message_decrypt` | `{ id }` | `{ text }` | 缺失 | 自动解密关闭时使用 |
+
+建议 DTO 字段：
+
+```ts
+type ConversationSummary = {
+  address: string;
+  unread: number;
+  lastMessageAt: number;
+  lastPreview: string | null; // 仅本地解密后的摘要；不落盘
+  relation: "none" | "requested" | "accepted" | "rejected" | "blocked";
+  lastMessageStatus?: "sending" | "delivered" | "expired" | "failed";
+};
+
+type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
+```
+
+### 3.2 消息请求
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `requests_list` | `{}` | `{ requests: MessageRequest[] }` | 缺失 | 含过滤命中标记 |
+| `requests_accept` | `{ peer }` | `{ conversation: ConversationSummary }` | 缺失 | 服务端双向写关系 |
+| `requests_reject` | `{ peer }` | `{ blockedAt }` | 缺失 | 拒绝即拉黑 |
+
+### 3.3 拉黑
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `blocks_list` | `{}` | `{ blocks: BlockedAddress[] }` | 缺失 | 黑名单页 |
+| `block_add` | `{ address }` | `{ blockedAt }` | 缺失 | 会话菜单 |
+| `block_remove` | `{ address }` | `{ unblockedAt, cooldownUntil }` | 缺失 | 24 小时冷却由服务端执行 |
+
+### 3.4 举报
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | 缺失 | 分类 `spam`/`harassment`/`csam`/`other`；默认不附明文 |
+| `report_status` | `{ reportId }` | `{ state: "received" \| "handled" }` | 待确认 | UI 只展示受理回执，是否查询待产品确认 |
+
+### 3.5 媒体
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `media_pick` | `{ kind: "image" \| "voice" \| "video" \| "file" }` | `{ handle }` | 待确认 | 系统选择器属于平台层，可能不进 CoreClient |
+| `media_send` | `{ to, handle, caption?, clientId }` | `{ id, status }` | 缺失 | 非会员返回 `MEMBERSHIP_REQUIRED` |
+| `media_download` | `{ messageId }` | `{ path }` 或进度事件 | 待确认 | 进度需要事件或 channel，当前契约没有 |
+| `media_ack` | `{ messageId }` | `{}` | 缺失 | 下载并持久化后 ack |
+
+### 3.6 会员
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `membership_get` | `{}` | `{ active, until, tier, source }` | 缺失 | 服务端 entitlement 为准 |
+| `membership_restore` | `{}` | 同上，或 `{ restored: false }` | 缺失 | iOS StoreKit；需区分“无可恢复项/网络错误” |
+| `membership_manage` | `{}` | `{ opened: boolean }` | 待确认 | 打开系统订阅页/网页，可能属于 PlatformAdapter |
+
+### 3.7 账号
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `account_delete` | `{ password }` | `{ taskId, acceptedAt }` | 缺失 | 验证密码 → 签名提交 → 返回 task id；离线不提交 |
+| `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed"; step?: string }` | 缺失 | 本地擦除在受理后执行 |
+
+### 3.8 目录与设置扩展
+
+| 建议 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `directory_lookup` | `{ address }` | `{ exists: boolean; suites: number[] }` | 缺失 | 精确匹配；不返回相似地址 |
+| `settings_update` 扩展 | `{ patch: { notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；需契约评审 |
+| 条款接受 | 本地存储或 `settings_update` 扩展 | — | 待确认 | 版本化；是否上报服务端待法务/产品确认 |
+
+## 4. 4 个 UI 事件 → 页面状态
+
+| 事件 | payload | 页面 | UI 行为 | 后续 IPC |
+|---|---|---|---|---|
+| `push-wake` | `{}` | CH-00 / CH-02 | 显示“Checking for messages…”；不展示内容、发件人、类型、条数 | `conversations_list` / `messages_list`；完成后清除提示 |
+| `bio-invalidated` | `{ code: "BIOMETRIC_KEY_INVALIDATED" }` | LK-01 / ST-04 | 强制密码解锁；提示“生物识别已失效，请重新登记”；不静默降级 | `vault_unlock`（密码）；`vault_enable_biometric` 重新登记 |
+| `app-locked` | `{ reason: "manual"\|"timeout"\|"background"\|"screenLock" }` | LK-01 | 全屏硬锁；清 UI 明文；显示通用原因，不泄露内容 | `vault_unlock` / `vault_unlock_biometric` |
+| `soft-locked` | `{}` | LK-02 | 图案遮罩；清 UI 明文；不 zeroize 内存密钥 | `vault_verify_pattern` |
+
+事件约束：
+
+- 事件 payload 不得包含消息内容、发件人、完整地址、token、密钥。
+- `push-wake` 不能直接携带新消息；必须由 UI 主动拉取。
+- `app-locked` / `soft-locked` 是锁状态的唯一事件来源；UI 不自行合成。
+- `bio-invalidated` 不是锁事件；是否同时触发硬锁由 `VaultStatus` 与产品策略决定（待确认）。
+
+## 5. 契约影响与建议顺序
+
+### 5.1 影响
+
+- 本文不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 保持 2。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、22 → N 的目录校验。
+- 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
+- 平台能力（媒体选择器、StoreKit 管理页、系统通知权限）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
+
+### 5.2 建议优先级
+
+| 优先级 | 命令组 | 理由 |
+|---|---|---|
+| P0 | `conversations_list`、`messages_list`、`message_send`、`messages_ack` | 没有这些就没有可用的聊天闭环 |
+| P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
+| P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v) |
+| P1 | `membership_get/restore` | 会员与审核付费墙 |
+| P1 | `directory_lookup`、`message_decrypt`、`message_retry` | 添加联系人与离线体验 |
+| P2 | 媒体组、`conversation_mark_read` | 阶段一后续 |
+| 待架构确认 | `membership_manage`、`media_pick`、`media_download` 进度 | 可能属于平台层或需要事件/channel |
+
+## 6. 待确认
+
+| 编号 | 事项 | 影响 |
+|---|---|---|
+| I1 | `requests_list` 是否并入 `conversations_list` | 决定首屏一次调用还是两次 |
+| I2 | `conversation_get` 是否必要 | 列表已带摘要时可省略 |
+| I3 | `vault_verify_pattern` 的响应类型 | `void` 还是 `{ ok }`；错误码如何区分退避 |
+| I4 | 删除账号是否允许离线排队 | 影响命令是否需要本地队列 |
+| I5 | `membership_manage` / `media_pick` 是否进 CoreClient | 架构分层 |
+| I6 | 媒体下载进度用事件还是 channel | 当前 4 个 UI 事件不够 |
+| I7 | 通知预览/声音是否扩展 `settings_update` | 避免命令膨胀；语言不在此列，走 `core_init.locale` |
+| I8 | 举报状态是否可查询 | 影响 `report_status` |
+| I9 | `message_send` 是否统一承载文字与媒体 | 影响 DTO 复杂度 |
+| I10 | ack 与已读是否合并 | 影响未读数与隐私 |
+
+## 7. 交付状态
+
+| 产出 | 状态 | 说明 |
+|---|---|---|
+| 本文档（IPC 矩阵） | 建议 / 待确认 | 未改 contracts |
+| 现有 22 条命令盘点 | 已完成（文档） | 以当前 TS 契约为准 |
+| 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
+| 事件映射 | 建议 | 与现有 4 个事件一致 |
+| contracts 修改 | 未开始 | 本轮明确不做 |

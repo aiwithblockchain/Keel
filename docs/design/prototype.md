@@ -1,0 +1,266 @@
+# Keel 操作原型与页面流转
+
+> 状态：**原型 / 未开始**。本文只验证操作过程——页面流转、点击数、状态分支——不是高保真视觉稿，也不代表已实现。
+> 交互基线见 [交互设计](ui.md)，配色见 [品牌](brand.md)，产品需求见 [产品需求](../product/requirements.md)。
+> 可交互文件：[`prototype/index.html`](../../prototype/index.html)（自包含、无构建、无依赖、不联网）。
+
+## 1. 目的与范围
+
+本文回答四个问题：
+
+1. 用户从任意入口到完成关键任务，要经过哪些页面、几次点击。
+2. 每个页面在空、加载、错误、离线、硬锁、软锁下分别是什么状态。
+3. 哪些分支已经由产品确认，哪些仍待产品/法务/运营确认。
+4. 原型暴露了哪些 IPC 命令缺口，供后续契约评审，不在本轮修改 contracts。
+
+不在本文范围：视觉精修、动效、真实加密、网络请求、推送到达、真实商店计费、真实举报后台。
+
+## 2. 页面清单
+
+页面 ID 用于原型与 IPC 矩阵互相引用。所有页面均为 **未开始**。
+
+| ID | 页面 | 目的 | 入口 | 出口 | 主要状态 |
+|---|---|---|---|---|---|
+| OB-01 | Terms | 展示并接受 ToS/Privacy/Community Guidelines | 首次启动；Restart demo | 勾选 + Continue → OB-02 | 未勾选不可继续；链接可打开 |
+| OB-02 | Create or Import | 选择创建或导入身份 | OB-01 | Create → OB-03；Import → OB-03b | 二选一 |
+| OB-03 | Mnemonic | 展示 12 词并抄写确认 | OB-02 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看 |
+| OB-03b | Import | 输入/粘贴助记词 | OB-02 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
+| OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 长度不足、两次不一致 |
+| OB-05 | Done | 首启完成 | OB-04 | Start → CH-00 | 无；生物识别/图案提示去设置中开启 |
+| CH-00 | Chats | 会话列表 + 消息请求入口 | 首启完成；底部 tab | 会话 → CH-02；请求 → CH-01；New → CH-03 | loading / empty / ready / error / offline |
+| CH-01 | Message requests | 处理陌生请求 | CH-00 请求区 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
+| CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-05；举报 → CH-04 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 |
+| CH-03 | New contact | 输入、粘贴或扫码地址 | New tab；CH-00 空态 | Start chat → CH-02 | 空 / 校验错误 / 有效 |
+| CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
+| CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
+| CH-06 | Block confirm | 确认拉黑 | CH-02 顶部菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
+| CH-07 | Report receipt | 展示举报编号与受理时间 | CH-04 提交成功 | 关闭 → 原页 | 成功 / 失败重试 |
+| ST-00 | Settings | 账号块 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
+| ST-01 | Account | 地址、复制、二维码、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 正常 |
+| ST-02 | Delete account | 密码、后果确认、提交 | ST-01 | 确认 → ST-03 | 离线不可提交；密码错误 |
+| ST-03 | Delete progress | 服务端任务与本地擦除进度 | ST-02 | 完成 → OB-01 | 进行中 / 失败重试 |
+| ST-04 | Security & Privacy | 锁、生物识别、自毁、黑名单、导出 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 |
+| ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
+| ST-06 | Membership | 会员状态、恢复购买、管理订阅 | ST-00 | 系统订阅页/网页；返回 | 有效 / 过期 / 恢复失败 |
+| ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
+| ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
+| ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
+| LK-01 | Hard lock | 密码/生物识别解锁 | 到期、锁屏、手动、进程死亡、`app-locked` | 解锁 → 原页 | 密码错误 / 退避 / 生物识别失效 |
+| LK-02 | Soft lock | 图案解锁 | 后台满 2 分钟、`soft-locked` | 图案正确 → 原页 | 图案错误；Use password 待确认 |
+
+## 3. 状态矩阵
+
+| 状态 | 触发 | 可见表现 | 可做 | 不可做 |
+|---|---|---|---|---|
+| loading | `core_init` / 列表拉取中 | 骨架屏 + “Loading…” | 返回、取消 | 重复提交、发送 |
+| empty | 无会话 / 无请求 / 无黑名单 | 空态说明 + 唯一主操作 | 新建、返回 | 其他隐藏入口 |
+| error | IPC 返回 `INTERNAL` / `NETWORK` | 错误条 + Retry + 错误编号 | Retry、返回 | 伪装成功 |
+| offline | 网络断开 | 顶部 Offline 条 | 阅读缓存、编辑草稿、设置、锁定 | 发送、删除账号、举报提交 |
+| hard lock | 到期/锁屏/手动/进程死亡 | 全屏 LK-01 | 密码/生物识别解锁 | 查看消息、进入设置 |
+| soft lock | 后台 ≥2 分钟 | 图案遮罩 LK-02 | 图案解锁 | 查看摘要、切 tab |
+| request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
+| membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
+| non-member | 无有效会员 | 附件入口提示会员限制 | 读、发文字、接收媒体 | 发媒体、打开选择器 |
+| delete in progress | 服务端任务已受理 | 进度页 + task id | 查看进度 | 取消服务端删除 |
+
+## 4. 关键流程
+
+### 4.1 首启 5 步
+
+```mermaid
+flowchart TD
+  A[OB-01 Terms] -->|接受勾选 + Continue| B[OB-02 Create or Import]
+  B -->|Create| C[OB-03 Mnemonic 12 词]
+  B -->|Import| I[OB-03b 输入/粘贴助记词]
+  C --> D[随机 3 个位置校验]
+  D -->|通过| E[OB-04 本地密码]
+  I -->|校验通过| E
+  E --> F[OB-05 Done]
+  F -->|Start| CH[CH-00 Chats]
+```
+
+- 点击预算：约 10–12 次交互（不含输入文字与系统权限弹窗）。
+- 不可跳过：条款、助记词（创建分支）、密码。
+- 生物识别与图案不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启。
+- 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core；Done 页只展示当前系统语言。
+- 导入分支不展示助记词抄写，直接进入密码。
+
+### 4.2 添加联系人并发第一条消息
+
+```mermaid
+flowchart TD
+  CH[CH-00 Chats] -->|New tab / New chat| N[CH-03 New contact]
+  N -->|Paste| V{地址校验}
+  N -->|Scan| V
+  N -->|手动输入| V
+  V -->|失败| ERR[行内错误；Start chat 禁用]
+  V -->|通过| S[Start chat]
+  S --> C[CH-02 Chat：请求待接受]
+  C -->|输入文字 + Send| SENT[消息已发；输入区禁用]
+  SENT -->|返回| CH2[CH-00：会话带 Pending 标记]
+  SENT -->|对方接受| OK[正常会话；输入区恢复]
+```
+
+- 点击预算：扫码 4 次点击 + 1 次手势 + 输入；粘贴 4 次点击 + 输入；手动输入 3 次点击 + 输入。
+- 首条只允许纯文字；附件按钮在请求接受前禁用。
+- 发送方不能继续发第二条；不提供取消请求（**待产品确认**）。
+- 对方接受后不要求发送方再确认。
+
+### 4.3 陌生请求 → 接受 / 拒绝 / 举报
+
+```mermaid
+flowchart TD
+  CH[CH-00 Chats] --> R[CH-01 Message requests]
+  R -->|Accept| A[会话进入 Chats → CH-02]
+  R -->|Reject| RC{Reject and block?}
+  RC -->|确认| B[请求删除；加入黑名单]
+  RC -->|取消| R
+  R -->|Report| RS[CH-04 举报表单]
+  RS -->|选择分类| RR[CH-07 回执]
+  R -->|命中本地过滤| F[折叠：Possible spam or harassment]
+  F -->|Show| R
+  F -->|Report| RS
+  F -->|Block| RC
+```
+
+- 点击预算：接受 2（仅接受）/ 3（接受并回复）；拒绝 3；举报 3。
+- 拒绝即默认拉黑；解除后 24 小时冷却。
+- 过滤只对消息请求生效；已接受会话依赖举报/拉黑（覆盖范围 **待法务/审核确认**）。
+
+### 4.4 会话内举报（≤3 次点击）与拉黑/解除
+
+```mermaid
+flowchart TD
+  C[CH-02 Chat] -->|长按/右键消息| M[CH-05 Message menu]
+  M -->|Report| RS[CH-04 举报表单]
+  RS -->|切换附带明文 可选| RS
+  RS -->|选择分类即提交| RR[CH-07 回执]
+  C -->|顶部菜单| H[会话菜单]
+  H -->|Block| BC{确认 Block?}
+  BC -->|确认| BL[会话隐藏；加入黑名单]
+  BC -->|取消| C
+  S[ST-00 Settings] --> SEC[ST-04 Security & Privacy]
+  SEC --> BLK[ST-05 Blocked accounts]
+  BLK -->|Unblock| UB[移除；Toast 说明 24h 冷却]
+```
+
+- 举报：打开会话（1）→ 长按消息（手势）→ Report（1）→ 选择分类（1）= **3 次点击 + 1 次长按**；附带明文为 4 次点击。
+- 分类即提交，不额外确认；若产品要求二次确认，消息级变为 4 次点击（**待产品确认**）。
+- 拉黑：打开会话（1）→ 顶部菜单（1）→ Block（1）→ 确认（1）= 4 次点击。
+- 解除：Settings（1）→ Security & Privacy（1）→ Blocked accounts（1）→ Unblock（1）= 4 次点击。
+
+### 4.5 删除账号
+
+```mermaid
+flowchart TD
+  S[ST-00 Settings] --> A[ST-01 Account]
+  A --> D[ST-02 Delete account]
+  D -->|输入密码 + 勾选理解 + Delete| C{确认 Delete?}
+  C -->|取消| D
+  C -->|确认| ON{在线?}
+  ON -->|否| OFF[错误：需联网；不本地擦除]
+  ON -->|是| SIG[通信钥匙签名并提交]
+  SIG -->|失败| ERR[提示重试；不本地擦除]
+  SIG -->|提交成功 + task id| W[立即本地擦除]
+  W --> P[ST-03 Delete progress]
+  P -->|服务端完成| O[OB-01 onboarding]
+```
+
+- 点击预算：Settings（1）→ Account（1）→ Delete account（1）→ 勾选（1）→ Delete（1）→ 确认（1）= **6 次点击 + 密码**。
+- 顺序：验证密码 → 签名提交并返回 task id → 立即本地擦除 → 服务端异步删除；进度页展示 task id 与后台状态。
+- 离线不允许提交；不做“仅本地擦除”冒充完成。是否允许离线排队 **待产品确认**。
+- 与自毁口令严格区分：自毁静默、仅本地；账号删除显式、含服务端。
+
+### 4.6 会员 → 恢复购买 / 管理订阅
+
+```mermaid
+flowchart TD
+  S[ST-00 Settings] --> M[ST-06 Membership]
+  M -->|Restore purchases| R{结果}
+  R -->|找到| OK[显示有效期]
+  R -->|没有可恢复项| NONE[明确说明]
+  R -->|网络/商店错误| ERR[错误 + Retry]
+  M -->|Manage subscription iOS| SYS[系统订阅页]
+  M -->|Manage on web 其他端| WEB[外部浏览器]
+```
+
+- 点击预算：Settings（1）→ Membership（1）→ Restore/Manage（1）= 3 次点击。
+- iOS 只用 StoreKit，不显示站外购买链接；其他端显示网页入口。
+- 恢复失败、无可恢复项、网络错误都不得伪装成功。
+
+### 4.7 审核演示模式
+
+```mermaid
+flowchart TD
+  B[演示包启动] --> D[顶部 / Settings 显示 DEMO]
+  D --> CH[CH-00 示例会话]
+  S[ST-00 Settings] --> A[ST-08 About]
+  A --> DM[ST-09 Demo mode]
+  DM -->|Restart demo| O[OB-01]
+  DM -->|Reset demo data| CH
+  DM -->|说明| NOTE[示例身份、仅本地、可重置]
+```
+
+- 演示标识必须可见；不设置只有审核员能触发的隐藏功能（App Store 2.3.1）。
+- 审核笔记需解释 E2E、服务端不可读、举报需主动附明文、拉黑 24 小时冷却。
+- 演示数据不含真实地址、消息、密钥或令牌。
+
+## 5. 点击预算汇总
+
+| 任务 | 起点 | 点击/手势 | 备注 |
+|---|---|---|---|
+| 首启完成 | 冷启动 | 约 10–12 次交互 | 不含输入与系统弹窗 |
+| 扫码添加并发首条 | Chats | 4 点击 + 1 手势 + 输入 | New → Scan → Start → Send |
+| 粘贴添加并发首条 | Chats | 4 点击 + 输入 | |
+| 手动输入并发首条 | Chats | 3 点击 + 输入 | |
+| 接受请求 | Chats | 2–3 点击 | 仅接受 / 接受并回复 |
+| 拒绝请求 | Chats | 3 点击 | 含确认 |
+| 举报请求 | Chats | 3 点击 | 分类即提交 |
+| 会话内举报消息 | 会话 | 3 点击 + 长按 | 附带明文为 4 点击 |
+| 拉黑 | 会话 | 4 点击 | |
+| 解除拉黑 | Chats | 4 点击 | 设置路径 |
+| 删除账号 | Chats | 6 点击 + 密码 | 离线不可提交 |
+| 恢复购买 | Chats | 3 点击 | iOS StoreKit |
+| 管理订阅 | Chats | 3 点击 | iOS 系统页 / 其他端网页 |
+
+## 6. 原型运行说明
+
+1. 直接用浏览器打开 [`prototype/index.html`](../../prototype/index.html)；不需要安装、构建或启动服务。
+2. 页面不发起任何网络请求，不读取真实剪贴板，不生成真实密钥；所有地址、消息、助记词均为假数据。
+3. 默认进入演示流程；顶部固定显示 **PROTOTYPE — 非生产**，并带 **DEMO** 标识。
+4. 桌面端左侧栏是原型控制器；移动端点击顶部 **PROTO** 打开控制器。
+5. 控制器可切换：首启、Chats（空/加载/错误）、消息请求、举报、拉黑、删除账号、会员、硬锁、软锁、离线；并可模拟“请求已接受”，验证输入区与附件恢复。
+6. **Reset demo** 恢复初始假数据并回到首启，用于重复验证。
+7. 移动端手机框 390×844；桌面端同页显示左侧栏，不改变页面层级。
+
+## 7. 待产品确认
+
+| 编号 | 事项 | 当前原型处理 |
+|---|---|---|
+| P1 | 年龄分级 17+ 或 18+；是否首启年龄自述 | 文案写“17+ 或 18+” |
+| P2 | 图案是否保留为可选解锁方式 | 不进首启；设置中可设置，标 TBD |
+| P3 | 举报是否要二次确认 | 分类即提交，保持 3 次点击 |
+| P4 | 删除账号是否允许离线排队 | 离线禁止提交 |
+| P5 | 首条请求是否允许取消 | 不提供取消 |
+| P6 | 自动解密默认值 | 设置页显示 On，标 TBD |
+| P7 | 通知权限请求时机 | 首次进入会话后，标 TBD |
+| P8 | 昵称/头像是否做 | 首期不做，仅地址 |
+| P9 | 演示模式是否进正式包 | 仅演示包可见 |
+| P10 | 已接受会话是否也要本地过滤 | 当前只过滤消息请求 |
+
+## 8. 与现有文档的关系
+
+- 操作原则、返回规则、点击口径以 [交互设计](ui.md) 为准；如有冲突，以交互设计为准并回改本文。
+- 配色只使用 [品牌](brand.md) 的 4 个主色；Brass 只用于会员状态。
+- 页面暴露的 IPC 缺口与建议见 [IPC 矩阵](../contract/ipc-matrix.md)；本文不修改 contracts。
+- 合规状态、账号删除、举报与会员要求见 [产品需求](../product/requirements.md) 第 10 节与 [技术要求](../tech/requirements.md) 2.5。
+
+## 9. 交付状态
+
+| 产出 | 状态 | 说明 |
+|---|---|---|
+| 本文档（页面与流程） | 原型 / 未开始 | 仅操作验证，不代表实现 |
+| `prototype/index.html` | 原型 / 未开始 | 自包含假数据，可点击 |
+| 页面清单与状态矩阵 | 原型 / 未开始 | 待产品/法务确认项已标注 |
+| 点击预算 | 原型 / 未开始 | 以交互设计口径计 |
+| IPC 缺口 | 待确认 | 见 IPC 矩阵，未改 contracts |
