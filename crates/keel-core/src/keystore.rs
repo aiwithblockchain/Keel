@@ -16,6 +16,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::keys::{self, DeriveError, KeyPair};
 use crate::mnemonic::{Mnemonic, MnemonicError};
 
+pub use keel_contracts::MIN_PASSWORD_CHARS;
+
 pub const KEYSTORE_VERSION: u64 = 1;
 pub const KDF_VERSION: u64 = 1;
 pub const KDF_M_COST_KIB: u32 = 65_536;
@@ -25,7 +27,6 @@ pub const KDF_T_COST: u32 = 3;
 pub const KDF_MAX_T_COST: u32 = 10;
 pub const KDF_P_COST: u32 = 1;
 pub const KDF_MAX_P_COST: u32 = 4;
-pub const MIN_PASSWORD_CHARS: usize = 8;
 
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;

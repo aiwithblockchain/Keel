@@ -9,6 +9,7 @@
 - 所有响应失败时统一返回 `CommandError { code, message?, retryAfterMs? }`。
 - 本文命令与 [IPC 矩阵](ipc-matrix.md) 的建议存在命名差异，以本文（v3 提案）为准；最终命名待确认。
 - 产品决策（阶段二 MLS、7 天离线密文、不提供服务端备份/恢复、美国运营主体）以 [产品需求](../product/requirements.md) 与 [技术要求](../tech/requirements.md) 为准；本文不重复。
+- 最小密码长度为 8 个 Unicode scalar value，属于命令边界的契约语义：短于该值 core 返回 `INVALID_INPUT`。`crates/keel-contracts` 与 `@keel/contracts` 各自只有这一处定义（两端手工同步，值必须一致）；不升 `CONTRACT_VERSION`。
 
 ## 1. 现有 22 条命令（v2；v3 删除 #14–16 三条图案命令）
 

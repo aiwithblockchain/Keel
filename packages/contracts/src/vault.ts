@@ -1,3 +1,6 @@
+/** Minimum password length, counted in Unicode code points. */
+export const MIN_PASSWORD_CHARS = 8;
+
 export type VaultState = "uninitialized" | "locked" | "unlocked";
 export type BiometricAvailability = "unsupported" | "notEnrolled" | "available";
 export type VaultLockReason = "manual" | "timeout" | "background" | "screenLock";

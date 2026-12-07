@@ -18,6 +18,8 @@ pub mod push;
 pub mod settings;
 pub mod vault;
 
+pub use vault::MIN_PASSWORD_CHARS;
+
 pub const CONTRACT_VERSION: u32 = 3;
 
 #[cfg(test)]
