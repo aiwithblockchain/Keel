@@ -3,7 +3,8 @@ use keel_contracts::error::CommandError;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
-    VaultImportRequest, VaultLockReason, VaultStatus,
+    VaultImportRequest, VaultLockReason, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
 use tauri::State;
 
@@ -29,6 +30,14 @@ pub fn vault_preview_mnemonic(
 pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandError> {
     state.cancel_preview();
     Ok(())
+}
+
+#[tauri::command]
+pub fn vault_validate_mnemonic(
+    state: State<'_, CoreState>,
+    words: Vec<String>,
+) -> Result<VaultValidateMnemonicResponse, CommandError> {
+    state.validate_mnemonic(VaultValidateMnemonicRequest { words })
 }
 
 #[tauri::command]

@@ -69,6 +69,9 @@ export interface Strings {
       label: string;
       placeholder: string;
       invalid: string;
+      invalidPhrase: string;
+      wordList: string;
+      checksum: string;
     };
     previewFailed: string;
     password: {
@@ -177,6 +180,12 @@ const en: Strings = {
       label: "Recovery phrase",
       placeholder: "anchor brisket candle …",
       invalid: "Enter 12, 15, 18, 21 or 24 words.",
+      invalidPhrase:
+        "That recovery phrase is invalid. Check the word spelling and order.",
+      wordList:
+        "Some words aren’t in the recovery phrase list. Check the spelling.",
+      checksum:
+        "The recovery phrase didn’t check out. Check the word order.",
     },
     previewFailed: "Couldn’t show your recovery phrase. Try again.",
     password: {
@@ -294,6 +303,9 @@ const zhHans: Strings = {
       label: "恢复短语",
       placeholder: "anchor brisket candle …",
       invalid: "请输入 12、15、18、21 或 24 个词。",
+      invalidPhrase: "恢复短语无效，请检查单词拼写和顺序。",
+      wordList: "有词不在恢复短语词表中，请检查拼写。",
+      checksum: "恢复短语校验失败，请检查单词顺序。",
     },
     previewFailed: "无法显示恢复短语，请重试。",
     password: {

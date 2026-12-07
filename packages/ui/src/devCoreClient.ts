@@ -11,6 +11,8 @@ import {
   type VaultImportRequest,
   type VaultLockReason,
   type VaultStatus,
+  type VaultValidateMnemonicRequest,
+  type VaultValidateMnemonicResponse,
 } from "@keel/contracts";
 
 import type { VaultCoreClient } from "./types.ts";
@@ -177,6 +179,20 @@ export function createDevCoreClient(): DevCoreClient {
       initialized = true;
       unlocked = true;
       return { address: FAKE_ADDRESS };
+    },
+
+    async vaultValidateMnemonic(
+      request: VaultValidateMnemonicRequest,
+    ): Promise<VaultValidateMnemonicResponse> {
+      // The device core owns the BIP-39 word list and checksum; the dev client
+      // only mirrors the three failure classes the UI needs to render.
+      if (![12, 15, 18, 21, 24].includes(request.words.length)) {
+        return { reason: "wordCount" };
+      }
+      if (request.words.some((word) => !/^[a-z]+$/.test(word.trim().toLowerCase()))) {
+        return { reason: "wordList" };
+      }
+      return { reason: "ok" };
     },
 
     async vaultUnlock(password) {

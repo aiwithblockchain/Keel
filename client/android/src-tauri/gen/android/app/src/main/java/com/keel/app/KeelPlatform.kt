@@ -7,10 +7,14 @@ import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.view.View
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.fragment.app.FragmentActivity
 import java.lang.ref.WeakReference
 import java.security.KeyStore
@@ -57,6 +61,22 @@ object KeelPlatform {
     @JvmStatic
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)
+        // Edge-to-edge does not resize the window for the keyboard, so the
+        // WebView would keep its full-height viewport and Chrome would pan the
+        // visual viewport, pushing the screen header off-screen. Shrink the
+        // content area by the IME inset instead.
+        val content = activity.findViewById<View>(android.R.id.content)
+        if (content != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+                val imeBottom =
+                    insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                if (view.paddingBottom != imeBottom) {
+                    view.updatePadding(bottom = imeBottom)
+                }
+                insets
+            }
+            ViewCompat.requestApplyInsets(content)
+        }
     }
 
     @JvmStatic

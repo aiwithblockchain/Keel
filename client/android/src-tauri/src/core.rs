@@ -13,6 +13,7 @@ use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
     VaultCommitRequest, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
+    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_contracts::CONTRACT_VERSION;
 use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
@@ -175,6 +176,10 @@ struct CoreInner {
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
+    /// Secure-screen reasons. The flag stays on while either holds, so
+    /// finishing a preview must not release the flag for a locked vault.
+    preview_secure: AtomicBool,
+    locked_secure: AtomicBool,
     /// Serializes commit/import so the existence check and publish are atomic.
     create: Mutex<()>,
     background_at_ms: Mutex<Option<u64>>,
@@ -206,6 +211,8 @@ impl CoreState {
                 vault: Mutex::new(LoadedVault::Unloaded),
                 preview: Mutex::new(None),
                 secure: AtomicBool::new(false),
+                preview_secure: AtomicBool::new(false),
+                locked_secure: AtomicBool::new(false),
                 create: Mutex::new(()),
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
@@ -271,7 +278,7 @@ impl CoreState {
             // background event can never leave a stored preview with the
             // secure flag off.
             let mut preview = lock(&self.inner.preview);
-            self.inner.engage_secure();
+            self.inner.engage_preview_secure();
             *preview = Some(Zeroizing::new(words.clone()));
         }
         Ok(MnemonicPreviewResponse { words })
@@ -280,6 +287,14 @@ impl CoreState {
     /// Idempotent: clears the stored words (zeroizing them) and drops FLAG_SECURE.
     pub fn cancel_preview(&self) {
         self.inner.clear_preview();
+    }
+
+    /// Read-only phrase check for the import page; never touches the vault.
+    pub fn validate_mnemonic(
+        &self,
+        request: VaultValidateMnemonicRequest,
+    ) -> Result<VaultValidateMnemonicResponse, CommandError> {
+        self.inner.validate_mnemonic(&request)
     }
 
     pub async fn commit(
@@ -342,9 +357,11 @@ impl CoreInner {
                 let _ = std::fs::remove_file(&path);
             }
         }
+        let vault = self.vault_status()?;
+        self.set_locked_secure(matches!(vault.state, VaultState::Locked));
         Ok(CoreInitResponse {
             contract_version: CONTRACT_VERSION,
-            vault: self.vault_status()?,
+            vault,
             push: self.push_state(),
         })
     }
@@ -478,6 +495,7 @@ impl CoreInner {
             }
         }
         *lock(&self.vault) = LoadedVault::Ready(Box::new(vault));
+        self.set_locked_secure(false);
         self.clear_preview();
         Ok(VaultAddressResponse { address })
     }
@@ -507,6 +525,7 @@ impl CoreInner {
         match outcome {
             UnlockOutcome::Unlocked => {
                 self.soft_locked.store(false, Ordering::SeqCst);
+                self.set_locked_secure(false);
                 Ok(())
             }
             UnlockOutcome::InvalidPassword => Err(CommandError::new(ErrorCode::AuthFailed)),
@@ -519,7 +538,7 @@ impl CoreInner {
                     *slot = LoadedVault::Absent;
                 }
                 self.clear_preview();
-                let _ = tauri::async_runtime::block_on(BiometricVault::delete(&*self.platform));
+                self.set_locked_secure(false);
                 if !wipe_keystore_file(&path) {
                     // Fail closed: a wipe that leaves a loadable keystore behind
                     // must never fall back to the normal password.
@@ -552,7 +571,9 @@ impl CoreInner {
         if was_unlocked {
             self.emit_app_locked(reason);
         }
-        self.vault_status()
+        let status = self.vault_status()?;
+        self.set_locked_secure(matches!(status.state, VaultState::Locked));
+        Ok(status)
     }
 
     fn apply_resume(&self, elapsed_ms: u64) {
@@ -575,16 +596,44 @@ impl CoreInner {
         matches!(&*slot, LoadedVault::Ready(vault) if !vault.is_locked())
     }
 
-    /// Turns on FLAG_SECURE once. Callers hold the preview lock.
-    fn engage_secure(&self) {
-        if !self.secure.swap(true, Ordering::SeqCst) {
-            SecureScreen::set_secure(&*self.platform, true);
-        }
+    /// Mirrors the shared session's classification: user mistakes are a
+    /// `reason`, never a command error, and the words are never echoed.
+    fn validate_mnemonic(
+        &self,
+        request: &VaultValidateMnemonicRequest,
+    ) -> Result<VaultValidateMnemonicResponse, CommandError> {
+        let reason =
+            keel_core::classify_recovery_phrase(&request.words).map_err(|_| error::internal())?;
+        Ok(VaultValidateMnemonicResponse { reason })
     }
 
-    /// Turns FLAG_SECURE off only if this core engaged it.
-    fn release_secure(&self) {
-        if self.secure.swap(false, Ordering::SeqCst) {
+    /// Turns on FLAG_SECURE once. Callers hold the preview lock.
+    fn engage_preview_secure(&self) {
+        self.preview_secure.store(true, Ordering::SeqCst);
+        self.sync_secure();
+    }
+
+    /// Drops the preview reason; the lock reason still holds the flag.
+    fn release_preview_secure(&self) {
+        self.preview_secure.store(false, Ordering::SeqCst);
+        self.sync_secure();
+    }
+
+    fn set_locked_secure(&self, locked: bool) {
+        self.locked_secure.store(locked, Ordering::SeqCst);
+        self.sync_secure();
+    }
+
+    /// FLAG_SECURE is on while any reason holds; only this core ever clears
+    /// the flag it set.
+    fn sync_secure(&self) {
+        let want =
+            self.preview_secure.load(Ordering::SeqCst) || self.locked_secure.load(Ordering::SeqCst);
+        if want {
+            if !self.secure.swap(true, Ordering::SeqCst) {
+                SecureScreen::set_secure(&*self.platform, true);
+            }
+        } else if self.secure.swap(false, Ordering::SeqCst) {
             SecureScreen::set_secure(&*self.platform, false);
         }
     }
@@ -594,7 +643,7 @@ impl CoreInner {
     fn clear_preview(&self) {
         let mut preview = lock(&self.preview);
         *preview = None;
-        self.release_secure();
+        self.release_preview_secure();
     }
 
     /// Drops the words but leaves FLAG_SECURE up. Used while backgrounded so a
@@ -609,7 +658,7 @@ impl CoreInner {
     fn release_secure_if_idle(&self) {
         let preview = lock(&self.preview);
         if preview.is_none() {
-            self.release_secure();
+            self.release_preview_secure();
         }
     }
 

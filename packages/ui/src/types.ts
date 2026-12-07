@@ -8,6 +8,8 @@ import type {
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
+  VaultValidateMnemonicRequest,
+  VaultValidateMnemonicResponse,
 } from "@keel/contracts";
 
 /**
@@ -23,6 +25,9 @@ export interface VaultCoreClient extends CoreClient {
   vaultCancelPreview(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
   vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
+  vaultValidateMnemonic(
+    request: VaultValidateMnemonicRequest,
+  ): Promise<VaultValidateMnemonicResponse>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
 }

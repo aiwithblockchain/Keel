@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { CommandError } from "@keel/contracts";
+
 import type { Strings } from "./i18n.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -87,6 +89,7 @@ export function Onboarding({
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [validating, setValidating] = useState(false);
   const [enterBusy, setEnterBusy] = useState(false);
   // Incremented whenever local secrets are dropped so in-flight commands can
   // discard their results instead of restoring cleared state.
@@ -112,6 +115,7 @@ export function Onboarding({
       setMnemonicSeen(false);
       setStep(1);
       setMode(null);
+      setValidating(false);
       cancelOnReturn.current = true;
     };
     const releaseOnReturn = () => {
@@ -314,15 +318,35 @@ export function Onboarding({
     setStep(3);
   }
 
-  function continueFromImport() {
-    const parsed = splitWords(importText);
-    const allowed = [12, 15, 18, 21, 24];
-    if (!allowed.includes(parsed.length)) {
-      setError(copy.importStep.invalid);
+  async function continueFromImport() {
+    if (validating) {
       return;
     }
+    const parsed = splitWords(importText);
     setError("");
-    setStep(3);
+    setValidating(true);
+    const validationGeneration = generation.current;
+    try {
+      const { reason } = await core.vaultValidateMnemonic({ words: parsed });
+      if (validationGeneration !== generation.current) {
+        return;
+      }
+      if (reason === "ok") {
+        setStep(3);
+      } else if (reason === "wordCount") {
+        setError(copy.importStep.invalid);
+      } else if (reason === "wordList") {
+        setError(copy.importStep.wordList);
+      } else {
+        setError(copy.importStep.checksum);
+      }
+    } catch {
+      if (validationGeneration === generation.current) {
+        setError(copy.importStep.invalidPhrase);
+      }
+    } finally {
+      setValidating(false);
+    }
   }
 
   async function submitPassword() {
@@ -369,9 +393,16 @@ export function Onboarding({
       setPassword("");
       setPassword2("");
       setStep(4);
-    } catch {
+    } catch (failure) {
       if (submitGeneration === generation.current) {
-        setError(copy.password.failed);
+        // The shared kernel classifies bad phrases as INVALID_INPUT; give the
+        // import flow its own copy instead of the generic failure message.
+        setError(
+          mode === "import" &&
+            (failure as CommandError)?.code === "INVALID_INPUT"
+            ? copy.importStep.invalidPhrase
+            : copy.password.failed,
+        );
       }
     } finally {
       setBusy(false);
@@ -506,7 +537,12 @@ export function Onboarding({
             </div>
             {error ? <p className="keel-error-hint">{error}</p> : null}
             <div className="divider" />
-            <button className="primary" type="button" onClick={continueFromImport}>
+            <button
+              className="primary"
+              type="button"
+              disabled={validating}
+              onClick={continueFromImport}
+            >
               {t.continue}
             </button>
             <div className="space-8" />

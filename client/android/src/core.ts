@@ -13,6 +13,8 @@ import type {
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
+  VaultValidateMnemonicRequest,
+  VaultValidateMnemonicResponse,
 } from "@keel/contracts";
 
 /**
@@ -27,6 +29,9 @@ export interface AndroidCoreClient extends CoreClient {
   vaultCancelPreview(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
   vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
+  vaultValidateMnemonic(
+    request: VaultValidateMnemonicRequest,
+  ): Promise<VaultValidateMnemonicResponse>;
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
@@ -88,6 +93,12 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       return invoke<VaultAddressResponse>("vault_import", {
         words: request.words,
         password: request.password,
+      });
+    },
+
+    vaultValidateMnemonic(request) {
+      return invoke<VaultValidateMnemonicResponse>("vault_validate_mnemonic", {
+        words: request.words,
       });
     },
 
