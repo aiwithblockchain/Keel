@@ -7,5 +7,11 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    KeelPlatform.attach(this)
+  }
+
+  override fun onDestroy() {
+    KeelPlatform.detach(this)
+    super.onDestroy()
   }
 }

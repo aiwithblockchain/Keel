@@ -1,0 +1,344 @@
+package com.keel.app
+
+import android.app.Activity
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.view.WindowManager
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import java.lang.ref.WeakReference
+import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Android side of the shared platform traits.
+ *
+ * The MWK briefly crosses this object's memory while an AndroidKeyStore
+ * AES-GCM key (user-authentication required) wraps or unwraps it. It never
+ * reaches JavaScript, and transient copies are best-effort zeroized.
+ */
+object KeelPlatform {
+    private const val KEY_ALIAS = "keel.mwk.v1"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val BLOB_VERSION: Byte = 1
+    private const val IV_BYTES = 12
+    private const val MWK_BYTES = 32
+    private const val TAG_BYTES = 16
+    private const val TAG_BITS = 128
+
+    private const val RESULT_OK = 0
+    private const val RESULT_USER_CANCEL = 1
+    private const val RESULT_LOCKOUT = 2
+    private const val RESULT_KEY_INVALIDATED = 3
+    private const val RESULT_NO_HARDWARE = 4
+    private const val RESULT_NOT_ENROLLED = 5
+    private const val RESULT_NOT_CONFIGURED = 6
+    private const val RESULT_UNSUPPORTED = 7
+    private const val RESULT_CRYPTO = 8
+    private const val RESULT_INTERNAL = 9
+
+    @Volatile
+    private var activityRef: WeakReference<Activity>? = null
+    @Volatile
+    private var activePrompt: BiometricPrompt? = null
+    @Volatile
+    private var activeCallbackId: Long = 0
+
+    @JvmStatic
+    fun attach(activity: Activity) {
+        activityRef = WeakReference(activity)
+    }
+
+    @JvmStatic
+    fun detach(activity: Activity) {
+        activity.runOnUiThread {
+            if (activityRef?.get() === activity) {
+                activityRef = null
+                activePrompt?.cancelAuthentication()
+                activePrompt = null
+                activeCallbackId = 0
+            }
+        }
+    }
+
+    /** 0 unsupported, 1 not enrolled, 2 strong available, 3 weak only. */
+    @JvmStatic
+    fun biometricStatus(context: Context): Int {
+        return try {
+            val manager = BiometricManager.from(context)
+            if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+            ) {
+                2
+            } else {
+                when (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)) {
+                    BiometricManager.BIOMETRIC_SUCCESS -> 3
+                    BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> 1
+                    else -> 0
+                }
+            }
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    @JvmStatic
+    fun setSecure(secure: Boolean) {
+        val activity = activityRef?.get() ?: return
+        activity.runOnUiThread {
+            if (secure) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun wrap(mwk: ByteArray, callbackId: Long) {
+        val copy = mwk.copyOf()
+        mwk.fill(0)
+        start(callbackId, copy, encrypt = true)
+    }
+
+    @JvmStatic
+    fun unwrap(blob: ByteArray, callbackId: Long) {
+        val copy = blob.copyOf()
+        blob.fill(0)
+        start(callbackId, copy, encrypt = false)
+    }
+
+    @JvmStatic
+    fun cancel(callbackId: Long) {
+        val activity = activityRef?.get() ?: return
+        activity.runOnUiThread {
+            if (callbackId != activeCallbackId) {
+                return@runOnUiThread
+            }
+            val prompt = activePrompt ?: return@runOnUiThread
+            activePrompt = null
+            activeCallbackId = 0
+            prompt.cancelAuthentication()
+        }
+    }
+
+    /** Monotonic clock that keeps counting during deep sleep (CLOCK_BOOTTIME). */
+    @JvmStatic
+    fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+
+    @JvmStatic
+    fun deleteKey() {
+        try {
+            val store = KeyStore.getInstance("AndroidKeyStore")
+            store.load(null)
+            store.deleteEntry(KEY_ALIAS)
+        } catch (_: Throwable) {
+            // Nothing to delete, or the keystore is unavailable.
+        }
+    }
+
+    external fun nativeComplete(callbackId: Long, code: Int, data: ByteArray?)
+
+    private fun start(callbackId: Long, input: ByteArray, encrypt: Boolean) {
+        val activity = activityRef?.get() as? FragmentActivity
+        if (activity == null) {
+            input.fill(0)
+            complete(callbackId, RESULT_NOT_CONFIGURED, null)
+            return
+        }
+        activity.runOnUiThread { startOnMain(activity, callbackId, input, encrypt) }
+    }
+
+    private fun startOnMain(
+        activity: FragmentActivity,
+        callbackId: Long,
+        input: ByteArray,
+        encrypt: Boolean,
+    ) {
+        activePrompt?.cancelAuthentication()
+        activePrompt = null
+        activeCallbackId = callbackId
+
+        try {
+            val key = if (encrypt) {
+                getOrCreateKey()
+            } else {
+                getExistingKey() ?: run {
+                    input.fill(0)
+                    complete(callbackId, RESULT_KEY_INVALIDATED, null)
+                    clearActive(callbackId)
+                    return
+                }
+            }
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val plaintext: ByteArray?
+            val ciphertext: ByteArray?
+            if (encrypt) {
+                if (input.size != MWK_BYTES) {
+                    input.fill(0)
+                    complete(callbackId, RESULT_CRYPTO, null)
+                    return
+                }
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                plaintext = input
+                ciphertext = null
+            } else {
+                if (input.size != 1 + IV_BYTES + MWK_BYTES + TAG_BYTES ||
+                    input[0] != BLOB_VERSION
+                ) {
+                    input.fill(0)
+                    complete(callbackId, RESULT_CRYPTO, null)
+                    return
+                }
+                val iv = input.copyOfRange(1, 1 + IV_BYTES)
+                ciphertext = input.copyOfRange(1 + IV_BYTES, input.size)
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+                plaintext = null
+            }
+
+            val prompt = BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(activity),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult,
+                    ) {
+                        try {
+                            if (plaintext != null) {
+                                val ct = cipher.doFinal(plaintext)
+                                val iv = cipher.iv
+                                if (iv.size != IV_BYTES) {
+                                    complete(callbackId, RESULT_CRYPTO, null)
+                                } else {
+                                    val blob = ByteArray(1 + IV_BYTES + ct.size)
+                                    blob[0] = BLOB_VERSION
+                                    System.arraycopy(iv, 0, blob, 1, IV_BYTES)
+                                    System.arraycopy(ct, 0, blob, 1 + IV_BYTES, ct.size)
+                                    ct.fill(0)
+                                    complete(callbackId, RESULT_OK, blob)
+                                    blob.fill(0)
+                                }
+                            } else {
+                                val clear = cipher.doFinal(ciphertext ?: ByteArray(0))
+                                complete(callbackId, RESULT_OK, clear)
+                                clear.fill(0)
+                            }
+                        } catch (_: Throwable) {
+                            complete(callbackId, RESULT_CRYPTO, null)
+                        } finally {
+                            input.fill(0)
+                            clearActive(callbackId)
+                        }
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        input.fill(0)
+                        complete(callbackId, mapError(errorCode), null)
+                        clearActive(callbackId)
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        // One attempt failed; the prompt stays open for retry.
+                    }
+                },
+            )
+
+            activePrompt = prompt
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Keel")
+                .setNegativeButtonText("Cancel")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .build()
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            input.fill(0)
+            complete(callbackId, RESULT_KEY_INVALIDATED, null)
+            clearActive(callbackId)
+        } catch (_: UnrecoverableKeyException) {
+            input.fill(0)
+            complete(callbackId, RESULT_KEY_INVALIDATED, null)
+            clearActive(callbackId)
+        } catch (_: Throwable) {
+            input.fill(0)
+            complete(callbackId, RESULT_CRYPTO, null)
+            clearActive(callbackId)
+        }
+    }
+
+    private fun getExistingKey(): SecretKey? {
+        val store = KeyStore.getInstance("AndroidKeyStore")
+        store.load(null)
+        return (store.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        getExistingKey()?.let { return it }
+
+        val generator =
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val builder = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setUserAuthenticationValidityDurationSeconds(-1)
+        }
+        generator.init(builder.build())
+        return generator.generateKey()
+    }
+
+    private fun complete(callbackId: Long, code: Int, data: ByteArray?) {
+        try {
+            nativeComplete(callbackId, code, data)
+        } catch (_: Throwable) {
+            // The native side is gone (process teardown); nothing to deliver.
+        }
+    }
+
+    private fun clearActive(callbackId: Long) {
+        if (activeCallbackId == callbackId) {
+            activePrompt = null
+            activeCallbackId = 0
+        }
+    }
+
+    private fun mapError(errorCode: Int): Int = when (errorCode) {
+        BiometricPrompt.ERROR_USER_CANCELED,
+        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+        BiometricPrompt.ERROR_CANCELED -> RESULT_USER_CANCEL
+
+        BiometricPrompt.ERROR_LOCKOUT,
+        BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> RESULT_LOCKOUT
+
+        BiometricPrompt.ERROR_NO_BIOMETRICS -> RESULT_NOT_ENROLLED
+        BiometricPrompt.ERROR_HW_NOT_PRESENT -> RESULT_NO_HARDWARE
+        BiometricPrompt.ERROR_HW_UNAVAILABLE,
+        BiometricPrompt.ERROR_SECURITY_UPDATE_REQUIRED -> RESULT_UNSUPPORTED
+
+        BiometricPrompt.ERROR_UNABLE_TO_PROCESS,
+        BiometricPrompt.ERROR_TIMEOUT -> RESULT_INTERNAL
+
+        else -> RESULT_INTERNAL
+    }
+}

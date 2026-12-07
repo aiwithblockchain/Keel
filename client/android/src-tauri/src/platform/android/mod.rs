@@ -1,0 +1,112 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use keel_platform::{
+    AppLifecycle, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, PlatformError,
+    PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, PushToken, SecureScreen,
+};
+use zeroize::Zeroizing;
+
+mod bridge;
+
+pub struct AndroidPlatform {
+    sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
+    push_enabled: AtomicBool,
+}
+
+impl Default for AndroidPlatform {
+    fn default() -> Self {
+        Self {
+            sink: Mutex::new(None),
+            push_enabled: AtomicBool::new(false),
+        }
+    }
+}
+
+impl AndroidPlatform {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn app_data_dir(&self) -> Result<PathBuf, PlatformError> {
+        bridge::app_data_dir()
+    }
+
+    pub fn lifecycle_clock_ms(&self) -> Result<u64, PlatformError> {
+        bridge::elapsed_realtime_ms()
+    }
+
+    pub fn dispatch(&self, event: LifecycleEvent) {
+        let sink = match self.sink.lock() {
+            Ok(slot) => slot.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if let Some(sink) = sink {
+            sink.on_lifecycle_event(event);
+        }
+    }
+}
+
+#[async_trait]
+impl BiometricVault for AndroidPlatform {
+    fn status(&self) -> BioStatus {
+        bridge::biometric_status().unwrap_or(BioStatus::Unsupported)
+    }
+
+    async fn wrap(&self, mwk: &[u8]) -> Result<BioBlob, PlatformError> {
+        bridge::wrap(mwk).await.map(BioBlob::new)
+    }
+
+    async fn unwrap(&self, blob: &BioBlob) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+        bridge::unwrap(blob.as_bytes()).await.map(Zeroizing::new)
+    }
+
+    async fn delete(&self) -> Result<(), PlatformError> {
+        bridge::delete_key()
+    }
+}
+
+#[async_trait]
+impl PushRegistrar for AndroidPlatform {
+    fn status(&self) -> PushStatus {
+        // FCM registration is frozen; report user intent only and never claim a
+        // token. The OS notification permission is not queried yet.
+        PushStatus {
+            enabled: self.push_enabled.load(Ordering::SeqCst),
+            permission: PushPermission::Undetermined,
+            token_available: false,
+        }
+    }
+
+    fn current_token(&self) -> Option<PushToken> {
+        None
+    }
+
+    async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError> {
+        if enabled {
+            // No FCM token source yet: fail closed instead of pretending push
+            // is enabled.
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        } else {
+            self.push_enabled.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+}
+
+impl SecureScreen for AndroidPlatform {
+    fn set_secure(&self, secure: bool) {
+        let _ = bridge::set_secure(secure);
+    }
+}
+
+impl AppLifecycle for AndroidPlatform {
+    fn set_sink(&self, sink: Option<Arc<dyn LifecycleSink>>) {
+        match self.sink.lock() {
+            Ok(mut slot) => *slot = sink,
+            Err(poisoned) => *poisoned.into_inner() = sink,
+        }
+    }
+}

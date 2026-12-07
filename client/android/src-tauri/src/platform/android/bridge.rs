@@ -1,0 +1,280 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+
+use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::JavaVM;
+use keel_platform::{BioStatus, PlatformError, PlatformErrorCode};
+use zeroize::Zeroizing;
+
+const PLATFORM_CLASS: &str = "com.keel.app.KeelPlatform";
+
+const CODE_OK: i32 = 0;
+const CODE_USER_CANCEL: i32 = 1;
+const CODE_LOCKOUT: i32 = 2;
+const CODE_KEY_INVALIDATED: i32 = 3;
+const CODE_NO_HARDWARE: i32 = 4;
+const CODE_NOT_ENROLLED: i32 = 5;
+const CODE_NOT_CONFIGURED: i32 = 6;
+const CODE_UNSUPPORTED: i32 = 7;
+const CODE_CRYPTO: i32 = 8;
+const CODE_INTERNAL: i32 = 9;
+
+const STATUS_UNSUPPORTED: i32 = 0;
+const STATUS_NOT_ENROLLED: i32 = 1;
+const STATUS_AVAILABLE_STRONG: i32 = 2;
+const STATUS_AVAILABLE_WEAK: i32 = 3;
+
+const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+enum BioReply {
+    Ok(Vec<u8>),
+    Err(PlatformErrorCode),
+}
+
+static NEXT_CALLBACK_ID: AtomicI64 = AtomicI64::new(1);
+static PENDING: OnceLock<Mutex<HashMap<i64, mpsc::SyncSender<BioReply>>>> = OnceLock::new();
+
+fn pending() -> &'static Mutex<HashMap<i64, mpsc::SyncSender<BioReply>>> {
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn jni_failure() -> PlatformError {
+    PlatformError::new(PlatformErrorCode::Internal)
+}
+
+fn with_env<T>(
+    f: impl for<'a> FnOnce(&mut jni::JNIEnv<'a>, JObject<'a>) -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    let context = ndk_context::android_context();
+    // SAFETY: tao initializes ndk-context with the JavaVM and application
+    // context before the Tauri app starts; both stay valid for the process.
+    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.map_err(|_| jni_failure())?;
+    let mut guard = vm.attach_current_thread().map_err(|_| jni_failure())?;
+    let env: &mut jni::JNIEnv<'_> = &mut guard;
+    // SAFETY: the jobject is tao's global application-context reference and
+    // stays valid for the process.
+    let context = unsafe { JObject::from_raw(context.context() as jni::sys::jobject) };
+    f(env, context)
+}
+
+fn platform_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    context: &JObject<'local>,
+) -> Result<JClass<'local>, PlatformError> {
+    // App classes are not visible to JNIEnv::find_class on native threads, so
+    // resolve through the application class loader instead.
+    let loader = env
+        .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    let name = env.new_string(PLATFORM_CLASS).map_err(|_| jni_failure())?;
+    let class = env
+        .call_method(
+            loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&name)],
+        )
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    Ok(JClass::from(class))
+}
+
+fn call_static_void(
+    env: &mut jni::JNIEnv<'_>,
+    class: &JClass<'_>,
+    name: &str,
+    signature: &str,
+    args: &[JValue<'_, '_>],
+) -> Result<(), PlatformError> {
+    env.call_static_method(class, name, signature, args)
+        .map(|_| ())
+        .map_err(|_| jni_failure())
+}
+
+pub fn app_data_dir() -> Result<PathBuf, PlatformError> {
+    with_env(|env, context| {
+        let file = env
+            .call_method(&context, "getDataDir", "()Ljava/io/File;", &[])
+            .and_then(|value| value.l())
+            .map_err(|_| jni_failure())?;
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .and_then(|value| value.l())
+            .map_err(|_| jni_failure())?;
+        let path: String = env
+            .get_string(&JString::from(path))
+            .map_err(|_| jni_failure())?
+            .into();
+        Ok(PathBuf::from(path))
+    })
+}
+
+pub fn biometric_status() -> Result<BioStatus, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let status = env
+            .call_static_method(
+                &class,
+                "biometricStatus",
+                "(Landroid/content/Context;)I",
+                &[JValue::Object(&context)],
+            )
+            .and_then(|value| value.i())
+            .map_err(|_| jni_failure())?;
+        Ok(match status {
+            STATUS_AVAILABLE_STRONG => BioStatus::Available { strong: true },
+            STATUS_AVAILABLE_WEAK => BioStatus::Available { strong: false },
+            STATUS_NOT_ENROLLED => BioStatus::NotEnrolled,
+            STATUS_UNSUPPORTED => BioStatus::Unsupported,
+            _ => BioStatus::Unsupported,
+        })
+    })
+}
+
+pub fn elapsed_realtime_ms() -> Result<u64, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let value = env
+            .call_static_method(&class, "elapsedRealtimeMs", "()J", &[])
+            .and_then(|value| value.j())
+            .map_err(|_| jni_failure())?;
+        Ok(value as u64)
+    })
+}
+
+pub fn set_secure(secure: bool) -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_void(
+            env,
+            &class,
+            "setSecure",
+            "(Z)V",
+            &[JValue::Bool(u8::from(secure))],
+        )
+    })
+}
+
+pub async fn wrap(mwk: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    request("wrap", mwk).await
+}
+
+pub async fn unwrap(blob: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    request("unwrap", blob).await
+}
+
+async fn request(method: &'static str, input: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    let callback_id = NEXT_CALLBACK_ID.fetch_add(1, Ordering::SeqCst);
+    let (sender, receiver) = mpsc::sync_channel(1);
+    match pending().lock() {
+        Ok(mut slots) => {
+            slots.insert(callback_id, sender);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().insert(callback_id, sender);
+        }
+    }
+
+    let input = Zeroizing::new(input.to_vec());
+    if let Err(error) = with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let array = env
+            .byte_array_from_slice(input.as_slice())
+            .map_err(|_| jni_failure())?;
+        call_static_void(
+            env,
+            &class,
+            method,
+            "([BJ)V",
+            &[JValue::Object(&array), JValue::Long(callback_id)],
+        )
+    }) {
+        pending_remove(callback_id);
+        return Err(error);
+    }
+
+    let received =
+        tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(CALLBACK_TIMEOUT))
+            .await
+            .map_err(|_| jni_failure())?;
+
+    match received {
+        Ok(BioReply::Ok(bytes)) => Ok(bytes),
+        Ok(BioReply::Err(code)) => Err(PlatformError::new(code)),
+        Err(_) => {
+            pending_remove(callback_id);
+            let _ = with_env(|env, context| {
+                let class = platform_class(env, &context)?;
+                call_static_void(env, &class, "cancel", "(J)V", &[JValue::Long(callback_id)])
+            });
+            Err(PlatformError::new(PlatformErrorCode::Internal))
+        }
+    }
+}
+
+pub fn delete_key() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_void(env, &class, "deleteKey", "()V", &[])
+    })
+}
+
+fn pending_remove(callback_id: i64) {
+    match pending().lock() {
+        Ok(mut slots) => {
+            slots.remove(&callback_id);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().remove(&callback_id);
+        }
+    }
+}
+
+fn map_code(code: i32) -> PlatformErrorCode {
+    match code {
+        CODE_USER_CANCEL => PlatformErrorCode::UserCancel,
+        CODE_LOCKOUT => PlatformErrorCode::Lockout,
+        CODE_KEY_INVALIDATED => PlatformErrorCode::KeyInvalidated,
+        CODE_NO_HARDWARE => PlatformErrorCode::NoHardware,
+        CODE_NOT_ENROLLED => PlatformErrorCode::NotEnrolled,
+        CODE_NOT_CONFIGURED => PlatformErrorCode::NotConfigured,
+        CODE_UNSUPPORTED => PlatformErrorCode::Unsupported,
+        CODE_CRYPTO => PlatformErrorCode::CryptoError,
+        CODE_INTERNAL => PlatformErrorCode::Internal,
+        _ => PlatformErrorCode::Internal,
+    }
+}
+
+// Called by Kotlin on the main thread after a BiometricPrompt result.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_keel_app_KeelPlatform_nativeComplete(
+    env: jni::JNIEnv<'_>,
+    _this: JObject<'_>,
+    callback_id: jni::sys::jlong,
+    code: jni::sys::jint,
+    data: JByteArray<'_>,
+) {
+    let sender = match pending().lock() {
+        Ok(mut slots) => slots.remove(&callback_id),
+        Err(poisoned) => poisoned.into_inner().remove(&callback_id),
+    };
+    let Some(sender) = sender else {
+        return;
+    };
+    let reply = if code == CODE_OK {
+        if data.as_raw().is_null() {
+            BioReply::Err(PlatformErrorCode::Internal)
+        } else {
+            match env.convert_byte_array(&data) {
+                Ok(bytes) => BioReply::Ok(bytes),
+                Err(_) => BioReply::Err(PlatformErrorCode::Internal),
+            }
+        }
+    } else {
+        BioReply::Err(map_code(code))
+    };
+    let _ = sender.send(reply);
+}

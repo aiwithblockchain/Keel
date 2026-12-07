@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# JNI symbols for the platform bridge are derived from this class name, so R8
+# must not rename or strip it in release builds.
+-keep class com.keel.app.KeelPlatform { *; }

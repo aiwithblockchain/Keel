@@ -1,6 +1,34 @@
+mod commands;
+mod core;
+mod error;
+mod platform;
+
+use std::sync::Arc;
+
+use keel_platform::AppLifecycle;
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .setup(|app| {
+            let platform = Arc::new(platform::AndroidPlatform::new());
+            let state = core::CoreState::new(platform.clone());
+            state.attach_app(app.handle().clone());
+            platform.set_sink(Some(state.lifecycle_bridge()));
+            platform.dispatch(keel_platform::LifecycleEvent::ProcessStarted);
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::core_init,
+            commands::vault_status,
+            commands::vault_unlock,
+            commands::vault_lock,
+            commands::push_status,
+            commands::push_set_enabled,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| platform::handle_run_event(app, &event));
 }
