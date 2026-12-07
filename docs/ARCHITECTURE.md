@@ -21,7 +21,7 @@
 2. **远程内容不能构成功能本身**。审核版本里用户能看到、能用到的功能，必须都在包里；不能靠服务端开关放出隐藏功能。（2.3.1）
 3. **每个原生能力按平台显式声明**：iOS 写 entitlement、Info.plist 用途字符串、隐私清单（PrivacyInfo），需要时加首屏数据声明。不声明就不要用。
 
-商业模式沿用「网页/桌面端购买 + 各端只做客户端」（3.1.3(e)/(f)）；真要在 App 内卖，再单独接 StoreKit。
+商业模式：iOS 通过 StoreKit 内购；macOS / Windows / Android / Web 走网页购买，各端只做客户端（3.1.3(e)/(f)）。
 
 ## iOS 工程链路
 
@@ -52,7 +52,7 @@ client/iOS/
 ```yaml
 # 主 App target
 ENABLE_USER_SCRIPT_SANDBOXING: NO   # Xcode 27 默认开脚本沙箱，会拒绝 Rust 构建脚本读 gen/apple/.tauri
-ITSAppUsesNonExemptEncryption: false  # 只用标准 TLS；否则每次上传都要在 App Store Connect 答一次出口合规
+ITSAppUsesNonExemptEncryption: <按出口合规结论>  # 含 E2E 加密，不能默认 false；上传前完成出口合规自分类
 
 # 扩展 target
 OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -Wno-nullability"  # 仅当核心是 gomobile 包装的 Go 库时需要
@@ -91,7 +91,7 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 - [ ] 公开可访问的隐私政策 URL
 - [ ] 首次使用前展示数据使用说明（收集了什么、给谁、为什么），确认前不发任何外部请求
 - [ ] 界面里不出现未声明的隐藏功能；审核版本功能全部可见
-- [ ] 出口合规（`ITSAppUsesNonExemptEncryption`）
+- [ ] 出口合规：E2E 加密不适用「仅标准 TLS」的 `false` 结论，按法务 / 自分类结论设置 `ITSAppUsesNonExemptEncryption`
 - [ ] 外测时 Test Information 里给可用的演示凭据，否则 2.1 被拒
 
 ## 新项目落地顺序
