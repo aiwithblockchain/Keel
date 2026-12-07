@@ -528,7 +528,12 @@ impl CoreInner {
                 self.set_locked_secure(false);
                 Ok(())
             }
-            UnlockOutcome::InvalidPassword => Err(CommandError::new(ErrorCode::AuthFailed)),
+            UnlockOutcome::InvalidPassword => {
+                // A failed unlock leaves the vault locked; keep FLAG_SECURE in
+                // step even when the hard lock was entered via the soft path.
+                self.set_locked_secure(true);
+                Err(CommandError::new(ErrorCode::AuthFailed))
+            }
             UnlockOutcome::Duress => {
                 {
                     let mut slot = lock(&self.vault);

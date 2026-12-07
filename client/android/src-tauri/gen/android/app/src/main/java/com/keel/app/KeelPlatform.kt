@@ -53,6 +53,9 @@ object KeelPlatform {
 
     @Volatile
     private var activityRef: WeakReference<Activity>? = null
+    /** Keeps FLAG_SECURE across an Activity recreate (font/display size). */
+    @Volatile
+    private var secureRequested = false
     @Volatile
     private var activePrompt: BiometricPrompt? = null
     @Volatile
@@ -61,6 +64,7 @@ object KeelPlatform {
     @JvmStatic
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)
+        applySecure(activity, secureRequested)
         // Edge-to-edge does not resize the window for the keyboard, so the
         // WebView would keep its full-height viewport and Chrome would pan the
         // visual viewport, pushing the screen header off-screen. Shrink the
@@ -114,13 +118,16 @@ object KeelPlatform {
 
     @JvmStatic
     fun setSecure(secure: Boolean) {
+        secureRequested = secure
         val activity = activityRef?.get() ?: return
-        activity.runOnUiThread {
-            if (secure) {
-                activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            } else {
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
+        activity.runOnUiThread { applySecure(activity, secure) }
+    }
+
+    private fun applySecure(activity: Activity, secure: Boolean) {
+        if (secure) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 

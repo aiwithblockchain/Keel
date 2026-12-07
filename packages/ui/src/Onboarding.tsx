@@ -90,6 +90,8 @@ export function Onboarding({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [validating, setValidating] = useState(false);
+  const validatingRef = useRef(false);
+  const validationToken = useRef(0);
   const [enterBusy, setEnterBusy] = useState(false);
   // Incremented whenever local secrets are dropped so in-flight commands can
   // discard their results instead of restoring cleared state.
@@ -171,7 +173,8 @@ export function Onboarding({
 
   useEffect(() => {
     const stop = platform.subscribeBackButton(() => {
-      if (busy || enterBusy) {
+      // validatingRef covers the render lag before the disabled state lands.
+      if (busy || enterBusy || validating || validatingRef.current) {
         return true;
       }
       if (gateOpen) {
@@ -189,7 +192,7 @@ export function Onboarding({
       return false;
     });
     return stop;
-  }, [platform, gateOpen, doc, step, busy, enterBusy]);
+  }, [platform, gateOpen, doc, step, busy, enterBusy, validating]);
 
   const pickedItems = useMemo(
     () =>
@@ -275,6 +278,11 @@ export function Onboarding({
 
   function goBack() {
     setError("");
+    // Invalidate any in-flight preview/validation/submit result.
+    generation.current += 1;
+    validationToken.current += 1;
+    validatingRef.current = false;
+    setValidating(false);
     if (step === 2) {
       if (mode === "create") {
         void core.vaultCancelPreview().catch(() => undefined);
@@ -319,16 +327,21 @@ export function Onboarding({
   }
 
   async function continueFromImport() {
-    if (validating) {
+    if (validating || validatingRef.current) {
       return;
     }
     const parsed = splitWords(importText);
     setError("");
+    validatingRef.current = true;
     setValidating(true);
+    const token = ++validationToken.current;
     const validationGeneration = generation.current;
     try {
       const { reason } = await core.vaultValidateMnemonic({ words: parsed });
-      if (validationGeneration !== generation.current) {
+      if (
+        token !== validationToken.current ||
+        validationGeneration !== generation.current
+      ) {
         return;
       }
       if (reason === "ok") {
@@ -340,12 +353,22 @@ export function Onboarding({
       } else {
         setError(copy.importStep.checksum);
       }
-    } catch {
-      if (validationGeneration === generation.current) {
-        setError(copy.importStep.invalidPhrase);
+    } catch (failure) {
+      if (
+        token === validationToken.current &&
+        validationGeneration === generation.current
+      ) {
+        setError(
+          (failure as CommandError)?.code === "INVALID_INPUT"
+            ? copy.importStep.invalidPhrase
+            : copy.password.failed,
+        );
       }
     } finally {
-      setValidating(false);
+      if (token === validationToken.current) {
+        validatingRef.current = false;
+        setValidating(false);
+      }
     }
   }
 
@@ -546,7 +569,12 @@ export function Onboarding({
               {t.continue}
             </button>
             <div className="space-8" />
-            <button className="ghost" type="button" onClick={goBack}>
+            <button
+              className="ghost"
+              type="button"
+              disabled={busy || validating}
+              onClick={goBack}
+            >
               {t.back}
             </button>
           </>
@@ -575,7 +603,12 @@ export function Onboarding({
               {copy.mnemonic.written}
             </button>
             <div className="space-8" />
-            <button className="ghost" type="button" onClick={goBack}>
+            <button
+              className="ghost"
+              type="button"
+              disabled={busy || validating}
+              onClick={goBack}
+            >
               {t.back}
             </button>
           </>
@@ -615,7 +648,12 @@ export function Onboarding({
               {t.continue}
             </button>
             <div className="space-8" />
-            <button className="ghost" type="button" onClick={goBack}>
+            <button
+              className="ghost"
+              type="button"
+              disabled={busy || validating}
+              onClick={goBack}
+            >
               {t.back}
             </button>
           </>
@@ -656,7 +694,12 @@ export function Onboarding({
               {t.continue}
             </button>
             <div className="space-8" />
-            <button className="ghost" type="button" onClick={goBack}>
+            <button
+              className="ghost"
+              type="button"
+              disabled={busy || validating}
+              onClick={goBack}
+            >
               {t.back}
             </button>
           </>
