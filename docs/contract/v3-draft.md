@@ -2,7 +2,7 @@
 
 > 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)；D11 图案命令删除已实现）。本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`。
 > D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。其余命令仍为提案。
-> 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，待实现。
+> 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，core 与 Android UI 已实现，iOS/桌面壳待接。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -286,18 +286,18 @@ interface PlatformAdapter {
 
 ### 2.12 导入短语校验（v3 内追加，2026-12-07 已定）
 
-> 决定：v3 尚未发布，`vault_validate_mnemonic` 在 v3 内追加，不升 `CONTRACT_VERSION`；命令 23 → 24 已落契约，事件与错误码数量不变。
+> 决定：v3 尚未发布，`vault_validate_mnemonic` 在 v3 内追加，不升 `CONTRACT_VERSION`；命令 23 → 24 已落契约，事件与错误码数量不变。core（`keel-core` / `keel-session`）与 Android UI 已实现，iOS/桌面壳待接。
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
-| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | `INVALID_INPUT`、`INTERNAL` | 已进契约·待实现 |
+| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | `INVALID_INPUT`（仅请求 DTO 非法）、`INTERNAL`（内部故障） | 已实现（core + Android）；iOS/桌面待接 |
 
 语义：
 
 - 只读：不创建 vault、不持有秘密、不落盘、不联网；调用前无需解锁。
 - `words` 为 UI 按空白切分后的原始词；core 先 trim 首尾空白并转小写，再校验。
 - 检查顺序：词数（仅 12/15/18/21/24，否则 `wordCount`）→ 词表（不在 BIP-39 英文词表则 `wordList`）→ 校验和（失败 `checksum`）→ `ok`。core 复用现有 `Mnemonic::parse` 的错误分类，UI 不复制词表。
-- 用户输入问题不用 `CommandError`，一律用 `reason` 返回；只有内部故障才返回错误码。UI 在导入页内联显示三类错误，不先进入密码页。
+- 用户输入问题（词数/词表/校验和）全部通过响应的 `reason` 返回，不走 `CommandError`；只有内部故障返回 `INTERNAL`。`INVALID_INPUT` 仅用于请求 DTO 本身不合法（如 `words` 缺失或类型错误），不用于短语内容错误。UI 在导入页内联显示三类错误，不先进入密码页。
 - `words` 属秘密：请求 DTO 必须 Zeroize/ZeroizeOnDrop，Debug 只输出词数，禁止日志/错误上报；响应不得回显词。
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
@@ -347,11 +347,11 @@ interface PlatformAdapter {
 | 本文档（v3 草案） | 草案 / 待确认 |
 | D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；D11 已改 contracts |
 | 命令账本 | 24 条（22 − 3 图案 + 4 媒体 + 1 导入校验） | 其他 v3 缺口命令仍为提案 |
-| `crates/keel-contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
-| `packages/contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
+| `crates/keel-contracts` 修改 | D11、媒体契约与导入校验已落 | 其余命令未落 |
+| `packages/contracts` 修改 | D11、媒体契约与导入校验已落 | 其余命令未落 |
 | PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；core/服务端未实现 |
 | G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 3 |
 | `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 3 |
 | `CONTRACT_VERSION` | 已为 3（D11 删除已合并）；媒体加入不再另升 |
-| 命令实现（Rust/TS/壳） | 契约 DTO 已落；core/壳未实现 |
+| 命令实现（Rust/TS/壳） | 导入校验已实现（Rust/TS + keel-core/keel-session + Android UI）；iOS/桌面待接；其余命令仍为提案 |

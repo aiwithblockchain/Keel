@@ -61,7 +61,7 @@
 |---|---|---|---|---|
 | OB-01 接受条款 | 本地状态（可选 `settings_update` 扩展） | 待确认 | `{ patch: { termsVersion, acceptedAt } }` | 条款接受可只存本地；若服务端需记录，另议 |
 | OB-03 展示助记词 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | 进入 OB-03 时调用 |
-| OB-03b 导入助记词 | `vault_validate_mnemonic` + `vault_import` | 前者已进契约·待实现；后者已有 | `{ words }` → `{ reason }`；`{ words, password }` → `{ address }` | 词在 OB-03b 先就地校验（词数/词表/校验和），通过后再进 OB-04；命令在 OB-04 末尾调用 |
+| OB-03b 导入助记词 | `vault_validate_mnemonic` + `vault_import` | 前者已实现（core + Android）；后者已有 | `{ words }` → `{ reason }`；`{ words, password }` → `{ address }` | 词在 OB-03b 先就地校验（词数/词表/校验和），通过后再进 OB-04；命令在 OB-04 末尾调用；iOS/桌面壳待接 |
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
 | OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
 | OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
@@ -276,7 +276,7 @@ interface PlatformAdapter {
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | 已进契约·待实现 | 只读、无需解锁；core 复用 `Mnemonic::parse`；词数仅 12/15/18/21/24；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.12 |
+| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | 已实现（Rust 契约 + core + Android）；iOS/桌面待接 | 只读、无需解锁；core 复用 `Mnemonic::parse`；词数仅 12/15/18/21/24；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.12 |
 
 ## 4. 4 个现有 UI 事件 → 页面状态
 
@@ -350,6 +350,6 @@ interface PlatformAdapter {
 | 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 3 |
 | `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 3 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件已落 Rust/TS；core/服务端未实现 |
-| 导入短语校验 | 已进契约（2026-12-07） | v3 内追加、不升版本；命令 23 → 24 已落 Rust/TS；core/UI 未实现 |
+| 导入短语校验 | 已实现（2026-12-07） | v3 内追加、不升版本；Rust/TS 契约 + core + Android UI 已实现；iOS/桌面壳待接 |
 | 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件，共 6 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
 | contracts 修改 | 已实现（2026-12-07） | 媒体切片已落 Rust/TS：4 命令、2 事件、5 错误码；core/服务端未实现 |
