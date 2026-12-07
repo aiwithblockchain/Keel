@@ -1,0 +1,18 @@
+use keel_contracts::{CONTRACT_VERSION, commands, error::ALL_ERROR_CODES, events, settings};
+use serde_json::json;
+
+fn main() {
+    let error_codes: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
+    let dump = json!({
+        "contractVersion": CONTRACT_VERSION,
+        "commands": commands::COMMANDS,
+        "events": events::UI_EVENTS,
+        "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
+        "errorCodes": error_codes,
+        "bioInvalidatedCodes": [events::BioInvalidatedCode::KeyInvalidated.as_str()],
+    });
+    println!(
+        "{}",
+        serde_json::to_string(&dump).expect("serialize contract dump")
+    );
+}

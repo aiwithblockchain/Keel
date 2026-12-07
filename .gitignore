@@ -36,6 +36,31 @@ coverage/
 # Tauri CLI cache
 .tauri/
 
+# Secrets and signing material
+**/google-services.json
+**/key.properties
+**/keystore.properties
+*.apk
+*.aab
+*.pem
+*.p12
+*.p8
+*.mobileprovision
+**/*.jks
+**/*.keystore
+**/local.properties
+
+# 本地 Claude 配置（可能含机器相关路径）
+**/.claude/settings.local.json
+
+# Gradle / Android generated
+**/.gradle/
+
+# iOS / macOS generated
+**/Pods/
+**/DerivedData/
+**/*.xcuserstate
+
 # macOS
 .DS_Store
 

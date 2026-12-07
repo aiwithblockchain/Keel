@@ -1,0 +1,233 @@
+#![forbid(unsafe_code)]
+
+//! IPC contract shared by all Keel clients.
+//!
+//! Requests and responses use `camelCase` JSON fields; command names are
+//! `snake_case`; UI event names are `kebab-case`. This crate mirrors the
+//! TypeScript package `@keel/contracts`.
+//!
+//! Secret-bearing request and response types implement [`zeroize::ZeroizeOnDrop`]
+//! and hand-written `Debug` output that only reports field counts.
+
+pub mod commands;
+pub mod core;
+pub mod error;
+pub mod events;
+pub mod push;
+pub mod settings;
+pub mod vault;
+
+pub const CONTRACT_VERSION: u32 = 2;
+
+#[cfg(test)]
+mod tests {
+    use crate::commands::COMMANDS;
+    use crate::core::CoreInitResponse;
+    use crate::error::{ALL_ERROR_CODES, CommandError, ErrorCode};
+    use crate::events::{
+        APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
+        BioInvalidatedPayload, PUSH_WAKE_EVENT, PushWakePayload, SOFT_LOCKED_EVENT,
+        SoftLockedPayload, UI_EVENTS,
+    };
+    use crate::push::{NotificationPermission, PushState};
+    use crate::settings::{self, SettingsPatch};
+    use crate::vault::{BiometricAvailability, VaultLockReason, VaultState, VaultStatus};
+    use serde_json::json;
+
+    #[test]
+    fn contract_version_is_current() {
+        assert_eq!(super::CONTRACT_VERSION, 2);
+    }
+
+    #[test]
+    fn command_catalog_is_complete() {
+        assert_eq!(COMMANDS.len(), 22);
+        for name in COMMANDS {
+            assert!(!name.is_empty());
+        }
+    }
+
+    #[test]
+    fn error_codes_use_stable_unique_strings() {
+        assert_eq!(ALL_ERROR_CODES.len(), 15);
+
+        let mut strings: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
+        strings.sort_unstable();
+        strings.dedup();
+        assert_eq!(strings.len(), ALL_ERROR_CODES.len());
+
+        for code in ALL_ERROR_CODES {
+            let value = serde_json::to_value(code).unwrap();
+            assert_eq!(value, json!(code.as_str()));
+            assert!(
+                code.as_str()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),
+                "not SCREAMING_SNAKE_CASE: {}",
+                code.as_str()
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(ErrorCode::BiometricKeyInvalidated).unwrap(),
+            json!("BIOMETRIC_KEY_INVALIDATED")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::BiometricLockout).unwrap(),
+            json!("BIOMETRIC_LOCKOUT")
+        );
+    }
+
+    #[test]
+    fn vault_status_uses_camel_case() {
+        let status = VaultStatus {
+            state: VaultState::Locked,
+            biometric: BiometricAvailability::NotEnrolled,
+            strong_biometric: false,
+            has_pattern: true,
+            duress_enabled: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({
+                "state": "locked",
+                "biometric": "notEnrolled",
+                "strongBiometric": false,
+                "hasPattern": true,
+                "duressEnabled": false
+            })
+        );
+    }
+
+    #[test]
+    fn settings_patch_distinguishes_absent_and_null() {
+        let absent: SettingsPatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.message_expiry_secs, None);
+
+        let clear: SettingsPatch =
+            serde_json::from_value(json!({"messageExpirySecs": null})).unwrap();
+        assert_eq!(clear.message_expiry_secs, Some(None));
+
+        let set: SettingsPatch =
+            serde_json::from_value(json!({"messageExpirySecs": 3600})).unwrap();
+        assert_eq!(set.message_expiry_secs, Some(Some(3600)));
+    }
+
+    #[test]
+    fn event_names_are_stable_and_complete() {
+        assert_eq!(PUSH_WAKE_EVENT, "push-wake");
+        assert_eq!(BIO_INVALIDATED_EVENT, "bio-invalidated");
+        assert_eq!(APP_LOCKED_EVENT, "app-locked");
+        assert_eq!(SOFT_LOCKED_EVENT, "soft-locked");
+        assert_eq!(UI_EVENTS.len(), 4);
+
+        let mut sorted = UI_EVENTS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), UI_EVENTS.len());
+    }
+
+    #[test]
+    fn lock_timeout_options_are_valid() {
+        assert_eq!(settings::LOCK_TIMEOUT_OPTIONS.len(), 4);
+        for value in settings::LOCK_TIMEOUT_OPTIONS {
+            assert!(settings::is_valid_lock_timeout(value));
+        }
+        for invalid in [0, 60, 299, 301, 604_801] {
+            assert!(!settings::is_valid_lock_timeout(invalid));
+        }
+    }
+
+    #[test]
+    fn core_init_response_uses_camel_case() {
+        let response = CoreInitResponse {
+            contract_version: super::CONTRACT_VERSION,
+            vault: VaultStatus {
+                state: VaultState::Uninitialized,
+                biometric: BiometricAvailability::Unsupported,
+                strong_biometric: false,
+                has_pattern: false,
+                duress_enabled: false,
+            },
+            push: PushState {
+                enabled: false,
+                permission: NotificationPermission::Undetermined,
+                token_available: false,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            json!({
+                "contractVersion": 2,
+                "vault": {
+                    "state": "uninitialized",
+                    "biometric": "unsupported",
+                    "strongBiometric": false,
+                    "hasPattern": false,
+                    "duressEnabled": false
+                },
+                "push": {
+                    "enabled": false,
+                    "permission": "undetermined",
+                    "tokenAvailable": false
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn command_error_skips_empty_optional_fields() {
+        assert_eq!(
+            serde_json::to_value(CommandError::new(ErrorCode::AuthFailed)).unwrap(),
+            json!({"code": "AUTH_FAILED"})
+        );
+
+        let full = CommandError {
+            code: ErrorCode::BiometricLockout,
+            message: Some("try again later".into()),
+            retry_after_ms: Some(30_000),
+        };
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            json!({
+                "code": "BIOMETRIC_LOCKOUT",
+                "message": "try again later",
+                "retryAfterMs": 30_000
+            })
+        );
+    }
+
+    #[test]
+    fn bio_invalidated_payload_reuses_the_command_error_code() {
+        assert_eq!(
+            BioInvalidatedCode::KeyInvalidated.as_str(),
+            ErrorCode::BiometricKeyInvalidated.as_str()
+        );
+
+        let payload = BioInvalidatedPayload {
+            code: BioInvalidatedCode::KeyInvalidated,
+        };
+        assert_eq!(
+            serde_json::to_value(payload).unwrap(),
+            json!({"code": "BIOMETRIC_KEY_INVALIDATED"})
+        );
+        let decoded: BioInvalidatedPayload =
+            serde_json::from_value(json!({"code": "BIOMETRIC_KEY_INVALIDATED"})).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn event_payloads_are_stable() {
+        assert_eq!(
+            serde_json::to_value(AppLockedPayload {
+                reason: VaultLockReason::ScreenLock,
+            })
+            .unwrap(),
+            json!({"reason": "screenLock"})
+        );
+        assert_eq!(serde_json::to_value(PushWakePayload {}).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::to_value(SoftLockedPayload {}).unwrap(),
+            json!({})
+        );
+    }
+}

@@ -1,0 +1,65 @@
+import { execFileSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  BIO_INVALIDATED_CODES,
+  COMMANDS,
+  CONTRACT_VERSION,
+  ERROR_CODES,
+  LOCK_TIMEOUT_OPTIONS,
+  UI_EVENTS,
+} from "../src/index.ts";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+const rust = JSON.parse(
+  execFileSync(
+    "cargo",
+    [
+      "run",
+      "--quiet",
+      "--package",
+      "keel-contracts",
+      "--example",
+      "contract_dump",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  ),
+);
+
+const checks = [
+  ["contractVersion", rust.contractVersion, CONTRACT_VERSION],
+  ["commands", rust.commands, Object.values(COMMANDS)],
+  ["events", rust.events, Object.values(UI_EVENTS)],
+  ["lockTimeouts", rust.lockTimeouts, [...LOCK_TIMEOUT_OPTIONS]],
+  ["errorCodes", rust.errorCodes, [...ERROR_CODES]],
+  ["bioInvalidatedCodes", rust.bioInvalidatedCodes, [...BIO_INVALIDATED_CODES]],
+];
+
+function normalize(value) {
+  if (Array.isArray(value)) {
+    return JSON.stringify([...value].sort());
+  }
+  return JSON.stringify(value);
+}
+
+let failed = false;
+for (const [label, rustValue, tsValue] of checks) {
+  const rustText = normalize(rustValue);
+  const tsText = normalize(tsValue);
+  if (rustText !== tsText) {
+    failed = true;
+    console.error(`contract mismatch: ${label}`);
+    console.error(`  rust: ${rustText}`);
+    console.error(`  ts:   ${tsText}`);
+  }
+}
+
+if (failed) {
+  process.exit(1);
+}
+
+console.log(
+  `contracts match: version ${CONTRACT_VERSION}, ${Object.keys(COMMANDS).length} commands, ${Object.keys(UI_EVENTS).length} events, ${ERROR_CODES.length} error codes`,
+);
