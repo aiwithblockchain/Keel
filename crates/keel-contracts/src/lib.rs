@@ -17,7 +17,7 @@ pub mod push;
 pub mod settings;
 pub mod vault;
 
-pub const CONTRACT_VERSION: u32 = 2;
+pub const CONTRACT_VERSION: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -36,12 +36,12 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 2);
+        assert_eq!(super::CONTRACT_VERSION, 3);
     }
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 22);
+        assert_eq!(COMMANDS.len(), 19);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&response).unwrap(),
             json!({
-                "contractVersion": 2,
+                "contractVersion": 3,
                 "vault": {
                     "state": "uninitialized",
                     "biometric": "unsupported",

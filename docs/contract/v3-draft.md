@@ -1,7 +1,7 @@
 # 契约 v3 草案（P0 缺口）
 
-> 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)）。本文不修改 `crates/keel-contracts` 或 `packages/contracts`，
-> 不改变 `CONTRACT_VERSION`（当前为 2）；媒体命令代码合并后再统一升 3，其余命令仍为提案。
+> 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)；D11 图案命令删除已实现）。本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`。
+> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条待实现，加入 v3 不再另升版本。其余命令仍为提案。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -37,7 +37,7 @@
 | 21 | `settings_get` | `{}` | `Settings` |
 | 22 | `settings_update` | `{ patch }` | `Settings` |
 
-> **V3 删除（2026-12-07 已定，D11）**：#14–16 三条图案命令及其 DTO 直接删除，不留兼容壳。图案解锁已从产品移除，core 当前没有实现、客户端只有一处 TODO。删除后 v2 基线为 19 条；加入媒体 4 条后为 23 条。删除随 `CONTRACT_VERSION` 2 → 3 的大版本执行。
+> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；加入媒体 4 条后为 23 条。
 
 ## 2. P0 缺口命令（提案）
 
@@ -217,7 +217,7 @@ interface MembershipState {
 
 ### 2.10 平台设置页（PlatformAdapter，提案）
 
-> 这不是 v3 的 core 命令，不进入 `COMMANDS`，也不改变 `CONTRACT_VERSION`（保持 2）；本节只记录待评审的平台能力提案。
+> 这不是 v3 的 core 命令，不进入 `COMMANDS`，也不改变 `CONTRACT_VERSION`（保持 3）；本节只记录待评审的平台能力提案。
 
 | 建议能力 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
@@ -248,7 +248,7 @@ interface PlatformAdapter {
 
 ### 2.11 协议底座定稿（G1–G4，非 IPC 命令）
 
-> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令，不改变 `CONTRACT_VERSION`（保持 2）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
+> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令，不改变 `CONTRACT_VERSION`（保持 3）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
 
 #### 2.11.1 G1 登录签名
 
@@ -298,7 +298,7 @@ interface PlatformAdapter {
 ## 4. 兼容策略
 
 1. **只增 + 明确删除**：v3 新增命令、DTO、错误码与 UI 事件，并删除三条图案命令（`vault_set_pattern` / `vault_verify_pattern` / `vault_clear_pattern`，含 DTO；2026-12-07 已定，D11）。其余 19 条 v2 命令的名称、请求/响应语义与错误码不变。
-2. **版本升级**：`CONTRACT_VERSION` 从 2 升到 3 仅在双端实现合并后执行；本草案期间保持 2，避免 `check:contracts` 与 `contract_dump` 失配。
+2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体等只增命令加入 v3 不再另升版本。`check:contracts` 与 `contract_dump` 已同步为 19 条。
 3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 19 → 23 / 19 → N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
@@ -332,8 +332,8 @@ interface PlatformAdapter {
 | `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
 | `packages/contracts` 修改 | 未开始（本轮明确不做） |
 | PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
-| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；未改 contracts，代码合并后升 3 |
-| G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 2 |
-| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 2 |
-| `CONTRACT_VERSION` | 代码合并前保持 2；媒体命令合并后升 3 |
+| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；媒体命令未实现，D11 已升 3，媒体加入不再另升 |
+| G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 3 |
+| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 3 |
+| `CONTRACT_VERSION` | 已为 3（D11 删除已合并）；媒体合并不再另升 |
 | 命令实现（Rust/TS/壳） | 未实现 |

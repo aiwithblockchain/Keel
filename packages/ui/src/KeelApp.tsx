@@ -79,11 +79,11 @@ export function KeelApp() {
         </section>
       ) : lock.kind === "soft" ? (
         <section className="keel-panel">
-          <h1>Pattern required</h1>
+          <h1>Biometric required</h1>
           <p>Soft lock placeholder.</p>
-          {/* TODO: wire to vault_verify_pattern. */}
+          {/* TODO: wire to vault_unlock_biometric. */}
           <button type="button" disabled>
-            Verify pattern
+            Use biometrics
           </button>
         </section>
       ) : (

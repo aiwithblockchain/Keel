@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**建议 / 待确认**（媒体 v3 已于 2026-12-07 冻结）。本文只盘点原型暴露的 IPC 缺口，不修改 contracts，不改变 `CONTRACT_VERSION = 2`。
+> 状态：**建议 / 待确认**（媒体 v3 已于 2026-12-07 冻结；D11 图案命令删除已实现）。本文除 D11 外只盘点原型暴露的 IPC 缺口，不修改 contracts；D11 已使 `CONTRACT_VERSION = 3`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令与已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12：昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`。
 
@@ -13,7 +13,7 @@
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
 | 已提案 | 已在契约增量中给出字段表，待评审冻结 |
-| 已冻结 | 已在契约增量中定稿（媒体 v3，2026-12-07），代码合并后随 `CONTRACT_VERSION` 升 3；文档冻结不代表已实现 |
+| 已冻结 | 已在契约增量中定稿（媒体 v3，2026-12-07），D11 已使 `CONTRACT_VERSION` 升 3；文档冻结不代表已实现 |
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
@@ -49,7 +49,7 @@
 | 21 | `settings_get` | `{}` | `Settings` | ST-00 | 当前只有 3 个字段 |
 | 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；非法锁档位返回 `INVALID_INPUT` |
 
-> 14–16 三条图案命令已随产品移除（2026-12-07）；D11 已定：v3 直接删除命令与 DTO，不留兼容壳。代码目前仍在契约层保留，UI 不再调用。
+> 14–16 三条图案命令已随产品移除（2026-12-07）；D11 已实现：命令与 DTO 已从 Rust/TS 契约层删除，不留兼容壳。
 
 ## 2. 页面 / 操作 → IPC
 
@@ -294,7 +294,7 @@ interface PlatformAdapter {
 
 ### 5.1 影响
 
-- 本文不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 保持 2。
+- 本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`；D11 已合并，`CONTRACT_VERSION` 为 3。
 - 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、19 → 23 / 19 → N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
@@ -337,12 +337,12 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | 未改 contracts |
-| 现有 22 条命令盘点 | 已完成（文档） | 以当前 TS 契约为准；v3 删除 3 条图案命令后为 19 条 |
-| 图案命令删除 | 已定（2026-12-07） | D11：命令与 DTO 直接删除；未改 contracts，合并时随 `CONTRACT_VERSION` 升 3 |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 19 条（v2 为 22 条，D11 删除 3 条图案命令） |
+| 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
-| 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 2 |
-| `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 2 |
-| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；未改 contracts，代码合并后升 3 |
+| 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 3 |
+| `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 3 |
+| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；媒体命令未实现，版本已为 3，媒体加入不再另升 |
 | 事件映射 | 建议 | v2 的 4 个事件不变；媒体增量另提案 2 个进度事件（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
 | contracts 修改 | 未开始 | 本轮明确不做 |

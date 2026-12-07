@@ -292,7 +292,7 @@ flowchart TD
 - 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
 - 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
 - 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节。
-- `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结**（4 命令 + 2 事件）；代码未实现，原型只演示 UI 状态，标 “Contract v3”；不改变代码侧 `CONTRACT_VERSION`（当前 2），合并后升 3，不伪装已实现。
+- `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结**（4 命令 + 2 事件）；代码未实现，原型只演示 UI 状态，标 “Contract v3”；`CONTRACT_VERSION` 已因 D11 图案命令删除升至 3，媒体加入不再另升，不伪装已实现。
 - 阶段一不做视频、文件、实时音视频；视频与文件归阶段二。
 
 ### 4.10 系统权限（相机 / 相册 / 麦克风 / 通知）
@@ -370,7 +370,7 @@ flowchart TD
 | P8 | 昵称与头像 | 统一进服务端 account，明文存储、联系人可见；不做 E2E 与逐次签名；头像存 R2 |
 | P9 | 演示模式 | 仅演示包 |
 | P10 | 本地过滤范围 | 只过滤消息请求 |
-| P13 | 媒体契约 | v3 已冻结：4 命令 + 2 事件；代码未实现，合并后升 3 |
+| P13 | 媒体契约 | v3 已冻结：4 命令 + 2 事件；代码未实现；版本已因 D11 升至 3 |
 
 契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`（见 [v3 草案](../contract/v3-draft.md) D11/D12）。
 

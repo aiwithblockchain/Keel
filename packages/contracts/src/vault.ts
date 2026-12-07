@@ -52,15 +52,6 @@ export interface VaultEnableDuressRequest {
   duressPassword: string;
 }
 
-export interface VaultSetPatternRequest {
-  password: string;
-  pattern: string;
-}
-
-export interface VaultVerifyPatternRequest {
-  pattern: string;
-}
-
 export interface VaultExportMnemonicResponse {
   words: string[];
 }

@@ -12,9 +12,6 @@ pub const VAULT_ENABLE_BIOMETRIC: &str = "vault_enable_biometric";
 pub const VAULT_DISABLE_BIOMETRIC: &str = "vault_disable_biometric";
 pub const VAULT_CHANGE_PASSWORD: &str = "vault_change_password";
 pub const VAULT_ENABLE_DURESS: &str = "vault_enable_duress";
-pub const VAULT_SET_PATTERN: &str = "vault_set_pattern";
-pub const VAULT_VERIFY_PATTERN: &str = "vault_verify_pattern";
-pub const VAULT_CLEAR_PATTERN: &str = "vault_clear_pattern";
 pub const VAULT_EXPORT_MNEMONIC: &str = "vault_export_mnemonic";
 pub const VAULT_EXPORT_WALLET_KEY: &str = "vault_export_wallet_key";
 
@@ -24,7 +21,7 @@ pub const PUSH_SET_ENABLED: &str = "push_set_enabled";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_UPDATE: &str = "settings_update";
 
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 19] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -38,9 +35,6 @@ pub const COMMANDS: [&str; 22] = [
     VAULT_DISABLE_BIOMETRIC,
     VAULT_CHANGE_PASSWORD,
     VAULT_ENABLE_DURESS,
-    VAULT_SET_PATTERN,
-    VAULT_VERIFY_PATTERN,
-    VAULT_CLEAR_PATTERN,
     VAULT_EXPORT_MNEMONIC,
     VAULT_EXPORT_WALLET_KEY,
     PUSH_STATUS,

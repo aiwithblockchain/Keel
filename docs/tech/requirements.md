@@ -265,7 +265,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件），代码合并后 `CONTRACT_VERSION` 升 3；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 图案命令删除已使 `CONTRACT_VERSION` 升 3，媒体 4 条待实现、加入 v3 不再另升。字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -746,8 +746,8 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 2`；22 条命令（v3 删除 3 条图案命令后为 19 条）、4 个 UI 事件、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
-- 媒体增量已于 2026-12-07 冻结：新增 `media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令与 2 个进度事件；图案命令删除后命令 19 → 23、事件 4 → 6，`CONTRACT_VERSION` 升 3。文档冻结不代表已实现。
+- 契约版本 `CONTRACT_VERSION = 3`；19 条命令、4 个 UI 事件、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 媒体增量已于 2026-12-07 冻结：新增 `media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令与 2 个进度事件；D11 已升 3，媒体合并时命令 19 → 23、事件 4 → 6，版本保持 3。文档冻结不代表已实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 4 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
@@ -761,7 +761,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.11 协议定稿（G1–G4，2026-12-07）
 
-> 本节记录 iris 复核后定稿的 G1–G4；与 [协议评审备忘](protocol-review.md) 对应。`CONTRACT_VERSION` 保持 2；这些是协议/服务端要求，不是新增 IPC 命令。
+> 本节记录 iris 复核后定稿的 G1–G4；与 [协议评审备忘](protocol-review.md) 对应。`CONTRACT_VERSION` 保持 3；这些是协议/服务端要求，不是新增 IPC 命令。
 
 #### 2.11.1 G1 登录签名
 

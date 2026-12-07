@@ -13,9 +13,6 @@ export const COMMANDS = {
   vaultDisableBiometric: "vault_disable_biometric",
   vaultChangePassword: "vault_change_password",
   vaultEnableDuress: "vault_enable_duress",
-  vaultSetPattern: "vault_set_pattern",
-  vaultVerifyPattern: "vault_verify_pattern",
-  vaultClearPattern: "vault_clear_pattern",
   vaultExportMnemonic: "vault_export_mnemonic",
   vaultExportWalletKey: "vault_export_wallet_key",
 

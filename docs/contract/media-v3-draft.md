@@ -1,6 +1,6 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
-> 状态：**已冻结（2026-12-07）**。本文定义跨端必须一致的最小接口；代码合并后 `CONTRACT_VERSION` 统一升到 3，文档冻结不等于已实现。
+> 状态：**已冻结（2026-12-07）**。本文定义跨端必须一致的最小接口；D11 图案命令删除已使 `CONTRACT_VERSION` 升到 3，媒体命令加入 v3 不再另升，文档冻结不等于已实现。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
@@ -276,7 +276,7 @@ interface MediaDownloadProgressPayload {
 
 约束：
 
-- 图案命令删除（D11）后，命令由 19 条变为 23 条；UI 事件由 4 个变为 6 个。文档已冻结；代码合并后 `CONTRACT_VERSION` 升 3。
+- 图案命令删除（D11）后，命令由 19 条变为 23 条；UI 事件由 4 个变为 6 个。文档已冻结；`CONTRACT_VERSION` 已因 D11 升 3，媒体合并时不再另升。
 - 每个 `taskId` 只允许一个终止事件；`completed` / `failed` / `cancelled` 互斥，终止后忽略迟到事件。
 - payload 不得包含明文、内容密钥、完整密文、地址或 token；只允许计数与 id。
 - 进度可合并/节流；UI 不得假设每个字节都有事件。
@@ -347,7 +347,7 @@ interface MediaCancelResponse {
 
 ### 7.1 Rust core
 
-- `crates/keel-contracts`：新增 4 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。代码合并后 `CONTRACT_VERSION` 升 3。
+- `crates/keel-contracts`：新增 4 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。D11 已升 3，媒体合并不再另升。
 - `crates/keel-core`（或媒体模块）：明文句柄读取、内容密钥生成、secretstream 加密/解密、上传/下载编排、进度发送、取消清理、tombstone、TTL 锚点、会员与大小/格式校验。
 - `media_upload` 的 `plaintext` handle 由 core 管理；UI 不得持有内容密钥或直接构造密文。
 - 测试：命令名唯一且 snake_case、DTO camelCase、事件名唯一且 kebab-case、错误码唯一、幂等/取消/过期/tombstone 路径。
@@ -394,5 +394,5 @@ interface MediaCancelResponse {
 | 本文档（媒体契约增量） | 已冻结（2026-12-07；4 命令 + 2 事件） |
 | `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
 | `packages/contracts` 修改 | 未开始（本轮明确不做） |
-| `CONTRACT_VERSION` | 代码合并后统一升 3；文档冻结期间仍为 2 |
+| `CONTRACT_VERSION` | 已为 3（D11 图案命令删除已合并）；媒体合并不再另升 |
 | 命令/事件实现 | 未实现 |

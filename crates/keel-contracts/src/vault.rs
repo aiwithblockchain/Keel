@@ -192,36 +192,6 @@ impl fmt::Debug for VaultEnableDuressRequest {
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
-pub struct VaultSetPatternRequest {
-    pub password: String,
-    pub pattern: String,
-}
-
-impl fmt::Debug for VaultSetPatternRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VaultSetPatternRequest")
-            .field("password", &"<redacted>")
-            .field("pattern", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultVerifyPatternRequest {
-    pub pattern: String,
-}
-
-impl fmt::Debug for VaultVerifyPatternRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VaultVerifyPatternRequest")
-            .field("pattern", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase")]
 pub struct VaultExportMnemonicResponse {
     pub words: Vec<String>,
 }
@@ -266,8 +236,6 @@ mod tests {
         assert_zeroize_on_drop::<VaultImportRequest>();
         assert_zeroize_on_drop::<VaultChangePasswordRequest>();
         assert_zeroize_on_drop::<VaultEnableDuressRequest>();
-        assert_zeroize_on_drop::<VaultSetPatternRequest>();
-        assert_zeroize_on_drop::<VaultVerifyPatternRequest>();
         assert_zeroize_on_drop::<VaultExportMnemonicResponse>();
         assert_zeroize_on_drop::<VaultExportWalletKeyResponse>();
     }
@@ -327,19 +295,6 @@ mod tests {
             ),
             format!(
                 "{:?}",
-                VaultSetPatternRequest {
-                    password: "hunter2".into(),
-                    pattern: "1234".into(),
-                }
-            ),
-            format!(
-                "{:?}",
-                VaultVerifyPatternRequest {
-                    pattern: "1234".into(),
-                }
-            ),
-            format!(
-                "{:?}",
                 VaultExportMnemonicResponse {
                     words: vec!["abandon".into(), "ability".into()],
                 }
@@ -358,7 +313,6 @@ mod tests {
                 "hunter2",
                 "hunter3",
                 "duress9",
-                "1234",
                 "abandon",
                 "ability",
                 "0xdeadbeef",
