@@ -263,10 +263,6 @@
   .gate-hint{font-size:12px;color:var(--signal);margin:10px 2px 0;line-height:1.5}
   .consent.nudge{border-color:var(--signal)}
   .link{color:var(--signal);text-decoration:underline;text-underline-offset:2px}
-  .pattern{display:grid;grid-template-columns:repeat(3,64px);gap:14px;justify-content:center;margin:20px 0}
-  .dot{width:64px;height:64px;border-radius:50%;border:1px solid var(--line-strong);background:var(--card);position:relative}
-  .dot.on{border-color:var(--signal);background:var(--signal-dim)}
-  .dot.on::after{content:"";position:absolute;inset:24px;border-radius:50%;background:var(--signal)}
   .lock-screen{flex:1;display:flex;flex-direction:column;padding:44px 24px 34px}
   .lock-brand{display:flex;align-items:center;gap:10px}
   .lock-brand strong{font-size:15px;font-weight:650}
@@ -276,7 +272,6 @@
   .lock-main{margin-top:auto;display:flex;flex-direction:column;gap:10px}
   .lock-main.soft{flex:1;justify-content:center;margin-top:0}
   .lock-main .field{margin-bottom:0}
-  .lock-main .pattern{margin:0 0 4px}
   .lock-error{font-size:12px;color:var(--signal);line-height:1.5}
   .tabbar-space{height:0}
   .sheet-wrap{position:absolute;inset:0;z-index:30;display:none;align-items:flex-end;background:rgba(11,18,32,.72)}
@@ -389,6 +384,7 @@
         <button class="ctrl" data-action="event-bio"><span>bio-invalidated</span></button>
         <button class="ctrl" data-action="event-locked"><span>app-locked</span></button>
         <button class="ctrl" data-action="event-soft"><span>soft-locked</span></button>
+        <button class="ctrl" data-action="ctrl-bio-none"><span>No biometrics</span></button>
       </div>
     </div>
 
@@ -489,7 +485,7 @@
       password: "",
       password2: "",
       bioEnabled: false,
-      patternSet: false,
+      bioSupported: true,
       online: true,
       chatsState: "ready",
       conversations: [
@@ -532,8 +528,8 @@
       lockPassword: "",
       lockError: "",
       bioInvalid: false,
-      softPattern: [],
       deletePassword: "",
+      deleteServer: false,
       deleteUnderstood: false,
       deleteError: "",
       deleteTask: null,
@@ -903,7 +899,7 @@
         '</div>' +
         (S.termsNudge && !S.terms ? '<p class="gate-hint">Accept the terms below to continue.</p>' : '') +
         '<div class="ob-spacer"></div>' +
-        '<p class="data-note">Keel sends your chat address, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
+        '<p class="data-note">Keel sends your chat address, nickname, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
         '<div class="consent ' + (S.terms ? "on" : "") + (S.termsNudge && !S.terms ? " nudge" : "") + '">' +
           '<button class="cbox" data-action="terms-toggle" aria-pressed="' + (S.terms ? "true" : "false") + '" aria-label="Accept the terms"><span class="box">' + (S.terms ? "✓" : "") + '</span></button>' +
           '<span data-action="terms-toggle">I accept the <button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button>, <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button> and <button class="link" data-action="open-doc" data-doc="community">Community Guidelines</button>.</span>' +
@@ -966,6 +962,7 @@
         '<div class="field" style="margin-bottom:14px"><label for="nickname">Your name</label>' +
           '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="e.g. alice" autocomplete="nickname" />' +
         '</div>' +
+        '<p class="hint" style="margin:-8px 2px 14px">Your contacts will see this name.</p>' +
         '<div class="identity-card">' +
           '<div class="tiny">Your address</div>' +
           '<div class="identity-addr mono" style="margin-top:6px">' + esc(displayAddr(ADDR.alice)) + '</div>' +
@@ -986,7 +983,7 @@
 
   function offlineBar(){
     if(S.online) return "";
-    return '<div class="offline"><i></i><span>Offline — read-only. Sending, reporting and account deletion are disabled.</span></div>';
+    return '<div class="offline"><i></i><span>Offline — read-only. Sending and reporting are disabled. You can still delete this device.</span></div>';
   }
 
   function chatsHTML(){
@@ -1263,7 +1260,7 @@
             '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "Unnamed") + '</span><span class="tiny">›</span></span>' +
           '</button>' +
           '<div class="identity-actions">' +
-            '<span class="tiny">Shown on this device only.</span>' +
+            '<span class="tiny">Shared with your contacts.</span>' +
             '<button class="ghost identity-photo" data-action="avatar-menu"' + (S.avatarBusy ? " disabled" : "") + '>' + (S.avatar ? "Change photo" : "Add photo") + '</button>' +
           '</div>' +
         '</div>';
@@ -1291,52 +1288,59 @@
         '<p class="hint" style="margin:-6px 4px 14px">Anyone with these can control your identity and wallet. Never share them.</p>' +
         '<div class="group-title">Danger zone</div>' +
         '<div class="group">' +
-          '<button class="row" data-action="settings-delete"><span class="grow"><span class="label">Delete account</span></span><span class="value">Device + server</span><span class="tiny">›</span></button>' +
+          '<button class="row" data-action="settings-delete"><span class="grow"><span class="label">Delete account</span></span><span class="value">This device / server</span><span class="tiny">›</span></button>' +
         '</div>' +
-        '<p class="hint">Deletes this account on this device and on the server.</p>' +
+        '<p class="hint">You choose whether to delete this device only or the server account too.</p>' +
       '</div></div>';
   }
 
   function deleteHTML(){
+    const server = S.online && S.deleteServer;
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Delete account</h1></div>' +
       '<div class="content">' +
         '<div class="card" style="margin-bottom:14px"><strong style="font-size:14px">This cannot be undone</strong>' +
           '<ul class="hint" style="margin:8px 0 0 16px;padding:0;line-height:1.7">' +
-            '<li>Local data, keys and messages are erased.</li>' +
-            '<li>Server directory, membership, devices, messages and media are deleted.</li>' +
+            '<li>This device: keys, wallet and messages are erased.</li>' +
+            (server
+              ? '<li>Server: directory, membership, devices, messages and media are deleted.</li>'
+              : '<li>Server: your account stays until you delete it explicitly.</li>') +
             '<li>Report evidence is retained under the compliance policy.</li>' +
-            '<li>The task keeps running if you leave this page.</li>' +
+            '<li>Without your recovery phrase, a deleted account cannot be restored.</li>' +
           '</ul></div>' +
-        (S.online ? "" : '<div class="notice" style="margin:0 0 12px">Offline — connect to the internet to delete your account.</div>') +
+        (S.online
+          ? '<button class="checkbox ' + (S.deleteServer ? "on" : "") + '" data-action="delete-server" style="margin-bottom:8px"><span class="box">' + (S.deleteServer ? "✓" : "") + '</span><span>Also delete my account from the server.</span></button>' +
+            '<p class="hint" style="margin:0 2px 14px">Off by default. If you skip this, the server account remains and can be restored only with your 12 words.</p>'
+          : '<div class="notice" style="margin:0 0 12px">Offline — only this device can be deleted. Your server account stays and can be restored with your 12 words.</div>') +
         '<div class="field"><label for="del-pw">Confirm with your password</label><input id="del-pw" type="password" data-field="deletePassword" autocomplete="current-password" /></div>' +
-        '<button class="checkbox ' + (S.deleteUnderstood ? "on" : "") + '" data-action="delete-understood"><span class="box">' + (S.deleteUnderstood ? "✓" : "") + '</span><span>I understand this deletes my local data and server data. I cannot undo it.</span></button>' +
+        '<button class="checkbox ' + (S.deleteUnderstood ? "on" : "") + '" data-action="delete-understood"><span class="box">' + (S.deleteUnderstood ? "✓" : "") + '</span><span>I understand this cannot be undone.</span></button>' +
         (S.deleteError ? '<p class="hint" style="color:var(--ice);margin-top:10px">' + esc(S.deleteError) + '</p>' : "") +
         '<div class="divider"></div>' +
-        '<button class="primary ' + (S.online ? "" : "disabled") + '" data-action="delete-start">Delete account</button>' +
+        '<button class="primary" data-action="delete-start">' + (server ? "Delete account everywhere" : "Delete from this device") + '</button>' +
         '<div style="height:8px"></div><button class="ghost" data-action="back">Cancel</button>' +
       '</div></div>';
   }
 
   function deleteProgressHTML(){
-    const steps = [
-      "Password verified",
-      "Signed request submitted — task " + (S.deleteTask || "—"),
-      "Local data wiped",
-      "Server deletion continues in background"
-    ];
+    const server = !!S.deleteTask;
+    const steps = server
+      ? ["Password verified", "Signed request submitted — task " + S.deleteTask, "Local data wiped", "Server deletion continues in background"]
+      : ["Password verified", "Local data wiped"];
+    const total = steps.length;
     return '<div class="page"><div class="appbar"><h1>Deleting account</h1></div>' +
       '<div class="content">' +
-        '<div class="card"><p class="hint">Local data is wiped once the request is submitted. Server deletion continues in the background.</p>' +
+        '<div class="card"><p class="hint">' + (server
+          ? "The server request is signed before local keys are wiped. Server deletion continues in the background."
+          : "Only this device is erased. Your server account stays and can be restored with your 12 words.") + '</p>' +
         '<div class="divider"></div>' +
         steps.map(function(label, i){
-          const isServer = i === 3;
+          const isServer = server && i === total - 1;
           const done = !isServer && S.deleteStep > i;
           const current = !isServer && S.deleteStep === i;
           const status = isServer ? "Pending" : done ? "Done" : current ? "In progress" : "Pending";
           return '<div class="kv"><span>' + (done ? "✓ " : current ? "… " : "· ") + esc(label) + '</span><b>' + status + '</b></div>';
         }).join("") +
         '<div class="divider"></div>' +
-        (S.deleteStep >= 3
+        (S.deleteStep >= total
           ? '<button class="primary" data-action="finish-delete">Return to onboarding</button>'
           : '<p class="hint">Keep the app open until local data is wiped.</p>') +
         '</div></div></div>';
@@ -1351,8 +1355,9 @@
           row("Change password", "Verify current password", "modal-change-password")
         ]) +
         group("Unlock", [
-          row("Biometrics", S.bioEnabled ? "Enabled" : "Disabled", "biometric-toggle"),
-          row("Pattern", S.patternSet ? "Set" : "Not set", "pattern-toggle"),
+          S.bioSupported
+            ? row("Biometrics", S.bioEnabled ? "Enabled" : "Disabled", "biometric-toggle")
+            : row("Biometrics", "Not available on this device", "", "", true),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
         group("Privacy", [
@@ -1362,7 +1367,7 @@
           row("Permissions", "System-controlled", "settings-permissions")
         ]) +
         '<p class="hint">Camera, photos, microphone and notifications are controlled by iOS/Android. App switches cannot change them.</p>' +
-        '<p class="hint">If biometrics change on this device, the app asks for your password.</p>' +
+        '<p class="hint">Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.</p>' +
         '<p class="hint">The duress password is silent, local-only and triggered at unlock.</p>' +
       '</div></div>';
   }
@@ -1446,7 +1451,7 @@
           row("How reporting works", "Open", "open-doc", 'data-doc="how"'),
           row("Report a message", "From a chat", "", "", true)
         ]) +
-        '<p class="hint">The server cannot read your messages. Reports include basic info; message content is attached only if you choose it.</p>' +
+        '<p class="hint">The server cannot read your messages. Reports act on the sender’s address; attach messages only if you choose.</p>' +
       '</div></div>';
   }
 
@@ -1460,7 +1465,7 @@
           row("Privacy", "Open", "open-doc", 'data-doc="privacy"'),
           row("Licenses", "Open", "open-doc", 'data-doc="licenses"'),
           row("Product boundary", "Open", "open-doc", 'data-doc="boundary"'),
-          row("Age rating", "17+ or 18+ (TBD)", "", "", true)
+          row("Age rating", "17+", "", "", true)
         ]) +
         group("Review", [
           row("Demo mode", "Active", "settings-demo"),
@@ -1494,14 +1499,11 @@
   function lockHTML(){
     const brand = '<div class="lock-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>';
     if(S.lock === "soft"){
-      const cells = [];
-      for(let i = 0; i < 9; i++){
-        cells.push('<button class="dot ' + (S.softPattern.indexOf(i) >= 0 ? "on" : "") + '" data-action="pattern-cell" data-i="' + i + '" aria-label="Pattern dot ' + (i + 1) + '"></button>');
-      }
+      const canBio = S.bioSupported && S.bioEnabled && !S.bioInvalid;
       return '<div class="lock-screen">' + brand +
-        '<div class="lock-head"><h1>Pattern required</h1><p class="lede">Draw your pattern to continue.</p></div>' +
+        '<div class="lock-head"><h1>Locked</h1><p class="lede">' + (canBio ? "Use biometrics to continue." : "Biometrics are not available. Use your password.") + '</p></div>' +
         '<div class="lock-main soft">' +
-          '<div class="pattern">' + cells.join("") + '</div>' +
+          (canBio ? '<button class="primary" data-action="bio-unlock">Use biometrics</button>' : '') +
           '<button class="ghost" data-action="use-password">Use password</button>' +
         '</div>' +
         '</div>';
@@ -1543,7 +1545,12 @@
     } else if(S.modal === "reject-confirm"){
       showDialog(dialogHTML("Reject and block?", "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.", "Reject and block", "reject-confirm", "Cancel"));
     } else if(S.modal === "delete-confirm"){
-      showDialog(dialogHTML("Delete account?", "This deletes local data and server data. It cannot be undone. The server deletion task continues after local wipe.", "Delete", "delete-confirm", "Cancel"));
+      const server = S.online && S.deleteServer;
+      showDialog(dialogHTML("Delete account?",
+        server
+          ? "This deletes this device's data and your server account. The server request is signed before local keys are wiped. It cannot be undone."
+          : "This deletes this device's data, including your keys and wallet. Your server account stays and can be restored only with your 12 words.",
+        server ? "Delete everywhere" : "Delete from this device", "delete-confirm", "Cancel"));
     } else if(S.modal === "manage"){
       const title = S.platform === "ios" ? "App Store subscriptions" : S.platform === "android" ? "Google Play subscriptions" : "Web subscriptions";
       const body = (S.platform === "ios" ? "Your App Store subscription settings would open here." : S.platform === "android" ? "Your Google Play subscription settings would open here." : "The web subscription page would open here.") +
@@ -1651,7 +1658,7 @@
       '</div>' +
       '<p class="hint" style="margin-top:12px">Photos up to 10 MB. Phase 1 covers photos and voice messages; video and files are not included.</p>' +
       '<p class="hint">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
-      '<p class="hint">Pending contract — media sending is not implemented yet. Demo only.</p></div>';
+      '<p class="hint">Contract v3 is frozen; media sending is not implemented in this prototype.</p></div>';
   }
 
   function photoPickerHTML(){
@@ -1680,7 +1687,7 @@
       '<button class="primary" style="margin-top:8px" data-action="image-send">Send</button>' +
       '<div style="height:8px"></div><button class="ghost" data-action="close-overlay">Cancel</button>' +
       '<p class="hint" style="margin-top:10px">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
-      '<p class="hint">Pending contract — media sending is not implemented yet. Demo only.</p></div>';
+      '<p class="hint">Contract v3 is frozen; media sending is not implemented in this prototype.</p></div>';
   }
 
   function imageViewHTML(){
@@ -1694,15 +1701,15 @@
       '<div style="padding:8px 2px 0">' +
         '<div class="kv"><span>' + esc(m.name || "Photo") + '</span><b>' + esc(m.size || "2.4 MB") + '</b></div>' +
         '<div class="kv"><span>Server expiry</span><b>7 days after send</b></div>' +
-        '<p class="hint" style="margin-top:6px">Deleted from the server after the recipient acknowledges it. Media sending is pending contract confirmation — demo only.</p>' +
+        '<p class="hint" style="margin-top:6px">Deleted from the server after the recipient acknowledges it. Contract v3 is frozen; sending is not implemented in this prototype.</p>' +
       '</div></div>';
   }
 
   function reportSheetHTML(){
     return '<div class="sheet"><div class="sheet-head"><h2>Report</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
       '<p class="hint">Target: ' + esc(reportTargetLabel()) + '</p>' +
-      '<p class="hint" style="margin-top:8px">The server cannot read messages. Attach the text if you want it reviewed.</p>' +
-      '<button class="checkbox ' + (S.reportInclude ? "on" : "") + '" style="margin-top:12px" data-action="report-include"><span class="box">' + (S.reportInclude ? "✓" : "") + '</span><span>Include decrypted content (optional, off by default)</span></button>' +
+      '<p class="hint" style="margin-top:8px">Keel can’t read your messages. Reports act on this address; attach messages only if you want them included as evidence.</p>' +
+      '<button class="checkbox ' + (S.reportInclude ? "on" : "") + '" style="margin-top:12px" data-action="report-include"><span class="box">' + (S.reportInclude ? "✓" : "") + '</span><span>Attach these messages as evidence (optional, off by default)</span></button>' +
       (S.reportError ? '<p class="hint" style="color:var(--ice);margin-top:10px">' + esc(S.reportError) + '</p>' : "") +
       '<div class="cats">' +
         '<button class="cat" data-action="report-category" data-cat="spam">Spam</button>' +
@@ -1717,6 +1724,7 @@
   function receiptHTML(){
     return '<div class="sheet"><div class="sheet-head"><h2>Report received</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
       '<div class="card"><div class="kv"><span>Report ID</span><b class="mono">' + esc(S.receipt ? S.receipt.id : "—") + '</b></div>' +
+      '<div class="kv"><span>Scope</span><b>Address</b></div>' +
       '<div class="kv"><span>Received at</span><b>' + esc(S.receipt ? S.receipt.at : "—") + '</b></div>' +
       '<div class="kv"><span>Attached plaintext</span><b>' + (S.reportInclude ? "Yes" : "No") + '</b></div></div>' +
       '<p class="hint" style="margin-top:12px">Receipt only. It does not promise an outcome.</p>' +
@@ -1751,11 +1759,11 @@
   function docHTML(){
     const docs = {
       terms: ["Terms of Service", "Placeholder for review. Final text is pending legal review. It will cover acceptable use, zero tolerance for CSAM, reporting, blocking, account deletion, membership, and the product boundary: Keel is an identity wallet and does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction."],
-      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
-      community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; reports with optional decrypted content are the primary channel."],
+      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
+      community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools."],
       licenses: ["Licenses", "Prototype placeholder. Third-party licenses will be listed in the production build."],
       boundary: ["Product boundary", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
-      how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. The report includes message id, ciphertext, time and category by default. Decrypted content is attached only if you opt in. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."]
+      how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."]
     };
     const item = docs[S.docKey] || docs.terms;
     return '<div class="sheet doc"><div class="sheet-head"><h2>' + esc(item[0]) + '</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
@@ -2154,7 +2162,6 @@
   }
 
   function startDelete(){
-    if(!S.online){ S.deleteError = "Connect to the internet to delete your account."; render(); return; }
     if((S.deletePassword || "").length < 8){ S.deleteError = "Password must be at least 8 characters (demo)."; render(); return; }
     if(!S.deleteUnderstood){ S.deleteError = "Confirm that you understand this cannot be undone."; render(); return; }
     S.deleteError = "";
@@ -2163,22 +2170,17 @@
   }
 
   function beginDeleteProgress(){
-    if(!S.online){
-      S.modal = null;
-      S.deleteError = "Connect to the internet to delete your account.";
-      S.view = "delete";
-      render();
-      return;
-    }
+    const server = S.online && S.deleteServer;
     S.modal = null;
-    S.deleteTask = "del_demo_" + String(Math.floor(Math.random() * 9000) + 1000);
+    S.deleteTask = server ? "del_demo_" + String(Math.floor(Math.random() * 9000) + 1000) : null;
     S.deleteStep = 0;
     S.view = "delete-progress";
     render();
+    const total = server ? 4 : 2;
     const tick = function(){
       S.deleteStep += 1;
       render();
-      if(S.deleteStep < 4){
+      if(S.deleteStep < total){
         setTimeout(tick, 650);
       }
     };
@@ -2369,7 +2371,16 @@
         closeSidebar();
         break;
       case "ctrl-hard": S.lock = "hard"; S.lockReason = "manual"; S.lockPassword = ""; S.lockError = ""; S.modal = null; render(); closeSidebar(); break;
-      case "ctrl-soft": S.lock = "soft"; S.softPattern = []; S.modal = null; render(); closeSidebar(); break;
+      case "ctrl-soft":
+        S.modal = null;
+        if(S.bioSupported && S.bioEnabled && !S.bioInvalid){ S.lock = "soft"; }
+        else { toast("Soft lock skipped — biometrics are off"); }
+        render(); closeSidebar(); break;
+      case "ctrl-bio-none":
+        S.bioSupported = !S.bioSupported;
+        if(!S.bioSupported){ S.bioEnabled = false; if(S.lock === "soft") S.lock = null; }
+        toast(S.bioSupported ? "Biometrics supported (demo)" : "No biometrics on this device (demo)");
+        render(); closeSidebar(); break;
       case "ctrl-requests": S.view = "requests"; render(); closeSidebar(); break;
       case "ctrl-report":
         S.activeId = "c-alice"; S.view = "chat";
@@ -2397,7 +2408,9 @@
         render(); closeSidebar(); break;
       case "event-soft":
         S.lastEvent = "soft-locked";
-        S.lock = "soft"; S.softPattern = []; S.modal = null;
+        S.modal = null;
+        if(S.bioSupported && S.bioEnabled && !S.bioInvalid){ S.lock = "soft"; }
+        else { toast("Soft lock skipped — biometrics are off"); }
         render(); closeSidebar(); break;
 
       case "tab": {
@@ -2687,6 +2700,7 @@
       case "lock-now": S.lock = "hard"; S.lockReason = "manual"; S.lockPassword = ""; S.lockError = ""; S.modal = null; render(); break;
 
       case "delete-understood": S.deleteUnderstood = !S.deleteUnderstood; S.deleteError = ""; render(); break;
+      case "delete-server": if(!S.online) return; S.deleteServer = !S.deleteServer; S.deleteError = ""; render(); break;
       case "delete-start": startDelete(); break;
       case "delete-confirm": beginDeleteProgress(); break;
       case "finish-delete": resetDemo(); S.view = "onboarding"; render(); break;
@@ -2804,8 +2818,12 @@
       case "modal-export": S.modal = "export"; render(); break;
       case "export-mnemonic": S.modal = null; toast("Mnemonic export would require password (demo)"); render(); break;
       case "duress-toggle": S.duress = !S.duress; toast(S.duress ? "Duress password enabled (demo)" : "Duress password disabled (demo)"); render(); break;
-      case "biometric-toggle": S.bioEnabled = !S.bioEnabled; if(S.bioEnabled) S.bioInvalid = false; toast(S.bioEnabled ? "Biometrics enabled (demo)" : "Biometrics disabled (demo)"); render(); break;
-      case "pattern-toggle": S.patternSet = !S.patternSet; toast(S.patternSet ? "Pattern set (demo)" : "Pattern cleared (demo)"); render(); break;
+      case "biometric-toggle":
+        if(!S.bioSupported){ toast("No biometrics on this device"); return; }
+        S.bioEnabled = !S.bioEnabled;
+        if(S.bioEnabled) S.bioInvalid = false;
+        toast(S.bioEnabled ? "Biometrics enabled (demo)" : "Biometrics disabled (demo)");
+        render(); break;
 
       case "demo-restart": resetDemo(); S.view = "onboarding"; render(); break;
       case "demo-reset": resetDemo(); S.view = "chats"; render(); break;
@@ -2824,19 +2842,7 @@
         render();
         toast("Unlocked with biometrics (demo)");
         break;
-      case "pattern-cell": {
-        const i = Number(el.getAttribute("data-i"));
-        if(S.softPattern.indexOf(i) < 0) S.softPattern.push(i);
-        if(S.softPattern.length >= 4){
-          S.lock = null; S.softPattern = [];
-          render();
-          toast("Pattern accepted (demo)");
-        } else {
-          render();
-        }
-        break;
-      }
-      case "use-password": S.lock = "hard"; S.lockReason = "pattern"; S.lockPassword = ""; S.lockError = ""; render(); break;
+      case "use-password": S.lock = "hard"; S.lockReason = "biometric"; S.lockPassword = ""; S.lockError = ""; render(); break;
 
       case "close-overlay":
         if(S.modal === "terms-gate"){ S.termsNudge = true; S.pendingChoice = null; }

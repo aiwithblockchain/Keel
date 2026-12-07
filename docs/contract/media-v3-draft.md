@@ -1,16 +1,16 @@
-# 媒体契约增量（v3 提案，待评审）
+# 媒体契约增量（v3，2026-12-07 冻结）
 
-> 状态：**提案 / 待评审**。本文只定义跨端必须一致的最小接口，不修改 `crates/keel-contracts` 或 `packages/contracts`，不改变 `CONTRACT_VERSION`（当前为 2）；评审通过后再统一升到 3。
+> 状态：**已冻结（2026-12-07）**。本文定义跨端必须一致的最小接口；代码合并后 `CONTRACT_VERSION` 统一升到 3，文档冻结不等于已实现。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
 ## 0. 范围与修订
 
-本文冻结的最小面只有三条命令与两个进度事件：
+本文冻结的最小面为四条命令与两个进度事件：
 
-- 命令：`media_upload`、`media_download`、`media_ack`。
+- 命令：`media_upload`、`media_download`、`media_ack`、`media_cancel`。
 - 事件：`media-upload-progress`、`media-download-progress`（UI 事件，非命令）。
-- 取消：**暂定**由绑定层任务句柄触发，不新增第四条数据命令；Tauri invoke 本身不可取消，`media_cancel` 作为备选重新评估（见第 8 节 Q2）。
+- 取消：**已定（2026-12-07）**新增 `media_cancel` 控制命令，按 `taskId` 取消；绑定层不自定义取消协议。Tauri invoke 本身不可取消，取消由该命令回传 core。
 - 不写入契约的部分见第 6 节。
 
 ### 0.1 2026-12-07 评审修订摘要
@@ -24,7 +24,7 @@
 | P1-2 | 采纳：增加 `media_tombstones` 与下载/ack 重试判定表。 |
 | P1-3 | 采纳：重试必须复用同一密文；重新加密使用新 `uploadId`。 |
 | P1-4 | 采纳：媒体 TTL 以消息服务端接收时间为锚；未发送孤儿对象按上传时间 + 7 天。 |
-| P1-5 | 采纳：取消标注为暂定；`media_cancel` 作为备选，服务端半成品必须不可下载并由 abort/TTL 清理。 |
+| P1-5 | 采纳并定稿：新增 `media_cancel` 控制命令按 `taskId` 取消（2026-12-07 已定）；服务端半成品必须不可下载并由 abort/TTL 清理。 |
 | P1-6 | 采纳：补齐 `AUTH_FAILED`、`RATE_LIMITED`、`INVALID_INPUT`。 |
 | P1-7 | 采纳：下载默认只返回受保护临时文件 handle；bytes 仅限小文件。 |
 | P2 | 采纳：错误码来源与 v3 2.9 对齐；`kind` 首期只 image/voice，video/file 后续扩展。 |
@@ -38,6 +38,7 @@
 | `media_upload` | 发送方 → core → 服务端 | `MediaUploadRequest` | `MediaUploadResponse` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED`、`INTERNAL` | 以 `uploadId` 为幂等键；网络失败可重试；重试必须复用同一密文；内容不一致返回 `CONFLICT` |
 | `media_download` | 接收方 → core → 服务端 | `MediaDownloadRequest` | `MediaDownloadResponse` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`INTERNAL` | 只读、幂等；网络失败可重试；已 ack/过期不重试 |
 | `media_ack` | 接收方 → core → 服务端 | `MediaAckRequest` | `MediaAckResponse` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`INTERNAL` | 幂等；重复 ack 返回 `alreadyAcked: true`；已过期也按成功处理；网络失败可重试 |
+| `media_cancel` | UI → core | `MediaCancelRequest` | `MediaCancelResponse` | `INVALID_INPUT`、`INTERNAL` | 按 `taskId` 取消；幂等；已结束/未知任务返回 `cancelled: false`；见第 3 节 |
 
 方向说明：`core` 指 Rust core；命令由 UI 经 `CoreClient` 调用，`PlatformAdapter` 只负责系统选择器等 OS 能力，不承载媒体上传/下载。
 
@@ -275,15 +276,25 @@ interface MediaDownloadProgressPayload {
 
 约束：
 
-- 新增后 UI 事件由 4 个变为 6 个；`CONTRACT_VERSION` 仍为 2，评审通过后再升 3。
+- 新增后 UI 事件由 4 个变为 6 个；命令由 22 条变为 26 条。文档已冻结；代码合并后 `CONTRACT_VERSION` 升 3。
 - 每个 `taskId` 只允许一个终止事件；`completed` / `failed` / `cancelled` 互斥，终止后忽略迟到事件。
 - payload 不得包含明文、内容密钥、完整密文、地址或 token；只允许计数与 id。
 - 进度可合并/节流；UI 不得假设每个字节都有事件。
-- **取消（暂定）**：绑定层尝试提供 `cancel(taskId)`；Tauri invoke 本身不可取消，跨端一致性未定。core 收到取消后停止 I/O，发送 `phase: "cancelled"`，并清理半成品：
+- **取消**：调用 `media_cancel { taskId }`；core 停止 I/O，发送 `phase: "cancelled"`，并清理半成品：
   - 上传：服务端半成品必须不可下载；有 abort API 时删除，无 abort API 时按 TTL 清理；消息保持未发送/失败；本地保留密文与密钥，可在 7 天内重试。
   - 下载：删除本地半成品临时文件；消息保持未下载，可重试。
-- 取消不是错误码；命令的 promise 可用绑定层取消异常结束，UI 按用户取消处理，不显示错误。
-- `media_cancel` 是否作为第四条控制命令，见第 8 节 Q2；**在 Q2 冻结前，取消机制只是暂定方案**。
+- 取消不是错误码；UI 按用户取消处理，不显示错误。`taskId` 未知或任务已结束时返回 `cancelled: false`，不报错。
+
+```ts
+interface MediaCancelRequest {
+  taskId: string;
+}
+
+interface MediaCancelResponse {
+  taskId: string;
+  cancelled: boolean;   // false：任务不存在或已结束
+}
+```
 
 ## 4. 错误码
 
@@ -330,22 +341,22 @@ interface MediaDownloadProgressPayload {
 - 存储后端细节（R2 生命周期、CDN、对象布局、清理任务）。
 - 进度事件节流频率与 UI 动画。
 - 系统选择器、相机、麦克风权限流程（属于 `PlatformAdapter` / 各端实现）。
-- 取消控制通道的最终形态（绑定层句柄或 `media_cancel` 命令）——见第 8 节 Q2。
+- 取消的实现细节（本地 I/O 中断方式）——命令面已冻结为 `media_cancel`。
 
 ## 7. 联动实现点（本轮不改代码）
 
 ### 7.1 Rust core
 
-- `crates/keel-contracts`：新增 3 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。`CONTRACT_VERSION` 评审通过后再升 3。
+- `crates/keel-contracts`：新增 4 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。代码合并后 `CONTRACT_VERSION` 升 3。
 - `crates/keel-core`（或媒体模块）：明文句柄读取、内容密钥生成、secretstream 加密/解密、上传/下载编排、进度发送、取消清理、tombstone、TTL 锚点、会员与大小/格式校验。
 - `media_upload` 的 `plaintext` handle 由 core 管理；UI 不得持有内容密钥或直接构造密文。
 - 测试：命令名唯一且 snake_case、DTO camelCase、事件名唯一且 kebab-case、错误码唯一、幂等/取消/过期/tombstone 路径。
 
 ### 7.2 TypeScript 绑定
 
-- `packages/contracts`：`commands.ts` 增加 3 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 补媒体相关错误码（复用 v3 2.9 提案）；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
-- `CoreClient` / 客户端绑定：新增 `mediaUpload`、`mediaDownload`、`mediaAck` 方法；`subscribeUiEvent` 复用现有入口；任务句柄/取消为暂定方案。
-- `check-contracts.mjs` / `contract_dump`：目录清单 22 → 25，补 DTO/命令映射校验（当前只校验目录）。
+- `packages/contracts`：`commands.ts` 增加 4 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 补媒体相关错误码（复用 v3 2.9 提案）；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
+- `CoreClient` / 客户端绑定：新增 `mediaUpload`、`mediaDownload`、`mediaAck`、`mediaCancel` 方法；`subscribeUiEvent` 复用现有入口。
+- `check-contracts.mjs` / `contract_dump`：目录清单 22 → 26，补 DTO/命令映射校验（当前只校验目录）。
 - UI：上传/下载进度、取消、失败重试、会员限制、格式/大小错误文案；大文件只接收 handle，明文清理。
 
 ### 7.3 四端
@@ -364,27 +375,24 @@ interface MediaDownloadProgressPayload {
 - 媒体 TTL 锚点：上传时暂定上传时间 + 7 天；消息受理后改为消息接收时间 + 7 天。
 - 取消 abort/TTL 清理；不解析明文、不生成缩略图、不做格式转换。
 
-## 8. 已确认与开放问题
+## 8. 已确认（2026-12-07，全部关闭）
 
-2026-12-07 已确认：
+本轮已确认：
 
 - 首期语音格式：**M4A / AAC**（`audio/mp4`）。
-- **10 MB 按明文计量**：客户端加密前校验；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定。
+- **10 MB 按明文计量**：客户端加密前校验；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待实现阶段定。
+- **Q2 取消信令**：新增 `media_cancel` 控制命令，按 `taskId` 取消；不使用绑定层自定义取消协议。
+- **Q4 元数据可见性**：中继只暴露 `kind=media` 与密文大小；mime、时长、尺寸全部放在加密内层，由内层 `t` 区分 image/voice。
+- **Q5 tombstone 与错误码粒度**：采用本文方案——`acked` 保留至原 TTL，`expired` 再保留 7 天（最长 14 天）；acked/unknown 返回 `NOT_FOUND`，expired（tombstone 仍在）返回 `MEDIA_EXPIRED`；重复 ack 幂等成功。
 
-待协议评审（3 条）：
-
-| 编号 | 问题 | 影响 / 建议 |
-|---|---|---|
-| Q2 | 取消走绑定层任务句柄还是新增 `media_cancel` 控制命令？Tauri invoke 不可取消。 | 本文暂按绑定层 `cancel(taskId)`，**未冻结**；`media_cancel` 作为备选重新评估。服务端半成品必须不可下载并由 abort/TTL 清理。 |
-| Q4 | 媒体对象是否只暴露 `kind=media` + 密文大小？内层 `t` 是否足够区分 image/voice？ | 影响路由、限流与隐私；服务端不得见 mime、时长、尺寸。 |
-| Q5 | tombstone 保留与 ack/expired/unknown 的最终错误码粒度？ | 本文建议 `acked` tombstone 至原 TTL、`expired` 再保留 7 天（最长 14 天）；acked/unknown 用 `NOT_FOUND`，expired（tombstone 仍在）用 `MEDIA_EXPIRED`；重复 ack 幂等成功。 |
+无剩余开放问题；代码实现阶段只允许实现自由（见第 6 节），不得改变上述语义。
 
 ## 9. 交付状态
 
 | 产出 | 状态 |
 |---|---|
-| 本文档（媒体契约增量） | 提案 / 待评审（2026-12-07 已按独立评审修订） |
+| 本文档（媒体契约增量） | 已冻结（2026-12-07；4 命令 + 2 事件） |
 | `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
 | `packages/contracts` 修改 | 未开始（本轮明确不做） |
-| `CONTRACT_VERSION` | 保持 2；评审通过后统一升 3 |
+| `CONTRACT_VERSION` | 代码合并后统一升 3；文档冻结期间仍为 2 |
 | 命令/事件实现 | 未实现 |

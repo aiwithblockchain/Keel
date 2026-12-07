@@ -1,7 +1,7 @@
 # 契约 v3 草案（P0 缺口）
 
-> 状态：**草案 / 待确认**。本文不修改 `crates/keel-contracts` 或 `packages/contracts`，
-> 不改变 `CONTRACT_VERSION`（当前为 2），也不表示任何命令已实现。
+> 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)）。本文不修改 `crates/keel-contracts` 或 `packages/contracts`，
+> 不改变 `CONTRACT_VERSION`（当前为 2）；媒体命令代码合并后再统一升 3，其余命令仍为提案。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -142,15 +142,16 @@ interface BlockedAddress {
 
 ### 2.6 媒体（会员）
 
-> 字段表、进度事件、错误码、幂等/重试语义与开放问题见 [媒体契约增量](media-v3-draft.md)。本节只保留 v3 概要，细节以增量文档为准。
+> 字段表、进度事件、错误码、幂等/重试语义与已确认结论见 [媒体契约增量](media-v3-draft.md)。本节只保留 v3 概要，细节以增量文档为准。
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext }` | `{ taskId, uploadId, mediaId, attachmentId, variant, acceptedAt, expiresAt, ciphertextSize, ciphertextSha256 }` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED` | 已提案·待评审。请求传明文 handle/bytes，core 加密；`uploadId` 为每个对象（主媒体/预览图）独立的幂等键；取消信令见增量文档第 8 节 Q2 |
-| `media_download` | `{ taskId, mediaId }` | `{ taskId, mediaId, meta, payload, ciphertextSize, ciphertextSha256, plaintextSha256?, expiresAt }` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`VAULT_LOCKED` | 已提案·待评审。默认返回受保护临时文件 handle，bytes 仅限小文件；进度事件见增量文档第 3 节 |
-| `media_ack` | `{ mediaId }` | `{ mediaId, ackedAt, alreadyAcked }` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK` | 已提案·待评审。幂等；ack 即删，tombstone 按状态保留；已过期也按成功处理 |
+| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext }` | `{ taskId, uploadId, mediaId, attachmentId, variant, acceptedAt, expiresAt, ciphertextSize, ciphertextSha256 }` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED` | 已冻结·待实现。请求传明文 handle/bytes，core 加密；`uploadId` 为每个对象（主媒体/预览图）独立的幂等键 |
+| `media_download` | `{ taskId, mediaId }` | `{ taskId, mediaId, meta, payload, ciphertextSize, ciphertextSha256, plaintextSha256?, expiresAt }` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`VAULT_LOCKED` | 已冻结·待实现。默认返回受保护临时文件 handle，bytes 仅限小文件；进度事件见增量文档第 3 节 |
+| `media_ack` | `{ mediaId }` | `{ mediaId, ackedAt, alreadyAcked }` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK` | 已冻结·待实现。幂等；ack 即删，tombstone 按状态保留；已过期也按成功处理 |
+| `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | `INVALID_INPUT`、`INTERNAL` | 已冻结·待实现。按 `taskId` 取消；未知或已结束任务返回 `cancelled: false` |
 
-`kind` 首期只 `"image" | "voice"`；`"video" | "file"` 为后续扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。外层信封只 `kind=media`，内层 payload 用 `t` 区分 image/voice；服务端不可见 mime、时长、尺寸。系统选择器属于平台层，不进 CoreClient。
+`kind` 首期只 `"image" | "voice"`；`"video" | "file"` 为后续扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。外层信封只 `kind=media`，内层 payload 用 `t` 区分 image/voice；中继不得见 mime、时长、尺寸（2026-12-07 已确认，Q4）。系统选择器属于平台层，不进 CoreClient。
 
 > 下载 URL 签名（G4）见 2.11.4；tombstone 与 TTL 锚点见增量文档 1.5 与第 5 节。
 
@@ -176,8 +177,8 @@ interface MembershipState {
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `account_delete` | `{ password }` | `{ taskId, acceptedAt, alreadyAccepted }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK` | 缺失。离线不排队；先签名提交，受理后本地擦除 |
-| `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed", step? }` | `NOT_FOUND`、`NETWORK` | 缺失·待确认。异步任务的轮询/推送方式待定 |
+| `account_delete` | `{ password }` | `{ taskId, acceptedAt, alreadyAccepted }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK` | 缺失·需按产品决策调整。2026-12-07 已定：删除默认只清本地；联网时由用户选择是否同时删服务端，确认后先签名提交再本地擦除；离线只清本地。命令是否增加 `deleteServer` 语义待提案（D11） |
+| `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed", step? }` | `NOT_FOUND`、`NETWORK` | 缺失·待确认。仅当用户选择删服务端时存在异步任务；轮询/推送方式待定 |
 
 > 上表是 IPC 层：UI 只传本地密码，core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应新增 `alreadyAccepted`。
 
@@ -272,13 +273,13 @@ interface PlatformAdapter {
 | `push-wake` | `{}` | 显示“Checking for messages…”；不展示内容、发件人、类型、条数 | `sync_pull` / `conversation_list` |
 | `bio-invalidated` | `{ code: "BIOMETRIC_KEY_INVALIDATED" }` | 强制密码解锁；提示重新登记；不静默降级 | `vault_unlock`、`vault_enable_biometric` |
 | `app-locked` | `{ reason }` | 全屏硬锁；清 UI 明文；不泄露原因细节 | `vault_unlock` / `vault_unlock_biometric` |
-| `soft-locked` | `{}` | 图案遮罩；清 UI 明文；不 zeroize 内存密钥 | `vault_verify_pattern` |
+| `soft-locked` | `{}` | 生物识别软锁；清 UI 明文；不 zeroize 内存密钥；未启用生物识别时不触发 | `vault_unlock_biometric` |
 
 约束：事件 payload 不含消息内容、发件人、完整地址、token 或密钥；`push-wake` 只作为拉取信号。
 
 ## 4. 兼容策略
 
-1. **只增不改**：v3 只新增命令、DTO、错误码与 UI 事件；现有 22 条命令的名称、请求/响应语义与错误码不变。
+1. **只增不改**：v3 只新增命令、DTO、错误码与 UI 事件；现有 22 条命令的名称、请求/响应语义与错误码不变。图案解锁已从产品移除，`vault_set_pattern` / `vault_clear_pattern` / `vault_verify_pattern` 的废弃另行提案，不并入本次只增范围（D11）。
 2. **版本升级**：`CONTRACT_VERSION` 从 2 升到 3 仅在双端实现合并后执行；本草案期间保持 2，避免 `check:contracts` 与 `contract_dump` 失配。
 3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 22 → N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
@@ -294,12 +295,14 @@ interface PlatformAdapter {
 | D2 | `sync_pull` 与 `message_list` 的边界 | 离线同步复杂度 |
 | D3 | `request_list` 是否并入 `conversation_list` | 首屏调用次数 |
 | D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略 |
-| D5 | 媒体命令模型与取消信令、服务端可见元数据、ack/删除错误码粒度 | 已按评审修订（2026-12-07）；语音格式 M4A/AAC 与 10 MB 明文口径已确认；剩余 Q2 取消信令、Q4 元数据可见性、Q5 ack 粒度；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
+| D5 | 媒体命令模型与取消信令、服务端可见元数据、ack/删除错误码粒度 | 已关闭（2026-12-07）：新增 `media_cancel`；中继只暴露 `kind=media` + 密文大小；ack/tombstone 按增量文档；媒体契约已冻结 |
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
 | D7 | `account_delete_status` 的轮询还是推送 | 后台任务与能耗 |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |
 | D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 分层、双端实现与重查能力 |
 | D10 | `message_decrypt` 是否正式从 v3 移除 | 始终自动解密后仅剩历史提案价值 |
+| D11 | 图案移除后的 `vault_*_pattern` 命令废弃方式；`account_delete` 增加“是否删服务端”语义 | 契约兼容与删除流程 |
+| D12 | 昵称同步的 IPC/中继接口：昵称明文存储、WS/HTTPS 传输、沿用登录态，不做 E2E 与逐次签名 | 资料分发、隐私披露与审核 |
 
 ## 6. 交付状态
 
@@ -309,8 +312,8 @@ interface PlatformAdapter {
 | `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
 | `packages/contracts` 修改 | 未开始（本轮明确不做） |
 | PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
-| 媒体契约增量 | 已按评审修订（2026-12-07），待复核 | 见 [媒体契约增量](media-v3-draft.md)；未改 contracts，`CONTRACT_VERSION` 保持 2 |
+| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；未改 contracts，代码合并后升 3 |
 | G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 2 |
 | `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 2 |
-| `CONTRACT_VERSION` | 保持 2 |
+| `CONTRACT_VERSION` | 代码合并前保持 2；媒体命令合并后升 3 |
 | 命令实现（Rust/TS/壳） | 未实现 |
