@@ -25,10 +25,10 @@
 |---|---|---|---|---|---|
 | 1 | `core_init` | `CoreInitRequest { locale, appVersion }` | `CoreInitResponse { contractVersion, vault, push }` | 启动 | 请求/响应均已定义；`locale` 由 shell 读取 OS locale，是语言唯一来源 |
 | 2 | `vault_status` | `{}` | `VaultStatus*` | 启动、设置 | 响应 DTO 存在，映射未冻结 |
-| 3 | `vault_preview_mnemonic` | `{}` | `MnemonicPreviewResponse { words }` | OB-04 | 只在创建流程调用 |
-| 4 | `vault_commit` | `VaultCommitRequest { password, confirm }` | `VaultAddressResponse { address }` | OB-04/05 | 返回地址 |
-| 5 | `vault_cancel_preview` | `{}` | `—*`（建议 `void`） | OB-04 返回 | 响应未定义 |
-| 6 | `vault_import` | `VaultImportRequest { words, password }` | `VaultAddressResponse` | OB-04b/05 | 返回地址 |
+| 3 | `vault_preview_mnemonic` | `{}` | `MnemonicPreviewResponse { words }` | OB-03 | 只在创建流程调用 |
+| 4 | `vault_commit` | `VaultCommitRequest { password, confirm }` | `VaultAddressResponse { address }` | OB-03/04 | 返回地址 |
+| 5 | `vault_cancel_preview` | `{}` | `—*`（建议 `void`） | OB-03 返回 | 响应未定义 |
+| 6 | `vault_import` | `VaultImportRequest { words, password }` | `VaultAddressResponse` | OB-03b/04 | 返回地址 |
 | 7 | `vault_unlock` | `PasswordRequest { password }` | `VaultStatus*` | LK-01 | 错误统一 `AUTH_FAILED` |
 | 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别 |
 | 9 | `vault_lock` | `VaultLockRequest { reason }` | `VaultStatus*` | 手动锁定 | reason 进入 `app-locked` |
@@ -39,8 +39,8 @@
 | 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
 | 15 | `vault_verify_pattern` | `VaultVerifyPatternRequest { pattern }` | `—*`（建议 `void` / `{ ok }`） | LK-02 | **响应类型待确认** |
 | 16 | `vault_clear_pattern` | `PasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
-| 17 | `vault_export_mnemonic` | `PasswordRequest` | `VaultExportMnemonicResponse` | ST-01/ST-04 | 导出后清 JS 状态 |
-| 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01/ST-04 | 仅主私钥 |
+| 17 | `vault_export_mnemonic` | `PasswordRequest` | `VaultExportMnemonicResponse` | ST-01 | 导出后清 JS 状态；Security 页不再提供入口 |
+| 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01 | 仅主私钥 |
 | 19 | `push_status` | `{}` | `PushState` | ST-00 | 响应 DTO 存在 |
 | 20 | `push_set_enabled` | `PushSetEnabledRequest { enabled }` | `PushState*` | ST-00 | 响应映射未冻结；权限拒绝返回 `NOTIFICATION_DENIED` |
 | 21 | `settings_get` | `{}` | `Settings` | ST-00 | 当前只有 3 个字段 |
@@ -55,8 +55,8 @@
 | 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
 |---|---|---|---|---|
 | OB-01 接受条款 | 本地状态（可选 `settings_update` 扩展） | 待确认 | `{ patch: { termsVersion, acceptedAt } }` | 条款接受可只存本地；若服务端需记录，另议 |
-| OB-02 创建身份 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | |
-| OB-02 导入身份 | `vault_import` | 已有 | `{ words, password }` → `{ address }` | 先校验再提交 |
+| OB-03 展示助记词 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | 进入 OB-03 时调用 |
+| OB-03b 导入助记词 | `vault_import` | 已有 | `{ words, password }` → `{ address }` | 词在 OB-03b、密码在 OB-04；命令在 OB-04 末尾调用 |
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
 | OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
 | OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
@@ -88,6 +88,10 @@
 | CH-05 消息菜单 | 本地 + `message_decrypt` | 缺失 | `{ id }` → `{ text }` | Reply/Copy 本地完成 |
 | CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
 | CH-07 举报回执 | `report_submit` 响应 | 缺失 | `{ reportId, receivedAt }` | 不承诺处理结果 |
+| CH-08 会话菜单：举报会话 | `report_submit` | 缺失 | `{ target: { peer }, category }` → `{ reportId }` | 与 CH-04 共用命令 |
+| CH-08 会话菜单：拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 先进入 CH-06 确认 |
+| CH-08 会话菜单：复制地址 | 本地 | — | — | 不走 IPC |
+| CH-08 会话菜单：消失消息 | `settings_update`（扩展） | 待确认 | `{ patch: { expiry? } }` | 本地清理；服务端 7 天 TTL |
 
 ### 2.3 设置
 
@@ -100,8 +104,8 @@
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
 | ST-01 删除账号入口 | `account_delete` | 缺失 | 见 3.7 | 入口本身不需要 IPC |
-| ST-02 提交删除 | `account_delete` | 缺失 | `{ password }` → `{ taskId, acceptedAt }` | 离线不提交；先签名后本地擦除 |
-| ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 异步任务 |
+| ST-02 提交删除 | `account_delete` | 缺失 | `{ password }` → `{ taskId, acceptedAt }` | 离线不提交；签名提交并返回 task id 后立即本地擦除 |
+| ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 服务端异步任务；本地擦除完成后即可回 OB-01 |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
 | ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有 | `{ password }` → `VaultStatus` | |
@@ -195,6 +199,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 |---|---|---|---|---|
 | `membership_get` | `{}` | `{ active, until, tier, source }` | 缺失 | 服务端 entitlement 为准 |
 | `membership_restore` | `{}` | 同上，或 `{ restored: false }` | 缺失 | iOS StoreKit；需区分“无可恢复项/网络错误” |
+| `membership_purchase` | `{ productId }` | `{ state: "purchasing" \| "active" \| "failed" }` | 待确认 | StoreKit / Google Play Billing；平台层，非 core IPC |
 | `membership_manage` | `{}` | `{ opened: boolean }` | 待确认 | 打开系统订阅页/网页，可能属于 PlatformAdapter |
 
 ### 3.7 账号
@@ -209,8 +214,20 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `directory_lookup` | `{ address }` | `{ exists: boolean; suites: number[] }` | 缺失 | 精确匹配；不返回相似地址 |
-| `settings_update` 扩展 | `{ patch: { notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；需契约评审 |
+| `settings_update` 扩展 | `{ patch: { displayName?, notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；`displayName` 仅本地显示 |
 | 条款接受 | 本地存储或 `settings_update` 扩展 | — | 待确认 | 版本化；是否上报服务端待法务/产品确认 |
+
+### 3.9 个人资料（昵称 / 头像）
+
+| 建议 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `profile_get` | `{}` | `{ displayName, avatar? }` | 待确认 | 原型按本地资料处理；是否走服务端目录待协议评审 |
+| `profile_update` | `{ displayName?, avatar? }` | `{ displayName, avatar? }` | 待确认 | 可与 `settings_update` 合并，避免命令膨胀 |
+| `avatar_pick` | `{ source: "library" \| "camera" }` | `{ handle }` | 待确认 | 系统选择器/相机，可能属于 `PlatformAdapter` |
+| `avatar_upload` | `{ handle, mime, size }` | `{ avatarId, url? }` | 待确认 | 若资料走 E2E 资料消息则不上传；格式/大小/存储待定 |
+| `profile_report` | 复用 `report_submit`（target 为 peer） | `{ reportId }` | 待确认 | 昵称/头像为 UGC，可举报、可拉黑；冒充处置随 10.2/10.3 |
+
+> 资料分发未定：端到端资料消息与服务端目录二选一，界面不得写“已同步给联系人”。
 
 ## 4. 4 个 UI 事件 → 页面状态
 
@@ -244,7 +261,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | P0 | `conversations_list`、`messages_list`、`message_send`、`messages_ack` | 没有这些就没有可用的聊天闭环 |
 | P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
 | P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v) |
-| P1 | `membership_get/restore` | 会员与审核付费墙 |
+| P1 | `membership_get/restore`、`membership_purchase` | 会员与审核付费墙 |
+| P1 | `profile_get/update`、`avatar_pick/upload` | 设置资料页与头像 |
 | P1 | `directory_lookup`、`message_decrypt`、`message_retry` | 添加联系人与离线体验 |
 | P2 | 媒体组、`conversation_mark_read` | 阶段一后续 |
 | 待架构确认 | `membership_manage`、`media_pick`、`media_download` 进度 | 可能属于平台层或需要事件/channel |
@@ -263,6 +281,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | I8 | 举报状态是否可查询 | 影响 `report_status` |
 | I9 | `message_send` 是否统一承载文字与媒体 | 影响 DTO 复杂度 |
 | I10 | ack 与已读是否合并 | 影响未读数与隐私 |
+| I11 | 昵称是否同步给联系人 | 当前按本地显示处理；同步会引入 profile 交换与隐私问题 |
+| I12 | 昵称/头像的分发方式与头像格式/大小 | E2E 资料消息 vs 服务端目录；影响 profile/avatar 命令与存储 |
 
 ## 7. 交付状态
 

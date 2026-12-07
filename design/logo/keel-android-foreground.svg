@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" width="1080" height="1080" role="img" aria-label="Keel Android adaptive icon foreground">
+  <g transform="translate(28 28)">
+    <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+    <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+    <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -2,7 +2,7 @@
 
 > 2026-12-07 新增。品牌资产与颜色见 [品牌](brand.md)，产品需求见 [产品需求](../product/requirements.md)，工程架构见 [架构](../tech/architecture.md)，协议与 IPC 契约见 [技术要求](../tech/requirements.md)。
 >
-> 本文只定义**操作与信息架构**，不展开视觉规范；颜色与标识以 [品牌](brand.md) 为准（4 个主色 + 1 个受限辅助色：Brass 仅用于会员/付费状态，不进入日常界面）。
+> 本文只定义**操作与信息架构**，不展开视觉规范；颜色与标识以 [品牌](brand.md) 为准（4 个主色 + 1 个受限辅助色：Brass 仅用于会员/付费状态的徽标与关键值，不进入日常界面，也不作整行底色）。
 >
 > 参考 [Session（getsession.org/download）](https://getsession.org/download) 的**操作方式**：tab 少、层级浅、常用动作直接暴露、无隐藏菜单、一屏一个主任务、能一步完成就不做两步。Keel 不复制其品牌色、图标、文案、版式文件或任何受版权保护的视觉资产。
 >
@@ -20,8 +20,8 @@
 | 关键动作 | 举报消息 ≤3 次点击；拉黑 4 次点击；删除账号 6 次点击 + 密码 |
 | 行内操作 | 列表行只点击进入；消息长按出上下文菜单；不做滑动操作 |
 | 弹层 | 短上下文用底部弹层；内容型/多步用整页；确认用对话框；禁止层层嵌套 |
-| 设置 | 顶部账号块 + 6 个分组：通用、安全与隐私、通知、会员、帮助与举报、关于；语言跟随系统，不设语言项 |
-| 首启 | 5 步；条款、助记词、密码不可跳过；生物识别/图案进 App 后在设置开启 |
+| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 6 个分组：通用、安全与隐私、通知、会员、帮助与举报、关于；语言跟随系统，不设语言项 |
+| 首启 | 5 步；条款、助记词、密码不可跳过；Done 只显示昵称 + 地址（KL 前缀），无二维码/徽标；生物识别/图案进 App 后在设置开启 |
 | 非目标 | 不做隐藏手势、不做需要学习的手势、不做多层菜单、不做每屏多个主按钮 |
 
 ---
@@ -36,10 +36,10 @@
 |---|---|---|
 | Chats | 消息请求区 + 已接受会话列表 | 使用频率最高，必须是应用默认落点 |
 | New | 输入/粘贴地址、扫码、最近联系人 | “添加联系人并发出第一条消息”是核心任务；放在 + 按钮或菜单里会降低可发现性 |
-| Settings | 账号、通用、安全与隐私、通知、会员、帮助与举报、关于 | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
+| Settings | 账号卡、通用、安全与隐私、通知、会员、帮助与举报、关于 | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
 
 - **2 个 tab 的备选**（Chats / Settings，把“新建”做成 Chats 顶部的 + 按钮）：少一个 tab，但 + 按钮的含义不如 “New” 明确，且扫码/粘贴/最近联系人需要一个新的落点；首次使用者更难发现。不推荐。
-- **4 个 tab 的备选**（再加 Contacts）：首期没有昵称/头像/通讯录上传，联系人只是“已接受会话的地址列表”，单独开一个 tab 收益低，且会让底部栏拥挤。不推荐。
+- **4 个 tab 的备选**（再加 Contacts）：首期没有通讯录上传；昵称和头像只是本地资料（是否同步 TBD）；联系人只是“已接受会话的地址列表”，单独开一个 tab 收益低，且会让底部栏拥挤。不推荐。
 - 底部 tab 是**根**，每个 tab 保留自己的导航栈；再次点击当前 tab 回到该 tab 根页（1 次点击）。
 - 不做汉堡菜单、不做侧滑抽屉、不做 “More” tab、不做悬浮按钮。
 - 未读只在 Chats tab 与列表行上用点/数字表示；应用图标不显示数字角标。
@@ -78,7 +78,7 @@
 | 会话页 | Settings | 1 次点击（tab） |
 | Settings 子页 | Chats | 1 次返回 + 1 次点击（tab）= 2 |
 | 举报表单（弹层） | 原会话 | 1 次关闭 |
-| 删除账号页 | Settings | 1 次返回 |
+| 删除账号页 | Settings | 2 次返回 |
 | 任意页面 | 新建会话 | ≤2（切 New，或 Chats 空态按钮） |
 
 **硬性约束：**任何任务的页面层级不超过 3 层（tab 根 → 列表 → 详情/子页）；不出现“设置 → 安全 → 黑名单 → 详情 → 操作”这类四级路径。弹层不计层，但不得嵌套。
@@ -156,7 +156,7 @@
 
 | 阶段 | 操作序列 | 点击 |
 |---|---|---|
-| 到达页面 | Settings（1）→ Account（1）→ Delete account（1） | 3 |
+| 到达页面 | Settings（1）→ 账号卡（1）→ Delete account（1） | 3 |
 | 提交 | 输入密码 → 勾选 “I understand”（1）→ Delete account（1）→ 确认 “Delete”（1） | 3 次点击 + 密码 |
 
 - 合计：从 Chats 起 **6 次点击 + 输入密码**。
@@ -169,13 +169,18 @@
 
 | 动作 | 操作序列 | 点击 |
 |---|---|---|
-| 恢复购买（iOS） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
-| 管理订阅（iOS） | Settings（1）→ Membership（1）→ Manage subscription（1）→ 系统订阅页 | 3 |
-| 管理订阅（其他端） | Settings（1）→ Membership（1）→ Manage on web（1）→ 外部浏览器 | 3 |
+| 升级（iOS） | Settings（1）→ Membership（1）→ Upgrade（1）→ StoreKit | 3 |
+| 升级（Android） | Settings（1）→ Membership（1）→ Upgrade（1）→ Play Billing | 3 |
+| 升级（Web/桌面） | Settings（1）→ Membership（1）→ Upgrade（1）→ 网页 | 3 |
+| 管理订阅（iOS） | Settings（1）→ Membership（1）→ Manage（1）→ App Store 订阅页 | 3 |
+| 管理订阅（Android） | Settings（1）→ Membership（1）→ Manage（1）→ Google Play 订阅页 | 3 |
+| 管理订阅（Web/桌面） | Settings（1）→ Membership（1）→ Manage（1）→ 网页 | 3 |
+| 恢复购买（三端） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
 
-- iOS 只在 StoreKit 内完成购买/恢复/管理；不显示站外购买链接，不引导用户到网页购买数字内容。
-- 其他端 Membership 页显示网页购买/管理入口；entitlement 以服务端为准。
-- 恢复购买失败、没有可恢复项、网络错误都要有明确文案；不伪装成功。
+- iOS：Upgrade 走 StoreKit；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接，不引导用户到网页购买数字内容。
+- Android：Upgrade 走 Google Play Billing；Manage 打开 Google Play 订阅页；Restore purchases 可用；按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
+- Web/桌面：Upgrade / Manage 打开网页；Restore purchases 可用；entitlement 以服务端为准。
+- 购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
 
 ### 2.7 语言（跟随系统）
 
@@ -203,10 +208,14 @@
 | 解密单条消息（自动解密关闭） | 打开会话（1）→ 该消息 “Decrypt”（1） | 2 |
 | 发送图片/语音（会员） | 打开会话（1）→ 附件（1）→ 系统选择器 → Send（1） | 3 + 系统选择 |
 | 非会员点附件 | 打开会话（1）→ 附件（1）→ 会员说明（1） | 3 |
-| 手动锁定 | Settings（1）→ 账号块 “Lock now”（1） | 2 |
+| 手动锁定 | Settings（1）→ 账号卡 “Lock now”（1） | 2 |
+| 修改密码 | Settings（1）→ Security & Privacy（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
 | 开关推送 | Settings（1）→ Notifications（1）→ 开关（1） | 3 |
-| 复制自己的地址 | Settings（1）→ 账号块 “Copy”（1） | 2 |
-| 展示自己的二维码 | Settings（1）→ 账号块 “Show QR”（1） | 2 |
+| 打开账号页 | Settings（1）→ 账号卡（1） | 2 |
+| 修改昵称 | Settings（1）→ 账号卡（1）→ 昵称（1）→ Save（1） | 4 + 输入 |
+| 修改头像 | Settings（1）→ 账号卡（1）→ 头像（1）→ 相册/拍照（1）→ 预览 Save（1） | 5 + 系统选择 |
+| 复制自己的地址 | Settings（1）→ 账号卡（1）→ Copy（1） | 3 |
+| 展示自己的二维码 | Settings（1）→ 账号卡（1）→ Show QR（1） | 3 |
 
 ---
 
@@ -291,7 +300,7 @@
 
 | 形态 | 何时使用 | 例子 | 禁止 |
 |---|---|---|---|
-| 底部弹层（移动端）/ 小对话框（桌面端） | 短上下文、单屏可完成、可取消 | 消息长按菜单、举报表单、二维码/分享、会员限制说明 | 不在弹层里再开弹层；不放多步表单 |
+| 底部弹层（移动端）/ 小对话框（桌面端） | 短上下文、单屏可完成、可取消 | 消息长按菜单、举报表单、头像来源/预览、二维码/分享、会员限制说明 | 不在弹层里再开弹层；不放多步表单 |
 | 整页 | 内容型、多步、需要返回栈 | 首启、会话、New、设置子页、黑名单、会员付费墙、删除账号、条款/隐私 | 不用整页做一次性确认 |
 | 对话框 | 只做确认，不收集表单 | 拉黑、拒绝并拉黑、删除账号最终确认、未保存草稿丢弃 | 不在对话框里放输入框/分类选择 |
 
@@ -307,24 +316,72 @@
 
 ## 6. 设置的信息架构
 
-设置根页 = **顶部账号块 + 6 个分组**。账号块不属于分组，固定在顶部，保证地址、锁定、删除账号稳定可达。
+设置根页 = **顶部账号卡 + 6 个分组**。账号卡不属于分组，固定在顶部，保证资料与锁定稳定可达；会员等级以昵称旁小徽标展示，会员操作统一从 Membership 行进入；地址、Copy/Show QR、导出与删除只在账号二级页。
 
-### 6.1 顶部账号块
+### 6.1 顶部账号卡
 
-| 项 | 行为 | 默认/说明 |
+账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；到期日只在 Settings 的 Membership 行显示；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
+
+| 区域 | 行为 | 默认/说明 |
 |---|---|---|
-| 当前地址 | 点击复制；提供 Show QR | 只展示地址，不做昵称/头像 |
-| Lock now | 立即硬锁 | 1 次点击 |
-| Account | 进入账号页：地址、Copy / Show QR、Delete account | Delete account 见 2.5；不可逆 |
+| 账号卡 | 头像 + 昵称 + Plus/Free 小徽标；整卡点击 → 6.1.1 账号二级页 | 昵称默认 alice；头像是默认首字母色块或已设置图；不显示地址；徽标不单独可点、不显示到期日 |
+| Lock now | 独立按钮，立即硬锁 | 1 次点击；不进入账号页 |
+
+- Lock now 是独立按钮，点它只立即硬锁，不进入账号页。
+- 颜色：Plus 小徽标与 Membership 行到期日使用 Brass 暖色；Membership 行不加暖色底；Free 小徽标用中性色，不用暖色暗示付费状态。
+- 根页不得出现“已同步给联系人”之类文案；资料分发 TBD。
+- 完整地址只用于 Copy/二维码与协议字段；Done 与账号页均展示 KL 前缀。
+
+### 6.1.1 账号二级页
+
+| 项 | 行为 | 状态/说明 |
+|---|---|---|
+| 头像 | 默认：昵称首字母色块；已设置：本地图片。点击 → 头像来源（相册 / 拍照 / 恢复默认）→ 预览 → 保存 | 加载中骨架；保存/上传中、失败、离线禁用；演示只用色块/首字母，不引入外部图片 |
+| 昵称 | 本地显示名，默认 alice；点击编辑，保存后立即生效 | 空值回退 alice；是否同步给联系人 **TBD** |
+| 地址 | 展示 KL 品牌前缀（如 `KL1qdemo…`）；**Copy**；**Show QR** | Copy/二维码用完整 bech32m `keel1…`；协议前缀不变 |
+| 导出 | 导出助记词 / 主私钥，需再次验证密码 | 见 12（导出范围与再次验证密码） |
+| 删除账号 | 进入 2.5 删除流程 | 6 次点击 + 密码；离线不可提交 |
+
+**头像来源与预览：**
+
+- 来源：相册、拍照、恢复默认；不做头像商店、贴纸或外部图片 URL。
+- 选图后先预览，用户点 Save 才保存；Cancel 不改变当前头像。
+- 保存中显示进度并禁用重复提交；失败显示错误与 Retry，不伪装成功。
+- 离线时保留当前头像与昵称；可选图并本地预览，但 Save/上传禁用（是否允许仅本地保存 **待产品确认**）。
+- 恢复默认立即回到昵称首字母色块，不需要二次确认。
+
+**点击预算：**
+
+| 动作 | 操作序列 | 点击 |
+|---|---|---|
+| 打开账号页 | Settings（1）→ 账号卡（1） | 2 |
+| 修改昵称 | Settings（1）→ 账号卡（1）→ 昵称（1）→ Save（1） | 4 + 输入 |
+| 修改头像 | Settings（1）→ 账号卡（1）→ 头像（1）→ 相册/拍照（1）→ 预览 Save（1） | 5 + 系统选择 |
+| 恢复默认头像 | Settings（1）→ 账号卡（1）→ 头像（1）→ 恢复默认（1） | 4 |
+| 复制地址 | Settings（1）→ 账号卡（1）→ Copy（1） | 3 |
+| 展示二维码 | Settings（1）→ 账号卡（1）→ Show QR（1） | 3 |
+| 删除账号 | Settings（1）→ 账号卡（1）→ Delete（1）→ 勾选（1）→ Delete（1）→ 确认（1） | 6 + 密码 |
+
+### 6.1.2 资料页状态
+
+| 状态 | 触发 | 可见表现 | 可做 | 不可做 |
+|---|---|---|---|---|
+| 加载 | 打开账号页读取本地资料 | 头像/昵称骨架 | 返回 | 保存 |
+| 空/默认头像 | 未设置头像 | 昵称首字母色块 | 修改头像、改昵称 | — |
+| 预览 | 选图后 | 预览 + Save / Cancel | 保存、取消 | 直接返回丢失未保存内容 |
+| 保存中 | 点 Save | 进度、按钮禁用 | 等待 | 重复提交 |
+| 保存失败 | 本地写入或上传失败 | 错误 + Retry | 重试、取消 | 伪装成功 |
+| 离线 | 无网络 | 当前头像/昵称保留；Save 禁用 | 预览、Copy、Show QR | 保存头像、删除账号 |
+| 恢复默认 | 点 Restore default | 回到首字母色块 | — | — |
 
 ### 6.2 六个分组
 
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
 | 通用 | Appearance、Auto-decrypt、Default disappearing messages | 3 | Appearance 只有 Dark，Light 置灰标 “Coming later”；Auto-decrypt 建议 On（**待产品确认**）；Disappearing 默认 Off；语言跟随系统，不在此组 |
-| 安全与隐私 | App lock、Biometrics & pattern、Duress password、Blocked accounts、Export recovery phrase / private key | 5 | App lock 默认移动 1 小时、桌面 1 天，档位 5m/1h/1d/7d，不可关闭；Biometrics 按设备能力，图案用于移动端软锁；Duress 默认 Off；导出需再次验证密码 |
+| 安全与隐私 | App lock、Biometrics & pattern、Change password、Duress password、Blocked accounts | 5 | App lock 默认移动 1 小时、桌面 1 天，档位 5m/1h/1d/7d，不可关闭；Biometrics 按设备能力，图案用于移动端软锁；Change password 需当前密码 + 新密码 + 确认，新密码不得等于自毁密码；Duress 默认 Off；导出只在账号页，需再次验证密码 |
 | 通知 | Push notifications、Notification preview、Sound | 3 | Push 默认 On（系统权限拒绝则 Off）；Preview 锁定/推送态通用文案，解锁后本地摘要待实现；Sound 默认 On |
-| 会员 | Membership status、Upgrade、Restore purchases、Manage subscription | 4 | 状态显示到期时间；iOS 用 StoreKit，其他端网页；恢复/管理仅 iOS 显示；已订阅时 Upgrade 隐藏或改为 Manage |
+| 会员 | Membership | 1 | 行内只显示 Manage · 到期日（非会员为 Upgrade / 价格），不重复等级字样；会员操作统一从本行进入会员页；Plus 徽标与到期日可用 Brass，整行不加暖色底；Free 用中性色；iOS：Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准 |
 | 帮助与举报 | Support、Report abuse、Community guidelines、How reporting works | 4 | 两个邮箱都直接展示；邮箱/URL 待运营配置；说明 E2E 与举报需主动附明文 |
 | 关于 | Version、Terms、Privacy、Licenses、Product boundary、Demo mode | 6 | 产品边界文案必须出现；Demo mode 仅在演示包显示，普通包不显示或显示 “Not active” |
 
@@ -334,7 +391,39 @@
 - 每组不超过 6 项；不做折叠面板、不做子分组、不做设置搜索。
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作。
 - 条件项（Restore/Manage、Demo mode、Duress）按平台/构建/状态显示或隐藏，但同一状态下不重复出现。
-- 危险操作放在组末或账号块末，不用独立“红区”。
+- 危险操作放在组末或账号卡末，不用独立“红区”。
+
+**Change password 状态（ST-04 / `vault_change_password`）：**
+
+| 状态 | 触发 | 可见表现 | 可做 | 不可做 |
+|---|---|---|---|---|
+| 空/不完整 | 当前密码、新密码、确认未填齐 | Save 禁用 | 输入、取消 | 提交 |
+| 旧密码错误 | 提交校验失败 | 行内通用错误，不泄露细节 | 重试、取消 | 保存 |
+| 新密码不合规 | 长度/强度不足或与自毁密码冲突 | 通用提示“密码不符合要求” | 修改、取消 | 保存 |
+| 提交中 | 点 Save | 进度、按钮禁用 | 等待 | 重复提交 |
+| 成功 | 本地重写完成 | 成功提示，停留在安全页 | 返回 | — |
+| 离线 | 无网络 | 可正常修改（本地操作） | 修改、取消 | — |
+
+### 6.3 会员页与状态
+
+- 会员入口：Settings → Membership 一行；账号卡只在昵称旁显示 Free/Plus 小徽标，不显示到期日，不作为独立入口。
+- 会员页：Free 展示平台返回的价格（iOS App Store / Android Google Play / Web·桌面网页，占位 $300/年，不写死）、周期、权益、Upgrade、Restore purchases、Terms/Privacy 链接；Plus 展示等级与到期日、Manage、Restore purchases。
+- iOS：Upgrade 打开 StoreKit 购买页；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。
+- Android：Upgrade 打开 Google Play Billing；Manage 打开 Google Play 订阅页；Restore purchases 可用；按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
+- Web/桌面：Upgrade / Manage 打开网页；Restore purchases 可用；entitlement 以服务端为准。
+- 点击预算：Settings（1）→ Membership（1）→ Upgrade / Manage / Restore purchases（1）= 3；iOS Manage 进入 App Store 订阅页，Android 进入 Google Play，Web/桌面进入网页，均计 3。
+
+| 状态 | 触发 | 可见表现 | 可做 | 不可做 |
+|---|---|---|---|---|
+| Free | 无有效 entitlement | Free + Upgrade | Upgrade、Restore | Manage |
+| Plus | entitlement 有效 | Plus + 到期日 | Manage、Restore | Upgrade |
+| 购买确认 | 点 Upgrade | iOS StoreKit / Android Play Billing / Web checkout 提示 | Continue、Cancel | 直接成功 |
+| 购买中 | 点 Continue | 按钮禁用 + Purchasing… | 等待 | 重复购买 |
+| 购买失败 | 商店/网络失败 | 错误 + Retry | 重试 | 伪装成功 |
+| 恢复中 | 点 Restore purchases | Restoring… | 等待 | 重复提交 |
+| 恢复成功 | 找到有效 entitlement | Plus + 到期日 | Manage | — |
+| 无可恢复项 | 未找到购买 | 明确说明 | 返回 | 伪装成功 |
+| 离线 | 无网络 | 保留当前等级；购买/恢复禁用 | 查看权益、Terms/Privacy | Upgrade、Restore、Manage |
 
 ---
 
@@ -345,14 +434,18 @@
 | 步骤 | 内容 | 操作数 | 可否跳过 |
 |---|---|---|---|
 | 1 条款 | ToS、Privacy、Community Guidelines + 数据使用说明（收集什么、给谁、为什么） | 勾选（1）+ Continue（1）；链接另计 | **不可跳过** |
-| 2 创建或导入 | Create new identity / Import recovery phrase | 1 次选择 | **不可跳过** |
+| 2 创建或导入 | Create new identity / Import recovery phrase；二者均不预选 | 1 次选择；点击即进入第 3 步，无 Continue | **不可跳过** |
 | 3 助记词（创建） | 展示 12 词 → 抄写确认 → 校验 3 个位置 | “I wrote it down”（1）+ 3 次选择 + Continue（1） | **不可跳过** |
 | 3 助记词（导入） | 输入/粘贴 12–24 词 | 输入/粘贴 + Continue（1） | **不可跳过** |
 | 4 本地密码 | 设置 + 确认 | 输入 + 确认 + Continue（1） | **不可跳过** |
-| 5 完成 | 进入 Chats；提示可在 Settings → Security & Privacy 开启生物识别/图案 | 自动或 Start（1） | 无 |
+| 5 完成 | Done 页：昵称输入（默认 alice）+ 地址（KL 前缀展示）；不显示二维码、YOUR IDENTITY 徽标或语言/生物识别/图案提示 | 输入昵称（可选）+ Start（1） | 无 |
 
-- 首启总计约 10–12 次交互（不含输入文字与系统权限弹窗）；不插入功能介绍、tour、tooltip 轮播。
-- Done 页只提示“可在 Settings → Security & Privacy 开启生物识别/图案”，不阻塞 Start；不在首启收集生物识别或图案。
+- 首启总计：创建约 10 次交互、导入约 6 次（不含输入文字与系统权限弹窗）；不插入功能介绍、tour、tooltip 轮播。
+- 第 2 步不预选 Create 或 Import；点 Create 或 Import 直接进入第 3 步，没有 Continue。
+- Done 页只显示昵称输入 + 地址（KL 前缀）；不显示二维码、YOUR IDENTITY 徽标或其他身份操作。
+- Done 页可设置昵称：本地显示名，默认 alice；不新增首启步骤；Settings → 账号卡 → 账号页也可修改；是否同步给联系人 **TBD**。
+- Done 页与账号页一致：地址展示 KL 品牌前缀（如 `KL1qdemo…`）；二维码只在 Settings → 账号页查看；账号页 Copy、二维码与协议字段仍用完整 bech32m `keel1…`；协议前缀**不改名**。
+- Done 页不显示语言与生物识别/图案提示；这些能力只在 Settings 内；不在首启收集生物识别或图案。
 - 首启第 1 步同时展示数据使用说明：收集了什么（地址、元数据、推送令牌）、给谁（服务端与推送服务）、为什么；确认前不发起与身份无关的外部请求。
 - 通知权限不在首启强制弹出；在第一次进入会话或第一次发送后，用一句说明再请求系统权限。**待产品确认**。
 - 条款、隐私、社区准则文本随包内置；首启不发起与身份无关的外部请求。
@@ -396,7 +489,7 @@
 
 **产品非目标（首期）：**
 
-- 昵称、头像、个人简介（待产品确认）。
+- 公开资料页、个人简介（待产品确认）；头像只做本地默认/本地选择，不做外部图片 URL；昵称与头像的分发方式 TBD，当前仅本地显示。
 - 已读回执、在线状态、正在输入。
 - 贴纸/GIF 商店、表情包市场。
 - 主题皮肤、浅色主题、会话壁纸。
@@ -421,7 +514,7 @@
 | 拉黑 | 会话顶部菜单 → Block → 确认 | 4 | 未开始 |
 | 解除拉黑 | Settings → Security & Privacy → Blocked accounts → Unblock | 4 | 未开始 |
 | 条款/隐私/社区准则 | Settings → About → 条目；首启第 1 步 | 3 | 未开始 |
-| 删除账号 | Settings → Account → Delete account → 密码/勾选/确认 | 6 + 密码 | 未开始 |
+| 删除账号 | Settings → 账号卡 → 账号页 → Delete account → 密码/勾选/确认 | 6 + 密码 | 未开始 |
 | 恢复购买/管理订阅 | Settings → Membership → Restore / Manage | 3 | 未开始 |
 | Support / Abuse 邮箱 | Settings → Help & Report | 2 | 待运营 |
 | CSAM 零容忍 | 首启条款提示 + 举报分类 + Help 页说明 | — | 未开始 |
@@ -451,8 +544,8 @@
 
 ## 11. 审核演示与商店截图（交互清单）
 
-- 演示包覆盖的操作：首启五步、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/管理订阅、系统语言、条款/隐私。
-- 商店截图页面：首启（条款/创建或导入/助记词/密码）、Chats（含请求区）、会话、举报表单、拉黑确认、Settings、Security & Privacy、Delete account、Membership、Help & Report、About。
+- 演示包覆盖的操作：首启五步（含 Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/管理订阅、系统语言、条款/隐私。
+- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含请求区）、会话、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标）、Account（头像/昵称/地址/二维码）、Security & Privacy、Delete account、Membership、Help & Report、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
 - 审核备注说明：E2E、服务端不可读、举报需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
 - 状态：演示模式未开始；截图未开始。
@@ -467,9 +560,11 @@
 - `bio-invalidated` 只触发“重新验证密码并重新登记生物识别”；`push-wake` 只触发拉取，不携带内容。
 - 自毁密码与正常密码同一解锁界面、同一加载时长；不提示销毁；触发后回到 onboarding。
 - 语言：shell 读取 OS locale，经 `core_init.locale` 传入 Rust core；UI 不提供语言设置，也不在应用内即时切换。
+- Done 与账号页均展示 KL 品牌前缀（如 `KL1qdemo…`），但复制、二维码与协议字段仍用完整 bech32m `keel1…`；协议前缀不改名。
+- 资料（头像/昵称）仅本地显示；是否同步给联系人 TBD；界面不得出现“已同步给联系人”。
 - 账号删除与自毁口令严格区分；账号删除需要联网与服务端确认。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
-- 会员绑定地址；iOS 用 StoreKit，其他端网页购买；entitlement 以服务端为准；不在 iOS 引导站外购买。
+- 会员绑定地址；iOS Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面 Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准；不在 iOS 引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
 - 导出只含助记词与主私钥，不单独导出通信私钥；导出需再次验证密码。
 - 事件 payload 与错误文案不得包含密钥、助记词、token、完整地址。
@@ -487,10 +582,13 @@
 | 会话内举报 ≤3 次点击 | 未开始 | 分类即提交；二次确认与否待产品确认 |
 | 拉黑/解除/黑名单 | 未开始 | 24 小时冷却由服务端执行 |
 | 删除账号流程 | 未开始 | 含服务端进度；离线不可提交 |
-| 恢复购买/管理订阅 | 未开始 | StoreKit 商品与沙盒待配置 |
+| 恢复购买/管理订阅 | 未开始 | Free/Plus、Upgrade/Manage、Restore；iOS StoreKit/App Store 订阅页，Android Play Billing/Google Play 订阅页，Web/桌面网页；商品与沙盒待配置 |
 | 条款/隐私/社区准则页面 | 未开始 | 文本待法务 |
-| 设置六组 + 账号块 | 未开始 | 语言跟随系统，无设置项 |
-| 首启五步 | 未开始 | 条款/创建或导入/助记词/密码/完成；生物识别/图案在设置内开启 |
+| 设置六组 + 账号卡 | 未开始 | 根页账号卡头像 + 昵称 + Plus/Free 小徽标；到期日只在 Membership 行；地址/Copy/QR 在二级页 |
+| Change password | 未开始 | 当前密码 + 新密码 + 确认；新密码不得等于自毁密码；离线可改 |
+| 首启五步 | 未开始 | 条款/创建或导入/助记词/密码/Done（昵称/地址）；第 2 步无默认选中、无 Continue；生物识别/图案在设置内开启 |
+| 资料页（头像/昵称） | 未开始 | 默认首字母；相册/拍照；保存中/失败/离线；分发 TBD；会员徽标见账号卡 |
+| Done（昵称/地址） | 未开始 | 只显示昵称输入 + 地址（KL 前缀）；无二维码、无徽标；昵称默认 alice，仅本地显示；同步给联系人 TBD |
 | 助记词抄写/校验 | 未开始 | 3 个随机位置校验 |
 | 无障碍交互审计 | 未开始 | 键盘、屏幕阅读器、动态字号 |
 | 英文/简体中文文案 | 未开始 | 130% 膨胀验证 |
@@ -503,10 +601,10 @@
 ## 14. 建议落地顺序（仅排期参考）
 
 1. 应用壳与导航（3 tab / 桌面左侧栏 / 返回规则 / 锁定页）。
-2. 首启五步（条款、创建/导入、助记词、密码、完成）。
+2. 首启五步（条款、创建/导入、助记词、密码、Done 昵称/地址）。
 3. Chats、消息请求、会话页、消息长按菜单、输入与发送。
 4. New（地址输入/粘贴/扫码）与首条消息。
-5. Settings 六组 + 账号块（锁档位、黑名单、导出、删除账号）。
+5. Settings 六组 + 账号卡（资料页、改密码、锁档位、黑名单、导出、删除账号、会员）。
 6. 举报、拉黑、恢复购买/管理订阅、帮助与举报。
 7. 演示模式、截图、无障碍与中英文回归。
 

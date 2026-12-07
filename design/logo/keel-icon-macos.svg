@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Keel macOS app icon">
+  <rect x="80" y="80" width="864" height="864" rx="200" fill="#0B1220"/>
+  <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+  <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+  <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+</svg>

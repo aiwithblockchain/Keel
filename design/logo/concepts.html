@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · Logo directions</title>
+<style>
+  :root {
+    --bg: #070B12;
+    --card: #0E1622;
+    --line: #1C2A38;
+    --ink: #E9F4F2;
+    --muted: #8FA3AD;
+    --teal: #5EEAD4;
+    --teal-deep: #14B8A6;
+    --amber: #E8B86D;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); }
+  body {
+    font-family: "Inter", "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.55;
+  }
+  .page { max-width: 1320px; margin: 0 auto; padding: 56px 40px 72px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 40px; }
+  .eyebrow { color: var(--teal); font-size: 12px; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 10px; }
+  h1 { font-size: 44px; line-height: 1.05; font-weight: 600; letter-spacing: -.02em; margin: 0; }
+  .lede { max-width: 520px; color: var(--muted); font-size: 15px; margin: 0; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 24px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .num {
+    width: 26px; height: 26px; border-radius: 8px;
+    display: grid; place-items: center;
+    background: rgba(94,234,212,.10); color: var(--teal);
+    font-size: 12px; font-weight: 700;
+  }
+  .card h2 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  .tag { margin-left: auto; color: var(--muted); font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; }
+  .tag.rec { color: var(--teal); border-color: rgba(94,234,212,.35); background: rgba(94,234,212,.06); }
+  .hero {
+    border-radius: 18px;
+    display: grid; place-items: center;
+    padding: 22px;
+    background: #0B1220;
+    border: 1px solid rgba(255,255,255,.05);
+  }
+  .hero.light { background: #F4F7F6; border-color: #E2EAE7; }
+  .hero svg { width: 168px; height: 168px; display: block; }
+  .sizes { display: flex; align-items: center; gap: 18px; padding: 16px 2px 4px; }
+  .size { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+  .size svg { display: block; border-radius: 12px; }
+  .size span { color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+  .wordmark { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .wm-a { font-size: 28px; font-weight: 300; letter-spacing: .34em; }
+  .wm-b { font-size: 30px; font-weight: 500; letter-spacing: .02em; }
+  .wm-c { font-size: 28px; font-weight: 650; letter-spacing: .16em; }
+  .wordmark small { display: block; color: var(--muted); font-size: 11px; letter-spacing: .04em; margin-top: 4px; }
+  .desc { color: var(--muted); font-size: 13.5px; margin: 18px 0 0; }
+  .desc strong { color: var(--ink); font-weight: 500; }
+  .notes { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .notes li { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px; }
+  footer { margin-top: 40px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 28px; align-items: start; }
+  .callout { border: 1px solid var(--line); border-radius: 20px; padding: 22px 24px; background: linear-gradient(180deg, rgba(94,234,212,.045), transparent 70%); }
+  .callout h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+  .callout p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  .swatches { display: flex; gap: 12px; }
+  .swatch { flex: 1; min-width: 0; }
+  .chip { height: 54px; border-radius: 12px; border: 1px solid rgba(255,255,255,.08); }
+  .swatch span { display: block; color: var(--muted); font-size: 10px; margin-top: 7px; letter-spacing: .05em; }
+  @media (max-width: 980px) {
+    .page { padding: 36px 20px 56px; }
+    header { flex-direction: column; align-items: flex-start; }
+    h1 { font-size: 36px; }
+    .grid { grid-template-columns: 1fr; }
+    footer { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <p class="eyebrow">Keel · Brand direction</p>
+      <h1>Logo concepts</h1>
+    </div>
+    <p class="lede">“Keel” 是船体的龙骨：不显眼，但决定稳定与方向。三个方向分别走抽象结构、聊天语义、字母标路线，先选气质，再细化图形。</p>
+  </header>
+
+  <main class="grid">
+    <!-- A -->
+    <section class="card">
+      <div class="card-head">
+        <span class="num">A</span>
+        <h2>Hull &amp; Keel</h2>
+        <span class="tag">抽象</span>
+      </div>
+      <div class="hero">
+        <svg viewBox="0 0 512 512" role="img" aria-label="Hull and keel mark">
+          <rect width="512" height="512" rx="112" fill="#0B1220"/>
+          <path d="M104 200H408" stroke="#E9F4F2" stroke-opacity="0.16" stroke-width="4" stroke-linecap="round"/>
+          <path d="M136 220L256 372L376 220" fill="none" stroke="#E9F4F2" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M256 172V372" stroke="#5EEAD4" stroke-width="20" stroke-linecap="round"/>
+          <circle cx="256" cy="172" r="12" fill="#5EEAD4"/>
+        </svg>
+      </div>
+      <div class="sizes">
+        <div class="size">
+          <svg width="64" height="64" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M104 200H408" stroke="#E9F4F2" stroke-opacity="0.16" stroke-width="4" stroke-linecap="round"/>
+            <path d="M136 220L256 372L376 220" fill="none" stroke="#E9F4F2" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M256 172V372" stroke="#5EEAD4" stroke-width="20" stroke-linecap="round"/>
+            <circle cx="256" cy="172" r="12" fill="#5EEAD4"/>
+          </svg>
+          <span>64 px</span>
+        </div>
+        <div class="size">
+          <svg width="32" height="32" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M136 220L256 372L376 220" fill="none" stroke="#E9F4F2" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M256 172V372" stroke="#5EEAD4" stroke-width="26" stroke-linecap="round"/>
+          </svg>
+          <span>32 px</span>
+        </div>
+      </div>
+      <div class="wordmark">
+        <div class="wm-a">KEEL</div>
+        <small>轻盈字重 + 宽字距，偏高端、克制。</small>
+      </div>
+      <p class="desc">把船体剖面抽象成 <strong>V 形龙骨 + 中轴</strong>：稳定、向下扎根、有方向感。最含蓄，也最容易被读成箭头或 Y 形。</p>
+      <ul class="notes">
+        <li>适合做辅助图形</li>
+        <li>安全 / 稳定</li>
+        <li>需要再明确语义</li>
+      </ul>
+    </section>
+
+    <!-- B -->
+    <section class="card">
+      <div class="card-head">
+        <span class="num">B</span>
+        <h2>Speech Hull</h2>
+        <span class="tag">聊天语义</span>
+      </div>
+      <div class="hero">
+        <svg viewBox="0 0 512 512" role="img" aria-label="Speech hull mark">
+          <rect width="512" height="512" rx="112" fill="#0B1220"/>
+          <path d="M120 184C120 136 152 112 192 112H320C360 112 392 136 392 184V248C392 296 360 320 320 320H304L256 408L208 320H192C152 320 120 296 120 248Z" fill="#E9F4F2"/>
+          <path d="M256 160V380" stroke="#0B1220" stroke-width="18" stroke-linecap="round"/>
+          <circle cx="256" cy="160" r="10" fill="#14B8A6"/>
+        </svg>
+      </div>
+      <div class="sizes">
+        <div class="size">
+          <svg width="64" height="64" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M120 184C120 136 152 112 192 112H320C360 112 392 136 392 184V248C392 296 360 320 320 320H304L256 408L208 320H192C152 320 120 296 120 248Z" fill="#E9F4F2"/>
+            <path d="M256 160V380" stroke="#0B1220" stroke-width="22" stroke-linecap="round"/>
+            <circle cx="256" cy="160" r="12" fill="#14B8A6"/>
+          </svg>
+          <span>64 px</span>
+        </div>
+        <div class="size">
+          <svg width="32" height="32" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M120 184C120 136 152 112 192 112H320C360 112 392 136 392 184V248C392 296 360 320 320 320H304L256 408L208 320H192C152 320 120 296 120 248Z" fill="#E9F4F2"/>
+            <path d="M256 160V380" stroke="#0B1220" stroke-width="28" stroke-linecap="round"/>
+          </svg>
+          <span>32 px</span>
+        </div>
+      </div>
+      <div class="wordmark">
+        <div class="wm-b">keel</div>
+        <small>小写、亲和，降低“安全产品”的距离感。</small>
+      </div>
+      <p class="desc">把气泡的尾巴变成 <strong>龙骨</strong>，中轴线从气泡穿到尾尖。聊天语义最直接，但远看容易读成定位针或笔尖。</p>
+      <ul class="notes">
+        <li>亲和 / 直接</li>
+        <li>聊天属性强</li>
+        <li>图形偏通用</li>
+      </ul>
+    </section>
+
+    <!-- C -->
+    <section class="card">
+      <div class="card-head">
+        <span class="num">C</span>
+        <h2>K Mark</h2>
+        <span class="tag rec">推荐</span>
+      </div>
+      <div class="hero">
+        <svg viewBox="0 0 512 512" role="img" aria-label="K mark">
+          <rect width="512" height="512" rx="112" fill="#0B1220"/>
+          <path d="M168 136V376" stroke="#E9F4F2" stroke-width="30" stroke-linecap="round"/>
+          <path d="M168 256L344 152" stroke="#5EEAD4" stroke-width="30" stroke-linecap="round"/>
+          <path d="M168 256L344 360" stroke="#E9F4F2" stroke-width="30" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="sizes">
+        <div class="size">
+          <svg width="64" height="64" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M168 136V376" stroke="#E9F4F2" stroke-width="34" stroke-linecap="round"/>
+            <path d="M168 256L344 152" stroke="#5EEAD4" stroke-width="34" stroke-linecap="round"/>
+            <path d="M168 256L344 360" stroke="#E9F4F2" stroke-width="34" stroke-linecap="round"/>
+          </svg>
+          <span>64 px</span>
+        </div>
+        <div class="size">
+          <svg width="32" height="32" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="112" fill="#0B1220"/>
+            <path d="M168 136V376" stroke="#E9F4F2" stroke-width="42" stroke-linecap="round"/>
+            <path d="M168 256L344 152" stroke="#5EEAD4" stroke-width="42" stroke-linecap="round"/>
+            <path d="M168 256L344 360" stroke="#E9F4F2" stroke-width="42" stroke-linecap="round"/>
+          </svg>
+          <span>32 px</span>
+        </div>
+      </div>
+      <div class="wordmark">
+        <div class="wm-c">KEEL</div>
+        <small>粗字重 + 适度字距，和 K 标同构。</small>
+      </div>
+      <p class="desc">直接把首字母做成 <strong>结构清晰的 K</strong>，上臂用青色作为识别点。32px 仍清楚，最适合 App 图标和商店素材。</p>
+      <ul class="notes">
+        <li>可缩放性最好</li>
+        <li>品牌一致性强</li>
+        <li>最像成熟产品</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <div class="callout">
+      <h3>建议</h3>
+      <p><strong>C 作为首版主图标</strong>：K 标在 32px、通知栏、商店列表里都稳定，和 “KEEL” 字标天然同构。A 可以保留为品牌辅助图形（加载、空状态、启动页线条）；B 更亲和，但聊天语义太通用，且容易读成定位/笔尖。下一步可以把 C 细化成完整图标族：iOS 圆角、Android 自适应图标、macOS 圆角方、Windows 方形，以及深浅两套。</p>
+    </div>
+    <div class="swatches">
+      <div class="swatch"><div class="chip" style="background:#0B1220"></div><span>Keel Navy · #0B1220</span></div>
+      <div class="swatch"><div class="chip" style="background:#E9F4F2"></div><span>Ice · #E9F4F2</span></div>
+      <div class="swatch"><div class="chip" style="background:#5EEAD4"></div><span>Signal Teal · #5EEAD4</span></div>
+      <div class="swatch"><div class="chip" style="background:#E8B86D"></div><span>Brass · #E8B86D</span></div>
+    </div>
+  </footer>
+</div>
+</body>
+</html>

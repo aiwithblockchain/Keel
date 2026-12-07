@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · Identity system</title>
+<style>
+  :root {
+    --bg: #070B12;
+    --card: #0E1622;
+    --line: #1C2A38;
+    --ink: #E9F4F2;
+    --muted: #8FA3AD;
+    --teal: #5EEAD4;
+    --teal-deep: #0D9488;
+    --navy: #0B1220;
+    --ice: #E9F4F2;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); }
+  body {
+    font-family: "Inter", "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.55;
+  }
+  .page { max-width: 1240px; margin: 0 auto; padding: 56px 40px 72px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 36px; }
+  .eyebrow { color: var(--teal); font-size: 12px; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 10px; }
+  h1 { font-size: 42px; line-height: 1.05; font-weight: 600; letter-spacing: -.02em; margin: 0; }
+  .lede { max-width: 520px; color: var(--muted); font-size: 15px; margin: 0; }
+  .grid { display: grid; gap: 20px; }
+  .two { grid-template-columns: 1.15fr .85fr; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 24px; }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 16px; letter-spacing: .02em; }
+  .card h2 span { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 12px; }
+  .panel { border-radius: 18px; display: grid; place-items: center; padding: 28px; min-height: 260px; }
+  .panel.dark { background: #0B1220; border: 1px solid rgba(255,255,255,.05); }
+  .panel.light { background: #F4F7F6; border: 1px solid #E2EAE7; }
+  .primary svg { width: 220px; height: 220px; display: block; }
+  .icon-tile { border-radius: 22%; overflow: hidden; border: 1px solid rgba(255,255,255,.08); box-shadow: 0 14px 34px rgba(0,0,0,.28); line-height: 0; }
+  .icon-tile.light-tile { border-color: #DCE6E2; box-shadow: 0 14px 34px rgba(11,18,32,.10); }
+  .sizes { display: flex; align-items: flex-end; gap: 20px; margin-top: 18px; }
+  .size { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .size .tile { overflow: hidden; border-radius: 22%; line-height: 0; }
+  .size svg { display: block; }
+  .size span { color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+  .lockup { width: 100%; display: block; }
+  .lockup-wrap { border-radius: 18px; padding: 26px 30px; display: flex; align-items: center; justify-content: center; }
+  .lockup-wrap.dark { background: #0B1220; border: 1px solid rgba(255,255,255,.05); }
+  .lockup-wrap.light { background: #F4F7F6; border: 1px solid #E2EAE7; }
+  .trio { grid-template-columns: repeat(3, 1fr); }
+  .mini { display: grid; place-items: center; min-height: 210px; border-radius: 18px; background: #0B1220; border: 1px solid rgba(255,255,255,.05); padding: 24px; }
+  .mini.light { background: #F4F7F6; border-color: #E2EAE7; }
+  .mini svg { width: 132px; height: 132px; display: block; }
+  .adaptive { width: 156px; height: 156px; border-radius: 50%; background: #0B1220; overflow: hidden; display: grid; place-items: center; border: 1px solid rgba(11,18,32,.08); box-shadow: 0 12px 28px rgba(11,18,32,.12); }
+  .adaptive svg { width: 156px; height: 156px; display: block; }
+  .mono { width: 156px; height: 156px; border-radius: 36px; background: var(--teal-deep); display: grid; place-items: center; }
+  .mono svg { width: 120px; height: 120px; display: block; }
+  .caption { color: var(--muted); font-size: 12px; margin: 14px 0 0; text-align: center; }
+  .colors { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+  .swatch .chip { height: 76px; border-radius: 14px; border: 1px solid rgba(255,255,255,.08); }
+  .swatch span { display: block; color: var(--muted); font-size: 10.5px; margin-top: 8px; letter-spacing: .04em; }
+  .specs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .spec { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .spec b { display: block; font-size: 12px; margin-bottom: 4px; }
+  .spec span { color: var(--muted); font-size: 11.5px; }
+  .note { color: var(--muted); font-size: 12.5px; margin: 18px 0 0; }
+  @media (max-width: 980px) {
+    .page { padding: 36px 20px 56px; }
+    header { flex-direction: column; align-items: flex-start; }
+    h1 { font-size: 34px; }
+    .two, .trio, .colors, .specs { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <p class="eyebrow">Keel · Identity system</p>
+      <h1>方向 C 定稿</h1>
+    </div>
+    <p class="lede">K 字母标：竖笔是龙骨，两臂是船体，青色上臂是加密信号。主图标、横版组合和各平台图层都已按这一套生成。</p>
+  </header>
+
+  <main class="grid two">
+    <section class="card">
+      <h2>主图标 <span>1024 · 满幅海军蓝</span></h2>
+      <div class="panel dark primary">
+        <svg viewBox="0 0 1024 1024" role="img" aria-label="Keel app icon">
+          <rect width="1024" height="1024" fill="#0B1220"/>
+          <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="sizes">
+        <div class="size">
+          <div class="tile">
+            <svg width="64" height="64" viewBox="0 0 1024 1024" aria-hidden="true">
+              <rect width="1024" height="1024" fill="#0B1220"/>
+              <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <span>64 px</span>
+        </div>
+        <div class="size">
+          <div class="tile">
+            <svg width="32" height="32" viewBox="0 0 1024 1024" aria-hidden="true">
+              <rect width="1024" height="1024" fill="#0B1220"/>
+              <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <span>32 px</span>
+        </div>
+        <div class="size">
+          <div class="tile">
+            <svg width="16" height="16" viewBox="0 0 1024 1024" aria-hidden="true">
+              <rect width="1024" height="1024" fill="#0B1220"/>
+              <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <span>16 px</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>浅色版 <span>浅色表面 / favicon</span></h2>
+      <div class="panel light primary">
+        <div class="icon-tile light-tile">
+        <svg viewBox="0 0 1024 1024" role="img" aria-label="Keel app icon light">
+          <rect width="1024" height="1024" fill="#E9F4F2"/>
+          <path d="M336 272V752" stroke="#0B1220" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 304" stroke="#0D9488" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 720" stroke="#0B1220" stroke-width="60" stroke-linecap="round"/>
+        </svg>
+        </div>
+      </div>
+      <p class="caption">浅色背景用 Deep Teal，避免 Signal Teal 在 Ice 上对比不足。</p>
+    </section>
+  </main>
+
+  <div class="grid two" style="margin-top:20px">
+    <section class="card">
+      <h2>横版组合 <span>深色背景</span></h2>
+      <div class="lockup-wrap dark">
+        <svg class="lockup" viewBox="0 0 1240 360" role="img" aria-label="Keel lockup dark">
+          <g transform="translate(60 40) scale(0.2734375)">
+            <rect width="1024" height="1024" rx="224" fill="#0B1220"/>
+            <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+          </g>
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="30">
+            <path d="M440 92V268" stroke="#E9F4F2"/>
+            <path d="M440 180L548 100" stroke="#5EEAD4"/>
+            <path d="M440 180L548 260" stroke="#E9F4F2"/>
+            <path d="M620 92V268" stroke="#E9F4F2"/>
+            <path d="M620 92H728" stroke="#E9F4F2"/>
+            <path d="M620 180H712" stroke="#E9F4F2"/>
+            <path d="M620 268H728" stroke="#E9F4F2"/>
+            <path d="M800 92V268" stroke="#E9F4F2"/>
+            <path d="M800 92H908" stroke="#E9F4F2"/>
+            <path d="M800 180H892" stroke="#E9F4F2"/>
+            <path d="M800 268H908" stroke="#E9F4F2"/>
+            <path d="M980 92V268" stroke="#E9F4F2"/>
+            <path d="M980 268H1088" stroke="#E9F4F2"/>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>横版组合 <span>浅色背景</span></h2>
+      <div class="lockup-wrap light">
+        <svg class="lockup" viewBox="0 0 1240 360" role="img" aria-label="Keel lockup light">
+          <g transform="translate(60 40) scale(0.2734375)">
+            <rect width="1024" height="1024" rx="224" fill="#0B1220"/>
+            <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+          </g>
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="30">
+            <path d="M440 92V268" stroke="#0B1220"/>
+            <path d="M440 180L548 100" stroke="#0D9488"/>
+            <path d="M440 180L548 260" stroke="#0B1220"/>
+            <path d="M620 92V268" stroke="#0B1220"/>
+            <path d="M620 92H728" stroke="#0B1220"/>
+            <path d="M620 180H712" stroke="#0B1220"/>
+            <path d="M620 268H728" stroke="#0B1220"/>
+            <path d="M800 92V268" stroke="#0B1220"/>
+            <path d="M800 92H908" stroke="#0B1220"/>
+            <path d="M800 180H892" stroke="#0B1220"/>
+            <path d="M800 268H908" stroke="#0B1220"/>
+            <path d="M980 92V268" stroke="#0B1220"/>
+            <path d="M980 268H1088" stroke="#0B1220"/>
+          </g>
+        </svg>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid trio" style="margin-top:20px">
+    <section class="card">
+      <h2>Android 自适应 <span>前景 + 背景</span></h2>
+      <div class="mini light">
+        <div class="adaptive">
+          <svg viewBox="0 0 1080 1080" role="img" aria-label="Keel Android adaptive icon">
+            <rect width="1080" height="1080" fill="#0B1220"/>
+            <g transform="translate(28 28)">
+              <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+              <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+            </g>
+          </svg>
+        </div>
+      </div>
+      <p class="caption">K 在 66% 安全区内；圆形/圆角/方形遮罩都不裁切。</p>
+    </section>
+
+    <section class="card">
+      <h2>单色层 <span>主题图标 / 通知</span></h2>
+      <div class="mini">
+        <div class="mono">
+          <svg viewBox="0 0 1024 1024" role="img" aria-label="Keel monochrome mark">
+            <path d="M336 272V752" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 304" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round"/>
+            <path d="M336 512L688 720" stroke="#FFFFFF" stroke-width="60" stroke-linecap="round"/>
+          </svg>
+        </div>
+      </div>
+      <p class="caption">单色文件为纯白，交给系统或印刷方统一着色。</p>
+    </section>
+
+    <section class="card">
+      <h2>macOS <span>1024 圆角方</span></h2>
+      <div class="mini light">
+        <svg viewBox="0 0 1024 1024" role="img" aria-label="Keel macOS icon">
+          <rect x="80" y="80" width="864" height="864" rx="200" fill="#0B1220"/>
+          <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+          <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <p class="caption">四周 80px 透明留白，圆角 200；不要预切 iOS 圆角。</p>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:20px">
+    <h2>颜色</h2>
+    <div class="colors">
+      <div class="swatch"><div class="chip" style="background:#0B1220"></div><span>Keel Navy · #0B1220</span></div>
+      <div class="swatch"><div class="chip" style="background:#E9F4F2"></div><span>Ice · #E9F4F2</span></div>
+      <div class="swatch"><div class="chip" style="background:#5EEAD4"></div><span>Signal Teal · #5EEAD4</span></div>
+      <div class="swatch"><div class="chip" style="background:#0D9488"></div><span>Deep Teal · #0D9488</span></div>
+      <div class="swatch"><div class="chip" style="background:#E8B86D"></div><span>Brass · #E8B86D</span></div>
+    </div>
+    <p class="note">Brass 只用于会员/高级场景，不进入主标；主标只保留一个青色上臂。</p>
+  </section>
+
+  <section class="card" style="margin-top:20px">
+    <h2>规格摘要</h2>
+    <div class="specs">
+      <div class="spec"><b>iOS</b><span>1024 满幅，系统切圆角</span></div>
+      <div class="spec"><b>Android</b><span>1080 前景 + 纯色背景，66% 安全区</span></div>
+      <div class="spec"><b>macOS</b><span>1024 圆角方，864 图形，80 留白</span></div>
+      <div class="spec"><b>Windows</b><span>1024 主文件导出 ICO 多尺寸</span></div>
+    </div>
+    <p class="note">最小尺寸：图标 24px；16px 只用于 favicon；横版组合不小于 120px 宽。完整规则见 <code>docs/design/brand.md</code>。</p>
+  </section>
+</div>
+</body>
+</html>

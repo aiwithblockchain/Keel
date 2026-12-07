@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 360" width="1240" height="360" role="img" aria-label="Keel horizontal lockup for light surfaces">
+  <g transform="translate(60 40) scale(0.2734375)">
+    <rect width="1024" height="1024" rx="224" fill="#0B1220"/>
+    <path d="M336 272V752" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+    <path d="M336 512L688 304" stroke="#5EEAD4" stroke-width="60" stroke-linecap="round"/>
+    <path d="M336 512L688 720" stroke="#E9F4F2" stroke-width="60" stroke-linecap="round"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="30">
+    <path d="M440 92V268" stroke="#0B1220"/>
+    <path d="M440 180L548 100" stroke="#0D9488"/>
+    <path d="M440 180L548 260" stroke="#0B1220"/>
+    <path d="M620 92V268" stroke="#0B1220"/>
+    <path d="M620 92H728" stroke="#0B1220"/>
+    <path d="M620 180H712" stroke="#0B1220"/>
+    <path d="M620 268H728" stroke="#0B1220"/>
+    <path d="M800 92V268" stroke="#0B1220"/>
+    <path d="M800 92H908" stroke="#0B1220"/>
+    <path d="M800 180H892" stroke="#0B1220"/>
+    <path d="M800 268H908" stroke="#0B1220"/>
+    <path d="M980 92V268" stroke="#0B1220"/>
+    <path d="M980 268H1088" stroke="#0B1220"/>
+  </g>
+</svg>

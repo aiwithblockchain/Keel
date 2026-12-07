@@ -26,27 +26,28 @@
 | OB-03 | Mnemonic | 展示 12 词并抄写确认 | OB-02 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看 |
 | OB-03b | Import | 输入/粘贴助记词 | OB-02 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
 | OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 长度不足、两次不一致 |
-| OB-05 | Done | 首启完成 | OB-04 | Start → CH-00 | 无；生物识别/图案提示去设置中开启 |
+| OB-05 | Done | 昵称 + 地址 | OB-04 | Start → CH-00 | 昵称可选；不显示二维码与语言/生物识别提示 |
 | CH-00 | Chats | 会话列表 + 消息请求入口 | 首启完成；底部 tab | 会话 → CH-02；请求 → CH-01；New → CH-03 | loading / empty / ready / error / offline |
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求区 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
-| CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-05；举报 → CH-04 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 |
+| CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 |
 | CH-03 | New contact | 输入、粘贴或扫码地址 | New tab；CH-00 空态 | Start chat → CH-02 | 空 / 校验错误 / 有效 |
-| CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
+| CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05、CH-08 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
 | CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
-| CH-06 | Block confirm | 确认拉黑 | CH-02 顶部菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
+| CH-06 | Block confirm | 确认拉黑 | CH-08 会话菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
 | CH-07 | Report receipt | 展示举报编号与受理时间 | CH-04 提交成功 | 关闭 → 原页 | 成功 / 失败重试 |
-| ST-00 | Settings | 账号块 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
-| ST-01 | Account | 地址、复制、二维码、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 正常 |
+| CH-08 | Conversation menu | 会话级操作：举报会话、拉黑、复制地址、消失消息 | CH-02 顶部 ⋯ | Report → CH-04；Block → CH-06；关闭 → CH-02 | 正常 |
+| ST-00 | Settings | 头像、昵称、会员等级 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
+| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（KL、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址显示 KL；Copy/QR 用完整 keel1 |
 | ST-02 | Delete account | 密码、后果确认、提交 | ST-01 | 确认 → ST-03 | 离线不可提交；密码错误 |
-| ST-03 | Delete progress | 服务端任务与本地擦除进度 | ST-02 | 完成 → OB-01 | 进行中 / 失败重试 |
-| ST-04 | Security & Privacy | 锁、生物识别、自毁、黑名单、导出 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 |
+| ST-03 | Delete progress | 本地擦除进度；服务端任务后台继续 | ST-02 | 本地擦除完成 → OB-01 | 进行中；服务端状态不阻塞 |
+| ST-04 | Security & Privacy | 锁、生物识别、图案、改密码、自毁、黑名单 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 |
 | ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
-| ST-06 | Membership | 会员状态、恢复购买、管理订阅 | ST-00 | 系统订阅页/网页；返回 | 有效 / 过期 / 恢复失败 |
+| ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play / 网页；返回 | 有效 / 过期 / 恢复失败 |
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
 | ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
 | LK-01 | Hard lock | 密码/生物识别解锁 | 到期、锁屏、手动、进程死亡、`app-locked` | 解锁 → 原页 | 密码错误 / 退避 / 生物识别失效 |
-| LK-02 | Soft lock | 图案解锁 | 后台满 2 分钟、`soft-locked` | 图案正确 → 原页 | 图案错误；Use password 待确认 |
+| LK-02 | Soft lock | 图案解锁 | 后台满 2 分钟、`soft-locked` | 图案正确 → 原页 | 图案错误；Use password 回退密码解锁 |
 
 ## 3. 状态矩阵
 
@@ -55,13 +56,15 @@
 | loading | `core_init` / 列表拉取中 | 骨架屏 + “Loading…” | 返回、取消 | 重复提交、发送 |
 | empty | 无会话 / 无请求 / 无黑名单 | 空态说明 + 唯一主操作 | 新建、返回 | 其他隐藏入口 |
 | error | IPC 返回 `INTERNAL` / `NETWORK` | 错误条 + Retry + 错误编号 | Retry、返回 | 伪装成功 |
-| offline | 网络断开 | 顶部 Offline 条 | 阅读缓存、编辑草稿、设置、锁定 | 发送、删除账号、举报提交 |
+| offline | 网络断开 | 顶部 Offline 条 | 阅读缓存、设置、锁定 | 发送、删除账号、举报提交 |
 | hard lock | 到期/锁屏/手动/进程死亡 | 全屏 LK-01 | 密码/生物识别解锁 | 查看消息、进入设置 |
 | soft lock | 后台 ≥2 分钟 | 图案遮罩 LK-02 | 图案解锁 | 查看摘要、切 tab |
 | request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
 | non-member | 无有效会员 | 附件入口提示会员限制 | 读、发文字、接收媒体 | 发媒体、打开选择器 |
-| delete in progress | 服务端任务已受理 | 进度页 + task id | 查看进度 | 取消服务端删除 |
+| delete in progress | 签名提交已受理；本地擦除中 | 进度页 + task id | 查看进度、本地擦除完成后返回首启 | 取消服务端删除 |
+
+> 原型覆盖可点击的主路径；提交中、失败重试、密码错误退避、图案错误等为设计态，原型未逐一实现。
 
 ## 4. 关键流程
 
@@ -79,10 +82,13 @@ flowchart TD
   F -->|Start| CH[CH-00 Chats]
 ```
 
-- 点击预算：约 10–12 次交互（不含输入文字与系统权限弹窗）。
+- 点击预算：创建分支约 10 次、导入分支约 6 次（不含输入文字与系统权限弹窗）。
+- 第 2 步无默认选中；点选 Create 或 Import 后直接进入下一步，没有额外 Continue。
 - 不可跳过：条款、助记词（创建分支）、密码。
 - 生物识别与图案不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启。
-- 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core；Done 页只展示当前系统语言。
+- 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core。
+- Done 页只保留昵称与地址；不显示二维码。二维码在 Settings → Account 查看。
+- 地址展示前缀为 `KL`（品牌显示），二维码与复制仍使用完整 bech32m `keel1…` 地址；协议不变。
 - 导入分支不展示助记词抄写，直接进入密码。
 
 ### 4.2 添加联系人并发第一条消息
@@ -93,15 +99,15 @@ flowchart TD
   N -->|Paste| V{地址校验}
   N -->|Scan| V
   N -->|手动输入| V
-  V -->|失败| ERR[行内错误；Start chat 禁用]
+  V -->|失败| ERR[行内错误（点击 Start chat 后校验）]
   V -->|通过| S[Start chat]
-  S --> C[CH-02 Chat：请求待接受]
-  C -->|输入文字 + Send| SENT[消息已发；输入区禁用]
-  SENT -->|返回| CH2[CH-00：会话带 Pending 标记]
-  SENT -->|对方接受| OK[正常会话；输入区恢复]
+  S --> C[CH-02 Chat：正常空会话]
+  C -->|输入文字 + Send| REQ[进入请求待接受；输入区禁用]
+  REQ -->|返回| CH2[CH-00：会话带 Pending 标记]
+  REQ -->|对方接受| OK[正常会话；输入区恢复]
 ```
 
-- 点击预算：扫码 4 次点击 + 1 次手势 + 输入；粘贴 4 次点击 + 输入；手动输入 3 次点击 + 输入。
+- 点击预算：扫码 4 次点击（原型用按钮模拟，真实实现为相机手势）+ 输入；粘贴 4 次点击 + 输入；手动输入 3 次点击 + 输入。
 - 首条只允许纯文字；附件按钮在请求接受前禁用。
 - 发送方不能继续发第二条；不提供取消请求（**待产品确认**）。
 - 对方接受后不要求发送方再确认。
@@ -135,7 +141,7 @@ flowchart TD
   M -->|Report| RS[CH-04 举报表单]
   RS -->|切换附带明文 可选| RS
   RS -->|选择分类即提交| RR[CH-07 回执]
-  C -->|顶部菜单| H[会话菜单]
+  C -->|顶部菜单| H[CH-08 会话菜单]
   H -->|Block| BC{确认 Block?}
   BC -->|确认| BL[会话隐藏；加入黑名单]
   BC -->|取消| C
@@ -161,34 +167,63 @@ flowchart TD
   ON -->|否| OFF[错误：需联网；不本地擦除]
   ON -->|是| SIG[通信钥匙签名并提交]
   SIG -->|失败| ERR[提示重试；不本地擦除]
-  SIG -->|提交成功 + task id| W[立即本地擦除]
-  W --> P[ST-03 Delete progress]
-  P -->|服务端完成| O[OB-01 onboarding]
+  SIG -->|提交成功 + task id| P[ST-03 本地擦除进度；服务端后台继续]
+  P -->|本地擦除完成| O[OB-01 onboarding]
 ```
 
 - 点击预算：Settings（1）→ Account（1）→ Delete account（1）→ 勾选（1）→ Delete（1）→ 确认（1）= **6 次点击 + 密码**。
-- 顺序：验证密码 → 签名提交并返回 task id → 立即本地擦除 → 服务端异步删除；进度页展示 task id 与后台状态。
+- 顺序：验证密码 → 签名提交并返回 task id → 立即本地擦除 → 服务端异步删除；进度页显示 task id，服务端任务状态不阻塞返回首启。
 - 离线不允许提交；不做“仅本地擦除”冒充完成。是否允许离线排队 **待产品确认**。
 - 与自毁口令严格区分：自毁静默、仅本地；账号删除显式、含服务端。
 
-### 4.6 会员 → 恢复购买 / 管理订阅
+### 4.6 会员 → 升级 / 恢复购买 / 管理订阅
 
 ```mermaid
 flowchart TD
   S[ST-00 Settings] --> M[ST-06 Membership]
-  M -->|Restore purchases| R{结果}
-  R -->|找到| OK[显示有效期]
-  R -->|没有可恢复项| NONE[明确说明]
-  R -->|网络/商店错误| ERR[错误 + Retry]
-  M -->|Manage subscription iOS| SYS[系统订阅页]
-  M -->|Manage on web 其他端| WEB[外部浏览器]
+  M -->|Free: Upgrade| P{平台购买页}
+  P -->|iOS: StoreKit| R{购买结果}
+  P -->|Android: Play Billing| R
+  P -->|Web/桌面: 网页| R
+  R -->|成功| OK[Plus 生效；显示到期]
+  R -->|失败| FAIL[错误；未扣款；可重试]
+  M -->|Restore purchases| R2{恢复结果}
+  R2 -->|找到| OK
+  R2 -->|没有可恢复项| NONE[明确说明]
+  R2 -->|网络/商店错误| ERR[错误 + Retry]
+  M -->|Plus: Manage| SYS{平台}
+  SYS -->|iOS| APP[App Store 订阅页]
+  SYS -->|Android| PLAY[Google Play 订阅页]
+  SYS -->|Web/桌面| WEB[网页订阅页]
 ```
 
-- 点击预算：Settings（1）→ Membership（1）→ Restore/Manage（1）= 3 次点击。
-- iOS 只用 StoreKit，不显示站外购买链接；其他端显示网页入口。
-- 恢复失败、无可恢复项、网络错误都不得伪装成功。
+- 点击预算：Settings（1）→ Membership（1）→ Upgrade/Restore/Manage（1）= 3 次点击。
+- 非会员显示 Upgrade — $300/year；已订阅显示 Manage 与到期时间；Restore 始终可用。
+- iOS：Upgrade 走 StoreKit，Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing，Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页。Restore 三端都可用。
+- Android 按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
+- 购买中、购买失败、恢复失败、无可恢复项、网络错误都不得伪装成功。
 
-### 4.7 审核演示模式
+### 4.7 头像与昵称
+
+```mermaid
+flowchart TD
+  S[ST-00 Settings] --> A[ST-01 Account]
+  A -->|Change photo| P[Choose library / Take photo]
+  P --> V[Preview]
+  V -->|Use photo| U[Uploading]
+  U -->|成功| OK[头像更新]
+  U -->|失败| ERR[错误；可重试]
+  A -->|Tap name → Save| N[本地保存；仅本机显示]
+```
+
+- Account 身份卡：头像 + 昵称并排；头像是默认首字母或本地图，点头像或小号 Change photo / Add photo 进入修改；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
+- 地址独立成块：KL 前缀 + Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
+- 默认头像用昵称首字母；未设置不阻塞任何功能。
+- 修改头像 4 次点击 + 预览确认（Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
+- 昵称与头像均为本地资料，资料分发方式 **待协议确认**；界面不写“已同步给联系人”。
+- 头像不走外部图片或上传接口；原型用色块 + 首字母模拟。
+
+### 4.8 审核演示模式
 
 ```mermaid
 flowchart TD
@@ -209,8 +244,9 @@ flowchart TD
 
 | 任务 | 起点 | 点击/手势 | 备注 |
 |---|---|---|---|
-| 首启完成 | 冷启动 | 约 10–12 次交互 | 不含输入与系统弹窗 |
-| 扫码添加并发首条 | Chats | 4 点击 + 1 手势 + 输入 | New → Scan → Start → Send |
+| 首启完成（创建） | 冷启动 | 约 10 次交互 | 不含输入与系统弹窗 |
+| 首启完成（导入） | 冷启动 | 约 6 次交互 | 不含输入与系统弹窗 |
+| 扫码添加并发首条 | Chats | 4 点击 + 输入 | 原型用按钮模拟扫码 |
 | 粘贴添加并发首条 | Chats | 4 点击 + 输入 | |
 | 手动输入并发首条 | Chats | 3 点击 + 输入 | |
 | 接受请求 | Chats | 2–3 点击 | 仅接受 / 接受并回复 |
@@ -220,8 +256,10 @@ flowchart TD
 | 拉黑 | 会话 | 4 点击 | |
 | 解除拉黑 | Chats | 4 点击 | 设置路径 |
 | 删除账号 | Chats | 6 点击 + 密码 | 离线不可提交 |
-| 恢复购买 | Chats | 3 点击 | iOS StoreKit |
-| 管理订阅 | Chats | 3 点击 | iOS 系统页 / 其他端网页 |
+| 修改头像 | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
+| 升级会员 | Settings | 3 点击 | 购买中/失败；iOS/Android/Web 分支 |
+| 恢复购买 | Chats | 3 点击 | iOS StoreKit / Android Play Billing / Web |
+| 管理订阅 | Chats | 3 点击 | 对应商店订阅页 / 网页 |
 
 ## 6. 原型运行说明
 
@@ -229,7 +267,7 @@ flowchart TD
 2. 页面不发起任何网络请求，不读取真实剪贴板，不生成真实密钥；所有地址、消息、助记词均为假数据。
 3. 默认进入演示流程；顶部固定显示 **PROTOTYPE — 非生产**，并带 **DEMO** 标识。
 4. 桌面端左侧栏是原型控制器；移动端点击顶部 **PROTO** 打开控制器。
-5. 控制器可切换：首启、Chats（空/加载/错误）、消息请求、举报、拉黑、删除账号、会员、硬锁、软锁、离线；并可模拟“请求已接受”，验证输入区与附件恢复。
+5. 控制器可切换：首启、Chats（空/加载/错误）、消息请求、举报、删除账号、会员、平台（iOS/Android/Web）、硬锁、软锁、离线；并可模拟“请求已接受”，验证输入区与附件恢复。
 6. **Reset demo** 恢复初始假数据并回到首启，用于重复验证。
 7. 移动端手机框 390×844；桌面端同页显示左侧栏，不改变页面层级。
 
@@ -244,7 +282,7 @@ flowchart TD
 | P5 | 首条请求是否允许取消 | 不提供取消 |
 | P6 | 自动解密默认值 | 设置页显示 On，标 TBD |
 | P7 | 通知权限请求时机 | 首次进入会话后，标 TBD |
-| P8 | 昵称/头像是否做 | 首期不做，仅地址 |
+| P8 | 昵称是否同步给联系人 | 原型为本地昵称，标 TBD |
 | P9 | 演示模式是否进正式包 | 仅演示包可见 |
 | P10 | 已接受会话是否也要本地过滤 | 当前只过滤消息请求 |
 
