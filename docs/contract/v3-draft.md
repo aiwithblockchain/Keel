@@ -1,7 +1,7 @@
 # 契约 v3 草案（P0 缺口）
 
 > 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)；D11 图案命令删除已实现）。本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`。
-> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条待实现，加入 v3 不再另升版本。其余命令仍为提案。
+> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。其余命令仍为提案。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -37,7 +37,7 @@
 | 21 | `settings_get` | `{}` | `Settings` |
 | 22 | `settings_update` | `{ patch }` | `Settings` |
 
-> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；加入媒体 4 条后为 23 条。
+> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；媒体 4 条已进契约，现为 23 条。
 
 ## 2. P0 缺口命令（提案）
 
@@ -162,10 +162,10 @@ interface BlockedAddress {
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext }` | `{ taskId, uploadId, mediaId, attachmentId, variant, acceptedAt, expiresAt, ciphertextSize, ciphertextSha256 }` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED` | 已冻结·待实现。请求传明文 handle/bytes，core 加密；`uploadId` 为每个对象（主媒体/预览图）独立的幂等键 |
-| `media_download` | `{ taskId, mediaId }` | `{ taskId, mediaId, meta, payload, ciphertextSize, ciphertextSha256, plaintextSha256?, expiresAt }` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`VAULT_LOCKED` | 已冻结·待实现。默认返回受保护临时文件 handle，bytes 仅限小文件；进度事件见增量文档第 3 节 |
-| `media_ack` | `{ mediaId }` | `{ mediaId, ackedAt, alreadyAcked }` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK` | 已冻结·待实现。幂等；ack 即删，tombstone 按状态保留；已过期也按成功处理 |
-| `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | `INVALID_INPUT`、`INTERNAL` | 已冻结·待实现。按 `taskId` 取消；未知或已结束任务返回 `cancelled: false` |
+| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext }` | `{ taskId, uploadId, mediaId, attachmentId, variant, acceptedAt, expiresAt, ciphertextSize, ciphertextSha256 }` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED` | 已进契约·待实现（core/服务端）。请求传明文 handle/bytes，core 加密；`uploadId` 为每个对象（主媒体/预览图）独立的幂等键 |
+| `media_download` | `{ taskId, mediaId }` | `{ taskId, mediaId, meta, payload, ciphertextSize, ciphertextSha256, plaintextSha256?, expiresAt }` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`VAULT_LOCKED` | 已进契约·待实现（core/服务端）。默认返回受保护临时文件 handle，bytes 仅限小文件；进度事件见增量文档第 3 节 |
+| `media_ack` | `{ mediaId }` | `{ mediaId, ackedAt, alreadyAcked }` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK` | 已进契约·待实现（core/服务端）。幂等；ack 即删，tombstone 按状态保留；已过期也按成功处理 |
+| `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | `INVALID_INPUT`、`INTERNAL` | 已进契约·待实现（core）。按 `taskId` 取消；未知或已结束任务返回 `cancelled: false` |
 
 `kind` 首期只 `"image" | "voice"`；`"video" | "file"` 为后续扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。外层信封只 `kind=media`，内层 payload 用 `t` 区分 image/voice；中继不得见 mime、时长、尺寸（2026-12-07 已确认，Q4）。系统选择器属于平台层，不进 CoreClient。
 
@@ -198,18 +198,18 @@ interface MembershipState {
 
 > 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应新增 `alreadyAccepted`。`deleteServer=false` 时只执行本地擦除，不产生服务端任务。
 
-### 2.9 新增错误码（提案，全部待确认）
+### 2.9 新增错误码（媒体 5 个已进契约；`BLOCKED` 待消息切片）
 
-现有 15 个错误码保持不变，v3 只做增量：
+现有 15 个错误码保持不变，v3 只做增量；当前已进契约为 20 个：
 
-| 建议错误码 | 用途 | 备注 |
+| 建议错误码 | 用途 | 状态 / 备注 |
 |---|---|---|
-| `RATE_LIMITED` | 发送/请求频率超限 | 携带 `retryAfterMs` |
-| `BLOCKED` | 对方已拉黑或关系不允许发送 | 对外只显示通用失败，不暴露是否被拉黑 |
-| `CONFLICT` | 同步 cursor 失效、版本冲突 | `sync_pull` 用 `resync` 表达，未必需要独立码 |
-| `MEDIA_TOO_LARGE` | 超出大小上限 | 附件 10 MB（按明文计量）；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
-| `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 首期图片 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
-| `MEDIA_EXPIRED` | 媒体未送达或超过 7 天 TTL | 已 ack 的删除复用 `NOT_FOUND` |
+| `RATE_LIMITED` | 发送/请求频率超限 | 已进契约；携带 `retryAfterMs` |
+| `BLOCKED` | 对方已拉黑或关系不允许发送 | 待消息切片；对外只显示通用失败，不暴露是否被拉黑 |
+| `CONFLICT` | 同步 cursor 失效、版本冲突、媒体幂等冲突 | 已进契约；`sync_pull` 用 `resync` 表达，未必需要独立码 |
+| `MEDIA_TOO_LARGE` | 超出大小上限 | 已进契约；附件 10 MB（按明文计量）；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
+| `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 已进契约；首期图片 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
+| `MEDIA_EXPIRED` | 媒体未送达或超过 7 天 TTL | 已进契约；已 ack 的删除复用 `NOT_FOUND` |
 
 头像上传复用 `MEDIA_TOO_LARGE` / `MEDIA_FORMAT_UNSUPPORTED`（≤2 MB，JPEG / PNG / WebP），不另设错误码。
 
@@ -298,8 +298,8 @@ interface PlatformAdapter {
 ## 4. 兼容策略
 
 1. **只增 + 明确删除**：v3 新增命令、DTO、错误码与 UI 事件，并删除三条图案命令（`vault_set_pattern` / `vault_verify_pattern` / `vault_clear_pattern`，含 DTO；2026-12-07 已定，D11）。其余 19 条 v2 命令的名称、请求/响应语义与错误码不变。
-2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体等只增命令加入 v3 不再另升版本。`check:contracts` 与 `contract_dump` 已同步为 19 条。
-3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 19 → 23 / 19 → N 的目录断言。
+2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体 4 条契约已随 v3 落地，不再另升版本。`check:contracts` 与 `contract_dump` 已同步为 23 条。
+3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 23 / N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
 6. **回滚**：v3 客户端连 v2 核心时，缺失命令按 `INTERNAL` 处理并隐藏入口；不引入运行时探测式降级。
@@ -327,13 +327,13 @@ interface PlatformAdapter {
 | 产出 | 状态 |
 |---|---|
 | 本文档（v3 草案） | 草案 / 待确认 |
-| D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；未改 contracts |
-| 命令账本 | 22 − 3（图案）= 19；媒体 +4 = 23 | 其他 v3 缺口命令仍为提案 |
-| `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
-| `packages/contracts` 修改 | 未开始（本轮明确不做） |
+| D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；D11 已改 contracts |
+| 命令账本 | 23 条（22 − 3 图案 + 4 媒体） | 其他 v3 缺口命令仍为提案 |
+| `crates/keel-contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
+| `packages/contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
 | PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
-| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；媒体命令未实现，D11 已升 3，媒体加入不再另升 |
+| 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；core/服务端未实现 |
 | G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 3 |
 | `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 3 |
-| `CONTRACT_VERSION` | 已为 3（D11 删除已合并）；媒体合并不再另升 |
-| 命令实现（Rust/TS/壳） | 未实现 |
+| `CONTRACT_VERSION` | 已为 3（D11 删除已合并）；媒体加入不再另升 |
+| 命令实现（Rust/TS/壳） | 契约 DTO 已落；core/壳未实现 |

@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**建议 / 待确认**（媒体 v3 已于 2026-12-07 冻结；D11 图案命令删除已实现）。本文除 D11 外只盘点原型暴露的 IPC 缺口，不修改 contracts；D11 已使 `CONTRACT_VERSION = 3`。
+> 状态：**建议 / 待确认**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现）。本文除 D11 与媒体契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 3`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令与已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12：昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`。
 
@@ -8,19 +8,19 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案命令后为 19 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案、新增 4 条媒体后为 23 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
 | 已提案 | 已在契约增量中给出字段表，待评审冻结 |
-| 已冻结 | 已在契约增量中定稿（媒体 v3，2026-12-07），D11 已使 `CONTRACT_VERSION` 升 3；文档冻结不代表已实现 |
+| 已冻结 | 已在契约增量中定稿并已进契约（媒体 v3，2026-12-07）；core 未实现 |
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
 > 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 提案为准。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. 现有 22 条命令（v3 删除 #14–16 后为 19 条）
+## 1. v2 的 22 条命令（v3 删除 #14–16、新增 4 条媒体后为 23 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -86,7 +86,7 @@
 | CH-02 自动解密关闭（已取消） | 无 | 不采用 | — | 始终自动解密，不再有关闭态；`message_decrypt` 不再需要（待评审） |
 | CH-02 重试未送达 | `message_retry` | 缺失 | `{ id }` → `{ status }` | 复用同一消息 id |
 | CH-02 标记已读 | `conversation_mark_read` | 缺失 | `{ address }` → `{ unread: 0 }` | ack 是送达删除，不等同已读 |
-| CH-02 附件入口（会员） | `media_pick` + `media_upload` | `media_pick` 待确认 / `media_upload` 已冻结·待实现 | 见 3.5 | 系统选择器可能属于平台层；上传契约见 [媒体契约增量](media-v3-draft.md) |
+| CH-02 附件入口（会员） | `media_pick` + `media_upload` | `media_pick` 待确认 / `media_upload` 已进契约·待实现 | 见 3.5 | 系统选择器可能属于平台层；上传契约见 [媒体契约增量](media-v3-draft.md) |
 | CH-03 地址校验 | `directory_lookup` | 缺失 | `{ address }` → `{ exists, suites }` | 精确匹配；不返回相似地址 |
 | CH-03 发起会话 | `message_send` | 缺失 | 同上 | 首条只允许 text |
 | CH-04 提交举报 | `report_submit` | 缺失 | 见 3.4 | 选择分类即提交 |
@@ -199,10 +199,10 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `media_pick` | `{ kind: "image" \| "voice" \| "video" \| "file" }` | `{ handle }` | 待确认 | 系统选择器属于平台层，可能不进 CoreClient |
-| `media_upload` | 见增量 1.2 | 见增量 1.2 | 已冻结·待实现 | 取代原 `media_send`；非会员返回 `MEMBERSHIP_REQUIRED` |
-| `media_download` | 见增量 1.3 | 见增量 1.3 | 已冻结·待实现 | 进度事件与取消见增量第 3 节 |
-| `media_ack` | 见增量 1.4 | 见增量 1.4 | 已冻结·待实现 | 幂等；下载并持久化后 ack，服务端立即删除 |
-| `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | 已冻结·待实现 | 按 `taskId` 取消；未知/已结束任务返回 `cancelled: false`；见增量第 3 节 |
+| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext, extraMeta? }` | 见增量 1.2 | 已进契约·待实现 | 取代原 `media_send`；非会员返回 `MEMBERSHIP_REQUIRED` |
+| `media_download` | 见增量 1.3 | 见增量 1.3 | 已进契约·待实现 | 进度事件与取消见增量第 3 节 |
+| `media_ack` | 见增量 1.4 | 见增量 1.4 | 已进契约·待实现 | 幂等；下载并持久化后 ack，服务端立即删除 |
+| `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | 已进契约·待实现 | 按 `taskId` 取消；未知/已结束任务返回 `cancelled: false`；见增量第 3 节 |
 
 ### 3.6 会员
 
@@ -294,8 +294,8 @@ interface PlatformAdapter {
 
 ### 5.1 影响
 
-- 本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`；D11 已合并，`CONTRACT_VERSION` 为 3。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、19 → 23 / 19 → N 的目录校验。
+- 本文除 D11 与媒体契约切片外不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 为 3。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、23 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -336,13 +336,13 @@ interface PlatformAdapter {
 
 | 产出 | 状态 | 说明 |
 |---|---|---|
-| 本文档（IPC 矩阵） | 建议 / 待确认 | 未改 contracts |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 19 条（v2 为 22 条，D11 删除 3 条图案命令） |
+| 本文档（IPC 矩阵） | 建议 / 待确认 | 除媒体契约切片外未改 contracts |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 23 条（v2 为 22 条，D11 删除 3 条、媒体新增 4 条） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
 | 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 3 |
 | `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 3 |
-| 媒体契约增量 | 已冻结（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；媒体命令未实现，版本已为 3，媒体加入不再另升 |
-| 事件映射 | 建议 | v2 的 4 个事件不变；媒体增量另提案 2 个进度事件（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
-| contracts 修改 | 未开始 | 本轮明确不做 |
+| 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件已落 Rust/TS；core/服务端未实现 |
+| 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件，共 6 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
+| contracts 修改 | 已实现（2026-12-07） | 媒体切片已落 Rust/TS：4 命令、2 事件、5 错误码；core/服务端未实现 |

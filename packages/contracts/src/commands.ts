@@ -21,6 +21,11 @@ export const COMMANDS = {
 
   settingsGet: "settings_get",
   settingsUpdate: "settings_update",
+
+  mediaUpload: "media_upload",
+  mediaDownload: "media_download",
+  mediaAck: "media_ack",
+  mediaCancel: "media_cancel",
 } as const;
 
 export type CommandName = (typeof COMMANDS)[keyof typeof COMMANDS];

@@ -1,6 +1,6 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
-> 状态：**已冻结（2026-12-07）**。本文定义跨端必须一致的最小接口；D11 图案命令删除已使 `CONTRACT_VERSION` 升到 3，媒体命令加入 v3 不再另升，文档冻结不等于已实现。
+> 状态：**已冻结并已进契约（2026-12-07）**。命令、DTO 与 2 个进度事件已落在 `crates/keel-contracts` 与 `packages/contracts`；core 与服务端未实现，文档冻结不等于已实现。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
@@ -65,7 +65,7 @@ interface MediaUploadRequest {
 }
 
 type MediaPlaintextSource =
-  | { kind: "bytes"; bytes: Uint8Array }                 // 小文件；受 IPC 大小限制
+  | { kind: "bytes"; bytes: number[] }                   // 小文件（建议 ≤256 KiB），元素 0–255
   | { kind: "handle"; handle: string; size: number };    // 推荐；本地受保护临时文件/流
 ```
 
@@ -76,6 +76,8 @@ type MediaPlaintextSource =
 - `messageId`、`attachmentId`、`variant` 只做关联；多附件各自独立 `uploadId`，预览图也有独立 `uploadId`，不会因同一条消息产生幂等冲突。
 - `kind` 首期只接受 `image` / `voice`；`video` / `file` 为阶段二扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。
 - 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（按明文计量；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定；视频另按产品上限，首期不实现）。
+- `bytes` 只用于小文件（建议 ≤256 KiB），元素必须是 0–255 的整数；更大文件必须走 `handle`；元素越界或超限由 core 校验并返回 `INVALID_INPUT`。契约不使用 base64。
+- `extraMeta.durationMs` 对语音必填，由 core 在命令边界强制校验；图片的 `width` / `height` 为可选。
 - 上传中按第 3 节发送 `media-upload-progress`。
 
 响应：
@@ -140,7 +142,7 @@ interface MediaMeta {
 
 type MediaPayload =
   | { kind: "handle"; handle: string }        // 默认；受保护临时文件/流
-  | { kind: "bytes"; bytes: Uint8Array };     // 仅小文件；建议 ≤256 KiB
+  | { kind: "bytes"; bytes: number[] };       // 仅小文件（建议 ≤256 KiB），元素 0–255
 ```
 
 语义：
@@ -276,7 +278,7 @@ interface MediaDownloadProgressPayload {
 
 约束：
 
-- 图案命令删除（D11）后，命令由 19 条变为 23 条；UI 事件由 4 个变为 6 个。文档已冻结；`CONTRACT_VERSION` 已因 D11 升 3，媒体合并时不再另升。
+- 图案命令删除（D11）后，命令由 19 条变为 23 条；UI 事件由 4 个变为 6 个。命令、DTO 与事件已进契约；`CONTRACT_VERSION` 已为 3，媒体加入不再另升。
 - 每个 `taskId` 只允许一个终止事件；`completed` / `failed` / `cancelled` 互斥，终止后忽略迟到事件。
 - payload 不得包含明文、内容密钥、完整密文、地址或 token；只允许计数与 id。
 - 进度可合并/节流；UI 不得假设每个字节都有事件。
@@ -298,7 +300,7 @@ interface MediaCancelResponse {
 
 ## 4. 错误码
 
-现有 15 个错误码保持不变；本增量只复用媒体相关码，不新增错误码；命名沿用 `SCREAMING_SNAKE_CASE`；`CONFLICT`、`RATE_LIMITED` 为 v3 通用提案。
+现有 15 个错误码保持不变；本增量新增 5 个媒体相关码，合计 20 个；命名沿用 `SCREAMING_SNAKE_CASE`；`CONFLICT`、`RATE_LIMITED` 为 v3 通用提案。
 
 | 语义 | 错误码 | 来源 | 可重试 | 处理 |
 |---|---|---|---|---|
@@ -316,7 +318,7 @@ interface MediaCancelResponse {
 | 服务端限流 | `RATE_LIMITED` | v3 2.9 提案 | 是 | 按 `retryAfterMs` 重试 |
 | 内部错误 | `INTERNAL` | 现有 15 | 否 | 显示错误编号，可手动重试 |
 
-错误码冻结前不修改现有 15 个；`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`MEDIA_EXPIRED`、`CONFLICT`、`RATE_LIMITED` 复用 [v3 草案](v3-draft.md) 2.9 的提案；本增量不新增错误码。
+错误码冻结前不修改现有 15 个；`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`MEDIA_EXPIRED`、`CONFLICT`、`RATE_LIMITED` 复用 [v3 草案](v3-draft.md) 2.9 的提案；本增量新增这 5 个错误码，总数 15 → 20，已落 Rust/TS 契约。
 
 ## 5. 约束
 
@@ -347,7 +349,7 @@ interface MediaCancelResponse {
 
 ### 7.1 Rust core
 
-- `crates/keel-contracts`：新增 4 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。D11 已升 3，媒体合并不再另升。
+- `crates/keel-contracts`：已新增 4 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9）；`COMMANDS` 目录与 `contract_dump` 已更新为 23 条。D11 已升 3，媒体加入不再另升。
 - `crates/keel-core`（或媒体模块）：明文句柄读取、内容密钥生成、secretstream 加密/解密、上传/下载编排、进度发送、取消清理、tombstone、TTL 锚点、会员与大小/格式校验。
 - `media_upload` 的 `plaintext` handle 由 core 管理；UI 不得持有内容密钥或直接构造密文。
 - 测试：命令名唯一且 snake_case、DTO camelCase、事件名唯一且 kebab-case、错误码唯一、幂等/取消/过期/tombstone 路径。
@@ -356,7 +358,7 @@ interface MediaCancelResponse {
 
 - `packages/contracts`：`commands.ts` 增加 4 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 补媒体相关错误码（复用 v3 2.9 提案）；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
 - `CoreClient` / 客户端绑定：新增 `mediaUpload`、`mediaDownload`、`mediaAck`、`mediaCancel` 方法；`subscribeUiEvent` 复用现有入口。
-- `check-contracts.mjs` / `contract_dump`：目录清单 19 → 23（先删除三条图案命令，再按 D11 执行），补 DTO/命令映射校验（当前只校验目录）。
+- `check-contracts.mjs` / `contract_dump`：目录清单已为 23（D11 删除 3 条、媒体新增 4 条），补 DTO/命令映射校验（当前只校验目录）。
 - UI：上传/下载进度、取消、失败重试、会员限制、格式/大小错误文案；大文件只接收 handle，明文清理。
 
 ### 7.3 四端
@@ -391,8 +393,8 @@ interface MediaCancelResponse {
 
 | 产出 | 状态 |
 |---|---|
-| 本文档（媒体契约增量） | 已冻结（2026-12-07；4 命令 + 2 事件） |
-| `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
-| `packages/contracts` 修改 | 未开始（本轮明确不做） |
-| `CONTRACT_VERSION` | 已为 3（D11 图案命令删除已合并）；媒体合并不再另升 |
-| 命令/事件实现 | 未实现 |
+| 本文档（媒体契约增量） | 已冻结并已进契约（2026-12-07；4 命令 + 2 事件） |
+| `crates/keel-contracts` 修改 | 已完成（命令、DTO、事件、错误码） |
+| `packages/contracts` 修改 | 已完成（命令、DTO、事件、错误码） |
+| `CONTRACT_VERSION` | 已为 3（D11 图案命令删除已合并）；媒体加入不再另升 |
+| 命令/事件实现（core/服务端） | 未实现 |

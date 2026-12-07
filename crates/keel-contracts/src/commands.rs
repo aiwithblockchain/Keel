@@ -21,7 +21,12 @@ pub const PUSH_SET_ENABLED: &str = "push_set_enabled";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_UPDATE: &str = "settings_update";
 
-pub const COMMANDS: [&str; 19] = [
+pub const MEDIA_UPLOAD: &str = "media_upload";
+pub const MEDIA_DOWNLOAD: &str = "media_download";
+pub const MEDIA_ACK: &str = "media_ack";
+pub const MEDIA_CANCEL: &str = "media_cancel";
+
+pub const COMMANDS: [&str; 23] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -41,6 +46,10 @@ pub const COMMANDS: [&str; 19] = [
     PUSH_SET_ENABLED,
     SETTINGS_GET,
     SETTINGS_UPDATE,
+    MEDIA_UPLOAD,
+    MEDIA_DOWNLOAD,
+    MEDIA_ACK,
+    MEDIA_CANCEL,
 ];
 
 #[cfg(test)]

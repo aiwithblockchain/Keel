@@ -13,6 +13,7 @@ pub mod commands;
 pub mod core;
 pub mod error;
 pub mod events;
+pub mod media;
 pub mod push;
 pub mod settings;
 pub mod vault;
@@ -26,9 +27,11 @@ mod tests {
     use crate::error::{ALL_ERROR_CODES, CommandError, ErrorCode};
     use crate::events::{
         APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
-        BioInvalidatedPayload, PUSH_WAKE_EVENT, PushWakePayload, SOFT_LOCKED_EVENT,
-        SoftLockedPayload, UI_EVENTS,
+        BioInvalidatedPayload, MEDIA_DOWNLOAD_PROGRESS_EVENT, MEDIA_UPLOAD_PROGRESS_EVENT,
+        MediaDownloadProgressPayload, MediaUploadProgressPayload, PUSH_WAKE_EVENT, PushWakePayload,
+        SOFT_LOCKED_EVENT, SoftLockedPayload, UI_EVENTS,
     };
+    use crate::media::MediaTaskPhase;
     use crate::push::{NotificationPermission, PushState};
     use crate::settings::{self, SettingsPatch};
     use crate::vault::{BiometricAvailability, VaultLockReason, VaultState, VaultStatus};
@@ -41,7 +44,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 19);
+        assert_eq!(COMMANDS.len(), 23);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }
@@ -49,7 +52,7 @@ mod tests {
 
     #[test]
     fn error_codes_use_stable_unique_strings() {
-        assert_eq!(ALL_ERROR_CODES.len(), 15);
+        assert_eq!(ALL_ERROR_CODES.len(), 20);
 
         let mut strings: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
         strings.sort_unstable();
@@ -118,12 +121,58 @@ mod tests {
         assert_eq!(BIO_INVALIDATED_EVENT, "bio-invalidated");
         assert_eq!(APP_LOCKED_EVENT, "app-locked");
         assert_eq!(SOFT_LOCKED_EVENT, "soft-locked");
-        assert_eq!(UI_EVENTS.len(), 4);
+        assert_eq!(MEDIA_UPLOAD_PROGRESS_EVENT, "media-upload-progress");
+        assert_eq!(MEDIA_DOWNLOAD_PROGRESS_EVENT, "media-download-progress");
+        assert_eq!(UI_EVENTS.len(), 6);
 
         let mut sorted = UI_EVENTS.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), UI_EVENTS.len());
+    }
+
+    #[test]
+    fn media_progress_payloads_use_camel_case() {
+        let upload = MediaUploadProgressPayload {
+            task_id: "task-1".into(),
+            upload_id: "upload-1".into(),
+            message_id: Some("msg-1".into()),
+            media_id: None,
+            phase: MediaTaskPhase::Running,
+            uploaded_bytes: 10,
+            total_bytes: Some(100),
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&upload).unwrap(),
+            json!({
+                "taskId": "task-1",
+                "uploadId": "upload-1",
+                "messageId": "msg-1",
+                "phase": "running",
+                "uploadedBytes": 10,
+                "totalBytes": 100
+            })
+        );
+
+        let download = MediaDownloadProgressPayload {
+            task_id: "task-2".into(),
+            media_id: "media-1".into(),
+            phase: MediaTaskPhase::Completed,
+            downloaded_bytes: 100,
+            total_bytes: None,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&download).unwrap(),
+            json!({
+                "taskId": "task-2",
+                "mediaId": "media-1",
+                "phase": "completed",
+                "downloadedBytes": 100,
+                "totalBytes": null
+            })
+        );
     }
 
     #[test]

@@ -3,18 +3,23 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorCode;
+use crate::media::MediaTaskPhase;
 use crate::vault::VaultLockReason;
 
 pub const PUSH_WAKE_EVENT: &str = "push-wake";
 pub const BIO_INVALIDATED_EVENT: &str = "bio-invalidated";
 pub const APP_LOCKED_EVENT: &str = "app-locked";
 pub const SOFT_LOCKED_EVENT: &str = "soft-locked";
+pub const MEDIA_UPLOAD_PROGRESS_EVENT: &str = "media-upload-progress";
+pub const MEDIA_DOWNLOAD_PROGRESS_EVENT: &str = "media-download-progress";
 
-pub const UI_EVENTS: [&str; 4] = [
+pub const UI_EVENTS: [&str; 6] = [
     PUSH_WAKE_EVENT,
     BIO_INVALIDATED_EVENT,
     APP_LOCKED_EVENT,
     SOFT_LOCKED_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT,
+    MEDIA_DOWNLOAD_PROGRESS_EVENT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,4 +89,32 @@ pub struct BioInvalidatedPayload {
 #[serde(rename_all = "camelCase")]
 pub struct AppLockedPayload {
     pub reason: VaultLockReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaUploadProgressPayload {
+    pub task_id: String,
+    pub upload_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    pub phase: MediaTaskPhase,
+    pub uploaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::error::CommandError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDownloadProgressPayload {
+    pub task_id: String,
+    pub media_id: String,
+    pub phase: MediaTaskPhase,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::error::CommandError>,
 }
