@@ -96,32 +96,32 @@ Keystore v1 {
   v: 1,
   kdf: { alg: "argon2id", m: 65536, t: 3, p: 1, salt: bstr(16) },
   payload: { alg: "xchacha20poly1305", nonce: bstr(24), ct: bstr },
-      // payload = MWK 加密的 CBOR { entropy: bstr(16..=32), lsk: bstr(32) }
+      // payload = MWK 加密的 CBOR { entropy: bstr(16..=32), lsk: bstr(32), duressEnabled: bool }
       // entropy 长度 16/20/24/28/32，对应 12/15/18/21/24 词
       // AAD = UTF-8("keel-keystore-v1") || 0x01 || UTF-8("payload")
-  wraps: [
-    { id: "password", alg: "xchacha20poly1305", nonce: bstr(24), ct: bstr },
-        // ct = KEK 包裹的 MWK；AAD = UTF-8("keel-keystore-v1") || 0x01 || UTF-8("password")
-    { id: "duress", alg: "xchacha20poly1305", nonce: bstr(24), ct: bstr }?
-        // ct = 自毁 KEK 包裹的随机哨兵，不是 MWK；AAD = UTF-8("keel-keystore-v1") || 0x01 || UTF-8("duress")
+  wraps: [                        // 固定 2 个槽位；无 id，数组顺序不表示角色
+    { alg: "xchacha20poly1305", nonce: bstr(24), ct: bstr },   // 槽位 0
+    { alg: "xchacha20poly1305", nonce: bstr(24), ct: bstr }    // 槽位 1
   ],
   bio: { alg: "os-keychain", blob_ref: tstr }?,   // 可选；MWK 由系统钥匙串包裹
   meta: { created_at: u64, kdf_version: 1, wordlist: "english", addr_hint: tstr? }
 }
 ```
 
-- **MWK**：32 字节随机数，加密 BIP-39 熵与 **LSK**（本地存储密钥，32 字节）。MWK 不落盘明文。
-- **密码包裹**：`KEK = Argon2id(password, salt, m=64 MiB, t=3, p=1, 32B)`；`wrap = XChaCha20-Poly1305(KEK, MWK)`。
-- **自毁包裹**：用自毁密码独立派生 KEK，包裹随机哨兵；与正常包裹结构相同，离线攻击者无法区分。
+- **MWK**：32 字节随机数，加密 BIP-39 熵、**LSK**（本地存储密钥，32 字节）与 `duressEnabled`。MWK 不落盘明文。
+- **恒定双槽位**：`wraps` 永远恰好 2 个，每个 `ct` 都是 48 字节（32 字节明文 + 16 字节 tag）。槽位不写 `id`，角色只由解密时使用的 AAD label 决定；每次写入可以交换两个槽位的顺序。
+- **密码槽位**：`KEK = Argon2id(输入的密码, salt, keystore 中的 kdf 参数, 32B)`；能打开的那个槽位（AAD label 为 `password`）解出 MWK。
+- **自毁与诱饵槽位**：开启自毁时，另一个槽位用自毁密码派生的 KEK 包裹随机哨兵（AAD label 为 `duress`）；未开启时，另一个槽位必须用**随机 32 字节密钥**包裹同样长度的随机哨兵（decoy），密钥不派生、不保存。两种情况下文件形态、槽位数量、密文长度完全一致，离线攻击者无法判断是否开启自毁或哪个槽位是自毁。
 - **生物识别包裹**：MWK 由 iOS Keychain / Android Keystore / Windows DPAPI / macOS Keychain 中要求生物识别的密钥包裹；OS 使旧密钥失效时回退密码并重新登记。
 - **Android MWK 边界（2026-12-07 已确认）**：首期接受 MWK 短暂经过本地 Kotlin 插件内存（同进程、不经 JS），用于 BiometricPrompt / Keystore 的包裹与解包；在威胁模型与实现文档记录该取舍。残余风险：应用进程被完全控制时可被观测；Kotlin 侧 `ByteArray` 只能尽力清零，无法像 Rust `Zeroizing` 那样保证。
 - **图案解锁**：图案熵低，不能直接当 KEK；图案只作为应用层门禁，哈希用 Argon2id + 设备盐存储，尝试次数指数退避。真正保护 MWK 的是系统钥匙串与设备加密。**技术文档按平台写明钥匙串可访问性等级；若钥匙串要求生物识别，图案不能单独取出 MWK，只能作为密码解锁后的二次门禁。已确认（2026-12-07）：冷启动使用密码或系统生物识别，图案只做会话内二次门禁。**
 - **KDF 参数**：写进 keystore；各平台在安全下限之上校准到约 250–500 ms。**可接受范围（跨端必须能互读）**：`m` 32–256 MiB、`t` 3–10、`p` 1–4；默认 `m=64 MiB, t=3, p=1`。超出范围的 keystore 拒绝加载，不猜测、不静默降参；低端 Android 若 OOM/超时，给出提示。跨平台一致性以测试向量保证，不要求运行时参数完全相同。
 - **密码策略**：≥10 字符，建议 zxcvbn 分数 ≥3；服务器不保存密码。
-- **解锁流程**：Argon2id 只跑一次 → 先试 `password` 包裹 → 失败再试 `duress` 包裹 → 两者都失败显示统一“密码错误”并指数退避。正常解锁后 KEK、熵立即 `zeroize`，内存只保留通信私钥与 LSK（`Zeroizing`）。
-- **改密码**：验证旧密码 → 解出 MWK → 新密码派生新 KEK → 重写 `password` 包裹；不改种子、LSK、数据库。**新正常密码必须 ≠ 自毁密码**：用新密码派生 KEK 尝试打开 `duress` 包裹，能打开则拒绝。设置自毁密码时同理。
-- **自毁口令**：开启前验证正常密码；设置与正常密码不同的自毁密码；写入 `duress` 包裹；删除生物识别包裹与图案门禁。开启后手势/人脸全部禁用，只能输入密码。
-- **自毁解锁**：`duress` 包裹打开成功 → 立即执行第 2.6.4 节擦除流程，不弹确认、不提示“已销毁”，界面表现与正常解锁一致。
+- **解锁流程**：Argon2id 只跑一次 → 按固定顺序对两个槽位分别尝试 `password` 与 `duress` 两种 AAD label（共 4 次 AEAD，全部跑完再返回，不提前短路，避免时序差异）→ `password` 打开为正常解锁，`duress` 打开为自毁解锁，全部失败显示统一“密码错误”并指数退避。正常解锁后 KEK、熵立即 `zeroize`，内存只保留通信私钥与 LSK（`Zeroizing`）。
+- **是否开启自毁**：只能从解密后的 `payload.duressEnabled` 得知，不能从文件结构推断；未解锁时界面不展示该状态。
+- **改密码**：验证旧密码 → 解出 MWK → 新密码派生新 KEK → 重写两个槽位（新随机 nonce；自毁/诱饵槽位保持同形）。不改种子、LSK、数据库。**新正常密码必须 ≠ 自毁密码**：用新 KEK 对两个槽位尝试 `duress` label，任一打开则拒绝。设置自毁密码时同理。
+- **开启/关闭自毁**：先用正常密码解出 MWK → 重写两个槽位（新随机密钥、新 nonce、同长度），再更新 `payload.duressEnabled`；不改变槽位数量与长度，防止前后快照差分。开启时同时删除生物识别包裹与图案门禁；关闭时用随机密钥 decoy 替换自毁槽位。
+- **自毁解锁**：`duress` label 打开成功 → 立即执行第 2.6.4 节擦除流程，不弹确认、不提示“已销毁”，界面表现与正常解锁一致。
 - **导入/恢复**：校验助记词 → 派生两把钥匙 → 展示地址确认 → 设置新密码 → 创建新 keystore 与新 LSK → 挑战签名登录 → 拉取 7 天内未过期、未 ack 的消息。
 - **恢复边界（写入产品文案）**：助记词恢复身份、地址、会员绑定、联系人关系状态，以及服务器上尚未过期、尚未 ack 的消息；已 ack 删除的历史、旧设备本地历史、旧 LSK 加密的已发送消息不恢复。
 
@@ -633,7 +633,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 1. 固定 BIP-39 熵/助记词 → 钱包地址、通信公钥、聊天地址。
 2. 固定 `from/to/id/ts/eph` + 固定明文 → 内层 CBOR、AAD、密文（固定 nonce 仅测试用）。
-3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、解包结果（当前已有 12 词、无 duress 的向量；24 词与 duress 包裹向量待补）。
+3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词、无 duress 的向量；24 词、开启/未开启自毁两组向量待补）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
 4. 固定媒体流 → secretstream header、分块 tag、截断/重排拒绝。
 5. bech32m 地址 → 编码/解码/校验和错误位置。
 
@@ -641,7 +641,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 - 篡改 AAD 任一字段、错误收件人、重放、重复 id、超大信封、未知版本、混合大小写地址、错误校验和、空的/错误的 `to`、`from != token.address`。
 - 媒体：截断最后一块、交换块顺序、重复块、篡改 header、错误 final tag。
-- keystore：错误密码、自毁密码、改密冲突、keystore 损坏、崩溃恢复。
+- keystore：错误密码、自毁密码、改密冲突、keystore 损坏、崩溃恢复；开启/未开启自毁的文件同形同长、槽位顺序交换后仍能正确解锁、两个槽位均不能提前短路。
 - 关系状态：A 请求 → B 接受 → B 回复 A 正常；A 请求 → B 拒绝 → A 重发被拒；解除拉黑后 24 小时冷却。
 
 **平台矩阵：**
@@ -674,7 +674,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤、24h 冷却 | 待实现；运营后台待运营 |
 | D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；成人档 17+/18+ 按商店现行档位 | 待实现；年龄策略待产品确认 |
 | D16 | 账号删除 | App 内删除，密码确认，本地 + 服务端 | 待实现 |
-| D17 | 昵称 / 头像 | 首期不做 | 待产品确认 |
+| D17 | 昵称 / 头像 | 首期提供，设置页可修改；资料分发、审核与存储待协议/运营确认 | 已确认方向（2026-12-07） |
 | D18 | CSAM / NCMEC / 执法请求 | 建立专项流程 | 待法务 + 待运营 |
 | D19 | Google Play 合规 | UGC、Data safety、内容分级、账号删除 | 待实现 + 待运营 |
 

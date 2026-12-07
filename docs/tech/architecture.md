@@ -150,7 +150,7 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 
 - [ ] 年龄分级按商店现行体系选择最严格的成人档（17+ 或 18+）— 待产品确认
 - [ ] 是否增加年龄自述 — 待产品确认
-- [ ] 昵称/头像首期不做的审核说明 — 待产品确认
+- [ ] 昵称/头像的 UGC 审核与冒充处置说明 — 待实现（产品方向已确认，见产品需求 10.13）
 
 ### Google Play
 

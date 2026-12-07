@@ -1,8 +1,18 @@
 //! Keel shared core.
 
-pub mod error;
+#![forbid(unsafe_code)]
 
+pub mod address;
+pub mod error;
+pub mod keys;
+pub mod keystore;
+pub mod mnemonic;
+
+pub use address::{AddressError, DecodedAddress};
 pub use error::CoreError;
+pub use keys::{DeriveError, KeyPair};
+pub use keystore::{KeystoreError, UnlockOutcome, Vault};
+pub use mnemonic::{Mnemonic, MnemonicError};
 
 #[cfg(test)]
 mod tests {
@@ -14,5 +24,9 @@ mod tests {
         assert_eq!(CoreError::Locked.to_string(), "locked");
         fn assert_error<T: std::error::Error>() {}
         assert_error::<CoreError>();
+        assert_error::<MnemonicError>();
+        assert_error::<DeriveError>();
+        assert_error::<AddressError>();
+        assert_error::<KeystoreError>();
     }
 }
