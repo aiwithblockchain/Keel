@@ -8,6 +8,7 @@
 - 命令名：`snake_case`；JSON 字段：`camelCase`；UI 事件：`kebab-case`。
 - 所有响应失败时统一返回 `CommandError { code, message?, retryAfterMs? }`。
 - 本文命令与 [IPC 矩阵](ipc-matrix.md) 的建议存在命名差异，以本文（v3 提案）为准；最终命名待确认。
+- 产品决策（阶段二 MLS、7 天离线密文、不提供服务端备份/恢复、美国运营主体）以 [产品需求](../product/requirements.md) 与 [技术要求](../tech/requirements.md) 为准；本文不重复。
 
 ## 1. 现有 22 条命令（v2，已存在，不在本草案修改范围）
 
@@ -39,8 +40,9 @@
 ## 2. P0 缺口命令（提案）
 
 > 每条都标注状态；「建议响应」是轮廓，不是最终 DTO。本期基线按 P0 规划下列命令；
-> 它们与 [IPC 矩阵](ipc-matrix.md) 第 5.2 节的产品优先级并不完全一致（矩阵把会员、目录、
-> `message_decrypt` 列为 P1，媒体组列为 P2），实际排期以评审确认为准。
+> 它们与 [IPC 矩阵](ipc-matrix.md) 第 5.2 节的产品优先级并不完全一致（矩阵把会员、目录
+> 列为 P1，媒体组列为 P2），实际排期以评审确认为准。`message_decrypt` 原提案仅服务于
+> 已取消的“关闭态”，不再需要（待评审）。
 
 ### 2.1 账号与首屏
 
@@ -68,7 +70,7 @@ interface AccountSummary {
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync: boolean }` | `NETWORK`、`INTERNAL` | 缺失·待确认。cursor 失效时 `resync: true` 触发全量刷新；是否与 `message_list` 合并待定 |
 | `message_send` | `{ to, clientId, kind: "text", text }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、新增错误码待确认（被拉黑/限流） | 缺失。首条消息请求走同一命令；重试复用 `clientId` |
 | `message_ack` | `{ ids: string[] }` | `{ acked: string[] }` | `INVALID_INPUT`、`NETWORK` | 缺失。本地持久化后再 ack |
-| `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 缺失。明文只在内存，不落盘 |
+| `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 不采用·待评审。仅服务于已取消的“关闭态”；始终自动解密后不再需要，从契约移除 |
 
 ```ts
 // 草案
@@ -140,13 +142,17 @@ interface BlockedAddress {
 
 ### 2.6 媒体（会员）
 
+> 字段表、进度事件、错误码、幂等/重试语义与开放问题见 [媒体契约增量](media-v3-draft.md)。本节只保留 v3 概要，细节以增量文档为准。
+
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `media_upload` | `{ conversationId, clientId, kind, mime, size }` | `{ uploadId, url, expiresAt }` | `MEMBERSHIP_REQUIRED`、`INVALID_INPUT`、`NETWORK` | 缺失·待确认。上传方式（直传/分片）、大小上限待定 |
-| `media_download` | `{ messageId }` | `{ path, mime, size }` | `MEMBERSHIP_REQUIRED`、`NOT_FOUND`、`NETWORK` | 缺失·待确认。进度事件还是 channel 待定（现有 4 个 UI 事件不够） |
-| `media_ack` | `{ messageId }` | `{}` | `NOT_FOUND`、`NETWORK` | 缺失。下载并持久化后 ack |
+| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext }` | `{ taskId, uploadId, mediaId, attachmentId, variant, acceptedAt, expiresAt, ciphertextSize, ciphertextSha256 }` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED` | 已提案·待评审。请求传明文 handle/bytes，core 加密；`uploadId` 为每个对象（主媒体/预览图）独立的幂等键；取消信令见增量文档第 8 节 Q2 |
+| `media_download` | `{ taskId, mediaId }` | `{ taskId, mediaId, meta, payload, ciphertextSize, ciphertextSha256, plaintextSha256?, expiresAt }` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`VAULT_LOCKED` | 已提案·待评审。默认返回受保护临时文件 handle，bytes 仅限小文件；进度事件见增量文档第 3 节 |
+| `media_ack` | `{ mediaId }` | `{ mediaId, ackedAt, alreadyAcked }` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK` | 已提案·待评审。幂等；ack 即删，tombstone 按状态保留；已过期也按成功处理 |
 
-`kind` 取值草案：`"image" | "voice" | "video" | "file"`。系统选择器属于平台层，不进 CoreClient。
+`kind` 首期只 `"image" | "voice"`；`"video" | "file"` 为后续扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。外层信封只 `kind=media`，内层 payload 用 `t` 区分 image/voice；服务端不可见 mime、时长、尺寸。系统选择器属于平台层，不进 CoreClient。
+
+> 下载 URL 签名（G4）见 2.11.4；tombstone 与 TTL 锚点见增量文档 1.5 与第 5 节。
 
 ### 2.7 会员
 
@@ -170,8 +176,10 @@ interface MembershipState {
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `account_delete` | `{ password }` | `{ taskId, acceptedAt }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK` | 缺失。离线不排队；先签名提交，受理后本地擦除 |
+| `account_delete` | `{ password }` | `{ taskId, acceptedAt, alreadyAccepted }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK` | 缺失。离线不排队；先签名提交，受理后本地擦除 |
 | `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed", step? }` | `NOT_FOUND`、`NETWORK` | 缺失·待确认。异步任务的轮询/推送方式待定 |
+
+> 上表是 IPC 层：UI 只传本地密码，core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应新增 `alreadyAccepted`。
 
 ### 2.9 新增错误码（提案，全部待确认）
 
@@ -182,11 +190,82 @@ interface MembershipState {
 | `RATE_LIMITED` | 发送/请求频率超限 | 携带 `retryAfterMs` |
 | `BLOCKED` | 对方已拉黑或关系不允许发送 | 对外只显示通用失败，不暴露是否被拉黑 |
 | `CONFLICT` | 同步 cursor 失效、版本冲突 | `sync_pull` 用 `resync` 表达，未必需要独立码 |
-| `MEDIA_TOO_LARGE` | 超出大小上限 | 上限值待产品确认 |
+| `MEDIA_TOO_LARGE` | 超出大小上限 | 附件 10 MB；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
+| `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 首期图片 JPEG / PNG / WebP；语音格式待定 |
+| `MEDIA_EXPIRED` | 媒体未送达或超过 7 天 TTL | 已 ack 的删除复用 `NOT_FOUND` |
 
 客户端必须把未知错误码按 `INTERNAL` 处理并显示通用文案，避免旧客户端因新增码崩溃。
 
-## 3. 4 个 UI 事件映射（沿用 v2 事件，不新增）
+### 2.10 平台设置页（PlatformAdapter，提案）
+
+> 这不是 v3 的 core 命令，不进入 `COMMANDS`，也不改变 `CONTRACT_VERSION`（保持 2）；本节只记录待评审的平台能力提案。
+
+| 建议能力 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
+|---|---|---|---|---|
+| `open_app_settings`（`PlatformAdapter.openAppSettings`） | `{ target?: "app" \| "notifications" }` | `{ opened: boolean }` | 无（平台能力，不返回 `CommandError`） | 缺失·待确认。只拉起系统设置页；是否需要在 core 侧再包一层待架构确认 |
+
+```ts
+// 草案
+type AppSettingsTarget = "app" | "notifications";
+
+interface PlatformAdapter {
+  /** 打开本应用的系统设置页。只表示页面已拉起，不表示权限已变更。 */
+  openAppSettings(target?: AppSettingsTarget): Promise<boolean>;
+}
+```
+
+平台语义：
+
+- iOS：只能打开本应用设置页；不承诺直达通知/麦克风子页；不能程序化开关权限。
+- Android：`"app"` → 应用详情页；`"notifications"` → 本应用通知设置；不能程序化开关权限。
+- macOS / Windows：打开系统设置对应面板；具体 URL scheme 与可达子页由各端确认；不能程序化开关权限。
+- 网络访问没有运行时权限，不提供该能力。
+
+客户端重查：
+
+- 返回前台已有承载：`PlatformAdapter.subscribeAppState`（`"active" | "background"`）与 `getAppState()`。
+- 通知权限已有 `getNotificationPermission()`；麦克风/相机权限读取接口**待定**。
+- `opened: true` 只表示设置页已拉起；权限状态必须重查，不得据此更新 UI 授权态。
+
+### 2.11 协议底座定稿（G1–G4，非 IPC 命令）
+
+> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令，不改变 `CONTRACT_VERSION`（保持 2）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
+
+#### 2.11.1 G1 登录签名
+
+- 签名字节：`UTF-8("keel/auth/v1") || 0x00 || deterministic_cbor`；k256 ECDSA/SHA-256；ECDSA nonce 按 RFC 6979（HMAC-SHA256）确定性派生，固定测试向量按其生成。
+- CBOR RFC 8949 §4.2.1；字段 `act="login"`、`pk:bstr(33)`、`ch:bstr(32)`、`iat:uint`；服务端从 `pk` 推导地址，不传 `addr`。
+- 签名线上 64B `r||s` 大端、low-S；拒绝 `r`/`s` 越界、high-S、DER；`/v1/auth/verify` 的 `sig` 用 base64url 无填充。
+- challenge 首次 verify 原子作废（无论成败）；发放限流按 IP + 地址。
+- 固定测试向量（固定私钥/挑战/`iat`）；与 G3 两个签名域一起覆盖。
+
+#### 2.11.2 G2 refresh 令牌
+
+- refresh 为 256 位不透明 token，服务端只存 hash，原子轮换；窗口外复用即吊销 family 并强制重登。
+- 客户端 single-flight；服务端对上一 token 给 10–30 秒幂等窗，窗口内重签同 family 新后继；首次签发的后继与重签的后继均有效（服务端仍只存 hash），窗口外按重放处理。
+- refresh 存系统钥匙串，access 仅内存；access 10–15 分钟，refresh/family 30 天绝对；WS 过期重连给短暂宽限。
+- 吊销：登出、改密码、自毁、账号删除、新设备登录；生物识别失效不吊销；`device_id` 仅观测，不做安全授权。
+- 残余风险：refresh 被盗 = 会话持续到检测/吊销或重登。
+
+#### 2.11.3 G3 账号删除签名与幂等
+
+- 域标签 `keel/account/v1`；签名消息与 G1 同构（domain || 0x00 || canonical CBOR）。
+- 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；challenge `purpose="delete"`，与 login 域/用途绑定，首次 verify 原子作废。
+- 重试：challenge 作废后必须重新获取 challenge，但复用同一 nonce；服务端先按地址查 `deletion_jobs`（同 nonce 优先，兼容同地址不同 nonce 的重复请求），命中则直接返回同一 taskId/`alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验并作废 challenge。
+- `/v1/account/delete` 响应 `{taskId, acceptedAt, alreadyAccepted}`；`deletion_jobs` 独立保留 7 天（幂等 ≥7 天、隐私政策 ≤7 天，合理解为 7 天）；同地址 pending 时不同 nonce 返回同一 taskId。
+- 固定测试向量（固定私钥/挑战/nonce）；64B low-S、base64url 无填充，拒绝 high-S/DER/越界。
+
+#### 2.11.4 G4 媒体下载 URL 签名
+
+- 新增 `POST /v1/media/{key}/sign`（access token）；任意已认证地址持 key 可签，按地址限流；日志只记录地址哈希或令牌 id、时间、key 标识/哈希，不记完整地址、sig、完整 URL/query 或请求体，短保留。
+- HMAC-SHA256、32B Worker Secret、`kid`、双密钥重叠 ≥1h + 时钟偏差、常量时间比较、域标签 `keel/media/v1`；URL `?exp=&kid=&sig=`，sig 覆盖 key||exp，不含地址，有效期 1h。
+- 签名输入：`UTF-8("keel/media/v1") || 0x00 || key_bytes || 0x00 || exp_ascii`；`sig` base64url 无填充。
+- `/m/*` 响应头：`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Type: application/octet-stream`；不开 CORS。
+- `/m/*` 与 `/v1/media/{key}/sign` 的路径、query、请求体从 logs/analytics/error reporting 排除，或只记哈希；不得记录 key 明文、完整 URL、query 或 `sig`。
+
+## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
+
+> v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节。
 
 | 事件 | payload | 触发后 UI 行为 | 后续命令（v3 提案） |
 |---|---|---|---|
@@ -199,9 +278,9 @@ interface MembershipState {
 
 ## 4. 兼容策略
 
-1. **只增不改**：v3 只新增命令、DTO 与错误码；现有 22 条命令的名称、请求/响应语义与错误码不变。
+1. **只增不改**：v3 只新增命令、DTO、错误码与 UI 事件；现有 22 条命令的名称、请求/响应语义与错误码不变。
 2. **版本升级**：`CONTRACT_VERSION` 从 2 升到 3 仅在双端实现合并后执行；本草案期间保持 2，避免 `check:contracts` 与 `contract_dump` 失配。
-3. **命令目录同步**：新增前需同时更新 Rust `commands.rs`、TS `commands.ts`、`contract_dump`、`check-contracts.mjs` 与 22 → N 的目录断言。
+3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 22 → N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
 6. **回滚**：v3 客户端连 v2 核心时，缺失命令按 `INTERNAL` 处理并隐藏入口；不引入运行时探测式降级。
@@ -215,10 +294,12 @@ interface MembershipState {
 | D2 | `sync_pull` 与 `message_list` 的边界 | 离线同步复杂度 |
 | D3 | `request_list` 是否并入 `conversation_list` | 首屏调用次数 |
 | D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略 |
-| D5 | 媒体上传方式、大小上限、下载进度通道 | DTO 与事件模型 |
+| D5 | 媒体命令模型与取消信令、语音格式、服务端可见元数据、ack/删除错误码粒度 | 已按评审修订（2026-12-07）；剩余 Q2 取消信令、Q3 语音格式；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
 | D7 | `account_delete_status` 的轮询还是推送 | 后台任务与能耗 |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |
+| D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 分层、双端实现与重查能力 |
+| D10 | `message_decrypt` 是否正式从 v3 移除 | 始终自动解密后仅剩历史提案价值 |
 
 ## 6. 交付状态
 
@@ -227,5 +308,9 @@ interface MembershipState {
 | 本文档（v3 草案） | 草案 / 待确认 |
 | `crates/keel-contracts` 修改 | 未开始（本轮明确不做） |
 | `packages/contracts` 修改 | 未开始（本轮明确不做） |
+| PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
+| 媒体契约增量 | 已按评审修订（2026-12-07），待复核 | 见 [媒体契约增量](media-v3-draft.md)；未改 contracts，`CONTRACT_VERSION` 保持 2 |
+| G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 2 |
+| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 2 |
 | `CONTRACT_VERSION` | 保持 2 |
 | 命令实现（Rust/TS/壳） | 未实现 |

@@ -21,27 +21,30 @@
 
 | ID | 页面 | 目的 | 入口 | 出口 | 主要状态 |
 |---|---|---|---|---|---|
-| OB-01 | Terms | 展示并接受 ToS/Privacy/Community Guidelines | 首次启动；Restart demo | 勾选 + Continue → OB-02 | 未勾选不可继续；链接可打开 |
-| OB-02 | Create or Import | 选择创建或导入身份 | OB-01 | Create → OB-03；Import → OB-03b | 二选一 |
-| OB-03 | Mnemonic | 展示 12 词并抄写确认 | OB-02 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看 |
-| OB-03b | Import | 输入/粘贴助记词 | OB-02 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
-| OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 长度不足、两次不一致 |
+| OB-01 | Terms & Create or import | 接受条款并选择创建或导入身份 | 首次启动；Restart demo | 勾选后 Create → OB-03；Import → OB-03b | 未勾选点卡弹同意框；链接可打开 |
+| OB-03 | Mnemonic | 展示 12 词并抄写确认 | OB-01 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看 |
+| OB-03b | Import | 输入/粘贴助记词 | OB-01 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
+| OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 少于 8 位、两次不一致 |
 | OB-05 | Done | 昵称 + 地址 | OB-04 | Start → CH-00 | 昵称可选；不显示二维码与语言/生物识别提示 |
 | CH-00 | Chats | 会话列表 + 消息请求入口 | 首启完成；底部 tab | 会话 → CH-02；请求 → CH-01；New → CH-03 | loading / empty / ready / error / offline |
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求区 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
-| CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 |
+| CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04；媒体 → CH-09 / CH-10 / CH-11 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 / 媒体发送中、失败重试 / 语音录音、加载、播放失败 |
 | CH-03 | New contact | 输入、粘贴或扫码地址 | New tab；CH-00 空态 | Start chat → CH-02 | 空 / 校验错误 / 有效 |
 | CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05、CH-08 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
 | CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
 | CH-06 | Block confirm | 确认拉黑 | CH-08 会话菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
 | CH-07 | Report receipt | 展示举报编号与受理时间 | CH-04 提交成功 | 关闭 → 原页 | 成功 / 失败重试 |
 | CH-08 | Conversation menu | 会话级操作：举报会话、拉黑、复制地址、消失消息 | CH-02 顶部 ⋯ | Report → CH-04；Block → CH-06；关闭 → CH-02 | 正常 |
+| CH-09 | Media picker | 选择相册/拍照；提示 10 MB、格式与 TTL | CH-02 ＋ | 相册 → CH-10；拍照 → CH-10；关闭 → CH-02 | 相册/拍照；超限/格式错误在本页提示 |
+| CH-10 | Media preview | 图片预览与发送 | CH-09 | Send → CH-02 发送中；Cancel → CH-02 | 预览 / 无选择；发送失败在 CH-02 |
+| CH-11 | Image viewer | 全屏查看图片 | CH-02 图片气泡 | 关闭 → CH-02 | 正常 / 图片不可用 |
 | ST-00 | Settings | 头像、昵称、会员等级 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
 | ST-01 | Account | 身份卡（头像 + 昵称）、地址块（KL、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址显示 KL；Copy/QR 用完整 keel1 |
 | ST-02 | Delete account | 密码、后果确认、提交 | ST-01 | 确认 → ST-03 | 离线不可提交；密码错误 |
 | ST-03 | Delete progress | 本地擦除进度；服务端任务后台继续 | ST-02 | 本地擦除完成 → OB-01 | 进行中；服务端状态不阻塞 |
-| ST-04 | Security & Privacy | 锁、生物识别、图案、改密码、自毁、黑名单 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 |
+| ST-04 | Security & Privacy | 锁、生物识别、图案、改密码、自毁、黑名单、系统权限入口 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 |
 | ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
+| ST-10 | Permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-04 系统权限 | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
 | ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play / 网页；返回 | 有效 / 过期 / 恢复失败 |
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
@@ -61,20 +64,28 @@
 | soft lock | 后台 ≥2 分钟 | 图案遮罩 LK-02 | 图案解锁 | 查看摘要、切 tab |
 | request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
-| non-member | 无有效会员 | 附件入口提示会员限制 | 读、发文字、接收媒体 | 发媒体、打开选择器 |
+| non-member | 无有效会员 | 附件/语音入口可见但禁用，点击只提示 “Members only” | 读、发文字、接收媒体 | 发媒体、打开升级页/选择器、开始录音 |
+| media uploading | 已选图片并点 Send | 图片气泡内进度 + Cancel | 取消 | 重复发送、伪装已发送 |
+| media upload failed | 上传失败 | “Upload failed” + Retry | Retry、取消 | 伪装成功 |
+| media downloading | 收到图片/语音，尚未下载 | 占位 + “Downloading…” / “Loading voice…” | 等待 | 查看/播放 |
+| media download failed | 下载或解码失败 | 失败说明 + Retry | Retry | 伪装成功 |
+| voice recording | 按住麦克风 | 录音条：时长、Release to send、Slide up to cancel；最长 1:00 | 松手发送、上滑取消 | 同时输入文字 |
+| permission undetermined | 从未请求或可再次请求 | 首次操作直接弹系统权限框；无 App 前置说明 | Allow / Don’t Allow | 自绘前置权限框、直接进入操作 |
+| permission allowed | 系统已授权 | 权限页 “Allowed”；操作继续 | 使用相机/相册/麦克风/通知 | — |
+| permission denied | 用户拒绝 | 权限页 “Denied”；操作入口说明 + 系统路径 + Open Settings | 去设置、关闭 | 重复弹框、进入操作、伪装已允许 |
+| permission restricted | iOS Screen Time/设备策略；Android 不再询问 | “Restricted” / “Don’t ask again”；仅去设置 | 去设置 | 程序化改开关 |
 | delete in progress | 签名提交已受理；本地擦除中 | 进度页 + task id | 查看进度、本地擦除完成后返回首启 | 取消服务端删除 |
 
 > 原型覆盖可点击的主路径；提交中、失败重试、密码错误退避、图案错误等为设计态，原型未逐一实现。
 
 ## 4. 关键流程
 
-### 4.1 首启 5 步
+### 4.1 首启 4 步
 
 ```mermaid
 flowchart TD
-  A[OB-01 Terms] -->|接受勾选 + Continue| B[OB-02 Create or Import]
-  B -->|Create| C[OB-03 Mnemonic 12 词]
-  B -->|Import| I[OB-03b 输入/粘贴助记词]
+  A[OB-01 条款 + Create or Import] -->|勾选后 Create| C[OB-03 Mnemonic 12 词]
+  A -->|勾选后 Import| I[OB-03b 输入/粘贴助记词]
   C --> D[随机 3 个位置校验]
   D -->|通过| E[OB-04 本地密码]
   I -->|校验通过| E
@@ -82,9 +93,15 @@ flowchart TD
   F -->|Start| CH[CH-00 Chats]
 ```
 
-- 点击预算：创建分支约 10 次、导入分支约 6 次（不含输入文字与系统权限弹窗）。
-- 第 2 步无默认选中；点选 Create 或 Import 后直接进入下一步，没有额外 Continue。
+- 点击预算：创建分支约 9 次、导入分支约 5 次（不含输入文字与系统权限弹窗）。
+- 第 1 步合并条款与创建/导入：两张选项卡在上，条款勾选与年龄说明贴底；无默认选中，点选 Create 或 Import 直接进入下一步；未勾选时点卡弹同意框（Agree and continue / Not now），确认后自动勾选并继续；选 Not now 则在卡片下方就地提示并高亮条款框。
+- 页头统一为品牌行（K 标记 + Keel）与步骤计数同行，进度条在其下；标题区不再单独占一行。
+- 条款句把三份文档做成行内链接，不单独占列表行；勾选框与说明文字都可切换接受状态，点链接只打开文档，返回后勾选状态保留。
+- 年龄提示统一为 “You must be 17 or older.”；17 还是 18 未定，CSAM 说明放在社区准则正文，不占首屏。
+- Create / Import 两张选项卡用结果句作副标题（“You’ll write down 12 words, then set a password.” / “Restore an existing address with your 12–24 words.”）；不加箭头与额外提示文字。
+- 第 1 步在条款勾选上方放一句数据使用说明：聊天地址、消息元数据与推送令牌发给自有中继以投递消息和通知，密文 7 天或送达即删，确认前不发起外部请求（**2026-12-07 已确认**）。
 - 不可跳过：条款、助记词（创建分支）、密码。
+- 密码规则：最少 8 位，不校验字符类型、大小写或强度评分（**2026-12-07 已确认**）；两次输入必须一致。
 - 生物识别与图案不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启。
 - 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core。
 - Done 页只保留昵称与地址；不显示二维码。二维码在 Settings → Account 查看。
@@ -240,12 +257,66 @@ flowchart TD
 - 审核笔记需解释 E2E、服务端不可读、举报需主动附明文、拉黑 24 小时冷却。
 - 演示数据不含真实地址、消息、密钥或令牌。
 
+### 4.9 媒体：图片与语音（阶段一）
+
+```mermaid
+flowchart TD
+  C[CH-02 Chat] -->|非会员点 + / 麦克风| G[Members only 提示；不进入选择器/录音]
+  C -->|会员点 +| P[CH-09 相册 / 拍照]
+  P --> V[CH-10 预览]
+  V -->|Send| U[图片发送中：进度 + Cancel]
+  U -->|成功| I[图片气泡 → CH-11 全屏]
+  U -->|失败| F[Upload failed + Retry]
+  U -->|取消| C
+  C -->|会员按住麦克风| R[录音：时长 + 最长 1:00]
+  R -->|松手| VS[语音发送中 → 语音气泡]
+  R -->|上滑| X[取消，不发送]
+  C -->|收到图片/语音| D[加载占位]
+  D -->|完成| OK[可查看 / 播放]
+  D -->|失败| RF[加载失败 + Retry]
+```
+
+- 入口：会话输入区 ＋（图片）与麦克风（语音）；请求被接受前不可用。
+- 会员门槛：非会员时＋与麦克风可见但禁用（降透明度 + 小锁标记），点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级仍统一走 Settings → Membership 的三端分流。接收方不受限制。
+- 图片：单张 ≤10 MB；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；超限或不支持格式给明确提示，不进入预览。选择 → 预览（Cancel / Send）→ 发送中（进度 / Cancel）→ 已发送或失败重试；发送后保持比例缩略图，点击全屏查看。接收方先加载占位，失败可 Retry。
+- 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
+- 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
+- 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节。
+- `media_upload` / `media_download` / `media_ack` 未进冻结契约，原型只演示 UI 状态并标 “Pending contract”；不改变 `CONTRACT_VERSION`（保持 2），不伪装已实现。
+- 阶段一不做视频、文件、实时音视频；视频与文件归阶段二。
+
+### 4.10 系统权限（相机 / 相册 / 麦克风 / 通知）
+
+```mermaid
+flowchart TD
+  S[ST-00 Settings] --> SEC[ST-04 Security & Privacy]
+  SEC --> P[ST-10 Permissions：四态只读]
+  A[拍照 / 选图 / 录音 / 开启通知] --> Q{权限状态}
+  Q -->|未决定| SYS[系统权限弹窗]
+  SYS -->|允许| GO[继续原操作]
+  SYS -->|拒绝| BLOCK[入口说明 + Open Settings]
+  Q -->|已允许| GO
+  Q -->|已拒绝 / 受限| BLOCK
+  BLOCK -->|Open Settings| OS[系统本应用设置页]
+  OS -->|返回前台重检：已允许| GO
+  OS -->|仍然拒绝| BLOCK
+```
+
+- 页面：Settings（1）→ Security & Privacy（1）→ Permissions（1）= 3 次点击；页面只读状态，不放 App 内开关。
+- 四态：未决定、已允许、已拒绝、受限（iOS）/ 不再询问（Android）；状态用胶囊展示，Allowed 用 Signal，其余用中性色。
+- 首次申请只走系统弹窗；除通知在首次发/收消息后的一句 inline 说明（非模态、不拦路）外，App 不先画自绘权限说明，也不提前回答系统框。原型用带 “System prompt · demo” 的对话框模拟 OS 弹窗。
+- 被拒后在操作入口显示说明与系统路径；Open Settings 只能打开本应用设置页，不能深链单个开关、不能程序化改开关。
+- 记住待继续动作：返回前台自动重检，已允许则继续选图/拍照/开启通知；语音回到输入区提示“按住录音”，不自动开始。
+- 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。系统未请求时，Settings 通知组只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；两种情况都不显示 App 推送开关，作为手动兜底；允许后才显示 Push / Preview / Sound。被拒或受限后不重复弹系统框。
+- 不做网络权限开关：iOS 无该权限，Android INTERNET 安装时授予。
+- 会员门槛先于权限：非会员点媒体入口只提示 “Members only”，不进入系统权限流程。
+
 ## 5. 点击预算汇总
 
 | 任务 | 起点 | 点击/手势 | 备注 |
 |---|---|---|---|
-| 首启完成（创建） | 冷启动 | 约 10 次交互 | 不含输入与系统弹窗 |
-| 首启完成（导入） | 冷启动 | 约 6 次交互 | 不含输入与系统弹窗 |
+| 首启完成（创建） | 冷启动 | 约 9 次交互 | 不含输入与系统弹窗 |
+| 首启完成（导入） | 冷启动 | 约 5 次交互 | 不含输入与系统弹窗 |
 | 扫码添加并发首条 | Chats | 4 点击 + 输入 | 原型用按钮模拟扫码 |
 | 粘贴添加并发首条 | Chats | 4 点击 + 输入 | |
 | 手动输入并发首条 | Chats | 3 点击 + 输入 | |
@@ -253,6 +324,10 @@ flowchart TD
 | 拒绝请求 | Chats | 3 点击 | 含确认 |
 | 举报请求 | Chats | 3 点击 | 分类即提交 |
 | 会话内举报消息 | 会话 | 3 点击 + 长按 | 附带明文为 4 点击 |
+| 发送图片 | 会话 | 3 点击 + 系统选择 | 附件 → 相册/拍照 → 预览 Send；系统选择器不计点击 |
+| 发送语音 | 会话 | 1 次按住手势 | 按住麦克风、松手发送；上滑取消 |
+| 非会员点媒体入口 | 会话 | 1 点击 | 入口可见但禁用；只提示 “Members only”，不进入升级页/选择器/录音 |
+| 打开系统权限页 | Settings | 3 点击 | Settings → Security & Privacy → Permissions；去系统设置再 +1 |
 | 拉黑 | 会话 | 4 点击 | |
 | 解除拉黑 | Chats | 4 点击 | 设置路径 |
 | 删除账号 | Chats | 6 点击 + 密码 | 离线不可提交 |
@@ -267,7 +342,7 @@ flowchart TD
 2. 页面不发起任何网络请求，不读取真实剪贴板，不生成真实密钥；所有地址、消息、助记词均为假数据。
 3. 默认进入演示流程；顶部固定显示 **PROTOTYPE — 非生产**，并带 **DEMO** 标识。
 4. 桌面端左侧栏是原型控制器；移动端点击顶部 **PROTO** 打开控制器。
-5. 控制器可切换：首启、Chats（空/加载/错误）、消息请求、举报、删除账号、会员、平台（iOS/Android/Web）、硬锁、软锁、离线；并可模拟“请求已接受”，验证输入区与附件恢复。
+5. 控制器可切换：首启、Chats（空/加载/错误）、消息请求、举报、删除账号、会员、平台（iOS/Android/Web）、硬锁、软锁、离线；媒体分组可切换选择器、图片发送中/失败、接收图片/失败、语音录音/失败、麦克风拒绝；权限分组可切换权限页与四态（未决定/允许/拒绝/受限）；并可模拟“请求已接受”，验证输入区与附件恢复。
 6. **Reset demo** 恢复初始假数据并回到首启，用于重复验证。
 7. 移动端手机框 390×844；桌面端同页显示左侧栏，不改变页面层级。
 
@@ -275,16 +350,15 @@ flowchart TD
 
 | 编号 | 事项 | 当前原型处理 |
 |---|---|---|
-| P1 | 年龄分级 17+ 或 18+；是否首启年龄自述 | 文案写“17+ 或 18+” |
+| P1 | 年龄分级 17+ 或 18+；是否首启年龄自述 | 首启写 “You must be 17 or older.”；CSAM 只在社区准则正文 |
 | P2 | 图案是否保留为可选解锁方式 | 不进首启；设置中可设置，标 TBD |
 | P3 | 举报是否要二次确认 | 分类即提交，保持 3 次点击 |
 | P4 | 删除账号是否允许离线排队 | 离线禁止提交 |
 | P5 | 首条请求是否允许取消 | 不提供取消 |
-| P6 | 自动解密默认值 | 设置页显示 On，标 TBD |
-| P7 | 通知权限请求时机 | 首次进入会话后，标 TBD |
 | P8 | 昵称是否同步给联系人 | 原型为本地昵称，标 TBD |
 | P9 | 演示模式是否进正式包 | 仅演示包可见 |
 | P10 | 已接受会话是否也要本地过滤 | 当前只过滤消息请求 |
+| P13 | `media_upload` / `media_download` / `media_ack` 命令与契约冻结 | 原型只演示 UI 状态，标 “Pending contract”；`CONTRACT_VERSION` 保持 2 |
 
 ## 8. 与现有文档的关系
 
@@ -301,4 +375,6 @@ flowchart TD
 | `prototype/index.html` | 原型 / 未开始 | 自包含假数据，可点击 |
 | 页面清单与状态矩阵 | 原型 / 未开始 | 待产品/法务确认项已标注 |
 | 点击预算 | 原型 / 未开始 | 以交互设计口径计 |
+| 媒体（图片/语音） | 原型 / 未开始 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约未冻结 |
+| 系统权限（ST-10） | 原型 / 未开始 | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵，未改 contracts |

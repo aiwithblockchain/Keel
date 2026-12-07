@@ -95,10 +95,15 @@
   .hint{font-size:11px;color:var(--muted);line-height:1.5}
   .offline{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card-2);border-bottom:1px solid var(--line);font-size:11px;color:var(--ice)}
   .offline i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
-  .ob-top{display:flex;align-items:center;gap:10px;margin-bottom:22px}
-  .progress{flex:1;height:3px;background:var(--card-2);border-radius:999px;overflow:hidden}
+  .ob-top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+  .ob-brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+  .ob-brand strong{font-size:15px;font-weight:650}
+  .ob-bar{margin-bottom:20px}
+  .progress{height:3px;background:var(--line);border-radius:999px;overflow:hidden}
   .progress i{display:block;height:100%;background:var(--signal)}
   .ob-step{font-size:11px;color:var(--muted)}
+  .ob-content{display:flex;flex-direction:column}
+  .ob-spacer{flex:1 1 auto;min-height:12px}
   .ob-title{font-size:24px;line-height:1.2;font-weight:650;margin-bottom:8px;letter-spacing:-.01em}
   .ob-lede{color:var(--muted);margin-bottom:20px;font-size:13px}
   .choice-row{display:flex;flex-direction:column;gap:10px}
@@ -108,8 +113,8 @@
   }
   .choice:hover{border-color:var(--line-strong);background:var(--card-2)}
   .choice.selected{border-color:var(--signal);background:var(--signal-dim)}
-  .choice strong{display:block;font-size:15px;margin-bottom:2px}
-  .choice span{color:var(--muted);font-size:12px}
+  .choice strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
+  .choice span{color:var(--muted);font-size:13px;line-height:1.45}
   .primary{
     display:flex;align-items:center;justify-content:center;gap:8px;width:100%;
     padding:13px 16px;border-radius:12px;background:var(--signal);color:var(--navy);font-weight:700;font-size:14px;
@@ -129,6 +134,7 @@
   .row{display:flex;align-items:center;gap:12px;padding:13px 14px;border-bottom:1px solid var(--line);width:100%}
   .row:last-child{border-bottom:0}
   .row:hover{background:var(--card)}
+  .row.static:hover{background:none}
   .row .grow{flex:1;min-width:0}
   .row .label{font-size:13px}
   .row .value{font-size:11px;color:var(--muted);text-align:right;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -190,9 +196,53 @@
   .composer .send{width:38px;height:38px;border-radius:999px;background:var(--signal);color:var(--navy);font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
   .composer .send.disabled{background:var(--card-2);color:var(--muted);pointer-events:none}
   .icon-btn.disabled{color:var(--muted);opacity:.4;pointer-events:none}
+  .icon-btn.members-only{opacity:.5;border-style:dashed;position:relative}
+  .icon-btn.members-only::after{content:"";position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--brass)}
+  .composer.recording{gap:9px}
+  .rec-dot{width:9px;height:9px;border-radius:50%;background:var(--signal);flex:0 0 auto;animation:recpulse 1s ease-in-out infinite}
+  @keyframes recpulse{50%{opacity:.35}}
+  .rec-time{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .rec-hint{flex:1;text-align:right;font-size:10px;line-height:1.4;color:var(--muted)}
+  .rec-hint.cancel{color:var(--signal)}
+  .photo-thumb{position:relative;display:block;width:200px;max-width:100%;aspect-ratio:4/3;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--card-2);padding:0}
+  .photo-thumb.wide{width:100%}
+  .demo-photo{position:absolute;inset:0;overflow:hidden;background:linear-gradient(160deg,var(--card-2),var(--navy) 60%)}
+  .demo-photo .sun{position:absolute;width:30%;aspect-ratio:1;border-radius:50%;right:13%;top:13%;background:var(--signal);opacity:.82}
+  .demo-photo .hill{position:absolute;left:-22%;right:-22%;bottom:-30%;height:72%;border-radius:50% 50% 0 0;background:var(--signal-dim);border-top:1px solid var(--line-strong)}
+  .demo-photo .hill.h2{bottom:-40%;height:66%;left:16%;right:-32%;background:var(--card-2)}
+  .photo-thumb.loading .demo-photo{opacity:.35}
+  .media-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;background:rgba(11,18,32,.72);font-size:11px;color:var(--ice);text-align:center;padding:10px}
+  .media-bar{width:70%;height:4px;border-radius:999px;background:var(--card-2);overflow:hidden}
+  .media-bar i{display:block;height:100%;background:var(--signal)}
+  .voice-row{display:flex;align-items:center;gap:9px;min-width:190px}
+  .voice-play{width:28px;height:28px;border-radius:999px;background:var(--signal);color:var(--navy);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto}
+  .voice-play.ghost-play{background:var(--card-2);color:var(--ice);border:1px solid var(--line-strong)}
+  .voice-wave{display:flex;align-items:center;gap:2px;height:22px;flex:1}
+  .voice-wave i{width:2px;border-radius:2px;background:var(--muted-2)}
+  .voice-time{font-size:11px;color:var(--muted);min-width:34px;text-align:right;font-variant-numeric:tabular-nums}
+  .voice-track{height:3px;border-radius:999px;background:var(--card-2);overflow:hidden;margin-top:6px}
+  .voice-track i{display:block;height:100%;background:var(--signal)}
+  .voice-status{font-size:10px;color:var(--muted);margin-top:4px}
+  .image-full{position:absolute;inset:0;background:var(--navy);display:flex;flex-direction:column;padding:14px;z-index:1}
+  .image-full .appbar{padding:0 0 12px;background:transparent}
+  .image-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 0}
+  .image-stage .photo-thumb{width:100%;max-width:100%}
+  .perm-status{display:inline-flex;align-items:center;gap:5px;font-size:10px;padding:2px 7px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted);white-space:nowrap}
+  .perm-status.allowed{border-color:var(--signal);color:var(--signal);background:var(--signal-dim)}
+  .perm-status.off{color:var(--muted)}
+  .perm-status .dot{width:5px;height:5px;border-radius:50%;background:currentColor}
+  .perm-copy .label,.perm-copy .tiny{display:block}
+  .perm-copy .tiny{margin-top:2px}
+  .system-dialog{border-color:var(--ice);background:var(--navy)}
+  .system-badge{display:inline-flex;align-self:flex-start;font-size:9px;letter-spacing:.12em;text-transform:uppercase;border:1px solid var(--ice);border-radius:999px;padding:2px 7px;color:var(--ice)}
+  .system-dialog h2{font-size:16px}
+  .sys-path{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 11px;word-break:break-word}
   .notice{border:1px solid var(--line-strong);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--ice);background:var(--card);margin:12px 14px 0}
   .notice.pending{border-color:var(--signal);background:var(--signal-dim)}
   .notice.brass{border-color:var(--brass);background:var(--brass-dim);color:var(--brass)}
+  .notice.nudge{display:flex;flex-direction:column;gap:8px;border-color:var(--signal);background:var(--signal-dim)}
+  .notice.nudge .nudge-actions{display:flex;gap:8px}
+  .notice.nudge .nudge-actions .btn-sm{width:auto;padding:6px 14px}
   .field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
   .field label{font-size:11px;color:var(--muted)}
   .word-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
@@ -202,8 +252,16 @@
   .confirm-row .word{font-size:12px}
   .confirm-row .word.selected{border-color:var(--signal);background:var(--signal-dim)}
   .checkbox{display:flex;align-items:flex-start;gap:9px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);width:100%;font-size:12px;color:var(--ice)}
-  .checkbox .box{width:18px;height:18px;border:1px solid var(--line-strong);border-radius:5px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--navy);font-size:12px;font-weight:700}
-  .checkbox.on .box{background:var(--signal);border-color:var(--signal)}
+  .checkbox .box,.consent .box{width:18px;height:18px;border:1px solid var(--line-strong);border-radius:5px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--navy);font-size:12px;font-weight:700}
+  .checkbox.on .box,.consent.on .box{background:var(--signal);border-color:var(--signal)}
+  .consent{display:flex;align-items:flex-start;gap:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ice);font-size:13px;line-height:1.55}
+  .cbox{display:flex;flex:0 0 auto;padding:0;margin-top:1px;position:relative}
+  .cbox::after{content:"";position:absolute;inset:-13px;border-radius:10px}
+  .consent [data-action="terms-toggle"]{cursor:pointer}
+  .age{font-size:12px;color:var(--muted);margin:12px 0 0;line-height:1.5}
+  .data-note{font-size:12px;color:var(--muted);line-height:1.55;margin:0 2px 10px}
+  .gate-hint{font-size:12px;color:var(--signal);margin:10px 2px 0;line-height:1.5}
+  .consent.nudge{border-color:var(--signal)}
   .link{color:var(--signal);text-decoration:underline;text-underline-offset:2px}
   .pattern{display:grid;grid-template-columns:repeat(3,64px);gap:14px;justify-content:center;margin:20px 0}
   .dot{width:64px;height:64px;border-radius:50%;border:1px solid var(--line-strong);background:var(--card);position:relative}
@@ -277,7 +335,7 @@
     <div class="ctrl-group">
       <div class="ctrl-title">Prototype controls</div>
       <button class="ctrl" data-action="ctrl-reset"><span>Reset demo</span><span class="k">↺</span></button>
-      <button class="ctrl" data-action="ctrl-onboarding"><span>Restart onboarding</span><span class="k">1/5</span></button>
+      <button class="ctrl" data-action="ctrl-onboarding"><span>Restart onboarding</span><span class="k">1/4</span></button>
       <button class="ctrl" data-action="ctrl-chats"><span>Go to Chats</span><span class="k">⌂</span></button>
       <button class="ctrl" data-action="ctrl-offline" id="offline-toggle"><span>Go offline</span><span class="k">⇄</span></button>
       <button class="ctrl" data-action="ctrl-member" id="member-toggle"><span>Set non-member</span><span class="k">$</span></button>
@@ -294,6 +352,31 @@
         <button class="ctrl" data-action="ctrl-chats-empty"><span>Empty</span></button>
         <button class="ctrl" data-action="ctrl-chats-loading"><span>Loading</span></button>
         <button class="ctrl" data-action="ctrl-chats-error"><span>Error</span></button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-title">Media states</div>
+      <div class="ctrl-grid">
+        <button class="ctrl" data-action="ctrl-media-picker"><span>Picker</span></button>
+        <button class="ctrl" data-action="ctrl-media-image-sending"><span>Image sending</span></button>
+        <button class="ctrl" data-action="ctrl-media-image-failed"><span>Image failed</span></button>
+        <button class="ctrl" data-action="ctrl-media-image-incoming"><span>Received image</span></button>
+        <button class="ctrl" data-action="ctrl-media-image-incoming-fail"><span>Received fail</span></button>
+        <button class="ctrl" data-action="ctrl-media-voice-recording"><span>Voice recording</span></button>
+        <button class="ctrl" data-action="ctrl-media-voice-demo"><span>Voice bubbles</span></button>
+        <button class="ctrl" data-action="ctrl-media-mic-denied"><span>Mic denied</span></button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-title">Permissions</div>
+      <div class="ctrl-grid">
+        <button class="ctrl" data-action="ctrl-permissions"><span>Permissions page</span></button>
+        <button class="ctrl" data-action="ctrl-perm-undetermined"><span>All not asked</span></button>
+        <button class="ctrl" data-action="ctrl-perm-allowed"><span>All allowed</span></button>
+        <button class="ctrl" data-action="ctrl-perm-denied"><span>All denied</span></button>
+        <button class="ctrl" data-action="ctrl-perm-restricted"><span>All restricted</span></button>
       </div>
     </div>
 
@@ -397,6 +480,8 @@
       nicknameEditing: false,
       nicknameDraft: "",
       terms: false,
+      termsNudge: false,
+      pendingChoice: null,
       createMode: null,
       mnemonicSeen: false,
       confirm: {},
@@ -457,13 +542,24 @@
       avatarBusy: false,
       avatarError: "",
       avatarChoice: null,
+      imageDraft: null,
+      imagePickerError: "",
+      imageView: null,
+      voice: null,
+      voicePlaying: null,
+      permissions: { camera: "undetermined", photos: "undetermined", microphone: "undetermined", notifications: "undetermined" },
+      notificationNudge: false,
+      notificationNudgeSeen: false,
+      permissionPrompt: null,
+      permissionPending: null,
+      permissionBlocked: null,
       membership: { active: true, until: "2027-12-07", tier: "plus", source: "demo" },
       platform: "ios",
       purchase: null,
       purchaseError: "",
       restoreError: "",
       restoreBusy: false,
-      settings: { autoDecrypt: true, push: true, preview: false, sound: true, expiry: "Off" },
+      settings: { push: true, preview: false, sound: true, expiry: "Off" },
       duress: false,
       lastEvent: "none",
       sidebarOpen: false
@@ -474,6 +570,10 @@
   let pressTimer = null;
   let toastTimer = null;
   let loadTimer = null;
+  let uploadTimers = {};
+  let recTimer = null;
+  let voiceTimer = null;
+  let incomingTimer = null;
 
   // ---------------------------------------------------------------------------
   // Helpers
@@ -490,6 +590,67 @@
   function platformLabel(){
     return S.platform === "ios" ? "iOS" : S.platform === "android" ? "Android" : "Web";
   }
+  function micSettingsPath(){
+    return permissionSettingsPath("microphone");
+  }
+  function permissionName(kind){
+    return kind === "camera" ? "Camera" : kind === "photos" ? "Photos" : kind === "microphone" ? "Microphone" : "Notifications";
+  }
+  function permissionSettingsPath(kind){
+    const leaf = permissionName(kind);
+    if(S.platform === "ios") return "Settings → Keel → " + leaf;
+    if(S.platform === "android"){
+      return "Settings → Apps → Keel → " + (kind === "notifications" ? "Notifications" : "Permissions → " + leaf);
+    }
+    return "Browser settings → Site settings → " + leaf;
+  }
+  function permissionStateLabel(kind, state){
+    if(state === "undetermined") return "Not asked";
+    if(state === "allowed") return "Allowed";
+    if(state === "denied") return "Denied";
+    return S.platform === "android" ? "Don’t ask again" : "Restricted";
+  }
+  function permissionStatusHTML(kind){
+    const state = S.permissions[kind];
+    return '<span class="perm-status ' + (state === "allowed" ? "allowed" : "off") + '"><span class="dot"></span>' +
+      esc(permissionStateLabel(kind, state)) + '</span>';
+  }
+  function permissionBlockedTitle(kind, state){
+    if(state === "restricted") return kind === "notifications" ? "Notifications are restricted" : permissionName(kind) + " access is restricted";
+    return kind === "notifications" ? "Notifications are off" : permissionName(kind) + " access is off";
+  }
+  function permissionBlockedBody(kind, state){
+    if(state === "restricted"){
+      return S.platform === "android"
+        ? "Android won’t ask again. Enable " + permissionName(kind).toLowerCase() + " in the app’s system settings."
+        : "This permission is restricted by Screen Time, parental controls or a device policy. Check system settings; Keel cannot change it.";
+    }
+    return "Turn " + permissionName(kind).toLowerCase() + " on in system settings, then return to Keel. Keel rechecks when the app becomes active.";
+  }
+  function permissionSystemTitle(kind){
+    if(kind === "camera") return "Keel Would Like to Access the Camera";
+    if(kind === "photos") return "Keel Would Like to Access Your Photos";
+    if(kind === "microphone") return "Keel Would Like to Access the Microphone";
+    return "Keel Would Like to Send You Notifications";
+  }
+  function permissionAllowLabel(kind){
+    if(S.platform === "android" && (kind === "camera" || kind === "microphone")) return "While using the app";
+    return "Allow";
+  }
+  function mediaPermissionHint(kind, normal){
+    const state = S.permissions[kind];
+    if(state === "denied" || state === "restricted") return permissionStateLabel(kind, state) + " — Open Settings";
+    return normal;
+  }
+  function permissionRowHTML(kind, desc){    const state = S.permissions[kind];
+    const off = state === "denied" || state === "restricted";
+    const body = '<span class="grow perm-copy"><span class="label">' + esc(permissionName(kind)) + '</span><span class="tiny">' + esc(desc) + '</span></span>' +
+      permissionStatusHTML(kind) +
+      (off ? '<span class="tiny">Open Settings ›</span>' : "");
+    return off
+      ? '<button class="row" data-action="permission-open-settings" data-kind="' + kind + '">' + body + '</button>'
+      : '<div class="row static">' + body + '</div>';
+  }
   function shortAddr(addr){
     if(!addr) return "";
     const a = displayAddr(addr);
@@ -498,6 +659,34 @@
   function initials(name){ return esc((name || "?").slice(0,1).toUpperCase()); }
   function avatarHTML(){
     return '<span class="avatar avatar-lg ' + (S.avatar ? "avatar-photo" : "") + '">' + initials(S.nickname || "You") + '</span>';
+  }
+  function formatDur(sec){
+    const n = Math.max(0, Math.round(sec || 0));
+    return Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0");
+  }
+  function findMessage(id){
+    for(const c of S.conversations){
+      const m = c.messages.find(function(x){ return x.id === id; });
+      if(m) return m;
+    }
+    return null;
+  }
+  function micIcon(){
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">' +
+      '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
+  }
+  function photoHTML(){
+    return '<span class="demo-photo" aria-hidden="true"><span class="sun"></span><span class="hill"></span><span class="hill h2"></span></span>';
+  }
+  function mediaDemoChat(){
+    let c = S.conversations.find(function(x){ return x.id === "c-alice"; });
+    if(!c) return null;
+    c.relation = "accepted";
+    c.pending = false;
+    S.activeId = c.id;
+    S.view = "chat";
+    S.modal = null;
+    return c;
   }
   function activeConvo(){
     return S.conversations.find(function(c){ return c.id === S.activeId; }) || null;
@@ -520,6 +709,12 @@
   }
   function resetDemo(){
     if(loadTimer) clearTimeout(loadTimer);
+    Object.keys(uploadTimers).forEach(function(k){ clearInterval(uploadTimers[k]); });
+    uploadTimers = {};
+    if(recTimer) clearInterval(recTimer);
+    if(voiceTimer) clearInterval(voiceTimer);
+    if(incomingTimer) clearTimeout(incomingTimer);
+    recTimer = voiceTimer = incomingTimer = null;
     S = makeInitial();
     CONFIRM = buildConfirm();
     render();
@@ -566,7 +761,7 @@
     if(el) el.scrollTop = el.scrollHeight;
   }
   function isSettingsView(){
-    return ["settings","account","delete","security","blocked","membership","help","about","demo"].indexOf(S.view) >= 0;
+    return ["settings","account","delete","security","permissions","blocked","membership","help","about","demo"].indexOf(S.view) >= 0;
   }
   function tabForView(){
     if(S.view === "new") return "new";
@@ -626,6 +821,7 @@
         "chats     " + S.chatsState + "\n" +
         "online    " + (S.online ? "yes" : "no") + "\n" +
         "member    " + (S.membership.active ? "yes" : "no") + "\n" +
+        "media     " + (S.voice ? "recording" : S.imageDraft ? "preview" : "—") + "\n" +
         "platform  " + platformLabel() + "\n" +
         "event     " + S.lastEvent;
     }
@@ -682,6 +878,7 @@
       case "delete": return deleteHTML();
       case "delete-progress": return deleteProgressHTML();
       case "security": return securityHTML();
+      case "permissions": return permissionsHTML();
       case "blocked": return blockedHTML();
       case "membership": return membershipHTML();
       case "help": return helpHTML();
@@ -693,34 +890,26 @@
 
   function onboardingHTML(){
     const step = S.obStep;
-    const pct = Math.round((step / 5) * 100);
+    const pct = Math.round((step / 4) * 100);
     let body = "";
 
     if(step === 1){
       body =
-        '<h1 class="ob-title">Before you start</h1>' +
-        '<p class="ob-lede">Read and accept the Terms, Privacy Policy and Community Guidelines.</p>' +
-        '<div class="stack-sm" style="margin-bottom:12px">' +
-          '<button class="row" data-action="open-doc" data-doc="terms"><span class="grow"><span class="label">Terms of Service</span></span><span class="value">Open</span></button>' +
-          '<button class="row" data-action="open-doc" data-doc="privacy"><span class="grow"><span class="label">Privacy Policy</span></span><span class="value">Open</span></button>' +
-          '<button class="row" data-action="open-doc" data-doc="community"><span class="grow"><span class="label">Community Guidelines</span></span><span class="value">Open</span></button>' +
-        '</div>' +
-        '<button class="checkbox ' + (S.terms ? "on" : "") + '" data-action="terms-toggle">' +
-          '<span class="box">' + (S.terms ? "✓" : "") + '</span>' +
-          '<span>I have read and accept the Terms, Privacy Policy and Community Guidelines. I understand this is a prototype and all data is fake.</span>' +
-        '</button>' +
-        '<p class="hint" style="margin:10px 0 14px">17+ or 18+ — final rating pending. Zero tolerance for CSAM.</p>' +
-        '<button class="primary ' + (S.terms ? "" : "disabled") + '" data-action="ob-next">Continue</button>';
-    } else if(step === 2){
-      body =
         '<h1 class="ob-title">Create or import</h1>' +
         '<p class="ob-lede">Your identity is created on this device.</p>' +
         '<div class="choice-row">' +
-          '<button class="choice ' + (S.createMode === "create" ? "selected" : "") + '" data-action="choice" data-choice="create"><span><strong>Create new identity</strong><span>12-word recovery phrase</span></span><span>→</span></button>' +
-          '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address</span></span><span>→</span></button>' +
+          '<button class="choice ' + (S.createMode === "create" ? "selected" : "") + '" data-action="choice" data-choice="create"><span><strong>Create new identity</strong><span>You’ll write down 12 words, then set a password.</span></span></button>' +
+          '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address with your 12–24 words.</span></span></button>' +
         '</div>' +
-        '<p class="hint" style="margin-top:12px">Tap one to continue.</p>';
-    } else if(step === 3){
+        (S.termsNudge && !S.terms ? '<p class="gate-hint">Accept the terms below to continue.</p>' : '') +
+        '<div class="ob-spacer"></div>' +
+        '<p class="data-note">Keel sends your chat address, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
+        '<div class="consent ' + (S.terms ? "on" : "") + (S.termsNudge && !S.terms ? " nudge" : "") + '">' +
+          '<button class="cbox" data-action="terms-toggle" aria-pressed="' + (S.terms ? "true" : "false") + '" aria-label="Accept the terms"><span class="box">' + (S.terms ? "✓" : "") + '</span></button>' +
+          '<span data-action="terms-toggle">I accept the <button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button>, <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button> and <button class="link" data-action="open-doc" data-doc="community">Community Guidelines</button>.</span>' +
+        '</div>' +
+        '<p class="age">You must be 17 or older.</p>';
+    } else if(step === 2){
       if(S.createMode === "import"){
         body =
           '<h1 class="ob-title">Import recovery phrase</h1>' +
@@ -760,10 +949,10 @@
           '<div style="height:8px"></div>' +
           '<button class="ghost" data-action="ob-back">Back</button>';
       }
-    } else if(step === 4){
+    } else if(step === 3){
       body =
         '<h1 class="ob-title">Set a local password</h1>' +
-        '<p class="ob-lede">At least 10 characters. The server never sees it.</p>' +
+        '<p class="ob-lede">At least 8 characters. The server never sees it.</p>' +
         '<div class="field"><label for="pw1">Password</label><input id="pw1" type="password" data-field="password" autocomplete="new-password" /></div>' +
         '<div class="field"><label for="pw2">Confirm password</label><input id="pw2" type="password" data-field="password2" autocomplete="new-password" /></div>' +
         (S.obError ? '<p class="hint" style="color:var(--ice)">' + esc(S.obError) + '</p>' : "") +
@@ -784,8 +973,10 @@
         '<button class="primary" data-action="start">Start</button>';
     }
 
-    return '<div class="page"><div class="content">' +
-      '<div class="ob-top"><div class="progress"><i style="width:' + pct + '%"></i></div><span class="ob-step">' + step + ' / 5</span></div>' +
+    const contentCls = (step === 1) ? "content ob-content" : "content";
+    return '<div class="page"><div class="' + contentCls + '">' +
+      '<div class="ob-top"><div class="ob-brand"><span class="brand-mark">K</span><strong>Keel</strong></div><span class="ob-step">' + step + ' / 4</span></div>' +
+      '<div class="ob-bar"><div class="progress"><i style="width:' + pct + '%"></i></div></div>' +
       body + '</div></div>';
   }
 
@@ -867,13 +1058,60 @@
       offlineBar() + '<div class="content">' + list + '</div></div>';
   }
 
+  function imageBubble(m, mine){
+    const pct = Math.max(0, Math.min(100, m.progress || 0));
+    const openable = m.status === "sent" || m.status === "ready";
+    let overlay = "";
+    if(m.status === "sending"){
+      overlay = '<div class="media-overlay"><span>Sending ' + pct + '%</span><span class="media-bar"><i style="width:' + pct + '%"></i></span>' +
+        '<button class="btn-sm" data-action="image-cancel" data-id="' + m.id + '">Cancel</button></div>';
+    } else if(m.status === "loading"){
+      overlay = '<div class="media-overlay"><span>Downloading…</span><span class="media-bar"><i style="width:55%"></i></span></div>';
+    } else if(m.status === "failed"){
+      overlay = '<div class="media-overlay"><span>' + (mine ? "Upload failed" : "Couldn’t load image") + '</span>' +
+        '<button class="btn-sm primary-sm" data-action="image-retry" data-id="' + m.id + '">Retry</button></div>';
+    }
+    return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
+      '<div class="photo-thumb' + (m.status === "loading" ? " loading" : "") + '"' + (openable ? ' data-action="open-image" data-id="' + m.id + '"' : "") + '>' +
+        photoHTML() + overlay + '</div>' +
+      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine ? '<span>' + esc(m.status) + '</span>' : '') + '</div></div>';
+  }
+
+  function voiceBubble(m, mine){
+    const dur = m.duration || 1;
+    const playing = !!m.playing;
+    const pct = Math.max(0, Math.min(100, m.progress || 0));
+    const bars = [9,15,21,12,19,10,17,23,11,16,8];
+    let control;
+    if(m.status === "failed"){
+      control = '<button class="btn-sm primary-sm" data-action="voice-retry" data-id="' + m.id + '">Retry</button>';
+    } else if(m.status === "loading" || m.status === "sending"){
+      control = '<span class="voice-play ghost-play" aria-hidden="true">…</span>';
+    } else {
+      control = '<button class="voice-play" data-action="voice-toggle" data-id="' + m.id + '" aria-label="' + (playing ? "Pause" : "Play") + '">' + (playing ? "❚❚" : "▶") + '</button>';
+    }
+    const status = m.status === "failed" ? "Voice unavailable"
+      : m.status === "loading" ? "Loading voice…"
+      : m.status === "sending" ? "Sending…"
+      : "";
+    return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
+      '<div class="voice-row">' + control +
+        '<span class="voice-wave" aria-hidden="true">' + bars.map(function(h){ return '<i style="height:' + h + 'px"></i>'; }).join("") + '</span>' +
+        '<span class="voice-time">' + formatDur(dur) + '</span>' +
+      '</div>' +
+      '<div class="voice-track"><i style="width:' + pct + '%"></i></div>' +
+      (status ? '<div class="voice-status">' + status + '</div>' : '') +
+      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine ? '<span>' + esc(m.status) + '</span>' : '') + '</div></div>';
+  }
+
   function chatHTML(){
     const c = activeConvo();
     if(!c) return chatsHTML();
     const pending = !!c.pending;
-    const disabled = pending || !S.online;
     const msgs = c.messages.map(function(m){
       const mine = m.from === "me";
+      if(m.media === "image") return imageBubble(m, mine);
+      if(m.media === "voice") return voiceBubble(m, mine);
       return '<div class="msg ' + (mine ? "me" : "them") + '" data-msg-id="' + m.id + '">' +
         '<div class="body">' + esc(m.text) + '</div>' +
         '<div class="foot"><span>' + esc(m.time) + '</span>' +
@@ -884,18 +1122,34 @@
     const notice = pending
       ? '<div class="notice pending">Request sent — waiting for acceptance. You can send 1 text message until they accept.</div>'
       : (!S.online ? '<div class="notice">Offline — messages are not sent. Drafts stay on this device.</div>' : "");
+    const notifNudge = S.notificationNudge && S.permissions.notifications === "undetermined"
+      ? '<div class="notice nudge">' +
+          '<div>Get notified when messages arrive. Push notifications never include the sender, message content, or conversation ID.</div>' +
+          '<div class="nudge-actions">' +
+            '<button class="btn-sm primary-sm" data-action="notification-nudge-on">Turn on</button>' +
+            '<button class="btn-sm" data-action="notification-nudge-dismiss">Not now</button>' +
+          '</div></div>'
+      : "";
 
+    const recording = S.voice && S.voice.status === "recording";
+    const memberCls = S.membership.active ? "" : " members-only";
+    const memberTitle = S.membership.active ? "" : " — Members only";
     const composer = pending
       ? '<div class="composer"><input value="" placeholder="Waiting for acceptance…" disabled /><span class="send disabled">↑</span></div>'
-      : '<div class="composer"><input data-field="draft" placeholder="Message" ' + (S.online ? "" : "disabled") + ' />' +
-        '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + '" data-action="attachment" aria-label="Attach">＋</button>' +
-        '<button class="send ' + (S.online ? "" : "disabled") + '" data-action="send" aria-label="Send">↑</button></div>';
+      : recording
+        ? '<div class="composer recording"><span class="rec-dot"></span><span class="rec-time">' + formatDur(S.voice.seconds) + '</span>' +
+          '<span class="rec-hint' + (S.voice.cancel ? " cancel" : "") + '">' + (S.voice.cancel ? "Release to cancel" : "Release to send · up to 1:00<br>Slide up to cancel") + '</span>' +
+          '<button class="ghost" data-action="voice-cancel">Cancel</button></div>'
+        : '<div class="composer"><input data-field="draft" placeholder="Message" ' + (S.online ? "" : "disabled") + ' />' +
+          '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="attachment" aria-label="Attach photo' + memberTitle + '" title="Attach photo' + memberTitle + '">＋</button>' +
+          '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="voice-hold" aria-label="Hold to record voice message' + memberTitle + '" title="Hold to record' + memberTitle + '">' + micIcon() + '</button>' +
+          '<button class="send ' + (S.online ? "" : "disabled") + '" data-action="send" aria-label="Send">↑</button></div>';
 
     return '<div class="page chat-page"><div class="appbar">' +
       '<button class="icon-btn" data-action="back" aria-label="Back">←</button>' +
       '<div class="grow"><h1 style="font-size:15px">' + esc(c.name) + '</h1><div class="sub mono">' + shortAddr(c.addr) + '</div></div>' +
       '<button class="icon-btn" data-action="chat-menu" aria-label="Conversation menu">⋯</button>' +
-      '</div>' + notice + '<div class="messages">' + msgs + '</div>' + composer + '</div>';
+      '</div>' + notice + notifNudge + '<div class="messages">' + msgs + '</div>' + composer + '</div>';
   }
 
   function newHTML(){
@@ -916,6 +1170,19 @@
       '</div></div>';
   }
 
+  function notificationRowsHTML(){
+    const state = S.permissions.notifications;
+    if(state === "allowed"){
+      return row("Push notifications", S.settings.push ? "On" : "Off", "toggle", 'data-key="push"') +
+        row("Notification preview", S.settings.preview ? "On" : "Off", "toggle", 'data-key="preview"') +
+        row("Sound", S.settings.sound ? "On" : "Off", "toggle", 'data-key="sound"');
+    }
+    if(state === "undetermined"){
+      return row("Notifications", "Not asked", "request-notifications");
+    }
+    return row("System notifications off", "Open Settings", "notification-settings");
+  }
+
   function settingsHTML(){
     return '<div class="page"><div class="appbar"><h1>Settings</h1><span class="badge signal">DEMO</span></div>' +
       '<div class="content">' +
@@ -930,7 +1197,6 @@
         '</div>' +
 
         group("General", [
-          row("Auto-decrypt", S.settings.autoDecrypt ? "On" : "Off", "toggle", 'data-key="autoDecrypt"'),
           row("Default disappearing messages", S.settings.expiry, "modal-expiry"),
           row("Appearance", "Dark only (Coming later)", "", "", true)
         ]) +
@@ -939,11 +1205,9 @@
           row("Security & Privacy", "Lock, unlock, blocked accounts", "settings-security") +
         '</div>' +
 
-        group("Notifications", [
-          row("Push notifications", S.settings.push ? "On" : "Off", "toggle", 'data-key="push"'),
-          row("Notification preview", S.settings.preview ? "On" : "Off", "toggle", 'data-key="preview"'),
-          row("Sound", S.settings.sound ? "On" : "Off", "toggle", 'data-key="sound"')
-        ]) +
+        group("Notifications", [notificationRowsHTML()]) +
+        (S.permissions.notifications === "allowed" ? "" :
+          '<p class="hint" style="margin:-6px 4px 14px">System notifications are controlled in iOS/Android settings. Keel cannot switch them on from here.</p>') +
 
         group("Membership", [
           row(S.membership.active ? "Manage" : "Upgrade",
@@ -1094,8 +1358,32 @@
         group("Privacy", [
           row("Blocked accounts", String(S.blocked.length), "settings-blocked")
         ]) +
+        group("System permissions", [
+          row("Permissions", "System-controlled", "settings-permissions")
+        ]) +
+        '<p class="hint">Camera, photos, microphone and notifications are controlled by iOS/Android. App switches cannot change them.</p>' +
         '<p class="hint">If biometrics change on this device, the app asks for your password.</p>' +
         '<p class="hint">The duress password is silent, local-only and triggered at unlock.</p>' +
+      '</div></div>';
+  }
+
+  function permissionsHTML(){
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Permissions</h1></div>' +
+      '<div class="content">' +
+        '<div class="card" style="margin-bottom:14px"><span class="system-badge">System-controlled</span>' +
+          '<p class="hint" style="margin-top:10px">These permissions belong to the operating system. Keel can request them once; after a denial, only system settings can change them. Keel rechecks when you return to the app.</p></div>' +
+        '<div class="group-title">Media</div>' +
+        '<div class="group">' +
+          permissionRowHTML("camera", "Taking photos in chats") +
+          permissionRowHTML("photos", "Choosing photos from your library") +
+          permissionRowHTML("microphone", "Recording voice messages") +
+        '</div>' +
+        '<div class="group-title">Notifications</div>' +
+        '<div class="group">' +
+          permissionRowHTML("notifications", "Alerts, badges and sounds") +
+        '</div>' +
+        '<p class="hint">iOS “Restricted” comes from Screen Time, parental controls or a device policy. Android “Don’t ask again” means the system will no longer show the prompt.</p>' +
+        '<p class="hint">Keel shows these as status labels, never as app switches. Only the system can turn them on or off.</p>' +
       '</div></div>';
   }
 
@@ -1239,6 +1527,8 @@
       showSheet(messageMenuHTML());
     } else if(S.modal === "chat-menu"){
       showSheet(chatMenuHTML());
+    } else if(S.modal === "terms-gate"){
+      showDialog(dialogHTML("Accept the terms?", "To create or import an identity you need to accept the Terms of Service, Privacy Policy and Community Guidelines.", "Agree and continue", "terms-agree", "Not now"));
     } else if(S.modal === "block-confirm"){
       showDialog(dialogHTML("Block this address?", "The conversation will be hidden, push stops, and they cannot send messages. You can unblock in Settings.", "Block", "block-confirm", "Cancel"));
     } else if(S.modal === "reject-confirm"){
@@ -1283,11 +1573,119 @@
         '<p class="hint">Removed from this device; the server copy expires in 7 days.</p></div>');
     } else if(S.modal === "export"){
       showDialog('<div class="dialog"><h2>Export recovery material</h2><p>You would verify your password again. The mnemonic and wallet key never enter logs. The communication private key is not exported separately.</p><button class="secondary" data-action="export-mnemonic">Export mnemonic (demo)</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
-    } else if(S.modal === "membership-required"){
-      showDialog('<div class="dialog"><h2>Membership required</h2><p>Sending media requires an active membership. Receiving media is always allowed.</p><button class="primary" data-action="settings-membership">View membership</button><button class="ghost" data-action="close-overlay">Close</button></div>');
+    } else if(S.modal === "attachment"){
+      showSheet(mediaSheetHTML());
+    } else if(S.modal === "photo-picker"){
+      showSheet(photoPickerHTML());
+    } else if(S.modal === "image-preview"){
+      showSheet(imagePreviewHTML());
+    } else if(S.modal === "image-view"){
+      showSheet(imageViewHTML());
+    } else if(S.modal === "system-permission"){
+      showDialog(systemPermissionHTML());
+    } else if(S.modal === "permission-blocked"){
+      showDialog(permissionBlockedHTML());
+    } else if(S.modal === "system-settings-demo"){
+      showSheet(systemSettingsHTML());
     } else if(S.modal === "doc"){
       showSheet(docHTML());
     }
+  }
+
+  function systemPermissionHTML(){
+    const p = S.permissionPrompt || { kind: "camera" };
+    const kind = p.kind;
+    const platform = S.platform === "ios" ? "iOS" : S.platform === "android" ? "Android" : "the browser";
+    return '<div class="dialog system-dialog"><span class="system-badge">System prompt · demo</span>' +
+      '<h2>' + esc(permissionSystemTitle(kind)) + '</h2>' +
+      '<p>Shown by ' + esc(platform) + ' the first time Keel asks. Keel cannot draw, pre-answer or change this system control.</p>' +
+      '<div class="dialog-actions">' +
+        '<button class="primary" data-action="permission-allow">' + esc(permissionAllowLabel(kind)) + '</button>' +
+        '<button class="secondary" data-action="permission-deny">' + (S.platform === "ios" ? "Don’t Allow" : "Don’t allow") + '</button>' +
+      '</div></div>';
+  }
+
+  function permissionBlockedHTML(){
+    const b = S.permissionBlocked || { kind: "microphone", action: "voice" };
+    const state = S.permissions[b.kind];
+    return '<div class="dialog"><span class="system-badge">System permission</span>' +
+      '<h2>' + esc(permissionBlockedTitle(b.kind, state)) + '</h2>' +
+      '<p>' + esc(permissionBlockedBody(b.kind, state)) + '</p>' +
+      '<div class="sys-path">' + esc(permissionSettingsPath(b.kind)) + '</div>' +
+      '<div class="dialog-actions">' +
+        '<button class="primary" data-action="permission-open-settings">Open Settings</button>' +
+        '<button class="ghost" data-action="close-overlay">Not now</button>' +
+      '</div></div>';
+  }
+
+  function systemSettingsHTML(){
+    const p = S.permissionPending || { kind: "microphone", action: "voice" };
+    const kind = p.kind;
+    const platform = S.platform === "ios" ? "iOS" : S.platform === "android" ? "Android" : "Web";
+    return '<div class="sheet"><div class="sheet-head"><h2>System settings (demo)</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<p class="hint">In the real app, this opens the ' + esc(platform) + ' app settings page. Keel cannot deep-link to a single switch or change it for you.</p>' +
+      '<div class="sys-path" style="margin:10px 0">' + esc(permissionSettingsPath(kind)) + '</div>' +
+      '<p class="hint">Turn ' + esc(permissionName(kind).toLowerCase()) + ' on manually, then return to Keel. Keel rechecks when the app becomes active and continues your previous action.</p>' +
+      '<div class="stack-sm" style="margin-top:12px">' +
+        '<button class="primary" data-action="permission-return-allowed">Simulate return with access</button>' +
+        '<button class="secondary" data-action="permission-return-denied">Simulate return without access</button>' +
+        '<button class="ghost" data-action="close-overlay">Cancel</button>' +
+      '</div></div>';
+  }
+
+  function mediaSheetHTML(){
+    return '<div class="sheet"><div class="sheet-head"><h2>Attach photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="stack-sm" style="margin-top:8px">' +
+        '<button class="choice" data-action="media-library"><span><strong>Photo library</strong><span>' + esc(mediaPermissionHint("photos", "JPEG, PNG or WebP")) + '</span></span><span>→</span></button>' +
+        '<button class="choice" data-action="media-camera"><span><strong>Take photo</strong><span>' + esc(mediaPermissionHint("camera", "Demo camera")) + '</span></span><span>→</span></button>' +
+      '</div>' +
+      '<p class="hint" style="margin-top:12px">Photos up to 10 MB. Phase 1 covers photos and voice messages; video and files are not included.</p>' +
+      '<p class="hint">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
+      '<p class="hint">Pending contract — media sending is not implemented yet. Demo only.</p></div>';
+  }
+
+  function photoPickerHTML(){
+    const files = [
+      { key: "ok", name: "IMG_2041.jpg", size: "2.4 MB", note: "JPEG" },
+      { key: "large", name: "IMG_9999.jpg", size: "12.4 MB", note: "JPEG" },
+      { key: "bad", name: "scan.raw", size: "3.1 MB", note: "Unsupported" }
+    ];
+    return '<div class="sheet"><div class="sheet-head"><h2>Choose photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<p class="hint">Demo picker — no files are read from this device.</p>' +
+      (S.imagePickerError ? '<div class="notice" style="margin:10px 0">' + esc(S.imagePickerError) + '</div>' : "") +
+      '<div class="stack-sm" style="margin-top:10px">' +
+        files.map(function(f){
+          return '<button class="choice" data-action="media-pick" data-file="' + f.key + '"><span><strong>' + esc(f.name) + '</strong><span>' + esc(f.size) + ' · ' + esc(f.note) + '</span></span><span>→</span></button>';
+        }).join("") +
+      '</div></div>';
+  }
+
+  function imagePreviewHTML(){
+    if(!S.imageDraft){
+      return '<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div><p class="hint">No photo selected.</p></div>';
+    }
+    return '<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="photo-thumb wide" style="margin:4px 0 10px">' + photoHTML() + '</div>' +
+      '<div class="kv"><span>' + esc(S.imageDraft.name) + '</span><b>' + esc(S.imageDraft.size) + '</b></div>' +
+      '<button class="primary" style="margin-top:8px" data-action="image-send">Send</button>' +
+      '<div style="height:8px"></div><button class="ghost" data-action="close-overlay">Cancel</button>' +
+      '<p class="hint" style="margin-top:10px">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
+      '<p class="hint">Pending contract — media sending is not implemented yet. Demo only.</p></div>';
+  }
+
+  function imageViewHTML(){
+    const m = findMessage(S.imageView);
+    if(!m){
+      return '<div class="sheet"><div class="sheet-head"><h2>Photo</h2><button class="ghost" data-action="close-overlay">Close</button></div><p class="hint">This photo is no longer available.</p></div>';
+    }
+    return '<div class="image-full"><div class="appbar"><button class="icon-btn" data-action="close-overlay" aria-label="Close">←</button>' +
+      '<h1 style="font-size:15px">Photo</h1><span class="grow"></span><span class="badge signal">DEMO</span></div>' +
+      '<div class="image-stage"><div class="photo-thumb wide">' + photoHTML() + '</div></div>' +
+      '<div style="padding:8px 2px 0">' +
+        '<div class="kv"><span>' + esc(m.name || "Photo") + '</span><b>' + esc(m.size || "2.4 MB") + '</b></div>' +
+        '<div class="kv"><span>Server expiry</span><b>7 days after send</b></div>' +
+        '<p class="hint" style="margin-top:6px">Deleted from the server after the recipient acknowledges it. Media sending is pending contract confirmation — demo only.</p>' +
+      '</div></div>';
   }
 
   function reportSheetHTML(){
@@ -1379,6 +1777,283 @@
   // ---------------------------------------------------------------------------
   // Actions
   // ---------------------------------------------------------------------------
+  function maybeAskNotifications(){
+    if(S.permissions.notifications !== "undetermined") return;
+    if(S.notificationNudgeSeen) return;
+    S.notificationNudgeSeen = true;
+    S.notificationNudge = true;
+  }
+
+  function requestPermission(kind, action){
+    const state = S.permissions[kind];
+    if(state === "undetermined"){
+      S.permissionPrompt = { kind: kind, action: action };
+      S.modal = "system-permission";
+      render();
+      return;
+    }
+    if(state === "allowed"){
+      resumePermissionAction(action);
+      return;
+    }
+    S.permissionBlocked = { kind: kind, action: action };
+    S.modal = "permission-blocked";
+    render();
+  }
+
+  function resumePermissionAction(action){
+    S.modal = null;
+    if(action === "photo-library"){
+      S.modal = "photo-picker";
+    } else if(action === "camera"){
+      S.imageDraft = { name: "Camera photo", size: "3.1 MB" };
+      S.modal = "image-preview";
+    } else if(action === "voice"){
+      toast("Microphone enabled — hold the mic to record.");
+    } else if(action === "notifications" || action === "notification-settings"){
+      S.settings.push = true;
+      toast("Notifications enabled");
+    } else if(action === "permission-page"){
+      toast("Permission updated");
+    }
+    render();
+  }
+
+  function openPermissionSettings(kind, action){
+    S.permissionPending = { kind: kind, action: action };
+    S.permissionBlocked = null;
+    S.modal = "system-settings-demo";
+    render();
+  }
+
+  function permissionReturn(allowed){
+    const p = S.permissionPending;
+    if(!p) return;
+    S.permissionPending = null;
+    if(allowed){
+      S.permissions[p.kind] = "allowed";
+      resumePermissionAction(p.action);
+      return;
+    }
+    S.permissionBlocked = { kind: p.kind, action: p.action };
+    S.modal = "permission-blocked";
+    render();
+  }
+
+  function startUpload(id){
+    if(uploadTimers[id]){ clearInterval(uploadTimers[id]); delete uploadTimers[id]; }
+    const m = findMessage(id);
+    if(!m) return;
+    m.status = "sending";
+    if(!m.progress || m.progress >= 100) m.progress = 6;
+    uploadTimers[id] = setInterval(function(){
+      const mm = findMessage(id);
+      if(!mm || mm.status !== "sending"){
+        clearInterval(uploadTimers[id]);
+        delete uploadTimers[id];
+        return;
+      }
+      mm.progress = Math.min(100, (mm.progress || 0) + 18);
+      if(mm.progress >= 100){
+        mm.status = "sent";
+        clearInterval(uploadTimers[id]);
+        delete uploadTimers[id];
+      }
+      render();
+    }, 280);
+    render();
+  }
+
+  function sendImage(){
+    const c = activeConvo();
+    if(!c || !S.imageDraft) return;
+    if(!S.membership.active){ toast("Members only"); return; }
+    if(!S.online){ toast("Offline — photo not sent"); return; }
+    const draft = S.imageDraft;
+    const id = "m-img-" + Date.now();
+    c.messages.push({ id: id, media: "image", from: "me", status: "sending", progress: 6,
+      name: draft.name, size: draft.size, text: "Photo", time: nowTime() });
+    c.preview = "Photo";
+    c.time = nowTime();
+    S.imageDraft = null;
+    S.modal = null;
+    maybeAskNotifications();
+    render();
+    startUpload(id);
+  }
+
+  function startVoiceHold(startY, pointerId){
+    const c = activeConvo();
+    if(!c) return;
+    if(!S.membership.active){ toast("Members only"); return; }
+    if(!S.online){ toast("Offline — voice not sent"); return; }
+    if(c.pending || c.relation !== "accepted"){ toast("Voice unlocks after they accept"); return; }
+    if(S.permissions.microphone !== "allowed"){ requestPermission("microphone", "voice"); return; }
+    if(S.voice && S.voice.status === "recording") return;
+    if(recTimer){ clearInterval(recTimer); recTimer = null; }
+    S.voice = { status: "recording", seconds: 0, cancel: false, startY: startY || 0, pointerId: pointerId == null ? null : pointerId };
+    recTimer = setInterval(function(){
+      if(!S.voice || S.voice.status !== "recording") return;
+      S.voice.seconds += 1;
+      if(S.voice.seconds >= 60){
+        toast("1:00 limit reached — sending");
+        finishVoice(true);
+        return;
+      }
+      render();
+    }, 1000);
+    render();
+  }
+
+  function finishVoice(force){
+    if(recTimer){ clearInterval(recTimer); recTimer = null; }
+    const v = S.voice;
+    if(!v || v.status !== "recording") return;
+    S.voice = null;
+    if(v.cancel || (!force && v.seconds < 1)){
+      toast(v.cancel ? "Recording cancelled" : "Hold longer to record");
+      render();
+      return;
+    }
+    const c = activeConvo();
+    if(!c){ render(); return; }
+    const id = "m-voice-" + Date.now();
+    const dur = Math.max(1, Math.min(60, v.seconds));
+    c.messages.push({ id: id, media: "voice", from: "me", status: "sending", duration: dur,
+      progress: 0, text: "Voice message", time: nowTime() });
+    c.preview = "Voice message";
+    c.time = nowTime();
+    maybeAskNotifications();
+    render();
+    setTimeout(function(){
+      const m = findMessage(id);
+      if(m && m.status === "sending"){ m.status = "sent"; render(); }
+    }, 600);
+  }
+
+  function cancelVoice(){
+    if(recTimer){ clearInterval(recTimer); recTimer = null; }
+    S.voice = null;
+    toast("Recording cancelled");
+    render();
+  }
+
+  function toggleVoice(id){
+    const m = findMessage(id);
+    if(!m || (m.status !== "ready" && m.status !== "sent")) return;
+    if(voiceTimer){ clearInterval(voiceTimer); voiceTimer = null; }
+    if(m.playing){
+      m.playing = false;
+      S.voicePlaying = null;
+      render();
+      return;
+    }
+    S.conversations.forEach(function(c){
+      c.messages.forEach(function(x){ if(x.media === "voice") x.playing = false; });
+    });
+    S.voicePlaying = id;
+    m.playing = true;
+    if(!m.progress || m.progress >= 100) m.progress = 0;
+    voiceTimer = setInterval(function(){
+      const mm = findMessage(id);
+      if(!mm || !mm.playing){
+        if(voiceTimer){ clearInterval(voiceTimer); voiceTimer = null; }
+        return;
+      }
+      mm.progress = (mm.progress || 0) + 100 / (Math.max(1, mm.duration) * 5);
+      if(mm.progress >= 100){
+        mm.progress = 0;
+        mm.playing = false;
+        S.voicePlaying = null;
+        if(voiceTimer){ clearInterval(voiceTimer); voiceTimer = null; }
+      }
+      render();
+    }, 200);
+    render();
+  }
+
+  function retryVoice(id){
+    const m = findMessage(id);
+    if(!m) return;
+    m.status = "loading";
+    m.progress = 0;
+    render();
+    setTimeout(function(){
+      const mm = findMessage(id);
+      if(mm && mm.status === "loading"){
+        if(mm.from === "me"){
+          mm.status = "sent";
+          render();
+          return;
+        }
+        mm.status = "ready";
+        render();
+      }
+    }, 700);
+  }
+
+  function retryImage(id){
+    const m = findMessage(id);
+    if(!m) return;
+    if(m.from === "me"){
+      m.progress = 0;
+      startUpload(id);
+      return;
+    }
+    m.status = "loading";
+    m.progress = 0;
+    render();
+    setTimeout(function(){
+      const mm = findMessage(id);
+      if(mm && mm.status === "loading"){ mm.status = "ready"; render(); }
+    }, 900);
+  }
+
+  function seedOutgoingImage(failed){
+    const c = mediaDemoChat();
+    if(!c) return;
+    c.messages = c.messages.filter(function(x){ return x.id !== "demo-img-out"; });
+    c.messages.push({ id: "demo-img-out", media: "image", from: "me",
+      status: failed ? "failed" : "sending", progress: failed ? 62 : 28,
+      name: "IMG_2041.jpg", size: "2.4 MB", text: "Photo", time: nowTime() });
+    c.preview = "Photo";
+    maybeAskNotifications();
+    render();
+    if(!failed) startUpload("demo-img-out");
+  }
+
+  function seedIncomingImage(failed){
+    const c = mediaDemoChat();
+    if(!c) return;
+    c.messages = c.messages.filter(function(x){ return x.id !== "demo-img-in"; });
+    c.messages.push({ id: "demo-img-in", media: "image", from: "them",
+      status: failed ? "failed" : "loading", progress: 0,
+      name: "IMG_1180.jpg", size: "1.8 MB", text: "Photo", time: nowTime() });
+    c.preview = "Photo";
+    maybeAskNotifications();
+    render();
+    if(!failed){
+      if(incomingTimer) clearTimeout(incomingTimer);
+      incomingTimer = setTimeout(function(){
+        const m = findMessage("demo-img-in");
+        if(m && m.status === "loading"){ m.status = "ready"; render(); }
+      }, 1100);
+    }
+  }
+
+  function seedVoiceDemo(){
+    const c = mediaDemoChat();
+    if(!c) return;
+    c.messages = c.messages.filter(function(x){ return x.id !== "demo-voice-ready" && x.id !== "demo-voice-fail"; });
+    c.messages.push({ id: "demo-voice-ready", media: "voice", from: "them", status: "ready",
+      duration: 14, progress: 0, text: "Voice message", time: nowTime() });
+    c.messages.push({ id: "demo-voice-fail", media: "voice", from: "them", status: "failed",
+      duration: 8, progress: 0, text: "Voice message", time: nowTime() });
+    c.preview = "Voice message";
+    maybeAskNotifications();
+    render();
+  }
+
   function openMessageMenu(id){
     S.menuMsg = id;
     S.modal = "message-menu";
@@ -1403,6 +2078,7 @@
       c.preview = text;
     }
     c.time = nowTime();
+    maybeAskNotifications();
     render();
   }
 
@@ -1427,6 +2103,7 @@
     S.view = "chat";
     S.modal = null;
     toast("Accepted");
+    maybeAskNotifications();
     render();
   }
 
@@ -1468,7 +2145,7 @@
 
   function startDelete(){
     if(!S.online){ S.deleteError = "Connect to the internet to delete your account."; render(); return; }
-    if((S.deletePassword || "").length < 10){ S.deleteError = "Password must be at least 10 characters (demo)."; render(); return; }
+    if((S.deletePassword || "").length < 8){ S.deleteError = "Password must be at least 8 characters (demo)."; render(); return; }
     if(!S.deleteUnderstood){ S.deleteError = "Confirm that you understand this cannot be undone."; render(); return; }
     S.deleteError = "";
     S.modal = "delete-confirm";
@@ -1505,6 +2182,36 @@
     const field = ev.target.getAttribute && ev.target.getAttribute("data-field");
     if(!field) return;
     S[field] = ev.target.value;
+  });
+
+  document.addEventListener("pointerdown", function(ev){
+    const el = ev.target.closest && ev.target.closest('[data-action="voice-hold"]');
+    if(!el || el.disabled) return;
+    ev.preventDefault();
+    startVoiceHold(ev.clientY, ev.pointerId);
+  });
+
+  document.addEventListener("pointermove", function(ev){
+    if(!S.voice || S.voice.status !== "recording") return;
+    if(S.voice.pointerId != null && ev.pointerId !== S.voice.pointerId) return;
+    const cancel = ev.clientY < (S.voice.startY || 0) - 60;
+    if(cancel !== !!S.voice.cancel){
+      S.voice.cancel = cancel;
+      render();
+    }
+  });
+
+  document.addEventListener("pointerup", function(ev){
+    if(!S.voice || S.voice.status !== "recording") return;
+    if(ev.target.closest && ev.target.closest('[data-action="voice-cancel"]')){ cancelVoice(); return; }
+    if(S.voice.pointerId != null && ev.pointerId !== S.voice.pointerId) return;
+    finishVoice(false);
+  });
+
+  document.addEventListener("pointercancel", function(ev){
+    if(!S.voice || S.voice.status !== "recording") return;
+    if(S.voice.pointerId != null && ev.pointerId !== S.voice.pointerId) return;
+    cancelVoice();
   });
 
   document.addEventListener("click", function(ev){
@@ -1547,6 +2254,68 @@
       case "ctrl-chats-empty": S.chatsState = "empty"; S.view = "chats"; render(); closeSidebar(); break;
       case "ctrl-chats-loading": S.chatsState = "loading"; S.view = "chats"; render(); closeSidebar(); break;
       case "ctrl-chats-error": S.chatsState = "error"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-media-picker":
+        mediaDemoChat();
+        S.imagePickerError = "";
+        S.modal = "attachment";
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-media-image-sending":
+        seedOutgoingImage(false);
+        closeSidebar();
+        break;
+      case "ctrl-media-image-failed":
+        seedOutgoingImage(true);
+        closeSidebar();
+        break;
+      case "ctrl-media-image-incoming":
+        seedIncomingImage(false);
+        closeSidebar();
+        break;
+      case "ctrl-media-image-incoming-fail":
+        seedIncomingImage(true);
+        closeSidebar();
+        break;
+      case "ctrl-media-voice-recording":
+        mediaDemoChat();
+        if(recTimer){ clearInterval(recTimer); recTimer = null; }
+        S.voice = { status: "recording", seconds: 7, cancel: false, startY: 0 };
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-media-voice-demo":
+        seedVoiceDemo();
+        closeSidebar();
+        break;
+      case "ctrl-media-mic-denied":
+        mediaDemoChat();
+        S.permissions.microphone = "denied";
+        S.permissionBlocked = { kind: "microphone", action: "voice" };
+        S.modal = "permission-blocked";
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-permissions":
+        S.view = "permissions";
+        S.modal = null;
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-perm-undetermined":
+      case "ctrl-perm-allowed":
+      case "ctrl-perm-denied":
+      case "ctrl-perm-restricted": {
+        const state = action === "ctrl-perm-allowed" ? "allowed"
+          : action === "ctrl-perm-denied" ? "denied"
+          : action === "ctrl-perm-restricted" ? "restricted" : "undetermined";
+        S.permissions = { camera: state, photos: state, microphone: state, notifications: state };
+        S.view = "permissions";
+        S.modal = null;
+        render();
+        closeSidebar();
+        break;
+      }
       case "ctrl-offline": S.online = !S.online; toast(S.online ? "Online (demo)" : "Offline (demo)"); render(); break;
       case "ctrl-member":
         S.membership.active = !S.membership.active;
@@ -1623,31 +2392,41 @@
 
       case "tab": {
         const tab = el.getAttribute("data-tab");
+        if(S.voice){ if(recTimer) clearInterval(recTimer); recTimer = null; S.voice = null; }
         S.view = tab === "settings" ? "settings" : tab === "new" ? "new" : "chats";
         S.modal = null;
         render();
         break;
       }
 
-      case "terms-toggle": S.terms = !S.terms; render(); break;
-      case "open-doc": S.docKey = el.getAttribute("data-doc"); S.modal = "doc"; render(); break;
-
-      case "ob-next":
-        if(S.obStep === 1 && !S.terms){ toast("Accept the terms to continue"); return; }
+      case "terms-toggle": S.terms = !S.terms; S.termsNudge = false; render(); { const b = document.querySelector(".cbox"); if(b) b.focus(); } break;
+      case "terms-agree": {
+        const mode = S.pendingChoice || "create";
+        S.terms = true;
+        S.termsNudge = false;
+        S.pendingChoice = null;
+        hideOverlays();
+        S.createMode = mode;
+        S.obStep = 2;
         S.obError = "";
-        S.obStep = Math.min(5, S.obStep + 1);
+        S.mnemonicSeen = false;
+        S.confirm = {};
         render();
         break;
+      }
+      case "open-doc": S.docKey = el.getAttribute("data-doc"); S.modal = "doc"; render(); break;
+
       case "ob-back":
         if(S.obStep === 1) return;
-        if(S.obStep === 3){ S.obStep = 2; S.createMode = null; S.obError = ""; render(); return; }
+        if(S.obStep === 2){ S.obStep = 1; S.createMode = null; S.obError = ""; render(); return; }
         S.obError = "";
         S.obStep = Math.max(1, S.obStep - 1);
         render();
         break;
       case "choice":
+        if(!S.terms){ S.pendingChoice = el.getAttribute("data-choice"); setModal("terms-gate"); break; }
         S.createMode = el.getAttribute("data-choice");
-        S.obStep = 3;
+        S.obStep = 2;
         S.obError = "";
         S.mnemonicSeen = false;
         S.confirm = {};
@@ -1671,28 +2450,28 @@
       case "mnemonic-next":
         if(!confirmComplete()){ S.obError = "Confirm all 3 words."; render(); return; }
         S.obError = "";
-        S.obStep = 4;
+        S.obStep = 3;
         render();
         break;
       case "import-next": {
         const words = (S.importWords || "").trim().split(/\s+/).filter(Boolean);
         if(words.length < 12 || words.length > 24){ S.obError = "Enter 12–24 words (demo)."; render(); return; }
         S.obError = "";
-        S.obStep = 4;
+        S.obStep = 3;
         render();
         break;
       }
       case "password-next":
-        if((S.password || "").length < 10){ S.obError = "Use at least 10 characters (demo)."; render(); return; }
+        if((S.password || "").length < 8){ S.obError = "Use at least 8 characters (demo)."; render(); return; }
         if(S.password !== S.password2){ S.obError = "The two passwords do not match."; render(); return; }
         S.obError = "";
-        S.obStep = 5;
+        S.obStep = 4;
         render();
         break;
       case "start": S.view = "chats"; render(); break;
 
       case "back": {
-        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", delete:"account", security:"settings", blocked:"security", membership:"settings", help:"settings", about:"settings", demo:"about" };
+        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", delete:"account", security:"settings", permissions:"security", blocked:"security", membership:"settings", help:"settings", about:"settings", demo:"about" };
         S.view = parent[S.view] || "chats";
         S.modal = null;
         S.nicknameEditing = false;
@@ -1731,10 +2510,54 @@
         const c = activeConvo();
         if(!c) return;
         if(c.relation !== "accepted"){ toast("Attachments unlock after they accept"); return; }
-        if(!S.membership.active){ S.modal = "membership-required"; render(); return; }
-        toast("Media picker would open (demo)");
+        if(!S.membership.active){ toast("Members only"); return; }
+        if(!S.online){ toast("Offline — media not sent"); return; }
+        S.imagePickerError = "";
+        S.modal = "attachment";
+        render();
         break;
       }
+      case "media-library":
+        S.imagePickerError = "";
+        requestPermission("photos", "photo-library");
+        break;
+      case "media-camera":
+        requestPermission("camera", "camera");
+        break;
+      case "media-pick": {
+        const key = el.getAttribute("data-file");
+        if(key === "large"){
+          S.imagePickerError = "This photo is 12.4 MB. The limit is 10 MB.";
+        } else if(key === "bad"){
+          S.imagePickerError = "This format isn’t supported. Use JPEG, PNG or WebP.";
+        } else {
+          S.imageDraft = { name: "IMG_2041.jpg", size: "2.4 MB" };
+          S.imagePickerError = "";
+          S.modal = "image-preview";
+        }
+        render();
+        break;
+      }
+      case "image-send": sendImage(); break;
+      case "image-cancel": {
+        const id = el.getAttribute("data-id");
+        if(uploadTimers[id]){ clearInterval(uploadTimers[id]); delete uploadTimers[id]; }
+        S.conversations.forEach(function(c){
+          c.messages = c.messages.filter(function(m){ return m.id !== id; });
+        });
+        toast("Upload cancelled");
+        render();
+        break;
+      }
+      case "image-retry": retryImage(el.getAttribute("data-id")); break;
+      case "open-image":
+        S.imageView = el.getAttribute("data-id");
+        S.modal = "image-view";
+        render();
+        break;
+      case "voice-toggle": toggleVoice(el.getAttribute("data-id")); break;
+      case "voice-retry": retryVoice(el.getAttribute("data-id")); break;
+      case "voice-cancel": cancelVoice(); break;
 
       case "msg-menu": openMessageMenu(el.getAttribute("data-id")); break;
       case "chat-menu": S.modal = "chat-menu"; render(); break;
@@ -1794,8 +2617,49 @@
 
       case "settings-account": S.nicknameEditing = false; S.avatarError = ""; S.view = "account"; render(); break;
       case "settings-security": S.view = "security"; render(); break;
+      case "settings-permissions": S.view = "permissions"; S.modal = null; render(); break;
+      case "request-notifications": requestPermission("notifications", "notifications"); break;
+      case "notification-nudge-on":
+        S.notificationNudge = false;
+        requestPermission("notifications", "notifications");
+        break;
+      case "notification-nudge-dismiss":
+        S.notificationNudge = false;
+        render();
+        break;
+      case "notification-settings": openPermissionSettings("notifications", "notifications"); break;
+      case "permission-open-settings": {
+        if(S.permissionBlocked){
+          openPermissionSettings(S.permissionBlocked.kind, S.permissionBlocked.action);
+        } else {
+          const kind = el.getAttribute("data-kind") || "camera";
+          openPermissionSettings(kind, "permission-page");
+        }
+        break;
+      }
+      case "permission-allow": {
+        const p = S.permissionPrompt;
+        if(!p) return;
+        S.permissions[p.kind] = "allowed";
+        S.permissionPrompt = null;
+        S.modal = null;
+        resumePermissionAction(p.action);
+        break;
+      }
+      case "permission-deny": {
+        const p = S.permissionPrompt;
+        if(!p) return;
+        S.permissions[p.kind] = "denied";
+        S.permissionPrompt = null;
+        S.permissionBlocked = { kind: p.kind, action: p.action };
+        S.modal = "permission-blocked";
+        render();
+        break;
+      }
+      case "permission-return-allowed": permissionReturn(true); break;
+      case "permission-return-denied": permissionReturn(false); break;
       case "settings-blocked": S.view = "blocked"; render(); break;
-      case "settings-membership": S.view = "membership"; render(); break;
+      case "settings-membership": S.view = "membership"; S.modal = null; render(); break;
       case "settings-help": S.view = "help"; render(); break;
       case "settings-about": S.view = "about"; render(); break;
       case "settings-demo": S.view = "demo"; render(); break;
@@ -1959,7 +2823,13 @@
       }
       case "use-password": S.lock = "hard"; S.lockReason = "pattern"; S.lockPassword = ""; S.lockError = ""; render(); break;
 
-      case "close-overlay": hideOverlays(); break;
+      case "close-overlay":
+        if(S.modal === "terms-gate"){ S.termsNudge = true; S.pendingChoice = null; }
+        S.permissionPrompt = null;
+        S.permissionPending = null;
+        S.permissionBlocked = null;
+        hideOverlays();
+        break;
       default: break;
     }
   });

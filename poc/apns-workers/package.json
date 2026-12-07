@@ -1,0 +1,12 @@
+{
+  "name": "keel-apns-poc",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787 --ip 127.0.0.1",
+    "probe": "node scripts/apns-probe.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.1"
+  }
+}

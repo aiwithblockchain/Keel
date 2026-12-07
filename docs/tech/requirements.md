@@ -76,7 +76,7 @@ Keel 的客户端采用「一份核心内容 + 各端客户端特性分别开发
 
 - 发布前核对 SLIP-0044，确认 coin type 未冲突并登记；冲突则改号并冻结。**路径常量一旦发布不可更改。**
 - 两把钥匙从同一助记词派生；“种子泄露”同时摧毁两者。路径分离解决的是协议复用与工具链暴露，不是种子泄露时的隔离。产品文案必须准确：助记词泄露 = 全部丢失；钱包私钥泄露不影响聊天；通信私钥泄露不影响钱包资产。
-- 域分离：`keel/auth/v1`、`keel/msg/v1`、`keel/address/v1`、`keel/local/v1`、`keel/keystore/v1`；禁止同一段字节在不同协议里直接复用。
+- 域分离：`keel/auth/v1`、`keel/account/v1`、`keel/msg/v1`、`keel/address/v1`、`keel/local/v1`、`keel/keystore/v1`、`keel/media/v1`；禁止同一段字节在不同协议里直接复用。
 
 #### 2.1.3 密钥边界
 
@@ -116,7 +116,7 @@ Keystore v1 {
 - **Android MWK 边界（2026-12-07 已确认）**：首期接受 MWK 短暂经过本地 Kotlin 插件内存（同进程、不经 JS），用于 BiometricPrompt / Keystore 的包裹与解包；在威胁模型与实现文档记录该取舍。残余风险：应用进程被完全控制时可被观测；Kotlin 侧 `ByteArray` 只能尽力清零，无法像 Rust `Zeroizing` 那样保证。
 - **图案解锁**：图案熵低，不能直接当 KEK；图案只作为应用层门禁，哈希用 Argon2id + 设备盐存储，尝试次数指数退避。真正保护 MWK 的是系统钥匙串与设备加密。**技术文档按平台写明钥匙串可访问性等级；若钥匙串要求生物识别，图案不能单独取出 MWK，只能作为密码解锁后的二次门禁。已确认（2026-12-07）：冷启动使用密码或系统生物识别，图案只做会话内二次门禁。**
 - **KDF 参数**：写进 keystore；各平台在安全下限之上校准到约 250–500 ms。**可接受范围（跨端必须能互读）**：`m` 32–256 MiB、`t` 3–10、`p` 1–4；默认 `m=64 MiB, t=3, p=1`。超出范围的 keystore 拒绝加载，不猜测、不静默降参；低端 Android 若 OOM/超时，给出提示。跨平台一致性以测试向量保证，不要求运行时参数完全相同。
-- **密码策略**：≥10 字符，建议 zxcvbn 分数 ≥3；服务器不保存密码。
+- **密码策略**：最少 8 位，不校验字符类型、大小写或强度评分；服务器不保存密码。（2026-12-07 已确认）
 - **解锁流程**：Argon2id 只跑一次 → 按固定顺序对两个槽位分别尝试 `password` 与 `duress` 两种 AAD label（共 4 次 AEAD，全部跑完再返回，不提前短路，避免时序差异）→ `password` 打开为正常解锁，`duress` 打开为自毁解锁，全部失败显示统一“密码错误”并指数退避。正常解锁后 KEK、熵立即 `zeroize`，内存只保留通信私钥与 LSK（`Zeroizing`）。
 - **是否开启自毁**：只能从解密后的 `payload.duressEnabled` 得知，不能从文件结构推断；未解锁时界面不展示该状态。
 - **改密码**：验证旧密码 → 解出 MWK → 新密码派生新 KEK → 重写两个槽位（新随机 nonce；自毁/诱饵槽位保持同形）。不改种子、LSK、数据库。**新正常密码必须 ≠ 自毁密码**：用新 KEK 对两个槽位尝试 `duress` label，任一打开则拒绝。设置自毁密码时同理。
@@ -128,7 +128,7 @@ Keystore v1 {
 #### 2.1.5 多设备
 
 - **首期：一个身份一个活动设备。** 新设备用同一助记词登录时，提示“将接管此身份，旧设备会被登出”；服务端吊销旧设备令牌并断开旧 WebSocket。7 天 TTL、ack 删除、单令牌限流保持简单。
-- 协议预留 `device_id` 与每设备队列；第二阶段再做设备子钥匙、消息 fan-out、设备列表签名。首期不向用户暴露。
+- 协议预留 `device_id` 与每设备队列；首期 `device_id` 只用于观测/日志，不做安全授权。第二阶段再做设备子钥匙、消息 fan-out、设备列表签名；首期不向用户暴露。
 - 多设备已确认放到后续版本；未来若支持，必须在协议层引入每设备独立子钥匙与队列，不能靠同一把钥匙共用 ack。（2026-12-07 已确认）
 
 ### 2.2 聊天地址
@@ -218,22 +218,27 @@ QR:         大写形式（字母数字模式），解析时大小写均可
   "b": "…",               // 文字内容；媒体消息可作 caption
   "re": bstr(16)?,        // 回复的消息 id
   "exp": uint?,           // 阅后即焚秒数（客户端本地执行）
-  "att": {                // 媒体消息
-    "obj": tstr,          // R2 对象 key（256 位随机）
-    "k": bstr(32),        // 文件对称密钥
-    "hdr": bstr(24),      // secretstream header
-    "sz": uint,           // 密文总大小
-    "sha": bstr(32)?,     // 明文 SHA-256（可选，校验用）
-    "mime": tstr,
-    "w": uint, "h": uint, // 图片/视频尺寸
-    "dur": uint,          // 语音/视频时长毫秒
-    "chunk": uint,        // 分块大小（字节）
-    "chunks": uint        // 分块数
-  }
+  "atts": [               // 媒体消息；每个附件一项，按发送顺序
+    {
+      "aid": tstr,        // attachmentId；同一附件的主媒体与预览图共享
+      "v": 0 | 1,         // 0=主媒体，1=预览图
+      "obj": tstr,        // R2 对象 key（256 位随机），与 IPC mediaId 相同
+      "k": bstr(32),      // 该对象的独立内容密钥
+      "hdr": bstr(24),    // secretstream header
+      "sz": uint,         // 密文总大小
+      "sha": bstr(32)?,   // 明文 SHA-256（解密后校验；IPC 层为小写 hex）
+      "mime": tstr,
+      "w": uint, "h": uint, // 图片/视频尺寸
+      "dur": uint,          // 语音/视频时长毫秒
+      "chunk": uint,        // 分块大小（字节）
+      "chunks": uint        // 分块数
+    }
+  ]
 }
 ```
 
 - 附件密钥、header、对象 key、MIME、尺寸全部在内层；外层只看到 `kind=media` 和 R2 对象大小。
+- `atts` 顺序与 UI 附件顺序一致；`obj` 即 IPC 的 `mediaId`，服务端不解析数组内容。
 - 内层 `t` 才是 image/voice/video/file；服务端不需要知道。
 - 内层 payload 先加 2 字节长度前缀，再填充到 256 字节的倍数；填充字节随机；最后整体加密。服务器只能看到粗粒度长度分桶。
 
@@ -252,14 +257,15 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 3. 若自组实现：`nonce = 16 字节随机前缀 || 8 字节大端块计数器`，最后一块必须带 final 标志；不得把 24 字节文件 nonce 直接追加计数器。
 4. 密文上传 R2；对象 key 为 256 位随机串，不含地址、时间、类型；key 只出现在内层 E2E payload。
 5. 外层只看到 `kind=media` 和 R2 对象大小。
-6. 接收方下载密文、校验大小与 SHA-256（若提供）、解密；成功后发 `media_ack`，服务器删除对象或 7 天 TTL 兜底。
+6. 接收方下载密文，先校验密文大小与密文 SHA-256（传输/幂等用），解密后再校验明文 SHA-256（内层 `sha`，若提供）；成功后发 `media_ack`，服务器删除对象或 7 天 TTL 兜底。两类 SHA-256 不混用：密文 SHA-256 用于传输完整性与 `uploadId` 幂等，明文 SHA-256 只用于解密后内容校验。
 7. 发送方本地保留密文与密钥（用 LSK 加密记录），以便 7 天内重发；不依赖服务器长期保存。
-8. 上传接口只对会员开放；上传前校验大小/配额；孤儿对象由 R2 生命周期 7 天清理；对象 key 不得出现在日志/错误上报。
+8. 上传接口只对会员开放；上传前校验大小/配额；对象 key 不得出现在日志/错误上报。未发送的孤儿对象按上传时间 + 7 天清理；消息受理后改按消息服务端接收时间 + 7 天（见 2.4.6）。
 9. 客户端在加密前完成压缩、转码与缩略图生成（含图片预览图）；服务器只接收并存储密文，不做转码、缩略图、格式转换或内容分析，也不依赖 Cloudflare Stream / Images 等需要明文的服务。
-10. 媒体密文保留期与消息一致：最长 7 天；接收方 `media_ack` 后服务端立即删除（见 2.4.6）。
+10. 媒体密文保留期与消息一致：消息受理后从服务端接收时间起算，最长 7 天；未发送的孤儿对象从上传时间起算 7 天；接收方 `media_ack` 后服务端立即删除（见 2.4.6）。
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
+12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：`media_upload` / `media_download` / `media_ack` 尚未进入冻结契约，`CONTRACT_VERSION` 保持 2；提案见 [v3 草案](../contract/v3-draft.md) 2.6，标记为待确认，需后续契约评审。
+> 命令层：`media_upload` / `media_download` / `media_ack` 尚未进入冻结契约，`CONTRACT_VERSION` 保持 2；字段表与开放问题见 [媒体契约增量](../contract/media-v3-draft.md)，标记为待评审。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -268,6 +274,14 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 - 曲线与库的决策单独评审：secp256k1 自研 vs `vodozemac`（Curve25519）vs `libsignal`（AGPL）；不要在 MVP 里混用。
 - 版本协商：客户端声明支持的 suite；未知版本提示升级；不允许降级到 suite 1 重放旧消息。
 - 从 suite 1 升级到 suite 2 时，旧消息仍按 suite 1 解密；新消息按 suite 2；客户端同时支持两档。
+
+#### 2.3.7 群聊（第二阶段）
+
+- 阶段一仅一对一，不提供群聊入口，也不预埋自定义群组协议。
+- 阶段二采用 MLS（RFC 9420），Rust 侧使用 `openmls`；不自研群组密钥协议。
+- 群成员上限待定，不写死具体数值；上限受消息扇出、密钥轮换、离线信箱与存储成本约束，排期时评估。
+- 群聊消息仍走 E2E；服务端只做投递与密文暂存，不读取消息内容。群名、成员列表等路由所需最小元数据的可见范围，在群聊协议评审时定稿。
+- MLS 与 suite 2（X3DH + Double Ratchet）是独立演进线；是否共享身份钥匙、如何混用，需单独评审，不在 MVP 混用。
 
 ### 2.4 投递、离线信箱与关系状态
 
@@ -297,6 +311,7 @@ R2：加密媒体
 | 会员状态 | D1 | 到期后保留必要支付记录 |
 | 设备与推送令牌 | D1 | 吊销/过期；建议 ≤90 天，access token 更短 |
 | 加密媒体 | R2 | media_ack 即删；最长 7 天 |
+| 媒体 tombstone 元数据 | D1 | 不含内容；acked 至原 TTL，expired 最长 14 天；隐私政策披露 |
 | 举报证据 | R2/D1 | 按审核与合规保留 |
 
 #### 2.4.3 发送流程
@@ -359,7 +374,8 @@ R2：加密媒体
 
 - **7 天**从服务器接收时间起算；客户端 `exp` 只能缩短、不能延长；服务端不信任客户端时间。
 - 到期未 ack → DO alarm 清理；客户端下次上线不再收到；发件人本地标记“未送达（已过期）”。
-- 媒体与消息同一 7 天上限；消息 ack 与媒体 media_ack 分离。
+- 媒体与消息同一 7 天上限；消息受理后媒体 TTL 锚定消息服务端接收时间；未发送的孤儿媒体对象按上传时间 + 7 天清理。消息 ack 与媒体 media_ack 分离。不含内容的 tombstone 元数据最长 14 天（见 2.4.2）。
+- 离线密文保留期固定 7 天（2026-12-07 确认不变）；不提供服务端密文备份或恢复。“恢复”仅指用助记词重新登录后拉取服务器上未过期、未 ack 的密文，不是服务端备份恢复。接收方 ack/下载完成确认后服务端立即删除；重装、换机或重新导入助记词后，超过 7 天的消息与媒体不可恢复。
 - 重试：DO 在客户端重连时补发；推送只作唤醒；客户端拉取后 ack。
 - **邮箱配额**：每邮箱待处理 ≤ 10,000 条或 256 MiB（按实际 DO 限额校准）；每发件人对单收件人待处理 ≤ 100 条；满则 429 `mailbox_full`。
 - **限流（初始值，可调）**：
@@ -375,7 +391,8 @@ R2：加密媒体
 | 单收件人待处理请求 | 20 条 | 收件人 DO |
 | 媒体上传 | 100 个/天、1 GiB/天（会员） | Worker |
 | 目录查询 | 60 次/小时/IP + 令牌 | Worker |
-| 登录挑战 | 10 次/小时/IP | Worker |
+| 登录挑战 | 10 次/小时/IP + 地址 | Worker |
+| 媒体下载签名 | 按地址限流（初始值随实现校准） | Worker |
 
 - 全局发件人计数不能只放在收件人 DO；必须由 Worker 或发件人自己的 DO 维护，否则换收件人即可绕过。
 - 429 返回 `Retry-After`；对陌生请求使用通用错误，不暴露拉黑/不存在等细节。
@@ -384,15 +401,16 @@ R2：加密媒体
 
 | 方法 | 路径 | 鉴权 | 用途 |
 |---|---|---|---|
-| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定地址） |
-| POST | `/v1/auth/verify` | 挑战签名 | 换 access/refresh token |
-| POST | `/v1/auth/refresh` | refresh token + 设备签名 | 轮换 access token |
+| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址与 purpose；`purpose=login\|delete`） |
+| POST | `/v1/auth/verify` | 挑战签名 | 换 access/refresh token；`sig` 为 base64url 无填充 |
+| POST | `/v1/auth/refresh` | refresh token（不透明，原子轮换） | 轮换 access token（refresh 轮换） |
 | POST | `/v1/devices/push` | access token | 登记/更新/注销推送 |
 | GET | `/v1/ws` | access token（头或首帧） | 收件人邮箱 WebSocket；禁止 query 传 token |
 | POST | `/v1/messages` | access token | 投递信封 |
 | POST | `/v1/ack` | access token | 批量确认消息 |
 | POST | `/v1/media` | access token + 会员 | 上传加密媒体 |
-| GET | `/m/{key}` | 能力 URL | 下载加密媒体 |
+| POST | `/v1/media/{key}/sign` | access token | 签发媒体下载 URL（G4） |
+| GET | `/m/{key}?exp=&kid=&sig=` | 签名 URL | 下载加密媒体 |
 | POST | `/v1/media/ack` | access token | 确认媒体已下载 |
 | GET | `/v1/directory/{addr}` | access token | 精确查询地址是否存在 |
 | GET | `/v1/requests` | access token | 拉取消息请求 |
@@ -401,13 +419,16 @@ R2：加密媒体
 | POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
 | GET | `/v1/membership` | access token | 获取签名 entitlement |
 | POST | `/v1/report` | access token | 提交举报证据 |
-| POST | `/v1/account/delete` | access token + 签名 | 删除服务端账号数据 |
+| POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据；响应含 `alreadyAccepted` |
+
+> G1–G4 的签名/令牌/删除/媒体 URL 定稿见 2.11。
 
 #### 2.4.8 账号删除
 
 - 客户端入口：设置 → 账号 → 删除账号/身份；必须验证本地密码并二次确认，与自毁口令的静默擦除区分。删除前明确告知不可恢复、服务端与本地都会清理。
 - 执行顺序：验证密码 → 构造并提交通信钥匙签名的删除请求 → 服务端受理并返回任务 id → 本地擦除。网络失败时不擦除本地，提示重试；**不得先销毁签名钥匙**，否则服务端无法验证且会留下无法删除的残留数据。
 - 签名证明（通信钥匙挑战签名）→ 删除 D1 目录/会员/设备/推送令牌、两个 DO 的消息与关系、R2 媒体对象；本地走擦除流程。
+- 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`；响应含 `alreadyAccepted`；`deletion_jobs` 独立保留 7 天。
 - 删除操作异步执行；服务端受理并返回任务 id 后，客户端可立即完成本地擦除，不等待异步任务完成，不阻塞退出。删除请求幂等。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
@@ -542,11 +563,12 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - SQLite：`journal_mode=WAL`、`secure_delete=ON`；不启用 SQLCipher（首期）；数据库、媒体缓存、keystore 排除系统云备份（iOS `isExcludedFromBackup`，Android `allowBackup=false` 或备份规则）。
 - 临时解密文件只允许用于系统播放器/图片解码，放应用沙箱临时目录，使用最强文件保护，锁屏/退出立即删除，不备份。
 
-#### 2.6.2 自动解密开关
+#### 2.6.2 自动解密（始终开启）
 
-- 开启：打开会话/收到消息时自动解密并展示；明文进内存 LRU，滚出视口可丢弃，回滚时重新解密。
-- 关闭：列表和气泡只显示“加密消息”占位；点击单条“解密”才解密该条，明文仍只在内存。
-- 无论开关，磁盘上不产生消息明文；自动解密只影响内存与渲染时机。
+- 始终自动解密：打开会话/收到消息时自动解密并展示；明文进内存 LRU，滚出视口可丢弃，回滚时重新解密。（2026-12-07 已确认）
+- 不提供“自动解密”开关，也不提供逐条“解密”按钮或关闭态占位。
+- 磁盘上不产生消息明文；自动解密只影响内存与渲染时机。
+- `message_decrypt` 仅服务于原“关闭态”，不再需要；从契约移除（待评审）。该命令本就未冻结，不涉及已冻结签名。
 - 锁屏通知一律通用“新消息”；解锁后可按设置显示发件人/摘要，摘要不落盘。
 
 #### 2.6.3 锁定与内存清理
@@ -616,11 +638,15 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | 取证/备份残留 | 不落明文；排除备份；密钥销毁 | OS 级快照、交换分区、WebView 堆 |
 | 后台计时被系统延迟 | 单调时钟差值判定；前台/锁屏/冷启动兜底 | Doze/ROM 延迟，最迟下次前台硬锁 |
 | 恶意接收方 | 无法阻止对方截图/复制 | 产品层面无解 |
-| 服务端令牌被盗 | 短期 token、轮换、吊销 | 仍可删除邮件/DoSy |
+| 服务端令牌/refresh token 被盗 | access 10–15 分钟；refresh 256 位、服务端只存 hash、原子轮换；复用即吊销 family；登出/改密/自毁/删除/新设备登录均吊销 | 攻击者会话可持续到检测、吊销或用户重新登录 |
+| 离线密文超过 7 天不可恢复 | 明确 7 天保留期；不提供服务端密文备份/恢复；客户端在重装、换机、重新导入助记词时提示历史消息风险 | 用户未及时上线导致消息丢失 |
+| APNs 直接方案已验证 / 端到端未验证 | POC：生产 Worker `fetch()` 直连 APNs 可行（h2；假 JWT 返回 403 `InvalidProviderToken`，APNs 正常接收并解析 HTTP/2 请求）；本地 `wrangler dev` 出站为 HTTP/1.1，不能代表线上 | 真实 `.p8` + 沙箱 device token 未验证；凭据待提供，可能影响 iOS 推送排期 |
 | 未来量子 | 版本/suite 留位 | 无 PQ 首期 |
 
 ### 2.7 推送
 
+- **直接方案（POC 已验证，端到端待凭据）**：生产 Worker `fetch()` 直连 APNs 可行（出站 h2；假 JWT 返回 403 `InvalidProviderToken`，APNs 正常接收并解析 HTTP/2 请求）；本地 `wrangler dev` 的 workerd 出站为 HTTP/1.1，会报 `invalid HTTP version parsed`，不能用于判断线上。JWT 用 WebCrypto `ES256` 现场签发；`.p8` 私钥通过 `wrangler secret put` 保存，不进代码/日志；JWT 复用 ≤1 小时。403/410 区分凭据错误与 device token 失效，429/503 退避重试。唯一未验证项：真实 `.p8` + 沙箱 device token 的端到端投递；凭据待用户提供。
+- **凭据待办**：APNs Auth Key `.p8`、Key ID、Team ID、Bundle ID、沙箱 device token 均未提供；生产探针已执行并删除，但真实凭据的端到端投递未验证。凭据到位前 POC 只做协议与连通性验证。
 - payload 完全通用：无内容、无发件人、无类型、无条数、无会话 id；只有协议版本与通用唤醒/通用通知文案。
 - APNs：通用 `loc-key` 文案 + `content-available`；首期没有 Notification Service Extension 就不要 `mutable-content`。
 - FCM：`notification` + `data` 高优先级；不把内容放进 data。
@@ -641,6 +667,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词、无 duress 的向量；24 词、开启/未开启自毁两组向量待补）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
 4. 固定媒体流 → secretstream header、分块 tag、截断/重排拒绝。
 5. bech32m 地址 → 编码/解码/校验和错误位置。
+6. 登录签名与账号删除签名：固定私钥/挑战/`iat`/`nonce` → 64B `r||s` low-S、base64url 无填充；ECDSA nonce 按 RFC 6979/HMAC-SHA256 派生；拒绝 high-S、DER、`r`/`s` 越界；两个域（`keel/auth/v1`、`keel/account/v1`）各一组。
 
 **负向测试：**
 
@@ -682,6 +709,12 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D17 | 昵称 / 头像 | 首期提供，设置页可修改；资料分发、审核与存储待协议/运营确认 | 已确认方向（2026-12-07） |
 | D18 | CSAM / NCMEC / 执法请求 | 建立专项流程 | 待法务 + 待运营 |
 | D19 | Google Play 合规 | UGC、Data safety、内容分级、账号删除 | 待实现 + 待运营 |
+| D20 | 协议缺口 G1–G4（登录签名、refresh、账号删除、媒体下载 URL） | 按 2026-12-07 定稿写入 2.11 | 已确认 |
+| D21 | 群聊协议 | 阶段二 MLS（RFC 9420 / `openmls`），不自研；成员上限待定 | 已确认方向（2026-12-07） |
+| D22 | 离线密文保留与恢复 | 7 天不变；无服务端备份/恢复；ack/下载完成即删；>7 天不可恢复 | 已确认（2026-12-07） |
+| D23 | 运营主体与司法辖区 | 美国实体；App Store 发布者与隐私政策数据控制者按该主体披露 | 已确认方向；落地待法务/运营 |
+| D24 | APNs 推送链路 | 直接方案成立：生产 Worker `fetch()` 直连 APNs 可行（h2）；本地 dev 为 HTTP/1.1，不能代表线上；JWT 用 WebCrypto `ES256`、`.p8` 走 `wrangler secret`、复用 ≤1h；403/410/429 分别处理；真实凭据端到端待验证 | POC 已验证；生产启用待凭据（2026-12-07） |
+| D25 | 审核演示地址 | 两个演示地址的助记词，审核员可互发消息；钱包类 App 2.1 拒审风险 | 已确认；待实现 |
 
 ### 2.10 客户端 IPC 契约基线
 
@@ -696,6 +729,54 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - `CommandError.message` 必须是用户安全、可本地化的文本，不得包含平台错误详情、密钥、token 或完整地址。
 - `vault_commit` / `vault_import` 返回 `VaultAddressResponse { address }`；不新增第 23 条命令。
 - Rust 枚举使用 `#[non_exhaustive]`，TS 联合类型不保证可穷举；消费方必须提供 default 分支，新增成员视为向后兼容。
+
+### 2.11 协议定稿（G1–G4，2026-12-07）
+
+> 本节记录 iris 复核后定稿的 G1–G4；与 [协议评审备忘](protocol-review.md) 对应。`CONTRACT_VERSION` 保持 2；这些是协议/服务端要求，不是新增 IPC 命令。
+
+#### 2.11.1 G1 登录签名
+
+- 签名字节固定为 `UTF-8("keel/auth/v1") || 0x00 || deterministic_cbor`；k256 ECDSA 内部哈希为 SHA-256；ECDSA nonce 按 RFC 6979 确定性派生（HMAC-SHA256），不得使用随机 nonce，固定测试向量按该派生方式生成。
+- CBOR 按 RFC 8949 §4.2.1 确定编码：最短整数、长度优先键序。字段固定为 `act: tstr = "login"`、`pk: bstr(33)`、`ch: bstr(32)`、`iat: uint`（Unix 秒）。
+- `pk` 是 33 字节压缩通信公钥；服务端从 `pk` 推导地址，不直接接收 `addr`，避免大小写/HRP 差异。
+- 线上签名固定 64 字节 `r || s` 大端，必须 low-S（`s ≤ n/2`）；验签拒绝 `r`/`s` 越界、high-S、DER，不接受其它编码。
+- `/v1/auth/verify` 的签名字段用 base64url 无填充。
+- challenge 首次 verify 即原子作废，无论成败；发放限流同时按 IP 与地址（见 2.4.6）。
+- 固定测试向量：固定私钥/挑战/`iat`，覆盖 64B low-S、base64url 无填充、high-S/DER/越界拒绝；与 G3 的两个签名域一起纳入 2.8。
+
+#### 2.11.2 G2 refresh 令牌
+
+- refresh 只校验不透明 token；`/v1/auth/refresh` 不引入额外签名步骤。
+- refresh token 为 256 位随机、不透明；服务端只存 hash（建议 SHA-256），不存明文、不写日志。
+- 原子轮换：每次 refresh 消费旧 token 并签发新 token；超出 10–30 秒幂等窗后旧 token 再次出现即视为重放，吊销整个 token family 并强制重新登录。
+- 并发竞态：客户端 single-flight；服务端对上一 refresh token 保留 10–30 秒幂等窗。窗口内重复请求不返回缓存明文（服务端只存 hash），而是重签同一 family 的新后继 token；首次签发的后继与窗口内重签的后继均有效；窗口外任何旧 token 再出现按重放处理，吊销整个 family。
+- 存储与寿命：refresh 存系统钥匙串（iOS/macOS Keychain、Android Keystore、Windows DPAPI），access 只存内存；access 10–15 分钟；refresh/family 30 天绝对过期，轮换不延长绝对到期。
+- 吊销触发：登出、改密码、自毁擦除、账号删除、新设备登录；生物识别失效不吊销。`device_id` 只用于观测/日志，不做安全授权（见 2.1.5）。
+- WS 鉴权过期：允许短暂重连宽限；宽限内必须完成 refresh 并重新鉴权，否则断开；过期连接不得继续收消息。
+- 威胁模型残余风险：refresh token 被盗 = 攻击者会话可持续到检测/吊销或用户重新登录；短期 access 与轮换只缩短窗口，不消除风险。
+
+#### 2.11.3 G3 账号删除签名与幂等
+
+- 域标签 `keel/account/v1`（已加入 2.1.2）。
+- 签名消息与 G1 同构：`UTF-8("keel/account/v1") || 0x00 || deterministic_cbor`；k256 ECDSA/SHA-256；64 字节 `r || s` 大端、low-S；base64url 无填充；验签拒绝越界/high-S/DER。
+- 签名对象固定为 `{ act: tstr = "delete", pk: bstr(33), ch: bstr(32), nonce: bstr(16..=32) }`；`pk` 为通信公钥，服务端推导地址。
+- 挑战复用 G1 机制，`purpose="delete"`；挑战与用途绑定，不能跨 login/delete 重放；首次 verify 原子作废。
+- 重试语义：challenge 首次 verify 即作废；失败重试必须重新获取 challenge，但复用同一 nonce。服务端处理 `/v1/account/delete` 时先按地址查 `deletion_jobs`（同 nonce 优先，兼容同地址不同 nonce 的重复请求）：命中则直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验签名并原子作废 challenge。
+- `/v1/account/delete` 请求携带签名对象与签名；响应 `{ taskId, acceptedAt, alreadyAccepted }`。
+- 幂等记录放独立 `deletion_jobs` 表，不随账号数据清理；保留 7 天（幂等窗口 ≥7 天、隐私政策披露 ≤7 天，两者合理解为 7 天；若延长需同步改隐私政策）。
+- 同一地址已有 pending 任务时，不同 `nonce` 返回同一 `taskId`，`alreadyAccepted=true`。
+- 固定测试向量：固定私钥/挑战/`nonce`，覆盖 low-S、base64url、high-S/DER/越界拒绝；与 G1 一起纳入 2.8。
+
+#### 2.11.4 G4 媒体下载 URL 签名
+
+- 新增受鉴权签发端点 `POST /v1/media/{key}/sign`（access token）；任意已认证地址持 key 可签，按地址限流（见 2.4.6）。
+- 日志只记录地址哈希或令牌 id、时间、key 标识/哈希；不记录完整地址、`sig`、完整 URL/query、请求体；保留期短（建议 ≤30 天，待运营/法务确认）。
+- HMAC-SHA256，32 字节 Worker Secret；URL `?exp=&kid=&sig=`；`exp` 为 Unix 秒，有效期 1 小时；`sig` 覆盖 `key || exp`，不含地址；`sig` 用 base64url 无填充。
+- 签名输入固定为 `UTF-8("keel/media/v1") || 0x00 || key_bytes || 0x00 || exp_ascii`；`key_bytes` 为 URL 路径中 key 的原始字节，`exp_ascii` 为十进制 Unix 秒。
+- 密钥轮换：双密钥重叠 ≥1 小时 + 时钟偏差容忍；验签常量时间比较；未知/过期 `kid` 拒绝。
+- `/m/{key}?exp=&kid=&sig=` 响应头：`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Type: application/octet-stream`；不开 CORS。
+- `/m/*` 与 `POST /v1/media/{key}/sign` 的路径、query、请求体均从 Workers/zone 日志、分析、错误上报中排除，或只记录哈希；不得记录 key 明文、完整 URL、query 或 `sig`。
+- 过期/签名错误返回通用拒绝，不泄露 key 是否存在；1 小时后重新签名。
 
 ## 3. 客户端工程参数
 

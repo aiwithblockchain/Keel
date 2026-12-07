@@ -12,9 +12,11 @@
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
+| 已提案 | 已在契约增量中给出字段表，待评审冻结 |
+| 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 提案为准。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
 ## 1. 现有 22 条命令
@@ -78,14 +80,14 @@
 | CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, serverSeq?, status }` | 首条请求也走同一命令，由服务端判定 |
 | CH-02 收到消息 | `messages_list` / `push-wake` | 缺失 | 见事件映射 | 不把内容放进推送 |
 | CH-02 确认持久化 | `messages_ack` | 缺失 | `{ ids }` → `{ acked }` | 收到并写入本地后再 ack |
-| CH-02 自动解密关闭 | `message_decrypt` | 缺失 | `{ id }` → `{ text }` | 明文只在内存 |
+| CH-02 自动解密关闭（已取消） | 无 | 不采用 | — | 始终自动解密，不再有关闭态；`message_decrypt` 不再需要（待评审） |
 | CH-02 重试未送达 | `message_retry` | 缺失 | `{ id }` → `{ status }` | 复用同一消息 id |
 | CH-02 标记已读 | `conversation_mark_read` | 缺失 | `{ address }` → `{ unread: 0 }` | ack 是送达删除，不等同已读 |
-| CH-02 附件入口（会员） | `media_pick` + `media_send` | 缺失/待确认 | 见 3.5 | 系统选择器可能属于平台层 |
+| CH-02 附件入口（会员） | `media_pick` + `media_upload` | 待确认 / 已提案 | 见 3.5 | 系统选择器可能属于平台层；上传契约见 [媒体契约增量](media-v3-draft.md) |
 | CH-03 地址校验 | `directory_lookup` | 缺失 | `{ address }` → `{ exists, suites }` | 精确匹配；不返回相似地址 |
 | CH-03 发起会话 | `message_send` | 缺失 | 同上 | 首条只允许 text |
 | CH-04 提交举报 | `report_submit` | 缺失 | 见 3.4 | 选择分类即提交 |
-| CH-05 消息菜单 | 本地 + `message_decrypt` | 缺失 | `{ id }` → `{ text }` | Reply/Copy 本地完成 |
+| CH-05 消息菜单 | 本地 | — | — | Reply/Copy 本地完成；消息始终自动解密，无需 `message_decrypt` |
 | CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
 | CH-07 举报回执 | `report_submit` 响应 | 缺失 | `{ reportId, receivedAt }` | 不承诺处理结果 |
 | CH-08 会话菜单：举报会话 | `report_submit` | 缺失 | `{ target: { peer }, category }` → `{ reportId }` | 与 CH-04 共用命令 |
@@ -144,7 +146,7 @@
 | `message_send` | `{ to, clientId, kind: "text", text }` | `{ id, serverSeq?, status }` | 缺失 | 首条请求同命令；重试复用 `id` |
 | `message_retry` | `{ id }` | `{ status }` | 缺失 | 不自动重发 |
 | `messages_ack` | `{ ids }` | `{ acked }` | 缺失 | 持久化后 ack |
-| `message_decrypt` | `{ id }` | `{ text }` | 缺失 | 自动解密关闭时使用 |
+| `message_decrypt` | `{ id }` | `{ text }` | 不采用 | 仅服务于原“关闭态”；始终自动解密后不再需要，从契约移除（待评审） |
 
 建议 DTO 字段：
 
@@ -186,12 +188,14 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 ### 3.5 媒体
 
+> 字段表、进度事件、错误码、幂等/重试与开放问题见 [媒体契约增量](media-v3-draft.md)。本节只保留页面映射与状态；原 `media_send` 提案由 `media_upload` 取代。
+
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `media_pick` | `{ kind: "image" \| "voice" \| "video" \| "file" }` | `{ handle }` | 待确认 | 系统选择器属于平台层，可能不进 CoreClient |
-| `media_send` | `{ to, handle, caption?, clientId }` | `{ id, status }` | 缺失 | 非会员返回 `MEMBERSHIP_REQUIRED` |
-| `media_download` | `{ messageId }` | `{ path }` 或进度事件 | 待确认 | 进度需要事件或 channel，当前契约没有 |
-| `media_ack` | `{ messageId }` | `{}` | 缺失 | 下载并持久化后 ack |
+| `media_upload` | 见增量 1.2 | 见增量 1.2 | 已提案·待评审 | 取代原 `media_send`；非会员返回 `MEMBERSHIP_REQUIRED` |
+| `media_download` | 见增量 1.3 | 见增量 1.3 | 已提案·待评审 | 进度事件与取消见增量第 3 节 |
+| `media_ack` | 见增量 1.4 | 见增量 1.4 | 已提案·待评审 | 幂等；下载并持久化后 ack，服务端立即删除 |
 
 ### 3.6 会员
 
@@ -229,7 +233,40 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 > 资料分发未定：端到端资料消息与服务端目录二选一，界面不得写“已同步给联系人”。
 
-## 4. 4 个 UI 事件 → 页面状态
+### 3.10 系统设置页（平台能力，非 core 命令）
+
+| 建议能力 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `open_app_settings`（`PlatformAdapter.openAppSettings`） | `{ target?: "app" \| "notifications" }` | `{ opened: boolean }` | 待确认 | 只拉起本应用的系统设置页；不新增 core 命令、不改 `CONTRACT_VERSION`；`opened` 只表示页面已拉起，不代表权限已变更 |
+
+建议 API（提案）：
+
+```ts
+type AppSettingsTarget = "app" | "notifications";
+
+interface PlatformAdapter {
+  /** 打开本应用的系统设置页。只表示页面已拉起，不表示权限已变更。 */
+  openAppSettings(target?: AppSettingsTarget): Promise<boolean>;
+}
+```
+
+平台语义：
+
+- iOS：只能打开本应用设置页（`UIApplication.openSettingsURLString`）；不承诺直达通知/麦克风子页，`"notifications"` 可落到应用设置页；不能程序化开关权限。
+- Android：`"app"` 打开应用详情页（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:com.keel.app`）；`"notifications"` 打开本应用通知设置（`ACTION_APP_NOTIFICATION_SETTINGS` + `EXTRA_APP_PACKAGE`）；minSdk 26 满足要求；不能程序化开关权限。
+- macOS / Windows：打开系统设置对应面板（通知 / 隐私）；具体 URL scheme 与可达子页由各端实现确认；不能程序化开关权限。
+- 网络访问没有运行时权限，不提供“网络权限设置”入口；该能力只用于通知、麦克风、相机等有运行时权限的能力。
+
+返回前台后重查：
+
+- 已有承载：`PlatformAdapter.subscribeAppState`（`AppState = "active" | "background"`）与 `getAppState()`；从系统设置返回并进入 `active` 时，UI 重查权限，不把 `opened: true` 当作已授权。
+- 通知权限：已有 `getNotificationPermission(): Promise<NotificationPermission>`；必要时再调 `push_status`。
+- 麦克风 / 相机权限：`PlatformAdapter` 当前没有读取接口，**待定**；原型与设计只写“重查”，不预定义 API。
+- 不新增“从设置返回”专用事件：`AppState` 的 `active` 已能承载；若某平台无法区分前后台切换，按待确认处理。
+
+## 4. 4 个现有 UI 事件 → 页面状态
+
+> 媒体增量新增 2 个进度事件（`media-upload-progress`、`media-download-progress`），见 [媒体契约增量](media-v3-draft.md) 第 3 节；下表只列 v2 的 4 个事件。
 
 | 事件 | payload | 页面 | UI 行为 | 后续 IPC |
 |---|---|---|---|---|
@@ -252,7 +289,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 - 本文不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 保持 2。
 - 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、22 → N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
-- 平台能力（媒体选择器、StoreKit 管理页、系统通知权限）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
+- 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
 ### 5.2 建议优先级
 
@@ -263,9 +300,10 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v) |
 | P1 | `membership_get/restore`、`membership_purchase` | 会员与审核付费墙 |
 | P1 | `profile_get/update`、`avatar_pick/upload` | 设置资料页与头像 |
-| P1 | `directory_lookup`、`message_decrypt`、`message_retry` | 添加联系人与离线体验 |
-| P2 | 媒体组、`conversation_mark_read` | 阶段一后续 |
-| 待架构确认 | `membership_manage`、`media_pick`、`media_download` 进度 | 可能属于平台层或需要事件/channel |
+| P1 | `PlatformAdapter.openAppSettings` | 通知/麦克风权限被拒后的恢复路径 |
+| P1 | `directory_lookup`、`message_retry` | 添加联系人与离线体验；`message_decrypt` 不再需要 |
+| P2 | 媒体组（契约已提案）、`conversation_mark_read` | 阶段一后续；字段表见 [媒体契约增量](media-v3-draft.md) |
+| 待架构确认 | `membership_manage`、`media_pick` | 可能属于平台层 |
 
 ## 6. 待确认
 
@@ -276,13 +314,15 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | I3 | `vault_verify_pattern` 的响应类型 | `void` 还是 `{ ok }`；错误码如何区分退避 |
 | I4 | 删除账号是否允许离线排队 | 影响命令是否需要本地队列 |
 | I5 | `membership_manage` / `media_pick` 是否进 CoreClient | 架构分层 |
-| I6 | 媒体下载进度用事件还是 channel | 当前 4 个 UI 事件不够 |
+| I6 | 媒体下载进度用事件还是 channel | 已提案两个进度事件（见 [媒体契约增量](media-v3-draft.md) 第 3 节）；取消信令待评审 |
 | I7 | 通知预览/声音是否扩展 `settings_update` | 避免命令膨胀；语言不在此列，走 `core_init.locale` |
 | I8 | 举报状态是否可查询 | 影响 `report_status` |
 | I9 | `message_send` 是否统一承载文字与媒体 | 影响 DTO 复杂度 |
 | I10 | ack 与已读是否合并 | 影响未读数与隐私 |
 | I11 | 昵称是否同步给联系人 | 当前按本地显示处理；同步会引入 profile 交换与隐私问题 |
 | I12 | 昵称/头像的分发方式与头像格式/大小 | E2E 资料消息 vs 服务端目录；影响 profile/avatar 命令与存储 |
+| I13 | `openAppSettings` 是否只做 `PlatformAdapter` 能力，还是需要 core 包装命令 | 分层与双端实现；当前提案不进 `CoreClient` |
+| I14 | 媒体契约增量的 5 个开放问题 | 上传/取消模型、大小口径、语音格式、元数据可见性、ack 错误码粒度；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
 
 ## 7. 交付状态
 
@@ -291,5 +331,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 本文档（IPC 矩阵） | 建议 / 待确认 | 未改 contracts |
 | 现有 22 条命令盘点 | 已完成（文档） | 以当前 TS 契约为准 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
-| 事件映射 | 建议 | 与现有 4 个事件一致 |
+| 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 2 |
+| `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 2 |
+| 媒体契约增量 | 已提案（待评审） | 见 [媒体契约增量](media-v3-draft.md)；未改 contracts，`CONTRACT_VERSION` 保持 2 |
+| 事件映射 | 建议 | v2 的 4 个事件不变；媒体增量另提案 2 个进度事件（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
 | contracts 修改 | 未开始 | 本轮明确不做 |
