@@ -108,6 +108,8 @@ export function Onboarding({
         return;
       }
       generation.current += 1;
+      validationToken.current += 1;
+      validatingRef.current = false;
       setWords([]);
       setItems([]);
       setPicked({});
@@ -570,7 +572,7 @@ export function Onboarding({
             </button>
             <div className="space-8" />
             <button
-              className="ghost"
+              className={`ghost${busy || validating ? " disabled" : ""}`}
               type="button"
               disabled={busy || validating}
               onClick={goBack}
@@ -604,7 +606,7 @@ export function Onboarding({
             </button>
             <div className="space-8" />
             <button
-              className="ghost"
+              className={`ghost${busy || validating ? " disabled" : ""}`}
               type="button"
               disabled={busy || validating}
               onClick={goBack}
@@ -649,7 +651,7 @@ export function Onboarding({
             </button>
             <div className="space-8" />
             <button
-              className="ghost"
+              className={`ghost${busy || validating ? " disabled" : ""}`}
               type="button"
               disabled={busy || validating}
               onClick={goBack}
@@ -695,7 +697,7 @@ export function Onboarding({
             </button>
             <div className="space-8" />
             <button
-              className="ghost"
+              className={`ghost${busy || validating ? " disabled" : ""}`}
               type="button"
               disabled={busy || validating}
               onClick={goBack}
