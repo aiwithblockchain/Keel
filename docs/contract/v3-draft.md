@@ -190,8 +190,8 @@ interface MembershipState {
 | `RATE_LIMITED` | 发送/请求频率超限 | 携带 `retryAfterMs` |
 | `BLOCKED` | 对方已拉黑或关系不允许发送 | 对外只显示通用失败，不暴露是否被拉黑 |
 | `CONFLICT` | 同步 cursor 失效、版本冲突 | `sync_pull` 用 `resync` 表达，未必需要独立码 |
-| `MEDIA_TOO_LARGE` | 超出大小上限 | 附件 10 MB；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
-| `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 首期图片 JPEG / PNG / WebP；语音格式待定 |
+| `MEDIA_TOO_LARGE` | 超出大小上限 | 附件 10 MB（按明文计量）；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
+| `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 首期图片 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
 | `MEDIA_EXPIRED` | 媒体未送达或超过 7 天 TTL | 已 ack 的删除复用 `NOT_FOUND` |
 
 客户端必须把未知错误码按 `INTERNAL` 处理并显示通用文案，避免旧客户端因新增码崩溃。
@@ -294,7 +294,7 @@ interface PlatformAdapter {
 | D2 | `sync_pull` 与 `message_list` 的边界 | 离线同步复杂度 |
 | D3 | `request_list` 是否并入 `conversation_list` | 首屏调用次数 |
 | D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略 |
-| D5 | 媒体命令模型与取消信令、语音格式、服务端可见元数据、ack/删除错误码粒度 | 已按评审修订（2026-12-07）；剩余 Q2 取消信令、Q3 语音格式；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
+| D5 | 媒体命令模型与取消信令、服务端可见元数据、ack/删除错误码粒度 | 已按评审修订（2026-12-07）；语音格式 M4A/AAC 与 10 MB 明文口径已确认；剩余 Q2 取消信令、Q4 元数据可见性、Q5 ack 粒度；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
 | D7 | `account_delete_status` 的轮询还是推送 | 后台任务与能耗 |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |

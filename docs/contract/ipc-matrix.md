@@ -322,7 +322,7 @@ interface PlatformAdapter {
 | I11 | 昵称是否同步给联系人 | 当前按本地显示处理；同步会引入 profile 交换与隐私问题 |
 | I12 | 昵称/头像的分发方式与头像格式/大小 | E2E 资料消息 vs 服务端目录；影响 profile/avatar 命令与存储 |
 | I13 | `openAppSettings` 是否只做 `PlatformAdapter` 能力，还是需要 core 包装命令 | 分层与双端实现；当前提案不进 `CoreClient` |
-| I14 | 媒体契约增量的 5 个开放问题 | 上传/取消模型、大小口径、语音格式、元数据可见性、ack 错误码粒度；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
+| I14 | 媒体契约增量的开放问题 | 剩余取消模型、元数据可见性、ack 错误码粒度；语音格式（M4A/AAC）与 10 MB 明文口径已确认；见 [媒体契约增量](media-v3-draft.md) 第 8 节 |
 
 ## 7. 交付状态
 

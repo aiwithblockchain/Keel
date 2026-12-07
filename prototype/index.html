@@ -1403,23 +1403,32 @@
   function membershipHTML(){
     const active = S.membership.active;
     const processing = S.purchase === "processing";
+    const failed = S.purchase === "failed";
+    const offline = !S.online;
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Membership</h1></div>' +
       '<div class="content">' +
         '<div class="card ' + (active ? "brass-border" : "") + '" style="margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:8px">' +
-            '<span class="badge ' + (active ? "brass" : "signal") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
+            '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
             (active ? '<span class="tiny brass">Renews ' + esc(S.membership.until) + '</span>' : '<span class="tiny">Upgrade to send media</span>') +
           '</div>' +
           '<h2 style="font-size:22px;margin:10px 0 4px" class="brass">' + (active ? "Plus membership" : "$300 / year") + '</h2>' +
           '<p class="hint">Send non-text messages. Receiving is never restricted. Membership follows this address.</p>' +
         '</div>' +
-        (S.purchaseError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) + '</div>' : "") +
+        (failed && S.purchaseError
+          ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) +
+            '<div class="stack-sm" style="margin-top:10px">' +
+              '<button class="primary" data-action="upgrade"' + (offline ? " disabled" : "") + '>Retry purchase</button>' +
+              '<button class="ghost" data-action="purchase-dismiss">Dismiss</button>' +
+            '</div></div>'
+          : (S.purchaseError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) + '</div>' : "")) +
         (S.restoreError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.restoreError) + '</div>' : "") +
+        (offline ? '<p class="hint" style="margin:0 0 12px">Offline — Upgrade and Restore need a connection. Manage still opens your subscription settings.</p>' : "") +
         '<div class="stack-sm">' +
           (active
             ? '<button class="primary" data-action="manage">' + (S.platform === "ios" ? "Manage in App Store" : S.platform === "android" ? "Manage in Google Play" : "Manage on web") + '</button>'
-            : '<button class="primary" data-action="upgrade"' + (processing ? " disabled" : "") + '>' + (processing ? "Purchasing…" : "Upgrade — $300 / year") + '</button>') +
-          '<button class="secondary" data-action="restore"' + (S.restoreBusy ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
+            : (failed ? "" : '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + (processing ? "Purchasing…" : "Upgrade — $300 / year") + '</button>')) +
+          '<button class="secondary" data-action="restore"' + (S.restoreBusy || offline ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
         '</div>' +
         '<p class="hint" style="margin-top:14px">' + (S.platform === "ios" ? "Purchases use StoreKit. Manage renewals in your App Store account." : S.platform === "android" ? "Purchases use Google Play Billing. Manage renewals in Google Play." : "Purchases open in the browser. Manage renewals on the web.") + '</p>' +
       '</div></div>';
@@ -1537,7 +1546,8 @@
       showDialog(dialogHTML("Delete account?", "This deletes local data and server data. It cannot be undone. The server deletion task continues after local wipe.", "Delete", "delete-confirm", "Cancel"));
     } else if(S.modal === "manage"){
       const title = S.platform === "ios" ? "App Store subscriptions" : S.platform === "android" ? "Google Play subscriptions" : "Web subscriptions";
-      const body = S.platform === "ios" ? "Your App Store subscription settings would open here." : S.platform === "android" ? "Your Google Play subscription settings would open here." : "The web subscription page would open here.";
+      const body = (S.platform === "ios" ? "Your App Store subscription settings would open here." : S.platform === "android" ? "Your Google Play subscription settings would open here." : "The web subscription page would open here.") +
+        (S.online ? "" : " You’re offline; the page may not load until you reconnect.");
       showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "purchase"){
       const title = S.platform === "ios" ? "App Store purchase" : S.platform === "android" ? "Google Play purchase" : "Web checkout";
@@ -2720,6 +2730,11 @@
       case "upgrade-fail":
         S.purchase = "failed";
         S.purchaseError = "Purchase failed. Nothing was charged.";
+        render();
+        break;
+      case "purchase-dismiss":
+        S.purchase = null;
+        S.purchaseError = "";
         render();
         break;
       case "restore-none": S.restoreError = "No purchases to restore."; S.membership = { active: false, until: "2026-01-01", tier: "free", source: "demo" }; render(); break;

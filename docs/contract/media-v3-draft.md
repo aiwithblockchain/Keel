@@ -53,8 +53,8 @@ interface MediaUploadRequest {
   attachmentId: string;      // 附件关联；主媒体与预览图共享同一个 attachmentId
   variant: "media" | "preview"; // 主媒体或预览图；各自独立密文与 uploadId
   kind: "image" | "voice";   // 首期仅这两种；core 本地校验，不发给服务端
-  mime: string;              // 首期图片：image/jpeg | image/png | image/webp
-  plaintextSize: number;     // 加密前字节数；用于 10 MB 上限与 UI
+  mime: string;              // 首期图片：image/jpeg | image/png | image/webp；语音：audio/mp4（M4A/AAC）
+  plaintextSize: number;     // 加密前字节数；按明文计量 10 MB 上限（2026-12-07 已确认）
   plaintext: MediaPlaintextSource; // 明文句柄/字节；由 core 加密，UI 不接触密钥
   extraMeta?: {
     durationMs?: number;     // voice
@@ -74,7 +74,7 @@ type MediaPlaintextSource =
 - `uploadId` 是幂等键：同一对象（主媒体或预览图）跨重试保持不变；同一 `uploadId` 重试必须复用同一密文；若 core 重新加密，使用新的 `uploadId`，旧对象按 TTL 清理。
 - `messageId`、`attachmentId`、`variant` 只做关联；多附件各自独立 `uploadId`，预览图也有独立 `uploadId`，不会因同一条消息产生幂等冲突。
 - `kind` 首期只接受 `image` / `voice`；`video` / `file` 为阶段二扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。
-- 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（视频另按产品上限，首期不实现）。
+- 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（按明文计量；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定；视频另按产品上限，首期不实现）。
 - 上传中按第 3 节发送 `media-upload-progress`。
 
 响应：
@@ -221,8 +221,8 @@ interface MediaAckResponse {
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `kind` | `"image" \| "voice"` | 是 | 首期只有图片与语音；与内层 `t` 对应 |
-| `mime` | `string` | 是 | 图片首期 JPEG / PNG / WebP；语音格式待定 |
-| `plaintextSize` | `number` | 是 | 加密前字节数；10 MB 上限 |
+| `mime` | `string` | 是 | 图片首期 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
+| `plaintextSize` | `number` | 是 | 加密前字节数；按明文计量，10 MB 上限 |
 | `durationMs` | `number` | 语音必填 | 时长；用于气泡显示 |
 | `width` / `height` | `number` | 图片建议 | 尺寸；用于布局，服务端不可见 |
 
@@ -295,7 +295,7 @@ interface MediaDownloadProgressPayload {
 | access token 无效/过期 | `AUTH_FAILED` | 现有 15 | 重新鉴权后 | 刷新 token 或重新登录 |
 | 非会员发送 | `MEMBERSHIP_REQUIRED` | 现有 15 | 否 | 引导升级；会员生效后重试 |
 | 超过 10 MB | `MEDIA_TOO_LARGE` | v3 2.9 提案 | 否 | 用户压缩/更换文件 |
-| 格式不支持 | `MEDIA_FORMAT_UNSUPPORTED` | v3 2.9 提案 | 否 | 首期图片 JPEG / PNG / WebP；语音格式待定 |
+| 格式不支持 | `MEDIA_FORMAT_UNSUPPORTED` | v3 2.9 提案 | 否 | 首期图片 JPEG / PNG / WebP；语音 M4A / AAC |
 | 未送达 / 已过期 7 天 | `MEDIA_EXPIRED` | v3 2.9 提案 | 否 | 发送方可在 7 天内用本地副本重发 |
 | 已 ack / 已删除 | `NOT_FOUND` | 现有 15 | 否 | 复用；UI 显示媒体不可用 |
 | 媒体 id 未知 / 尚未可用 | `NOT_FOUND` | 现有 15 | 视情况 | 上传完成后可重试；否则不重试 |
@@ -336,14 +336,14 @@ interface MediaDownloadProgressPayload {
 
 ### 7.1 Rust core
 
-- `crates/keel-contracts`：新增 3 条命令常量、请求/响应 DTO、2 个事件常量与 payload、错误码；更新 `COMMANDS` 目录与 `contract_dump`。`CONTRACT_VERSION` 评审通过后再升 3。
+- `crates/keel-contracts`：新增 3 条命令常量、请求/响应 DTO、2 个事件常量与 payload，并补媒体错误码常量（复用 v3 2.9 提案）；更新 `COMMANDS` 目录与 `contract_dump`。`CONTRACT_VERSION` 评审通过后再升 3。
 - `crates/keel-core`（或媒体模块）：明文句柄读取、内容密钥生成、secretstream 加密/解密、上传/下载编排、进度发送、取消清理、tombstone、TTL 锚点、会员与大小/格式校验。
 - `media_upload` 的 `plaintext` handle 由 core 管理；UI 不得持有内容密钥或直接构造密文。
 - 测试：命令名唯一且 snake_case、DTO camelCase、事件名唯一且 kebab-case、错误码唯一、幂等/取消/过期/tombstone 路径。
 
 ### 7.2 TypeScript 绑定
 
-- `packages/contracts`：`commands.ts` 增加 3 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 增加新错误码；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
+- `packages/contracts`：`commands.ts` 增加 3 条命令；`events.ts` 增加 2 个事件与 payload；`errors.ts` 补媒体相关错误码（复用 v3 2.9 提案）；新增 `media.ts` 放 `MediaUploadRequest/Response` 等 DTO；`index.ts` 导出。
 - `CoreClient` / 客户端绑定：新增 `mediaUpload`、`mediaDownload`、`mediaAck` 方法；`subscribeUiEvent` 复用现有入口；任务句柄/取消为暂定方案。
 - `check-contracts.mjs` / `contract_dump`：目录清单 22 → 25，补 DTO/命令映射校验（当前只校验目录）。
 - UI：上传/下载进度、取消、失败重试、会员限制、格式/大小错误文案；大文件只接收 handle，明文清理。
@@ -364,13 +364,18 @@ interface MediaDownloadProgressPayload {
 - 媒体 TTL 锚点：上传时暂定上传时间 + 7 天；消息受理后改为消息接收时间 + 7 天。
 - 取消 abort/TTL 清理；不解析明文、不生成缩略图、不做格式转换。
 
-## 8. 开放问题（最多 5 条，待协议评审）
+## 8. 已确认与开放问题
+
+2026-12-07 已确认：
+
+- 首期语音格式：**M4A / AAC**（`audio/mp4`）。
+- **10 MB 按明文计量**：客户端加密前校验；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定。
+
+待协议评审（3 条）：
 
 | 编号 | 问题 | 影响 / 建议 |
 |---|---|---|
-| Q1 | 10 MB 上限按明文还是密文计量？服务端无法读取明文。 | 建议客户端按明文 10 MB 校验，服务端按“10 MB + AEAD/头部开销”的密文上限兜底；开销值待定。 |
 | Q2 | 取消走绑定层任务句柄还是新增 `media_cancel` 控制命令？Tauri invoke 不可取消。 | 本文暂按绑定层 `cancel(taskId)`，**未冻结**；`media_cancel` 作为备选重新评估。服务端半成品必须不可下载并由 abort/TTL 清理。 |
-| Q3 | 首期语音格式是什么？ | 图片已确认 JPEG / PNG / WebP；语音（M4A/AAC、OGG/Opus 等）未定，影响 `mime` 校验与各端录制。 |
 | Q4 | 媒体对象是否只暴露 `kind=media` + 密文大小？内层 `t` 是否足够区分 image/voice？ | 影响路由、限流与隐私；服务端不得见 mime、时长、尺寸。 |
 | Q5 | tombstone 保留与 ack/expired/unknown 的最终错误码粒度？ | 本文建议 `acked` tombstone 至原 TTL、`expired` 再保留 7 天（最长 14 天）；acked/unknown 用 `NOT_FOUND`，expired（tombstone 仍在）用 `MEDIA_EXPIRED`；重复 ack 幂等成功。 |
 

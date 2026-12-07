@@ -215,9 +215,11 @@ flowchart TD
 ```
 
 - 点击预算：Settings（1）→ Membership（1）→ Upgrade/Restore/Manage（1）= 3 次点击。
-- 非会员显示 Upgrade — $300/year；已订阅显示 Manage 与到期时间；Restore 始终可用。
+- 非会员显示 Upgrade — $300/year；已订阅显示 Manage 与到期时间；Restore 在线可用。离线时 Upgrade 与 Restore 禁用并说明原因，Manage 仍可进入系统订阅页。
 - iOS：Upgrade 走 StoreKit，Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing，Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页。Restore 三端都可用。
 - Android 按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
+- 购买失败显示错误 + Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
+- 非会员徽标使用中性色；Brass 只用于 Plus 状态与到期日。
 - 购买中、购买失败、恢复失败、无可恢复项、网络错误都不得伪装成功。
 
 ### 4.7 头像与昵称
@@ -278,8 +280,8 @@ flowchart TD
 
 - 入口：会话输入区 ＋（图片）与麦克风（语音）；请求被接受前不可用。
 - 会员门槛：非会员时＋与麦克风可见但禁用（降透明度 + 小锁标记），点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级仍统一走 Settings → Membership 的三端分流。接收方不受限制。
-- 图片：单张 ≤10 MB；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；超限或不支持格式给明确提示，不进入预览。选择 → 预览（Cancel / Send）→ 发送中（进度 / Cancel）→ 已发送或失败重试；发送后保持比例缩略图，点击全屏查看。接收方先加载占位，失败可 Retry。
-- 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
+- 图片：单张 ≤10 MB（按明文计量）；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；超限或不支持格式给明确提示，不进入预览。选择 → 预览（Cancel / Send）→ 发送中（进度 / Cancel）→ 已发送或失败重试；发送后保持比例缩略图，点击全屏查看。接收方先加载占位，失败可 Retry。
+- 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
 - 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
 - 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节。
 - `media_upload` / `media_download` / `media_ack` 未进冻结契约，原型只演示 UI 状态并标 “Pending contract”；不改变 `CONTRACT_VERSION`（保持 2），不伪装已实现。

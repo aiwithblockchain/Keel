@@ -241,8 +241,8 @@
 | 接收加载 | 对方图片到达 | 占位 + “Downloading…” | 等待 | 播放/查看 |
 | 接收失败 | 下载失败 | “Couldn’t load image” + Retry | 重试 | 伪装成功 |
 
-- 单张上限 10 MB；超限与不支持格式给明确提示，不进入预览。
-- 首期支持 JPEG / PNG / WebP（**2026-12-07 已确认**）；不做视频与文件。
+- 单张上限 10 MB（按明文计量）；超限与不支持格式给明确提示，不进入预览。
+- 首期图片支持 JPEG / PNG / WebP，语音 M4A / AAC（**2026-12-07 已确认**）；不做视频与文件。
 - 发送端显示的是上传进度；不展示压缩/转码等技术步骤。
 - 气泡保持原始比例，使用缩略图；点击全屏查看，支持捏合缩放。
 - 接收方下载完成前不显示可查看状态；下载失败不自动重试。
@@ -467,6 +467,8 @@
 
 - 会员入口：Settings → Membership 一行；账号卡只在昵称旁显示 Free/Plus 小徽标，不显示到期日，不作为独立入口。
 - 会员页：Free 展示平台返回的价格（iOS App Store / Android Google Play / Web·桌面网页，占位 $300/年，不写死）、周期、权益、Upgrade、Restore purchases、Terms/Privacy 链接；Plus 展示等级与到期日、Manage、Restore purchases。
+- 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
+- 离线时 Upgrade 与 Restore purchases 禁用并显示一句原因；Manage 仍可进入系统订阅页，页面内提示可能需要联网。
 - iOS：Upgrade 打开 StoreKit 购买页；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。
 - Android：Upgrade 打开 Google Play Billing；Manage 打开 Google Play 订阅页；Restore purchases 可用；按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
 - Web/桌面：Upgrade / Manage 打开网页；Restore purchases 可用；entitlement 以服务端为准。
@@ -482,7 +484,7 @@
 | 恢复中 | 点 Restore purchases | Restoring… | 等待 | 重复提交 |
 | 恢复成功 | 找到有效 entitlement | Plus + 到期日 | Manage | — |
 | 无可恢复项 | 未找到购买 | 明确说明 | 返回 | 伪装成功 |
-| 离线 | 无网络 | 保留当前等级；购买/恢复禁用 | 查看权益、Terms/Privacy | Upgrade、Restore、Manage |
+| 离线 | 无网络 | 保留当前等级；购买/恢复禁用并说明原因；Manage 仍可进入系统订阅页 | 查看权益、Terms/Privacy、Manage | Upgrade、Restore |
 
 ### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知）
 
@@ -667,8 +669,8 @@
 | 媒体入口与会员门槛 | 未开始 | ＋/麦克风；非会员入口可见但禁用，点击只提示 “Members only”，不进入升级页/选择器/录音；接收方不受限 |
 | 系统权限页 | 未开始 | 相机/相册/麦克风/通知四态；只读状态 + Open Settings；无 App 权限开关；返回前台重检并继续待办 |
 | 通知系统权限 | 未开始 | 未请求时显示 Not asked 行，点按直接弹系统框；被拒/受限时显示 System notifications off + Open Settings；允许后才显示 App 推送开关 |
-| 图片消息（阶段一） | 未开始 | ≤10 MB；JPEG/PNG/WebP 已确认；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
-| 语音消息（阶段一） | 未开始 | 按住录音、松手发送、上滑取消；最长 1:00 自动发送；播放进度；接收加载/失败重试；麦克风拒绝引导 |
+| 图片消息（阶段一） | 未开始 | ≤10 MB（按明文）；JPEG/PNG/WebP 已确认；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
+| 语音消息（阶段一） | 未开始 | M4A/AAC；按住录音、松手发送、上滑取消；最长 1:00 自动发送；播放进度；接收加载/失败重试；麦克风拒绝引导 |
 | 拉黑/解除/黑名单 | 未开始 | 24 小时冷却由服务端执行 |
 | 删除账号流程 | 未开始 | 含服务端进度；离线不可提交 |
 | 恢复购买/管理订阅 | 未开始 | Free/Plus、Upgrade/Manage、Restore；iOS StoreKit/App Store 订阅页，Android Play Billing/Google Play 订阅页，Web/桌面网页；商品与沙盒待配置 |
