@@ -234,7 +234,7 @@ flowchart TD
   S[ST-00 Settings] --> A[ST-01 Account]
   A -->|Change photo| P[Choose library / Take photo]
   P --> V[Preview]
-  V -->|Use photo| U[Uploading]
+  V -->|Use photo| U[Saving]
   U -->|成功| OK[头像更新]
   U -->|失败| ERR[错误；可重试]
   A -->|Tap name → Save| N[保存；中继同步给联系人]
@@ -243,9 +243,9 @@ flowchart TD
 - Account 身份卡：头像 + 昵称并排；头像是默认首字母或本地图，点头像或小号 Change photo / Add photo 进入修改；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
 - 地址独立成块：KL 前缀 + Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
 - 默认头像用昵称首字母；未设置不阻塞任何功能。
-- 修改头像 4 次点击 + 预览确认（Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
+- 修改头像 4 次点击 + 预览确认（Settings → Account → Change photo → 选项 → Use photo）；保存中/失败/离线不可保存。
 - 昵称由中继明文同步（**2026-12-07 已确认**）：WS/HTTPS 传输加密，不做 E2E 与逐次签名；已接受联系人与消息请求方可见，联系人打开会话时拉取；账号页文案为 “Shared with your contacts.”。
-- 头像仍为本地资料：默认昵称首字母色块或本地图，不上传；离线时昵称可编辑、联网后同步，头像上传仍禁用。
+- 头像仍为本地资料：默认昵称首字母色块或本地图，不上传；离线时昵称可编辑、联网后同步，头像保存仍禁用。
 - 头像不走外部图片或上传接口；原型用色块 + 首字母模拟。
 
 ### 4.8 审核演示模式
