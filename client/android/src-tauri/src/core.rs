@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -9,12 +10,15 @@ use keel_contracts::events::{
     AppLockedPayload, SoftLockedPayload, APP_LOCKED_EVENT, SOFT_LOCKED_EVENT,
 };
 use keel_contracts::push::PushState;
-use keel_contracts::vault::{BiometricAvailability, VaultLockReason, VaultState, VaultStatus};
+use keel_contracts::vault::{
+    BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
+    VaultCommitRequest, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
+};
 use keel_contracts::CONTRACT_VERSION;
-use keel_core::{UnlockOutcome, Vault};
+use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use keel_platform::{
     BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, PlatformError, PushPermission,
-    PushRegistrar,
+    PushRegistrar, SecureScreen,
 };
 use tauri::Emitter;
 use zeroize::Zeroizing;
@@ -44,6 +48,102 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// Verifies the three confirmation words against the previewed array.
+///
+/// The contract does not state the index basis; this shell treats `index` as a
+/// 0-based position in the `vault_preview_mnemonic` word array.
+fn validate_confirmation(
+    words: &[String],
+    confirm: &[MnemonicConfirmation],
+) -> Result<(), CommandError> {
+    if confirm.len() != 3 {
+        return Err(error::invalid_input());
+    }
+    for entry in confirm {
+        let expected = words
+            .get(usize::from(entry.index))
+            .ok_or_else(error::invalid_input)?;
+        if entry.word.trim() != expected {
+            return Err(error::invalid_input());
+        }
+    }
+    Ok(())
+}
+
+fn create_error(error: KeystoreError) -> CommandError {
+    match error {
+        KeystoreError::InvalidInput | KeystoreError::WeakPassword | KeystoreError::Mnemonic(_) => {
+            crate::error::invalid_input()
+        }
+        other => crate::error::keystore_error(other),
+    }
+}
+
+/// Product password floor, taken from the shared core so the two cannot drift.
+fn validate_password(password: &str) -> Result<(), CommandError> {
+    if password.chars().count() < keel_core::keystore::MIN_PASSWORD_CHARS {
+        Err(error::invalid_input())
+    } else {
+        Ok(())
+    }
+}
+
+/// Writes the keystore atomically and without clobbering an existing file.
+///
+/// The final name is claimed first with `create_new` (which fails atomically
+/// with `AlreadyExists`), then the bytes are written to a 0600 temp file and
+/// renamed over the empty claim. Android app-data SELinux blocks `hard_link`,
+/// so this is the no-clobber publish available there.
+fn persist_keystore(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut claim = std::fs::OpenOptions::new();
+    claim.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        claim.mode(0o600);
+    }
+    let claimed = claim.open(path)?;
+    claimed.sync_all()?;
+    drop(claimed);
+
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let result = (|| -> std::io::Result<()> {
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)?;
+        if let Some(parent) = path.parent() {
+            // Best effort by design: the data file is fsynced and the rename
+            // is atomic; if the directory fsync fails we keep the commit rather
+            // than report INTERNAL for a file that already carries the bytes.
+            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        // Drop the empty claim so the caller can retry.
+        if std::fs::metadata(path)
+            .map(|meta| meta.len() == 0)
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    result
+}
+
 /// Removes the keystore file; returns false if it is still on disk afterwards.
 /// A file that cannot be deleted is truncated first so a restart can never
 /// treat it as a valid keystore.
@@ -70,6 +170,13 @@ struct CoreInner {
     data_dir: Result<PathBuf, PlatformError>,
     app: OnceLock<tauri::AppHandle>,
     vault: Mutex<LoadedVault>,
+    /// Words of an in-progress create flow; never persisted or logged.
+    preview: Mutex<Option<Zeroizing<Vec<String>>>>,
+    /// Whether this core engaged FLAG_SECURE; it never clears a flag another
+    /// screen set.
+    secure: AtomicBool,
+    /// Serializes commit/import so the existence check and publish are atomic.
+    create: Mutex<()>,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
     /// Set when a duress wipe could not remove the keystore file. Unlock stays
@@ -97,6 +204,9 @@ impl CoreState {
                 data_dir,
                 app: OnceLock::new(),
                 vault: Mutex::new(LoadedVault::Unloaded),
+                preview: Mutex::new(None),
+                secure: AtomicBool::new(false),
+                create: Mutex::new(()),
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
                 wipe_failed: AtomicBool::new(false),
@@ -149,6 +259,49 @@ impl CoreState {
         .map_err(|_| error::internal())?
     }
 
+    pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
+        if self.inner.keystore_path()?.exists() {
+            return Err(error::invalid_input());
+        }
+        let mnemonic = Mnemonic::generate().map_err(|_| error::internal())?;
+        let phrase = mnemonic.phrase().map_err(|_| error::internal())?;
+        let words: Vec<String> = phrase.split(' ').map(str::to_owned).collect();
+        {
+            // Hold the preview lock across both steps so a concurrent
+            // background event can never leave a stored preview with the
+            // secure flag off.
+            let mut preview = lock(&self.inner.preview);
+            self.inner.engage_secure();
+            *preview = Some(Zeroizing::new(words.clone()));
+        }
+        Ok(MnemonicPreviewResponse { words })
+    }
+
+    /// Idempotent: clears the stored words (zeroizing them) and drops FLAG_SECURE.
+    pub fn cancel_preview(&self) {
+        self.inner.clear_preview();
+    }
+
+    pub async fn commit(
+        &self,
+        request: VaultCommitRequest,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.commit(&request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn import(
+        &self,
+        request: VaultImportRequest,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.import(&request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     pub async fn lock(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         tauri::async_runtime::spawn_blocking(move || inner.lock_with_reason(reason))
@@ -177,6 +330,18 @@ impl CoreState {
 impl CoreInner {
     fn init(&self, locale: &str, app_version: &str) -> Result<CoreInitResponse, CommandError> {
         validate_init(locale, app_version)?;
+        // A crashed create can leave the temp copy or an empty claim behind.
+        if let Ok(path) = self.keystore_path() {
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let _ = std::fs::remove_file(PathBuf::from(tmp));
+            if std::fs::metadata(&path)
+                .map(|meta| meta.len() == 0)
+                .unwrap_or(false)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
         Ok(CoreInitResponse {
             contract_version: CONTRACT_VERSION,
             vault: self.vault_status()?,
@@ -197,6 +362,13 @@ impl CoreInner {
         }
         let path = self.keystore_path()?;
         match std::fs::read(&path) {
+            Ok(bytes) if bytes.is_empty() => {
+                // Zero-length file: our create_new claim interrupted by a
+                // crash. It cannot be a valid keystore, so discard it here too
+                // in case core_init has not run yet.
+                let _ = std::fs::remove_file(&path);
+                *slot = LoadedVault::Absent;
+            }
             Ok(bytes) => {
                 let vault = Vault::from_bytes(&bytes).map_err(error::keystore_error)?;
                 *slot = LoadedVault::Ready(Box::new(vault));
@@ -249,6 +421,67 @@ impl CoreInner {
         }
     }
 
+    fn commit(&self, request: &VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        let _guard = lock(&self.create);
+        let path = self.keystore_path()?;
+        if path.exists() {
+            return Err(error::invalid_input());
+        }
+        let words = {
+            let preview = lock(&self.preview);
+            preview
+                .as_ref()
+                .map(|words| Zeroizing::new(words.to_vec()))
+                .ok_or_else(error::invalid_input)?
+        };
+        validate_confirmation(&words, &request.confirm)?;
+        let phrase = Zeroizing::new(words.join(" "));
+        self.create_and_persist(&phrase, &request.password, &path)
+    }
+
+    fn import(&self, request: &VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
+        let _guard = lock(&self.create);
+        let path = self.keystore_path()?;
+        if path.exists() {
+            return Err(error::invalid_input());
+        }
+        if !(12..=24).contains(&request.words.len()) {
+            return Err(error::invalid_input());
+        }
+        let phrase = Zeroizing::new(request.words.join(" "));
+        self.create_and_persist(&phrase, &request.password, &path)
+    }
+
+    fn create_and_persist(
+        &self,
+        phrase: &str,
+        password: &str,
+        path: &Path,
+    ) -> Result<VaultAddressResponse, CommandError> {
+        validate_password(password)?;
+        let mnemonic = Mnemonic::parse(phrase).map_err(|_| error::invalid_input())?;
+        // `Vault::create` returns an already-unlocked vault, so no second
+        // Argon2 pass is needed before reading the address.
+        let mut vault = Vault::create(&mnemonic, password).map_err(create_error)?;
+        drop(mnemonic);
+        let address = vault.address().map_err(|_| error::internal())?;
+        let bytes = Zeroizing::new(vault.to_bytes().map_err(create_error)?);
+        match persist_keystore(path, bytes.as_slice()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                vault.wipe();
+                return Err(error::invalid_input());
+            }
+            Err(_) => {
+                vault.wipe();
+                return Err(error::internal());
+            }
+        }
+        *lock(&self.vault) = LoadedVault::Ready(Box::new(vault));
+        self.clear_preview();
+        Ok(VaultAddressResponse { address })
+    }
+
     fn unlock(&self, password: &str) -> Result<(), CommandError> {
         if self.wipe_failed.load(Ordering::SeqCst) {
             return Err(error::internal());
@@ -286,6 +519,7 @@ impl CoreInner {
                     }
                     *slot = LoadedVault::Absent;
                 }
+                self.clear_preview();
                 let _ = tauri::async_runtime::block_on(BiometricVault::delete(&*self.platform));
                 if !wipe_keystore_file(&path) {
                     // Fail closed: a wipe that leaves a loadable keystore behind
@@ -302,6 +536,7 @@ impl CoreInner {
     }
 
     fn lock_with_reason(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
+        self.clear_preview();
         let was_unlocked = {
             let mut slot = lock(&self.vault);
             self.ensure_loaded(&mut slot)?;
@@ -341,6 +576,44 @@ impl CoreInner {
         matches!(&*slot, LoadedVault::Ready(vault) if !vault.is_locked())
     }
 
+    /// Turns on FLAG_SECURE once. Callers hold the preview lock.
+    fn engage_secure(&self) {
+        if !self.secure.swap(true, Ordering::SeqCst) {
+            SecureScreen::set_secure(&*self.platform, true);
+        }
+    }
+
+    /// Turns FLAG_SECURE off only if this core engaged it.
+    fn release_secure(&self) {
+        if self.secure.swap(false, Ordering::SeqCst) {
+            SecureScreen::set_secure(&*self.platform, false);
+        }
+    }
+
+    /// Drops any previewed words and, if this core engaged it, secure-screen
+    /// mode. Called on cancel, successful create/import, lock, and duress wipe.
+    fn clear_preview(&self) {
+        let mut preview = lock(&self.preview);
+        *preview = None;
+        self.release_secure();
+    }
+
+    /// Drops the words but leaves FLAG_SECURE up. Used while backgrounded so a
+    /// recents snapshot cannot land in the window where the flag is already
+    /// off but the DOM still renders the words.
+    fn clear_preview_words(&self) {
+        *lock(&self.preview) = None;
+    }
+
+    /// Called on foreground: leaves secure-screen mode only once the preview
+    /// is confirmed clear.
+    fn release_secure_if_idle(&self) {
+        let preview = lock(&self.preview);
+        if preview.is_none() {
+            self.release_secure();
+        }
+    }
+
     fn emit_app_locked(&self, reason: VaultLockReason) {
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, AppLockedPayload { reason });
@@ -367,12 +640,16 @@ impl LifecycleSink for LifecycleBridge {
             LifecycleEvent::ProcessStarted => {}
             LifecycleEvent::Backgrounded { monotonic_ms }
             | LifecycleEvent::ScreenLocked { monotonic_ms } => {
+                // A recents snapshot could otherwise capture the words. The
+                // secure flag stays up until we are foregrounded again.
+                inner.clear_preview_words();
                 let mut background_at = lock(&inner.background_at_ms);
                 if background_at.is_none() {
                     *background_at = Some(monotonic_ms);
                 }
             }
             LifecycleEvent::Foregrounded { monotonic_ms } => {
+                inner.release_secure_if_idle();
                 let Some(started_at) = lock(&inner.background_at_ms).take() else {
                     return;
                 };
@@ -458,5 +735,108 @@ mod tests {
         assert!(wipe_keystore_file(&path));
         assert!(!path.exists());
         assert!(wipe_keystore_file(&path));
+    }
+
+    #[test]
+    fn confirmation_requires_three_exact_zero_based_words() {
+        let words: Vec<String> = ["abandon", "about", "zoo"]
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
+        let valid = [
+            MnemonicConfirmation {
+                index: 0,
+                word: " abandon ".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 2,
+                word: "zoo".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 1,
+                word: "about".to_string(),
+            },
+        ];
+        assert!(validate_confirmation(&words, &valid).is_ok());
+        assert!(validate_confirmation(&words, &valid[..2]).is_err());
+
+        let wrong_case = [
+            MnemonicConfirmation {
+                index: 2,
+                word: "Zoo".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 0,
+                word: "abandon".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 1,
+                word: "about".to_string(),
+            },
+        ];
+        assert!(validate_confirmation(&words, &wrong_case).is_err());
+
+        let out_of_range = [
+            MnemonicConfirmation {
+                index: 3,
+                word: "abandon".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 0,
+                word: "abandon".to_string(),
+            },
+            MnemonicConfirmation {
+                index: 1,
+                word: "about".to_string(),
+            },
+        ];
+        assert!(validate_confirmation(&words, &out_of_range).is_err());
+    }
+
+    #[test]
+    fn create_errors_map_to_invalid_input() {
+        use keel_core::MnemonicError;
+        assert_eq!(
+            create_error(KeystoreError::WeakPassword).code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            create_error(KeystoreError::Mnemonic(MnemonicError::UnknownWord)).code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            create_error(KeystoreError::RandomUnavailable).code,
+            ErrorCode::Internal
+        );
+    }
+
+    #[test]
+    fn persist_publishes_once_with_owner_only_mode() {
+        let dir = std::env::temp_dir().join(format!("keel-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keystore.v1");
+        persist_keystore(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(!dir.join("keystore.v1.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let clobber = persist_keystore(&path, b"second").unwrap_err();
+        assert_eq!(clobber.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(!dir.join("keystore.v1.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn password_floor_is_eight_characters() {
+        assert!(validate_password("1234567").is_err());
+        assert!(validate_password("12345678").is_ok());
+        assert!(validate_password("123456789").is_ok());
     }
 }

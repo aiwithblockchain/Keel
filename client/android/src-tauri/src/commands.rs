@@ -1,7 +1,10 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
 use keel_contracts::push::PushState;
-use keel_contracts::vault::{VaultLockReason, VaultStatus};
+use keel_contracts::vault::{
+    MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
+    VaultImportRequest, VaultLockReason, VaultStatus,
+};
 use tauri::State;
 
 use crate::core::CoreState;
@@ -13,6 +16,37 @@ pub async fn core_init(
     app_version: String,
 ) -> Result<CoreInitResponse, CommandError> {
     state.init(locale, app_version).await
+}
+
+#[tauri::command]
+pub fn vault_preview_mnemonic(
+    state: State<'_, CoreState>,
+) -> Result<MnemonicPreviewResponse, CommandError> {
+    state.preview_mnemonic()
+}
+
+#[tauri::command]
+pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.cancel_preview();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_commit(
+    state: State<'_, CoreState>,
+    password: String,
+    confirm: Vec<MnemonicConfirmation>,
+) -> Result<VaultAddressResponse, CommandError> {
+    state.commit(VaultCommitRequest { password, confirm }).await
+}
+
+#[tauri::command]
+pub async fn vault_import(
+    state: State<'_, CoreState>,
+    words: Vec<String>,
+    password: String,
+) -> Result<VaultAddressResponse, CommandError> {
+    state.import(VaultImportRequest { words, password }).await
 }
 
 #[tauri::command]

@@ -4,9 +4,13 @@ import type {
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
+  MnemonicPreviewResponse,
   PushState,
   UiEventName,
   UiEventPayloads,
+  VaultAddressResponse,
+  VaultCommitRequest,
+  VaultImportRequest,
   VaultLockReason,
   VaultStatus,
 } from "@keel/contracts";
@@ -19,6 +23,10 @@ import type {
  */
 export interface AndroidCoreClient extends CoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
+  vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
+  vaultCancelPreview(): Promise<void>;
+  vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
+  vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
@@ -58,6 +66,28 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       return invoke<CoreInitResponse>("core_init", {
         locale: request.locale,
         appVersion: request.appVersion,
+      });
+    },
+
+    vaultPreviewMnemonic() {
+      return invoke<MnemonicPreviewResponse>("vault_preview_mnemonic");
+    },
+
+    vaultCancelPreview() {
+      return invoke<void>("vault_cancel_preview");
+    },
+
+    vaultCommit(request) {
+      return invoke<VaultAddressResponse>("vault_commit", {
+        password: request.password,
+        confirm: request.confirm,
+      });
+    },
+
+    vaultImport(request) {
+      return invoke<VaultAddressResponse>("vault_import", {
+        words: request.words,
+        password: request.password,
       });
     },
 

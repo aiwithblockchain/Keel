@@ -22,6 +22,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::core_init,
+            commands::vault_preview_mnemonic,
+            commands::vault_cancel_preview,
+            commands::vault_commit,
+            commands::vault_import,
             commands::vault_status,
             commands::vault_unlock,
             commands::vault_lock,

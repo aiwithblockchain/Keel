@@ -93,11 +93,13 @@ dd {
 }
 
 input,
+textarea,
 button {
   font: inherit;
 }
 
-input {
+input,
+textarea {
   flex: 1 1 160px;
   min-width: 0;
   padding: 9px 11px;
@@ -105,6 +107,12 @@ input {
   border-radius: 8px;
   background: transparent;
   color: inherit;
+}
+
+textarea {
+  width: 100%;
+  margin-bottom: 8px;
+  resize: vertical;
 }
 
 button {
@@ -125,6 +133,24 @@ ol {
   margin: 0;
   padding-left: 20px;
   color: var(--muted);
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.keel-panel h3 {
+  margin: 18px 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.keel-words {
+  margin: 8px 0;
+  columns: 2;
+}
+
+.keel-address {
+  margin: 8px 0 0;
   font-size: 13px;
   word-break: break-all;
 }
