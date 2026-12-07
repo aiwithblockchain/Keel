@@ -2,6 +2,7 @@
 
 > 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)；D11 图案命令删除已实现）。本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`。
 > D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。其余命令仍为提案。
+> 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，待实现。
 > 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -38,7 +39,7 @@
 | 21 | `settings_get` | `{}` | `Settings` |
 | 22 | `settings_update` | `{ patch }` | `Settings` |
 
-> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；媒体 4 条已进契约，现为 23 条。
+> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；媒体 4 条与导入校验 1 条已进契约，现为 24 条（见 2.12）。
 
 ## 2. P0 缺口命令（提案）
 
@@ -283,6 +284,22 @@ interface PlatformAdapter {
 - `/m/*` 响应头：`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Type: application/octet-stream`；不开 CORS。
 - `/m/*` 与 `/v1/media/{key}/sign` 的路径、query、请求体从 logs/analytics/error reporting 排除，或只记哈希；不得记录 key 明文、完整 URL、query 或 `sig`。
 
+### 2.12 导入短语校验（v3 内追加，2026-12-07 已定）
+
+> 决定：v3 尚未发布，`vault_validate_mnemonic` 在 v3 内追加，不升 `CONTRACT_VERSION`；命令 23 → 24 已落契约，事件与错误码数量不变。
+
+| 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 |
+|---|---|---|---|---|
+| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | `INVALID_INPUT`、`INTERNAL` | 已进契约·待实现 |
+
+语义：
+
+- 只读：不创建 vault、不持有秘密、不落盘、不联网；调用前无需解锁。
+- `words` 为 UI 按空白切分后的原始词；core 先 trim 首尾空白并转小写，再校验。
+- 检查顺序：词数（仅 12/15/18/21/24，否则 `wordCount`）→ 词表（不在 BIP-39 英文词表则 `wordList`）→ 校验和（失败 `checksum`）→ `ok`。core 复用现有 `Mnemonic::parse` 的错误分类，UI 不复制词表。
+- 用户输入问题不用 `CommandError`，一律用 `reason` 返回；只有内部故障才返回错误码。UI 在导入页内联显示三类错误，不先进入密码页。
+- `words` 属秘密：请求 DTO 必须 Zeroize/ZeroizeOnDrop，Debug 只输出词数，禁止日志/错误上报；响应不得回显词。
+
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
 
 > v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节。
@@ -299,8 +316,8 @@ interface PlatformAdapter {
 ## 4. 兼容策略
 
 1. **只增 + 明确删除**：v3 新增命令、DTO、错误码与 UI 事件，并删除三条图案命令（`vault_set_pattern` / `vault_verify_pattern` / `vault_clear_pattern`，含 DTO；2026-12-07 已定，D11）。其余 19 条 v2 命令的名称、请求/响应语义与错误码不变。
-2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体 4 条契约已随 v3 落地，不再另升版本。`check:contracts` 与 `contract_dump` 已同步为 23 条。
-3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 23 / N 的目录断言。
+2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体 4 条与导入校验 1 条契约已随 v3 落地，不另升版本。`check:contracts` 与 `contract_dump` 已同步为 24 条。
+3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 24 / N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
 6. **回滚**：v3 客户端连 v2 核心时，缺失命令按 `INTERNAL` 处理并隐藏入口；不引入运行时探测式降级。
@@ -329,7 +346,7 @@ interface PlatformAdapter {
 |---|---|
 | 本文档（v3 草案） | 草案 / 待确认 |
 | D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；D11 已改 contracts |
-| 命令账本 | 23 条（22 − 3 图案 + 4 媒体） | 其他 v3 缺口命令仍为提案 |
+| 命令账本 | 24 条（22 − 3 图案 + 4 媒体 + 1 导入校验） | 其他 v3 缺口命令仍为提案 |
 | `crates/keel-contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
 | `packages/contracts` 修改 | D11 与媒体契约已落 | 其余命令未落 |
 | PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |

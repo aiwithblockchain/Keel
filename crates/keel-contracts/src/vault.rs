@@ -224,6 +224,40 @@ impl fmt::Debug for VaultExportWalletKeyResponse {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MnemonicValidationReason {
+    Ok,
+    WordCount,
+    WordList,
+    Checksum,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultValidateMnemonicRequest {
+    pub words: Vec<String>,
+}
+
+impl fmt::Debug for VaultValidateMnemonicRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultValidateMnemonicRequest")
+            .field(
+                "words",
+                &format_args!("<redacted; {} words>", self.words.len()),
+            )
+            .finish()
+    }
+}
+
+/// Validation result only; never echoes the submitted words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultValidateMnemonicResponse {
+    pub reason: MnemonicValidationReason,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +271,7 @@ mod tests {
         assert_zeroize_on_drop::<MnemonicConfirmation>();
         assert_zeroize_on_drop::<VaultCommitRequest>();
         assert_zeroize_on_drop::<VaultImportRequest>();
+        assert_zeroize_on_drop::<VaultValidateMnemonicRequest>();
         assert_zeroize_on_drop::<VaultChangePasswordRequest>();
         assert_zeroize_on_drop::<VaultEnableDuressRequest>();
         assert_zeroize_on_drop::<VaultExportMnemonicResponse>();
@@ -284,6 +319,12 @@ mod tests {
             ),
             format!(
                 "{:?}",
+                VaultValidateMnemonicRequest {
+                    words: vec!["abandon".into(), "ability".into()],
+                }
+            ),
+            format!(
+                "{:?}",
                 VaultChangePasswordRequest {
                     old_password: "hunter2".into(),
                     new_password: "hunter3".into(),
@@ -322,6 +363,34 @@ mod tests {
             ] {
                 assert!(!output.contains(secret), "leaked {secret}: {output}");
             }
+        }
+    }
+
+    #[test]
+    fn mnemonic_validation_uses_camel_case_and_never_echoes_words() {
+        use serde_json::json;
+
+        let request = VaultValidateMnemonicRequest {
+            words: vec!["abandon".into(), "ability".into()],
+        };
+        let request_value = serde_json::to_value(&request).unwrap();
+        assert_eq!(request_value, json!({ "words": ["abandon", "ability"] }));
+
+        let output = format!("{request:?}");
+        assert!(output.contains("<redacted"));
+        assert!(!output.contains("abandon"));
+        assert!(!output.contains("ability"));
+
+        for (reason, expected) in [
+            (MnemonicValidationReason::Ok, json!("ok")),
+            (MnemonicValidationReason::WordCount, json!("wordCount")),
+            (MnemonicValidationReason::WordList, json!("wordList")),
+            (MnemonicValidationReason::Checksum, json!("checksum")),
+        ] {
+            let response = VaultValidateMnemonicResponse { reason };
+            let value = serde_json::to_value(&response).unwrap();
+            assert_eq!(value, json!({ "reason": expected }));
+            assert!(!value.to_string().contains("abandon"));
         }
     }
 

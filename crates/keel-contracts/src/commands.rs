@@ -5,6 +5,7 @@ pub const VAULT_PREVIEW_MNEMONIC: &str = "vault_preview_mnemonic";
 pub const VAULT_COMMIT: &str = "vault_commit";
 pub const VAULT_CANCEL_PREVIEW: &str = "vault_cancel_preview";
 pub const VAULT_IMPORT: &str = "vault_import";
+pub const VAULT_VALIDATE_MNEMONIC: &str = "vault_validate_mnemonic";
 pub const VAULT_UNLOCK: &str = "vault_unlock";
 pub const VAULT_UNLOCK_BIOMETRIC: &str = "vault_unlock_biometric";
 pub const VAULT_LOCK: &str = "vault_lock";
@@ -26,13 +27,14 @@ pub const MEDIA_DOWNLOAD: &str = "media_download";
 pub const MEDIA_ACK: &str = "media_ack";
 pub const MEDIA_CANCEL: &str = "media_cancel";
 
-pub const COMMANDS: [&str; 23] = [
+pub const COMMANDS: [&str; 24] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
     VAULT_COMMIT,
     VAULT_CANCEL_PREVIEW,
     VAULT_IMPORT,
+    VAULT_VALIDATE_MNEMONIC,
     VAULT_UNLOCK,
     VAULT_UNLOCK_BIOMETRIC,
     VAULT_LOCK,

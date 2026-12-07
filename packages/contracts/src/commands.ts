@@ -6,6 +6,7 @@ export const COMMANDS = {
   vaultCommit: "vault_commit",
   vaultCancelPreview: "vault_cancel_preview",
   vaultImport: "vault_import",
+  vaultValidateMnemonic: "vault_validate_mnemonic",
   vaultUnlock: "vault_unlock",
   vaultUnlockBiometric: "vault_unlock_biometric",
   vaultLock: "vault_lock",

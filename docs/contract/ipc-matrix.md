@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案、新增 4 条媒体后为 23 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案、新增 4 条媒体与 1 条导入校验后为 24 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -20,7 +20,7 @@
 > 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 提案为准。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3 删除 #14–16、新增 4 条媒体后为 23 条）
+## 1. v2 的 22 条命令（v3 删除 #14–16、新增 4 条媒体与 1 条导入校验后为 24 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -61,7 +61,7 @@
 |---|---|---|---|---|
 | OB-01 接受条款 | 本地状态（可选 `settings_update` 扩展） | 待确认 | `{ patch: { termsVersion, acceptedAt } }` | 条款接受可只存本地；若服务端需记录，另议 |
 | OB-03 展示助记词 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | 进入 OB-03 时调用 |
-| OB-03b 导入助记词 | `vault_import` | 已有 | `{ words, password }` → `{ address }` | 词在 OB-03b、密码在 OB-04；命令在 OB-04 末尾调用 |
+| OB-03b 导入助记词 | `vault_validate_mnemonic` + `vault_import` | 前者已进契约·待实现；后者已有 | `{ words }` → `{ reason }`；`{ words, password }` → `{ address }` | 词在 OB-03b 先就地校验（词数/词表/校验和），通过后再进 OB-04；命令在 OB-04 末尾调用 |
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
 | OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
 | OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
@@ -272,6 +272,12 @@ interface PlatformAdapter {
 - 麦克风 / 相机权限：`PlatformAdapter` 当前没有读取接口，**待定**；原型与设计只写“重查”，不预定义 API。
 - 不新增“从设置返回”专用事件：`AppState` 的 `active` 已能承载；若某平台无法区分前后台切换，按待确认处理。
 
+### 3.11 导入短语校验
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | 已进契约·待实现 | 只读、无需解锁；core 复用 `Mnemonic::parse`；词数仅 12/15/18/21/24；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.12 |
+
 ## 4. 4 个现有 UI 事件 → 页面状态
 
 > 媒体增量新增 2 个进度事件（`media-upload-progress`、`media-download-progress`），见 [媒体契约增量](media-v3-draft.md) 第 3 节；下表只列 v2 的 4 个事件。
@@ -295,7 +301,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - 本文除 D11 与媒体契约切片外不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 为 3。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、23 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、24 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -337,12 +343,13 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | 除媒体契约切片外未改 contracts |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 23 条（v2 为 22 条，D11 删除 3 条、媒体新增 4 条） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 24 条（v2 为 22 条，D11 删除 3 条、媒体新增 4 条、导入校验新增 1 条） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
 | 系统设置页提案 | 待确认 | 只改文档；未改 contracts；`CONTRACT_VERSION` 保持 3 |
 | `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，`CONTRACT_VERSION` 保持 3 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件已落 Rust/TS；core/服务端未实现 |
+| 导入短语校验 | 已进契约（2026-12-07） | v3 内追加、不升版本；命令 23 → 24 已落 Rust/TS；core/UI 未实现 |
 | 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件，共 6 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
 | contracts 修改 | 已实现（2026-12-07） | 媒体切片已落 Rust/TS：4 命令、2 事件、5 错误码；core/服务端未实现 |

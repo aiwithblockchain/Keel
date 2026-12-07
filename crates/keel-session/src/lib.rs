@@ -18,7 +18,8 @@ use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
     VaultCommitRequest, VaultExportMnemonicResponse, VaultExportWalletKeyResponse,
-    VaultImportRequest, VaultState, VaultStatus,
+    VaultImportRequest, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
 use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use zeroize::Zeroizing;
@@ -172,6 +173,21 @@ impl VaultSession {
         self.create_and_persist(&mnemonic, &request.password)
     }
 
+    /// Validates an imported phrase without touching the vault, the store, or
+    /// any session lock. User mistakes come back as `reason`; only an internal
+    /// failure becomes a command error.
+    pub fn validate_mnemonic(
+        &self,
+        request: VaultValidateMnemonicRequest,
+    ) -> Result<VaultValidateMnemonicResponse, CommandError> {
+        // User mistakes come back as reasons; a parse error on this path can
+        // only be an internal fault.
+        let reason = keel_core::classify_recovery_phrase(&request.words).map_err(|_| internal())?;
+        Ok(VaultValidateMnemonicResponse { reason })
+    }
+
+    /// Verifies the password even when the vault is already unlocked: a failed
+    /// check locks the vault instead of failing open.
     pub fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
         if self.wipe_failed.load(Ordering::SeqCst) {
             return Err(internal());
@@ -182,13 +198,7 @@ impl VaultSession {
             match &mut *slot {
                 Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
                 Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-                Loaded::Ready(vault) => {
-                    if vault.is_locked() {
-                        vault.unlock(password).map_err(map_keystore)?
-                    } else {
-                        UnlockOutcome::Unlocked
-                    }
-                }
+                Loaded::Ready(vault) => vault.unlock(password).map_err(map_keystore)?,
             }
         };
 
@@ -445,6 +455,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use keel_contracts::push::NotificationPermission;
+    use keel_contracts::vault::MnemonicValidationReason;
     use keel_core::keystore::MAX_KEYSTORE_BYTES;
 
     use super::*;
@@ -748,6 +759,125 @@ mod tests {
             VaultState::Unlocked
         );
         session.lock().expect("lock");
+
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+    }
+
+    fn validate(session: &VaultSession, words: Vec<String>) -> MnemonicValidationReason {
+        session
+            .validate_mnemonic(VaultValidateMnemonicRequest { words })
+            .expect("validate")
+            .reason
+    }
+
+    #[test]
+    fn validate_mnemonic_reports_each_reason() {
+        let dir = TestDir::new("validate-reasons");
+        let session = open_session(&dir);
+
+        assert_eq!(validate(&session, words()), MnemonicValidationReason::Ok);
+
+        let mut short = words();
+        short.pop();
+        assert_eq!(
+            validate(&session, short),
+            MnemonicValidationReason::WordCount
+        );
+        assert_eq!(
+            validate(&session, Vec::new()),
+            MnemonicValidationReason::WordCount
+        );
+
+        let mut unknown = words();
+        unknown[0] = "zzzz".to_string();
+        assert_eq!(
+            validate(&session, unknown),
+            MnemonicValidationReason::WordList
+        );
+
+        let mut checksum = words();
+        checksum[11] = "abandon".to_string();
+        assert_eq!(
+            validate(&session, checksum),
+            MnemonicValidationReason::Checksum
+        );
+    }
+
+    #[test]
+    fn validate_mnemonic_trims_and_lowercases_without_touching_storage() {
+        let dir = TestDir::new("validate-normalize");
+        let session = open_session(&dir);
+        let mut mixed = words();
+        mixed[0] = "  ABANDON ".to_string();
+        mixed[11] = "\tAbout\t".to_string();
+
+        assert_eq!(validate(&session, mixed), MnemonicValidationReason::Ok);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+    }
+
+    #[test]
+    fn validate_mnemonic_never_echoes_words() {
+        let request = VaultValidateMnemonicRequest { words: words() };
+        let output = format!("{request:?}");
+        assert!(!output.contains("abandon"));
+        assert!(!output.contains("about"));
+
+        let response = VaultValidateMnemonicResponse {
+            reason: MnemonicValidationReason::WordList,
+        };
+        let output = format!("{response:?}");
+        assert!(output.contains("WordList"));
+        assert!(!output.contains("abandon"));
+    }
+
+    #[test]
+    fn unlock_checks_the_password_even_when_already_unlocked() {
+        let dir = TestDir::new("unlock-verify");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+
+        assert_eq!(
+            session.unlock("wrong password value").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn duress_password_wipes_even_when_already_unlocked() {
+        let dir = TestDir::new("duress-unlocked");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("enable");
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
 
         assert_eq!(
             session.unlock(DURESS).unwrap_err().code,

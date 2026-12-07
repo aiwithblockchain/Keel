@@ -41,6 +41,16 @@ export interface VaultImportRequest {
   password: string;
 }
 
+export type MnemonicValidationReason = "ok" | "wordCount" | "wordList" | "checksum";
+
+export interface VaultValidateMnemonicRequest {
+  words: string[];
+}
+
+export interface VaultValidateMnemonicResponse {
+  reason: MnemonicValidationReason;
+}
+
 export interface VaultLockRequest {
   reason: VaultLockReason;
 }

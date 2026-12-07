@@ -6,6 +6,7 @@
 use std::fmt;
 
 use bip39::{Language, Mnemonic as Bip39Mnemonic};
+use keel_contracts::vault::MnemonicValidationReason;
 use zeroize::Zeroizing;
 
 /// Entropy length for the only word count the core generates (12 words).
@@ -145,6 +146,31 @@ impl fmt::Debug for Mnemonic {
     }
 }
 
+/// Classifies a recovery phrase typed on the import screen.
+///
+/// Words are trimmed, ASCII-lowercased, and joined with single spaces into one
+/// zeroizing buffer. User mistakes become a reason; `Err` is the parse error
+/// passed through unchanged, which on this path can only be an internal
+/// failure and is the caller's to map to an internal error code.
+pub fn classify_recovery_phrase(
+    words: &[String],
+) -> Result<MnemonicValidationReason, MnemonicError> {
+    let mut phrase = Zeroizing::new(String::new());
+    for (index, word) in words.iter().enumerate() {
+        if index > 0 {
+            phrase.push(' ');
+        }
+        phrase.extend(word.trim().chars().map(|c| c.to_ascii_lowercase()));
+    }
+    match Mnemonic::parse(&phrase) {
+        Ok(_) => Ok(MnemonicValidationReason::Ok),
+        Err(MnemonicError::InvalidWordCount(_)) => Ok(MnemonicValidationReason::WordCount),
+        Err(MnemonicError::UnknownWord) => Ok(MnemonicValidationReason::WordList),
+        Err(MnemonicError::InvalidChecksum) => Ok(MnemonicValidationReason::Checksum),
+        Err(error) => Err(error),
+    }
+}
+
 fn is_valid_entropy_len(len: usize) -> bool {
     (16..=32).contains(&len) && len.is_multiple_of(4)
 }
@@ -279,6 +305,43 @@ mod tests {
         assert_eq!(
             Mnemonic::parse(unknown).unwrap_err(),
             MnemonicError::UnknownWord
+        );
+    }
+
+    #[test]
+    fn classifies_recovery_phrases_for_the_import_screen() {
+        let words = |phrase: &str| phrase.split(' ').map(str::to_owned).collect::<Vec<_>>();
+
+        assert_eq!(
+            classify_recovery_phrase(&words(ABANDON_ABOUT)),
+            Ok(MnemonicValidationReason::Ok)
+        );
+
+        let mut mixed = words(ABANDON_ABOUT);
+        mixed[0] = "  ABANDON ".to_string();
+        mixed[11] = "\tAbout\t".to_string();
+        assert_eq!(
+            classify_recovery_phrase(&mixed),
+            Ok(MnemonicValidationReason::Ok)
+        );
+
+        assert_eq!(
+            classify_recovery_phrase(&words("abandon abandon abandon")),
+            Ok(MnemonicValidationReason::WordCount)
+        );
+
+        let mut unknown = words(ABANDON_ABOUT);
+        unknown[0] = "zzzz".to_string();
+        assert_eq!(
+            classify_recovery_phrase(&unknown),
+            Ok(MnemonicValidationReason::WordList)
+        );
+
+        let mut bad_checksum = words(ABANDON_ABOUT);
+        bad_checksum[11] = "abandon".to_string();
+        assert_eq!(
+            classify_recovery_phrase(&bad_checksum),
+            Ok(MnemonicValidationReason::Checksum)
         );
     }
 
