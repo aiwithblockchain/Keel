@@ -314,6 +314,7 @@ interface PlatformAdapter {
 
 - `VaultStatus.biometricEnabled?: boolean`：语义为**文件里有 bio wrap**，不是“当前可用”；可用性仍看 `biometric` / `strongBiometric`。Rust `#[serde(default)]`，TS 可选，缺失按 false。
 - 启用为两段式（壳层）：`begin(password) -> ticket(MWK, generation)` → 平台 wrap → `finish(ticket, blobRef, blob)`；锁定、改密、disable 或擦除等状态变化会使 ticket 失效。
+- `blob` 对内核是不透明字节：Android 存 OS 包裹后的 MWK 密文；iOS 存标记 `b"kc1"`，MWK 本身由 `biometryCurrentSet` 保护的 Keychain 条目持有（`blobRef` 为 account）。
 - 关闭为 delete-first：先删 OS 凭据，失败返回 `INTERNAL` 且文件/内存保持启用；成功后移除 wrap，写盘失败不回滚内存，仍返回成功且 `enabled=false`（下次持久化补清）。
 - 解锁 AEAD 失败或 duress payload → `BIOMETRIC_KEY_INVALIDATED` 并自愈移除 wrap；结构损坏 → `INTERNAL`，不删 bio。自愈写盘失败不回滚内存，仍返回 `BIOMETRIC_KEY_INVALIDATED`。
 - duress 开启时不允许启用（`INVALID_INPUT`）；改密 / 启用 duress 会移除 bio。

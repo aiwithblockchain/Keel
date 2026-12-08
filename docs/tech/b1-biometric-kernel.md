@@ -24,9 +24,11 @@ struct BioWrap {
     alg: String,        // 固定 "os-keychain"
     blob_ref: String,   // 平台凭据标识：Android=KeyStore 别名，iOS=Keychain account
     #[serde(default)]
-    blob: Vec<u8>,      // 平台包裹后的 MWK 密文；Android 为 0x01||iv12||ct48 = 61B
+    blob: Vec<u8>,      // 平台凭据载荷；Android 为 OS 包裹的 MWK 密文 0x01||iv12||ct48 = 61B，iOS 为标记 b"kc1"（MWK 由 Keychain 条目本身保护）
 }
 ```
+
+平台语义：Android 把 MWK 用 KeyStore 密钥包裹后写入 `blob`；iOS 把 MWK 直接放入受 `biometryCurrentSet` 保护的 Keychain 条目（`blob_ref` 即 account），文件里的 `blob` 只是 `b"kc1"` 标记，用于识别该 wrap 的形态与校验。内核把它当作不透明字节，只校验非空与长度上限。
 
 派发 `Zeroize, ZeroizeOnDrop`，一次覆盖 take / wipe / 替换三条路径；`Debug` 只输出长度。
 
