@@ -1,21 +1,43 @@
 package com.keel.app
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
   /**
-   * Late-added dispatcher callbacks win, so this one runs before Tauri's while
-   * enabled. It stays disabled outside the boot window, where it must not
-   * touch the WebView's own back handling.
+   * The only back path. It is always enabled and added after `super.onCreate`,
+   * so it is the newest dispatcher callback and the one the system invokes.
+   *
+   * Staying enabled also covers an Activity recreate: Tauri's plugin callback
+   * is not re-registered on the new dispatcher, and without an enabled
+   * callback the system would finish the app on BACK. Because this callback
+   * always consumes the press, Tauri's `onBackButtonPress` never double-fires
+   * (the dispatcher only calls the most recently added enabled callback).
    */
-  private val backGuardCallback = object : OnBackPressedCallback(false) {
+  private val backCallback = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
-      // Enabled only while armed, so any press here lands during boot.
+      handleBack()
     }
   }
+
+  /**
+   * Current WebView, captured through Wry's `onWebViewCreate`. Wry re-creates
+   * the WebView for every Activity create (including config-change recreates)
+   * and calls the hook right after `setContentView`, so this tracks the live
+   * instance instead of the previous Activity's WebView.
+   */
+  private var webView: WebView? = null
+
+  /** Non-null while one press is being resolved. Doubles as the de-dupe guard
+   * for repeated presses and as the token that settles a press exactly once. */
+  private var backToken: Any? = null
+  private var backTimeout: Runnable? = null
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -24,9 +46,9 @@ class MainActivity : TauriActivity() {
     // the system from panning the window on top of that.
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     super.onCreate(savedInstanceState)
-    // Registered after Tauri's own callbacks so it takes priority when enabled.
-    onBackPressedDispatcher.addCallback(backGuardCallback)
-    KeelPlatform.bindBackCallback(backGuardCallback)
+    // Registered after Tauri's own callbacks so it is the newest enabled one.
+    onBackPressedDispatcher.addCallback(backCallback)
+    KeelPlatform.bindBackCallback(backCallback)
     // A saved state means a recreate or a process restore: the WebView is
     // about to reload, so swallow back until the page is up again. A fresh
     // launch keeps today's behavior and still exits on back.
@@ -38,6 +60,11 @@ class MainActivity : TauriActivity() {
     KeelPlatform.attach(this)
   }
 
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+  }
+
   override fun onPause() {
     // The outgoing instance can still receive the press while a recreate is in
     // flight; arm the shared guard from there too.
@@ -45,16 +72,79 @@ class MainActivity : TauriActivity() {
     super.onPause()
   }
 
-  @Suppress("DEPRECATION")
-  override fun onBackPressed() {
-    // Legacy (pre-API 35) path; newer systems dispatch through the callback.
-    if (KeelPlatform.consumeBackWhileBooting()) return
-    super.onBackPressed()
-  }
-
   override fun onDestroy() {
-    KeelPlatform.unbindBackCallback(backGuardCallback)
+    // Drop this instance's back state so a late timeout/evaluate on the old
+    // Activity cannot settle after it is gone, and cancel any pending timeout.
+    webView = null
+    backToken = null
+    mainHandler.removeCallbacksAndMessages(null)
     KeelPlatform.detach(this)
     super.onDestroy()
+  }
+
+  private fun handleBack() {
+    // During a boot/reload window the WebView is not up yet; swallow the press.
+    if (KeelPlatform.consumeBackWhileBooting()) return
+    // A press is already being resolved; ignore repeats until it settles.
+    if (backToken != null) return
+
+    val token = Any()
+    backToken = token
+    val view = webView
+    if (view == null) {
+      settleBack(token, consumed = false, view = null)
+      return
+    }
+
+    val timeout = Runnable { settleBack(token, consumed = false, view = view) }
+    backTimeout = timeout
+    mainHandler.postDelayed(timeout, BACK_JS_TIMEOUT_MS)
+    try {
+      view.evaluateJavascript(BACK_JS) { value ->
+        settleBack(token, consumed = value?.trim()?.trim('"') == "true", view = view)
+      }
+    } catch (_: Throwable) {
+      settleBack(token, consumed = false, view = view)
+    }
+  }
+
+  /**
+   * Settles one press exactly once: whichever of the JS callback and the
+   * timeout arrives first wins. `consumed` true means JS handled it and the
+   * app state is left untouched; otherwise back must never be a no-op, so we
+   * recall native behavior. A missing WebView, a null/exception JS result and
+   * the timeout all fall through to the same native path.
+   */
+  private fun settleBack(token: Any, consumed: Boolean, view: WebView?) {
+    if (backToken !== token) return
+    backToken = null
+    backTimeout?.let { mainHandler.removeCallbacks(it) }
+    backTimeout = null
+    if (consumed) return
+    // A late timeout/callback can still reach an Activity that is going away;
+    // never touch the WebView or finish it from that state.
+    if (isFinishing || isDestroyed) return
+    val canGoBack = try {
+      view?.canGoBack() == true
+    } catch (_: Throwable) {
+      false
+    }
+    if (canGoBack) {
+      try {
+        view?.goBack()
+        return
+      } catch (_: Throwable) {
+        // Fall through to finish rather than leaving BACK a no-op.
+      }
+    }
+    finishAffinity()
+  }
+
+  companion object {
+    /** JS must answer within this window; otherwise back falls through so a
+     * missing or hung handler can never make BACK a no-op. */
+    private const val BACK_JS_TIMEOUT_MS = 300L
+    private const val BACK_JS =
+      "(function(){try{return !!(window.__keelBack && window.__keelBack());}catch(e){return false;}})()"
   }
 }

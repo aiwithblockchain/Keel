@@ -8,6 +8,17 @@ import type {
 } from "@keel/contracts";
 import { createBackRouter } from "@keel/ui";
 
+declare global {
+  interface Window {
+    /**
+     * Native back seam installed by the Android shell. The native dispatcher
+     * calls it synchronously and treats `true` as "a handler consumed the
+     * press"; a missing function or `false` falls through to native back.
+     */
+    __keelBack?: () => boolean;
+  }
+}
+
 function readNotificationPermission(): NotificationPermission {
   if (typeof Notification === "undefined") {
     return "undetermined";
@@ -45,6 +56,19 @@ export function createAndroidPlatform(): PlatformAdapter {
       void exit(0).catch(() => undefined);
     }
   });
+  // The native dispatcher is the newest, always-enabled back callback, so the
+  // Tauri `onBackButtonPress` listener below no longer receives the press on
+  // Android. Expose the router directly: `true` keeps the app, anything else
+  // (missing, false, throw) lets native run its canGoBack/finish fallback.
+  if (typeof window !== "undefined") {
+    window.__keelBack = () => {
+      try {
+        return backRouter.tryDispatch();
+      } catch {
+        return false;
+      }
+    };
+  }
   let backListener: (() => void) | null = null;
   let backAttaching = false;
 

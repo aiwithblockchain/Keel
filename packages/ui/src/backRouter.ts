@@ -8,6 +8,17 @@
  */
 export function createBackRouter(fallback: (canGoBack: boolean) => void) {
   const handlers = new Set<() => boolean>();
+  // Run only the subscribed handlers; true when one consumed the press. The
+  // native side calls this directly (window.__keelBack) so back stays in the
+  // app for whatever screen owns it.
+  const tryDispatch = (): boolean => {
+    for (const handler of handlers) {
+      if (handler()) {
+        return true;
+      }
+    }
+    return false;
+  };
   return {
     subscribe(handler: () => boolean): () => void {
       handlers.add(handler);
@@ -18,13 +29,11 @@ export function createBackRouter(fallback: (canGoBack: boolean) => void) {
     get size(): number {
       return handlers.size;
     },
+    tryDispatch,
     dispatch(canGoBack: boolean): void {
-      for (const handler of handlers) {
-        if (handler()) {
-          return;
-        }
+      if (!tryDispatch()) {
+        fallback(canGoBack);
       }
-      fallback(canGoBack);
     },
   };
 }

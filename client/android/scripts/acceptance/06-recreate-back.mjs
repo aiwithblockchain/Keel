@@ -1,8 +1,11 @@
-// 06 — recreate then BACK. Two triggers:
-//   KEEL_RECREATE_MODE=always_finish (default) — "Don't keep activities"
-//   KEEL_RECREATE_MODE=font_scale           — font_scale change
-// KEEL_EXPECT_BACK=record|exit|stay controls the assertion (default record).
-// KEEL_EXPECT_FONT_SCALE_RECREATE=1 (default) asserts font_scale still recreates the Activity.
+// 06 — recreate then BACK. Two assertions:
+//   1. Lock screen: after the recreate, `vault_lock` puts up the LockScreen and
+//      BACK must keep the app (its back handler consumes the press). Hard.
+//   2. Home: after the recreate, BACK on Home must exit (no handler consumes,
+//      the single-entry SPA history leaves canGoBack false).
+// KEEL_RECREATE_MODE=always_finish (default) | font_scale picks the trigger.
+// KEEL_EXPECT_BACK=exit (default) | stay | record governs the Home assertion.
+// KEEL_EXPECT_FONT_SCALE_RECREATE=1 (default) asserts font_scale still recreates.
 import {
   alive,
   backgroundHome,
@@ -10,6 +13,7 @@ import {
   ensureHome,
   foreground,
   freshProcess,
+  invoke,
   pageTargets,
   PKG,
   pressBack,
@@ -21,10 +25,13 @@ import {
   sleep,
   topActivity,
   uiState,
+  uiUnlock,
+  waitForPage,
+  waitForSelector,
 } from "./lib.mjs";
 
 const MODE = process.env.KEEL_RECREATE_MODE || "always_finish";
-const EXPECT_BACK = process.env.KEEL_EXPECT_BACK || "record";
+const EXPECT_BACK = process.env.KEEL_EXPECT_BACK || "exit";
 
 async function waitForNewTarget(beforeIds, timeoutMs = 20000) {
   const start = Date.now();
@@ -45,6 +52,45 @@ async function waitForNewTarget(beforeIds, timeoutMs = 20000) {
     await sleep(150);
   }
   return null;
+}
+
+// Positive scenario: after the recreate, lock the vault through the normal
+// command surface, then press BACK on the LockScreen. The LockScreen
+// subscribes a back handler that always consumes, so the JS seam returns true
+// and the native fallback (goBack/finishAffinity) must not run.
+async function lockThenBackKeepsApp(dir, step, conn) {
+  const locked = await invoke(conn, "vault_lock", { reason: "manual" });
+  step("vault_lock accepted after recreate", true, locked?.ok, locked?.ok === true);
+
+  const lockVisible = await waitForSelector(conn, ".lock-screen", 15000);
+  const before = await uiState(conn);
+  saveJson(dir, "before-lock-back.json", before);
+  step(
+    "lock screen visible before BACK",
+    true,
+    { visible: lockVisible, lock: before.lock, lockInput: before.lockInput },
+    before.lock === true && before.lockInput === true,
+  );
+
+  // Let the boot guard release (Rust releases it ~1.5s after the page load) so
+  // this BACK exercises the LockScreen/JS seam, not the recreate swallow.
+  await sleep(2000);
+  pressBack();
+  await sleep(1500);
+  const top = topActivity();
+  const exited = !top.includes(PKG);
+  const after = await uiState(conn).catch(() => null);
+  step(
+    "BACK on the lock screen keeps the app after recreate",
+    true,
+    { exited, top, lock: after?.lock, pid: alive() },
+    !exited && after?.lock === true && Boolean(alive()),
+  );
+
+  // Leave the app on Home so the original Home BACK scenario can run.
+  const unlocked = await uiUnlock(conn);
+  step("cleanup: unlock after lock-screen BACK", true, unlocked, unlocked?.ok === true);
+  await waitForSelector(conn, ".home-placeholder", 15000);
 }
 
 await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
@@ -85,6 +131,7 @@ await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
       active = found?.conn ?? active;
       await settleUi(active, 30000);
       step("app did not crash after recreate", true, alive(), Boolean(alive()));
+      await lockThenBackKeepsApp(dir, step, active);
     } finally {
       sh("settings put global always_finish_activities 0");
     }
@@ -118,6 +165,7 @@ await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
         Boolean(found),
         want === Boolean(found),
       );
+      await lockThenBackKeepsApp(dir, step, active);
     } finally {
       sh("settings put system font_scale 1.0");
     }
@@ -125,6 +173,15 @@ await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
     throw new Error(`unknown KEEL_RECREATE_MODE=${MODE}`);
   }
 
+  // font_scale's revert in `finally` recreates the Activity again. Re-acquire
+  // the live page and let its boot guard release before pressing on Home so
+  // the assertion exercises the Home path, not the recreate swallow.
+  if (MODE === "font_scale") {
+    await sleep(1500);
+    const live = await waitForPage(90000);
+    if (live) active = live;
+    await sleep(2000);
+  }
   const beforeBack = await uiState(active);
   pressBack();
   await sleep(1800);
@@ -133,9 +190,9 @@ await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
   const after = await uiState(active).catch(() => null);
 
   if (EXPECT_BACK === "exit") {
-    step("BACK exits the app", true, { exited, top }, exited);
+    step("BACK on Home exits the app", true, { exited, top }, exited);
   } else if (EXPECT_BACK === "stay") {
-    step("BACK keeps the app", true, { exited, top }, !exited);
+    step("BACK on Home keeps the app", true, { exited, top }, !exited);
   } else {
     summary.backExpectation = "recorded";
   }

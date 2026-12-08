@@ -58,6 +58,19 @@ export KEEL_CDP_PORT=9335
 ./run.sh setup
 ```
 
+06 重建后返回（两种触发；锁屏 stay 恒执行，Home 默认断言 exit）：
+
+```bash
+# always_finish_activities 触发（默认）
+KEEL_RECREATE_MODE=always_finish KEEL_EXPECT_BACK=exit ./run.sh 06
+# font_scale 触发
+KEEL_RECREATE_MODE=font_scale KEEL_EXPECT_BACK=exit ./run.sh 06
+# 只记录 Home BACK，不判失败
+KEEL_EXPECT_BACK=record ./run.sh 06
+```
+
+> 实测（2026-12-08）：`always_finish_activities` 在 SM-F711U1（API 34）与 emulator-5554（API 36）上都不产生新的 CDP target，`recreate.json.recreated=false`，该模式只覆盖同 Activity 的返回路径。重建后的返回证据以 `font_scale` 为准（两机均 `recreated=true`）。
+
 release 断言（T1 的 debug 命令不得进入 release）：
 
 ```bash
@@ -74,7 +87,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 03 | 软锁 gate 开 | 默认 **SKIP**；`KEEL_SOFT_GATE=1` 后断言 soft 屏、unlocked、一条 `soft-locked` | B1 后 |
 | 04 | 1h 硬锁 | 后台 + `advance(3600001)` → LockScreen、locked、一条 `app-locked{timeout}` | T1 回归 |
 | 05 | FLAG_SECURE 时序 | 恢复瞬间 `dumpsys window` 有 FLAG_SECURE；`KEEL_STRICT_SECURE=1` 时要求截图黑屏；解锁后清除 | **T3** |
-| 06 | 重建后返回 | `always_finish_activities` 或 `font_scale` 触发重建 → Home → BACK；`KEEL_EXPECT_BACK=exit|stay` 断言 | T7 / T9 |
+| 06 | 重建后返回 | `always_finish_activities` 或 `font_scale` 重建后：① `vault_lock` 进 LockScreen → BACK **必须 stay**（硬断言）；② 解锁回 Home → BACK 按 `KEEL_EXPECT_BACK`（默认 exit）断言 | T7 / T9 |
 | 07 | 事件丢失自愈 | 正常路径有事件；锁定 + reload 后无事件，UI 仍从 coreInit/status 显示锁屏 | **T6** |
 | 08 | 息屏计时 | 息屏 130s → 亮屏 Home；息屏 >1h → 亮屏 LockScreen + `app-locked{timeout}` | T1 回归 |
 | 09 | 旧 API 键盘 | API 34 聚焦锁屏输入框 → IME 显示、输入框不被遮挡、记录布局收缩值 | T9 |
@@ -98,6 +111,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 - 截图：`adb exec-out screencap -p`；`png_luma.py` 用 Python stdlib 解码 PNG，输出 `meanLuma/blackRatio`。
 - 时钟偏移：**后台采样之后、前台采样之前** 调 `debug_advance_clock`。两次采样都加同样偏移时 elapsed 不变。
 - `freshProcess()` 每个场景先 force-stop，既保证冷启动语义，也清掉进程内 debug 偏移（不持久化）。
+- 返回链路：Android 壳用**常启用**的 `OnBackPressedCallback`（`super.onCreate` 后注册，是最新启用者）统一调度；`handleOnBackPressed` 先看 `consumeBackWhileBooting`，再在 300ms 内调用 `window.__keelBack()`（`backRouter.tryDispatch()`）决定是否消费；未消费走 `canGoBack ? goBack : finishAffinity()`，JS 无响应也不会让 BACK 失效。Tauri `onBackButtonPress` 不再收到事件（保留监听仅作兼容）。
 
 ## API 34 / API 36 差异
 
@@ -123,5 +137,5 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 
 - 未自动构建 APK；`run.sh install` 只安装现成产物。
 - 未覆盖真实生物识别（B1）、推送、duress（Phase 2/3）。
-- 06 的 BACK 期望值需要按 T7/T9 实际方案配置；默认只记录，不武断判失败。
+- 06 的 Home BACK 默认断言 `exit`：SPA 无 `pushState`，Home 只有一条历史，原生 fallback 走 `canGoBack=false → finishAffinity`；锁屏 BACK 恒断言 `stay`。`KEEL_EXPECT_BACK=record` 可退化为只记录。
 - 09 的“单次收缩”只在 `KEEL_IME_EXPECT_SINGLE_SHRINK=1` 时断言；具体阈值需在真机上按视觉基线校准。

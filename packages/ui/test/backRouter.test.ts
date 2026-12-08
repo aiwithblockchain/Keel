@@ -65,3 +65,44 @@ test("unsubscribed handlers are ignored", () => {
   router.dispatch(false);
   assert.equal(calls, 0);
 });
+
+test("tryDispatch runs handlers and reports consumption without the fallback", () => {
+  const fallbackCalls: boolean[] = [];
+  const router = createBackRouter((canGoBack) => fallbackCalls.push(canGoBack));
+  const calls: string[] = [];
+
+  router.subscribe(() => {
+    calls.push("first");
+    return false;
+  });
+  router.subscribe(() => {
+    calls.push("second");
+    return true;
+  });
+
+  assert.equal(router.tryDispatch(), true);
+  assert.deepEqual(calls, ["first", "second"]);
+  assert.deepEqual(fallbackCalls, []);
+});
+
+test("tryDispatch returns false when nobody consumes and skips the fallback", () => {
+  const fallbackCalls: boolean[] = [];
+  const router = createBackRouter((canGoBack) => fallbackCalls.push(canGoBack));
+  router.subscribe(() => false);
+
+  assert.equal(router.tryDispatch(), false);
+  assert.deepEqual(fallbackCalls, []);
+});
+
+test("dispatch runs the fallback at most once per press", () => {
+  let fallbackCalls = 0;
+  const router = createBackRouter(() => {
+    fallbackCalls += 1;
+  });
+  router.subscribe(() => false);
+  router.subscribe(() => false);
+
+  router.dispatch(true);
+
+  assert.equal(fallbackCalls, 1);
+});

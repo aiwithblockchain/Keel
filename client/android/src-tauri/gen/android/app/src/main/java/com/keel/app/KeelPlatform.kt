@@ -85,24 +85,27 @@ object KeelPlatform {
     private var backGuardActive = false
 
     /**
-     * Highest-priority dispatcher callback, enabled only while armed.
-     *
-     * Since targetSdk 35 the system routes back through OnBackInvokedDispatcher
-     * instead of onBackPressed, and androidx registers a platform callback only
-     * while at least one dispatcher callback is enabled. A disabled callback
-     * therefore leaves the system on its default path (close the Activity)
-     * outside the boot window.
+     * Highest-priority dispatcher callback. Retained for the arm/disarm
+     * toggles below, but MainActivity no longer registers its always-enabled
+     * callback here: the boot guard is now a pure query through
+     * [consumeBackWhileBooting], so it must never disable that callback.
      */
     @Volatile
     private var backGuardCallback: OnBackPressedCallback? = null
     private val releaseBackGuardTask = Runnable { disarmBackGuard() }
     private val backGuardTimeoutTask = Runnable { disarmBackGuard() }
 
-    /** The callback is added by MainActivity after Tauri registers its own. */
+    /**
+     * MainActivity hands over its always-enabled dispatcher callback.
+     *
+     * The callback must run for the whole Activity lifetime; the boot guard
+     * only decides whether a press is swallowed, never whether the callback
+     * is enabled. We therefore keep [backGuardCallback] unset (so arm/disarm
+     * leave the callback on) and only make sure it starts enabled.
+     */
     @JvmStatic
     fun bindBackCallback(callback: OnBackPressedCallback) {
-        backGuardCallback = callback
-        callback.isEnabled = backGuardActive
+        callback.isEnabled = true
     }
 
     @JvmStatic
