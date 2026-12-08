@@ -11,6 +11,7 @@ export interface VaultStatus {
   strongBiometric: boolean;
   hasPattern: boolean;
   duressEnabled: boolean;
+  biometricEnabled?: boolean;
 }
 
 export interface PasswordRequest {

@@ -120,6 +120,7 @@ export function createDevCoreClient(): DevCoreClient {
     strongBiometric: false,
     hasPattern: false,
     duressEnabled: false,
+    biometricEnabled: false,
   });
 
   const push: PushState = {

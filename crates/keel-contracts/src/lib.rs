@@ -90,6 +90,7 @@ mod tests {
             strong_biometric: false,
             has_pattern: true,
             duress_enabled: false,
+            biometric_enabled: true,
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -98,7 +99,8 @@ mod tests {
                 "biometric": "notEnrolled",
                 "strongBiometric": false,
                 "hasPattern": true,
-                "duressEnabled": false
+                "duressEnabled": false,
+                "biometricEnabled": true
             })
         );
     }
@@ -198,6 +200,7 @@ mod tests {
                 strong_biometric: false,
                 has_pattern: false,
                 duress_enabled: false,
+                biometric_enabled: false,
             },
             push: PushState {
                 enabled: false,
@@ -214,7 +217,8 @@ mod tests {
                     "biometric": "unsupported",
                     "strongBiometric": false,
                     "hasPattern": false,
-                    "duressEnabled": false
+                    "duressEnabled": false,
+                    "biometricEnabled": false
                 },
                 "push": {
                     "enabled": false,

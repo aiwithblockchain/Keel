@@ -46,6 +46,8 @@ pub struct VaultStatus {
     pub strong_biometric: bool,
     pub has_pattern: bool,
     pub duress_enabled: bool,
+    #[serde(default)]
+    pub biometric_enabled: bool,
 }
 
 /// Request for commands that only need the current password.
