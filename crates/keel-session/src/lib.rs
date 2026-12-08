@@ -41,14 +41,11 @@ pub trait SessionEnv: Send + Sync {
     fn push_state(&self) -> PushState;
     /// Deletes the OS keychain entry for a removed biometric wrap.
     ///
-    /// Returns `false` when the entry could not be deleted. The default is a
-    /// successful no-op for shells that have not wired biometrics yet; a shell
-    /// that enables biometric unlock must override it, because a duress wipe
-    /// fails closed when this returns `false`.
-    fn delete_biometric(&self, blob_ref: &str) -> bool {
-        let _ = blob_ref;
-        true
-    }
+    /// Returns `false` when the entry could not be deleted; a duress wipe then
+    /// fails closed. Every shell must implement this explicitly so a shell
+    /// that enables biometric unlock cannot silently inherit a no-op: shells
+    /// that have not wired biometrics return `true`.
+    fn delete_biometric(&self, blob_ref: &str) -> bool;
 }
 
 enum Loaded {
@@ -503,6 +500,10 @@ mod tests {
                 permission: NotificationPermission::Undetermined,
                 token_available: false,
             }
+        }
+
+        fn delete_biometric(&self, _blob_ref: &str) -> bool {
+            true
         }
     }
 
