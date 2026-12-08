@@ -10,7 +10,8 @@
 #   ./run.sh all
 #
 # Parameters (env):
-#   KEEL_SERIAL       device serial (default emulator-5554)
+#   KEEL_SERIAL       device serial; explicit value wins. Otherwise a single
+#                     attached physical device is preferred, then emulator-5554
 #   KEEL_APK          debug APK path
 #   KEEL_PACKAGE      package name (default com.keel.app)
 #   KEEL_DEBUG_CLOCK_CMD  debug command (default debug_advance_clock)
@@ -22,7 +23,25 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-export KEEL_SERIAL="${KEEL_SERIAL:-${SERIAL:-emulator-5554}}"
+# Physical device first: if exactly one non-emulator-* device is attached and
+# online, use it. Anything else falls back to emulator-5554.
+detect_serial() {
+  if ! command -v adb >/dev/null 2>&1; then
+    echo "emulator-5554"
+    return
+  fi
+  local devices physical count
+  devices="$(adb devices 2>/dev/null | awk 'NR > 1 && $2 == "device" { print $1 }')"
+  physical="$(printf '%s\n' "$devices" | awk 'NF && $1 !~ /^emulator-/ { print $1 }')"
+  count="$(printf '%s\n' "$physical" | awk 'NF { c++ } END { print c + 0 }')"
+  if [[ "$count" -eq 1 ]]; then
+    printf '%s\n' "$physical" | awk 'NF { print $1; exit }'
+  else
+    echo "emulator-5554"
+  fi
+}
+
+export KEEL_SERIAL="${KEEL_SERIAL:-${SERIAL:-$(detect_serial)}}"
 export KEEL_APK="${KEEL_APK:-$ROOT/../../src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk}"
 export KEEL_PACKAGE="${KEEL_PACKAGE:-com.keel.app}"
 export KEEL_DEBUG_CLOCK_CMD="${KEEL_DEBUG_CLOCK_CMD:-debug_advance_clock}"

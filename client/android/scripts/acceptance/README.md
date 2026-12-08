@@ -13,16 +13,24 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 
 | 变量 | 默认 |
 |---|---|
-| `KEEL_SERIAL` | `emulator-5554` |
+| `KEEL_SERIAL` | 真机优先：`adb devices` 中恰好一台在线物理设备（非 `emulator-*`）时用它；否则 `emulator-5554`。显式设置时最高优先级 |
 | `KEEL_APK` | `client/android/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` |
 | `KEEL_PACKAGE` | `com.keel.app` |
 | `KEEL_DEBUG_CLOCK_CMD` | `debug_advance_clock` |
-| `KEEL_CDP_PORT` | 模拟器 `9335`，真机 `9336` |
+| `KEEL_CDP_PORT` | 串号以 `emulator-` 开头为 `9335`，其余（含自动选中的真机）为 `9336` |
 | `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |
 | `KEEL_TEST_PASSWORD` | `eight8888`（固定测试向量，可用 env 覆盖） |
 | `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
 
-API 34 真机：
+真机优先，模拟器补充。默认流程（自动选真机；只有模拟器时自动回退）：
+
+```bash
+./run.sh doctor
+./run.sh install
+./run.sh all
+```
+
+显式指定 API 34 真机：
 
 ```bash
 export KEEL_SERIAL=R3CRB0JSJPZ
@@ -32,7 +40,7 @@ export KEEL_CDP_PORT=9336
 ./run.sh all
 ```
 
-API 36 模拟器：
+显式指定 API 36 模拟器：
 
 ```bash
 export KEEL_SERIAL=emulator-5554

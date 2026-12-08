@@ -4,7 +4,7 @@
 // Only this directory and /tmp/keel-phase2/evidence/ are written.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -37,13 +37,36 @@ export const TEST_MNEMONIC =
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Run adb with argv (no shell quoting). */
+/** Write a line synchronously so process.exit() cannot truncate stdout. */
+function emit(text) {
+  try {
+    writeSync(1, text);
+  } catch {
+    // stdout closed; nothing else to do.
+  }
+}
+
+export function log(message) {
+  emit(`${message}\n`);
+}
+
+/** Run adb with argv (no shell quoting). A timeout is a failure with stderr. */
 export function adb(...args) {
-  return execFileSync("adb", ["-s", SERIAL, ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 32 * 1024 * 1024,
-  }).trim();
+  try {
+    return execFileSync("adb", ["-s", SERIAL, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 20000,
+      killSignal: "SIGKILL",
+    }).trim();
+  } catch (error) {
+    const stderr = error?.stderr ? String(error.stderr).trim() : "";
+    const detail = stderr ? `\nstderr: ${stderr}` : "";
+    throw new Error(
+      `adb ${args.join(" ")} failed: ${error?.message || error}${detail}`,
+    );
+  }
 }
 
 /** Run a command inside `adb shell`. Use for pipes/redirections. */
@@ -85,9 +108,19 @@ export function topActivity() {
 
 export async function waitForResume(timeoutMs = 60000) {
   const start = Date.now();
+  let lastLog = 0;
   while (Date.now() - start < timeoutMs) {
     try {
-      if (topActivity().includes(PKG)) return Date.now() - start;
+      const top = topActivity();
+      if (top.includes(PKG)) return Date.now() - start;
+      const elapsed = Date.now() - start;
+      if (elapsed - lastLog >= 2000) {
+        lastLog = elapsed;
+        log(
+          `[waitForResume] t=${(elapsed / 1000).toFixed(1)}s waiting for ${PKG}; ` +
+            `top=${top || "-"}`,
+        );
+      }
     } catch {
       // dumpsys hiccup; retry.
     }
@@ -98,9 +131,18 @@ export async function waitForResume(timeoutMs = 60000) {
 
 // --- CDP ---------------------------------------------------------------
 
+// Every successfully opened CDP connection, so runScenario can tear them all
+// down before process.exit() even when a scenario forgets one.
+const liveConns = new Set();
+
+// Device pid the current `adb forward tcp:<port>` points at.
+let forwardedPid = "";
+
 export async function pageTargets() {
   try {
-    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, {
+      signal: AbortSignal.timeout(2000),
+    });
     return (await res.json()).filter((t) => t.type === "page");
   } catch {
     return [];
@@ -116,13 +158,59 @@ export async function forward(pid) {
   }
   // `adb forward` is a host command, not something to run inside `adb shell`.
   adb("forward", `tcp:${CDP_PORT}`, `localabstract:webview_devtools_remote_${pid}`);
+  forwardedPid = pid;
 }
 
-export async function connect(url) {
+export function closeAllConns() {
+  for (const conn of liveConns) {
+    try {
+      conn.ws.terminate?.();
+    } catch {
+      // Not supported / already terminated.
+    }
+    try {
+      conn.ws.close();
+    } catch {
+      // Already closing.
+    }
+  }
+  liveConns.clear();
+  forwardedPid = "";
+}
+
+export async function connect(url, openTimeoutMs = 3000) {
   const ws = new WebSocket(url);
   await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+      reject(
+        new Error(`WebSocket handshake timed out after ${openTimeoutMs}ms: ${url}`),
+      );
+    }, openTimeoutMs);
+    ws.onopen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    ws.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+      reject(new Error(`WebSocket connection failed: ${url}`));
+    };
   });
   let id = 1;
   const pending = new Map();
@@ -156,19 +244,51 @@ export async function connect(url) {
     );
     return res.result?.result?.value;
   };
-  return { ws, send, evaluate };
+  const conn = { ws, send, evaluate };
+  liveConns.add(conn);
+  ws.onclose = () => liveConns.delete(conn);
+  ws.onerror = () => liveConns.delete(conn);
+  return conn;
 }
 
-export async function waitForPage(timeoutMs = 180000) {
+export async function waitForPage(timeoutMs = 60000) {
+  // Cold start is 2-3s; 60s is already generous. Never wait longer than that.
+  const budget = Math.min(timeoutMs, 60000);
   const start = Date.now();
   let fallback = null;
-  while (Date.now() - start < timeoutMs) {
-    for (const page of await pageTargets()) {
+  let lastLog = 0;
+  let lastPid = "";
+  let lastPidCheck = 0;
+  let lastTargets = 0;
+  let lastVis = "none";
+  while (Date.now() - start < budget) {
+    // Re-forward when the app process changed under a stale adb forward.
+    if (Date.now() - lastPidCheck >= 1000) {
+      lastPidCheck = Date.now();
+      lastPid = alive();
+      if (lastPid && lastPid !== forwardedPid) {
+        try {
+          await forward(lastPid);
+          log(`[waitForPage] re-forwarded tcp:${CDP_PORT} -> pid ${lastPid}`);
+        } catch (error) {
+          log(
+            `[waitForPage] re-forward to pid ${lastPid} failed: ` +
+              `${error?.message || error}`,
+          );
+        }
+      }
+    }
+    const pages = await pageTargets();
+    lastTargets = pages.length;
+    if (pages.length === 0) lastVis = "none";
+    for (const page of pages) {
+      let conn = null;
       try {
-        const conn = await connect(page.webSocketDebuggerUrl);
+        conn = await connect(page.webSocketDebuggerUrl);
         const state = await conn.evaluate(
           `({ ready: document.readyState, visible: document.visibilityState })`,
         );
+        lastVis = state?.visible ?? "?";
         if (state?.ready === "complete" && state.visible === "visible") {
           return conn;
         }
@@ -176,10 +296,27 @@ export async function waitForPage(timeoutMs = 180000) {
         else conn.ws.close();
       } catch {
         // Mid-navigation; retry.
+        try {
+          conn?.ws.close();
+        } catch {
+          // Already closed.
+        }
       }
+    }
+    const elapsed = Date.now() - start;
+    if (elapsed - lastLog >= 2000) {
+      lastLog = elapsed;
+      log(
+        `[waitForPage] t=${(elapsed / 1000).toFixed(1)}s pid=${lastPid || "-"} ` +
+          `targets=${lastTargets} visibility=${lastVis}`,
+      );
     }
     await sleep(200);
   }
+  log(
+    `[waitForPage] timed out after ${(budget / 1000).toFixed(1)}s ` +
+      `(pid=${lastPid || "-"}, targets=${lastTargets}, visibility=${lastVis})`,
+  );
   return fallback;
 }
 
@@ -196,29 +333,68 @@ export async function waitForSelector(conn, selector, timeoutMs = 60000) {
 }
 
 /** Start (or bring to front) the app and attach CDP. */
-export async function connectApp({ foreground = true } = {}) {
+export async function connectApp({ foreground = true, previousPid = "" } = {}) {
+  let pid = "";
   if (foreground) {
     adb("shell", `am start -n ${ACTIVITY}`);
-    await waitForResume(120000);
+    // Do not attach to the pid we just killed: wait for a new process first.
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const current = alive();
+      if (current && current !== previousPid) {
+        pid = current;
+        break;
+      }
+      await sleep(100);
+    }
+    if (!pid) {
+      pid = alive();
+      if (!pid) throw new Error("app is not running after am start");
+      log(
+        `[connectApp] no new pid within 20s (previous=${previousPid || "-"}); ` +
+          `falling back to pid ${pid}`,
+      );
+    } else {
+      log(`[connectApp] new pid ${pid}`);
+    }
+    await waitForResume(30000);
     await sleep(300);
   }
-  const pid = alive();
+  if (!pid) pid = alive();
   if (!pid) throw new Error("app is not running");
-  await forward(pid);
-  const conn = await waitForPage(180000);
+  if (pid !== forwardedPid) await forward(pid);
+  const conn = await waitForPage(60000);
   if (!conn) throw new Error("no visible WebView page target");
   return conn;
 }
 
 /** Force-stop (resets the in-memory debug clock offset) and start fresh. */
 export async function freshProcess() {
+  const previousPid = alive();
   forceStop();
-  await sleep(500);
-  return connectApp();
+  // The old process must be gone before `am start`, otherwise the forward and
+  // pid checks can latch onto the dying process (01 does the same inline).
+  const start = Date.now();
+  while (Date.now() - start < 5000 && alive()) {
+    await sleep(20);
+  }
+  const remaining = alive();
+  if (remaining) {
+    log(
+      `[freshProcess] old process ${remaining} still alive after 5s; ` +
+        `starting anyway`,
+    );
+  } else {
+    log(
+      `[freshProcess] process stopped${previousPid ? ` (was ${previousPid})` : ""}`,
+    );
+  }
+  return connectApp({ previousPid });
 }
 
 export function forceStop() {
   adb("shell", `am force-stop ${PKG}`);
+  forwardedPid = "";
 }
 
 export function backgroundHome() {
@@ -496,7 +672,7 @@ export function saveScreenshot(dir, name) {
   const buf = execFileSync(
     "adb",
     ["-s", SERIAL, "exec-out", "screencap", "-p"],
-    { maxBuffer: 128 * 1024 * 1024 },
+    { maxBuffer: 128 * 1024 * 1024, timeout: 20000, killSignal: "SIGKILL" },
   );
   const path = join(dir, name);
   writeFileSync(path, buf);
@@ -558,6 +734,10 @@ export function logcatClear() {
 /**
  * Run one scenario with uniform evidence and exit-code handling.
  * fn receives { dir, summary, step, device }.
+ *
+ * The process always exits from here: close every open CDP socket only after
+ * the evidence is on disk, then process.exit(ok ? 0 : 1). Without this the
+ * WebSocket keeps the event loop alive and run.sh never returns.
  */
 export async function runScenario(name, fn) {
   const dir = evidenceDir(name);
@@ -586,9 +766,14 @@ export async function runScenario(name, fn) {
     summary.error = error?.stack || String(error);
   } finally {
     summary.finishedAt = new Date().toISOString();
-    saveJson(dir, "summary.json", summary);
-    saveText(dir, "logcat.txt", logcatTail(800));
-    console.log(
+    let writeError = null;
+    try {
+      saveJson(dir, "summary.json", summary);
+      saveText(dir, "logcat.txt", logcatTail(800));
+    } catch (error) {
+      writeError = error;
+    }
+    log(
       JSON.stringify(
         {
           scenario: name,
@@ -601,7 +786,14 @@ export async function runScenario(name, fn) {
         2,
       ),
     );
-    if (!summary.ok) process.exitCode = 1;
+    if (writeError) {
+      log(
+        `[runScenario] failed to write evidence: ` +
+          `${writeError?.stack || writeError}`,
+      );
+    }
+    closeAllConns();
+    process.exit(summary.ok && !writeError ? 0 : 1);
   }
   return summary;
 }
