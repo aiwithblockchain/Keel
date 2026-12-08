@@ -1,0 +1,10 @@
+node_modules/
+dist/
+screenshots/
+src-tauri/target/
+src-tauri/gen/apple/build/
+src-tauri/gen/apple/.tauri/
+src-tauri/gen/schemas/
+.tauri/
+.artifacts/
+.DS_Store
