@@ -9,6 +9,7 @@ import {
   runScenario,
   saveJson,
   saveScreenshot,
+  screenshotError,
   sleep,
   uiState,
   uiUnlock,
@@ -90,9 +91,9 @@ await runScenario("09-legacy-ime", async ({ dir, summary, step, device }) => {
     })()
   })`);
   const ime = imeInfo();
-  const png = saveScreenshot(dir, "ime-open.png");
-  const luma = lumaOf(png);
 
+  // Functional assertions run before any screenshot: the lock screen window is
+  // FLAG_SECURE on some builds, so screencap/luma is evidence only, never a gate.
   step(
     "password input has focus",
     "keel-lock-password",
@@ -128,7 +129,6 @@ await runScenario("09-legacy-ime", async ({ dir, summary, step, device }) => {
   const gapLayout = sizes.innerHeight - sizes.docClientHeight;
   const gapVisual =
     sizes.docClientHeight - (sizes.visualHeight ?? sizes.docClientHeight);
-  summary.imeSizes = { ...sizes, gapLayout, gapVisual, luma };
 
   if (process.env.KEEL_IME_EXPECT_SINGLE_SHRINK === "1") {
     step(
@@ -139,10 +139,34 @@ await runScenario("09-legacy-ime", async ({ dir, summary, step, device }) => {
     );
   }
 
+  // Best-effort evidence: a FLAG_SECURE lock window, or a foldable's display
+  // selection quirks, must not fail an otherwise passing functional check.
+  let luma = null;
+  const png = saveScreenshot(dir, "ime-open.png");
+  if (!png) {
+    summary.screenshotError = screenshotError() ?? "screenshot failed";
+  } else {
+    try {
+      luma = lumaOf(png);
+    } catch (error) {
+      summary.screenshotError = String(error);
+    }
+  }
+  const pngSecond = saveScreenshot(dir, "ime-open-second.png");
+  if (!pngSecond) {
+    summary.screenshotError ??= screenshotError() ?? "screenshot failed";
+  } else {
+    try {
+      lumaOf(pngSecond);
+    } catch (error) {
+      summary.screenshotError ??= String(error);
+    }
+  }
+  summary.imeSizes = { ...sizes, gapLayout, gapVisual, luma };
+
   saveJson(dir, "ime.json", ime);
   saveJson(dir, "sizes.json", { ...sizes, gapLayout, gapVisual, luma });
   saveJson(dir, "ui.json", await uiState(conn));
-  saveScreenshot(dir, "ime-open-second.png");
 
   // Back hides the IME first; then unlock to restore a clean Home.
   pressBack();

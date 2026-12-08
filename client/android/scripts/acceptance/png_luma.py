@@ -66,10 +66,13 @@ def unfilter(data, width, height, bpp):
 def main():
     path = sys.argv[1]
     raw = open(path, "rb").read()
-    if raw[:8] != b"\x89PNG\r\n\x1a\n":
-        raise SystemExit("not a PNG")
-
-    pos = 8
+    signature = b"\x89PNG\r\n\x1a\n"
+    start = raw.find(signature)
+    if start < 0:
+        raise SystemExit("not a PNG (signature not found)")
+    # Some foldable devices prefix screencap output with an ASCII warning;
+    # decode from wherever the signature actually starts.
+    pos = start + len(signature)
     width = height = bit_depth = color_type = interlace = None
     idat = bytearray()
     palette = []

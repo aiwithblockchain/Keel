@@ -668,14 +668,95 @@ export function imeInfo() {
   };
 }
 
-export function saveScreenshot(dir, name) {
-  const buf = execFileSync(
-    "adb",
-    ["-s", SERIAL, "exec-out", "screencap", "-p"],
-    { maxBuffer: 128 * 1024 * 1024, timeout: 20000, killSignal: "SIGKILL" },
-  );
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Run `screencap` as raw bytes; never decode stdout as text. */
+function runScreencap(args) {
+  try {
+    const buf = execFileSync(
+      "adb",
+      ["-s", SERIAL, "exec-out", "screencap", ...args],
+      {
+        maxBuffer: 128 * 1024 * 1024,
+        timeout: 20000,
+        killSignal: "SIGKILL",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    return {
+      buf: Buffer.isBuffer(buf) ? buf : Buffer.from(buf),
+      args,
+      code: 0,
+      error: null,
+    };
+  } catch (error) {
+    const buf = Buffer.isBuffer(error?.stdout)
+      ? error.stdout
+      : Buffer.from(error?.stdout ?? "");
+    return { buf, args, code: error?.status ?? null, error };
+  }
+}
+
+/** One-line, printable digest of a screencap payload for error messages. */
+function describeBuf(buf) {
+  const head = buf
+    .subarray(0, 200)
+    .toString("latin1")
+    .replaceAll(/[^\x20-\x7e\n\r\t]/g, ".");
+  return `len=${buf.length} head=${JSON.stringify(head)}`;
+}
+
+let lastScreenshotError = null;
+
+/** Last screenshot failure from a best-effort save (null after a success). */
+export function screenshotError() {
+  return lastScreenshotError;
+}
+
+/**
+ * Save a screenshot. Best-effort by default: capture/write errors are recorded
+ * and `null` is returned instead of throwing, so FLAG_SECURE lock screens do
+ * not fail an otherwise passing scenario. Pass `{ strict: true }` to throw.
+ */
+export function saveScreenshot(dir, name, opts = {}) {
+  const strict = opts.strict === true;
+  // Foldables expose several displays; plain `screencap -p` can emit an ASCII
+  // warning before the PNG. Ask for display 0 first, then fall back once, and
+  // in both cases trim any prefix before the PNG signature.
+  let attempt = runScreencap(["-p", "-d", "0"]);
+  let buf = attempt.buf;
+  let source = "screencap -p -d 0";
+  let at = buf.indexOf(PNG_SIG);
+  if (at < 0) {
+    attempt = runScreencap(["-p"]);
+    buf = attempt.buf;
+    source = "screencap -p";
+    at = buf.indexOf(PNG_SIG);
+  }
+  if (at < 0) {
+    const error = attempt.error;
+    const detail = error
+      ? `exit=${attempt.code ?? "?"}, signal=${error.signal ?? "-"}: ${error.message}`
+      : `exit=${attempt.code ?? 0}`;
+    const message =
+      `screencap produced no PNG via ${source} (${detail}); ` +
+      `payload ${describeBuf(buf)}`;
+    lastScreenshotError = message;
+    if (strict) throw new Error(message);
+    return null;
+  }
+  if (at > 0) buf = buf.subarray(at);
+
   const path = join(dir, name);
-  writeFileSync(path, buf);
+  try {
+    writeFileSync(path, buf);
+  } catch (error) {
+    const message = `screencap write failed (${path}): ${error?.message || error}`;
+    lastScreenshotError = message;
+    if (strict) throw new Error(message);
+    return null;
+  }
+  lastScreenshotError = null;
   return path;
 }
 
@@ -766,6 +847,9 @@ export async function runScenario(name, fn) {
     summary.error = error?.stack || String(error);
   } finally {
     summary.finishedAt = new Date().toISOString();
+    // Carry a best-effort screenshot failure into the summary so a passing
+    // scenario never hides why the PNG is stale or missing.
+    if (lastScreenshotError) summary.screenshotError ??= lastScreenshotError;
     let writeError = null;
     try {
       saveJson(dir, "summary.json", summary);

@@ -48,7 +48,9 @@ await runScenario("05-flag-secure", async ({ dir, summary, step }) => {
     let luma = null;
     let png = null;
     try {
-      png = saveScreenshot(dir, `resume-${String(i).padStart(2, "0")}.png`);
+      png = saveScreenshot(dir, `resume-${String(i).padStart(2, "0")}.png`, {
+        strict: true,
+      });
       luma = lumaOf(png);
     } catch (error) {
       luma = { error: String(error) };
@@ -117,7 +119,7 @@ await runScenario("05-flag-secure", async ({ dir, summary, step }) => {
   await sleep(1200);
   const afterUnlock = secureWindowInfo();
   const afterUi = await uiState(conn);
-  const afterPng = saveScreenshot(dir, "after-unlock.png");
+  const afterPng = saveScreenshot(dir, "after-unlock.png", { strict: true });
   const afterLuma = lumaOf(afterPng);
 
   step(
