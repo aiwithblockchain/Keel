@@ -59,15 +59,18 @@ xcrun simctl launch booted com.keel.app
 client/ios/scripts/ios-ui-test.sh
 ```
 
-脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到默认的 iPhone 18 Pro 模拟器（可用 `KEEL_SIM_DEVICE` 覆盖），运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。等价的完整命令：
+脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。等价的完整命令（`SIM_UDID` 按上述规则解析）：
 
 ```bash
-xcrun simctl boot "iPhone 18 Pro"
-xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
+SIM_UDID=...  # 解析出的目标设备 UDID
+npm run tauri:ios:debug
+xcrun simctl boot "$SIM_UDID"   # 已开机则跳过
+xcrun simctl bootstatus "$SIM_UDID" -b
+xcrun simctl install "$SIM_UDID" src-tauri/gen/apple/build/arm64-sim/Keel.app
 (cd tests/ui && xcodegen generate)
 xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
   -scheme KeelUITests \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
+  -destination "id=$SIM_UDID"
 ```
 
 启动页、Info.plist（强制 Dark）与 WebView 首帧背景统一为 `#0B1220`；改色时同步 `LaunchScreen.storyboard`、`tauri.conf.json` 的 `backgroundColor` 与 `index.html` 的兜底背景。
