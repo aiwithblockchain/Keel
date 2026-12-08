@@ -35,6 +35,10 @@ impl AndroidPlatform {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
 
+    pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+    }
+
     pub fn dispatch(&self, event: LifecycleEvent) {
         let sink = match self.sink.lock() {
             Ok(slot) => slot.clone(),

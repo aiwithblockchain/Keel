@@ -165,14 +165,20 @@ object KeelPlatform {
     @JvmStatic
     fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
+    /**
+     * Deletes the AndroidKeyStore entry that wraps the MWK. Returns false when
+     * the entry could not be removed, so callers can fail closed instead of
+     * trusting a credential that still exists.
+     */
     @JvmStatic
-    fun deleteKey() {
-        try {
+    fun deleteKey(): Boolean {
+        return try {
             val store = KeyStore.getInstance("AndroidKeyStore")
             store.load(null)
             store.deleteEntry(KEY_ALIAS)
+            !store.containsAlias(KEY_ALIAS)
         } catch (_: Throwable) {
-            // Nothing to delete, or the keystore is unavailable.
+            false
         }
     }
 

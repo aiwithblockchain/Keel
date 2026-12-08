@@ -160,6 +160,18 @@ fn wipe_keystore_file(path: &Path) -> bool {
     }
 }
 
+/// Revokes every credential a duress wipe must destroy: the keystore file and
+/// the OS keychain key. Both are attempted even if the other fails, and the
+/// result is false when either credential could survive.
+fn wipe_duress_credentials(
+    path: &Path,
+    delete_biometric_key: impl FnOnce() -> Result<(), PlatformError>,
+) -> bool {
+    let file_gone = wipe_keystore_file(path);
+    let key_gone = delete_biometric_key().is_ok();
+    file_gone && key_gone
+}
+
 enum LoadedVault {
     Unloaded,
     Absent,
@@ -184,9 +196,9 @@ struct CoreInner {
     create: Mutex<()>,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
-    /// Set when a duress wipe could not remove the keystore file. Unlock stays
-    /// closed for this process so a failed wipe never falls back to the
-    /// normal password.
+    /// Set when a duress wipe could not revoke the keystore file or the
+    /// biometric key. Unlock stays closed for this process so a failed wipe
+    /// never falls back to the normal password.
     wipe_failed: AtomicBool,
     /// Soft lock requires `vault_unlock_biometric`, which is not wired yet;
     /// until it is, firing `soft-locked` would trap the UI behind a gate it
@@ -544,9 +556,10 @@ impl CoreInner {
                 }
                 self.clear_preview();
                 self.set_locked_secure(false);
-                if !wipe_keystore_file(&path) {
-                    // Fail closed: a wipe that leaves a loadable keystore behind
-                    // must never fall back to the normal password.
+                if !wipe_duress_credentials(&path, || self.platform.delete_biometric_key()) {
+                    // Fail closed: a wipe that leaves a loadable keystore or a
+                    // usable biometric key behind must never fall back to the
+                    // normal password.
                     self.wipe_failed.store(true, Ordering::SeqCst);
                     return Err(error::internal());
                 }
@@ -788,6 +801,101 @@ mod tests {
         assert!(wipe_keystore_file(&path));
         assert!(!path.exists());
         assert!(wipe_keystore_file(&path));
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("keel-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn duress_wipe_deletes_biometric_key() {
+        let dir = temp_dir("duress-key");
+        let path = dir.join(KEYSTORE_FILE);
+        std::fs::write(&path, b"keystore").unwrap();
+        let mut calls = 0;
+        assert!(wipe_duress_credentials(&path, || {
+            calls += 1;
+            Ok(())
+        }));
+        assert_eq!(calls, 1);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_fails_closed_when_key_deletion_fails() {
+        use keel_platform::PlatformErrorCode;
+
+        let dir = temp_dir("duress-key-fail");
+        let path = dir.join(KEYSTORE_FILE);
+        std::fs::write(&path, b"keystore").unwrap();
+        assert!(!wipe_duress_credentials(&path, || {
+            Err(PlatformError::new(PlatformErrorCode::Internal))
+        }));
+        assert!(!path.exists(), "the file must still be wiped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_still_revokes_key_when_file_wipe_fails() {
+        let dir = temp_dir("duress-file-fail");
+        let mut calls = 0;
+        assert!(!wipe_duress_credentials(&dir, || {
+            calls += 1;
+            Ok(())
+        }));
+        assert_eq!(calls, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_core(data_dir: PathBuf) -> CoreInner {
+        CoreInner {
+            platform: Arc::new(AndroidPlatform::new()),
+            data_dir: Ok(data_dir),
+            app: OnceLock::new(),
+            vault: Mutex::new(LoadedVault::Unloaded),
+            preview: Mutex::new(None),
+            secure: AtomicBool::new(false),
+            preview_secure: AtomicBool::new(false),
+            locked_secure: AtomicBool::new(false),
+            create: Mutex::new(()),
+            background_at_ms: Mutex::new(None),
+            soft_locked: AtomicBool::new(false),
+            wipe_failed: AtomicBool::new(false),
+            soft_lock_enabled: false,
+        }
+    }
+
+    #[test]
+    fn duress_unlock_fails_closed_when_the_key_cannot_be_deleted() {
+        const PASSWORD: &str = "password123";
+        const DURESS: &str = "duress12345";
+        let dir = temp_dir("duress-unlock");
+        let mnemonic = Mnemonic::parse(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        assert!(vault.enable_duress(PASSWORD, DURESS).unwrap().is_none());
+        let bytes = vault.to_bytes().unwrap();
+        std::fs::write(dir.join(KEYSTORE_FILE), &bytes).unwrap();
+
+        // The host platform cannot touch AndroidKeyStore, which is exactly the
+        // failure the duress path must treat as a failed wipe.
+        let inner = test_core(dir.clone());
+        let failure = inner.unlock(DURESS).expect_err("key deletion must fail");
+        assert_eq!(failure.code, ErrorCode::Internal);
+        assert!(inner.wipe_failed.load(Ordering::SeqCst));
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        // The normal password must not reopen anything after the wipe.
+        assert_eq!(
+            inner.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

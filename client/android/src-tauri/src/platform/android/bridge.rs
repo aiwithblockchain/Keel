@@ -231,7 +231,16 @@ async fn request(method: &'static str, input: &[u8]) -> Result<Vec<u8>, Platform
 pub fn delete_key() -> Result<(), PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;
-        call_static_void(env, &class, "deleteKey", "()V", &[])
+        let removed = env
+            .call_static_method(&class, "deleteKey", "()Z", &[])
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())?;
+        if removed {
+            Ok(())
+        } else {
+            // The key may still be usable; callers must be able to fail closed.
+            Err(jni_failure())
+        }
     })
 }
 
