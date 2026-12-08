@@ -33,6 +33,30 @@ const LABIOMETRY_TYPE_FACE_ID: isize = 2;
 #[cfg(any(target_os = "ios", test))]
 const LABIOMETRY_TYPE_OPTIC_ID: isize = 4;
 
+/// Keychain service under which the iOS biometric key item is stored.
+///
+/// Centralized so a later naming decision (B1) only touches this constant.
+pub const BIOMETRIC_KEYCHAIN_SERVICE: &str = "com.huaxia.keel.biometric";
+
+/// Maximum byte length accepted for a Keychain service or account name.
+const MAX_KEYCHAIN_NAME_BYTES: usize = 128;
+
+/// `errSecItemNotFound` from Security.framework: a missing item is not an
+/// error for deletion.
+#[cfg(any(target_os = "ios", test))]
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+#[cfg(any(target_os = "ios", test))]
+fn is_item_not_found(code: i32) -> bool {
+    code == ERR_SEC_ITEM_NOT_FOUND
+}
+
+/// Accepts a non-empty UTF-8 name of at most 128 bytes with no control
+/// characters. Used for both the service and the account (`blob_ref`).
+fn is_valid_keychain_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_KEYCHAIN_NAME_BYTES && !name.chars().any(char::is_control)
+}
+
 /// Maps an `NSError.code` returned by `canEvaluatePolicy:error:` (in
 /// `LAErrorDomain`) to a platform status.
 ///
@@ -92,10 +116,56 @@ mod ios_biometrics {
     }
 }
 
+/// Keychain deletion primitive backed by Security.framework.
+///
+/// A generic-password item is addressed by class + service + account; the
+/// creation-time attributes (`WhenUnlockedThisDeviceOnly`,
+/// `biometryCurrentSet`) are not part of the delete query, and no
+/// synchronizable attribute is added.
+#[cfg(target_os = "ios")]
+mod ios_keychain {
+    use keel_platform::{PlatformError, PlatformErrorCode};
+    use security_framework::passwords::delete_generic_password;
+
+    use super::is_item_not_found;
+
+    pub(super) fn delete_item(service: &str, account: &str) -> Result<(), PlatformError> {
+        match delete_generic_password(service, account) {
+            Ok(()) => Ok(()),
+            // Deleting an item that does not exist is a successful delete.
+            Err(error) if is_item_not_found(error.code()) => Ok(()),
+            Err(_) => Err(PlatformError::new(PlatformErrorCode::Internal)),
+        }
+    }
+}
+
 /// iOS platform shell.
 #[derive(Default)]
 pub struct IosPlatform {
     lifecycle_sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
+}
+
+impl IosPlatform {
+    /// Deletes the biometric key item for `account` (the core's `blob_ref`)
+    /// under `service`, normally [`BIOMETRIC_KEYCHAIN_SERVICE`].
+    ///
+    /// The iOS shell calls this from `IosSessionEnv::delete_biometric`. A
+    /// missing item counts as success; any other OSStatus becomes a
+    /// `PlatformError` so the shell maps it to `false` (fail closed). Invalid
+    /// names are rejected before Keychain is touched.
+    pub fn delete_keychain_item(&self, service: &str, account: &str) -> Result<(), PlatformError> {
+        if !is_valid_keychain_name(service) || !is_valid_keychain_name(account) {
+            return Err(PlatformError::new(PlatformErrorCode::Internal));
+        }
+        #[cfg(target_os = "ios")]
+        {
+            ios_keychain::delete_item(service, account)
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        }
+    }
 }
 
 #[async_trait]
@@ -158,10 +228,13 @@ impl AppLifecycle for IosPlatform {
 
 #[cfg(test)]
 mod tests {
-    use super::{IosPlatform, is_strong_biometry_type, map_la_error_code};
+    use super::{
+        BIOMETRIC_KEYCHAIN_SERVICE, IosPlatform, MAX_KEYCHAIN_NAME_BYTES, is_item_not_found,
+        is_strong_biometry_type, is_valid_keychain_name, map_la_error_code,
+    };
     use keel_platform::{
-        AppLifecycle, BioStatus, BiometricVault, PushPermission, PushRegistrar, PushStatus,
-        SecureScreen,
+        AppLifecycle, BioStatus, BiometricVault, PlatformErrorCode, PushPermission, PushRegistrar,
+        PushStatus, SecureScreen,
     };
 
     #[test]
@@ -205,6 +278,68 @@ mod tests {
                 "type {raw} should not be strong"
             );
         }
+    }
+
+    #[test]
+    fn item_not_found_counts_as_a_successful_delete() {
+        assert!(is_item_not_found(-25300));
+        for code in [0, -25299, -25308, 1] {
+            assert!(
+                !is_item_not_found(code),
+                "code {code} is not item-not-found"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_keychain_names() {
+        assert!(is_valid_keychain_name(BIOMETRIC_KEYCHAIN_SERVICE));
+        assert!(is_valid_keychain_name(&"a".repeat(MAX_KEYCHAIN_NAME_BYTES)));
+        assert!(!is_valid_keychain_name(""));
+        assert!(!is_valid_keychain_name(
+            &"a".repeat(MAX_KEYCHAIN_NAME_BYTES + 1)
+        ));
+        assert!(!is_valid_keychain_name("line\nbreak"));
+        assert!(!is_valid_keychain_name("nul\0byte"));
+        assert!(!is_valid_keychain_name("tab\tname"));
+    }
+
+    #[test]
+    fn delete_keychain_item_rejects_bad_input_before_keychain() {
+        let platform = IosPlatform::default();
+        for (service, account) in [
+            ("", "acct"),
+            ("svc", ""),
+            ("bad\nservice", "acct"),
+            ("svc", "bad\naccount"),
+        ] {
+            assert_eq!(
+                platform
+                    .delete_keychain_item(service, account)
+                    .map_err(|error| error.code()),
+                Err(PlatformErrorCode::Internal),
+                "input ({service:?}, {account:?}) should be rejected"
+            );
+        }
+        let too_long = "a".repeat(MAX_KEYCHAIN_NAME_BYTES + 1);
+        assert_eq!(
+            platform
+                .delete_keychain_item("svc", &too_long)
+                .map_err(|error| error.code()),
+            Err(PlatformErrorCode::Internal)
+        );
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn delete_keychain_item_is_stubbed_off_ios() {
+        let platform = IosPlatform::default();
+        assert_eq!(
+            platform
+                .delete_keychain_item(BIOMETRIC_KEYCHAIN_SERVICE, "blob-ref")
+                .map_err(|error| error.code()),
+            Err(PlatformErrorCode::NotConfigured)
+        );
     }
 
     #[test]
