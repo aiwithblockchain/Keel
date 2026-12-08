@@ -43,6 +43,11 @@ const AAD_DURESS: &[u8] = b"duress";
 const ALG_KDF: &str = "argon2id";
 const ALG_AEAD: &str = "xchacha20poly1305";
 const BIO_ALG_OS_KEYCHAIN: &str = "os-keychain";
+/// Bound for the opaque platform credential reference stored in the keystore.
+const BIO_REF_MAX: usize = 128;
+/// Bound for the OS-wrapped MWK ciphertext. Android uses 61 bytes
+/// (`0x01 || iv12 || ct48`); the extra headroom covers other platforms.
+const BIO_BLOB_MAX: usize = 256;
 
 /// Errors returned by keystore operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +59,10 @@ pub enum KeystoreError {
     WeakPassword,
     /// The supplied password does not open the keystore.
     WrongPassword,
+    /// The vault has no biometric wrap to unlock with.
+    BiometricNotEnabled,
+    /// Biometric unlock cannot be enabled while the duress password is set.
+    DuressEnabled,
     /// The duress password must differ from the normal password.
     DuressSameAsPassword,
     /// The vault was destroyed by a duress unlock or an explicit wipe.
@@ -84,6 +93,8 @@ impl fmt::Display for KeystoreError {
             Self::InvalidInput => f.write_str("invalid keystore input"),
             Self::WeakPassword => f.write_str("password is too short"),
             Self::WrongPassword => f.write_str("password does not match"),
+            Self::BiometricNotEnabled => f.write_str("biometric unlock is not enabled"),
+            Self::DuressEnabled => f.write_str("duress password is enabled"),
             Self::DuressSameAsPassword => {
                 f.write_str("duress password must differ from the password")
             }
@@ -132,6 +143,15 @@ pub enum UnlockOutcome {
     InvalidPassword,
 }
 
+/// Result of an unlock attempt that supplies an OS-unwrapped MWK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BiometricUnlockOutcome {
+    /// The MWK opened this vault's payload.
+    Unlocked,
+    /// The MWK belongs to another vault, or the payload forbids biometric unlock.
+    InvalidBiometric,
+}
+
 #[derive(Serialize, Deserialize)]
 struct KeystoreFile {
     v: u64,
@@ -175,10 +195,14 @@ struct Wrap {
     ct: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct BioWrap {
     alg: String,
     blob_ref: String,
+    /// Opaque OS-wrapped MWK ciphertext. Older v1 files omitted it; an empty
+    /// value loads as "no biometric wrap" and is dropped on the next persist.
+    #[serde(default, with = "serde_bytes")]
+    blob: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -295,26 +319,27 @@ impl Vault {
             return Err(KeystoreError::Corrupt);
         }
 
-        let payload = open(version, &mwk[..], self.sealed_payload()?, AAD_PAYLOAD)
-            .map_err(|_| KeystoreError::Corrupt)?;
-        let payload: PayloadPlain =
-            ciborium::de::from_reader(payload.as_slice()).map_err(|_| KeystoreError::Corrupt)?;
+        let payload = self.decrypt_payload(&mwk)?;
+        self.unlocked = Some(self.unlocked_from_payload(payload)?);
+        Ok(UnlockOutcome::Unlocked)
+    }
+
+    /// Builds the unlocked session state from an authenticated payload.
+    fn unlocked_from_payload(&self, payload: PayloadPlain) -> Result<Unlocked, KeystoreError> {
         if payload.lsk.len() != LSK_LEN {
             return Err(KeystoreError::Corrupt);
         }
-
         let mnemonic = Mnemonic::from_entropy(&payload.entropy)?;
         let comm = keys::comm_key(&mnemonic)?;
 
         let mut lsk = Zeroizing::new([0u8; LSK_LEN]);
         lsk.copy_from_slice(&payload.lsk);
 
-        self.unlocked = Some(Unlocked {
+        Ok(Unlocked {
             lsk,
             comm,
             duress_enabled: payload.duress_enabled,
-        });
-        Ok(UnlockOutcome::Unlocked)
+        })
     }
 
     /// Drops all unlocked secrets and zeroizes them.
@@ -347,7 +372,122 @@ impl Vault {
     /// delete the OS keychain entry. Returns `None` when no biometric wrap is
     /// present.
     pub fn take_biometric_blob(&mut self) -> Option<String> {
-        self.keystore.bio.take().map(|bio| bio.blob_ref)
+        self.keystore.bio.take().map(|bio| bio.blob_ref.clone())
+    }
+
+    /// The stored platform credential reference, if biometric unlock is enabled.
+    pub fn biometric_ref(&self) -> Option<&str> {
+        self.keystore.bio.as_ref().map(|bio| bio.blob_ref.as_str())
+    }
+
+    /// The stored OS-wrapped MWK ciphertext, if biometric unlock is enabled.
+    pub fn biometric_blob(&self) -> Option<&[u8]> {
+        self.keystore.bio.as_ref().map(|bio| bio.blob.as_slice())
+    }
+
+    /// Whether the keystore file contains a usable biometric wrap.
+    ///
+    /// This is a file fact, not a claim that biometrics are available right now.
+    pub fn has_biometric(&self) -> bool {
+        self.keystore.bio.is_some()
+    }
+
+    /// Unlocks the vault with the OS-unwrapped MWK for a biometric enrollment.
+    ///
+    /// Only a wrong MWK (payload AEAD failure, wrong length, or a payload that
+    /// forbids biometric unlock) returns [`BiometricUnlockOutcome::InvalidBiometric`];
+    /// structural corruption returns an error and must not trigger removal of
+    /// the biometric wrap. Password slots are never touched.
+    pub fn unlock_with_mwk(&mut self, mwk: &[u8]) -> Result<BiometricUnlockOutcome, KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        if self.keystore.bio.is_none() {
+            return Err(KeystoreError::BiometricNotEnabled);
+        }
+        self.unlocked = None;
+        if mwk.len() != MWK_LEN {
+            return Ok(BiometricUnlockOutcome::InvalidBiometric);
+        }
+
+        let payload_bytes = match open(
+            self.keystore.v as u8,
+            mwk,
+            self.sealed_payload()?,
+            AAD_PAYLOAD,
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(BiometricUnlockOutcome::InvalidBiometric),
+        };
+        let payload: PayloadPlain = ciborium::de::from_reader(payload_bytes.as_slice())
+            .map_err(|_| KeystoreError::Corrupt)?;
+        if payload.duress_enabled {
+            return Ok(BiometricUnlockOutcome::InvalidBiometric);
+        }
+
+        self.unlocked = Some(self.unlocked_from_payload(payload)?);
+        Ok(BiometricUnlockOutcome::Unlocked)
+    }
+
+    /// Returns the MWK for an OS biometric wrap.
+    ///
+    /// The caller must pass the returned buffer to the platform and drop it
+    /// immediately; it is never persisted, logged, or handed to JavaScript.
+    pub fn export_mwk_for_biometric(
+        &self,
+        password: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        if self.is_locked() {
+            return Err(KeystoreError::Locked);
+        }
+        if self.has_duress()? {
+            return Err(KeystoreError::DuressEnabled);
+        }
+        let salt = self.salt()?.to_vec();
+        let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
+        let (_index, mwk) = self.open_password_slot_indexed(&kek[..])?;
+        Ok(mwk)
+    }
+
+    /// Installs an OS-wrapped MWK produced by [`Self::export_mwk_for_biometric`].
+    ///
+    /// Requires an unlocked vault and no duress password. The write to disk is
+    /// the caller's responsibility (so it can be rolled back atomically).
+    /// Returns the previous reference when replacing an existing wrap.
+    pub fn install_biometric_wrap(
+        &mut self,
+        blob_ref: &str,
+        blob: &[u8],
+    ) -> Result<Option<String>, KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        if self.is_locked() {
+            return Err(KeystoreError::Locked);
+        }
+        if self.has_duress()? {
+            return Err(KeystoreError::DuressEnabled);
+        }
+        validate_biometric_wrap(blob_ref, blob)?;
+        let old = self.keystore.bio.replace(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: blob_ref.to_string(),
+            blob: blob.to_vec(),
+        });
+        Ok(old.map(|bio| bio.blob_ref.clone()))
+    }
+
+    /// Verifies the normal password without changing state.
+    pub fn verify_password(&self, password: &str) -> Result<(), KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        let salt = self.salt()?.to_vec();
+        let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
+        self.open_password_slot_indexed(&kek[..]).map(|_| ())
     }
 
     /// Test-only hook that installs a biometric wrap without an OS keychain.
@@ -357,10 +497,11 @@ impl Vault {
     /// release build. It exists so tests can exercise duress cleanup of a real
     /// biometric blob.
     #[cfg(feature = "test-hooks")]
-    pub fn set_biometric_blob_for_test(&mut self, blob_ref: &str) {
+    pub fn set_biometric_blob_for_test(&mut self, blob_ref: &str, blob: &[u8]) {
         self.keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
             blob_ref: blob_ref.to_string(),
+            blob: blob.to_vec(),
         });
     }
 
@@ -483,7 +624,7 @@ impl Vault {
         sentinel.zeroize();
         let payload_ct = self.seal_payload(&mwk, &payload_nonce, &payload)?;
 
-        let removed_bio = self.keystore.bio.take().map(|bio| bio.blob_ref);
+        let removed_bio = self.keystore.bio.take().map(|bio| bio.blob_ref.clone());
         self.install_slots(
             &payload_nonce,
             payload_ct,
@@ -620,7 +761,7 @@ impl Vault {
         }
         nonce.zeroize();
 
-        Ok(self.keystore.bio.take().map(|bio| bio.blob_ref))
+        Ok(self.keystore.bio.take().map(|bio| bio.blob_ref.clone()))
     }
 
     fn install_slots(
@@ -669,9 +810,15 @@ impl Vault {
         if bytes.is_empty() || bytes.len() > MAX_KEYSTORE_BYTES {
             return Err(KeystoreError::InvalidInput);
         }
-        let keystore: KeystoreFile =
+        let mut keystore: KeystoreFile =
             ciborium::de::from_reader(bytes).map_err(|_| KeystoreError::Corrupt)?;
         validate_structure(&keystore)?;
+        // Older v1 files carried a reference but no wrapped blob. Without the
+        // blob the wrap cannot unlock anything, so it loads as "not enabled"
+        // and is dropped on the next successful persist.
+        if keystore.bio.as_ref().is_some_and(|bio| bio.blob.is_empty()) {
+            keystore.bio = None;
+        }
         Ok(Self {
             keystore,
             unlocked: None,
@@ -910,6 +1057,17 @@ fn validate_password(password: &str) -> Result<(), KeystoreError> {
     Ok(())
 }
 
+fn validate_biometric_wrap(blob_ref: &str, blob: &[u8]) -> Result<(), KeystoreError> {
+    if blob_ref.is_empty() || blob_ref.len() > BIO_REF_MAX || blob_ref.chars().any(char::is_control)
+    {
+        return Err(KeystoreError::InvalidInput);
+    }
+    if blob.is_empty() || blob.len() > BIO_BLOB_MAX {
+        return Err(KeystoreError::InvalidInput);
+    }
+    Ok(())
+}
+
 fn hex_encode(bytes: &[u8]) -> Zeroizing<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
@@ -938,10 +1096,17 @@ fn validate_structure(keystore: &KeystoreFile) -> Result<(), KeystoreError> {
     if keystore.payload.alg != ALG_AEAD || keystore.payload.nonce.len() != NONCE_LEN {
         return Err(KeystoreError::Corrupt);
     }
-    if let Some(bio) = &keystore.bio
-        && (bio.alg != BIO_ALG_OS_KEYCHAIN || bio.blob_ref.is_empty())
-    {
-        return Err(KeystoreError::Corrupt);
+    if let Some(bio) = &keystore.bio {
+        if bio.alg != BIO_ALG_OS_KEYCHAIN
+            || bio.blob_ref.is_empty()
+            || bio.blob_ref.len() > BIO_REF_MAX
+            || bio.blob_ref.chars().any(char::is_control)
+        {
+            return Err(KeystoreError::Corrupt);
+        }
+        if bio.blob.len() > BIO_BLOB_MAX {
+            return Err(KeystoreError::Corrupt);
+        }
     }
     if keystore.wraps.iter().any(|wrap| wrap.id.is_some()) {
         return Err(KeystoreError::LegacyKeystore);
@@ -1473,6 +1638,7 @@ mod tests {
         fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
         assert_zeroize_on_drop::<Material>();
         assert_zeroize_on_drop::<PayloadPlain>();
+        assert_zeroize_on_drop::<BioWrap>();
     }
 
     #[test]
@@ -1482,6 +1648,7 @@ mod tests {
         vault.keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
             blob_ref: "keychain-item".to_string(),
+            blob: vec![7u8; 61],
         });
         let bytes = vault.to_bytes().expect("bytes");
         let mut restored = Vault::from_bytes(&bytes).expect("parse");
@@ -1501,6 +1668,7 @@ mod tests {
         keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
             blob_ref: String::new(),
+            blob: vec![7u8; 61],
         });
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(&keystore, &mut bytes).expect("encode");
@@ -1518,6 +1686,7 @@ mod tests {
         keystore.bio = Some(BioWrap {
             alg: "plaintext".to_string(),
             blob_ref: "keychain-item".to_string(),
+            blob: vec![7u8; 61],
         });
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(&keystore, &mut bytes).expect("encode");
@@ -1950,6 +2119,7 @@ mod tests {
         vault.keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
             blob_ref: "bio-ref".to_string(),
+            blob: vec![7u8; 61],
         });
 
         let removed = vault
@@ -1972,11 +2142,286 @@ mod tests {
         vault.keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
             blob_ref: "bio-ref".to_string(),
+            blob: vec![7u8; 61],
         });
 
         assert_eq!(vault.take_biometric_blob().as_deref(), Some("bio-ref"));
         assert!(vault.keystore.bio.is_none());
         assert!(vault.take_biometric_blob().is_none());
+    }
+
+    fn bio_vault() -> Vault {
+        Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create")
+    }
+
+    #[test]
+    fn biometric_wrap_round_trips_through_the_file() {
+        let mut vault = bio_vault();
+        vault
+            .install_biometric_wrap("keel.mwk.v1", &[9u8; 61])
+            .expect("install");
+
+        let bytes = vault.to_bytes().expect("bytes");
+        let restored = Vault::from_bytes(&bytes).expect("parse");
+        assert!(restored.has_biometric());
+        assert_eq!(restored.biometric_ref(), Some("keel.mwk.v1"));
+        assert_eq!(restored.biometric_blob(), Some(&[9u8; 61][..]));
+        assert!(restored.is_locked());
+    }
+
+    #[test]
+    fn biometric_unlock_opens_the_same_vault() {
+        let mut vault = bio_vault();
+        let address = vault.address().expect("address");
+        let mwk = vault.export_mwk_for_biometric(PASSWORD).expect("mwk");
+        vault
+            .install_biometric_wrap("ref", &[9u8; 61])
+            .expect("install");
+        vault.lock();
+
+        assert_eq!(
+            vault.unlock_with_mwk(&mwk[..]).expect("unlock"),
+            BiometricUnlockOutcome::Unlocked
+        );
+        assert_eq!(vault.address().expect("address"), address);
+    }
+
+    #[test]
+    fn biometric_unlock_rejects_a_foreign_or_short_mwk() {
+        let mut vault = bio_vault();
+        vault
+            .install_biometric_wrap("ref", &[9u8; 61])
+            .expect("install");
+        vault.lock();
+
+        assert_eq!(
+            vault
+                .unlock_with_mwk(&[0xAA; MWK_LEN])
+                .expect("foreign mwk"),
+            BiometricUnlockOutcome::InvalidBiometric
+        );
+        assert!(vault.is_locked());
+        assert_eq!(
+            vault.unlock_with_mwk(&[0u8; 3]).expect("short mwk"),
+            BiometricUnlockOutcome::InvalidBiometric
+        );
+        assert!(vault.is_locked());
+    }
+
+    #[test]
+    fn biometric_unlock_requires_an_enabled_wrap() {
+        let mut vault = bio_vault();
+        assert_eq!(
+            vault.unlock_with_mwk(&[0u8; MWK_LEN]).unwrap_err(),
+            KeystoreError::BiometricNotEnabled
+        );
+    }
+
+    #[test]
+    fn biometric_unlock_leaves_the_file_unchanged() {
+        let mut vault = bio_vault();
+        let mwk = vault.export_mwk_for_biometric(PASSWORD).expect("mwk");
+        vault
+            .install_biometric_wrap("ref", &[9u8; 61])
+            .expect("install");
+        let before = vault.to_bytes().expect("bytes");
+        vault.lock();
+
+        assert_eq!(
+            vault.unlock_with_mwk(&mwk[..]).expect("unlock"),
+            BiometricUnlockOutcome::Unlocked
+        );
+        assert_eq!(vault.to_bytes().expect("bytes"), before);
+    }
+
+    #[test]
+    fn duress_blocks_biometric_enrollment() {
+        let mut vault = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
+            .expect("create");
+
+        assert_eq!(
+            vault.export_mwk_for_biometric(PASSWORD).unwrap_err(),
+            KeystoreError::DuressEnabled
+        );
+        assert_eq!(
+            vault.install_biometric_wrap("ref", &[9u8; 61]).unwrap_err(),
+            KeystoreError::DuressEnabled
+        );
+    }
+
+    #[test]
+    fn biometric_unlock_refuses_a_duress_payload() {
+        let mut vault = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
+            .expect("create");
+        let salt = vault.salt().expect("salt").to_vec();
+        let kek = derive_kek(PASSWORD, &salt, &vault.keystore.kdf).expect("kek");
+        let (_index, mwk) = vault.open_password_slot_indexed(&kek[..]).expect("mwk");
+        // Force the impossible combination the loader must still reject.
+        vault.keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "ref".to_string(),
+            blob: vec![9u8; 61],
+        });
+
+        assert_eq!(
+            vault.unlock_with_mwk(&mwk[..]).expect("unlock"),
+            BiometricUnlockOutcome::InvalidBiometric
+        );
+        assert!(vault.is_locked());
+    }
+
+    #[test]
+    fn biometric_install_requires_an_unlocked_vault() {
+        let vault = bio_vault();
+        let bytes = vault.to_bytes().expect("bytes");
+        let mut locked = Vault::from_bytes(&bytes).expect("parse");
+
+        assert_eq!(
+            locked
+                .install_biometric_wrap("ref", &[9u8; 61])
+                .unwrap_err(),
+            KeystoreError::Locked
+        );
+        assert_eq!(
+            locked.export_mwk_for_biometric(PASSWORD).unwrap_err(),
+            KeystoreError::Locked
+        );
+    }
+
+    #[test]
+    fn biometric_wrap_validation_rejects_bad_shapes() {
+        let mut vault = bio_vault();
+        assert_eq!(
+            vault.install_biometric_wrap("", &[9u8; 61]).unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+        assert_eq!(
+            vault.install_biometric_wrap("ref", &[]).unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+        assert_eq!(
+            vault
+                .install_biometric_wrap(&"r".repeat(BIO_REF_MAX + 1), &[9u8; 61])
+                .unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+        assert_eq!(
+            vault
+                .install_biometric_wrap("ref", &[9u8; BIO_BLOB_MAX + 1])
+                .unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+        assert_eq!(
+            vault
+                .install_biometric_wrap("re\nf", &[9u8; 61])
+                .unwrap_err(),
+            KeystoreError::InvalidInput
+        );
+    }
+
+    #[test]
+    fn biometric_verify_password_reports_wrong_password() {
+        let vault = bio_vault();
+        assert_eq!(
+            vault.verify_password("definitely not it").unwrap_err(),
+            KeystoreError::WrongPassword
+        );
+        assert_eq!(vault.verify_password(PASSWORD), Ok(()));
+    }
+
+    #[test]
+    fn legacy_bio_without_blob_loads_as_disabled() {
+        let vault = bio_vault();
+        let mut keystore = vault.keystore;
+        keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "legacy-ref".to_string(),
+            blob: Vec::new(),
+        });
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&keystore, &mut bytes).expect("encode");
+
+        let restored = Vault::from_bytes(&bytes).expect("parse");
+        assert!(!restored.has_biometric());
+        assert!(restored.biometric_ref().is_none());
+    }
+
+    #[test]
+    fn legacy_bio_without_the_blob_field_loads_as_disabled() {
+        let vault = bio_vault();
+        let mut keystore = vault.keystore;
+        keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "legacy-ref".to_string(),
+            blob: vec![9u8; 61],
+        });
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&keystore, &mut bytes).expect("encode");
+
+        let mut value: ciborium::Value =
+            ciborium::de::from_reader(bytes.as_slice()).expect("value");
+        if let ciborium::Value::Map(entries) = &mut value {
+            for (key, entry) in entries.iter_mut() {
+                if matches!(key, ciborium::Value::Text(name) if name == "bio")
+                    && let ciborium::Value::Map(bio) = entry
+                {
+                    bio.retain(
+                        |(key, _)| !matches!(key, ciborium::Value::Text(name) if name == "blob"),
+                    );
+                }
+            }
+        }
+        let mut stripped = Vec::new();
+        ciborium::ser::into_writer(&value, &mut stripped).expect("encode");
+
+        let restored = Vault::from_bytes(&stripped).expect("parse");
+        assert!(!restored.has_biometric());
+    }
+
+    #[test]
+    fn oversized_bio_blob_is_corrupt() {
+        let vault = bio_vault();
+        let mut keystore = vault.keystore;
+        keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: "ref".to_string(),
+            blob: vec![9u8; BIO_BLOB_MAX + 1],
+        });
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&keystore, &mut bytes).expect("encode");
+
+        assert_eq!(
+            Vault::from_bytes(&bytes).unwrap_err(),
+            KeystoreError::Corrupt
+        );
+    }
+
+    #[test]
+    fn corrupt_payload_is_not_reported_as_invalid_biometric() {
+        let mut vault = bio_vault();
+        let mwk = vault.export_mwk_for_biometric(PASSWORD).expect("mwk");
+        vault
+            .install_biometric_wrap("ref", &[9u8; 61])
+            .expect("install");
+
+        // Valid AEAD under the right MWK, invalid CBOR inside.
+        let nonce = [0x0Bu8; NONCE_LEN];
+        vault.keystore.payload.nonce = nonce.to_vec();
+        vault.keystore.payload.ct = seal(
+            KEYSTORE_VERSION as u8,
+            &mwk[..],
+            &nonce,
+            b"not cbor",
+            AAD_PAYLOAD,
+        )
+        .expect("seal");
+        vault.lock();
+
+        assert_eq!(
+            vault.unlock_with_mwk(&mwk[..]).unwrap_err(),
+            KeystoreError::Corrupt
+        );
+        assert!(vault.keystore.bio.is_some());
     }
 
     #[test]

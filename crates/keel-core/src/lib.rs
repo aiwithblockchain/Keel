@@ -11,7 +11,7 @@ pub mod mnemonic;
 pub use address::{AddressError, DecodedAddress};
 pub use error::CoreError;
 pub use keys::{DeriveError, KeyPair};
-pub use keystore::{KeystoreError, UnlockOutcome, Vault};
+pub use keystore::{BiometricUnlockOutcome, KeystoreError, UnlockOutcome, Vault};
 pub use mnemonic::{Mnemonic, MnemonicError, classify_recovery_phrase};
 
 #[cfg(test)]
