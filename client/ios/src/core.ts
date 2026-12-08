@@ -1,0 +1,158 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  CoreInitRequest,
+  CoreInitResponse,
+  MnemonicPreviewResponse,
+  UiEventName,
+  UiEventPayloads,
+  VaultAddressResponse,
+  VaultCommitRequest,
+  VaultImportRequest,
+  VaultLockReason,
+  VaultStatus,
+  VaultValidateMnemonicRequest,
+  VaultValidateMnemonicResponse,
+} from "@keel/contracts";
+import type { VaultCoreClient } from "@keel/ui";
+
+/**
+ * The Rust core surface exposed by the iOS shell.
+ *
+ * Only the nine vault commands registered by `src-tauri/src/lib.rs` are
+ * bridged; biometric, push and settings stay unwired until their commands
+ * exist. Command arguments mirror the frozen request DTOs; the Rust side owns
+ * validation and returns `CommandError` payloads on rejection.
+ */
+export interface IosCoreClient extends VaultCoreClient {
+  coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
+  vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
+  vaultCancelPreview(): Promise<void>;
+  vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
+  vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
+  vaultValidateMnemonic(
+    request: VaultValidateMnemonicRequest,
+  ): Promise<VaultValidateMnemonicResponse>;
+  vaultStatus(): Promise<VaultStatus>;
+  vaultUnlock(password: string): Promise<VaultStatus>;
+  vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  /**
+   * Resolves once every UI event listener registered so far has been attached
+   * to the Tauri event bridge. Never rejects.
+   */
+  whenUiEventsReady(): Promise<void>;
+  /** Detaches every UI event listener; used for dev HMR teardown. */
+  dispose(): void;
+}
+
+export function createIosCoreClient(): IosCoreClient {
+  // Every `subscribeUiEvent` starts an async `listen`; `core_init` must wait
+  // for these before the core replays lock events, or the replay is dropped.
+  const pendingUiEventListens: Promise<unknown>[] = [];
+  const teardowns = new Set<() => void>();
+
+  return {
+    subscribeUiEvent<K extends UiEventName>(
+      name: K,
+      handler: (payload: UiEventPayloads[K]) => void,
+    ): () => void {
+      let active = true;
+      let unlisten: UnlistenFn | null = null;
+
+      const pending = listen<UiEventPayloads[K]>(name, (event) => {
+        if (active) {
+          handler(event.payload);
+        }
+      }).then((stop) => {
+        if (active) {
+          unlisten = stop;
+        } else {
+          stop();
+        }
+      });
+      // Keep a rejection handler attached so a failed registration cannot
+      // surface as an unhandled rejection. The original promise stays
+      // rejectable so `whenUiEventsReady` can report the failure.
+      void pending.catch(() => undefined);
+      pendingUiEventListens.push(pending);
+
+      const teardown = () => {
+        active = false;
+        unlisten?.();
+        unlisten = null;
+      };
+      teardowns.add(teardown);
+
+      return () => {
+        teardown();
+        teardowns.delete(teardown);
+      };
+    },
+
+    async whenUiEventsReady(): Promise<void> {
+      const results = await Promise.allSettled(pendingUiEventListens);
+      const failed = results.filter(
+        (result) => result.status === "rejected",
+      ).length;
+      if (failed > 0) {
+        console.warn(
+          `[keel] ${failed} UI event listener(s) failed to register; events emitted during core_init may be lost`,
+        );
+      }
+    },
+
+    dispose() {
+      for (const teardown of teardowns) {
+        teardown();
+      }
+      teardowns.clear();
+    },
+
+    coreInit(request) {
+      return invoke<CoreInitResponse>("core_init", {
+        locale: request.locale,
+        appVersion: request.appVersion,
+      });
+    },
+
+    vaultPreviewMnemonic() {
+      return invoke<MnemonicPreviewResponse>("vault_preview_mnemonic");
+    },
+
+    vaultCancelPreview() {
+      return invoke<void>("vault_cancel_preview");
+    },
+
+    vaultCommit(request) {
+      return invoke<VaultAddressResponse>("vault_commit", {
+        password: request.password,
+        confirm: request.confirm,
+      });
+    },
+
+    vaultImport(request) {
+      return invoke<VaultAddressResponse>("vault_import", {
+        words: request.words,
+        password: request.password,
+      });
+    },
+
+    vaultValidateMnemonic(request) {
+      return invoke<VaultValidateMnemonicResponse>("vault_validate_mnemonic", {
+        words: request.words,
+      });
+    },
+
+    vaultStatus() {
+      return invoke<VaultStatus>("vault_status");
+    },
+
+    vaultUnlock(password) {
+      return invoke<VaultStatus>("vault_unlock", { password });
+    },
+
+    vaultLock(reason) {
+      return invoke<VaultStatus>("vault_lock", { reason });
+    },
+  };
+}
