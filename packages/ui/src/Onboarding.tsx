@@ -166,9 +166,13 @@ export function Onboarding({
       if (toastTimer.current !== null) clearTimeout(toastTimer.current);
       if (clipboardTimer.current !== null) {
         clearTimeout(clipboardTimer.current);
+        if (document.visibilityState === "visible") {
+          const clearing = platform.clearClipboard?.();
+          if (clearing) void clearing.catch(() => undefined);
+        }
       }
     },
-    [],
+    [platform],
   );
 
   function showToast(text: string, failed: boolean) {
@@ -182,10 +186,11 @@ export function Onboarding({
       clearTimeout(clipboardTimer.current);
     }
     clipboardTimer.current = setTimeout(() => {
-      const clipboard = navigator.clipboard;
-      if (clipboard && typeof clipboard.writeText === "function") {
-        void clipboard.writeText("").catch(() => undefined);
+      if (document.visibilityState !== "visible") {
+        return;
       }
+      const clearing = platform.clearClipboard?.();
+      if (clearing) void clearing.catch(() => undefined);
     }, 60_000);
   }
 
@@ -195,15 +200,16 @@ export function Onboarding({
     area.setAttribute("readonly", "");
     area.style.position = "fixed";
     area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
     let copied = false;
     try {
+      document.body.appendChild(area);
+      area.select();
       copied = document.execCommand("copy");
     } catch {
       copied = false;
+    } finally {
+      if (area.parentNode) area.parentNode.removeChild(area);
     }
-    document.body.removeChild(area);
     return copied;
   }
 

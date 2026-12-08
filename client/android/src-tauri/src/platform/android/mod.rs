@@ -38,6 +38,10 @@ impl AndroidPlatform {
         bridge::elapsed_realtime_ms()
     }
 
+    pub fn clear_clipboard(&self) -> Result<(), PlatformError> {
+        bridge::clear_clipboard()
+    }
+
     pub fn dispatch(&self, event: LifecycleEvent) {
         let sink = match self.sink.lock() {
             Ok(slot) => slot.clone(),

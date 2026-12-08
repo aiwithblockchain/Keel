@@ -158,6 +158,19 @@ pub fn set_secure(secure: bool) -> Result<(), PlatformError> {
     })
 }
 
+pub fn clear_clipboard() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_void(
+            env,
+            &class,
+            "clearClipboard",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(&context)],
+        )
+    })
+}
+
 pub async fn wrap(mwk: &[u8]) -> Result<Vec<u8>, PlatformError> {
     request("wrap", mwk).await
 }

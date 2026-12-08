@@ -24,6 +24,7 @@ pub fn run() {
             commands::core_init,
             commands::vault_preview_mnemonic,
             commands::vault_cancel_preview,
+            commands::clipboard_clear,
             commands::vault_validate_mnemonic,
             commands::vault_commit,
             commands::vault_import,

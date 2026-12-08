@@ -32,4 +32,10 @@ export interface PlatformAdapter {
 
   getSafeAreaInsets(): SafeAreaInsets;
   subscribeSafeAreaInsets(listener: (insets: SafeAreaInsets) => void): () => void;
+
+  /**
+   * Best-effort clipboard wipe while the app is in the foreground. Not every
+   * platform can honour it; failures are swallowed by the caller.
+   */
+  clearClipboard?(): Promise<void>;
 }

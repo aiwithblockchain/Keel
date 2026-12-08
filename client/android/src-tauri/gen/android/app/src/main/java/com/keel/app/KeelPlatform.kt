@@ -1,6 +1,8 @@
 package com.keel.app
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -171,6 +173,27 @@ object KeelPlatform {
             store.deleteEntry(KEY_ALIAS)
         } catch (_: Throwable) {
             // Nothing to delete, or the keystore is unavailable.
+        }
+    }
+
+    /**
+     * Best-effort clipboard wipe. Clearing may be refused (no focus, another
+     * app owns the clip); the UI treats this as advisory, so failures stay
+     * inside this method.
+     */
+    @JvmStatic
+    fun clearClipboard(context: Context) {
+        try {
+            val manager =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.clearPrimaryClip()
+            } else {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        } catch (_: Throwable) {
+            // Nothing to clear, or the clipboard is unavailable.
         }
     }
 

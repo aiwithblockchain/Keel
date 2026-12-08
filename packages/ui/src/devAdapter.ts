@@ -120,5 +120,15 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
         insetsListeners.delete(listener);
       };
     },
+    async clearClipboard() {
+      const clipboard = navigator.clipboard;
+      if (clipboard && typeof clipboard.writeText === "function") {
+        try {
+          await clipboard.writeText("");
+        } catch {
+          // Best effort: the browser may refuse scripted clipboard writes.
+        }
+      }
+    },
   };
 }

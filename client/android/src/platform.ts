@@ -1,4 +1,5 @@
 import { exit, onBackButtonPress } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import type {
   AppState,
   NotificationPermission,
@@ -116,6 +117,13 @@ export function createAndroidPlatform(): PlatformAdapter {
     },
     subscribeSafeAreaInsets() {
       return () => undefined;
+    },
+    async clearClipboard() {
+      try {
+        await invoke("clipboard_clear");
+      } catch {
+        // Best effort: the native side may refuse while unfocused.
+      }
     },
   };
 }
