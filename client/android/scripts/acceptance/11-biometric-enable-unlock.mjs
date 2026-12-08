@@ -22,6 +22,8 @@ import {
 
 const EMULATOR = SERIAL.startsWith("emulator-");
 const MANUAL = process.env.KEEL_BIOMETRIC_MANUAL === "1";
+const AUTO_CANCEL = process.env.KEEL_AUTO_CANCEL === "1";
+const SAMSUNG_PROMPT = "com.samsung.android.biometrics.app.setting";
 
 async function waitForPrompt(timeoutMs = 20000) {
   const start = Date.now();
@@ -50,7 +52,98 @@ async function touch() {
   await sleep(30000);
 }
 
-async function cancel() {
+async function waitForSamsungPrompt(timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      if (sh(`dumpsys window windows | grep -m1 ${SAMSUNG_PROMPT}`)) {
+        return true;
+      }
+    } catch {
+      // adb race while the system prompt window is being created.
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+function nodeAttr(tag, name) {
+  const match = tag.match(new RegExp(`${name}="([^"]*)"`));
+  return match?.[1] ?? "";
+}
+
+/** Finds a negative/cancel node and returns its screen-space center. */
+function findCancelButton(xml) {
+  for (const tag of xml.matchAll(/<node\b[^>]*>/g)) {
+    const label = [
+      nodeAttr(tag[0], "text"),
+      nodeAttr(tag[0], "content-desc"),
+      nodeAttr(tag[0], "resource-id"),
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (
+      !/cancel|取消|negative|dismiss|button_negative|button2/.test(label)
+    ) {
+      continue;
+    }
+    const bounds = nodeAttr(tag[0], "bounds").match(
+      /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/,
+    );
+    if (!bounds) continue;
+    return {
+      x: Math.round((Number(bounds[1]) + Number(bounds[3])) / 2),
+      y: Math.round((Number(bounds[2]) + Number(bounds[4])) / 2),
+      label: label.trim(),
+    };
+  }
+  return null;
+}
+
+async function clickCancelFallback() {
+  try {
+    adb("shell", "uiautomator dump /sdcard/keel-cancel.xml");
+    const xml = sh("cat /sdcard/keel-cancel.xml");
+    const button = findCancelButton(xml);
+    if (!button) {
+      log("uiautomator fallback: no negative/cancel button found");
+      return false;
+    }
+    log(`uiautomator fallback: tapping "${button.label}" at ${button.x},${button.y}`);
+    adb("shell", `input tap ${button.x} ${button.y}`);
+    return true;
+  } catch (error) {
+    log(`uiautomator fallback failed: ${error?.message || error}`);
+    return false;
+  }
+}
+
+async function autoCancel(cancelling) {
+  if (!(await waitForSamsungPrompt(10000))) {
+    log(`auto-cancel: ${SAMSUNG_PROMPT} not found; no key sent`);
+    return;
+  }
+  await sleep(1000);
+  log("auto-cancel: sending KEYCODE_BACK");
+  adb("shell", "input keyevent KEYCODE_BACK");
+  const settled = await Promise.race([
+    cancelling.then(
+      () => true,
+      () => true,
+    ),
+    sleep(3000).then(() => false),
+  ]);
+  if (!settled) {
+    log("auto-cancel: no result 3s after BACK; trying negative button");
+    await clickCancelFallback();
+  }
+}
+
+async function cancel(cancelling) {
+  if (AUTO_CANCEL && !EMULATOR) {
+    await autoCancel(cancelling);
+    return;
+  }
   await waitForPrompt();
   if (EMULATOR) {
     adb("shell", "input", "keyevent", "KEYCODE_BACK");
@@ -133,7 +226,7 @@ await runScenario("11-biometric-enable-unlock", async ({ dir, summary, step }) =
 
   const cancelling = invoke(ensured.conn, "vault_unlock_biometric", null, 60000);
   await sleep(2500);
-  await cancel();
+  await cancel(cancelling);
   const cancelled = await cancelling;
   step(
     "cancel maps to BIOMETRIC_CANCELLED",

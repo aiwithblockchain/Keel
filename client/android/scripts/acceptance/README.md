@@ -158,6 +158,6 @@ B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger 
 ## 缺口
 
 - 未自动构建 APK；`run.sh install` 只安装现成产物。
-- B1 已覆盖 11/12/13；lockout、永久 lockout 与指纹增删后的 KEY_INVALIDATED 需人工触摸/改指纹，脚本按 skip 记录。推送、duress 仍未覆盖。
+- B1 已覆盖 11/12/13；lockout、永久 lockout 与指纹增删后的 KEY_INVALIDATED 需人工触摸/改指纹，未完成时 11/12/13 记为失败（skip 不再视为通过）。推送、duress 仍未覆盖。
 - 06 的 Home BACK 默认断言 `exit`：SPA 无 `pushState`，Home 只有一条历史，原生 fallback 走 `canGoBack=false → finishAffinity`；锁屏 BACK 恒断言 `stay`。`KEEL_EXPECT_BACK=record` 可退化为只记录。
 - 09 的“单次收缩”只在 `KEEL_IME_EXPECT_SINGLE_SHRINK=1` 时断言；具体阈值需在真机上按视觉基线校准。
