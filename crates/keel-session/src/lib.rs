@@ -8,6 +8,7 @@
 
 mod store;
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -21,7 +22,7 @@ use keel_contracts::vault::{
     VaultImportRequest, VaultState, VaultStatus, VaultValidateMnemonicRequest,
     VaultValidateMnemonicResponse,
 };
-use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
+use keel_core::{BiometricUnlockOutcome, KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use zeroize::Zeroizing;
 
 pub use store::{FileStore, StoreError};
@@ -54,12 +55,35 @@ enum Loaded {
     Ready(Box<Vault>),
 }
 
+/// MWK handed to the shell between the two enable steps.
+///
+/// Deliberately not `Clone`, never serialized, and zeroized on drop: the shell
+/// passes it to the platform wrap and drops it without retaining a copy.
+pub struct BiometricTicket {
+    mwk: Zeroizing<Vec<u8>>,
+    generation: u64,
+}
+
+impl BiometricTicket {
+    /// Borrows the MWK for the platform wrap. Never log or persist it.
+    pub fn mwk(&self) -> &[u8] {
+        &self.mwk
+    }
+}
+
+impl fmt::Debug for BiometricTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BiometricTicket(<redacted>)")
+    }
+}
+
 /// Vault-side fields of a status response, taken under the vault lock so the
 /// snapshot cannot race a concurrent transition. Platform facts are read only
 /// after the lock is released.
 struct VaultSnapshot {
     state: VaultState,
     duress_enabled: bool,
+    biometric_enabled: bool,
 }
 
 /// Vault operations behind the `vault_*` commands, shared by every shell.
@@ -85,6 +109,16 @@ pub struct VaultSession {
     /// a lock and only reaches bootstrap afterwards is refused, so a queued
     /// create cannot come up unlocked after the app locked.
     lock_generation: AtomicU64,
+    /// Advanced by every vault transition that invalidates an in-flight
+    /// biometric enable or unlock observation. Read and compared only while
+    /// the vault lock is held.
+    state_generation: AtomicU64,
+    /// Serializes biometric state changes across the vault lock: enable
+    /// finish, disable, and self-heal all take it first (lock order
+    /// `bio_ops` -> vault).
+    bio_ops: Mutex<()>,
+    #[cfg(test)]
+    biometric_capture_hook: Mutex<Option<Box<dyn FnOnce(&VaultSession) + Send>>>,
 }
 
 impl VaultSession {
@@ -97,6 +131,10 @@ impl VaultSession {
             preview: Mutex::new(None),
             wipe_failed: AtomicBool::new(false),
             lock_generation: AtomicU64::new(0),
+            state_generation: AtomicU64::new(0),
+            bio_ops: Mutex::new(()),
+            #[cfg(test)]
+            biometric_capture_hook: Mutex::new(None),
         }
     }
 
@@ -120,7 +158,7 @@ impl VaultSession {
         let snapshot = {
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
-            snapshot_from(&slot)
+            self.snapshot_from(&slot)
         };
         Ok(self.status_from(snapshot))
     }
@@ -138,6 +176,7 @@ impl VaultSession {
             strong_biometric: biometric.strong,
             has_pattern: false,
             duress_enabled: snapshot.duress_enabled,
+            biometric_enabled: snapshot.biometric_enabled,
         }
     }
 
@@ -269,6 +308,9 @@ impl VaultSession {
                         vault.wipe();
                     }
                     *slot = Loaded::Absent;
+                    // The transition that makes the vault unloadable also
+                    // invalidates any in-flight biometric enable.
+                    self.state_generation.fetch_add(1, Ordering::SeqCst);
                     removed
                 };
                 self.consume_duress_wipe(removed_bio)?;
@@ -280,18 +322,22 @@ impl VaultSession {
     /// Destroys the remaining duress credentials and fails closed if either
     /// survives. Both are attempted regardless of the other's result.
     fn consume_duress_wipe(&self, removed_bio: Option<String>) -> Result<(), CommandError> {
+        // Persist the fail-closed marker before anything is removed: a restart
+        // must see an uninitialized vault even if the file deletion fails.
+        let marked = self.store.mark_wipe_pending().is_ok();
         let bio_cleared = match removed_bio {
             Some(blob) => self.env.delete_biometric(&blob),
             None => true,
         };
         *self.lock_preview() = None;
         let store_cleared = self.store.wipe();
-        if !bio_cleared || !store_cleared {
+        if !marked || !bio_cleared || !store_cleared {
             // Fail closed: a wipe that leaves a loadable keystore or a usable
             // biometric key behind must never fall back to the normal password.
             self.wipe_failed.store(true, Ordering::SeqCst);
             return Err(internal());
         }
+        self.store.clear_wipe_marker();
         Ok(())
     }
 
@@ -317,13 +363,304 @@ impl VaultSession {
             if let Loaded::Ready(vault) = &mut *slot {
                 vault.lock();
             }
-            let result = (snapshot_from(&slot), was_unlocked);
+            let result = (self.snapshot_from(&slot), was_unlocked);
             // Still holding bootstrap: an import queued across this lock sees
             // the advanced generation when it finally acquires the mutex.
             self.lock_generation.fetch_add(1, Ordering::SeqCst);
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
             result
         };
         Ok((self.status_from(snapshot), was_unlocked))
+    }
+
+    /// First enable step: verifies the password and hands the MWK to the shell.
+    ///
+    /// The shell wraps it with the platform key and calls
+    /// [`enable_biometric_finish`](Self::enable_biometric_finish) with the
+    /// resulting blob. The ticket is invalidated by any state transition
+    /// between the two calls.
+    pub fn enable_biometric_begin(&self, password: &str) -> Result<BiometricTicket, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        // The platform may reach JNI on Android; never call it under the lock.
+        let biometric = self.env.biometric();
+        if biometric.availability != BiometricAvailability::Available || !biometric.strong {
+            return Err(CommandError::new(ErrorCode::BiometricUnavailable));
+        }
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &mut *slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => {
+                let mwk = vault
+                    .export_mwk_for_biometric(password)
+                    .map_err(map_keystore)?;
+                let generation = self.state_generation.load(Ordering::SeqCst);
+                Ok(BiometricTicket { mwk, generation })
+            }
+        }
+    }
+
+    /// Second enable step: installs the platform-produced wrap and persists it.
+    pub fn enable_biometric_finish(
+        &self,
+        ticket: BiometricTicket,
+        blob_ref: &str,
+        blob: &[u8],
+    ) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let _bio_ops = self.lock_bio_ops();
+        let (snapshot, old_ref) = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            let old_ref = match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    if vault.is_locked() {
+                        return Err(CommandError::new(ErrorCode::VaultLocked));
+                    }
+                    if self.state_generation.load(Ordering::SeqCst) != ticket.generation {
+                        return Err(invalid_input());
+                    }
+                    self.apply_and_persist(vault, |vault| {
+                        vault.install_biometric_wrap(blob_ref, blob)
+                    })?
+                }
+            };
+            (self.snapshot_from(&slot), old_ref)
+        };
+        if let Some(old) = old_ref
+            && old != blob_ref
+        {
+            // Best effort: the file no longer references the old credential.
+            let _ = self.env.delete_biometric(&old);
+        }
+        Ok(self.status_from(snapshot))
+    }
+
+    /// Disables biometric unlock: delete the OS credential first, then remove
+    /// the wrap from the file.
+    pub fn disable_biometric(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let _bio_ops = self.lock_bio_ops();
+
+        // phase 1: verify and capture the credential reference.
+        let (removed_ref, phase1_snapshot) = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            let removed = match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    if vault.is_locked() {
+                        return Err(CommandError::new(ErrorCode::VaultLocked));
+                    }
+                    vault.verify_password(password).map_err(map_keystore)?;
+                    let removed = vault.biometric_ref().map(str::to_owned);
+                    // Cancel an in-flight enable even when there is nothing to
+                    // remove: it must not install a wrap after this call.
+                    self.state_generation.fetch_add(1, Ordering::SeqCst);
+                    removed
+                }
+            };
+            (removed, self.snapshot_from(&slot))
+        };
+        let Some(removed_ref) = removed_ref else {
+            return Ok(self.status_from(phase1_snapshot));
+        };
+
+        // phase 2: delete the OS credential without holding the vault lock.
+        let deleted = self.env.delete_biometric(&removed_ref);
+        let snapshot = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            // The generation advances whatever the OS outcome: an enable that
+            // began after phase 1 must not land either way.
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+            if !deleted {
+                // The credential is still usable, so leave the wrap in place.
+                return Err(internal());
+            }
+            match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    if let Some(_blob_ref) = vault.take_biometric_blob() {
+                        // Removal is already committed in memory; the write is
+                        // best effort and a failure must not roll it back.
+                        self.state_generation.fetch_add(1, Ordering::SeqCst);
+                        if let Ok(bytes) = vault.to_bytes() {
+                            let _ = self.store.replace(&bytes);
+                        }
+                    }
+                }
+            }
+            self.snapshot_from(&slot)
+        };
+        Ok(self.status_from(snapshot))
+    }
+
+    /// Unlocks with a platform-unwrapped MWK.
+    ///
+    /// A failed decrypt means the OS credential no longer matches the file;
+    /// the wrap is removed from memory (and best-effort from disk) so the user
+    /// falls back to the password. The result stays `BIOMETRIC_KEY_INVALIDATED`
+    /// either way.
+    pub fn unlock_biometric(&self, mwk: Zeroizing<Vec<u8>>) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let (unlocked, captured) = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => match vault.unlock_with_mwk(&mwk).map_err(map_keystore)? {
+                    BiometricUnlockOutcome::Unlocked => (true, None),
+                    BiometricUnlockOutcome::InvalidBiometric => {
+                        let captured = vault.biometric_ref().map(str::to_owned).map(|blob_ref| {
+                            (blob_ref, self.state_generation.load(Ordering::SeqCst))
+                        });
+                        (false, captured)
+                    }
+                },
+            }
+        };
+        drop(mwk);
+        if unlocked {
+            return self.status();
+        }
+
+        let Some((captured_ref, captured_generation)) = captured else {
+            return Err(CommandError::new(ErrorCode::BiometricKeyInvalidated));
+        };
+        #[cfg(test)]
+        {
+            // Pins the interleaving between capturing and re-locking.
+            let hook = self
+                .biometric_capture_hook
+                .lock()
+                .expect("biometric capture hook lock")
+                .take();
+            if let Some(hook) = hook {
+                hook(self);
+            }
+        }
+        let _bio_ops = self.lock_bio_ops();
+        let removed = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            match &mut *slot {
+                // A concurrent duress wipe already removed everything.
+                Loaded::Absent => None,
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    let unchanged = self.state_generation.load(Ordering::SeqCst)
+                        == captured_generation
+                        && vault.biometric_ref() == Some(captured_ref.as_str());
+                    if !unchanged {
+                        None
+                    } else if let Some(blob_ref) = vault.take_biometric_blob() {
+                        // Self-heal uses a plain replace, not apply_and_persist:
+                        // a failed write must not restore the dead wrap.
+                        self.state_generation.fetch_add(1, Ordering::SeqCst);
+                        let after_removal = self.state_generation.load(Ordering::SeqCst);
+                        if let Ok(bytes) = vault.to_bytes() {
+                            let _ = self.store.replace(&bytes);
+                        }
+                        Some((blob_ref, after_removal))
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some((blob_ref, after_removal)) = removed
+            && self.state_generation.load(Ordering::SeqCst) == after_removal
+        {
+            // Only delete while no later transition installed a new wrap. The
+            // attempt itself advances the generation so an enable that starts
+            // right after cannot have its fresh wrap deleted by this call.
+            let _ = self.env.delete_biometric(&blob_ref);
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+        }
+        Err(CommandError::new(ErrorCode::BiometricKeyInvalidated))
+    }
+
+    /// Drops a wrap the platform reported as invalidated, without a password.
+    ///
+    /// Same self-heal semantics as [`unlock_biometric`](Self::unlock_biometric)
+    /// but reports the resulting status instead of an error.
+    pub fn discard_biometric(&self) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let _bio_ops = self.lock_bio_ops();
+        let (snapshot, removed) = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            let removed = match &mut *slot {
+                Loaded::Absent => None,
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) => {
+                    if let Some(blob_ref) = vault.take_biometric_blob() {
+                        self.state_generation.fetch_add(1, Ordering::SeqCst);
+                        let after_removal = self.state_generation.load(Ordering::SeqCst);
+                        if let Ok(bytes) = vault.to_bytes() {
+                            let _ = self.store.replace(&bytes);
+                        }
+                        Some((blob_ref, after_removal))
+                    } else {
+                        None
+                    }
+                }
+            };
+            (self.snapshot_from(&slot), removed)
+        };
+        if let Some((blob_ref, after_removal)) = removed
+            && self.state_generation.load(Ordering::SeqCst) == after_removal
+        {
+            let _ = self.env.delete_biometric(&blob_ref);
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(self.status_from(snapshot))
+    }
+
+    /// The persisted platform blob, for the shell to unwrap and pass to
+    /// [`unlock_biometric`](Self::unlock_biometric). `None` while the wipe
+    /// latch is set.
+    pub fn biometric_blob(&self) -> Result<Option<Vec<u8>>, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        Ok(match &*slot {
+            Loaded::Absent => None,
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => vault.biometric_blob().map(<[u8]>::to_vec),
+        })
+    }
+
+    /// Whether the keystore file carries a biometric wrap. This is the soft
+    /// lock gate input, not a statement that biometrics are usable now.
+    pub fn biometric_enabled(&self) -> bool {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut slot = self.lock_vault();
+        if self.ensure_loaded(&mut slot).is_err() {
+            return false;
+        }
+        matches!(&*slot, Loaded::Ready(vault) if vault.has_biometric())
     }
 
     /// Returns the removed biometric blob reference, if any.
@@ -404,7 +741,13 @@ impl VaultSession {
         let vault = Vault::create(mnemonic, password).map_err(map_keystore)?;
         self.persist(&vault)?;
         let address = vault.address().map_err(map_keystore)?;
-        *self.lock_vault() = Loaded::Ready(Box::new(vault));
+        {
+            let mut slot = self.lock_vault();
+            *slot = Loaded::Ready(Box::new(vault));
+            // Publish the new state and invalidate pending enable tickets in
+            // the same critical section that installs the vault.
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+        }
         *self.lock_preview() = None;
         self.wipe_failed.store(false, Ordering::SeqCst);
         Ok(VaultAddressResponse { address })
@@ -431,11 +774,19 @@ impl VaultSession {
             *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
             return Err(internal());
         }
+        self.state_generation.fetch_add(1, Ordering::SeqCst);
         Ok(result)
     }
 
     fn persist(&self, vault: &Vault) -> Result<(), CommandError> {
         let bytes = Zeroizing::new(vault.to_bytes().map_err(map_keystore)?);
+        // No keystore exists at this point, so a marker is left over from an
+        // erased vault. Clear it before writing the new file: the reverse
+        // order would leave a published keystore behind a pending-wipe marker
+        // if the process died in between.
+        if self.store.wipe_pending() {
+            self.store.clear_wipe_marker();
+        }
         match self.store.create(&bytes) {
             Ok(()) => Ok(()),
             Err(StoreError::Exists) => Err(invalid_input()),
@@ -445,6 +796,17 @@ impl VaultSession {
 
     fn ensure_loaded(&self, slot: &mut Loaded) -> Result<(), CommandError> {
         if !matches!(slot, Loaded::Unloaded) {
+            return Ok(());
+        }
+        if self.store.wipe_pending() {
+            if self.store.exists() {
+                // A marker beside a live keystore means an erase was started
+                // but did not complete: never load that file.
+                return Err(internal());
+            }
+            // Marker only: the erase completed but the marker removal did not.
+            self.store.clear_wipe_marker();
+            *slot = Loaded::Absent;
             return Ok(());
         }
         match self.store.load().map_err(|error| match error {
@@ -463,6 +825,30 @@ impl VaultSession {
         Ok(())
     }
 
+    /// Reads the vault-side status fields from a loaded slot.
+    ///
+    /// Callers must hold the vault lock: the snapshot and any transition it
+    /// accompanies must come from the same critical section.
+    fn snapshot_from(&self, slot: &Loaded) -> VaultSnapshot {
+        let (state, duress_enabled, biometric_enabled) = match slot {
+            Loaded::Absent => (VaultState::Uninitialized, false, false),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) if vault.is_locked() => {
+                (VaultState::Locked, false, vault.has_biometric())
+            }
+            Loaded::Ready(vault) => (
+                VaultState::Unlocked,
+                vault.has_duress().unwrap_or(false),
+                vault.has_biometric(),
+            ),
+        };
+        VaultSnapshot {
+            state,
+            duress_enabled,
+            biometric_enabled: biometric_enabled && !self.wipe_failed.load(Ordering::SeqCst),
+        }
+    }
+
     fn lock_vault(&self) -> MutexGuard<'_, Loaded> {
         match self.vault.lock() {
             Ok(guard) => guard,
@@ -477,28 +863,18 @@ impl VaultSession {
         }
     }
 
+    fn lock_bio_ops(&self) -> MutexGuard<'_, ()> {
+        match self.bio_ops.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     fn lock_preview(&self) -> MutexGuard<'_, Option<Zeroizing<Vec<u8>>>> {
         match self.preview.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
-    }
-}
-
-/// Reads the vault-side status fields from a loaded slot.
-///
-/// Callers must hold the vault lock: the snapshot and any transition it
-/// accompanies must come from the same critical section.
-fn snapshot_from(slot: &Loaded) -> VaultSnapshot {
-    let (state, duress_enabled) = match slot {
-        Loaded::Absent => (VaultState::Uninitialized, false),
-        Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-        Loaded::Ready(vault) if vault.is_locked() => (VaultState::Locked, false),
-        Loaded::Ready(vault) => (VaultState::Unlocked, vault.has_duress().unwrap_or(false)),
-    };
-    VaultSnapshot {
-        state,
-        duress_enabled,
     }
 }
 
@@ -557,6 +933,8 @@ fn map_keystore(error: KeystoreError) -> CommandError {
         KeystoreError::Mnemonic(_) => internal(),
         KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
         KeystoreError::Locked => CommandError::new(ErrorCode::VaultLocked),
+        KeystoreError::BiometricNotEnabled => CommandError::new(ErrorCode::BiometricUnavailable),
+        KeystoreError::DuressEnabled => invalid_input(),
         _ => internal(),
     }
 }
@@ -1457,7 +1835,7 @@ mod tests {
                 .expect("enable")
                 .is_none()
         );
-        vault.set_biometric_blob_for_test("bio-ref");
+        vault.set_biometric_blob_for_test("bio-ref", &[0x01; 61]);
         std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
 
         let env = Arc::new(RecordingEnv {
@@ -1490,7 +1868,7 @@ mod tests {
                 .expect("enable")
                 .is_none()
         );
-        vault.set_biometric_blob_for_test("bio-ref");
+        vault.set_biometric_blob_for_test("bio-ref", &[0x01; 61]);
         std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
 
         let env = Arc::new(RecordingEnv {
@@ -1799,5 +2177,681 @@ mod tests {
         assert!(store.wipe());
         assert!(!store.path().exists());
         assert!(store.wipe());
+    }
+
+    const BIO_BLOB: [u8; 61] = [0x01; 61];
+
+    struct StrongRecordingEnv {
+        calls: Mutex<Vec<String>>,
+        delete_ok: bool,
+    }
+
+    impl StrongRecordingEnv {
+        fn new(delete_ok: bool) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                delete_ok,
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl SessionEnv for StrongRecordingEnv {
+        fn biometric(&self) -> BiometricSnapshot {
+            BiometricSnapshot {
+                availability: BiometricAvailability::Available,
+                strong: true,
+            }
+        }
+
+        fn push_state(&self) -> PushState {
+            Env.push_state()
+        }
+
+        fn delete_biometric(&self, blob_ref: &str) -> bool {
+            self.calls.lock().expect("calls").push(blob_ref.to_string());
+            self.delete_ok
+        }
+    }
+
+    fn strong_session(dir: &TestDir, env: &Arc<StrongRecordingEnv>) -> VaultSession {
+        VaultSession::new(FileStore::new(dir.path().join("keystore.v1")), env.clone())
+    }
+
+    fn enable_biometric(session: &VaultSession, password: &str) -> Zeroizing<Vec<u8>> {
+        let ticket = session.enable_biometric_begin(password).expect("begin");
+        let mwk = Zeroizing::new(ticket.mwk().to_vec());
+        session
+            .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+            .expect("finish");
+        mwk
+    }
+
+    #[test]
+    fn enable_persists_wrap_and_status_reports_it() {
+        let dir = TestDir::new("bio-enable");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+
+        let mwk = enable_biometric(&session, PASSWORD);
+        let status = session.status().expect("status");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(status.biometric_enabled);
+        assert_eq!(
+            session.biometric_blob().expect("blob"),
+            Some(BIO_BLOB.to_vec())
+        );
+        assert!(env.calls().is_empty());
+
+        let restarted = strong_session(&dir, &StrongRecordingEnv::new(true));
+        assert_eq!(
+            restarted.status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(restarted.biometric_enabled());
+        let unlocked = restarted.unlock_biometric(mwk).expect("unlock");
+        assert_eq!(unlocked.state, VaultState::Unlocked);
+        assert!(unlocked.biometric_enabled);
+    }
+
+    #[test]
+    fn enable_rejects_unavailable_uninitialized_wrong_password_and_locked() {
+        let dir = TestDir::new("bio-enable-reject");
+        let weak = open_session(&dir);
+        import_words(&weak, PASSWORD);
+        assert_eq!(
+            weak.enable_biometric_begin(PASSWORD).unwrap_err().code,
+            ErrorCode::BiometricUnavailable
+        );
+
+        let env = StrongRecordingEnv::new(true);
+        let strong_dir = TestDir::new("bio-enable-reject-strong");
+        let session = strong_session(&strong_dir, &env);
+        assert_eq!(
+            session.enable_biometric_begin(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized
+        );
+        import_words(&session, PASSWORD);
+        assert_eq!(
+            session
+                .enable_biometric_begin("wrong password")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        session.lock().expect("lock");
+        assert_eq!(
+            session.enable_biometric_begin(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert!(env.calls().is_empty());
+    }
+
+    #[test]
+    fn enable_ticket_is_invalidated_by_state_transitions() {
+        let dir = TestDir::new("bio-enable-cancel");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+
+        // A lock between the steps rejects the finish.
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        session.lock().expect("lock");
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::VaultLocked
+        );
+        assert!(env.calls().is_empty());
+
+        // A password change between the steps rejects the finish.
+        session.unlock(PASSWORD).expect("unlock");
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        session
+            .change_password(PASSWORD, "another secret")
+            .expect("change password");
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(env.calls().is_empty());
+
+        // A disable between the steps rejects the finish even without a wrap.
+        let ticket = session
+            .enable_biometric_begin("another secret")
+            .expect("begin");
+        session
+            .disable_biometric("another secret")
+            .expect("disable");
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(env.calls().is_empty());
+    }
+
+    #[test]
+    fn enable_keeps_the_same_ref_and_deletes_the_replaced_one() {
+        let dir = TestDir::new("bio-enable-ref");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        session
+            .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+            .expect("finish");
+        assert!(env.calls().is_empty());
+
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        session
+            .enable_biometric_finish(ticket, "bio-ref-2", &BIO_BLOB)
+            .expect("finish");
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+
+        // A failed OS deletion never fails the main operation.
+        let dir = TestDir::new("bio-enable-ref-delete-fail");
+        let env = StrongRecordingEnv::new(false);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        let status = session
+            .enable_biometric_finish(ticket, "bio-ref-2", &BIO_BLOB)
+            .expect("finish");
+        assert!(status.biometric_enabled);
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+    }
+
+    #[test]
+    fn disable_without_a_wrap_is_idempotent_and_cancels_enable() {
+        let dir = TestDir::new("bio-disable-idempotent");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        let status = session.disable_biometric(PASSWORD).expect("disable");
+        assert!(!status.biometric_enabled);
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(env.calls().is_empty());
+        assert_eq!(
+            session
+                .disable_biometric("wrong password")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+    }
+
+    #[test]
+    fn disable_requires_an_unlocked_vault() {
+        let dir = TestDir::new("bio-disable-locked");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        session.lock().expect("lock");
+
+        assert_eq!(
+            session.disable_biometric(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert!(env.calls().is_empty());
+    }
+
+    #[test]
+    fn disable_delete_failure_keeps_the_wrap() {
+        let dir = TestDir::new("bio-disable-delete-fail");
+        let env = StrongRecordingEnv::new(false);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+
+        assert_eq!(
+            session.disable_biometric(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        // The credential is still usable, so the wrap stays in memory and on
+        // disk.
+        assert!(session.biometric_enabled());
+        assert!(session.biometric_blob().expect("blob").is_some());
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+        let restarted = strong_session(&dir, &StrongRecordingEnv::new(true));
+        assert!(restarted.biometric_enabled());
+    }
+
+    #[test]
+    fn disable_phase_two_bump_cancels_an_in_flight_enable() {
+        let dir = TestDir::new("bio-disable-phase2-bump");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        session.disable_biometric(PASSWORD).expect("disable");
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[cfg(unix)]
+    fn set_dir_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(path).expect("dir metadata").permissions();
+        permissions.set_mode(mode);
+        std::fs::set_permissions(path, permissions).expect("set dir mode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disable_write_failure_still_reports_disabled() {
+        let dir = TestDir::new("bio-disable-write-fail");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        let path = dir.path().join("keystore.v1");
+
+        set_dir_mode(dir.path(), 0o500);
+        let status = session.disable_biometric(PASSWORD).expect("disable");
+        set_dir_mode(dir.path(), 0o700);
+
+        // Removal is committed in memory; the failed write is best effort.
+        assert!(!status.biometric_enabled);
+        assert!(!session.biometric_enabled());
+        assert_eq!(session.biometric_blob().expect("blob"), None);
+        let on_disk = std::fs::read(&path).expect("read");
+        let persisted = Vault::from_bytes(&on_disk).expect("parse");
+        assert!(persisted.has_biometric());
+    }
+
+    #[test]
+    fn unlock_biometric_wrong_mwk_self_heals_once() {
+        let dir = TestDir::new("bio-self-heal");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        session.lock().expect("lock");
+
+        let error = session
+            .unlock_biometric(Zeroizing::new(vec![0u8; 32]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BiometricKeyInvalidated);
+        assert!(!session.biometric_enabled());
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+
+        let restarted = strong_session(&dir, &StrongRecordingEnv::new(true));
+        assert!(!restarted.biometric_enabled());
+        // The normal password still works.
+        let status = restarted.unlock(PASSWORD).expect("password unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+    }
+
+    #[test]
+    fn unlock_biometric_skips_delete_when_a_transition_intervened() {
+        let dir = TestDir::new("bio-self-heal-skip");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        session.lock().expect("lock");
+
+        *session.biometric_capture_hook.lock().expect("hook lock") =
+            Some(Box::new(|session: &VaultSession| {
+                session.state_generation.fetch_add(1, Ordering::SeqCst);
+            }));
+
+        let error = session
+            .unlock_biometric(Zeroizing::new(vec![0u8; 32]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BiometricKeyInvalidated);
+        // The removal was skipped: memory and file still carry the wrap.
+        assert!(session.biometric_enabled());
+        assert!(env.calls().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlock_biometric_write_failure_keeps_memory_disabled() {
+        let dir = TestDir::new("bio-self-heal-write-fail");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        session.lock().expect("lock");
+
+        let path = dir.path().join("keystore.v1");
+        set_dir_mode(dir.path(), 0o500);
+        let error = session
+            .unlock_biometric(Zeroizing::new(vec![0u8; 32]))
+            .unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+
+        assert_eq!(error.code, ErrorCode::BiometricKeyInvalidated);
+        // No rollback: the in-memory wrap stays removed even though the write
+        // failed, and the dead key was still deleted.
+        assert!(!session.biometric_enabled());
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+        let on_disk = std::fs::read(&path).expect("read");
+        let persisted = Vault::from_bytes(&on_disk).expect("parse");
+        assert!(persisted.has_biometric());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enable_finish_write_failure_rolls_back_to_the_previous_state() {
+        // First enable fails: the vault stays disabled and locked.
+        let dir = TestDir::new("bio-enable-write-fail-first");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        set_dir_mode(dir.path(), 0o500);
+        let error = session
+            .enable_biometric_finish(ticket, "bio-ref", &BIO_BLOB)
+            .unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(!session.biometric_enabled());
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        assert!(env.calls().is_empty());
+
+        // Reinstall fails: the previous wrap is restored.
+        let dir = TestDir::new("bio-enable-write-fail-reinstall");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+        set_dir_mode(dir.path(), 0o500);
+        let error = session
+            .enable_biometric_finish(ticket, "bio-ref-2", &BIO_BLOB)
+            .unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(session.biometric_enabled());
+        assert!(session.biometric_blob().expect("blob").is_some());
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        // The old credential is not deleted when the write failed.
+        assert!(env.calls().is_empty());
+    }
+
+    #[test]
+    fn self_heal_bump_rejects_a_previous_enable_ticket() {
+        let dir = TestDir::new("bio-self-heal-ticket");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        let ticket = session.enable_biometric_begin(PASSWORD).expect("begin");
+
+        session.lock().expect("lock");
+        let _ = session
+            .unlock_biometric(Zeroizing::new(vec![0u8; 32]))
+            .unwrap_err();
+        assert!(!session.biometric_enabled());
+        session.unlock(PASSWORD).expect("unlock");
+
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref-2", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(!session.biometric_enabled());
+    }
+
+    #[test]
+    fn duress_wipe_rejects_a_previous_enable_ticket() {
+        let dir = TestDir::new("bio-wipe-ticket");
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        vault.set_biometric_blob_for_test("bio-ref", &BIO_BLOB);
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let env = StrongRecordingEnv::new(true);
+        let session = VaultSession::new(FileStore::new(path), env.clone());
+        session.unlock(PASSWORD).expect("password unlock");
+        // Duress is already enabled, so `begin` is refused by design. Build the
+        // stale ticket directly to exercise the generation fence after the wipe.
+        let ticket = BiometricTicket {
+            mwk: Zeroizing::new(vec![0u8; 32]),
+            generation: session.state_generation.load(Ordering::SeqCst),
+        };
+        let before = session.state_generation.load(Ordering::SeqCst);
+
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(session.state_generation.load(Ordering::SeqCst) > before);
+        assert_eq!(
+            session
+                .enable_biometric_finish(ticket, "bio-ref-2", &BIO_BLOB)
+                .unwrap_err()
+                .code,
+            ErrorCode::VaultUninitialized
+        );
+        // Only the wiped wrap was deleted; the rejected new ref never was.
+        assert_eq!(env.calls(), vec!["bio-ref".to_string()]);
+    }
+
+    #[test]
+    fn import_bumps_state_generation() {
+        let dir = TestDir::new("bio-generation-import");
+        let session = open_session(&dir);
+        assert_eq!(session.state_generation.load(Ordering::SeqCst), 0);
+        import_words(&session, PASSWORD);
+        assert!(session.state_generation.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn wipe_latch_disables_biometric_paths() {
+        let dir = TestDir::new("bio-wipe-latch");
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        vault.set_biometric_blob_for_test("bio-ref", &BIO_BLOB);
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let session = VaultSession::new(FileStore::new(path), Arc::new(FailBiometricEnv));
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(!session.biometric_enabled());
+        assert_eq!(session.biometric_blob().expect("blob"), None);
+        assert_eq!(
+            session
+                .unlock_biometric(Zeroizing::new(vec![0u8; 32]))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            session.enable_biometric_begin(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+    }
+
+    #[test]
+    fn status_reports_biometric_enabled_across_states() {
+        let dir = TestDir::new("bio-status");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+
+        let status = session.status().expect("status");
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(!status.biometric_enabled);
+
+        import_words(&session, PASSWORD);
+        let status = session.status().expect("status");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(!status.biometric_enabled);
+
+        enable_biometric(&session, PASSWORD);
+        assert!(session.status().expect("status").biometric_enabled);
+
+        session.lock().expect("lock");
+        let status = session.status().expect("status");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(status.biometric_enabled);
+    }
+
+    #[test]
+    fn enable_duress_maps_a_wrong_password_to_auth_failed() {
+        let dir = TestDir::new("duress-auth-failed");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        assert_eq!(
+            session
+                .enable_duress("wrong password value", DURESS)
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(!session.status().expect("status").duress_enabled);
+    }
+
+    #[test]
+    fn change_password_and_enable_duress_clear_the_wrap() {
+        let dir = TestDir::new("bio-cross");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+
+        let removed = session
+            .change_password(PASSWORD, "another secret")
+            .expect("change password");
+        assert_eq!(removed.as_deref(), Some("bio-ref"));
+        assert!(!session.status().expect("status").biometric_enabled);
+        // The session never deletes the OS key itself; the shell does.
+        assert!(env.calls().is_empty());
+
+        enable_biometric(&session, "another secret");
+        assert_eq!(
+            session
+                .change_password("wrong password", "third secret")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(session.biometric_enabled());
+
+        let removed = session
+            .enable_duress("another secret", DURESS)
+            .expect("duress");
+        assert_eq!(removed.as_deref(), Some("bio-ref"));
+        assert!(!session.status().expect("status").biometric_enabled);
+    }
+
+    #[test]
+    fn wipe_marker_beside_a_keystore_refuses_unlock() {
+        let dir = TestDir::new("bio-wipe-marker-refuse");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.store.mark_wipe_pending().expect("marker");
+
+        let restarted = open_session(&dir);
+        // A marker beside a live keystore means the erase did not complete.
+        assert_eq!(restarted.status().unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(
+            restarted.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            restarted.biometric_blob().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        // The marker is retained so the refusal survives a restart.
+        assert!(restarted.store.wipe_pending());
+
+        // create/import refuse naturally because the keystore still exists.
+        let request = VaultImportRequest {
+            words: words(),
+            password: PASSWORD.to_string(),
+        };
+        assert_eq!(
+            restarted.import(request).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert!(restarted.store.wipe_pending());
+    }
+
+    #[test]
+    fn marker_only_is_cleared_and_allows_create() {
+        let dir = TestDir::new("bio-wipe-marker-only");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        // Simulate a completed erase whose marker removal was interrupted.
+        std::fs::remove_file(dir.path().join("keystore.v1")).expect("remove");
+        session.store.mark_wipe_pending().expect("marker");
+
+        let restarted = open_session(&dir);
+        let status = restarted.status().expect("status");
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(!restarted.store.wipe_pending());
+        assert_eq!(
+            restarted.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized
+        );
+
+        // Create clears the marker and publishes a fresh keystore.
+        import_words(&restarted, PASSWORD);
+        assert!(!restarted.store.wipe_pending());
+        assert!(dir.path().join("keystore.v1").exists());
+        assert_eq!(
+            restarted.status().expect("status").state,
+            VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn successful_duress_wipe_clears_the_marker() {
+        let dir = TestDir::new("bio-marker-duress");
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let session = VaultSession::new(FileStore::new(path.clone()), Arc::new(Env));
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(!path.exists());
+        assert!(!dir.path().join("keystore.v1.wipe-pending").exists());
     }
 }

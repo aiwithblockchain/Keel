@@ -201,6 +201,58 @@ impl FileStore {
         removed
     }
 
+    /// A persistent fail-closed marker beside the keystore.
+    ///
+    /// Written before a duress wipe touches any credential; while it exists a
+    /// restart must not treat the keystore as loadable even if the file
+    /// deletion failed.
+    pub fn wipe_pending(&self) -> bool {
+        self.wipe_marker_path().exists()
+    }
+
+    /// Creates the marker and fsyncs it before the erase proceeds. An existing
+    /// marker counts as already written.
+    pub fn mark_wipe_pending(&self) -> Result<(), StoreError> {
+        let path = self.wipe_marker_path();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(error) => return Err(StoreError::Io(error)),
+        };
+        file.write_all(b"wipe").map_err(StoreError::Io)?;
+        file.sync_all().map_err(StoreError::Io)?;
+        drop(file);
+        self.sync_parent();
+        Ok(())
+    }
+
+    /// Clears the marker after the keystore is gone or a new one is published.
+    pub fn clear_wipe_marker(&self) {
+        if std::fs::remove_file(self.wipe_marker_path()).is_ok() {
+            self.sync_parent();
+        }
+    }
+
+    fn wipe_marker_path(&self) -> PathBuf {
+        let name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let marker = format!("{name}.wipe-pending");
+        match self.path.parent() {
+            Some(parent) => parent.join(marker),
+            None => PathBuf::from(marker),
+        }
+    }
+
     fn temp_path(&self) -> PathBuf {
         let name = self
             .path
