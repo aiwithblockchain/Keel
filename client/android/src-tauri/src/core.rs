@@ -728,16 +728,8 @@ impl LifecycleSink for LifecycleBridge {
                 let inner = inner.clone();
                 tauri::async_runtime::spawn_blocking(move || inner.apply_resume(elapsed));
             }
-            LifecycleEvent::ManualLock { .. } => {
-                // The lifecycle thread cannot surface the error; never swallow
-                // a failed lock without a trace either.
-                if let Err(error) = inner.lock_with_reason(VaultLockReason::Manual) {
-                    log_warn(&format!(
-                        "manual lock failed ({:?}); vault may still be unlocked",
-                        error.code
-                    ));
-                }
-            }
+            // `ManualLock` currently has no producer: the UI's manual lock goes
+            // through the `vault_lock` command, so only this fallback remains.
             _ => {}
         }
     }
@@ -1261,6 +1253,111 @@ mod tests {
         // Already locked: locking again is idempotent and emits nothing.
         inner.lock_with_reason(VaultLockReason::Manual).unwrap();
         assert_eq!(lock(&events.app_locked).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_and_timeout_share_one_path() {
+        // The `vault_lock` command and a hard-lock resume must converge on the
+        // same `lock_with_reason`: same state and flags, only the reason differs.
+        let (manual_dir, manual, _clock, manual_events) = imported_core("shared-path-manual");
+        manual.lock_with_reason(VaultLockReason::Manual).unwrap();
+
+        assert_eq!(manual.vault_status().unwrap().state, VaultState::Locked);
+        assert!(manual.locked_secure.load(Ordering::SeqCst));
+        assert!(manual.secure.load(Ordering::SeqCst));
+        assert!(!manual.preview_active.load(Ordering::SeqCst));
+        assert!(!manual.preview_secure.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&manual_events.app_locked).as_slice(),
+            &[VaultLockReason::Manual]
+        );
+
+        let (timeout_dir, timeout, _clock, timeout_events) = imported_core("shared-path-timeout");
+        timeout.apply_resume(DEFAULT_HARD_LOCK_MS);
+
+        assert_eq!(timeout.vault_status().unwrap().state, VaultState::Locked);
+        assert!(timeout.locked_secure.load(Ordering::SeqCst));
+        assert!(timeout.secure.load(Ordering::SeqCst));
+        assert!(!timeout.preview_active.load(Ordering::SeqCst));
+        assert!(!timeout.preview_secure.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&timeout_events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+
+        let _ = std::fs::remove_dir_all(&manual_dir);
+        let _ = std::fs::remove_dir_all(&timeout_dir);
+    }
+
+    #[test]
+    fn manual_lock_with_live_preview() {
+        let dir = temp_dir("manual-live-preview");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        // A preview only opens before the vault exists. Start one, then put a
+        // locked vault on disk and unlock it, so the manual lock below has a
+        // real unlocked → locked transition to announce while the preview is
+        // still live. (`Vault::from_bytes` always returns a locked vault, so
+        // the unlock cannot be skipped.)
+        let _preview = inner.begin_preview().unwrap();
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+        let vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        std::fs::write(dir.join(KEYSTORE_FILE), vault.to_bytes().unwrap()).unwrap();
+        inner.unlock(PASSWORD).unwrap();
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        // A successful unlock emits nothing; clear explicitly so only the
+        // manual lock is under test.
+        lock(&events.app_locked).clear();
+
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+
+        assert!(!inner.preview_active.load(Ordering::SeqCst));
+        assert!(!inner.preview_secure.load(Ordering::SeqCst));
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Manual]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_now_background_reason() {
+        // `CoreState::lock_now` is the clock-failure entry and delegates to
+        // `CoreInner::lock_with_reason`, which this drives directly because the
+        // test core is built without a Tauri runtime.
+        let (dir, inner, _clock, events) = imported_core("lock-now-background");
+        inner.lock_with_reason(VaultLockReason::Background).unwrap();
+
+        assert_eq!(inner.vault_status().unwrap().state, VaultState::Locked);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Background]
+        );
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_lock_entry_keeps_the_first_reason() {
+        // A manual lock followed by a hard-lock resume is idempotent: the
+        // second entry sees an already locked vault, so only the first event
+        // (manual) survives and the state stays locked.
+        let (dir, inner, _clock, events) = imported_core("repeated-lock-entry");
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+        inner.apply_resume(DEFAULT_HARD_LOCK_MS);
+
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Manual]
+        );
+        assert_eq!(inner.vault_status().unwrap().state, VaultState::Locked);
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
