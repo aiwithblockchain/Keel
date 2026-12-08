@@ -131,17 +131,21 @@
 
 | # | 目标 | 写入 | 估时 |
 |---|---|---|---|
-| A1 | 壳接 `keel-session` + `keel-platform`，建 `CoreState`，注册 vault 命令与 `core_init`/`lock`；`SessionEnv` 先回固定值，keystore 落 app 数据目录 | `client/ios/src-tauri` | 1d |
-| A2 | `keel-platform-ios` 实现 `SessionEnv`：LocalAuthentication 生物识别、Keychain `delete_biometric`、`push_state` 占位；FFI 依赖由主 PM 改共享清单 | `crates/keel-platform-ios` | 1d |
-| A3 | iOS 锁定时序与事件：Clock、EventSink、`LifecycleBridge`、`evaluate_lock` + `lock_with_transition` 接线 | `client/ios/src-tauri` | 1–1.5d |
+| A1 | 壳接 `keel-session` + `keel-platform`，建 `CoreState`，注册 vault 命令与 `core_init`/`lock`；`SessionEnv` 先回固定值，keystore 落 app 数据目录；落 `NSFileProtectionComplete` entitlement 与目录属性兜底 | `client/ios/src-tauri` | 1–1.5d |
+| A2 | `keel-platform-ios` 实现 `SessionEnv`：LocalAuthentication 生物识别、Keychain `delete_biometric`（`WhenUnlockedThisDeviceOnly` + `biometryCurrentSet`）、`push_state` 占位；FFI 依赖由主 PM 改共享清单 | `crates/keel-platform-ios` | 1d |
+| A3 | iOS 锁定时序与事件：Clock、EventSink、`LifecycleBridge`、`evaluate_lock` + `lock_with_transition` 接线；可并入全 App 后台快照遮罩 | `client/ios/src-tauri` | 1–1.5d |
 | A4 | 前端切真实 IPC：仿 `client/android/src/core.ts` 新建 `client/ios/src/core.ts` 并注入，构建门禁同步 | `client/ios/src` | 1d |
-| B1 | 截屏/录屏保护（SecureScreen + 壳仲裁），助记词预览期生效 | `crates/keel-platform-ios`、`client/ios/src-tauri` | 1d |
+| B1 | 预览期录屏阻断（`keel-platform-ios`）＋全 App 后台/切换器快照遮罩（壳）；不做截图事后提示 | `crates/keel-platform-ios`、`client/ios/src-tauri` | 1d |
 | B2 | 设置/备份命令：`change_password`、`enable_duress`、`export_mnemonic`、`export_wallet_key`（先确认前端入口） | `client/ios/src-tauri`、`client/ios/src` | 1d |
 | B3 | 推送（APNs）与 `settings` 命令，视产品范围 | 同上 | 1d |
-| B4 | 真机验收：锁定时序、生物识别、截屏保护、duress（长命令由用户执行） | 脚本与证据 | 1d |
+| B4 | 真机验收：锁定时序、生物识别、后台遮罩/录屏阻断、duress（长命令由用户执行） | 脚本与证据 | 1d |
 
 - 顺序：A1 → A2 ∥ A3（不同文件）→ A4；B1–B4 等 3a 闭环后按风险排序，B1 优先。
-- 待决策（Phase 3 checkpoint）：SecureScreen 方案（iOS 无 FLAG_SECURE 等价物）、`FileStore` 是否加 `NSFileProtectionComplete`、`keel-platform-ios` 的 unsafe 放行范围。
+- Phase 3 checkpoint 决策（2026-12-08，用户拍板）：
+  - 截屏口径：iOS 无法拦截硬件截屏；预览期检测到录屏则整页阻断助记词，全 App 后台/切换器快照盖遮罩；不做截图事后提示；不承诺「截屏保护」，验收口径为「后台遮罩＋录屏阻断」。
+  - Data Protection：keystore 与未来本地数据用 `NSFileProtectionComplete`；entitlement 设默认 + 目录属性兜底；锁屏不可读，后台/推送按 fail-closed 设计；keystore 目录排除云备份。
+  - FFI：`objc2` + `security-framework` 为基线，wrapper 覆盖不到处允许单模块放行 unsafe；依赖按 `cfg(target_os = "ios")` 放置，版本与 Tauri 的 objc2 对齐；共享清单由主 PM 改。
+  - 文档：`requirements.md` 的「FLAG_SECURE 可选、默认关闭」旧文案一并修正。
 - 验收：模拟器 XCUITest 全绿；真机 debug 包跑通创建、导入、解锁、锁定时序、生物识别；clark 一次整体评审。
 - 风险：iOS 生命周期事件需经 Swift/objc2 接 `UIApplication` 通知，工作量与不确定性最高；模拟器无生物识别，验收必须真机；前端切真实 IPC 后会暴露 dev adapter 的宽松假设，需按 Android 前端对齐。
 - 估：3a 约 4–4.5 天，3b 约 4 天。
