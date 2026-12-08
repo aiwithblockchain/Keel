@@ -13,6 +13,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -82,13 +83,38 @@ object KeelPlatform {
      */
     @Volatile
     private var backGuardActive = false
-    private val releaseBackGuardTask = Runnable { backGuardActive = false }
-    private val backGuardTimeoutTask = Runnable { backGuardActive = false }
+
+    /**
+     * Highest-priority dispatcher callback, enabled only while armed.
+     *
+     * Since targetSdk 35 the system routes back through OnBackInvokedDispatcher
+     * instead of onBackPressed, and androidx registers a platform callback only
+     * while at least one dispatcher callback is enabled. A disabled callback
+     * therefore leaves the system on its default path (close the Activity)
+     * outside the boot window.
+     */
+    @Volatile
+    private var backGuardCallback: OnBackPressedCallback? = null
+    private val releaseBackGuardTask = Runnable { disarmBackGuard() }
+    private val backGuardTimeoutTask = Runnable { disarmBackGuard() }
+
+    /** The callback is added by MainActivity after Tauri registers its own. */
+    @JvmStatic
+    fun bindBackCallback(callback: OnBackPressedCallback) {
+        backGuardCallback = callback
+        callback.isEnabled = backGuardActive
+    }
+
+    @JvmStatic
+    fun unbindBackCallback(callback: OnBackPressedCallback) {
+        if (backGuardCallback === callback) backGuardCallback = null
+    }
 
     /** Starts the boot back guard; a page load or the timeout releases it. */
     @JvmStatic
     fun armBackGuard() {
         backGuardActive = true
+        backGuardCallback?.isEnabled = true
         mainHandler.removeCallbacks(releaseBackGuardTask)
         mainHandler.removeCallbacks(backGuardTimeoutTask)
         mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
@@ -99,11 +125,28 @@ object KeelPlatform {
     fun releaseBackGuard() {
         mainHandler.removeCallbacks(releaseBackGuardTask)
         mainHandler.postDelayed(releaseBackGuardTask, BACK_GUARD_RELEASE_DELAY_MS)
+        // Anchor the hard timeout at the release request as well: a page that
+        // finishes late must still get the full grace period.
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
+    }
+
+    /** Drops any leftover guard state; used by a fresh (cold) launch. */
+    @JvmStatic
+    fun resetBackGuard() {
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        disarmBackGuard()
     }
 
     /** True when the system back press must be swallowed during boot. */
     @JvmStatic
     fun consumeBackWhileBooting(): Boolean = backGuardActive
+
+    private fun disarmBackGuard() {
+        backGuardActive = false
+        backGuardCallback?.isEnabled = false
+    }
 
     @JvmStatic
     fun attach(activity: Activity) {

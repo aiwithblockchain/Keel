@@ -107,12 +107,63 @@ ok "backup disabled and round icon declared"
 
 MAIN_ACTIVITY="$APP/src/main/java/com/keel/app/MainActivity.kt"
 PLATFORM_SOURCE="$APP/src/main/java/com/keel/app/KeelPlatform.kt"
-grep -Fq 'KeelPlatform.armBackGuard()' "$MAIN_ACTIVITY" \
-  || fail "MainActivity must arm the boot back guard (recreate/restore)"
-grep -Fq 'KeelPlatform.consumeBackWhileBooting()' "$MAIN_ACTIVITY" \
-  || fail "MainActivity must swallow back while booting"
-grep -Fq 'fun armBackGuard' "$PLATFORM_SOURCE" \
-  || fail "KeelPlatform boot back guard is missing"
+python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def fail(message):
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+main = strip_comments(open(sys.argv[1], encoding="utf-8").read())
+platform = strip_comments(open(sys.argv[2], encoding="utf-8").read())
+
+for needle in (
+    "KeelPlatform.armBackGuard()",
+    "KeelPlatform.consumeBackWhileBooting()",
+    "KeelPlatform.bindBackCallback(",
+    # API 35+ routes back through the dispatcher; without this callback the
+    # boot window cannot be covered at all.
+    "onBackPressedDispatcher.addCallback(",
+):
+    if needle not in main:
+        fail(f"MainActivity must contain {needle}")
+
+for needle in (
+    "fun armBackGuard",
+    "fun releaseBackGuard",
+    "fun resetBackGuard",
+    "callback.isEnabled",
+):
+    if needle not in platform:
+        fail(f"KeelPlatform boot back guard is missing {needle}")
+
+android = "{http://schemas.android.com/apk/res/android}"
+values = set()
+for activity in ET.parse(sys.argv[3]).getroot().iter("activity"):
+    name = activity.get(android + "name") or ""
+    if not name.endswith("MainActivity"):
+        continue
+    values.update(filter(None, (activity.get(android + "configChanges") or "").split("|")))
+if not values:
+    fail("MainActivity has no android:configChanges")
+for flag in ("navigation", "touchscreen", "colorMode"):
+    if flag not in values:
+        fail(f"MainActivity configChanges must include {flag}")
+for flag in ("density", "fontScale"):
+    if flag in values:
+        fail(f"MainActivity configChanges must not include {flag}")
+
+print("OK: boot back guard wired (dispatcher callback, configChanges)")
+PY
 ok "boot back guard wired"
 
 python3 -I - "$APP/src" <<'PY'
