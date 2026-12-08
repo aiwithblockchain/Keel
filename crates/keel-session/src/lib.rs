@@ -8,7 +8,7 @@
 
 mod store;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use keel_contracts::CONTRACT_VERSION;
@@ -80,6 +80,11 @@ pub struct VaultSession {
     /// closed for this process so a failed wipe never falls back to the normal
     /// password.
     wipe_failed: AtomicBool,
+    /// Advanced by every successful [`lock_with_transition`] while it still
+    /// holds the bootstrap mutex. An import that took its snapshot before such
+    /// a lock and only reaches bootstrap afterwards is refused, so a queued
+    /// create cannot come up unlocked after the app locked.
+    lock_generation: AtomicU64,
 }
 
 impl VaultSession {
@@ -91,6 +96,7 @@ impl VaultSession {
             bootstrap: Mutex::new(()),
             preview: Mutex::new(None),
             wipe_failed: AtomicBool::new(false),
+            lock_generation: AtomicU64::new(0),
         }
     }
 
@@ -178,7 +184,37 @@ impl VaultSession {
         &self,
         request: VaultImportRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
+        // Snapshot before waiting on bootstrap: a lock that completes while
+        // this import is queued must invalidate it, while one that finished
+        // before the call leaves the snapshot current.
+        let generation = self.lock_generation.load(Ordering::SeqCst);
+        self.import_after_snapshot(request, generation)
+    }
+
+    /// Test seam: runs `after_snapshot` between the generation snapshot and
+    /// the bootstrap mutex so a test can pin the interleaving.
+    #[cfg(test)]
+    fn import_with_snapshot_hook(
+        &self,
+        request: VaultImportRequest,
+        after_snapshot: impl FnOnce(),
+    ) -> Result<VaultAddressResponse, CommandError> {
+        let generation = self.lock_generation.load(Ordering::SeqCst);
+        after_snapshot();
+        self.import_after_snapshot(request, generation)
+    }
+
+    fn import_after_snapshot(
+        &self,
+        request: VaultImportRequest,
+        generation: u64,
+    ) -> Result<VaultAddressResponse, CommandError> {
         let _bootstrap = self.lock_bootstrap();
+        // A lock finished while this import was queued: refuse it before any
+        // existence check, parsing, or write, while bootstrap is still held.
+        if self.lock_generation.load(Ordering::SeqCst) != generation {
+            return Err(invalid_input());
+        }
         if self.store.exists() {
             return Err(invalid_input());
         }
@@ -267,17 +303,25 @@ impl VaultSession {
     /// unlocked beforehand. Shells use the flag to decide whether to emit the
     /// app-locked event without racing a separate [`status`](Self::status) call.
     pub fn lock_with_transition(&self) -> Result<(VaultStatus, bool), CommandError> {
-        // A locked app must not be able to commit entropy previewed before the
-        // lock; drop it before touching the vault.
-        *self.lock_preview() = None;
         let (snapshot, was_unlocked) = {
+            // Serialize with create-state commit/import so a lock cannot slip
+            // between copying the preview entropy and installing the unlocked
+            // vault; a manual or background lock may wait for a slow Argon2 run.
+            let _bootstrap = self.lock_bootstrap();
+            // A locked app must not be able to commit entropy previewed before
+            // the lock; drop it before touching the vault.
+            *self.lock_preview() = None;
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
             let was_unlocked = matches!(&*slot, Loaded::Ready(vault) if !vault.is_locked());
             if let Loaded::Ready(vault) = &mut *slot {
                 vault.lock();
             }
-            (snapshot_from(&slot), was_unlocked)
+            let result = (snapshot_from(&slot), was_unlocked);
+            // Still holding bootstrap: an import queued across this lock sees
+            // the advanced generation when it finally acquires the mutex.
+            self.lock_generation.fetch_add(1, Ordering::SeqCst);
+            result
         };
         Ok((self.status_from(snapshot), was_unlocked))
     }
@@ -641,6 +685,23 @@ mod tests {
                 password: password.to_string(),
             })
             .expect("import")
+    }
+
+    fn confirmations(words: &[String]) -> Vec<MnemonicConfirmation> {
+        vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: words[11].clone(),
+            },
+        ]
     }
 
     #[test]
@@ -1022,6 +1083,271 @@ mod tests {
         let (status, was_unlocked) = session.lock_with_transition().expect("lock");
         assert_eq!(status.state, VaultState::Locked);
         assert!(!was_unlocked);
+    }
+
+    #[test]
+    fn commit_and_lock_race_never_misses_the_unlock_transition() {
+        use std::sync::Barrier;
+
+        const ROUNDS: usize = 8;
+        const LOCKS: usize = 7;
+
+        for round in 0..ROUNDS {
+            let dir = TestDir::new(&format!("commit-lock-race-{round}"));
+            let session = Arc::new(open_session(&dir));
+            let preview = session.preview_mnemonic().expect("preview");
+            let barrier = Arc::new(Barrier::new(LOCKS + 1));
+
+            let commit_handle = {
+                let session = Arc::clone(&session);
+                let barrier = Arc::clone(&barrier);
+                let request = VaultCommitRequest {
+                    password: PASSWORD.to_string(),
+                    confirm: confirmations(&preview.words),
+                };
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    session.commit(request)
+                })
+            };
+            let lock_handles: Vec<_> = (0..LOCKS)
+                .map(|_| {
+                    let session = Arc::clone(&session);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        session.lock_with_transition().expect("lock")
+                    })
+                })
+                .collect();
+
+            let commit_result = commit_handle.join().expect("commit thread");
+            let lock_results: Vec<_> = lock_handles
+                .into_iter()
+                .map(|handle| handle.join().expect("lock thread"))
+                .collect();
+            let final_state = session.status().expect("status").state;
+
+            // The hard invariant: a lock that saw the vault still locked must
+            // never be followed by an unlocked vault. Creation and locking
+            // share the bootstrap mutex, so one of them finishes first.
+            if lock_results.iter().any(|(_, was_unlocked)| !was_unlocked) {
+                assert_ne!(
+                    final_state,
+                    VaultState::Unlocked,
+                    "round {round}: a lock reported no transition yet the vault ended unlocked"
+                );
+            }
+
+            match commit_result {
+                Ok(_) => {
+                    // Commit finished first: it installed the unlocked vault,
+                    // so exactly one lock observed the transition, the others
+                    // were idempotent, and the vault ends locked.
+                    assert_eq!(
+                        lock_results
+                            .iter()
+                            .filter(|(_, was_unlocked)| *was_unlocked)
+                            .count(),
+                        1,
+                        "round {round}: commit won, so exactly one lock must report the transition"
+                    );
+                    assert_eq!(final_state, VaultState::Locked, "round {round}");
+                }
+                Err(error) => {
+                    // A lock finished first and dropped the preview; the vault
+                    // was never created and no lock can report a transition.
+                    assert_eq!(error.code, ErrorCode::InvalidInput, "round {round}");
+                    assert!(
+                        lock_results.iter().all(|(_, was_unlocked)| !was_unlocked),
+                        "round {round}: no vault was created, so no lock can report a transition"
+                    );
+                    assert_eq!(final_state, VaultState::Uninitialized, "round {round}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lock_after_commit_reports_the_unlock_transition() {
+        let dir = TestDir::new("serial-commit-lock");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+        session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm: confirmations(&preview.words),
+            })
+            .expect("commit");
+
+        let (status, was_unlocked) = session.lock_with_transition().expect("lock");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(was_unlocked);
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+    }
+
+    #[test]
+    fn lock_before_commit_drops_the_preview_and_blocks_creation() {
+        let dir = TestDir::new("serial-lock-commit");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+
+        let (status, was_unlocked) = session.lock_with_transition().expect("lock");
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(!was_unlocked);
+
+        assert_eq!(
+            session
+                .commit(VaultCommitRequest {
+                    password: PASSWORD.to_string(),
+                    confirm: confirmations(&preview.words),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+    }
+
+    #[test]
+    fn lock_after_import_reports_the_unlock_transition() {
+        let dir = TestDir::new("serial-import-lock");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        let (status, was_unlocked) = session.lock_with_transition().expect("lock");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(was_unlocked);
+    }
+
+    #[test]
+    fn lock_finished_before_import_lets_the_import_create() {
+        let dir = TestDir::new("serial-lock-then-import");
+        let session = open_session(&dir);
+
+        let (status, was_unlocked) = session.lock_with_transition().expect("lock");
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(!was_unlocked);
+
+        // The import's generation snapshot is taken after the lock completed,
+        // so the (no-op) lock does not invalidate it.
+        let created = import_words(&session, PASSWORD);
+        assert!(created.address.starts_with("keel1"));
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert!(dir.path().join("keystore.v1").exists());
+    }
+
+    #[test]
+    fn lock_queued_behind_import_cannot_leave_an_unlocked_vault() {
+        use std::sync::Barrier;
+
+        const ROUNDS: usize = 8;
+
+        for round in 0..ROUNDS {
+            let dir = TestDir::new(&format!("import-lock-queued-{round}"));
+            let session = Arc::new(open_session(&dir));
+            // Hold bootstrap so the import and the lock both queue behind it.
+            let hold = session.lock_bootstrap();
+            let barrier = Arc::new(Barrier::new(2));
+
+            let import_handle = {
+                let session = Arc::clone(&session);
+                let barrier = Arc::clone(&barrier);
+                let request = VaultImportRequest {
+                    words: words(),
+                    password: PASSWORD.to_string(),
+                };
+                std::thread::spawn(move || {
+                    // The hook runs after the import's generation snapshot, so
+                    // the lock below can never complete before that snapshot.
+                    session.import_with_snapshot_hook(request, || {
+                        barrier.wait();
+                    })
+                })
+            };
+            barrier.wait();
+
+            let lock_handle;
+            if round % 2 == 0 {
+                // Release bootstrap before queueing the lock: the import
+                // acquires it first and must be seen as unlocked.
+                drop(hold);
+                lock_handle = {
+                    let session = Arc::clone(&session);
+                    std::thread::spawn(move || session.lock_with_transition().expect("lock"))
+                };
+            } else {
+                // Queue the lock before releasing bootstrap so the two race;
+                // either serialization is legal and each has its own hard
+                // assertion below.
+                lock_handle = {
+                    let session = Arc::clone(&session);
+                    std::thread::spawn(move || session.lock_with_transition().expect("lock"))
+                };
+                drop(hold);
+            }
+
+            let import_result = import_handle.join().expect("import thread");
+            let (status, was_unlocked) = lock_handle.join().expect("lock thread");
+            let final_state = session.status().expect("status").state;
+
+            match import_result {
+                Ok(_) => {
+                    // Reverse consistency: a successful import installed an
+                    // unlocked vault, so the queued lock must have observed
+                    // the transition and the vault ends locked.
+                    assert!(
+                        was_unlocked,
+                        "round {round}: a successful import must make the lock report the transition"
+                    );
+                    assert_eq!(status.state, VaultState::Locked, "round {round}");
+                    assert_eq!(final_state, VaultState::Locked, "round {round}");
+                    assert!(dir.path().join("keystore.v1").exists());
+                }
+                Err(error) => {
+                    // The lock finished after the import's snapshot: the
+                    // import must be refused before any existence check,
+                    // parsing, or write.
+                    assert_eq!(error.code, ErrorCode::InvalidInput, "round {round}");
+                    assert!(!was_unlocked, "round {round}");
+                    assert_eq!(status.state, VaultState::Uninitialized, "round {round}");
+                    assert_eq!(final_state, VaultState::Uninitialized, "round {round}");
+                    assert!(
+                        !dir.path().join("keystore.v1").exists(),
+                        "round {round}: a refused import must not write"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lock_generation_advances_only_on_successful_transitions() {
+        let dir = TestDir::new("lock-generation");
+        let session = open_session(&dir);
+        assert_eq!(session.lock_generation.load(Ordering::SeqCst), 0);
+
+        session.lock_with_transition().expect("lock");
+        assert_eq!(session.lock_generation.load(Ordering::SeqCst), 1);
+        session.lock_with_transition().expect("lock");
+        assert_eq!(session.lock_generation.load(Ordering::SeqCst), 2);
+
+        // A lock that fails while loading the vault must not advance it.
+        let corrupt_dir = TestDir::new("lock-generation-corrupt");
+        let corrupt = open_session(&corrupt_dir);
+        std::fs::write(corrupt_dir.path().join("keystore.v1"), b"not a keystore").expect("write");
+        assert_eq!(
+            corrupt.lock_with_transition().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(corrupt.lock_generation.load(Ordering::SeqCst), 0);
     }
 
     #[test]
