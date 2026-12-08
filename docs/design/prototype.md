@@ -22,7 +22,7 @@
 | ID | 页面 | 目的 | 入口 | 出口 | 主要状态 |
 |---|---|---|---|---|---|
 | OB-01 | Terms & Create or import | 接受条款并选择创建或导入身份 | 首次启动；Restart demo | 勾选后 Create → OB-03；Import → OB-03b | 未勾选点卡弹同意框；链接可打开 |
-| OB-03 | Mnemonic | 展示 12 词并抄写确认 | OB-01 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看 |
+| OB-03 | Mnemonic | 展示 12 词、允许复制并抄写确认 | OB-01 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看；Copy → 已复制 toast（非阻断） |
 | OB-03b | Import | 输入/粘贴助记词 | OB-01 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
 | OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 少于 8 位、两次不一致 |
 | OB-05 | Done | 昵称 + 地址 | OB-04 | Start → CH-00 | 昵称可选；不显示二维码与语言/生物识别提示 |
@@ -433,6 +433,10 @@ flowchart TD
 | C5 | 未读数字封顶规则？ | 99+ | 点状未读或 9+（未采用：需与 iOS/Android 系统角标规范一致） |
 
 - 以上 5 项已定稿，原型行为保持与默认一致；不改变“未接受请求不进入主列表”“首条请求不可取消”“打开会话即清零未读”等已确认约束。
+
+**其他产品口径**
+
+- **助记词允许复制（2026-12-08 用户确认）**：OB-03 词表下方新增次按钮 **Copy**，位于词表与“I wrote it down”之间；点击把 12 词按顺序以单个空格拼成一行写入剪贴板，并弹非阻断 toast：「Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.」。不遮罩、不打断流程、不改变抄写确认；导入页保持粘贴。平台允许时 60 秒后尝试清空剪贴板（尽力而为，不作为验收阻断项；原型不做定时）。理由：禁止复制无法真正阻止（桌面 Ctrl+A/C、移动端长按选中均可绕开），反而把用户推向截图（相册云同步、留存更久）；App 内存短暂持有私钥不被视为威胁模型重点，因此**不禁截图**。
 
 契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`（见 [v3 草案](../contract/v3-draft.md) D11/D12）。
 

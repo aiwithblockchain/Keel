@@ -986,7 +986,8 @@
           '<div class="word-grid">' + WORDS.map(function(w, i){
             return '<div class="word"><b>' + (i + 1) + '</b>' + esc(w) + '</div>';
           }).join("") + '</div>' +
-          
+          '<button class="secondary" data-action="mnemonic-copy">Copy</button>' +
+          '<div style="height:8px"></div>' +
           '<button class="primary" data-action="mnemonic-written">I wrote it down</button>' +
           '<div style="height:8px"></div>' +
           '<button class="ghost" data-action="ob-back">Back</button>';
@@ -2577,6 +2578,25 @@
         S.confirm = {};
         render();
         break;
+      case "mnemonic-copy": {
+        const phrase = WORDS.join(" ");
+        const copied = "Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.";
+        const copyFailed = "Could not copy. Select the words manually.";
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          navigator.clipboard.writeText(phrase).then(function(){ toast(copied); }, function(){ toast(copyFailed); });
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = phrase;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand("copy"); toast(copied); } catch(e){ toast(copyFailed); }
+          document.body.removeChild(ta);
+        }
+        break;
+      }
       case "mnemonic-written": S.mnemonicSeen = true; S.obError = ""; render(); break;
       case "mnemonic-pick": {
         const pos = Number(el.getAttribute("data-pos"));
