@@ -47,6 +47,10 @@ if ! sim_is_booted "$SIM_UDID"; then
 fi
 
 npm run tauri:ios:debug
+# The vault is persisted in the app container now, so a reinstall over an
+# existing install would resume on the lock screen instead of onboarding.
+# Uninstall first to give the UI test a clean, uninitialized vault.
+xcrun simctl uninstall "$SIM_UDID" com.huaxia.keel >/dev/null 2>&1 || true
 xcrun simctl install "$SIM_UDID" "$APP"
 
 (cd tests/ui && xcodegen generate)

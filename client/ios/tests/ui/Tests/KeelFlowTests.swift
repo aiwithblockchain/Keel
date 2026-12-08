@@ -2,16 +2,24 @@ import XCTest
 
 final class KeelFlowTests: XCTestCase {
     private var app: XCUIApplication!
-    private let fakeWords = [
-        "anchor", "brisket", "candle", "drift", "ember", "fathom",
-        "granite", "hollow", "ivory", "juniper", "kettle", "lantern",
-    ]
+    private let password = "keelpass123"
+    private let appBundleId = "com.huaxia.keel"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication(bundleIdentifier: "com.huaxia.keel")
+        // The app now persists a real vault on disk. The runner script
+        // uninstalls the app (and its data container) before installing, so a
+        // fresh launch must land on onboarding; assert that instead of hiding
+        // a dirty simulator behind a reset switch inside the app.
+        app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launch()
-        sleep(2)
+        let create = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Create new identity")
+        ).firstMatch
+        XCTAssertTrue(
+            create.waitForExistence(timeout: 30),
+            "expected a clean install to reach onboarding, got:\n\(app.debugDescription)"
+        )
     }
 
     private func shot(_ name: String) {
@@ -21,33 +29,44 @@ final class KeelFlowTests: XCTestCase {
         add(attachment)
     }
 
-    private func tap(_ label: String, timeout: TimeInterval = 6) {
-        let button = app.buttons[label]
-        if button.waitForExistence(timeout: timeout) {
-            button.tap()
+    private func tap(_ label: String, timeout: TimeInterval = 15) {
+        let exact = app.buttons[label]
+        if exact.waitForExistence(timeout: 3) {
+            exact.tap()
             return
         }
-        let predicate = NSPredicate(format: "label CONTAINS %@", label)
-        let any = app.descendants(matching: .any).matching(predicate).firstMatch
-        if any.waitForExistence(timeout: 2) {
+        // WebKit sometimes concatenates a button's child text into one label,
+        // so fall back to a contains match.
+        let any = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", label)
+        ).firstMatch
+        if any.waitForExistence(timeout: timeout) {
             any.tap()
             return
         }
-        XCTFail("missing control: \(label)")
+        XCTFail("missing control: \(label)\n\(app.debugDescription)")
     }
 
-    private func tapWordAnswer(for position: Int, labelFrame: CGRect) {
-        let answer = fakeWords[position - 1]
-        let candidates = app.buttons.allElementsBoundByIndex.filter { $0.label == answer }
-        XCTAssertFalse(candidates.isEmpty, "no options for word #\(position)")
-        if candidates.count == 1 {
-            candidates[0].tap()
-            return
+    private func waitForStaticText(_ label: String, timeout: TimeInterval = 15) {
+        XCTAssertTrue(
+            app.staticTexts[label].waitForExistence(timeout: timeout),
+            "missing text: \(label)\n\(app.debugDescription)"
+        )
+    }
+
+    private func dismissKeyboard() {
+        // The WKWebView keyboard accessory offers Done; without dismissing it
+        // the keyboard overlays the form's buttons and swallows their taps.
+        let done = app.buttons["Done"]
+        if done.waitForExistence(timeout: 2), done.isHittable {
+            done.tap()
         }
-        let below = candidates
-            .filter { $0.frame.midY >= labelFrame.midY }
-            .sorted { $0.frame.midY < $1.frame.midY }
-        (below.first ?? candidates[0]).tap()
+        let keyboard = app.keyboards.firstMatch
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: keyboard
+        )
+        _ = XCTWaiter.wait(for: [gone], timeout: 5)
     }
 
     private func typePassword(_ field: XCUIElement, _ text: String) {
@@ -65,69 +84,187 @@ final class KeelFlowTests: XCTestCase {
         XCTFail("password field did not take keyboard focus")
     }
 
-    func testOnboardingLockUnlock() throws {
-        print("HIERARCHY-START")
+    /// Parses a mnemonic cell label such as "1 anchor" or "1\nanchor".
+    private func numberedWord(_ label: String) -> (position: Int, word: String)? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = try? NSRegularExpression(
+            pattern: "^([0-9]{1,2})[^A-Za-z0-9]*([A-Za-z]+)$"
+        ) else {
+            return nil
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = regex.firstMatch(in: trimmed, range: range),
+              let positionRange = Range(match.range(at: 1), in: trimmed),
+              let wordRange = Range(match.range(at: 2), in: trimmed),
+              let position = Int(trimmed[positionRange]) else {
+            return nil
+        }
+        return (position, trimmed[wordRange].lowercased())
+    }
+
+    private func isSingleWord(_ label: String) -> Bool {
+        label.range(of: "^[a-z]+$", options: .regularExpression) != nil
+    }
+
+    /// Reads the 12 words rendered on the recovery-phrase page. WebKit may
+    /// expose each cell as one static text ("1 anchor"), as separate number and
+    /// word nodes, or as generic elements, so try the labelled forms first and
+    /// fall back to the grid's reading order.
+    private func extractWordsOnce() -> [String] {
+        var scopes: [XCUIElementQuery] = [app.staticTexts]
+        scopes.append(app.otherElements)
+
+        for query in scopes {
+            let elements = query.allElementsBoundByIndex.filter { $0.exists }
+
+            var byPosition: [Int: String] = [:]
+            for element in elements {
+                if let parsed = numberedWord(element.label) {
+                    byPosition[parsed.position] = parsed.word
+                }
+            }
+            if byPosition.count == 12 {
+                return (1...12).compactMap { byPosition[$0] }
+            }
+
+            // Fallback: number nodes and word nodes are separate. The word
+            // cells are the only single lowercase tokens on this page; sort
+            // them by the grid's reading order.
+            let words = elements
+                .filter { isSingleWord($0.label) && $0.elementType != .button }
+                .sorted {
+                    if abs($0.frame.minY - $1.frame.minY) > 4 {
+                        return $0.frame.minY < $1.frame.minY
+                    }
+                    return $0.frame.minX < $1.frame.minX
+                }
+                .map { $0.label.lowercased() }
+            if words.count >= 12 {
+                return Array(words.prefix(12))
+            }
+        }
+        return []
+    }
+
+    private func readMnemonicWords(timeout: TimeInterval = 20) -> [String] {
+        XCTAssertTrue(
+            app.buttons["I wrote it down"].waitForExistence(timeout: timeout),
+            "recovery-phrase page did not appear\n\(app.debugDescription)"
+        )
+        let deadline = Date().addingTimeInterval(timeout)
+        var words: [String] = []
+        repeat {
+            words = extractWordsOnce()
+            if words.count == 12 {
+                print("MNEMONIC: \(words.joined(separator: " "))")
+                return words
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
+
+        print("MNEMONIC-HIERARCHY-START")
         print(app.debugDescription)
-        print("HIERARCHY-END")
+        print("MNEMONIC-HIERARCHY-END")
+        XCTFail("could not read 12 words from the recovery-phrase page (got \(words.count))")
+        return words
+    }
+
+    private func confirmWord(_ position: Int, in words: [String]) {
+        guard position >= 1, position <= words.count else {
+            XCTFail("confirmation asked for position \(position) outside the phrase")
+            return
+        }
+        let answer = words[position - 1]
+        let prompt = app.staticTexts["Word #\(position)"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10), "missing prompt Word #\(position)")
+
+        let candidates = app.buttons.allElementsBoundByIndex.filter { $0.label == answer }
+        XCTAssertFalse(candidates.isEmpty, "no option offering \(answer) for word #\(position)")
+        if candidates.count == 1 {
+            candidates[0].tap()
+            return
+        }
+        // The same word may be offered in more than one block; pick the option
+        // directly under this prompt.
+        let below = candidates
+            .filter { $0.frame.midY >= prompt.frame.midY }
+            .sorted { $0.frame.midY < $1.frame.midY }
+        (below.first ?? candidates[0]).tap()
+    }
+
+    func testCreateLockUnlock() throws {
         shot("01-onboarding-root")
 
+        // Step 1: choose create; the unaccepted terms open the gate first.
         tap("Create new identity")
-        sleep(1)
-        shot("02-terms-gate")
+        tap("Agree and continue", timeout: 10)
+        shot("02-mnemonic")
 
-        tap("Agree and continue")
-        sleep(1)
-        shot("03-mnemonic")
-
+        // Step 2: read whatever the kernel generated, then answer confirmation
+        // from the words actually shown.
+        let words = readMnemonicWords()
         tap("I wrote it down")
-        sleep(1)
-        shot("04-confirm")
 
-        let prompts = app.staticTexts.allElementsBoundByIndex
-            .filter { $0.label.hasPrefix("Word #") }
-        print("CONFIRM-PROMPTS: \(prompts.map { "\($0.label)@\($0.frame)" })")
-        print("BUTTONS: \(app.buttons.allElementsBoundByIndex.map { "\($0.label)@\($0.frame)" })")
-        for prompt in prompts {
-            let position = Int(prompt.label.replacingOccurrences(of: "Word #", with: "")) ?? 0
-            tapWordAnswer(for: position, labelFrame: prompt.frame)
-            sleep(1)
+        let firstPrompt = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH 'Word #'")
+        ).firstMatch
+        XCTAssertTrue(firstPrompt.waitForExistence(timeout: 10), "confirmation page did not appear")
+        let positions = app.staticTexts.allElementsBoundByIndex
+            .compactMap { prompt -> Int? in
+                guard prompt.label.hasPrefix("Word #") else { return nil }
+                return Int(prompt.label.replacingOccurrences(of: "Word #", with: ""))
+            }
+            .sorted()
+        XCTAssertEqual(positions.count, 3, "expected 3 confirmation prompts, got \(positions)")
+        print("CONFIRM-POSITIONS: \(positions)")
+        for position in positions {
+            confirmWord(position, in: words)
         }
-        sleep(1)
-        tap("Continue")
-        sleep(1)
-        shot("05-password")
+        shot("03-confirm-filled")
 
-        let secureFields = app.secureTextFields.allElementsBoundByIndex
-        print("SECURE-FIELDS: \(secureFields.count)")
-        if secureFields.count >= 2 {
-            typePassword(secureFields[0], "keelpass123")
-            typePassword(secureFields[1], "keelpass123")
-        } else {
-            XCTFail("secure fields not exposed: \(secureFields.count)")
-        }
-        shot("06-password-filled")
-        tap("Continue")
-        sleep(1)
-        shot("07-done")
+        let continueButton = app.buttons["Continue"]
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: continueButton
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [enabled], timeout: 10), .completed,
+            "confirmation did not complete: \(words)\n\(app.debugDescription)"
+        )
+        continueButton.tap()
 
+        // Step 3: local password.
+        waitForStaticText("Set a local password")
+        let fields = app.secureTextFields.allElementsBoundByIndex
+        XCTAssertEqual(fields.count, 2, "expected two password fields, got \(fields.count)")
+        typePassword(fields[0], password)
+        typePassword(fields[1], password)
+        dismissKeyboard()
+        shot("04-password-filled")
+        tap("Continue")
+
+        // Step 4: the kernel commits the vault (disk write + crypto).
+        waitForStaticText("You’re set", timeout: 40)
+        waitForStaticText("Your address", timeout: 10)
+        shot("05-created")
         tap("Start")
-        sleep(1)
-        shot("08-home")
 
+        // Home, then lock, then unlock with the password.
+        waitForStaticText("Unlocked", timeout: 15)
         tap("Lock now")
-        sleep(1)
-        shot("09-lock")
+        shot("06-locked")
+        waitForStaticText("Locked", timeout: 15)
 
         let lockField = app.secureTextFields.firstMatch
-        XCTAssertTrue(lockField.waitForExistence(timeout: 5), "lock password field missing")
+        XCTAssertTrue(lockField.waitForExistence(timeout: 10), "lock password field missing")
         tap("Unlock")
-        sleep(1)
-        shot("10-lock-empty")
+        waitForStaticText("Enter your password.", timeout: 10)
 
-        XCTAssertTrue(lockField.waitForExistence(timeout: 5), "lock password field missing")
-        typePassword(lockField, "keelpass123")
+        typePassword(lockField, password)
+        dismissKeyboard()
+        shot("07-lock-filled")
         tap("Unlock")
-        sleep(1)
-        shot("11-unlocked")
+        waitForStaticText("Unlocked", timeout: 20)
+        shot("08-unlocked")
     }
 }
