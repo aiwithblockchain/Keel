@@ -8,6 +8,7 @@ use keel_contracts::vault::{
     VaultLockReason, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_platform::PlatformError;
+use keel_platform_ios::IosPlatform;
 use keel_session::{FileStore, SessionEnv, VaultSession};
 use zeroize::Zeroizing;
 
@@ -37,6 +38,9 @@ fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
 
 /// Shared kernel state owned by the Tauri app.
 struct CoreInner {
+    /// Platform primitive shared with [`IosSessionEnv`]; the session uses it
+    /// for Keychain deletion during a duress wipe.
+    platform: Arc<IosPlatform>,
     /// Resolved once at setup. A failure here makes every command fail closed
     /// with `INTERNAL` instead of panicking.
     data_dir: Result<PathBuf, PlatformError>,
@@ -55,6 +59,8 @@ impl CoreState {
     pub fn new(data_dir: Result<PathBuf, PlatformError>) -> Self {
         Self {
             inner: Arc::new(CoreInner {
+                // `IosPlatform` exposes `Default` as its constructor.
+                platform: Arc::new(IosPlatform::default()),
                 data_dir,
                 session: OnceLock::new(),
             }),
@@ -168,7 +174,7 @@ impl CoreInner {
         }
         let data_dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
         let path = data_dir.join(SECURE_DIR).join(KEYSTORE_FILE);
-        let env: Arc<dyn SessionEnv> = Arc::new(IosSessionEnv);
+        let env: Arc<dyn SessionEnv> = Arc::new(IosSessionEnv::new(self.platform.clone()));
         let _ = self
             .session
             .set(VaultSession::new(FileStore::new(path), env));
@@ -194,13 +200,18 @@ mod tests {
         Err(PlatformError::new(PlatformErrorCode::Internal))
     }
 
+    fn core_inner(data_dir: Result<PathBuf, PlatformError>) -> CoreInner {
+        CoreInner {
+            platform: Arc::new(IosPlatform::default()),
+            data_dir,
+            session: OnceLock::new(),
+        }
+    }
+
     #[test]
     fn core_init_is_idempotent_and_keeps_the_same_session() {
         let dir = temp_dir("init-idempotent");
-        let inner = CoreInner {
-            data_dir: Ok(dir.clone()),
-            session: OnceLock::new(),
-        };
+        let inner = core_inner(Ok(dir.clone()));
 
         let first = inner.init("en-US", "0.1.0").unwrap();
         assert!(matches!(first.vault.state, VaultState::Uninitialized));
@@ -221,10 +232,7 @@ mod tests {
     #[test]
     fn init_validates_arguments_through_the_session() {
         let dir = temp_dir("init-arguments");
-        let inner = CoreInner {
-            data_dir: Ok(dir.clone()),
-            session: OnceLock::new(),
-        };
+        let inner = core_inner(Ok(dir.clone()));
         assert_eq!(
             inner.init("", "0.1.0").unwrap_err().code,
             ErrorCode::InvalidInput
@@ -240,10 +248,7 @@ mod tests {
     fn missing_storage_with_bad_arguments_is_invalid_input() {
         // Argument validation runs before `session()`, so a broken data
         // directory cannot mask an input error as INTERNAL.
-        let inner = CoreInner {
-            data_dir: missing_storage(),
-            session: OnceLock::new(),
-        };
+        let inner = core_inner(missing_storage());
         assert_eq!(
             inner.init("", "0.1.0").unwrap_err().code,
             ErrorCode::InvalidInput
@@ -256,10 +261,7 @@ mod tests {
 
     #[test]
     fn commands_fail_closed_without_storage() {
-        let inner = CoreInner {
-            data_dir: missing_storage(),
-            session: OnceLock::new(),
-        };
+        let inner = core_inner(missing_storage());
         assert_eq!(inner.vault_status().unwrap_err().code, ErrorCode::Internal);
         assert_eq!(
             inner.init("en-US", "0.1.0").unwrap_err().code,

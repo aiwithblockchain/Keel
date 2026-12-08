@@ -1,13 +1,28 @@
+use std::sync::Arc;
+
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::vault::BiometricAvailability;
+use keel_platform_ios::IosPlatform;
+#[cfg(target_os = "ios")]
+use keel_platform_ios::BIOMETRIC_KEYCHAIN_SERVICE;
 use keel_session::{BiometricSnapshot, SessionEnv};
 
-/// Fixed platform facts for stage A1.
+/// Stage A1 platform facts plus the iOS Keychain deletion primitive.
 ///
-/// Biometrics and push are not wired in this stage, so the session only ever
-/// sees "unsupported"/"not enabled" values. Every value is a constant, never a
-/// call into the OS; the real adapters arrive in a later stage.
-pub struct IosSessionEnv;
+/// Biometrics and push are still fixed values; the only OS call here is the
+/// Keychain delete used by a duress wipe.
+pub struct IosSessionEnv {
+    // Off iOS the field is only a constructor argument; the host stub does not
+    // touch Keychain, so silence the never-read warning there.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    platform: Arc<IosPlatform>,
+}
+
+impl IosSessionEnv {
+    pub fn new(platform: Arc<IosPlatform>) -> Self {
+        Self { platform }
+    }
+}
 
 impl SessionEnv for IosSessionEnv {
     fn biometric(&self) -> BiometricSnapshot {
@@ -25,12 +40,23 @@ impl SessionEnv for IosSessionEnv {
         }
     }
 
-    fn delete_biometric(&self, _blob_ref: &str) -> bool {
-        // A1 writes no keychain-backed biometric blob at all: biometric unlock
-        // is unsupported here, so this shell never created one and can confirm
-        // there is nothing to delete. Once the keychain adapter lands, this
-        // must report the real deletion result and return false on any error.
-        true
+    fn delete_biometric(&self, blob_ref: &str) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            // The service name comes from the platform crate, never a literal.
+            self.platform
+                .delete_keychain_item(BIOMETRIC_KEYCHAIN_SERVICE, blob_ref)
+                .is_ok()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            // Host builds do not run the shell. The helper reports
+            // `NotConfigured` off iOS, so `is_ok()` would turn a successful
+            // no-op into a failure and skew host tests; there is no Keychain
+            // here, so deletion is a confirmed success.
+            let _ = blob_ref;
+            true
+        }
     }
 }
 
@@ -38,9 +64,13 @@ impl SessionEnv for IosSessionEnv {
 mod tests {
     use super::*;
 
+    fn env() -> IosSessionEnv {
+        IosSessionEnv::new(Arc::new(IosPlatform::default()))
+    }
+
     #[test]
     fn stage_a1_reports_fixed_platform_facts() {
-        let env = IosSessionEnv;
+        let env = env();
         assert_eq!(
             env.biometric(),
             BiometricSnapshot {
@@ -60,7 +90,12 @@ mod tests {
 
     #[test]
     fn delete_biometric_confirms_there_is_no_blob() {
-        // A1 never creates a biometric blob, so deletion is a confirmed no-op.
-        assert!(IosSessionEnv.delete_biometric("ignored"));
+        let env = env();
+        // Host builds have no Keychain; an absent blob is a successful delete.
+        #[cfg(not(target_os = "ios"))]
+        assert!(env.delete_biometric("blob-ref"));
+        // On-device keychain deletion is covered by device tests.
+        #[cfg(target_os = "ios")]
+        let _ = &env;
     }
 }

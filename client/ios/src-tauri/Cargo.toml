@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 keel-contracts = { path = "../../../crates/keel-contracts" }
 keel-platform = { path = "../../../crates/keel-platform" }
+keel-platform-ios = { path = "../../../crates/keel-platform-ios" }
 keel-session = { path = "../../../crates/keel-session" }
 zeroize = "1"
 
