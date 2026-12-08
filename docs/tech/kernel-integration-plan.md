@@ -46,7 +46,8 @@
 - P1.2 完成并收口（2026-12-08）：0b6dd37 + d719535，评审两轮无阻断，18 项测试通过。
 - P1.3 完成（2026-12-08）：2175644。取消分批，一次性迁移九个 vault 命令；P1.4 的 `SessionEnv` 与平台事实随本批一并完成；test-hooks 测试钩子默认关闭；bob 与 alice 双评审「可提交」，仅一处错误码映射差异在提交前修正。
 - P1.5 完成（2026-12-08）：API 36 十二项矩阵全通过（含错误密码、冷启动、导入、预览取消），API 34 真机 SM-F711U1 创建/锁定/解锁/冷启动/重建/导入全通过；门禁 fmt/clippy（scoped）/测试（workspace 126、壳 13）全绿，check-android.sh、四 ABI p_align、zipalign 通过。
-- 既有问题（不属 P1.5）：`cargo clippy --workspace --all-targets -D warnings` 在 `crates/keel-contracts/src/vault.rs:391` 报 `needless_borrows_for_generic_args`（3fd7825 引入），由 iOS PM 在共享内核窗口顺手修复。
+- P1.6 整体评审按用户 2026-12-08 决定跳过（bob 的 P1.3 评审与 P1.5 验收已覆盖），Phase 1 收口。
+- 既有问题（已修）：`crates/keel-contracts/src/vault.rs:391` 的 `needless_borrows_for_generic_args` 由 iOS PM 在共享内核窗口修复，并补 `core_init_rejects_bad_arguments` 表驱动测试（204fa66，workspace clippy 全绿）。
 
 #### P1.1 结论与处置（2026-12-08）
 
@@ -75,7 +76,17 @@
 - 发布约束：发布/打包脚本禁止使用 `--all-features`，`test-hooks` 只允许测试依赖启用（CI 的 clippy 用 `--all-features` 仅做静态检查）。
 - 留档：`DuressSameAsPassword` 在 session 映射 `INVALID_INPUT`，旧壳为 `INTERNAL`；只有 `enable_duress`/`change_password` 会产生它，Android 命令面不可达；将来暴露 duress 命令时与 iOS 一并对齐错误码。
 
+#### Phase 1 checkpoint 决策（2026-12-08，用户拍板）
+
+- 软锁：按需求启用，仅当用户开启生物识别时生效（退后台超过 2 分钟回前台要求重新解锁），Phase 2 实现。
+- Duress：按文档口径，触发后擦除真实库并显示正常的已解锁界面（空壳库），不暴露已擦除；Phase 2/3 实现，当前差异继续登记。
+- `DuressSameAsPassword` 错误码：留档不夹带，等 duress 命令暴露时与 iOS 一并对齐。
+- 推送开关状态：暂不持久化，保持内存态并登记为已知风险，推送联调时补。
+- 生物识别失败计数：暂不做，依赖系统 BiometricPrompt 自身的失败与锁定策略，Phase 3 真机联调时再评估。
+
 ### Phase 2｜Android 生命周期与事件
+
+2026-12-08 启动：先由 Android PM 做只读对照（壳内锁定时钟、前后台监听、软/硬锁、状态事件与 session 能力），产出缺口与任务拆分后再动代码；共享内核变更由 iOS PM 写。
 
 - 工作项：去掉壳内重复的锁定时钟与事件逻辑；前后台、软锁 2 分钟、硬锁 1 小时、状态事件统一由 session 驱动。
 - 验收：后台软锁、硬锁（可注入时钟）、进程恢复、锁屏返回、事件到达 UI；bob 评审。
