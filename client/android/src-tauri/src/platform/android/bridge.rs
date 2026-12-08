@@ -279,7 +279,7 @@ fn map_code(code: i32) -> PlatformErrorCode {
 
 // Called by Kotlin on the main thread after a BiometricPrompt result.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_keel_app_KeelPlatform_nativeComplete(
+pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeComplete(
     env: jni::JNIEnv<'_>,
     _this: JObject<'_>,
     callback_id: jni::sys::jlong,

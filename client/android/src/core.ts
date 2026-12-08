@@ -9,7 +9,9 @@ import type {
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
+  VaultChangePasswordRequest,
   VaultCommitRequest,
+  VaultEnableDuressRequest,
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
@@ -35,6 +37,8 @@ export interface AndroidCoreClient extends CoreClient {
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  vaultChangePassword(request: VaultChangePasswordRequest): Promise<VaultStatus>;
+  vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
   /**
    * Resolves once every UI event listener registered so far has been attached
    * to the Tauri event bridge. Never rejects.
@@ -138,6 +142,14 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     vaultLock(reason) {
       return invoke<VaultStatus>("vault_lock", { reason });
+    },
+
+    vaultChangePassword(request) {
+      return invoke<VaultStatus>("vault_change_password", { request });
+    },
+
+    vaultEnableDuress(request) {
+      return invoke<VaultStatus>("vault_enable_duress", { request });
     },
 
     pushStatus() {

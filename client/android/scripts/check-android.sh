@@ -240,6 +240,91 @@ print("OK: boot back guard wired (dispatcher callback, configChanges)")
 PY
 ok "boot back guard wired"
 
+# JNI 导出名必须与 PLATFORM_CLASS 同步：Kotlin `external fun nativeComplete`
+# 在包名重命名后需要新的 Java_<mangled>_nativeComplete。名字不一致时运行期
+# 抛 UnsatisfiedLinkError，而 Kotlin 的 complete() 会吞掉它，Rust 侧只能等
+# recv_timeout。这里从 bridge.rs 的 PLATFORM_CLASS 派生期望符号并断言存在。
+BRIDGE_SOURCE="$ROOT/src-tauri/src/platform/android/bridge.rs"
+[[ -f "$BRIDGE_SOURCE" ]] || fail "missing $BRIDGE_SOURCE"
+python3 -I - "$BRIDGE_SOURCE" <<'PY'
+import re
+import sys
+
+
+def strip_rust_comments(text):
+    """Removes // and /* */ comments while preserving string literals."""
+    out = []
+    i = 0
+    state = "code"
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                i += 2
+                state = "line"
+            elif ch == "/" and nxt == "*":
+                i += 2
+                state = "block"
+            elif ch == '"':
+                out.append(ch)
+                i += 1
+                state = "string"
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "line":
+            if ch == "\n":
+                out.append(ch)
+                state = "code"
+            i += 1
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                i += 2
+                state = "code"
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+        else:  # string literal
+            out.append(ch)
+            if ch == "\\" and i + 1 < length:
+                out.append(text[i + 1])
+                i += 2
+            else:
+                if ch == '"':
+                    state = "code"
+                i += 1
+    return "".join(out)
+
+
+source = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r'PLATFORM_CLASS\s*:\s*&str\s*=\s*"([^"]+)"', source)
+if not match:
+    print("FAIL: PLATFORM_CLASS not found in bridge.rs", file=sys.stderr)
+    sys.exit(1)
+expected = "Java_" + match.group(1).replace(".", "_") + "_nativeComplete"
+
+stripped = strip_rust_comments(source)
+exports = re.findall(r"\bfn\s+(Java_com_[A-Za-z0-9_]+)\s*\(", stripped)
+if expected not in exports:
+    print(
+        f"FAIL: bridge.rs must export {expected} (derived from PLATFORM_CLASS)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+stale = sorted(set(exports) - {expected})
+if stale:
+    print(
+        "FAIL: bridge.rs still exports stale JNI name(s): " + ", ".join(stale),
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(f"OK: JNI export matches PLATFORM_CLASS ({expected})")
+PY
+ok "JNI export matches PLATFORM_CLASS"
+
 python3 -I - "$APP/src" <<'PY'
 import glob
 import os

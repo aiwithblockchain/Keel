@@ -2,9 +2,9 @@ use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
-    MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
-    VaultImportRequest, VaultLockReason, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
+    VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest, VaultImportRequest,
+    VaultLockReason, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use tauri::State;
 
@@ -85,6 +85,22 @@ pub async fn vault_lock(
     reason: VaultLockReason,
 ) -> Result<VaultStatus, CommandError> {
     state.lock(reason).await
+}
+
+#[tauri::command]
+pub async fn vault_change_password(
+    state: State<'_, CoreState>,
+    request: VaultChangePasswordRequest,
+) -> Result<VaultStatus, CommandError> {
+    state.change_password(request).await
+}
+
+#[tauri::command]
+pub async fn vault_enable_duress(
+    state: State<'_, CoreState>,
+    request: VaultEnableDuressRequest,
+) -> Result<VaultStatus, CommandError> {
+    state.enable_duress(request).await
 }
 
 #[tauri::command]

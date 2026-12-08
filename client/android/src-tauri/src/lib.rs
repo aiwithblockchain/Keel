@@ -44,6 +44,8 @@ pub fn run() {
         commands::vault_status,
         commands::vault_unlock,
         commands::vault_lock,
+        commands::vault_change_password,
+        commands::vault_enable_duress,
         commands::push_status,
         commands::push_set_enabled,
         commands::debug_advance_clock,
@@ -60,6 +62,8 @@ pub fn run() {
         commands::vault_status,
         commands::vault_unlock,
         commands::vault_lock,
+        commands::vault_change_password,
+        commands::vault_enable_duress,
         commands::push_status,
         commands::push_set_enabled,
     ]);

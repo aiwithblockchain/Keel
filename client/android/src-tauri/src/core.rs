@@ -12,8 +12,9 @@ use keel_contracts::events::{
 };
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
-    BiometricAvailability, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
-    VaultImportRequest, VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    BiometricAvailability, MnemonicPreviewResponse, VaultAddressResponse,
+    VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest, VaultImportRequest,
+    VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
     VaultValidateMnemonicResponse,
 };
 use keel_platform::{
@@ -303,6 +304,26 @@ impl CoreState {
         self.inner.lock_with_reason(reason)
     }
 
+    pub async fn change_password(
+        &self,
+        request: VaultChangePasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.change_password(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn enable_duress(
+        &self,
+        request: VaultEnableDuressRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.enable_duress(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     pub fn push_state(&self) -> PushState {
         self.inner.push_state()
     }
@@ -457,6 +478,46 @@ impl CoreInner {
         let address = self.session()?.import(request)?;
         self.finish_preview();
         Ok(address)
+    }
+
+    fn change_password(
+        &self,
+        request: VaultChangePasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        // The session hands back the removed biometric blob reference; it is
+        // internal and never exposed to JS. Android keeps a single keystore
+        // alias, so whichever reference was removed the same idempotent sweep
+        // covers it.
+        let _removed_blob_ref = self
+            .session()?
+            .change_password(&request.old_password, &request.new_password)?;
+        self.delete_biometric_after_mutation();
+        self.session()?.status()
+    }
+
+    fn enable_duress(
+        &self,
+        request: VaultEnableDuressRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let _removed_blob_ref = self
+            .session()?
+            .enable_duress(&request.password, &request.duress_password)?;
+        self.delete_biometric_after_mutation();
+        self.session()?.status()
+    }
+
+    /// Clears the OS biometric key after a vault mutation removed its blob
+    /// reference. The reference is not addressable on Android (one alias), so
+    /// the sweep runs unconditionally and is idempotent: an absent alias counts
+    /// as success. A failure is only logged because the mutation is already
+    /// persisted and must not be reported as a failed command.
+    fn delete_biometric_after_mutation(&self) {
+        if let Err(error) = self.platform.delete_biometric_key() {
+            log_warn(&format!(
+                "biometric key cleanup after vault mutation failed ({:?})",
+                error.code()
+            ));
+        }
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {

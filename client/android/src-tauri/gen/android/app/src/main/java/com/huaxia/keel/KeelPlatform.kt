@@ -254,8 +254,12 @@ object KeelPlatform {
     fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
     /**
-     * Deletes the AndroidKeyStore entry that wraps the MWK. Returns false when
-     * the entry could not be removed, so callers can fail closed instead of
+     * Deletes the AndroidKeyStore entry that wraps the MWK. The entry is not
+     * probed first: a biometric-protected key can throw
+     * UserNotAuthenticatedException from `getEntry`, which would misreport a
+     * successful cleanup as failure. `deleteEntry` on an absent alias is a
+     * no-op, so absence still counts as success while a genuine failure (I/O,
+     * corrupted keystore) returns false so callers can fail closed instead of
      * trusting a credential that still exists.
      */
     @JvmStatic
@@ -264,7 +268,7 @@ object KeelPlatform {
             val store = KeyStore.getInstance("AndroidKeyStore")
             store.load(null)
             store.deleteEntry(KEY_ALIAS)
-            !store.containsAlias(KEY_ALIAS)
+            true
         } catch (_: Throwable) {
             false
         }
@@ -414,7 +418,12 @@ object KeelPlatform {
             clearActive(callbackId)
         } catch (_: Throwable) {
             input.fill(0)
-            complete(callbackId, RESULT_CRYPTO, null)
+            // Only format validation and doFinal failures above map to CRYPTO
+            // (the upper layer treats a CRYPTO unwrap as a dead key and
+            // self-heals). Everything caught here is a transient cipher or
+            // keystore failure, so it must stay INTERNAL and must not delete
+            // the biometric wrap.
+            complete(callbackId, RESULT_INTERNAL, null)
             clearActive(callbackId)
         }
     }
