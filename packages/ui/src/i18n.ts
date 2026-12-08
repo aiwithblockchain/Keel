@@ -54,6 +54,9 @@ export interface Strings {
     mnemonic: {
       title: string;
       lede: string;
+      copy: string;
+      copyHint: string;
+      copyFailed: string;
       written: string;
     };
     confirm: {
@@ -166,6 +169,10 @@ const en: Strings = {
     mnemonic: {
       title: "Your recovery phrase",
       lede: "Write these 12 words down. Never share them.",
+      copy: "Copy",
+      copyHint:
+        "Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.",
+      copyFailed: "Could not copy. Write the words down manually.",
       written: "I wrote it down",
     },
     confirm: {
@@ -290,6 +297,10 @@ const zhHans: Strings = {
     mnemonic: {
       title: "你的恢复短语",
       lede: "写下这 12 个词，切勿分享。",
+      copy: "复制",
+      copyHint:
+        "已复制。请勿粘贴到聊天、邮件或云笔记；剪贴板内容可能被其他应用读取。",
+      copyFailed: "无法复制，请手动抄写。",
       written: "我已写下",
     },
     confirm: {
