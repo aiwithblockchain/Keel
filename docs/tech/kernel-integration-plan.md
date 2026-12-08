@@ -140,6 +140,7 @@
 | B3 | 推送（APNs）与 `settings` 命令，视产品范围 | 同上 | 1d |
 | B4 | 真机验收：锁定时序、生物识别、后台遮罩/录屏阻断、duress（长命令由用户执行） | 脚本与证据 | 1d |
 
+- A2 依赖（2026-12-08 核对，均 crates.io）：`objc2 0.6.5`、`objc2-foundation 0.3.2`、`objc2-local-authentication 0.3.2`、`security-framework 3.7.0`、`block2 0.6.2`；全部放 `cfg(target_os = "ios")`，`core-foundation` 由 `security-framework` 传递引入；`objc2` 版本与 `client/ios/src-tauri/Cargo.lock` 一致。A2 开工时由主 PM 一次改齐共享清单，根 lock 随用户下次 `cargo` 运行刷新。
 - 顺序：A1 → A2 ∥ A3（不同文件）→ A4；B1–B4 等 3a 闭环后按风险排序，B1 优先。
 - Phase 3 checkpoint 决策（2026-12-08，用户拍板）：
   - 截屏口径：iOS 无法拦截硬件截屏；预览期检测到录屏则整页阻断助记词，全 App 后台/切换器快照盖遮罩；不做截图事后提示；不承诺「截屏保护」，验收口径为「后台遮罩＋录屏阻断」。
