@@ -45,7 +45,8 @@
 - P1.1 完成（2026-12-08）：映射表与缺口清单见下。
 - P1.2 完成并收口（2026-12-08）：0b6dd37 + d719535，评审两轮无阻断，18 项测试通过。
 - P1.3 完成（2026-12-08）：2175644。取消分批，一次性迁移九个 vault 命令；P1.4 的 `SessionEnv` 与平台事实随本批一并完成；test-hooks 测试钩子默认关闭；bob 与 alice 双评审「可提交」，仅一处错误码映射差异在提交前修正。
-- P1.5 进行中：API 36 已过创建/重建/解锁/锁定/导入冒烟；待补 API 34 真机与完整门禁证据。
+- P1.5 完成（2026-12-08）：API 36 十二项矩阵全通过（含错误密码、冷启动、导入、预览取消），API 34 真机 SM-F711U1 创建/锁定/解锁/冷启动/重建/导入全通过；门禁 fmt/clippy（scoped）/测试（workspace 126、壳 13）全绿，check-android.sh、四 ABI p_align、zipalign 通过。
+- 既有问题（不属 P1.5）：`cargo clippy --workspace --all-targets -D warnings` 在 `crates/keel-contracts/src/vault.rs:391` 报 `needless_borrows_for_generic_args`（3fd7825 引入），由 iOS PM 在共享内核窗口顺手修复。
 
 #### P1.1 结论与处置（2026-12-08）
 
