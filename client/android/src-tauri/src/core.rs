@@ -34,6 +34,13 @@ pub use keel_platform::{DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS};
 
 const KEYSTORE_FILE: &str = "keystore.v1";
 
+/// Reason used when a failed unlock credential takes a previously unlocked
+/// session to locked. The contract's four reasons do not cover an auth
+/// failure; this reuses an existing value (it never adds a variant) and is
+/// flagged as an open question in the T3 hand-off until the contract decides
+/// the mapping.
+const UNLOCK_FAILURE_LOCK_REASON: VaultLockReason = VaultLockReason::Manual;
+
 #[allow(dead_code)]
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -48,6 +55,45 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+/// Shell-side warning: this shell links no logger crate, so on Android this is
+/// the logcat sink (through `android.util.Log`); elsewhere it goes to stderr.
+/// Callers must never pass passwords, mnemonics or other secrets.
+#[cfg(target_os = "android")]
+fn log_warn(message: &str) {
+    use jni::objects::JValue;
+    use jni::JavaVM;
+
+    let context = ndk_context::android_context();
+    // SAFETY: tao initialises ndk-context with the process JavaVM before the
+    // app starts; it stays valid for the process.
+    let Ok(vm) = (unsafe { JavaVM::from_raw(context.vm().cast()) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+    let Ok(tag) = env.new_string("Keel") else {
+        return;
+    };
+    let Ok(text) = env.new_string(message) else {
+        return;
+    };
+    let Ok(class) = env.find_class("android/util/Log") else {
+        return;
+    };
+    let _ = env.call_static_method(
+        &class,
+        "w",
+        "(Ljava/lang/String;Ljava/lang/String;)I",
+        &[JValue::Object(&tag), JValue::Object(&text)],
+    );
+}
+
+#[cfg(not(target_os = "android"))]
+fn log_warn(message: &str) {
+    eprintln!("keel: {message}");
 }
 
 fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
@@ -115,6 +161,13 @@ struct CoreInner {
     /// Serializes the flag change with the session's preview state so a
     /// background event can never leave a live preview with the flag off.
     preview_ops: Mutex<()>,
+    /// Serializes shell-initiated lock transitions with the status read and
+    /// FLAG_SECURE commit that decide whether an unlock attempt leaves an
+    /// unlocked session. The session reports the lock transition atomically,
+    /// but the shell still has to pair that with the pre-attempt state of
+    /// `unlock` and write the flag; taking this lock around all of it keeps a
+    /// concurrent lock's flag from being overwritten by a stale unlock result.
+    lock_ops: Mutex<()>,
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
@@ -282,6 +335,7 @@ impl CoreInner {
             session: OnceLock::new(),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
+            lock_ops: Mutex::new(()),
             secure: AtomicBool::new(false),
             preview_secure: AtomicBool::new(false),
             locked_secure: AtomicBool::new(false),
@@ -377,45 +431,80 @@ impl CoreInner {
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
-        match self.session()?.unlock(password) {
+        // Read the pre-attempt state, run the attempt, and commit the secure
+        // flag under one shell lock: a concurrent `lock_with_reason` must not
+        // slip between any two of them. Otherwise an unlock holding a stale
+        // `Ok(Unlocked)` could clear the flag that a lock which won the race
+        // just set. The session clears the in-memory key before checking the
+        // password, so any failure leaves the vault locked.
+        let (was_unlocked, outcome, locked_secure) = {
+            let _ops = lock(&self.lock_ops);
+            let was_unlocked = self.is_unlocked();
+            let outcome = self.session().and_then(|session| session.unlock(password));
+            // Derive the flag from this attempt's own session result while
+            // still under `lock_ops`; a failed state read fails closed.
+            let locked_secure = match &outcome {
+                Ok(status) => matches!(status.state, VaultState::Locked),
+                Err(_) => self.vault_locked_fail_closed(),
+            };
+            self.set_locked_secure(locked_secure);
+            (was_unlocked, outcome, locked_secure)
+        };
+        match outcome {
             Ok(status) => {
                 self.soft_locked.store(false, Ordering::SeqCst);
-                self.set_locked_secure(matches!(status.state, VaultState::Locked));
                 Ok(status)
             }
             Err(error) => {
-                self.reconcile_secure();
+                // A failed attempt that takes an unlocked session to locked is
+                // the one transition this path owes the UI. An already-locked
+                // vault produces no event, so a foreground/manual lock that
+                // won the race is never duplicated.
+                if was_unlocked && locked_secure {
+                    self.emit_app_locked(UNLOCK_FAILURE_LOCK_REASON);
+                }
                 Err(error)
             }
         }
     }
 
-    /// Brings FLAG_SECURE in line with the vault after a failed unlock. A
-    /// wrong password leaves it locked; a duress wipe leaves it absent. If the
-    /// state cannot be read, keep the flag on rather than fail open.
-    fn reconcile_secure(&self) {
-        let locked = match self.session().and_then(|session| session.status()) {
+    /// Reports whether the vault is locked after a failed unlock. This only
+    /// reads: the caller commits FLAG_SECURE inside its own `lock_ops` section,
+    /// so a second flag write cannot reopen the stale-state window. If the
+    /// state cannot be read, report locked rather than fail open.
+    fn vault_locked_fail_closed(&self) -> bool {
+        match self.session().and_then(|session| session.status()) {
             Ok(status) => matches!(status.state, VaultState::Locked),
             Err(_) => true,
-        };
-        self.set_locked_secure(locked);
+        }
     }
 
     fn lock_with_reason(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
-        self.clear_preview();
-        let was_unlocked = matches!(
-            self.session().and_then(|session| session.status()),
-            Ok(VaultStatus {
-                state: VaultState::Unlocked,
-                ..
-            })
-        );
-        let status = self.session()?.lock()?;
-        self.soft_locked.store(false, Ordering::SeqCst);
+        // The session drops any pending preview entropy before it locks the
+        // vault, but those are two separate session sections (preview, then
+        // vault); a commit racing this lock is not excluded by the shared
+        // kernel yet. That preview/commit mutual exclusion is tracked as
+        // backlog and handed to the iOS PM after T3. What the session does
+        // guarantee is the unlock→lock transition reported by `was_unlocked`,
+        // so the event can be neither duplicated nor skipped.
+        //
+        // All flag writes happen inside `lock_ops` and before the event is
+        // emitted: the UI can never observe `app-locked` while FLAG_SECURE is
+        // still off, and an in-flight unlock's pre-attempt read stays ordered.
+        let (status, was_unlocked) = {
+            let _ops = lock(&self.lock_ops);
+            let (status, was_unlocked) = self.session()?.lock_with_transition()?;
+            self.soft_locked.store(false, Ordering::SeqCst);
+            self.set_locked_secure(matches!(status.state, VaultState::Locked));
+            (status, was_unlocked)
+        };
         if was_unlocked {
             self.emit_app_locked(reason);
         }
-        self.set_locked_secure(matches!(status.state, VaultState::Locked));
+        // Reconcile the shell-side preview state only after the lock has been
+        // decided and announced. The locked reason now holds FLAG_SECURE, so
+        // dropping the preview reason cannot open a window with the flag off.
+        self.clear_preview();
         Ok(status)
     }
 
@@ -433,7 +522,14 @@ impl CoreInner {
             self.soft_locked.load(Ordering::SeqCst),
         ) {
             LockAction::HardLock => {
-                let _ = self.lock_with_reason(VaultLockReason::Timeout);
+                if let Err(error) = self.lock_with_reason(VaultLockReason::Timeout) {
+                    // Never swallow a failed lock silently: leave a logcat
+                    // trace (the code only — no password or phrase).
+                    log_warn(&format!(
+                        "resume hard lock failed ({:?}); vault may still be unlocked",
+                        error.code
+                    ));
+                }
             }
             LockAction::SoftLock => {
                 // Keep the atomic swap: concurrent or repeated resumes emit at
@@ -444,6 +540,12 @@ impl CoreInner {
             }
             LockAction::None => {}
         }
+        // Release the secure screen only after the lock decision and its
+        // `app-locked` emission above. A hard lock keeps FLAG_SECURE up
+        // through `locked_secure`; a live preview keeps it up through
+        // `preview_secure`. This runs on the blocking resume task, so the
+        // lifecycle event thread never waits on the vault or disk I/O.
+        self.release_secure_if_idle();
     }
 
     fn on_backgrounded(&self, now_ms: u64) {
@@ -466,12 +568,19 @@ impl CoreInner {
         Some(now_ms.saturating_sub(start))
     }
 
-    /// Synchronous foreground handling: release the secure flag, then claim
-    /// the background interval. Only the resulting elapsed value crosses to
-    /// the blocking resume task.
+    /// Synchronous foreground handling: claim the background interval first
+    /// (a fast foreground→background interleave must not swallow it), and
+    /// release the secure flag here only when no resume decision follows.
+    /// With an interval, [`apply_resume`](Self::apply_resume) owns the release
+    /// so the lock decision and its event happen first.
     fn on_foregrounded(&self, now_ms: u64) -> Option<u64> {
-        self.release_secure_if_idle();
-        self.take_background_elapsed(now_ms)
+        let elapsed = self.take_background_elapsed(now_ms);
+        if elapsed.is_none() {
+            // Cold start / first resume with no recorded background keeps the
+            // established behavior: nothing is pending, so drop the flag now.
+            self.release_secure_if_idle();
+        }
+        elapsed
     }
 
     fn is_unlocked(&self) -> bool {
@@ -620,7 +729,14 @@ impl LifecycleSink for LifecycleBridge {
                 tauri::async_runtime::spawn_blocking(move || inner.apply_resume(elapsed));
             }
             LifecycleEvent::ManualLock { .. } => {
-                let _ = inner.lock_with_reason(VaultLockReason::Manual);
+                // The lifecycle thread cannot surface the error; never swallow
+                // a failed lock without a trace either.
+                if let Err(error) = inner.lock_with_reason(VaultLockReason::Manual) {
+                    log_warn(&format!(
+                        "manual lock failed ({:?}); vault may still be unlocked",
+                        error.code
+                    ));
+                }
             }
             _ => {}
         }
@@ -681,6 +797,7 @@ fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Barrier;
 
     use keel_contracts::error::ErrorCode;
     use keel_contracts::CONTRACT_VERSION;
@@ -1145,6 +1262,263 @@ mod tests {
         inner.lock_with_reason(VaultLockReason::Manual).unwrap();
         assert_eq!(lock(&events.app_locked).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_releases_secure_only_after_the_resume_decision() {
+        // Below the soft/hard thresholds there is no lock path, so this
+        // isolates the ordering: the event thread must not drop the flag, and
+        // the release must wait for `apply_resume`.
+        let (dir, inner, clock, events) = imported_core("fg-release-order");
+        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.preview_active.store(false, Ordering::SeqCst);
+
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(30_000);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+
+        assert!(
+            inner.preview_secure.load(Ordering::SeqCst),
+            "the event thread must not release the flag before the decision"
+        );
+        assert!(lock(&events.app_locked).is_empty());
+
+        inner.apply_resume(elapsed);
+        assert!(
+            !inner.preview_secure.load(Ordering::SeqCst),
+            "the resume task releases the flag after deciding"
+        );
+        assert!(lock(&events.app_locked).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_keeps_secure_while_a_preview_is_live() {
+        let dir = temp_dir("bg-keeps-secure");
+        let (inner, clock, _events) = test_core_ports(dir.clone());
+        let _preview = inner.begin_preview().unwrap();
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner.on_backgrounded(clock.now_ms());
+
+        assert!(
+            !inner.preview_active.load(Ordering::SeqCst),
+            "the entropy is dropped so a recents snapshot cannot capture it"
+        );
+        assert!(
+            inner.preview_secure.load(Ordering::SeqCst),
+            "backgrounding must not release the secure reason"
+        );
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "FLAG_SECURE stays up while backgrounded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_resume_keeps_secure_while_a_preview_is_live() {
+        let dir = temp_dir("resume-keeps-secure-preview");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let _preview = inner.begin_preview().unwrap();
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        // Below both thresholds the resume decides nothing, so this isolates
+        // the secure release: a live preview must keep the flag up.
+        inner.apply_resume(0);
+
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "a live preview holds FLAG_SECURE through resume"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_lock_event_is_emitted_by_apply_resume_after_foreground_claims() {
+        let (dir, inner, clock, events) = imported_core("fg-hard-order");
+        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.preview_active.store(false, Ordering::SeqCst);
+
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(DEFAULT_HARD_LOCK_MS + 1);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+
+        // Claiming the interval decides nothing and emits nothing.
+        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert!(lock(&events.app_locked).is_empty());
+
+        inner.apply_resume(elapsed);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "the locked vault keeps FLAG_SECURE up through the release"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_foreground_without_a_new_interval_emits_once() {
+        let (dir, inner, clock, events) = imported_core("fg-repeat");
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(DEFAULT_HARD_LOCK_MS + 1);
+
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+        inner.apply_resume(elapsed);
+        assert_eq!(lock(&events.app_locked).len(), 1);
+
+        // A second foreground with no fresh background timestamp is not a
+        // resume for lock purposes: no decision, no second event.
+        assert_eq!(inner.on_foregrounded(clock.now_ms()), None);
+        assert_eq!(lock(&events.app_locked).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_of_an_already_locked_vault_emits_nothing() {
+        let (dir, inner, clock, events) = imported_core("fg-already-locked");
+        // Lock through the shell path so the secure reasons match production,
+        // then clear the record so only the resume can add to it.
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        lock(&events.app_locked).clear();
+
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(DEFAULT_HARD_LOCK_MS + 1);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+        inner.apply_resume(elapsed);
+
+        assert!(lock(&events.app_locked).is_empty());
+        assert!(
+            inner.locked_secure.load(Ordering::SeqCst),
+            "a locked vault keeps its secure reason"
+        );
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "the resume must not drop FLAG_SECURE for a locked vault"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_unlock_from_unlocked_emits_once_without_duplicates() {
+        let (dir, inner, clock, events) = imported_core("unlock-fail-unlocked");
+        assert_eq!(inner.vault_status().unwrap().state, VaultState::Unlocked);
+
+        assert_eq!(
+            inner.unlock("wrong-pass").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[UNLOCK_FAILURE_LOCK_REASON]
+        );
+        assert_eq!(inner.vault_status().unwrap().state, VaultState::Locked);
+
+        // Already locked: a second failed attempt and a manual lock emit
+        // nothing, so the failure event is not repeated.
+        assert_eq!(
+            inner.unlock("wrong-pass").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+
+        // Nor does a later hard-lock resume re-emit for the locked vault.
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(DEFAULT_HARD_LOCK_MS + 1);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+        inner.apply_resume(elapsed);
+
+        assert_eq!(lock(&events.app_locked).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_unlock_of_a_locked_vault_emits_nothing() {
+        let (dir, inner, _clock, events) = imported_core("unlock-fail-locked");
+        inner.session().unwrap().lock().unwrap();
+
+        assert_eq!(
+            inner.unlock("wrong-pass").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(lock(&events.app_locked).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_lock_and_unlock_commit_a_consistent_secure_flag() {
+        // Regression for the stale-flag window: `unlock` used to release
+        // `lock_ops` between its session result and `set_locked_secure`, so a
+        // `lock_with_reason` that won the scuffle could set the flag and then
+        // have it cleared by the unlock's stale `Ok(Unlocked)`. The session
+        // result and the flag write now share one `lock_ops` section, so the
+        // final flag must always agree with the vault. The barrier maximises
+        // overlap and the loop covers both acquisition orders; if the host
+        // schedules the threads without landing inside the (now closed) window
+        // this pins the invariant over repeated runs rather than proving a
+        // particular interleaving occurred.
+        for run in 0..8u32 {
+            let dir = temp_dir(&format!("race-lock-unlock-{run}"));
+            let (inner, _clock, events) = test_core_ports(dir.clone());
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap();
+            assert_eq!(inner.vault_status().unwrap().state, VaultState::Unlocked);
+
+            let barrier = Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let _ = inner.unlock(PASSWORD);
+                });
+                scope.spawn(|| {
+                    barrier.wait();
+                    let _ = inner.lock_with_reason(VaultLockReason::Manual);
+                });
+            });
+
+            let locked = matches!(inner.vault_status().unwrap().state, VaultState::Locked);
+            assert_eq!(
+                inner.locked_secure.load(Ordering::SeqCst),
+                locked,
+                "run {run}: locked_secure must match the vault state"
+            );
+            assert_eq!(
+                inner.secure.load(Ordering::SeqCst),
+                locked,
+                "run {run}: FLAG_SECURE must match the vault state"
+            );
+            assert_eq!(
+                lock(&events.app_locked).len(),
+                1,
+                "run {run}: the race must emit exactly one app-locked"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
