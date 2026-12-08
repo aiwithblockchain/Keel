@@ -177,10 +177,10 @@ struct CoreInner {
     locked_secure: AtomicBool,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
-    /// Soft lock requires `vault_unlock_biometric`, which is not wired yet;
-    /// until it is, firing `soft-locked` would trap the UI behind a gate it
-    /// cannot satisfy (D12 stays unimplemented).
-    soft_lock_enabled: bool,
+    /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
+    /// production gate is a constant until B1 wires biometric enrollment.
+    #[cfg(test)]
+    soft_lock_gate_override: AtomicBool,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -341,8 +341,29 @@ impl CoreInner {
             locked_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
-            soft_lock_enabled: false,
+            #[cfg(test)]
+            soft_lock_gate_override: AtomicBool::new(false),
         }
+    }
+
+    /// Soft-lock gate. B1 wraps this with the platform fact (biometric
+    /// enabled); until then it stays closed so the UI is never trapped.
+    fn soft_lock_gate(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.soft_lock_gate_override.load(Ordering::SeqCst)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// Test-only gate override, matching the seam production will use.
+    #[cfg(test)]
+    fn set_soft_lock_gate_for_test(&self, enabled: bool) {
+        self.soft_lock_gate_override
+            .store(enabled, Ordering::SeqCst);
     }
 
     /// Samples the lifecycle clock, applying the debug-only offset when built
@@ -378,6 +399,14 @@ impl CoreInner {
         validate_init(locale, app_version)?;
         let response = self.session()?.core_init(locale, app_version)?;
         self.set_locked_secure(matches!(response.vault.state, VaultState::Locked));
+        // Re-assert a held soft lock after a WebView reload. Read and emit
+        // under `lock_ops` so a concurrent hard lock's reset cannot be undone.
+        if self.soft_lock_gate() {
+            let _ops = lock(&self.lock_ops);
+            if self.soft_locked.load(Ordering::SeqCst) {
+                self.emit_soft_locked();
+            }
+        }
         Ok(response)
     }
 
@@ -444,17 +473,19 @@ impl CoreInner {
             // Derive the flag from this attempt's own session result while
             // still under `lock_ops`; a failed state read fails closed.
             let locked_secure = match &outcome {
-                Ok(status) => matches!(status.state, VaultState::Locked),
+                Ok(status) => {
+                    // Drop the soft lock inside this same critical section, so
+                    // init's re-assert can never announce after a success.
+                    self.soft_locked.store(false, Ordering::SeqCst);
+                    matches!(status.state, VaultState::Locked)
+                }
                 Err(_) => self.vault_locked_fail_closed(),
             };
             self.set_locked_secure(locked_secure);
             (was_unlocked, outcome, locked_secure)
         };
         match outcome {
-            Ok(status) => {
-                self.soft_locked.store(false, Ordering::SeqCst);
-                Ok(status)
-            }
+            Ok(status) => Ok(status),
             Err(error) => {
                 // A failed attempt that takes an unlocked session to locked is
                 // the one transition this path owes the UI. An already-locked
@@ -513,11 +544,11 @@ impl CoreInner {
         // always does, soft lock only with the gate on. A locked vault yields
         // no action, so the hard branch must still see the real state.
         let needs_unlocked = elapsed_ms >= DEFAULT_HARD_LOCK_MS
-            || (elapsed_ms >= SOFT_LOCK_AFTER_MS && self.soft_lock_enabled);
+            || (elapsed_ms >= SOFT_LOCK_AFTER_MS && self.soft_lock_gate());
         let unlocked = needs_unlocked && self.is_unlocked();
         match resume_action(
             elapsed_ms,
-            self.soft_lock_enabled,
+            self.soft_lock_gate(),
             unlocked,
             self.soft_locked.load(Ordering::SeqCst),
         ) {
@@ -1111,8 +1142,8 @@ mod tests {
         ];
         for (elapsed, gate, soft, app) in cases {
             let name = format!("clock-{elapsed}-{gate}");
-            let (dir, mut inner, clock, events) = imported_core(&name);
-            inner.soft_lock_enabled = gate;
+            let (dir, inner, clock, events) = imported_core(&name);
+            inner.set_soft_lock_gate_for_test(gate);
 
             inner.on_backgrounded(clock.now_ms());
             clock.advance(elapsed);
@@ -1208,14 +1239,14 @@ mod tests {
 
     #[test]
     fn soft_lock_respects_gate_and_is_not_repeated() {
-        let (dir, mut inner, _clock, events) = imported_core("sink-soft-off");
-        inner.soft_lock_enabled = false;
+        let (dir, inner, _clock, events) = imported_core("sink-soft-off");
+        inner.set_soft_lock_gate_for_test(false);
         inner.apply_resume(SOFT_LOCK_AFTER_MS);
         assert_eq!(events.soft_locked.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_dir_all(&dir);
 
-        let (dir, mut inner, _clock, events) = imported_core("sink-soft-on");
-        inner.soft_lock_enabled = true;
+        let (dir, inner, _clock, events) = imported_core("sink-soft-on");
+        inner.set_soft_lock_gate_for_test(true);
         inner.apply_resume(SOFT_LOCK_AFTER_MS);
         assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
         // The atomic swap keeps a repeated resume from emitting again.
@@ -1227,8 +1258,8 @@ mod tests {
 
     #[test]
     fn hard_lock_wins_over_open_gate_and_soft_lock() {
-        let (dir, mut inner, _clock, events) = imported_core("sink-hard-gate");
-        inner.soft_lock_enabled = true;
+        let (dir, inner, _clock, events) = imported_core("sink-hard-gate");
+        inner.set_soft_lock_gate_for_test(true);
         inner.apply_resume(SOFT_LOCK_AFTER_MS);
         assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
 
@@ -1238,6 +1269,99 @@ mod tests {
             &[VaultLockReason::Timeout]
         );
         assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_reasserts_a_held_soft_lock_once() {
+        // A WebView reload after a soft lock must restore the lock screen
+        // prompt; the shell-side flag survives the reload in CoreState.
+        let dir = temp_dir("init-soft-assert");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        inner.set_soft_lock_gate_for_test(true);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_emits_no_soft_lock_when_flag_is_clear() {
+        let dir = temp_dir("init-soft-clear");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        inner.set_soft_lock_gate_for_test(true);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_emits_no_soft_lock_when_gate_is_closed() {
+        let dir = temp_dir("init-soft-gate-off");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        inner.set_soft_lock_gate_for_test(false);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_inits_each_reassert_one_soft_lock() {
+        // Activity recreate reloads the WebView, so init can run twice; each
+        // call announces the held lock once, never accumulating stale emits.
+        let dir = temp_dir("init-soft-twice");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        inner.set_soft_lock_gate_for_test(true);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_lock_clears_soft_lock_and_init_stays_silent() {
+        let (dir, inner, _clock, events) = imported_core("init-after-hard-lock");
+        inner.set_soft_lock_gate_for_test(true);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+
+        inner.lock_with_reason(VaultLockReason::Timeout).unwrap();
+        assert!(
+            !inner.soft_locked.load(Ordering::SeqCst),
+            "the hard lock resets the soft-lock flag"
+        );
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(
+            events.soft_locked.load(Ordering::SeqCst),
+            1,
+            "init must not re-assert a soft lock the hard lock cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn successful_unlock_clears_the_soft_lock() {
+        let (dir, inner, _clock, events) = imported_core("unlock-clears-soft");
+        inner.set_soft_lock_gate_for_test(true);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+
+        inner.unlock(PASSWORD).unwrap();
+        assert!(!inner.soft_locked.load(Ordering::SeqCst));
+
+        // The dedupe state is clear again, so the next soft lock emits.
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
