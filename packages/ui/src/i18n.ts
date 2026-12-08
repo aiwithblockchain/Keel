@@ -107,6 +107,7 @@ export interface Strings {
     passwordLabel: string;
     passwordPlaceholder: string;
     unlock: string;
+    unlocking: string;
     usePassword: string;
     useBiometrics: string;
     softLede: string;
@@ -230,6 +231,7 @@ const en: Strings = {
     passwordLabel: "Password",
     passwordPlaceholder: "Password",
     unlock: "Unlock",
+    unlocking: "Unlocking…",
     usePassword: "Use password",
     useBiometrics: "Use biometrics",
     softLede: "Use biometrics to continue.",
@@ -350,6 +352,7 @@ const zhHans: Strings = {
     passwordLabel: "密码",
     passwordPlaceholder: "密码",
     unlock: "解锁",
+    unlocking: "解锁中…",
     usePassword: "使用密码",
     useBiometrics: "使用生物识别",
     softLede: "使用生物识别继续。",

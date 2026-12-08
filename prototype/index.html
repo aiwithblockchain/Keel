@@ -527,6 +527,7 @@
       lockReason: "manual",
       lockPassword: "",
       lockError: "",
+      lockBusy: false,
       bioInvalid: false,
       deletePassword: "",
       deleteServer: false,
@@ -566,6 +567,7 @@
   let pressTimer = null;
   let toastTimer = null;
   let loadTimer = null;
+  let lockTimer = null;
   let uploadTimers = {};
   let recTimer = null;
   let voiceTimer = null;
@@ -705,6 +707,8 @@
   }
   function resetDemo(){
     if(loadTimer) clearTimeout(loadTimer);
+    if(lockTimer) clearTimeout(lockTimer);
+    lockTimer = null;
     Object.keys(uploadTimers).forEach(function(k){ clearInterval(uploadTimers[k]); });
     uploadTimers = {};
     if(recTimer) clearInterval(recTimer);
@@ -1518,7 +1522,7 @@
       '<div class="lock-main">' +
         '<div class="field"><label for="lock-pw">Password</label><input id="lock-pw" type="password" data-field="lockPassword" placeholder="Password" /></div>' +
         (S.lockError ? '<p class="lock-error">' + esc(S.lockError) + '</p>' : '') +
-        '<button class="primary" data-action="hard-unlock">Unlock</button>' +
+        '<button class="primary" data-action="hard-unlock"' + (S.lockBusy ? " disabled" : "") + '>' + (S.lockBusy ? "Unlocking…" : "Unlock") + '</button>' +
         ((S.bioEnabled && !S.bioInvalid) ? '<button class="secondary" data-action="bio-unlock">Use biometrics</button>' : '') +
         '<p class="tiny">Prototype: any password unlocks.</p>' +
       '</div>' +
@@ -2370,8 +2374,10 @@
         render();
         closeSidebar();
         break;
-      case "ctrl-hard": S.lock = "hard"; S.lockReason = "manual"; S.lockPassword = ""; S.lockError = ""; S.modal = null; render(); closeSidebar(); break;
+      case "ctrl-hard": if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; } S.lockBusy = false; S.lock = "hard"; S.lockReason = "manual"; S.lockPassword = ""; S.lockError = ""; S.modal = null; render(); closeSidebar(); break;
       case "ctrl-soft":
+        if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; }
+        S.lockBusy = false;
         S.modal = null;
         if(S.bioSupported && S.bioEnabled && !S.bioInvalid){ S.lock = "soft"; }
         else { toast("Soft lock skipped — biometrics are off"); }
@@ -2404,10 +2410,14 @@
         render(); closeSidebar(); break;
       case "event-locked":
         S.lastEvent = "app-locked";
+        if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; }
+        S.lockBusy = false;
         S.lock = "hard"; S.lockReason = "timeout"; S.lockPassword = ""; S.lockError = ""; S.modal = null;
         render(); closeSidebar(); break;
       case "event-soft":
         S.lastEvent = "soft-locked";
+        if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; }
+        S.lockBusy = false;
         S.modal = null;
         if(S.bioSupported && S.bioEnabled && !S.bioInvalid){ S.lock = "soft"; }
         else { toast("Soft lock skipped — biometrics are off"); }
@@ -2829,20 +2839,32 @@
       case "demo-reset": resetDemo(); S.view = "chats"; render(); break;
 
       case "hard-unlock":
+        if(S.lockBusy) return;
         if(!(S.lockPassword || "").trim()){ S.lockError = "Enter your password."; render(); var lp = $('[data-field="lockPassword"]'); if(lp) lp.focus(); return; }
-        S.lock = null; S.lockError = ""; S.lockPassword = "";
-        S.lastEvent = "none";
+        S.lockBusy = true;
+        S.lockError = "";
         render();
-        toast(S.bioInvalid ? "Unlocked. Re-enroll biometrics in Settings." : "Unlocked (demo)");
+        if(lockTimer) clearTimeout(lockTimer);
+        lockTimer = setTimeout(function(){
+          lockTimer = null;
+          if(!S.lockBusy) return;
+          S.lockBusy = false;
+          S.lock = null; S.lockError = ""; S.lockPassword = "";
+          S.lastEvent = "none";
+          render();
+          toast(S.bioInvalid ? "Unlocked. Re-enroll biometrics in Settings." : "Unlocked (demo)");
+        }, 700);
         break;
       case "bio-unlock":
         if(S.bioInvalid){ toast("Biometric key invalidated — use password"); return; }
         if(!S.bioEnabled){ toast("Biometrics not enrolled"); return; }
+        if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; }
+        S.lockBusy = false;
         S.lock = null; S.lockPassword = "";
         render();
         toast("Unlocked with biometrics (demo)");
         break;
-      case "use-password": S.lock = "hard"; S.lockReason = "biometric"; S.lockPassword = ""; S.lockError = ""; render(); break;
+      case "use-password": if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; } S.lockBusy = false; S.lock = "hard"; S.lockReason = "biometric"; S.lockPassword = ""; S.lockError = ""; render(); break;
 
       case "close-overlay":
         if(S.modal === "terms-gate"){ S.termsNudge = true; S.pendingChoice = null; }

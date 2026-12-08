@@ -191,7 +191,7 @@ export function LockScreen({
               disabled={busy}
               onClick={unlock}
             >
-              {copy.unlock}
+              {busy ? copy.unlocking : copy.unlock}
             </button>
           </div>
         </>

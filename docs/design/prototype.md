@@ -49,7 +49,7 @@
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
 | ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
-| LK-01 | Hard lock | 密码/生物识别解锁 | 到期、锁屏、手动、进程死亡、`app-locked` | 解锁 → 原页 | 密码错误 / 退避 / 生物识别失效 |
+| LK-01 | Hard lock | 密码/生物识别解锁 | 到期、锁屏、手动、进程死亡、`app-locked` | 解锁 → 原页 | 密码错误 / 退避 / 生物识别失效 / 解锁中 |
 | LK-02 | Soft lock | 生物识别软锁 | 后台满 2 分钟、`soft-locked` | 生物识别 → 原页；Use password 回退硬锁 | 生物识别失败；未启用或不支持时直接进入 |
 
 ## 3. 状态矩阵
@@ -61,6 +61,7 @@
 | error | IPC 返回 `INTERNAL` / `NETWORK` | 错误条 + Retry + 错误编号 | Retry、返回 | 伪装成功 |
 | offline | 网络断开 | 顶部 Offline 条 | 阅读缓存、设置、锁定、删除本设备 | 发送、删除服务端账号、举报提交 |
 | hard lock | 到期/锁屏/手动/进程死亡 | 全屏 LK-01 | 密码/生物识别解锁 | 查看消息、进入设置 |
+| unlocking | 点 Unlock 且解锁请求进行中 | 主按钮文案切为 “Unlocking…”（zh-Hans “解锁中…”），按钮保持禁用；无遮罩、无转圈、不改布局 | 等待 | 重复提交、切换入口 |
 | soft lock | 后台 ≥2 分钟且已启用生物识别 | 生物识别遮罩 LK-02 | 生物识别、Use password | 查看摘要、切 tab |
 | request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
