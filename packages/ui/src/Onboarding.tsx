@@ -186,6 +186,7 @@ export function Onboarding({
       clearTimeout(clipboardTimer.current);
     }
     clipboardTimer.current = setTimeout(() => {
+      clipboardTimer.current = null;
       if (document.visibilityState !== "visible") {
         return;
       }
