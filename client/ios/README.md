@@ -15,8 +15,11 @@
 ## 构建与运行
 
 ```bash
-# 前端构建（Vite 产物到 dist/）
+# 前端构建（Vite 产物到 dist/）；生产模式会因仍内置 dev adapter 被拒绝
 npm run build
+
+# 显式构建开发版前端（development 模式）
+npm run build:dev
 
 # 模拟器构建（无需签名）
 npm run tauri -- ios build --debug --target aarch64-sim
@@ -28,17 +31,37 @@ xcrun simctl launch booted com.keel.app
 
 也可以在 `client/ios` 下运行 `npm run tauri -- ios run "iPhone 18 Pro"` 让 Tauri 构建并启动模拟器。
 
+### 发布构建门禁
+
+阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
+
+- `npm run build`（Vite 生产模式）在未显式开启时会直接报错退出；`npm run dev` 与 `tauri ios build --debug` 不受影响（debug 构建经 `scripts/build-frontend.mjs` 走 development 模式）。
+- 确需产出带 dev adapter 的包时，显式执行 `VITE_KEEL_DEV_ADAPTER=1 npm run build`；入口会在控制台警告这是开发包。
+- 运行期还有一道兜底：生产模式且未显式开启时，入口渲染错误说明并抛出，不会静默进入 dev 体验。
+- 接入 `keel-session` 后删除 dev adapter 与门禁。
+
 ## 阶段 1 验证
 
 在 iPhone 18 Pro（iOS 27.2）模拟器上，用无头 XCUITest 驱动真实点击并截图，覆盖：首启根页 → 条款确认 → 助记词 → 三词确认 → 密码 → Done → 临时首页 → 锁定 → 空密码错误 → 解锁。截图在本机 `screenshots/phase1/`（已忽略，不入库）。
 
+测试工程源码在 `tests/ui/`（`project.yml` + `Tests/KeelFlowTests.swift`），由脚本生成工程、构建并运行：
+
+```bash
+client/ios/scripts/ios-ui-test.sh
+```
+
+脚本构建 debug App、启动并安装到默认的 iPhone 18 Pro 模拟器（可用 `KEEL_SIM_DEVICE` 覆盖），运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。等价的完整命令：
+
 ```bash
 xcrun simctl boot "iPhone 18 Pro"
 xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
-xcodebuild test -project <ui-test-project>/KeelUITests.xcodeproj \
+(cd tests/ui && xcodegen generate)
+xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
   -scheme KeelUITests \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ```
+
+启动页、Info.plist（强制 Dark）与 WebView 首帧背景统一为 `#0B1220`；改色时同步 `LaunchScreen.storyboard`、`tauri.conf.json` 的 `backgroundColor` 与 `index.html` 的兜底背景。
 
 ## 产物与版本
 

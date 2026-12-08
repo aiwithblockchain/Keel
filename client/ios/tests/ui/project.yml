@@ -1,0 +1,28 @@
+name: KeelUITests
+options:
+  bundleIdPrefix: com.keel.uitest
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+targets:
+  KeelUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.keel.uitest.flow
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  KeelUITests:
+    build:
+      targets:
+        KeelUITests: all
+    test:
+      targets:
+        - KeelUITests
