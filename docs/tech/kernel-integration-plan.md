@@ -111,6 +111,9 @@
 - T2 完成（2026-12-08）：946a421。新增 `VaultSession::lock_with_transition()`（保留 `lock()` 兼容壳）与 `keel-platform::evaluate_lock()` 纯函数；「iOS 评审」两轮无阻断无应修；用户跑 `cargo test --workspace` 全绿（contracts 23 / core 71 / platform 10 / platform-ios 3 / session 28）。
 - T1 完成（2026-12-08）：0681e94。可注入 Clock、`apply_resume` 纯函数化、EventSink 接缝与 debug 时钟偏移；前台时间戳改回同步取，关闭 Fg/Bg 交错漏判硬锁的 fail-open；验收脚本入库 `client/android/scripts/acceptance/`。壳测试 23 passed（用户执行），bob 复评 0 阻断 / 0 应修。
 - T1 设备验收（2026-12-08）：脚本修复 4fc71bd + d11960b（bob 两轮复审 0 阻断 / 0 应修）。真机 SM-F711U1（API 34）00/01/02/04/08/09 全绿（09 用户解锁后重跑通过），模拟器（API 36）01/02/04 补充全绿；同一 APK sha256 `8a28d402…cf2`。安全窗口截图在 Android 14 上整体失败，已改为 best-effort：不判失败、summary 记录 `screenshotError`。T1 收口。
+- T3 完成（2026-12-08）：bc13b9d。前台先判定再撤 `FLAG_SECURE`；`lock_with_reason` 用 `lock_with_transition()` 的同临界区结果，`app-locked` 只在真跃迁时发一条；unlock 失败在壳内 `lock_ops` 临界区补发；硬锁/手动锁失败记 logcat。用户 `cargo test` 32 passed；bob 首轮 2 应修（FLAG_SECURE 竞态、session 既有窗口），修后 0 阻断 / 0 应修。待 Android 构建验证 Android-only `log_warn` 分支；真机 05 + 01/04 回归。
+- 共享内核待办（T3 后交 iOS PM）：`lock_with_transition()` 的 preview 清理与 vault 锁不在同一临界区，并发 commit 可能装回 Unlocked；需让 commit 与锁互斥。
+- T3 非阻断记录：unlock 失败 reason 复用 `Manual`（契约无认证失败语义）；`emit` 在 `_ops` 外，极端交错可能投递过期事件（UI 以 status 校正）。
 - 验收脚本评审建议（待办，不阻塞）：① `connectApp` 旧进程回退事件只打 stdout，应写入证据；② `waitForPage` 的 60s 上限与 01/07 传入的 120s/90s 不一致，改为不传；③ 多台物理设备时静默回退模拟器，与「真机优先」冲突，应报错要求显式 serial；④ `writeError` 时打印 JSON 仍 `ok:true`；⑤ `emit` 单次 `writeSync` 的理论短写风险；⑥ `lastScreenshotError` 为单槽全局，需约定即取即用或改返回 `{path,error}`；⑦ 证据目录每轮不清空，旧 png 会残留（本轮出现过 347B 旧图误判）；⑧ 05 待 T3 时重跑复核（strict 改动）；⑨ `-d 0` 在折叠屏上非法，需解析真实 display id。
 - T1 可选建议（待办）：`LifecycleBridge` 的 Foregrounded 分支未被测试直接驱动，目前靠结构与注释保证 take 必须在同步分支；可抽出接受 `FnOnce(u64)` 的小函数再测。
 
