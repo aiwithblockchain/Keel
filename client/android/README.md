@@ -7,6 +7,12 @@
 - 校验：`npm run check`（targetSdk、minSdk、release cleartext、备份开关、16 KB ELF 对齐、zipalign）
 - 静态校验：`bash scripts/check-android.sh --static`（不依赖 APK，CI 使用；APK 对齐与 zipalign 会显式跳过）
 
+## 支持面
+
+- Android 11（API 30）及以上、GMS 设备；minSdk 30。Android 8–10（API 26–29）不再支持，新包无法安装。
+- 前端构建目标 es2021（需 Chrome/WebView 85+），viewport 的 `interactive-widget` 需 WebView 108+；`index.html` 的 ES5 启动守卫按 108 拦截，过旧 WebView 显示更新提示而非白屏。
+- Android 8–10 的旧 IME inset/双收缩未验证项随支持面一并移除（minSdk 30 后不再适用）。
+
 ## 注意事项
 
 - `src-tauri/gen/android` 由 Tauri 生成并纳入版本管理。执行 `tauri android init`、删除后重生成或升级 CLI 后，`targetSdk` 会回到模板默认值 37，必须改回 36 并重新运行 `npm run check`。

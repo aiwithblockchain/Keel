@@ -126,6 +126,7 @@ run_all() {
     07-event-loss-self-heal
     08-screen-off-timing
     09-legacy-ime
+    10-webview-guard
   )
   for name in "${names[@]}"; do
     echo "== $name"

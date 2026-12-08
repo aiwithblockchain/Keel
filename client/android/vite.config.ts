@@ -21,6 +21,8 @@ export default defineConfig({
     },
   },
   build: {
+    // es2021 需 85；interactive-widget 需 108，守卫取 108；改一个必须改另一个。
+    // 与 client/android/index.html 的守卫阈值 108 同步。
     target: "es2021",
   },
 });

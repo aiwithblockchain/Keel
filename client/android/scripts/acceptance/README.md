@@ -71,6 +71,22 @@ KEEL_EXPECT_BACK=record ./run.sh 06
 
 > 实测（2026-12-08）：`always_finish_activities` 在 SM-F711U1（API 34）与 emulator-5554（API 36）上都不产生新的 CDP target，`recreate.json.recreated=false`，该模式只覆盖同 Activity 的返回路径。重建后的返回证据以 `font_scale` 为准（两机均 `recreated=true`）。
 
+09 旧 API 键盘（默认仅 API 34）：
+
+```bash
+KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 09
+# API 36 上强制运行
+KEEL_IME_FORCE=1 ./run.sh 09
+```
+
+10 WebView 版本守卫（CDP UA 模拟，两阶段；阈值 108，与 `index.html`/`vite.config.ts` 同步）：
+
+```bash
+./run.sh 10
+```
+
+任何合格设备（WebView ≥108）都跑两阶段：先校验设备基线（`dumpsys webviewupdate` 版本或 UA Chrome 主版本必须 ≥108，低于阈值直接失败，不进入阶段 B）；阶段 A 用 CDP 把 `navigator.userAgent` 覆盖为 `Chrome/58` 后 reload，断言 `#keel-webview-guard-title` 出现、文案含 WebView + 更新/update、`#app` 为空；阶段 B 恢复原 UA 后 reload，断言 `navigator.userAgent` 不含 `Chrome/58`、守卫标题不存在，且 UI 回到锁屏/Home（单独跑时用 `ensureHome` 兜底）。`webview.json`/`summary.uaSimulation` 记录两阶段 UA before/after、覆盖方式（Network / Emulation / Page.addScriptToEvaluateOnNewDocument）与结果；设备实际 WebView 版本与原始 UA 仅作对照证据，不参与阶段分支判定。三种覆盖方式都不可用、或 CDP 返回协议错误时明确失败并报“UA override unavailable”，不回退正常分支、不产生假绿。
+
 release 断言（T1 的 debug 命令不得进入 release）：
 
 ```bash
@@ -91,6 +107,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 07 | 事件丢失自愈 | 正常路径有事件；锁定 + reload 后无事件，UI 仍从 coreInit/status 显示锁屏 | **T6** |
 | 08 | 息屏计时 | 息屏 130s → 亮屏 Home；息屏 >1h → 亮屏 LockScreen + `app-locked{timeout}` | T1 回归 |
 | 09 | 旧 API 键盘 | API 34 聚焦锁屏输入框 → IME 显示、输入框不被遮挡、记录布局收缩值 | T9 |
+| 10 | WebView 版本守卫 | CDP UA 模拟两阶段：Chrome/58 → 守卫页；恢复 UA → 正常 UI；覆盖失败即失败 | WebView 守卫 |
 
 每个场景写入：
 

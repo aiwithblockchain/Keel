@@ -10,6 +10,109 @@
   </head>
   <body>
     <div id="app"></div>
+
+    <!-- keel-webview-guard
+         纯 ES5 启动守卫：es2021 需 Chrome/WebView 85+，viewport-fit 的
+         interactive-widget 需 108+，因此守卫阈值取 108。
+         旧系统 WebView（如 API 30 模拟器自带 83）无法完整支持，页面会白屏或
+         布局异常；这里在模块脚本之前用 ES5 判定 UA，版本过旧时替换成明确的
+         更新提示页。
+         本脚本必须保持 ES5（只用 var/function，不用箭头函数、模板字符串、
+         const/let、class、includes），否则旧 WebView 同样会解析失败。 -->
+    <script>
+      (function () {
+        // 与 client/android/vite.config.ts 的 build.target 同步：改一个必须改另一个。
+        var MIN_CHROME_MAJOR = 108;
+
+        var ua = navigator.userAgent || "";
+        // 非 Android（桌面/其他壳）一律放行。
+        if (ua.indexOf("Android") === -1) {
+          return;
+        }
+
+        var match = ua.match(/Chrome\/(\d+)/);
+        if (!match) {
+          // Android 但 UA 里没有 Chrome 版本：可能是定制 WebView 或 UA 伪装，
+          // 无法可靠判定，放行并留下日志（避免误伤）。
+          console.warn(
+            "[keel-webview-guard] Android UA without a parseable Chrome version; allowing the app to load"
+          );
+          return;
+        }
+
+        var major = parseInt(match[1], 10);
+        if (!(major < MIN_CHROME_MAJOR)) {
+          return;
+        }
+
+        function renderGuard() {
+          var zh =
+            (navigator.language || "").toLowerCase().indexOf("zh") === 0;
+
+          var title = zh ? "系统组件版本过旧" : "System WebView is too old";
+          var message = zh
+            ? "当前系统的 Android System WebView 版本过旧，请更新后重试。"
+            : "Your Android System WebView is too old. Please update it and try again.";
+          var retryLabel = zh ? "重试" : "Retry";
+          var versionText = "Android System WebView (Chrome/" + major + ")";
+
+          // 内联样式，不依赖任何外部资源。
+          var style = document.createElement("style");
+          style.textContent =
+            "html,body{margin:0;min-height:100%;background:#111418;color:#e8ecef;-webkit-text-size-adjust:100%;}" +
+            ".keel-webview-guard{min-height:100vh;display:-webkit-box;display:-webkit-flex;display:flex;" +
+            "-webkit-box-align:center;-webkit-align-items:center;align-items:center;" +
+            "-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;" +
+            "padding:24px;box-sizing:border-box;" +
+            "font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;}" +
+            ".keel-webview-guard-card{width:100%;max-width:420px;background:#1b2027;" +
+            "border:1px solid #2b333d;border-radius:8px;padding:24px;box-sizing:border-box;}" +
+            ".keel-webview-guard-title{margin:0 0 12px;font-size:20px;line-height:1.3;font-weight:600;}" +
+            ".keel-webview-guard-message{margin:0 0 20px;font-size:15px;line-height:1.5;color:#b9c2cc;}" +
+            ".keel-webview-guard-button{display:inline-block;min-height:44px;padding:0 20px;border:0;" +
+            "border-radius:6px;background:#3b82f6;color:#ffffff;font-size:16px;}" +
+            ".keel-webview-guard-version{margin:16px 0 0;font-size:12px;color:#6b7684;word-break:break-all;}";
+          document.head.appendChild(style);
+
+          var wrapper = document.createElement("div");
+          wrapper.className = "keel-webview-guard";
+          wrapper.innerHTML =
+            '<div class="keel-webview-guard-card">' +
+            '<h1 class="keel-webview-guard-title" id="keel-webview-guard-title"></h1>' +
+            '<p class="keel-webview-guard-message" id="keel-webview-guard-message"></p>' +
+            '<button type="button" class="keel-webview-guard-button" id="keel-webview-guard-retry"></button>' +
+            '<p class="keel-webview-guard-version" id="keel-webview-guard-version"></p>' +
+            "</div>";
+
+          // 整体替换 body：即使应用模块将来能在旧 WebView 上挂载，也会被覆盖。
+          document.body.innerHTML = "";
+          document.body.appendChild(wrapper);
+
+          document.getElementById("keel-webview-guard-title").textContent =
+            title;
+          document.getElementById("keel-webview-guard-message").textContent =
+            message;
+          document.getElementById("keel-webview-guard-version").textContent =
+            versionText;
+
+          var retryButton = document.getElementById(
+            "keel-webview-guard-retry"
+          );
+          retryButton.textContent = retryLabel;
+          retryButton.addEventListener("click", function () {
+            location.reload();
+          });
+        }
+
+        // 等应用（模块脚本）执行完再替换，保证守卫页最终显示在最上层。
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", renderGuard);
+        } else {
+          renderGuard();
+        }
+      })();
+    </script>
+
     <script type="module" src="/src/product.tsx"></script>
   </body>
 </html>

@@ -33,11 +33,11 @@ grep -Eq 'targetSdk[[:space:]]*=[[:space:]]*36([^0-9]|$)' "$GRADLE" \
   || fail "targetSdk must be 36 in build.gradle.kts"
 ok "targetSdk = 36"
 
-grep -Eq 'minSdk[[:space:]]*=[[:space:]]*26([^0-9]|$)' "$GRADLE" \
-  || fail "minSdk must be 26 in build.gradle.kts"
-grep -Eq '"minSdkVersion"[[:space:]]*:[[:space:]]*26([^0-9]|$)' "$ROOT/src-tauri/tauri.conf.json" \
-  || fail "bundle.android.minSdkVersion must be 26 in tauri.conf.json"
-ok "minSdk = 26"
+grep -Eq 'minSdk[[:space:]]*=[[:space:]]*30([^0-9]|$)' "$GRADLE" \
+  || fail "minSdk must be 30 in build.gradle.kts"
+grep -Eq '"minSdkVersion"[[:space:]]*:[[:space:]]*30([^0-9]|$)' "$ROOT/src-tauri/tauri.conf.json" \
+  || fail "bundle.android.minSdkVersion must be 30 in tauri.conf.json"
+ok "minSdk = 30"
 
 # 只在主 build.gradle.kts 校验 cleartext；其他 gradle 文件出现同名占位符则视为绕过。
 OTHER_CLEARTEXT="$(grep -Rl --include='*.gradle' --include='*.gradle.kts' --include='*.kts' \
@@ -300,6 +300,263 @@ if bad:
 print(f"OK: FileProvider paths match allowlist ({found} resource)")
 PY
 ok "FileProvider paths restricted to allowlist"
+
+# WebView 版本启动守卫：index.html 必须内联 ES5 守卫，阈值与 vite build.target 同步为 108。
+# es2021 本身只需 Chrome/WebView 85+，但 viewport 的 interactive-widget 需 108+，
+# 守卫统一按 108 拦截；缺了守卫，过旧 WebView 会白屏或布局异常。
+# 断言直接落在守卫 <script> 的实际脚本体上（而非注释锚点），并按脚本文本位置与
+# type="module" 比较行号；删掉或移动脚本、只留注释都会失败。
+INDEX_HTML="$ROOT/index.html"
+VITE_CONFIG="$ROOT/vite.config.ts"
+ACCEPTANCE_GUARD="$ROOT/scripts/acceptance/10-webview-guard.mjs"
+[[ -f "$INDEX_HTML" ]] || fail "missing $INDEX_HTML"
+[[ -f "$VITE_CONFIG" ]] || fail "missing $VITE_CONFIG"
+[[ -f "$ACCEPTANCE_GUARD" ]] || fail "missing $ACCEPTANCE_GUARD"
+python3 -I - "$INDEX_HTML" "$VITE_CONFIG" "$ACCEPTANCE_GUARD" <<'PY'
+import re
+import sys
+
+raw = open(sys.argv[1], encoding="utf-8").read()
+
+# Blank out HTML comments with equal-length whitespace so offsets and line
+# numbers stay stable. A guard wrapped in <!-- --> is not executed by the
+# browser, so it must not satisfy this check.
+html = re.sub(
+    r"<!--.*?-->",
+    lambda match: re.sub(r"[^\n]", " ", match.group(0)),
+    raw,
+    flags=re.S,
+)
+
+
+def line_of(offset):
+    return html.count("\n", 0, offset) + 1
+
+
+def fail(message):
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+# Guard against an unclosed `<!--`: the browser would swallow everything after
+# it (white screen), even though the guard script text is still present.
+if "<!--" in html:
+    fail("index.html has an unclosed HTML comment (<!-- without -->)")
+
+# NOTE known limitations (text-level check, not a JS parser):
+#  1. The HTML comment pass is textual: a literal `<!--` inside a JS string
+#     would be treated as an HTML comment.
+#  2. If several inline classic scripts exist, the first one containing the
+#     guard identifiers is the one checked.
+#  3. Regex literals and template ${...} interpolation are not special-cased.
+# The current guard has none of these shapes; keep it that way or move this
+# check to a real parser.
+def strip_comments(source, blank_strings=False):
+    """Strip comments; report terminal state and invalid newlines in strings.
+
+    Returns (text, end_state, bad_string_newline). end_state is one of
+    code/line/block/string. A // comment may legally run to EOF (state "line"),
+    but EOF inside a block comment or quote is unterminated. JavaScript also
+    forbids an unescaped newline inside ' or " strings, so that is flagged even
+    when later quotes would rebalance the scanner.
+
+    With blank_strings=True, string literal contents (quotes included) are
+    replaced by spaces so text hidden inside a string cannot satisfy a code
+    assertion. Structure and line breaks are preserved.
+    """
+    out = []
+    index = 0
+    length = len(source)
+    state = "code"
+    quote = ""
+    bad_string_newline = False
+    while index < length:
+        char = source[index]
+        nxt = source[index + 1] if index + 1 < length else ""
+        if state == "code":
+            if char == "/" and nxt == "/":
+                out.append("  ")
+                index += 2
+                state = "line"
+            elif char == "/" and nxt == "*":
+                out.append("  ")
+                index += 2
+                state = "block"
+            elif char in ("'", '"', "`"):
+                quote = char
+                out.append(" " if blank_strings else char)
+                index += 1
+                state = "string"
+            else:
+                out.append(char)
+                index += 1
+        elif state == "line":
+            if char == "\n":
+                out.append("\n")
+                state = "code"
+            else:
+                out.append(" ")
+            index += 1
+        elif state == "block":
+            if char == "*" and nxt == "/":
+                out.append("  ")
+                index += 2
+                state = "code"
+            else:
+                out.append("\n" if char == "\n" else " ")
+                index += 1
+        else:  # string literal
+            if char == "\n" and quote != "`":
+                # Unescaped newline in a ' or " string: invalid JavaScript.
+                bad_string_newline = True
+            out.append("\n" if char == "\n" else (" " if blank_strings else char))
+            if char == "\\" and index + 1 < length:
+                escaped = source[index + 1]
+                out.append(
+                    "\n" if escaped == "\n" else (" " if blank_strings else escaped)
+                )
+                index += 2
+            else:
+                if char == quote:
+                    state = "code"
+                index += 1
+    # "code"/"line" mean clean EOF (a line comment may legally run to EOF);
+    # "block"/"string" mean the script or config is unterminated.
+    return "".join(out), state, bad_string_newline
+
+
+# 守卫是不带 type 属性的内联经典 <script>；以稳定标识定位它。
+scripts = list(
+    re.finditer(r"<script(?![^>]*\btype\s*=)[^>]*>(.*?)</script>", html, re.S)
+)
+guard = None
+for match in scripts:
+    # Locate by raw identifiers so an unclosed block comment cannot hide the
+    # script and turn the failure into a generic "missing guard" message.
+    raw_body = match.group(1)
+    if "MIN_CHROME_MAJOR" in raw_body and "renderGuard" in raw_body:
+        guard = match
+        break
+if guard is None:
+    fail(
+        "index.html has no executed inline WebView guard <script> "
+        "(expected MIN_CHROME_MAJOR and renderGuard); old WebView would white-screen"
+    )
+
+body, end_state, bad_string_newline = strip_comments(guard.group(1))
+# An unclosed block comment or string literal leaves the script unparseable;
+# the browser runs the guard but throws, so fail instead of passing on
+# identifiers that happen to precede it.
+if end_state == "block":
+    fail("WebView guard script has an unclosed block comment (/* without */)")
+if bad_string_newline or end_state == "string":
+    fail(
+        "WebView guard script has an unclosed string literal "
+        "(\" ' or ` without a closing quote)"
+    )
+for needle in ('ua.indexOf("Android")', "MIN_CHROME_MAJOR", "renderGuard"):
+    if needle not in body:
+        fail(f"WebView guard script is missing {needle}")
+if not re.search(r"MIN_CHROME_MAJOR\s*=\s*108(?![\w.$])", body):
+    fail(
+        "WebView guard threshold must be MIN_CHROME_MAJOR = 108 "
+        "(es2021 needs 85, interactive-widget needs 108; sync with "
+        "vite.config.ts build.target es2021)"
+    )
+
+# The live guard must compare against the constant, not a hard-coded number.
+# Blank strings so a comparison hidden in a string cannot satisfy the check.
+guard_clean, _guard_state, _guard_bad_string = strip_comments(
+    guard.group(1), blank_strings=True
+)
+if not re.search(r"\bmajor\s*<\s*MIN_CHROME_MAJOR\b", guard_clean):
+    fail(
+        "WebView guard script must compare `major < MIN_CHROME_MAJOR`; "
+        "a hard-coded threshold would silently drift"
+    )
+
+# The acceptance script carries the same threshold; it must not drift from the
+# guard (the fifth copy of this number). Strip comments first so a commented-out
+# constant cannot satisfy the check.
+index_major = int(re.search(r"MIN_CHROME_MAJOR\s*=\s*(\d+)", body).group(1))
+acceptance_clean, acceptance_state, acceptance_bad_string = strip_comments(
+    open(sys.argv[3], encoding="utf-8").read(), blank_strings=True
+)
+if acceptance_state == "block" or acceptance_state == "string" or acceptance_bad_string:
+    fail("10-webview-guard.mjs has an unterminated comment or string literal")
+acceptance_major = re.search(
+    r"const\s+MIN_CHROME_MAJOR\s*=\s*(\d+)\s*;", acceptance_clean
+)
+if not acceptance_major:
+    fail("10-webview-guard.mjs is missing `const MIN_CHROME_MAJOR = <n>;`")
+if int(acceptance_major.group(1)) != index_major:
+    fail(
+        "10-webview-guard.mjs MIN_CHROME_MAJOR "
+        f"({acceptance_major.group(1)}) must equal the index.html guard "
+        f"threshold ({index_major})"
+    )
+# The runtime comparison must reference the constant, not a hard-coded number.
+if not re.search(r"\bmajor\s*<\s*MIN_CHROME_MAJOR\b", acceptance_clean):
+    fail(
+        "10-webview-guard.mjs must compare `major < MIN_CHROME_MAJOR`; "
+        "a hard-coded threshold would silently drift"
+    )
+if (
+    "guardNeededFor(107)" not in acceptance_clean
+    or "guardNeededFor(108)" not in acceptance_clean
+):
+    fail(
+        "10-webview-guard.mjs must keep the 107/108 boundary sanity check "
+        "(107 blocked, 108 allowed)"
+    )
+
+module = re.search(r"<script[^>]*\btype\s*=\s*['\"]module['\"]", html)
+if not module:
+    fail('index.html has no <script type="module"> application entry')
+
+guard_line = line_of(guard.start())
+module_line = line_of(module.start())
+if guard_line >= module_line:
+    fail(
+        f"WebView guard <script> (line {guard_line}) must appear before the "
+        f'application module script (line {module_line})'
+    )
+print(
+    f"OK: WebView startup guard present (threshold 108, "
+    f"script line {guard_line} < module line {module_line})"
+)
+
+# vite 构建目标：与守卫阈值同步，剥注释后要求生效的 target 恰为 es2021。
+vite_clean, vite_state, vite_bad_string_newline = strip_comments(
+    open(sys.argv[2], encoding="utf-8").read()
+)
+if vite_state == "block":
+    fail(
+        "vite.config.ts has an unclosed block comment (/* without */); "
+        "it cannot be parsed and the WebView guard sync check is unsafe"
+    )
+if vite_bad_string_newline or vite_state == "string":
+    fail(
+        "vite.config.ts has an unclosed string literal "
+        "(\" ' or ` without a closing quote); it cannot be parsed"
+    )
+active = []
+for line in vite_clean.splitlines():
+    code = line.strip()
+    match = re.fullmatch(r"target\s*:\s*(['\"])([^'\"]+)\1\s*,?", code)
+    if match:
+        active.append(match.group(2))
+if active != ["es2021"]:
+    fail(
+        "vite.config.ts build.target must be exactly 'es2021' "
+        "(es2021 needs Chrome/WebView 85; interactive-widget needs 108); "
+        "keep it in sync with the index.html WebView guard threshold 108. "
+        f"Found active target(s): {active}"
+    )
+print("OK: vite build.target = es2021 (sync with WebView guard threshold 108)")
+PY
+ok "WebView startup guard present (threshold 108, before app module)"
+ok "vite build.target = es2021"
 
 if [[ "$STATIC" -eq 1 ]]; then
   ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"
