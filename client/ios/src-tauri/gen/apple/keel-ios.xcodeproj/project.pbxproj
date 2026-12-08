@@ -150,14 +150,14 @@
 			path = "keel-ios";
 			sourceTree = "<group>";
 		};
-		"TEMP_1B17031D-F8EA-487E-8F93-DCA49908ACED" /* arm64 */ = {
+		"TEMP_32E83DE8-FF93-4EF3-995C-3AFE7645F362" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
 			sourceTree = "<group>";
 		};
-		"TEMP_7E9A9C13-45CB-4217-942A-01F6164D2D9B" /* x86_64 */ = {
+		"TEMP_89674B47-42D8-469B-8D21-48A198112EBD" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
