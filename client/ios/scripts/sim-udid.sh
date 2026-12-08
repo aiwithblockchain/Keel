@@ -51,30 +51,80 @@ sim_is_booted() {
   xcrun simctl list devices booted | grep -qi -- "$1"
 }
 
+lock_is_stale() {
+  local lock_dir="$1"
+  local holder age
+  [[ -d "$lock_dir" ]] || return 1
+  holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+  if [[ -n "$holder" ]]; then
+    ! kill -0 "$holder" 2>/dev/null
+    return
+  fi
+  # An empty pid may just mean the owner has not been scheduled yet; only
+  # treat it as stale once the directory has been sitting there for a while.
+  age=$(( $(date +%s) - $(stat -f %m "$lock_dir" 2>/dev/null || echo 0) ))
+  (( age > 10 ))
+}
+
 acquire_lock() {
   local lock_dir="$1"
+  local reclaim_dir="${lock_dir}.reclaim"
   local holder tries=0
   while :; do
     if mkdir "$lock_dir" 2>/dev/null; then
-      printf '%s\n' "$$" > "$lock_dir/pid"
-      return 0
+      # Publish the pid and verify the lock is still ours (a stale reclaimer
+      # must never have replaced it in between).
+      if printf '%s\n' "$$" > "$lock_dir/pid" 2>/dev/null &&
+         [[ "$(cat "$lock_dir/pid" 2>/dev/null)" == "$$" ]]; then
+        return 0
+      fi
+      echo "error: could not publish the lock pid in $lock_dir" >&2
+      return 1
     fi
-    # The owner may have created the directory but not yet written its pid.
+    if [[ ! -d "$lock_dir" ]]; then
+      tries=$((tries + 1))
+      if (( tries > 40 )); then
+        echo "error: could not create lock $lock_dir" >&2
+        return 1
+      fi
+      sleep 0.05
+      continue
+    fi
+
+    # Wait briefly for the owner to publish its pid.
     holder=""
-    for _ in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
       holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
       [[ -n "$holder" ]] && break
-      sleep 0.05
+      sleep 0.1
     done
     if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
       echo "error: another Keel iOS script is running (pid $holder, lock $lock_dir)" >&2
       return 1
     fi
-    # Stale lock: dead pid, or a pid that never appeared. PID reuse can keep a
-    # crashed run's lock alive; remove tests/ui/.ui-test.lock by hand if so.
-    rm -rf "$lock_dir"
+    if ! lock_is_stale "$lock_dir"; then
+      echo "error: another Keel iOS script is running (lock $lock_dir)" >&2
+      return 1
+    fi
+
+    # Serialize reclamation: only the holder of the reclaim directory may
+    # remove a stale lock, and it re-checks staleness first.
+    if mkdir "$reclaim_dir" 2>/dev/null; then
+      if lock_is_stale "$lock_dir"; then
+        rm -rf "$lock_dir"
+      fi
+      rm -rf "$reclaim_dir"
+    else
+      sleep 0.05
+      tries=$((tries + 1))
+      if (( tries > 40 )); then
+        echo "error: could not reclaim stale lock $lock_dir; remove it manually" >&2
+        return 1
+      fi
+      continue
+    fi
     tries=$((tries + 1))
-    if (( tries > 3 )); then
+    if (( tries > 40 )); then
       echo "error: could not acquire lock $lock_dir" >&2
       return 1
     fi

@@ -86,6 +86,6 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
 
 - iOS 输入框聚焦时，WKWebView 会因输入字体小于 16px 自动放大页面，且放大状态会带到后续页面。当前壳在 `index.html` 的 viewport 里禁用缩放（`maximum-scale=1, user-scalable=no`），不改共享 UI 外观；代价是禁用双指缩放，阶段 3 评估改为 16px 输入字号或其他方案。
 - Xcode 27 默认开启脚本沙箱，可能拒绝 Rust 构建脚本读取 `gen/apple/.tauri`；出现时在模板/工程设置里置 `ENABLE_USER_SCRIPT_SANDBOXING: NO`。
-- `tests/ui/.ui-test.lock` 用 pid 判断存活；PID 复用可能让崩溃留下的锁被误判为存活，必要时手动删除该目录。
+- `tests/ui/.ui-test.lock` 用 pid 判断存活；PID 复用可能让崩溃留下的锁被误判为存活，必要时手动删除 `tests/ui/.ui-test.lock` 与 `tests/ui/.ui-test.lock.reclaim`。
 - 同一时刻只允许一个 `tauri ios` 构建，否则会争抢共享的 `.tauri/cli-options-server.json`。
 - 当前 `gen/apple` 直接由 CLI 生成；引入 entitlement、Info.plist 或原生源码后，改为维护 `src-tauri/ios/` 模板并用脚本重新生成，不要把手工修改留在 `gen/apple`。
