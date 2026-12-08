@@ -108,6 +108,8 @@
 | T6 | 锁状态以 `coreInit`/`vaultStatus` 为权威，重载后收敛，去重现有补偿 | `packages/ui` | 1d | Android PM（先验收） |
 | T7–T9 | manifest configChanges 止血、旧 API 键盘、返回监听分发器（独立债批） | 壳 | 2–2.5d | Android PM |
 
+- T2 完成（2026-12-08）：946a421。新增 `VaultSession::lock_with_transition()`（保留 `lock()` 兼容壳）与 `keel-platform::evaluate_lock()` 纯函数；「iOS 评审」两轮无阻断无应修；用户跑 `cargo test --workspace` 全绿（contracts 23 / core 71 / platform 10 / platform-ios 3 / session 28）。
+
 - 验收：TestClock 表驱动（119,999 / 120,000 / 3,599,999 / 3,600,000 / >hard、gate 关、已软锁、未解锁）；`lock` 并发断言 `was_unlocked` 恰好一次；EventSink 每类跃迁恰好一条；真机 8 场景（冷启动锁、软锁 gate 开关、1h 硬锁、FLAG_SECURE 时序、重建后返回、事件丢失自愈、旧 API 键盘、息屏计时）；bob 评审。
 - 估：核心 T1–T6 约 5–6 天（原估 2–3 天偏乐观），T7–T9 另计。
 
