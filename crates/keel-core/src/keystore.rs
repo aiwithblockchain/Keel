@@ -598,7 +598,8 @@ impl Vault {
         let version = self.keystore.v as u8;
         let salt = self.salt()?.to_vec();
         let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
-        let (password_slot, mwk) = self.open_password_slot(&kek[..])?;
+        let (password_index, mwk) = self.open_password_slot_indexed(&kek[..])?;
+        let password_slot = self.keystore.wraps[password_index].clone_sealed()?;
         let mut payload = self.decrypt_payload(&mwk)?;
 
         let duress_kek = derive_kek(duress_password, &salt, &self.keystore.kdf)?;
@@ -652,7 +653,7 @@ impl Vault {
         let version = self.keystore.v as u8;
         let salt = self.salt()?.to_vec();
         let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
-        let (_password_slot, mwk) = self.open_password_slot(&kek[..])?;
+        let (_, mwk) = self.open_password_slot_indexed(&kek[..])?;
         let mut payload = self.decrypt_payload(&mwk)?;
         payload.duress_enabled = false;
 
@@ -976,22 +977,6 @@ impl Vault {
 
     fn sealed_payload(&self) -> Result<&Sealed, KeystoreError> {
         Ok(&self.keystore.payload)
-    }
-
-    fn open_password_slot(
-        &self,
-        kek: &[u8],
-    ) -> Result<(Sealed, Zeroizing<Vec<u8>>), KeystoreError> {
-        let version = self.keystore.v as u8;
-        for slot in &self.keystore.wraps {
-            let sealed = slot.clone_sealed()?;
-            if let Ok(mwk) = open(version, kek, &sealed, AAD_PASSWORD)
-                && mwk.len() == MWK_LEN
-            {
-                return Ok((sealed, mwk));
-            }
-        }
-        Err(KeystoreError::InvalidInput)
     }
 
     fn open_password_slot_indexed(
@@ -1523,7 +1508,7 @@ mod tests {
 
         assert_eq!(
             vault.disable_duress("wrong password value").unwrap_err(),
-            KeystoreError::InvalidInput
+            KeystoreError::WrongPassword
         );
         assert_eq!(vault.has_duress(), Ok(true));
 
@@ -1566,7 +1551,7 @@ mod tests {
             .expect("create");
         assert_eq!(
             vault.disable_duress("wrong password value").unwrap_err(),
-            KeystoreError::InvalidInput
+            KeystoreError::WrongPassword
         );
         assert_eq!(vault.unlock(DURESS), Ok(UnlockOutcome::Duress));
     }
@@ -1976,7 +1961,7 @@ mod tests {
             vault
                 .enable_duress("wrong password value", DURESS)
                 .unwrap_err(),
-            KeystoreError::InvalidInput
+            KeystoreError::WrongPassword
         );
 
         let removed = vault
