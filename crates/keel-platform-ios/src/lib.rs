@@ -2,9 +2,10 @@
 
 //! iOS implementation of the shared platform traits.
 //!
-//! Biometric availability is queried through LocalAuthentication (A2a);
-//! `wrap`, `unwrap` and `delete` are still stubs (A2b). Unsafe FFI is
-//! confined to the private [`ios_biometrics`] module so every other module
+//! Biometric availability is queried through LocalAuthentication (A2a); the
+//! MWK is stored in the Keychain behind a biometric access control object and
+//! read back with an authenticated `LAContext` (B1). Unsafe FFI is confined to
+//! the private [`local_auth`] and [`keychain`] modules so every other module
 //! stays under `deny(unsafe_code)`.
 
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,20 @@ use keel_platform::{
     PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, PushToken, SecureScreen,
 };
 use zeroize::Zeroizing;
+
+mod mapping;
+
+/// LocalAuthentication FFI (availability and one authenticated prompt).
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+mod local_auth;
+
+/// Security.framework Keychain FFI for the biometric MWK item.
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+mod keychain;
+
+pub use mapping::should_cleanup;
 
 /// `LAError` codes relevant to biometric availability.
 ///
@@ -38,17 +53,28 @@ const LABIOMETRY_TYPE_OPTIC_ID: isize = 4;
 /// Centralized so a later naming decision (B1) only touches this constant.
 pub const BIOMETRIC_KEYCHAIN_SERVICE: &str = "com.huaxia.keel.biometric";
 
+/// Keychain account (and the core's persisted `blob_ref`) for the MWK item.
+///
+/// The value matches Android's `BIO_BLOB_REF`, so the same vault file keeps a
+/// stable reference across platforms.
+pub const BIOMETRIC_KEYCHAIN_ACCOUNT: &str = "keel.mwk.v1";
+
+/// The only bytes the core persists for the iOS biometric wrap.
+///
+/// The MWK itself never leaves the Keychain; the core only stores this constant
+/// marker. Length and contents are an on-disk contract.
+pub const BIOMETRIC_BLOB_MARKER: &[u8] = b"kc1";
+
+/// Expected MWK length, in bytes.
+#[cfg(target_os = "ios")]
+const BIOMETRIC_MWK_LEN: usize = 32;
+
 /// Maximum byte length accepted for a Keychain service or account name.
 const MAX_KEYCHAIN_NAME_BYTES: usize = 128;
 
-/// `errSecItemNotFound` from Security.framework: a missing item is not an
-/// error for deletion.
-#[cfg(any(target_os = "ios", test))]
-const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
 #[cfg(any(target_os = "ios", test))]
 fn is_item_not_found(code: i32) -> bool {
-    code == ERR_SEC_ITEM_NOT_FOUND
+    code == mapping::ERR_SEC_ITEM_NOT_FOUND
 }
 
 /// Accepts a non-empty UTF-8 name of at most 128 bytes with no control
@@ -82,61 +108,81 @@ fn is_strong_biometry_type(raw: isize) -> bool {
     )
 }
 
-/// LocalAuthentication-backed biometric availability check.
+/// Runs a blocking biometric job on a dedicated worker thread.
 ///
-/// `LAContext` may be created and queried from any thread; the framework owns
-/// prompt presentation when evaluating (and `canEvaluatePolicy:error:` itself
-/// never prompts). A fresh context is used per query and invalidated
-/// afterwards so no evaluation state outlives the check.
-#[cfg(target_os = "ios")]
-#[allow(unsafe_code)]
-mod ios_biometrics {
-    use keel_platform::BioStatus;
-    use objc2_local_authentication::{LAContext, LAPolicy};
-
-    use super::{is_strong_biometry_type, map_la_error_code};
-
-    pub(super) fn status() -> BioStatus {
-        // SAFETY: `LAContext::new` returns a valid retained Objective-C
-        // object. Every method below is called on that live context, and the
-        // context is invalidated before it is released at the end of scope.
-        unsafe {
-            let context = LAContext::new();
-            let result =
-                context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics);
-            let status = match result {
-                Ok(()) => BioStatus::Available {
-                    strong: is_strong_biometry_type(context.biometryType().0),
-                },
-                Err(error) => map_la_error_code(error.code()),
-            };
-            context.invalidate();
-            status
-        }
-    }
-}
-
-/// Keychain deletion primitive backed by Security.framework.
+/// `LAContext` is not `Send`, so the whole prompt + Keychain flow must stay on
+/// one thread; the async caller only awaits a result channel. If the caller's
+/// future is dropped, the accompanying [`local_auth::PromptGuard`] flips
+/// `cancelled` and the worker invalidates the context.
 ///
-/// A generic-password item is addressed by class + service + account; the
-/// creation-time attributes (`WhenUnlockedThisDeviceOnly`,
-/// `biometryCurrentSet`) are not part of the delete query, and no
-/// synchronizable attribute is added.
+/// The whole job — including the authenticated Keychain read, which can block in
+/// system UI when iOS declines to reuse the evaluation — is bounded by
+/// [`local_auth::PROMPT_TIMEOUT`]. A watchdog thread reports `CANCELLED` and sets
+/// the cancellation flag at the deadline, so the command always returns and its
+/// `bio_ops` permit is released even if the worker is stuck inside a system
+/// call. The worker thread itself cannot be interrupted mid-call; it exits (and
+/// revokes any prompt it still polls) when the call returns.
 #[cfg(target_os = "ios")]
-mod ios_keychain {
-    use keel_platform::{PlatformError, PlatformErrorCode};
-    use security_framework::passwords::delete_generic_password;
+async fn run_biometric_blocking<T, F>(
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    job: F,
+) -> Result<T, PlatformError>
+where
+    T: Send + 'static,
+    F: FnOnce(&std::sync::atomic::AtomicBool) -> Result<T, PlatformError> + Send + 'static,
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
-    use super::is_item_not_found;
+    let (sender, mut receiver) = futures_channel::mpsc::channel::<Result<T, PlatformError>>(1);
+    let finished = Arc::new(AtomicBool::new(false));
 
-    pub(super) fn delete_item(service: &str, account: &str) -> Result<(), PlatformError> {
-        match delete_generic_password(service, account) {
-            Ok(()) => Ok(()),
-            // Deleting an item that does not exist is a successful delete.
-            Err(error) if is_item_not_found(error.code()) => Ok(()),
-            Err(_) => Err(PlatformError::new(PlatformErrorCode::Internal)),
-        }
-    }
+    std::thread::Builder::new()
+        .name("keel-biometric".to_owned())
+        .spawn({
+            let cancelled = Arc::clone(&cancelled);
+            let finished = Arc::clone(&finished);
+            let mut sender = sender.clone();
+            move || {
+                // A panicking job must still resolve the command; report INTERNAL.
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&cancelled)))
+                        .unwrap_or_else(|_| Err(PlatformError::new(PlatformErrorCode::Internal)));
+                finished.store(true, Ordering::SeqCst);
+                let _ = sender.try_send(outcome);
+            }
+        })
+        .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?;
+
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("keel-biometric-deadline".to_owned())
+        .spawn({
+            let cancelled = Arc::clone(&cancelled);
+            let finished = Arc::clone(&finished);
+            let mut sender = sender.clone();
+            move || match stopped.recv_timeout(local_auth::PROMPT_TIMEOUT) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if !finished.load(Ordering::SeqCst) {
+                        // Ask the worker to revoke an in-flight prompt; it
+                        // cannot be interrupted inside a Keychain call.
+                        cancelled.store(true, Ordering::SeqCst);
+                        let _ =
+                            sender.try_send(Err(PlatformError::new(PlatformErrorCode::UserCancel)));
+                    }
+                }
+            }
+        })
+        .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?;
+
+    // Our own clone would keep the channel open if both helper threads died
+    // without sending, so drop it before waiting.
+    drop(sender);
+    let outcome = receiver.recv().await;
+    // Release the watchdog as soon as the worker answered.
+    drop(stop);
+    outcome.unwrap_or_else(|_| Err(PlatformError::new(PlatformErrorCode::Internal)))
 }
 
 /// iOS platform shell.
@@ -159,10 +205,77 @@ impl IosPlatform {
         }
         #[cfg(target_os = "ios")]
         {
-            ios_keychain::delete_item(service, account)
+            keychain::delete_item(service, account)
         }
         #[cfg(not(target_os = "ios"))]
         {
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        }
+    }
+
+    /// Synchronous delete of the fixed biometric item, for fail-closed cleanup
+    /// paths that already run on a blocking thread.
+    pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
+        #[cfg(target_os = "ios")]
+        {
+            keychain::delete_item(BIOMETRIC_KEYCHAIN_SERVICE, BIOMETRIC_KEYCHAIN_ACCOUNT)
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        }
+    }
+
+    /// Wraps the MWK, telling the platform whether a wrap already exists.
+    ///
+    /// The returned flag says whether this call created the Keychain item; the
+    /// core uses it to clean up only a credential this attempt created.
+    ///
+    /// `replace_existing == false` (first enable) clears a stale orphan item
+    /// before prompting; a failed delete fails closed with `INTERNAL` so the
+    /// new credential is never created next to an unknown old one.
+    ///
+    /// `replace_existing == true` never deletes an existing item: within one
+    /// vault's lifetime the MWK does not change, so an item under the same
+    /// account already holds the correct key. Rotating it would invalidate the
+    /// wrap the vault still has persisted (frozen B1 contract §3.1).
+    pub async fn wrap_with_mode(
+        &self,
+        mwk: &[u8],
+        replace_existing: bool,
+    ) -> Result<(BioBlob, bool), PlatformError> {
+        #[cfg(target_os = "ios")]
+        {
+            use crate::mapping::PromptOperation;
+
+            // Copy into a zeroizing buffer before the thread hop; the borrow
+            // cannot cross the async boundary.
+            let mwk = Zeroizing::new(mwk.to_vec());
+            let guard = local_auth::PromptGuard::new();
+            let result = run_biometric_blocking(guard.token(), move |cancelled| {
+                if !replace_existing {
+                    keychain::delete_item(BIOMETRIC_KEYCHAIN_SERVICE, BIOMETRIC_KEYCHAIN_ACCOUNT)?;
+                }
+                local_auth::with_authenticated_context(
+                    PromptOperation::Enable,
+                    cancelled,
+                    |_context| {
+                        keychain::add_item(
+                            BIOMETRIC_KEYCHAIN_SERVICE,
+                            BIOMETRIC_KEYCHAIN_ACCOUNT,
+                            mwk,
+                            replace_existing,
+                        )
+                    },
+                )
+            })
+            .await;
+            drop(guard);
+            result.map(|created| (BioBlob::new(BIOMETRIC_BLOB_MARKER.to_vec()), created))
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (mwk, replace_existing);
             Err(PlatformError::new(PlatformErrorCode::NotConfigured))
         }
     }
@@ -173,7 +286,7 @@ impl BiometricVault for IosPlatform {
     fn status(&self) -> BioStatus {
         #[cfg(target_os = "ios")]
         {
-            ios_biometrics::status()
+            local_auth::status()
         }
         #[cfg(not(target_os = "ios"))]
         {
@@ -181,16 +294,65 @@ impl BiometricVault for IosPlatform {
         }
     }
 
-    async fn wrap(&self, _mwk: &[u8]) -> Result<BioBlob, PlatformError> {
-        Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+    async fn wrap(&self, mwk: &[u8]) -> Result<BioBlob, PlatformError> {
+        self.wrap_with_mode(mwk, true)
+            .await
+            .map(|(blob, _created)| blob)
     }
 
-    async fn unwrap(&self, _blob: &BioBlob) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+    async fn unwrap(&self, blob: &BioBlob) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+        #[cfg(target_os = "ios")]
+        {
+            use crate::mapping::PromptOperation;
+
+            if !mapping::is_blob_marker(blob.as_bytes()) {
+                return Err(PlatformError::new(PlatformErrorCode::CryptoError));
+            }
+            let guard = local_auth::PromptGuard::new();
+            let result = run_biometric_blocking(guard.token(), move |cancelled| {
+                // No-prompt existence probe first: a missing item means the
+                // Keychain credential no longer matches the persisted wrap.
+                if !keychain::item_exists(BIOMETRIC_KEYCHAIN_SERVICE, BIOMETRIC_KEYCHAIN_ACCOUNT)? {
+                    return Err(PlatformError::new(PlatformErrorCode::KeyInvalidated));
+                }
+                local_auth::with_authenticated_context(
+                    PromptOperation::Unlock,
+                    cancelled,
+                    |context| {
+                        let mwk = keychain::copy_item(
+                            BIOMETRIC_KEYCHAIN_SERVICE,
+                            BIOMETRIC_KEYCHAIN_ACCOUNT,
+                            context,
+                        )?;
+                        // `mwk` is already zeroizing, so the length-check
+                        // failure path clears the plaintext too.
+                        if mwk.len() != BIOMETRIC_MWK_LEN {
+                            return Err(PlatformError::new(PlatformErrorCode::CryptoError));
+                        }
+                        Ok(mwk)
+                    },
+                )
+            })
+            .await;
+            drop(guard);
+            result
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = blob;
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        }
     }
 
     async fn delete(&self) -> Result<(), PlatformError> {
-        Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        #[cfg(target_os = "ios")]
+        {
+            self.delete_biometric_key()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+        }
     }
 }
 
@@ -229,8 +391,9 @@ impl AppLifecycle for IosPlatform {
 #[cfg(test)]
 mod tests {
     use super::{
-        BIOMETRIC_KEYCHAIN_SERVICE, IosPlatform, MAX_KEYCHAIN_NAME_BYTES, is_item_not_found,
-        is_strong_biometry_type, is_valid_keychain_name, map_la_error_code,
+        BIOMETRIC_BLOB_MARKER, BIOMETRIC_KEYCHAIN_ACCOUNT, BIOMETRIC_KEYCHAIN_SERVICE, IosPlatform,
+        MAX_KEYCHAIN_NAME_BYTES, is_item_not_found, is_strong_biometry_type,
+        is_valid_keychain_name, map_la_error_code,
     };
     use keel_platform::{
         AppLifecycle, BioStatus, BiometricVault, PlatformErrorCode, PushPermission, PushRegistrar,
@@ -241,6 +404,15 @@ mod tests {
     fn implements_all_platform_traits() {
         fn assert_traits<T: BiometricVault + PushRegistrar + SecureScreen + AppLifecycle>() {}
         assert_traits::<IosPlatform>();
+    }
+
+    #[test]
+    fn biometric_keychain_names_are_stable() {
+        // Pins the on-disk contract shared with the core's blob_ref.
+        assert_eq!(BIOMETRIC_KEYCHAIN_SERVICE, "com.huaxia.keel.biometric");
+        assert_eq!(BIOMETRIC_KEYCHAIN_ACCOUNT, "keel.mwk.v1");
+        assert_eq!(BIOMETRIC_BLOB_MARKER, b"kc1");
+        assert!(is_valid_keychain_name(BIOMETRIC_KEYCHAIN_ACCOUNT));
     }
 
     #[test]
@@ -337,6 +509,12 @@ mod tests {
         assert_eq!(
             platform
                 .delete_keychain_item(BIOMETRIC_KEYCHAIN_SERVICE, "blob-ref")
+                .map_err(|error| error.code()),
+            Err(PlatformErrorCode::NotConfigured)
+        );
+        assert_eq!(
+            platform
+                .delete_biometric_key()
                 .map_err(|error| error.code()),
             Err(PlatformErrorCode::NotConfigured)
         );

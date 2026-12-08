@@ -2104,11 +2104,14 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "block2",
+ "core-foundation",
+ "futures-channel",
  "keel-platform",
  "objc2",
  "objc2-foundation",
  "objc2-local-authentication",
  "security-framework",
+ "security-framework-sys",
  "zeroize",
 ]
 

@@ -39,6 +39,9 @@ pub fn run() {
             commands::vault_status,
             commands::vault_unlock,
             commands::vault_lock,
+            commands::vault_enable_biometric,
+            commands::vault_disable_biometric,
+            commands::vault_unlock_biometric,
         ]);
 
     builder
@@ -57,7 +60,6 @@ pub fn run() {
 #[cfg(target_os = "ios")]
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     use keel_contracts::vault::VaultLockReason;
-    use keel_platform::LifecycleSink;
     use tauri::{Manager, RunEvent, WindowEvent};
 
     let backgrounded = match event {

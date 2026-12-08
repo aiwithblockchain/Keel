@@ -2,15 +2,38 @@ use std::sync::Arc;
 
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::vault::BiometricAvailability;
+use keel_platform::{BioStatus, BiometricVault};
 use keel_platform_ios::IosPlatform;
 #[cfg(target_os = "ios")]
 use keel_platform_ios::BIOMETRIC_KEYCHAIN_SERVICE;
 use keel_session::{BiometricSnapshot, SessionEnv};
 
+/// Maps the platform availability to the contract's snapshot.
+///
+/// Only `Available` carries a strength flag; every other state reports `false`
+/// so a caller can never mistake "unknown" or "not enrolled" for strong.
+fn map_biometric(status: BioStatus) -> BiometricSnapshot {
+    match status {
+        BioStatus::Available { strong } => BiometricSnapshot {
+            availability: BiometricAvailability::Available,
+            strong,
+        },
+        BioStatus::NotEnrolled => BiometricSnapshot {
+            availability: BiometricAvailability::NotEnrolled,
+            strong: false,
+        },
+        // `BioStatus` is non-exhaustive: future/unknown states stay unsupported.
+        _ => BiometricSnapshot {
+            availability: BiometricAvailability::Unsupported,
+            strong: false,
+        },
+    }
+}
+
 /// Stage A1 platform facts plus the iOS Keychain deletion primitive.
 ///
-/// Biometrics and push are still fixed values; the only OS call here is the
-/// Keychain delete used by a duress wipe.
+/// Biometric availability comes from the platform's LocalAuthentication check;
+/// push is still a fixed value.
 pub struct IosSessionEnv {
     // Off iOS the field is only a constructor argument; the host stub does not
     // touch Keychain, so silence the never-read warning there.
@@ -26,10 +49,7 @@ impl IosSessionEnv {
 
 impl SessionEnv for IosSessionEnv {
     fn biometric(&self) -> BiometricSnapshot {
-        BiometricSnapshot {
-            availability: BiometricAvailability::Unsupported,
-            strong: false,
-        }
+        map_biometric(BiometricVault::status(&*self.platform))
     }
 
     fn push_state(&self) -> PushState {
@@ -71,6 +91,8 @@ mod tests {
     #[test]
     fn stage_a1_reports_fixed_platform_facts() {
         let env = env();
+        // Host builds have no LocalAuthentication; the platform reports
+        // unsupported, which maps to the contract's unsupported snapshot.
         assert_eq!(
             env.biometric(),
             BiometricSnapshot {
@@ -86,6 +108,43 @@ mod tests {
                 token_available: false,
             }
         );
+    }
+
+    #[test]
+    fn maps_platform_biometric_status_to_snapshot() {
+        let cases = [
+            (
+                BioStatus::Available { strong: true },
+                BiometricSnapshot {
+                    availability: BiometricAvailability::Available,
+                    strong: true,
+                },
+            ),
+            (
+                BioStatus::Available { strong: false },
+                BiometricSnapshot {
+                    availability: BiometricAvailability::Available,
+                    strong: false,
+                },
+            ),
+            (
+                BioStatus::NotEnrolled,
+                BiometricSnapshot {
+                    availability: BiometricAvailability::NotEnrolled,
+                    strong: false,
+                },
+            ),
+            (
+                BioStatus::Unsupported,
+                BiometricSnapshot {
+                    availability: BiometricAvailability::Unsupported,
+                    strong: false,
+                },
+            ),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(map_biometric(status), expected, "status {status:?}");
+        }
     }
 
     #[test]

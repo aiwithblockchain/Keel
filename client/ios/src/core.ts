@@ -4,6 +4,7 @@ import type {
   CoreInitRequest,
   CoreInitResponse,
   MnemonicPreviewResponse,
+  PasswordRequest,
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
@@ -36,6 +37,9 @@ export interface IosCoreClient extends VaultCoreClient {
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  vaultEnableBiometric(request: PasswordRequest): Promise<VaultStatus>;
+  vaultDisableBiometric(request: PasswordRequest): Promise<VaultStatus>;
+  vaultUnlockBiometric(): Promise<VaultStatus>;
   /**
    * Resolves once every UI event listener registered so far has been attached
    * to the Tauri event bridge. Never rejects.
@@ -153,6 +157,18 @@ export function createIosCoreClient(): IosCoreClient {
 
     vaultLock(reason) {
       return invoke<VaultStatus>("vault_lock", { reason });
+    },
+
+    vaultEnableBiometric(request) {
+      return invoke<VaultStatus>("vault_enable_biometric", { request });
+    },
+
+    vaultDisableBiometric(request) {
+      return invoke<VaultStatus>("vault_disable_biometric", { request });
+    },
+
+    vaultUnlockBiometric() {
+      return invoke<VaultStatus>("vault_unlock_biometric");
     },
   };
 }

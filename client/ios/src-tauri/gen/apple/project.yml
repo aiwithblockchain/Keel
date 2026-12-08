@@ -49,6 +49,7 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
         UIUserInterfaceStyle: Dark
+        NSFaceIDUsageDescription: Keel uses Face ID to unlock your vault.
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

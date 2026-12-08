@@ -1,9 +1,9 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
 use keel_contracts::vault::{
-    MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
-    VaultImportRequest, VaultLockReason, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
+    VaultCommitRequest, VaultImportRequest, VaultLockReason, VaultStatus,
+    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use tauri::State;
 
@@ -75,4 +75,27 @@ pub async fn vault_lock(
     reason: VaultLockReason,
 ) -> Result<VaultStatus, CommandError> {
     state.lock(reason).await
+}
+
+#[tauri::command]
+pub async fn vault_enable_biometric(
+    state: State<'_, CoreState>,
+    request: PasswordRequest,
+) -> Result<VaultStatus, CommandError> {
+    state.enable_biometric(request).await
+}
+
+#[tauri::command]
+pub async fn vault_disable_biometric(
+    state: State<'_, CoreState>,
+    request: PasswordRequest,
+) -> Result<VaultStatus, CommandError> {
+    state.disable_biometric(request).await
+}
+
+#[tauri::command]
+pub async fn vault_unlock_biometric(
+    state: State<'_, CoreState>,
+) -> Result<VaultStatus, CommandError> {
+    state.unlock_biometric().await
 }
