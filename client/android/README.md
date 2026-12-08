@@ -10,7 +10,7 @@
 ## 注意事项
 
 - `src-tauri/gen/android` 由 Tauri 生成并纳入版本管理。执行 `tauri android init`、删除后重生成或升级 CLI 后，`targetSdk` 会回到模板默认值 37，必须改回 36 并重新运行 `npm run check`。
-- `gen/android/.../KeelPlatform.kt`（BiometricPrompt / AndroidKeyStore）、`MainActivity` 中的 attach/detach、Manifest 的生物识别权限和 `proguard-rules.pro` 的 JNI keep 规则是手写代码，重新生成工程后需要恢复。
+- `gen/android/.../KeelPlatform.kt`（BiometricPrompt / AndroidKeyStore / 启动期返回守卫）、`MainActivity` 中的 attach/detach 与 `onBackPressed`/`onPause` 守卫接线、Manifest 的生物识别权限与 `configChanges` 列表、`proguard-rules.pro` 的 JNI keep 规则是手写代码，重新生成工程后需要恢复；`npm run check` 会校验其中关键的几项。
 - Rust 核心接线在 `src-tauri/src/core.rs`、`commands.rs`、`platform/`；前端 IPC 桥在 `src/core.ts`。
 - 16 KB 页对齐由 `src-tauri/build.rs` 的 linker 参数保证；当前构建环境使用 NDK 27.0.12077973（NDK 28 已安装但未启用）。
 - CSP 允许源：`'self'`（脚本、连接）、`'self' 'unsafe-inline'`（样式）、`data:`（图片/字体）、`ipc:` 与 `http://ipc.localhost`（Tauri IPC）。

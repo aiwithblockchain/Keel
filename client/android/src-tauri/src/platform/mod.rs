@@ -10,6 +10,15 @@ pub use stub::AndroidPlatform;
 
 use tauri::{AppHandle, RunEvent};
 
+/// Lets the Android Activity accept the system back press once the page is up.
+#[cfg(target_os = "android")]
+pub fn release_back_guard() {
+    let _ = android::release_back_guard();
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn release_back_guard() {}
+
 /// Forwards Tauri's mobile foreground/background events into the platform layer.
 pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
     #[cfg(target_os = "android")]

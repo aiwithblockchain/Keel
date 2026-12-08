@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -62,6 +64,46 @@ object KeelPlatform {
     private var activePrompt: BiometricPrompt? = null
     @Volatile
     private var activeCallbackId: Long = 0
+
+    /** Longest a recreate/restore may swallow back before the user is let out. */
+    private const val BACK_GUARD_TIMEOUT_MS = 5_000L
+    /**
+     * Grace after the page reports loaded. The WebView can finish a cached
+     * page in tens of milliseconds, before React has mounted its own back
+     * handler, so releasing at that instant would leave a gap.
+     */
+    private const val BACK_GUARD_RELEASE_DELAY_MS = 1_500L
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Set while an Activity is being recreated or restored from a saved state.
+     * During that window the WebView is not running yet, so a back press is
+     * swallowed instead of closing the app.
+     */
+    @Volatile
+    private var backGuardActive = false
+    private val releaseBackGuardTask = Runnable { backGuardActive = false }
+    private val backGuardTimeoutTask = Runnable { backGuardActive = false }
+
+    /** Starts the boot back guard; a page load or the timeout releases it. */
+    @JvmStatic
+    fun armBackGuard() {
+        backGuardActive = true
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
+    }
+
+    /** Called from Rust once the page has loaded, or by the timeout. */
+    @JvmStatic
+    fun releaseBackGuard() {
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.postDelayed(releaseBackGuardTask, BACK_GUARD_RELEASE_DELAY_MS)
+    }
+
+    /** True when the system back press must be swallowed during boot. */
+    @JvmStatic
+    fun consumeBackWhileBooting(): Boolean = backGuardActive
 
     @JvmStatic
     fun attach(activity: Activity) {

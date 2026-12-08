@@ -59,6 +59,11 @@ impl AndroidPlatform {
     }
 }
 
+/// Lets the Activity accept the system back press again after a reload.
+pub fn release_back_guard() {
+    let _ = bridge::release_back_guard();
+}
+
 #[async_trait]
 impl BiometricVault for AndroidPlatform {
     fn status(&self) -> BioStatus {

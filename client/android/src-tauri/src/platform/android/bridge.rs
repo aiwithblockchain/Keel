@@ -244,6 +244,13 @@ pub fn delete_key() -> Result<(), PlatformError> {
     })
 }
 
+pub fn release_back_guard() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_void(env, &class, "releaseBackGuard", "()V", &[])
+    })
+}
+
 fn pending_remove(callback_id: i64) {
     match pending().lock() {
         Ok(mut slots) => {

@@ -105,6 +105,16 @@ grep -Eq 'android:roundIcon="@mipmap/ic_launcher_round"' "$MANIFEST" \
   || fail "roundIcon missing"
 ok "backup disabled and round icon declared"
 
+MAIN_ACTIVITY="$APP/src/main/java/com/keel/app/MainActivity.kt"
+PLATFORM_SOURCE="$APP/src/main/java/com/keel/app/KeelPlatform.kt"
+grep -Fq 'KeelPlatform.armBackGuard()' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must arm the boot back guard (recreate/restore)"
+grep -Fq 'KeelPlatform.consumeBackWhileBooting()' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must swallow back while booting"
+grep -Fq 'fun armBackGuard' "$PLATFORM_SOURCE" \
+  || fail "KeelPlatform boot back guard is missing"
+ok "boot back guard wired"
+
 python3 -I - "$APP/src" <<'PY'
 import glob
 import os
