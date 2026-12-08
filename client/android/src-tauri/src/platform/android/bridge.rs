@@ -8,7 +8,7 @@ use jni::JavaVM;
 use keel_platform::{BioStatus, PlatformError, PlatformErrorCode};
 use zeroize::Zeroizing;
 
-const PLATFORM_CLASS: &str = "com.keel.app.KeelPlatform";
+const PLATFORM_CLASS: &str = "com.huaxia.keel.KeelPlatform";
 
 const CODE_OK: i32 = 0;
 const CODE_USER_CANCEL: i32 = 1;

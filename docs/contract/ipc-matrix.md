@@ -261,7 +261,7 @@ interface PlatformAdapter {
 平台语义：
 
 - iOS：只能打开本应用设置页（`UIApplication.openSettingsURLString`）；不承诺直达通知/麦克风子页，`"notifications"` 可落到应用设置页；不能程序化开关权限。
-- Android：`"app"` 打开应用详情页（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:com.keel.app`）；`"notifications"` 打开本应用通知设置（`ACTION_APP_NOTIFICATION_SETTINGS` + `EXTRA_APP_PACKAGE`）；minSdk 30 满足要求；不能程序化开关权限。
+- Android：`"app"` 打开应用详情页（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:com.huaxia.keel`）；`"notifications"` 打开本应用通知设置（`ACTION_APP_NOTIFICATION_SETTINGS` + `EXTRA_APP_PACKAGE`）；minSdk 30 满足要求；不能程序化开关权限。
 - macOS / Windows：打开系统设置对应面板（通知 / 隐私）；具体 URL scheme 与可达子页由各端实现确认；不能程序化开关权限。
 - 网络访问没有运行时权限，不提供“网络权限设置”入口；该能力只用于通知、麦克风、相机等有运行时权限的能力。
 

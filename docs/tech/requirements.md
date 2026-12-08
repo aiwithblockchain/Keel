@@ -811,9 +811,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 ## 3. 客户端工程参数
 
 - 工程工具链：`rust-toolchain.toml` 锁定 Rust 1.97.1（首次构建由 rustup 下载）；MSRV 统一为 1.97，根 workspace 与 Android 壳的 `rust-version` 都写 `"1.97"`；edition 根为 2024、Android 壳为 2021（Tauri 模板选择），两者不同不视为不一致；Node 26.13.0 / npm 11.20.0（按本机实际版本，不安装 Node 22）。（2026-12-07 已确认）
-- Android：包名 `com.keel.app`；minSdk 30；targetSdk 36（2026-12-08 已确认）；仅支持 GMS 设备；推送仅 FCM。
+- Android：包名 `com.huaxia.keel`；minSdk 30；targetSdk 36（2026-12-08 已确认）；仅支持 GMS 设备；推送仅 FCM。
 - Android 构建守卫（`client/android/scripts/check-android.sh`，当前手动执行，CI 与构建流程尚未接入）：校验 targetSdk 必须为 36、`allowBackup=false` 与 backup 规则声明、roundIcon 声明、FileProvider `<paths>` 条目的标签与 path 必须严格匹配白名单（不校验 `name` 属性；当前仅允许 `<external-files-path path="Pictures/">`，用于相机临时文件；禁止 `.`、绝对路径与 `..`），以及 native 库（含 Rust `.so`）的 ELF PT_LOAD `p_align` ≥ 0x4000 与 `zipalign -P 16`；未通过不得出包。（2026-12-07 已确认）
-- iOS：bundle identifier 待 iOS PM 方案确认（建议与 Android 对齐为 `com.keel.app`）。
+- iOS：bundle identifier 与 Android 统一为 `com.huaxia.keel`（2026-12-08 已确认）。
 - 图案解锁：已移除（2026-12-07）；冷启动用密码或系统生物识别；软锁仅在启用生物识别时触发，后台满 2 分钟后要求生物识别（首期固定）。
 - 登录过期（硬锁）：档位 5 分钟 / 1 小时 / 1 天 / 7 天，不可关闭；默认移动端 1 小时、桌面 1 天，用户可改。（2026-12-07）
 - Android 密钥边界：首期接受 MWK 短暂经过本地 Kotlin 插件内存（同进程、不经 JS）。（2026-12-07）

@@ -15,7 +15,7 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 |---|---|
 | `KEEL_SERIAL` | 真机优先：`adb devices` 中恰好一台在线物理设备（非 `emulator-*`）时用它；否则 `emulator-5554`。显式设置时最高优先级 |
 | `KEEL_APK` | `client/android/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` |
-| `KEEL_PACKAGE` | `com.keel.app` |
+| `KEEL_PACKAGE` | `com.huaxia.keel` |
 | `KEEL_DEBUG_CLOCK_CMD` | `debug_advance_clock` |
 | `KEEL_CDP_PORT` | 串号以 `emulator-` 开头为 `9335`，其余（含自动选中的真机）为 `9336` |
 | `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |

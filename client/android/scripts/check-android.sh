@@ -105,8 +105,8 @@ grep -Eq 'android:roundIcon="@mipmap/ic_launcher_round"' "$MANIFEST" \
   || fail "roundIcon missing"
 ok "backup disabled and round icon declared"
 
-MAIN_ACTIVITY="$APP/src/main/java/com/keel/app/MainActivity.kt"
-PLATFORM_SOURCE="$APP/src/main/java/com/keel/app/KeelPlatform.kt"
+MAIN_ACTIVITY="$APP/src/main/java/com/huaxia/keel/MainActivity.kt"
+PLATFORM_SOURCE="$APP/src/main/java/com/huaxia/keel/KeelPlatform.kt"
 python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
 import sys
 import xml.etree.ElementTree as ET

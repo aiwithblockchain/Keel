@@ -13,7 +13,7 @@
 #   KEEL_SERIAL       device serial; explicit value wins. Otherwise a single
 #                     attached physical device is preferred, then emulator-5554
 #   KEEL_APK          debug APK path
-#   KEEL_PACKAGE      package name (default com.keel.app)
+#   KEEL_PACKAGE      package name (default com.huaxia.keel)
 #   KEEL_DEBUG_CLOCK_CMD  debug command (default debug_advance_clock)
 #   KEEL_CDP_PORT     host CDP port (default 9335 emulator / 9336 device)
 #   KEEL_EVIDENCE_ROOT evidence root (default /tmp/keel-phase2/evidence)
@@ -43,7 +43,7 @@ detect_serial() {
 
 export KEEL_SERIAL="${KEEL_SERIAL:-${SERIAL:-$(detect_serial)}}"
 export KEEL_APK="${KEEL_APK:-$ROOT/../../src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk}"
-export KEEL_PACKAGE="${KEEL_PACKAGE:-com.keel.app}"
+export KEEL_PACKAGE="${KEEL_PACKAGE:-com.huaxia.keel}"
 export KEEL_DEBUG_CLOCK_CMD="${KEEL_DEBUG_CLOCK_CMD:-debug_advance_clock}"
 if [[ -z "${KEEL_CDP_PORT:-}" ]]; then
   case "$KEEL_SERIAL" in

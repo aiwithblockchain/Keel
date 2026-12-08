@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 
 export const SERIAL =
   process.env.KEEL_SERIAL || process.env.SERIAL || "emulator-5554";
-export const PKG = process.env.KEEL_PACKAGE || "com.keel.app";
+export const PKG = process.env.KEEL_PACKAGE || "com.huaxia.keel";
 export const ACTIVITY = `${PKG}/.MainActivity`;
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // Same layout run.sh relies on: scripts/acceptance -> client/android.
