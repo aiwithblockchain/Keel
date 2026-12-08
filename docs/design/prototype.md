@@ -17,7 +17,7 @@
 
 ## 2. 页面清单
 
-页面 ID 用于原型与 IPC 矩阵互相引用。所有页面均为 **未开始**。
+页面 ID 用于原型与 IPC 矩阵互相引用。首启、锁定/解锁与 CH-00 已出原型/设计基线；其余页面仍为 **未开始**。
 
 | ID | 页面 | 目的 | 入口 | 出口 | 主要状态 |
 |---|---|---|---|---|---|
@@ -88,15 +88,15 @@
 | ready | 已解锁，`conversations_list` 返回列表或缓存 | 会话按最近活动倒序；行 = 头像 + 昵称 + 最后消息摘要 + 时间 + 未读数；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
 | loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定 | 打开行、重复拉取、发送 |
 | checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话 | 把检查提示当成新消息、展示推送内容 |
-| empty | 无已接受会话且无待处理请求 | “No conversations yet” + 唯一主操作 New chat | 新建、切 tab、锁定 | 显示假会话、隐藏的第二个主操作 |
-| empty with requests | 无已接受会话，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态；空态不重复请求操作 | Review、New chat、切 tab | 把未接受请求塞进主列表 |
+| empty | 无会话行且无待处理请求 | “No conversations yet” + 唯一主操作 New chat | 新建、切 tab、锁定 | 显示假会话、隐藏的第二个主操作 |
+| empty with requests | 无会话行，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态；空态不重复请求操作 | Review、New chat、切 tab | 把未接受请求塞进主列表 |
 | error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡 + Retry + 错误编号；不把旧数据当成最新；离线时 Retry 禁用 | Retry（在线）、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
 | offline | 网络断开 | 顶部 Offline 条；保留已加载的缓存列表与请求计数 | 读缓存、打开会话、设置、锁定 | 发送、举报提交、删除服务端账号 |
 | unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标 | 打开会话、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
 | outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标；摘要仍显示已发文字 | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
 | incoming request | 收到陌生首条消息 | 不进入主列表；只在顶部 Message requests 入口与 Chats tab 计数中出现 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话 |
 
-> 原型中 Empty 控制展示纯空态（隐藏请求入口）；ready 下无已接受会话但有请求时，显示请求入口 + 空态。数字徽标封顶 99+ 与 tab 计数口径为原型默认，见 7.1。
+> 原型中 Empty 控制展示纯空态（隐藏请求入口）；ready 下无会话行但有请求时，显示请求入口 + 空态。数字徽标封顶 99+ 与 tab 计数口径为原型默认，见 7.1。
 
 ## 4. 关键流程
 
@@ -344,9 +344,9 @@ flowchart TD
 ```mermaid
 flowchart TD
   A[解锁 / 首启完成] --> B{Chats 列表}
-  B -->|有已接受会话| R[ready：按最近活动倒序]
-  B -->|无会话且无请求| E[empty：New chat]
-  B -->|无会话但有请求| ER[请求入口 + 空态]
+  B -->|有会话行| R[ready：按最近活动倒序]
+  B -->|无会话行且无请求| E[empty：New chat]
+  B -->|无会话行但有请求| ER[请求入口 + 空态]
   B -->|拉取中| L[loading：骨架]
   B -->|NETWORK / INTERNAL| X[error：Retry + 错误编号]
   R -->|点会话| C[CH-02]
