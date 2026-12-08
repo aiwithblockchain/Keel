@@ -2,6 +2,7 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+mod screen_guard;
 mod session_env;
 mod storage;
 
@@ -26,6 +27,12 @@ pub fn run() {
                 });
             let state = crate::core::CoreState::new(data_dir);
             state.attach_app(app.handle().clone());
+            // Snapshot shield plus capture blocking while the recovery phrase
+            // is on screen. The probe only reads an atomic flag.
+            crate::screen_guard::install({
+                let state = state.clone();
+                std::sync::Arc::new(move || state.is_previewing())
+            });
             app.manage(state);
             Ok(())
         })

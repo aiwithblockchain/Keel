@@ -2079,12 +2079,14 @@ dependencies = [
 name = "keel-ios"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "keel-contracts",
  "keel-platform",
  "keel-platform-ios",
  "keel-session",
  "objc2",
  "objc2-foundation",
+ "objc2-ui-kit",
  "tauri",
  "tauri-build",
  "zeroize",

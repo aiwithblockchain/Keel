@@ -29,8 +29,21 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSDictionary",
     "NSError",
     "NSFileManager",
+    "NSNotification",
+    "NSOperation",
     "NSURL",
     "NSValue",
+    "block2",
 ] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "UIApplication",
+    "UIColor",
+    "UIResponder",
+    "UIScreen",
+    "UIView",
+    "UIWindow",
+] }
+block2 = "0.6"
 
 [workspace]

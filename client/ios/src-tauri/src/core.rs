@@ -20,7 +20,7 @@ use keel_platform::{
     evaluate_lock, BioBlob, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
     PlatformError, PlatformErrorCode, DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS,
 };
-use keel_platform_ios::{IosPlatform, BIOMETRIC_KEYCHAIN_ACCOUNT, should_cleanup};
+use keel_platform_ios::{should_cleanup, IosPlatform, BIOMETRIC_KEYCHAIN_ACCOUNT};
 use keel_session::{BiometricTicket, FileStore, SessionEnv, VaultSession};
 use tauri::Emitter;
 use zeroize::Zeroizing;
@@ -181,6 +181,10 @@ struct CoreInner {
     background_at_ms: Mutex<Option<u64>>,
     /// Whether a soft lock is currently announced. Suppresses duplicates.
     soft_locked: AtomicBool,
+    /// Mirrors the session's in-memory mnemonic preview. The session owns the
+    /// entropy; this flag only lets the screen guard block capture while the
+    /// phrase is on screen. Cleared wherever the kernel drops the preview.
+    previewing: AtomicBool,
     /// Serializes lock transitions with init's soft-lock re-assert, so a hard
     /// lock's reset cannot be undone by a stale announcement.
     lock_ops: Mutex<()>,
@@ -219,6 +223,7 @@ impl CoreState {
                 session: OnceLock::new(),
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
+                previewing: AtomicBool::new(false),
                 lock_ops: Mutex::new(()),
                 bio_ops: Arc::new(BioOpsGate::new()),
                 app_locked_reported: AtomicBool::new(false),
@@ -277,13 +282,26 @@ impl CoreState {
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
-        self.inner.session()?.preview_mnemonic()
+        let preview = self.inner.session()?.preview_mnemonic()?;
+        // Set before the phrase reaches the UI so a captured screen is blocked
+        // from the first frame the words are painted.
+        self.inner.previewing.store(true, Ordering::SeqCst);
+        crate::screen_guard::refresh();
+        Ok(preview)
+    }
+
+    /// Whether the recovery phrase is currently displayed; read by the screen
+    /// guard on the main thread.
+    pub fn is_previewing(&self) -> bool {
+        self.inner.previewing.load(Ordering::SeqCst)
     }
 
     /// Idempotent: clears the stored preview entropy; a missing data directory
     /// is reported as `INTERNAL` like every other command.
     pub fn cancel_preview(&self) -> Result<(), CommandError> {
         self.inner.session()?.cancel_preview();
+        self.inner.previewing.store(false, Ordering::SeqCst);
+        crate::screen_guard::refresh();
         Ok(())
     }
 
@@ -611,12 +629,23 @@ impl CoreInner {
 
     fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
         let result = self.session()?.commit(request);
+        if result.is_ok() {
+            // The kernel drops the preview on a successful commit.
+            self.previewing.store(false, Ordering::SeqCst);
+            crate::screen_guard::refresh();
+        }
         self.note_write_outcome(&result);
         result
     }
 
     fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
         let result = self.session()?.import(request);
+        if result.is_ok() {
+            // Import can follow a preview attempt too; a successful import
+            // leaves no phrase on screen, so the capture block must stop.
+            self.previewing.store(false, Ordering::SeqCst);
+            crate::screen_guard::refresh();
+        }
         self.note_write_outcome(&result);
         result
     }
@@ -663,6 +692,10 @@ impl CoreInner {
         if was_unlocked {
             self.emit_app_locked(reason);
         }
+        // A lock always drops the in-memory preview, so the capture block must
+        // stop even when the lock came from a timeout.
+        self.previewing.store(false, Ordering::SeqCst);
+        crate::screen_guard::refresh();
         // The vault is locked after this call; the UI has now been told (or
         // already knew), so a later write-failure report must not duplicate it.
         self.app_locked_reported.store(true, Ordering::SeqCst);
@@ -843,6 +876,7 @@ mod tests {
             session: OnceLock::new(),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
+            previewing: AtomicBool::new(false),
             lock_ops: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
@@ -1184,6 +1218,53 @@ mod tests {
                 Err(error) if error.code == ErrorCode::BiometricUnavailable
             ),
             "host builds must reject enable before touching the vault"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_preview_flag_follows_preview_cancel_and_lock() {
+        let dir = temp_dir("preview-flag");
+        let state = CoreState::new(Ok(dir.clone()));
+        assert!(!state.is_previewing());
+
+        state.preview_mnemonic().expect("preview");
+        assert!(state.is_previewing());
+
+        state.cancel_preview().expect("cancel");
+        assert!(!state.is_previewing());
+
+        // The kernel drops the preview on every lock, so the shell flag must
+        // follow even when the UI never cancelled it.
+        state.preview_mnemonic().expect("preview again");
+        assert!(state.is_previewing());
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert!(!state.is_previewing());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_successful_import_clears_the_preview_flag() {
+        let dir = temp_dir("import-clears-preview");
+        let state = CoreState::new(Ok(dir.clone()));
+        state.preview_mnemonic().expect("preview");
+        assert!(state.is_previewing());
+
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+
+        assert!(
+            !state.is_previewing(),
+            "a successful import leaves no phrase on screen"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
