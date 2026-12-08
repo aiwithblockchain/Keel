@@ -68,6 +68,16 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     };
   }, [core, osLocale, appVersion, bootAttempt]);
 
+  // Swallow the system back press while booting. After an activity recreate the
+  // WebView reloads before the lock screen mounts, and back during that window
+  // would close the app; once boot settles, the screen's own handler takes it.
+  useEffect(() => {
+    if (boot !== "loading") {
+      return;
+    }
+    return platform.subscribeBackButton(() => true);
+  }, [boot, platform]);
+
   // Reconcile after returning to the foreground: a dropped app-locked event
   // must not leave the unlocked UI visible. The core applies the hard lock on
   // resume, so re-check once the resume handler has had time to run.

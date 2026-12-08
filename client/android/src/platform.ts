@@ -6,6 +6,7 @@ import type {
   PlatformAdapter,
   SafeAreaInsets,
 } from "@keel/contracts";
+import { createBackRouter } from "@keel/ui";
 
 function readNotificationPermission(): NotificationPermission {
   if (typeof Notification === "undefined") {
@@ -31,6 +32,43 @@ const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 export function createAndroidPlatform(): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
   let attached = false;
+
+  // One native listener shared by every subscriber: registering one per
+  // subscriber let a handler that declined exit the app after another one had
+  // already consumed the same press.
+  const backRouter = createBackRouter((canGoBack) => {
+    if (canGoBack) {
+      window.history.back();
+    } else {
+      // The ACL grants core:app:allow-exit; a refusal must not surface as
+      // an unhandled rejection.
+      void exit(0).catch(() => undefined);
+    }
+  });
+  let backListener: (() => void) | null = null;
+  let backAttaching = false;
+
+  function attachBackListener() {
+    if (backListener || backAttaching) {
+      return;
+    }
+    backAttaching = true;
+    void onBackButtonPress(({ canGoBack }) => backRouter.dispatch(canGoBack))
+      .then((listener) => {
+        backAttaching = false;
+        if (backRouter.size === 0) {
+          void listener.unregister();
+          return;
+        }
+        backListener = () => {
+          backListener = null;
+          void listener.unregister();
+        };
+      })
+      .catch(() => {
+        backAttaching = false;
+      });
+  }
 
   const appState = (): AppState =>
     typeof document !== "undefined" && document.visibilityState === "hidden"
@@ -77,36 +115,13 @@ export function createAndroidPlatform(): PlatformAdapter {
       };
     },
     subscribeBackButton(handler) {
-      let stopped = false;
-      let unregister: (() => void) | null = null;
-
-      void onBackButtonPress(({ canGoBack }) => {
-        if (handler()) {
-          return;
-        }
-        if (canGoBack) {
-          window.history.back();
-        } else {
-          // The ACL grants core:app:allow-exit; a refusal must not surface as
-          // an unhandled rejection.
-          void exit(0).catch(() => undefined);
-        }
-      })
-        .then((listener) => {
-          if (stopped) {
-            void listener.unregister();
-          } else {
-            unregister = () => {
-              void listener.unregister();
-            };
-          }
-        })
-        .catch(() => undefined);
-
+      const unsubscribe = backRouter.subscribe(handler);
+      attachBackListener();
       return () => {
-        stopped = true;
-        unregister?.();
-        unregister = null;
+        unsubscribe();
+        if (backRouter.size === 0) {
+          backListener?.();
+        }
       };
     },
     subscribeDeepLink() {
