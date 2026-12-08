@@ -3,6 +3,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CommandError } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import {
+  cancelsPreviewOnBack,
+  cancelsPreviewOnUnmount,
+  clearsOnBackground,
+  defersPreviewResult,
+} from "./onboardingLifecycle.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
@@ -103,10 +109,11 @@ export function Onboarding({
   const generation = useRef(0);
   const cancelOnReturn = useRef(false);
 
-  // Backgrounding drops the words, password and confirmation state. The core
-  // preview is cancelled only after returning to the foreground: cancelling it
-  // from the background would drop FLAG_SECURE while the DOM may still render
-  // the words, which is the window the secure-screen bridge protects.
+  // iOS keeps the create/import flow when the app leaves the foreground: the
+  // shell covers the window before the app-switcher snapshot, so the same step
+  // and the same words come back. Android and desktop still drop the words,
+  // password and confirmation state on a hidden page or a real window blur; the
+  // core preview is cancelled once that page returns.
   useEffect(() => {
     const clearSecrets = () => {
       if (step >= 4) {
@@ -127,6 +134,11 @@ export function Onboarding({
       setValidating(false);
       cancelOnReturn.current = true;
     };
+    const clearIfUnguarded = () => {
+      if (clearsOnBackground(platform.kind)) {
+        clearSecrets();
+      }
+    };
     const releaseOnReturn = () => {
       if (cancelOnReturn.current && document.visibilityState !== "hidden") {
         cancelOnReturn.current = false;
@@ -135,7 +147,7 @@ export function Onboarding({
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
-        clearSecrets();
+        clearIfUnguarded();
       } else {
         releaseOnReturn();
       }
@@ -145,21 +157,24 @@ export function Onboarding({
     // keyboard can blur the input while the window keeps focus, and that must
     // not reset the flow.
     const onBlur = () => {
-      if (!document.hasFocus()) {
+      if (clearsOnBackground(platform.kind) && !document.hasFocus()) {
         clearSecrets();
       }
     };
+    const onPageHide = () => {
+      clearIfUnguarded();
+    };
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", clearSecrets);
+    window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", releaseOnReturn);
     window.addEventListener("blur", onBlur);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", clearSecrets);
+      window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", releaseOnReturn);
       window.removeEventListener("blur", onBlur);
     };
-  }, [core, step]);
+  }, [core, platform, step]);
 
   useEffect(
     () => () => {
@@ -235,17 +250,14 @@ export function Onboarding({
     }
   }
 
-  // Leaving the flow while the app is still visible (component unmount, e.g.
-  // after a successful create) cancels the preview; a background unmount is
-  // handled by the visibility path above so FLAG_SECURE survives.
+  // Leaving the flow on unmount (for example after a successful create)
+  // cancels the preview, hidden or not: the flow is gone and an orphan preview
+  // would linger in the core.
   const modeRef = useRef<Mode | null>(null);
   modeRef.current = mode;
   useEffect(
     () => () => {
-      if (
-        modeRef.current === "create" &&
-        document.visibilityState !== "hidden"
-      ) {
+      if (cancelsPreviewOnUnmount(modeRef.current)) {
         void core.vaultCancelPreview().catch(() => undefined);
       }
     },
@@ -298,20 +310,25 @@ export function Onboarding({
       setEnterBusy(true);
       try {
         const preview = await core.vaultPreviewMnemonic();
+        const hidden = document.visibilityState === "hidden";
         if (
           startGeneration !== generation.current ||
-          document.visibilityState === "hidden"
+          defersPreviewResult(platform.kind, hidden)
         ) {
           if (startGeneration !== generation.current) {
-            // The UI already dropped its secrets while this command was in
-            // flight, but the core may have stored the preview after the
-            // earlier cancel. Retire it again; while hidden, let the
-            // foreground handler do it so FLAG_SECURE stays up.
-            cancelOnReturn.current = true;
-            if (document.visibilityState !== "hidden") {
-              cancelOnReturn.current = false;
+            // The flow was left (back or unmount) while the preview was in
+            // flight; retire the core preview this result would have shown.
+            if (hidden) {
+              // Cancelling from the background would drop FLAG_SECURE while
+              // the DOM may still render the words; the return handler does it.
+              cancelOnReturn.current = true;
+            } else {
               void core.vaultCancelPreview().catch(() => undefined);
             }
+          } else {
+            // An unguarded platform hid the page mid-command: drop the words
+            // and retire the preview once the page returns.
+            cancelOnReturn.current = true;
           }
           return;
         }
@@ -364,10 +381,10 @@ export function Onboarding({
     validationToken.current += 1;
     validatingRef.current = false;
     setValidating(false);
+    if (cancelsPreviewOnBack(step, mode)) {
+      void core.vaultCancelPreview().catch(() => undefined);
+    }
     if (step === 2) {
-      if (mode === "create") {
-        void core.vaultCancelPreview().catch(() => undefined);
-      }
       setStep(1);
       setMode(null);
       setWords([]);
@@ -477,8 +494,8 @@ export function Onboarding({
             })
           : await core.vaultCommit({ password, confirm: pickedItems });
       if (submitGeneration !== generation.current) {
-        // The app was backgrounded mid-command and the UI already cleared
-        // its secrets. If the vault was in fact created, leave onboarding.
+        // The flow was left mid-command (desktop blur or back). If the vault
+        // was in fact created, leave onboarding.
         try {
           const status = await core.vaultStatus();
           if (status.state !== "uninitialized") {
