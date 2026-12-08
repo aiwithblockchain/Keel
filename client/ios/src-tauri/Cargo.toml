@@ -14,5 +14,22 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+keel-contracts = { path = "../../../crates/keel-contracts" }
+keel-platform = { path = "../../../crates/keel-platform" }
+keel-session = { path = "../../../crates/keel-session" }
+zeroize = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSObject",
+    "NSString",
+    "NSDictionary",
+    "NSError",
+    "NSFileManager",
+    "NSURL",
+    "NSValue",
+] }
 
 [workspace]

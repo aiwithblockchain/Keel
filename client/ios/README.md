@@ -89,3 +89,4 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
 - `tests/ui/.ui-test.lock` 用 pid 判断存活；PID 复用可能让崩溃留下的锁被误判为存活，必要时手动删除 `tests/ui/.ui-test.lock` 与 `tests/ui/.ui-test.lock.reclaim`。
 - 同一时刻只允许一个 `tauri ios` 构建，否则会争抢共享的 `.tauri/cli-options-server.json`。
 - 当前 `gen/apple` 直接由 CLI 生成；引入 entitlement、Info.plist 或原生源码后，改为维护 `src-tauri/ios/` 模板并用脚本重新生成，不要把手工修改留在 `gen/apple`。
+- **不要重跑 `npx tauri ios init`**：会覆盖 `src-tauri/gen/apple` 下的手工修改，包括 `keel-ios_iOS/keel-ios_iOS.entitlements` 中的 `com.apple.developer.default-data-protection = NSFileProtectionComplete`。Tauri 2 的 iOS 配置段（`bundle.iOS`）没有 entitlements 入口，无法写进 `tauri.conf.json`；改工程配置时直接改 `gen/apple` 并提交，或先迁移到 `src-tauri/ios/` 模板再生成。

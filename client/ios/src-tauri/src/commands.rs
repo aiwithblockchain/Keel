@@ -1,0 +1,78 @@
+use keel_contracts::core::CoreInitResponse;
+use keel_contracts::error::CommandError;
+use keel_contracts::vault::{
+    MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
+    VaultImportRequest, VaultLockReason, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
+};
+use tauri::State;
+
+use crate::core::CoreState;
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn core_init(
+    state: State<'_, CoreState>,
+    locale: String,
+    app_version: String,
+) -> Result<CoreInitResponse, CommandError> {
+    state.init(locale, app_version).await
+}
+
+#[tauri::command]
+pub fn vault_preview_mnemonic(
+    state: State<'_, CoreState>,
+) -> Result<MnemonicPreviewResponse, CommandError> {
+    state.preview_mnemonic()
+}
+
+#[tauri::command]
+pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.cancel_preview()
+}
+
+#[tauri::command]
+pub fn vault_validate_mnemonic(
+    state: State<'_, CoreState>,
+    words: Vec<String>,
+) -> Result<VaultValidateMnemonicResponse, CommandError> {
+    state.validate_mnemonic(VaultValidateMnemonicRequest { words })
+}
+
+#[tauri::command]
+pub async fn vault_commit(
+    state: State<'_, CoreState>,
+    password: String,
+    confirm: Vec<MnemonicConfirmation>,
+) -> Result<VaultAddressResponse, CommandError> {
+    state.commit(VaultCommitRequest { password, confirm }).await
+}
+
+#[tauri::command]
+pub async fn vault_import(
+    state: State<'_, CoreState>,
+    words: Vec<String>,
+    password: String,
+) -> Result<VaultAddressResponse, CommandError> {
+    state.import(VaultImportRequest { words, password }).await
+}
+
+#[tauri::command]
+pub async fn vault_status(state: State<'_, CoreState>) -> Result<VaultStatus, CommandError> {
+    state.status().await
+}
+
+#[tauri::command]
+pub async fn vault_unlock(
+    state: State<'_, CoreState>,
+    password: String,
+) -> Result<VaultStatus, CommandError> {
+    state.unlock(password).await
+}
+
+#[tauri::command]
+pub async fn vault_lock(
+    state: State<'_, CoreState>,
+    reason: VaultLockReason,
+) -> Result<VaultStatus, CommandError> {
+    state.lock(reason).await
+}
