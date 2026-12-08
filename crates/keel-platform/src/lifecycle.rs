@@ -15,8 +15,9 @@ pub enum LifecycleEvent {
     Backgrounded { monotonic_ms: u64 },
     /// The device screen locked.
     ScreenLocked { monotonic_ms: u64 },
-    /// The user locked the app from within the UI. The shell synthesizes this
-    /// event when it receives a UI lock request; the OS does not emit it.
+    /// The user locked the app from within the UI. Currently unused: manual lock
+    /// goes through the shell's `vault_lock` command, not a lifecycle event.
+    /// Retained as reserved; revisit at Phase 4 contract cleanup.
     ManualLock { monotonic_ms: u64 },
 }
 
