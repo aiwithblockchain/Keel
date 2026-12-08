@@ -41,11 +41,13 @@ pub trait SessionEnv: Send + Sync {
     fn push_state(&self) -> PushState;
     /// Deletes the OS keychain entry for a removed biometric wrap.
     ///
-    /// The default is a no-op for shells that have not wired biometrics yet;
-    /// a shell that enables biometric unlock must override it so a duress wipe
-    /// also removes the wrapped key.
-    fn delete_biometric(&self, blob_ref: &str) {
+    /// Returns `false` when the entry could not be deleted. The default is a
+    /// successful no-op for shells that have not wired biometrics yet; a shell
+    /// that enables biometric unlock must override it, because a duress wipe
+    /// fails closed when this returns `false`.
+    fn delete_biometric(&self, blob_ref: &str) -> bool {
         let _ = blob_ref;
+        true
     }
 }
 
@@ -93,6 +95,9 @@ impl VaultSession {
         app_version: &str,
     ) -> Result<CoreInitResponse, CommandError> {
         validate_init(locale, app_version)?;
+        // A creation interrupted by a crash can leave a temp copy or an empty
+        // claim behind; clear both before reporting state.
+        self.store.cleanup_incomplete();
         Ok(CoreInitResponse {
             contract_version: CONTRACT_VERSION,
             vault: self.status()?,
@@ -122,6 +127,9 @@ impl VaultSession {
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
+        if self.store.exists() {
+            return Err(invalid_input());
+        }
         let mnemonic = Mnemonic::generate().map_err(|_| internal())?;
         let phrase = mnemonic.phrase().map_err(|_| internal())?;
         let words: Vec<String> = phrase.split(' ').map(str::to_owned).collect();
@@ -218,22 +226,34 @@ impl VaultSession {
                     *slot = Loaded::Absent;
                     removed
                 };
-                if let Some(blob) = removed_bio {
-                    self.env.delete_biometric(&blob);
-                }
-                *self.lock_preview() = None;
-                if !self.store.wipe() {
-                    // Fail closed: a wipe that leaves a loadable keystore behind
-                    // must never fall back to the normal password.
-                    self.wipe_failed.store(true, Ordering::SeqCst);
-                    return Err(internal());
-                }
+                self.consume_duress_wipe(removed_bio)?;
                 Err(CommandError::new(ErrorCode::AuthFailed))
             }
         }
     }
 
+    /// Destroys the remaining duress credentials and fails closed if either
+    /// survives. Both are attempted regardless of the other's result.
+    fn consume_duress_wipe(&self, removed_bio: Option<String>) -> Result<(), CommandError> {
+        let bio_cleared = match removed_bio {
+            Some(blob) => self.env.delete_biometric(&blob),
+            None => true,
+        };
+        *self.lock_preview() = None;
+        let store_cleared = self.store.wipe();
+        if !bio_cleared || !store_cleared {
+            // Fail closed: a wipe that leaves a loadable keystore or a usable
+            // biometric key behind must never fall back to the normal password.
+            self.wipe_failed.store(true, Ordering::SeqCst);
+            return Err(internal());
+        }
+        Ok(())
+    }
+
     pub fn lock(&self) -> Result<VaultStatus, CommandError> {
+        // A locked app must not be able to commit entropy previewed before the
+        // lock; drop it before touching the vault.
+        *self.lock_preview() = None;
         {
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
@@ -345,7 +365,7 @@ impl VaultSession {
                 return Err(map_keystore(error));
             }
         };
-        if self.store.save(&bytes).is_err() {
+        if self.store.replace(&bytes).is_err() {
             *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
             return Err(internal());
         }
@@ -354,7 +374,11 @@ impl VaultSession {
 
     fn persist(&self, vault: &Vault) -> Result<(), CommandError> {
         let bytes = Zeroizing::new(vault.to_bytes().map_err(map_keystore)?);
-        self.store.save(&bytes).map_err(|_| internal())
+        match self.store.create(&bytes) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Exists) => Err(invalid_input()),
+            Err(_) => Err(internal()),
+        }
     }
 
     fn ensure_loaded(&self, slot: &mut Loaded) -> Result<(), CommandError> {
@@ -484,6 +508,22 @@ mod tests {
 
     struct TestDir(PathBuf);
 
+    struct FailBiometricEnv;
+
+    impl SessionEnv for FailBiometricEnv {
+        fn biometric(&self) -> BiometricSnapshot {
+            Env.biometric()
+        }
+
+        fn push_state(&self) -> PushState {
+            Env.push_state()
+        }
+
+        fn delete_biometric(&self, _blob_ref: &str) -> bool {
+            false
+        }
+    }
+
     impl TestDir {
         fn new(name: &str) -> Self {
             let dir =
@@ -607,12 +647,16 @@ mod tests {
         });
         assert_eq!(second.unwrap_err().code, ErrorCode::InvalidInput);
 
-        let preview = session.preview_mnemonic().expect("preview");
+        // A bad confirmation needs its own vault-less session: preview is
+        // refused once any vault exists.
+        let preview_dir = TestDir::new("import-confirm");
+        let preview_session = open_session(&preview_dir);
+        let preview = preview_session.preview_mnemonic().expect("preview");
         let wrong = vec![MnemonicConfirmation {
             index: 0,
             word: preview.words[1].clone(),
         }];
-        let commit = session.commit(VaultCommitRequest {
+        let commit = preview_session.commit(VaultCommitRequest {
             password: PASSWORD.to_string(),
             confirm: wrong,
         });
@@ -769,6 +813,143 @@ mod tests {
             VaultState::Uninitialized
         );
         assert!(!dir.path().join("keystore.v1").exists());
+    }
+
+    #[test]
+    fn file_store_create_never_clobbers_and_replace_overwrites() {
+        let dir = TestDir::new("store-create");
+        let store = FileStore::new(dir.path().join("keystore.v1"));
+
+        store.create(b"first").expect("create");
+        assert!(matches!(store.create(b"second"), Err(StoreError::Exists)));
+        assert_eq!(std::fs::read(store.path()).expect("read"), b"first");
+
+        store.replace(b"third").expect("replace");
+        assert_eq!(std::fs::read(store.path()).expect("read"), b"third");
+    }
+
+    #[test]
+    fn file_store_discards_empty_placeholders() {
+        let dir = TestDir::new("store-empty");
+        let store = FileStore::new(dir.path().join("keystore.v1"));
+
+        std::fs::write(store.path(), b"").expect("write");
+        assert!(!store.exists());
+        assert!(!store.path().exists());
+        assert!(store.load().expect("load").is_none());
+
+        std::fs::write(store.path(), b"").expect("write");
+        store.cleanup_incomplete();
+        assert!(!store.path().exists());
+    }
+
+    #[test]
+    fn core_init_clears_crash_leftovers() {
+        let dir = TestDir::new("init-cleanup");
+        let path = dir.path().join("keystore.v1");
+        let tmp = dir.path().join("keystore.v1.tmp.123.0");
+        std::fs::write(&path, b"").expect("empty claim");
+        std::fs::write(&tmp, b"partial").expect("tmp sibling");
+
+        let session = open_session(&dir);
+        let response = session.core_init("en", "0.1.0").expect("init");
+        assert_eq!(response.vault.state, VaultState::Uninitialized);
+        assert!(!path.exists());
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn lock_discards_a_pending_preview() {
+        let dir = TestDir::new("lock-preview");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+        session.lock().expect("lock");
+
+        let confirm = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: preview.words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: preview.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: preview.words[11].clone(),
+            },
+        ];
+        assert_eq!(
+            session
+                .commit(VaultCommitRequest {
+                    password: PASSWORD.to_string(),
+                    confirm,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+
+        // Locking cleared the stale entropy, not the create flow itself.
+        let fresh = session.preview_mnemonic().expect("preview");
+        let confirm = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: fresh.words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: fresh.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: fresh.words[11].clone(),
+            },
+        ];
+        session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm,
+            })
+            .expect("commit after a fresh preview");
+    }
+
+    #[test]
+    fn preview_is_rejected_once_a_vault_exists() {
+        let dir = TestDir::new("preview-exists");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        assert_eq!(
+            session.preview_mnemonic().unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn duress_wipe_fails_closed_when_biometric_delete_fails() {
+        let dir = TestDir::new("duress-bio-fail");
+        let session = VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(FailBiometricEnv),
+        );
+        import_words(&session, PASSWORD);
+
+        assert_eq!(
+            session
+                .consume_duress_wipe(Some("bio-ref".to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        // The keystore file is still destroyed, but the surviving keychain key
+        // keeps unlock closed for this process.
+        assert!(!dir.path().join("keystore.v1").exists());
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
     }
 
     fn validate(session: &VaultSession, words: Vec<String>) -> MnemonicValidationReason {

@@ -14,6 +14,8 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub enum StoreError {
     Io(std::io::Error),
     TooLarge,
+    /// A keystore already occupies the path; creation never clobbers it.
+    Exists,
 }
 
 impl fmt::Display for StoreError {
@@ -21,6 +23,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Io(error) => write!(f, "keystore storage error: {error}"),
             Self::TooLarge => f.write_str("keystore file is too large"),
+            Self::Exists => f.write_str("keystore file already exists"),
         }
     }
 }
@@ -42,12 +45,25 @@ impl FileStore {
         &self.path
     }
 
+    /// True when a keystore that could hold a vault is on disk.
+    ///
+    /// A zero-length file is a creation claim interrupted by a crash; it is
+    /// removed here and reported absent so it can never be mistaken for an
+    /// initialized vault.
     pub fn exists(&self) -> bool {
-        self.path.exists()
+        match std::fs::metadata(&self.path) {
+            Ok(metadata) if metadata.len() == 0 => {
+                let _ = std::fs::remove_file(&self.path);
+                false
+            }
+            Ok(_) => true,
+            Err(_) => false,
+        }
     }
 
     /// Reads the file; `Ok(None)` means it does not exist yet. Files larger
     /// than the keystore limit are rejected before reading them into memory.
+    /// A zero-length file is discarded and treated as absent.
     pub fn load(&self) -> Result<Option<Vec<u8>>, StoreError> {
         let metadata = match std::fs::metadata(&self.path) {
             Ok(metadata) => metadata,
@@ -57,24 +73,83 @@ impl FileStore {
         if metadata.len() > MAX_KEYSTORE_BYTES as u64 {
             return Err(StoreError::TooLarge);
         }
+        if metadata.len() == 0 {
+            let _ = std::fs::remove_file(&self.path);
+            return Ok(None);
+        }
         std::fs::read(&self.path).map(Some).map_err(StoreError::Io)
+    }
+
+    /// Removes artifacts of an interrupted creation: temp siblings and a
+    /// zero-length placeholder at the final path.
+    pub fn cleanup_incomplete(&self) {
+        self.remove_temp_files();
+        let empty = std::fs::metadata(&self.path)
+            .map(|metadata| metadata.len() == 0)
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_file(&self.path);
+            self.sync_parent();
+        }
+    }
+
+    /// Publishes a new keystore without clobbering an existing one.
+    ///
+    /// The final name is claimed first with `create_new` (which fails
+    /// atomically with [`StoreError::Exists`]), then the bytes are written to a
+    /// 0600 temp file and renamed over the empty claim. This closes the race
+    /// between two creators that both passed an earlier existence check.
+    pub fn create(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let claim = match options.open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::Exists);
+            }
+            Err(error) => return Err(StoreError::Io(error)),
+        };
+        let _ = claim.sync_all();
+        drop(claim);
+        match self.write_and_rename(bytes) {
+            Ok(()) => {
+                self.sync_parent();
+                Ok(())
+            }
+            Err(error) => {
+                self.remove_claim();
+                Err(StoreError::Io(error))
+            }
+        }
+    }
+
+    /// Atomically replaces an existing keystore (password change, duress).
+    pub fn replace(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.write_and_rename(bytes).map_err(StoreError::Io)?;
+        // The rename already committed; a failed directory fsync only weakens
+        // crash durability, so it is best effort.
+        self.sync_parent();
+        Ok(())
     }
 
     /// Writes through a unique same-directory temp file, fsync, and rename, so
     /// a crash never leaves a half-written keystore behind.
-    pub fn save(&self, bytes: &[u8]) -> Result<(), StoreError> {
+    fn write_and_rename(&self, bytes: &[u8]) -> std::io::Result<()> {
         let tmp = self.temp_path();
         let result = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
             }
+            let mut file = options.open(&tmp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
@@ -83,12 +158,19 @@ impl FileStore {
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
-            return result.map_err(StoreError::Io);
         }
-        // The rename already committed; a failed directory fsync only weakens
-        // crash durability, so it is best effort.
-        self.sync_parent();
-        Ok(())
+        result
+    }
+
+    /// Drops an empty claim left by a failed [`Self::create`] so a retry can
+    /// claim the name again.
+    fn remove_claim(&self) {
+        let empty = std::fs::metadata(&self.path)
+            .map(|metadata| metadata.len() == 0)
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 
     /// Removes the file and any temp siblings; returns false if the keystore
