@@ -108,14 +108,69 @@ ok "backup disabled and round icon declared"
 MAIN_ACTIVITY="$APP/src/main/java/com/keel/app/MainActivity.kt"
 PLATFORM_SOURCE="$APP/src/main/java/com/keel/app/KeelPlatform.kt"
 python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
-import re
 import sys
 import xml.etree.ElementTree as ET
 
 
 def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+    """Removes Kotlin comments without touching string or char literals."""
+    out = []
+    i = 0
+    state = "code"
+    quote = ""
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if state == "code":
+            if text.startswith('"""', i):
+                out.append('"""')
+                i += 3
+                state = "raw"
+            elif ch in ("'", '"'):
+                out.append(ch)
+                quote = ch
+                i += 1
+                state = "string"
+            elif ch == "/" and nxt == "/":
+                i += 2
+                state = "line"
+            elif ch == "/" and nxt == "*":
+                i += 2
+                state = "block"
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "line":
+            if ch == "\n":
+                out.append(ch)
+                state = "code"
+            i += 1
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                i += 2
+                state = "code"
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+        elif state == "string":
+            out.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 2
+            else:
+                if ch == quote:
+                    state = "code"
+                i += 1
+        else:  # raw string
+            if text.startswith('"""', i):
+                out.append('"""')
+                i += 3
+                state = "code"
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
 
 
 def fail(message):
@@ -127,6 +182,7 @@ main = strip_comments(open(sys.argv[1], encoding="utf-8").read())
 platform = strip_comments(open(sys.argv[2], encoding="utf-8").read())
 
 for needle in (
+    "super.onCreate(",
     "KeelPlatform.armBackGuard()",
     "KeelPlatform.consumeBackWhileBooting()",
     "KeelPlatform.bindBackCallback(",
@@ -136,6 +192,14 @@ for needle in (
 ):
     if needle not in main:
         fail(f"MainActivity must contain {needle}")
+
+# The callback only wins over Tauri's because it is registered later: Tauri
+# adds its own callback during super.onCreate, and dispatcher callbacks run in
+# reverse registration order.
+super_at = main.find("super.onCreate(")
+callback_at = main.find("onBackPressedDispatcher.addCallback(")
+if super_at > callback_at:
+    fail("MainActivity must register the back callback after super.onCreate")
 
 for needle in (
     "fun armBackGuard",
