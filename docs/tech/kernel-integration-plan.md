@@ -40,6 +40,12 @@
 - P1.1 的映射表不单独出文档，随 P1.1 的报告给出，供 P1.3 使用。
 - 估：P1.1 半天；P1.2 0–1 天；P1.3、P1.4 各半天到一天；P1.5 半天；P1.6 半天。合计 3–4 天。
 
+#### 进度
+
+- P1.1 完成（2026-12-08）：映射表与缺口清单见下。
+- P1.2 完成并收口（2026-12-08）：0b6dd37 + d719535，评审两轮无阻断，18 项测试通过。
+- P1.3 进行中（2026-12-08 取消分批）：bob 发现 batch 1 的 `status` 缓存 `Absent` 与壳自写 vault 混用会造成「重建后二次 init 回首启」的真回归，改为一次性迁移完整 vault 生命周期（`core_init`、`vault_*` 全部命令），壳侧保留 `SessionEnv`、FLAG_SECURE、事件、剪贴板、推送。
+
 #### P1.1 结论与处置（2026-12-08）
 
 映射结果：12 条命令中完全等价 3、部分等价 7、缺失 2（`clipboard_clear`、`push_set_enabled`，保留在壳）。
@@ -47,6 +53,24 @@
 - 内核缺口：a1 锁定不清预览、a2 `delete_biometric` 无法失败关闭、a3 预览不查库、a4 空文件与 `.tmp` 残留、a7 写入覆盖 → 由 P1.2 修复；a5 锁定时钟与生命周期、a6 锁定状态跃迁 → 留到 Phase 2 决定归属（a6 作为可选）。
 - 壳侧适配：SessionEnv、FLAG_SECURE、事件发送、剪贴板、推送 → 留在壳，由 P1.3/P1.4 实现。
 - 待产品确认（Phase 2 checkpoint 一起定）：软锁 2 分钟当前关闭；duress 现在直接返回认证失败，与文档中"显示正常解锁界面"不一致；错误码口径不统一；推送状态仅存内存；没有生物识别失败计数。
+
+#### P1.2 评审建议（非阻断，进待办）
+
+评审结论：无阻断，1 项应修（`delete_biometric` 默认实现已去掉，d719535）。以下建议在本阶段不夹带，集中清理时再处理：
+
+- import 成功后不清预览。
+- commit 在 persist 前清预览（壳在 AlreadyExists 时保留预览可重试，属既有差异）。
+- `exists()` 吞掉非 NotFound 的 metadata 错误。
+- cleanup/remove_temp 前缀匹配依赖「一进程一路径」，共享扩展前需收敛。
+- duress 生物识别失败用例直调私有 `consume_duress_wipe`；Phase 3 补端到端。
+- `create()` 的 claim fsync 忽略错误。
+
+#### P1.3 独立评审发现（备忘）
+
+- 阻断：新 `VaultSession` 与旧壳内 `vault` 两套状态，重复 `core_init` 会报过期状态 → 已由「取消分批、全量迁移」处理。
+- 应修：`vault_validate_mnemonic` 不应依赖数据目录；`core_init` 错误码优先级（INVALID_INPUT vs INTERNAL）；超大 keystore 的 TooLarge 被映射成 INTERNAL；补 `init → import → init` 等回归用例。
+- 待办（不夹带）：biometric 桥错误被当 `Unsupported`（既有问题）；cleanup 依赖目录枚举，枚举失败时不删已知 `.tmp`；`lock` 的 `was_unlocked` 读取与加锁分两次取锁，存在并发窗口（Phase 2 收敛时让 `session.lock` 返回 `(status, was_unlocked)`）；`set_biometric_blob_for_test` 加 `#[doc(hidden)]`；`wipe_failed` 闩锁会在新建 vault 成功后复位（接生物识别前复核）；duress 仅在存在生物识别 wrap 时删 key，未来需处理 alias 残留。
+- 发布约束：发布/打包脚本禁止使用 `--all-features`，`test-hooks` 只允许测试依赖启用（CI 的 clippy 用 `--all-features` 仅做静态检查）。
 
 ### Phase 2｜Android 生命周期与事件
 
@@ -73,6 +97,7 @@
 - 平台开发直接写 main，不开平台分支，不做合并与合并后重验。
 - 同一时刻只允许一个实现会话写主树；评审只读，可并行。
 - **任务粒度与 fork**：每个任务控制在一个写入范围、不超过一天；PM 为每个任务开 fork 子会话执行，fork 完成即结束。PM 审阅 diff、验证输出后提交，再开下一个。长任务不堆在单个会话里，避免上下文过长带来的漂移和错误。
+- **PM 保持响应**：平台 PM 会话本身不长时间连续作业，耗时工作交给子 agent 执行，只做拆解、编排、审阅与上报；每完成一个子任务就短回复一次并检查新指令（2026-12-08 用户要求，避免跨会话消息被回合阻塞）。
 - 共享构建清单只由项目经理修改。
 - 每阶段一次整体评审；非阻断建议进待办，集中清理，不夹在功能里无限追。
 - 每阶段结束向用户 checkpoint，用户只做范围与优先级决策。
