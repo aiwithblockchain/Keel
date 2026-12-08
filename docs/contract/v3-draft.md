@@ -306,7 +306,7 @@ interface PlatformAdapter {
 
 | 命令 | 请求 | 响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
-| `vault_enable_biometric` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`BIOMETRIC_UNAVAILABLE`、`VAULT_LOCKED`、`VAULT_UNINITIALIZED`、`INVALID_INPUT`（duress 已开启 / 票据失效）、`INTERNAL` | core + session 已实现；壳待接线 |
+| `vault_enable_biometric` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`BIOMETRIC_UNAVAILABLE`、`VAULT_LOCKED`、`VAULT_UNINITIALIZED`、`INVALID_INPUT`（duress 已开启 / 票据失效）、`INTERNAL` | 内核已实现；双端已接线，Android 已真机验收，iOS 待验收 |
 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`VAULT_LOCKED`、`VAULT_UNINITIALIZED`、`INTERNAL`（OS 凭据删除失败） | 同上 |
 | `vault_unlock_biometric` | `{}`（壳先 unwrap 平台 blob，把 MWK 交给 session） | `VaultStatus` | `BIOMETRIC_UNAVAILABLE`、`BIOMETRIC_KEY_INVALIDATED`、`VAULT_UNINITIALIZED`、`INTERNAL` | 同上 |
 
@@ -320,7 +320,7 @@ interface PlatformAdapter {
 - duress 开启时不允许启用（`INVALID_INPUT`）；改密 / 启用 duress 会移除 bio。
 - `enable_duress` 的错密码与 `change_password` 一致：`WrongPassword` → `AUTH_FAILED`。
 
-实现状态：Rust 契约、`keel-core`、`keel-session` 已完成；Android/iOS/桌面壳接线与平台错误映射按平台排期（`CANCELLED`、`LOCKOUT` + `retryAfterMs`、`KEY_INVALIDATED`、`UNAVAILABLE`，`CRYPTO_ERROR` 按 `KEY_INVALIDATED` 处理）。
+实现状态：Rust 契约、`keel-core`、`keel-session` 已完成；Android 壳已接线，2026-12-08 在真机 R3CRB0JSJPZ 上验收通过（含取消、lockout、改密清 bio、指纹增删后的 `KEY_INVALIDATED` 与重新启用）；iOS 壳已接线并提交（74ae51b），编译门禁通过，真机验收待做；桌面壳待接。平台错误映射（`CANCELLED`、`LOCKOUT` + `retryAfterMs`、`KEY_INVALIDATED`、`UNAVAILABLE`，`CRYPTO_ERROR` 按 `KEY_INVALIDATED` 处理）已随双端接线实现，iOS 待真机验证。
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
 

@@ -1,6 +1,7 @@
 # B1 生物识别内核设计（v3）
 
 > 状态：设计定稿。已并入 david 评审（2 项阻断、11 项应修、建议项）。
+> 实现与验收：内核（`keel-core` / `keel-session` / contracts）已完成；Android 壳已接线，2026-12-08 真机 R3CRB0JSJPZ 验收通过；iOS 壳已接线（74ae51b），编译门禁通过，真机验收待做。
 > 实现顺序：keel-core → keel-session → contracts/文档。每完成一个写入范围报项目经理。
 > 契约不变：命令 24 条、事件 6 个、错误码 20 个、`CONTRACT_VERSION` 保持 3；唯一新增字段 `VaultStatus.biometricEnabled`。
 

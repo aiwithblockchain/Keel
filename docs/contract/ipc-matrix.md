@@ -33,10 +33,10 @@
 | 5 | `vault_cancel_preview` | `{}` | `—*`（建议 `void`） | OB-03 返回 | 响应未定义 |
 | 6 | `vault_import` | `VaultImportRequest { words, password }` | `VaultAddressResponse` | OB-03b/04 | 返回地址 |
 | 7 | `vault_unlock` | `PasswordRequest { password }` | `VaultStatus*` | LK-01 | 错误统一 `AUTH_FAILED` |
-| 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别；B1 内核已实现（core + session），壳待接 |
+| 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别；内核已实现；双端已接线，Android 已真机验收、iOS 待验收 |
 | 9 | `vault_lock` | `VaultLockRequest { reason }` | `VaultStatus*` | 手动锁定 | reason 进入 `app-locked` |
-| 10 | `vault_enable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | 需先验证密码；B1 两段式 begin/finish 已实现，壳待接 |
-| 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | B1 delete-first + 自愈已实现，壳待接 |
+| 10 | `vault_enable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | 需先验证密码；B1 两段式已实现；双端已接线，Android 已真机验收、iOS 待验收 |
+| 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | B1 delete-first + 自愈已实现；双端已接线，Android 已真机验收、iOS 待验收 |
 | 12 | `vault_change_password` | `VaultChangePasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
 | 13 | `vault_enable_duress` | `VaultEnableDuressRequest` | `—*`（建议 `void`） | ST-04 | 自毁密码不得与正常密码相同 |
 | 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义；**v3 删除（D11）** |
