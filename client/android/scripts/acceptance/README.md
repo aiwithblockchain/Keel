@@ -102,7 +102,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 ## API 34 / API 36 差异
 
 - **09 旧键盘**：默认只在 API 34 运行；API 36 需 `KEEL_IME_FORCE=1`。API 34 真机 SM-F711U1 可能要求先解锁系统 keyguard；`settings put` 一般可用。
-- **06 重建**：`settings put global always_finish_activities` 在部分真机/企业策略下不可写，脚本会记为 skipped 而非失败。`font_scale` 在 T7 改 `configChanges` 后不应再重建；用 `KEEL_EXPECT_FONT_SCALE_RECREATE=0` 断言。
+- **06 重建**：`settings put global always_finish_activities` 在部分真机/企业策略下不可写，脚本会记为 skipped 而非失败。`font_scale` 仍会触发 Activity 重建；用 `KEEL_EXPECT_FONT_SCALE_RECREATE=1`（默认）断言。
 - **05 FLAG_SECURE**：不同 OEM 对 secure window 的 screencap 处理不同（黑屏/纯黑/系统占位）。默认只硬断言 `dumpsys` flag，黑屏用 `KEEL_STRICT_SECURE=1` 才硬断言。
 - **08 息屏**：模拟器无安全 keyguard；真机亮屏后可能需要 `wm dismiss-keyguard` / 手动滑锁。脚本已尝试两者。
 

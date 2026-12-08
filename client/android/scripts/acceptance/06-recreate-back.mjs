@@ -2,7 +2,7 @@
 //   KEEL_RECREATE_MODE=always_finish (default) — "Don't keep activities"
 //   KEEL_RECREATE_MODE=font_scale           — font_scale change
 // KEEL_EXPECT_BACK=record|exit|stay controls the assertion (default record).
-// KEEL_EXPECT_FONT_SCALE_RECREATE=0 asserts T7 stopped the recreate.
+// KEEL_EXPECT_FONT_SCALE_RECREATE=1 (default) asserts font_scale still recreates the Activity.
 import {
   alive,
   backgroundHome,
@@ -108,19 +108,16 @@ await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
       active = found?.conn ?? active;
       await settleUi(active, 30000);
 
-      const expect = process.env.KEEL_EXPECT_FONT_SCALE_RECREATE;
-      if (expect !== undefined) {
-        const want = expect === "1";
-        step(
-          `font_scale recreate expected ${want}`,
-          want,
-          Boolean(found),
-          want === Boolean(found),
-        );
-      } else {
-        summary.note =
-          "Pre-T7 font_scale recreates the Activity. After T7, set KEEL_EXPECT_FONT_SCALE_RECREATE=0.";
-      }
+      // font_scale still recreates the Activity: WebView reads fontScale at
+      // creation/adopt and onConfigurationChanged does not update it.
+      const expect = process.env.KEEL_EXPECT_FONT_SCALE_RECREATE ?? "1";
+      const want = expect === "1";
+      step(
+        `font_scale recreate expected ${want}`,
+        want,
+        Boolean(found),
+        want === Boolean(found),
+      );
     } finally {
       sh("settings put system font_scale 1.0");
     }

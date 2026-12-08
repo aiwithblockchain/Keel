@@ -222,9 +222,19 @@ if not values:
 for flag in ("navigation", "touchscreen", "colorMode"):
     if flag not in values:
         fail(f"MainActivity configChanges must include {flag}")
+# fontScale is intentionally excluded: WebView reads it at creation or container
+# adopt (AwContents.adopt() -> updateContext()); onConfigurationChanged does not
+# update font size. Declaring it would suppress recreation but leave stale text,
+# so keep recreation and let T9 fix the back-guard rebind.
+# density is not verified this round, so it is conservatively left out.
 for flag in ("density", "fontScale"):
     if flag in values:
-        fail(f"MainActivity configChanges must not include {flag}")
+        hint = (
+            "WebView reads fontScale only at creation/adopt"
+            if flag == "fontScale"
+            else "density is not verified; conservatively excluded"
+        )
+        fail(f"MainActivity configChanges must not include {flag}: {hint}")
 
 print("OK: boot back guard wired (dispatcher callback, configChanges)")
 PY
