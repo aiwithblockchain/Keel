@@ -117,10 +117,34 @@
 
 ### Phase 3｜iOS 接入真实内核
 
-- 3a：`keel-session` 加文件 keystore、Tauri 命令、真实 `CoreClient`，替换 dev adapter（测试中保留）。
-- 3b：`keel-platform-ios` 实现 Security.framework / Keychain 与 LocalAuthentication 生物识别；用用户真机验证。
-- 验收：模拟器 XCUITest 全绿；真机 debug 包跑通创建、导入、解锁、生物识别；clark 一次整体评审。
-- 估：5–8 天。
+2026-12-08 完成只读盘点（iOS PM 两路只读子 agent，未改文件）。结论：内核侧无 API 缺口，缺口集中在 iOS 平台层与壳。
+
+现状：
+
+- iOS 壳是空壳：`client/ios/src-tauri/src/lib.rs` 仅 6 行 `Builder::default().run()`，无 `invoke_handler`、无 keel 依赖；`client/ios/src/main.tsx` 直接挂 `@keel/ui/dev`。
+- dev 实现位于 `packages/ui/src/devCoreClient.ts`（9 条 UI 命令 + 6 类事件模拟），与真实内核在 `commit`/`import`/`validate_mnemonic`/`unlock` 上行为差异大。
+- `keel-platform-ios` 仍是 109 行 stub（`#![forbid(unsafe_code)]`）：`BiometricVault` 恒 Unsupported、`PushRegistrar` 恒 Undetermined、`SecureScreen` 空实现；`delete_biometric` 尚无 blob_ref 参数。
+- 可复用：`VaultSession`、`FileStore`（纯 `std::fs`）、`keel-platform::evaluate_lock`。
+- 需从 Android 平移的接缝：Clock、EventSink、`LifecycleBridge`、preview/locked 原因位；iOS 从第一天就用 `lock_with_transition`，不再走 `lock()`。
+
+任务（串行单写者；每项一个写入范围、≤1 天）：
+
+| # | 目标 | 写入 | 估时 |
+|---|---|---|---|
+| A1 | 壳接 `keel-session` + `keel-platform`，建 `CoreState`，注册 vault 命令与 `core_init`/`lock`；`SessionEnv` 先回固定值，keystore 落 app 数据目录 | `client/ios/src-tauri` | 1d |
+| A2 | `keel-platform-ios` 实现 `SessionEnv`：LocalAuthentication 生物识别、Keychain `delete_biometric`、`push_state` 占位；FFI 依赖由主 PM 改共享清单 | `crates/keel-platform-ios` | 1d |
+| A3 | iOS 锁定时序与事件：Clock、EventSink、`LifecycleBridge`、`evaluate_lock` + `lock_with_transition` 接线 | `client/ios/src-tauri` | 1–1.5d |
+| A4 | 前端切真实 IPC：仿 `client/android/src/core.ts` 新建 `client/ios/src/core.ts` 并注入，构建门禁同步 | `client/ios/src` | 1d |
+| B1 | 截屏/录屏保护（SecureScreen + 壳仲裁），助记词预览期生效 | `crates/keel-platform-ios`、`client/ios/src-tauri` | 1d |
+| B2 | 设置/备份命令：`change_password`、`enable_duress`、`export_mnemonic`、`export_wallet_key`（先确认前端入口） | `client/ios/src-tauri`、`client/ios/src` | 1d |
+| B3 | 推送（APNs）与 `settings` 命令，视产品范围 | 同上 | 1d |
+| B4 | 真机验收：锁定时序、生物识别、截屏保护、duress（长命令由用户执行） | 脚本与证据 | 1d |
+
+- 顺序：A1 → A2 ∥ A3（不同文件）→ A4；B1–B4 等 3a 闭环后按风险排序，B1 优先。
+- 待决策（Phase 3 checkpoint）：SecureScreen 方案（iOS 无 FLAG_SECURE 等价物）、`FileStore` 是否加 `NSFileProtectionComplete`、`keel-platform-ios` 的 unsafe 放行范围。
+- 验收：模拟器 XCUITest 全绿；真机 debug 包跑通创建、导入、解锁、锁定时序、生物识别；clark 一次整体评审。
+- 风险：iOS 生命周期事件需经 Swift/objc2 接 `UIApplication` 通知，工作量与不确定性最高；模拟器无生物识别，验收必须真机；前端切真实 IPC 后会暴露 dev adapter 的宽松假设，需按 Android 前端对齐。
+- 估：3a 约 4–4.5 天，3b 约 4 天。
 
 ### Phase 4｜双端一致性验收
 
