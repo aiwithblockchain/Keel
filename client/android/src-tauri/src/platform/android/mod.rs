@@ -11,6 +11,9 @@ use zeroize::Zeroizing;
 
 mod bridge;
 
+/// Stable AndroidKeyStore alias stored as the session's `BioWrap.blob_ref`.
+pub const BIO_BLOB_REF: &str = bridge::BIO_BLOB_REF;
+
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
     push_enabled: AtomicBool,
@@ -48,6 +51,19 @@ impl AndroidPlatform {
         bridge::delete_key()
     }
 
+    /// Wraps the MWK, telling the platform whether a wrap already exists.
+    ///
+    /// `replace_existing == false` lets the platform clear a stale orphan alias
+    /// before creating a key; `true` requires the existing key/blob to stay
+    /// valid until the new blob is persisted.
+    pub async fn wrap_with_mode(
+        &self,
+        mwk: &[u8],
+        replace_existing: bool,
+    ) -> Result<BioBlob, PlatformError> {
+        bridge::wrap(mwk, replace_existing).await.map(BioBlob::new)
+    }
+
     pub fn dispatch(&self, event: LifecycleEvent) {
         let sink = match self.sink.lock() {
             Ok(slot) => slot.clone(),
@@ -71,7 +87,7 @@ impl BiometricVault for AndroidPlatform {
     }
 
     async fn wrap(&self, mwk: &[u8]) -> Result<BioBlob, PlatformError> {
-        bridge::wrap(mwk).await.map(BioBlob::new)
+        self.wrap_with_mode(mwk, true).await
     }
 
     async fn unwrap(&self, blob: &BioBlob) -> Result<Zeroizing<Vec<u8>>, PlatformError> {

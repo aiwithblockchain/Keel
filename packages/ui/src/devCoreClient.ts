@@ -4,6 +4,7 @@ import {
   type CommandError,
   type CoreInitResponse,
   type MnemonicPreviewResponse,
+  type PasswordRequest,
   type PushState,
   type UiEventName,
   type VaultAddressResponse,
@@ -88,6 +89,7 @@ export function createDevCoreClient(): DevCoreClient {
   const handlers = new Map<UiEventName, Set<AnyHandler>>();
   let initialized = false;
   let unlocked = false;
+  let biometricEnabled = false;
   let preview: string[] | null = null;
 
   const onDevEvent = (event: Event) => {
@@ -116,11 +118,11 @@ export function createDevCoreClient(): DevCoreClient {
 
   const status = (): VaultStatus => ({
     state: !initialized ? "uninitialized" : unlocked ? "unlocked" : "locked",
-    biometric: "unsupported",
-    strongBiometric: false,
+    biometric: initialized ? "available" : "unsupported",
+    strongBiometric: initialized,
     hasPattern: false,
     duressEnabled: false,
-    biometricEnabled: false,
+    biometricEnabled,
   });
 
   const push: PushState = {
@@ -218,6 +220,45 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "INTERNAL" } satisfies CommandError;
       }
       unlocked = false;
+      return status();
+    },
+
+    async vaultEnableBiometric(request: PasswordRequest) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      if (!request.password) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      biometricEnabled = true;
+      return status();
+    },
+
+    async vaultDisableBiometric(request: PasswordRequest) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      if (!request.password) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      biometricEnabled = false;
+      return status();
+    },
+
+    async vaultUnlockBiometric() {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (!biometricEnabled) {
+        throw { code: "BIOMETRIC_UNAVAILABLE" } satisfies CommandError;
+      }
+      unlocked = true;
       return status();
     },
 

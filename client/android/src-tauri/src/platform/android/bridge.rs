@@ -10,6 +10,10 @@ use zeroize::Zeroizing;
 
 const PLATFORM_CLASS: &str = "com.huaxia.keel.KeelPlatform";
 
+/// Stable keystore alias used by both `KeelPlatform.kt` and the session's
+/// `BioWrap.blob_ref`. The static gate asserts the two stay identical.
+pub const BIO_BLOB_REF: &str = "keel.mwk.v1";
+
 const CODE_OK: i32 = 0;
 const CODE_USER_CANCEL: i32 = 1;
 const CODE_LOCKOUT: i32 = 2;
@@ -20,6 +24,9 @@ const CODE_NOT_CONFIGURED: i32 = 6;
 const CODE_UNSUPPORTED: i32 = 7;
 const CODE_CRYPTO: i32 = 8;
 const CODE_INTERNAL: i32 = 9;
+const CODE_LOCKOUT_PERMANENT: i32 = 10;
+
+const LOCKOUT_RETRY_AFTER_MS: u64 = 30_000;
 
 const STATUS_UNSUPPORTED: i32 = 0;
 const STATUS_NOT_ENROLLED: i32 = 1;
@@ -30,7 +37,7 @@ const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180
 
 enum BioReply {
     Ok(Vec<u8>),
-    Err(PlatformErrorCode),
+    Err(PlatformError),
 }
 
 static NEXT_CALLBACK_ID: AtomicI64 = AtomicI64::new(1);
@@ -171,15 +178,19 @@ pub fn clear_clipboard() -> Result<(), PlatformError> {
     })
 }
 
-pub async fn wrap(mwk: &[u8]) -> Result<Vec<u8>, PlatformError> {
-    request("wrap", mwk).await
+pub async fn wrap(mwk: &[u8], replace_existing: bool) -> Result<Vec<u8>, PlatformError> {
+    request("wrap", mwk, Some(replace_existing)).await
 }
 
 pub async fn unwrap(blob: &[u8]) -> Result<Vec<u8>, PlatformError> {
-    request("unwrap", blob).await
+    request("unwrap", blob, None).await
 }
 
-async fn request(method: &'static str, input: &[u8]) -> Result<Vec<u8>, PlatformError> {
+async fn request(
+    method: &'static str,
+    input: &[u8],
+    replace_existing: Option<bool>,
+) -> Result<Vec<u8>, PlatformError> {
     let callback_id = NEXT_CALLBACK_ID.fetch_add(1, Ordering::SeqCst);
     let (sender, receiver) = mpsc::sync_channel(1);
     match pending().lock() {
@@ -197,13 +208,26 @@ async fn request(method: &'static str, input: &[u8]) -> Result<Vec<u8>, Platform
         let array = env
             .byte_array_from_slice(input.as_slice())
             .map_err(|_| jni_failure())?;
-        call_static_void(
-            env,
-            &class,
-            method,
-            "([BJ)V",
-            &[JValue::Object(&array), JValue::Long(callback_id)],
-        )
+        match replace_existing {
+            Some(replace_existing) => call_static_void(
+                env,
+                &class,
+                method,
+                "([BZJ)V",
+                &[
+                    JValue::Object(&array),
+                    JValue::Bool(u8::from(replace_existing)),
+                    JValue::Long(callback_id),
+                ],
+            ),
+            None => call_static_void(
+                env,
+                &class,
+                method,
+                "([BJ)V",
+                &[JValue::Object(&array), JValue::Long(callback_id)],
+            ),
+        }
     }) {
         pending_remove(callback_id);
         return Err(error);
@@ -216,14 +240,18 @@ async fn request(method: &'static str, input: &[u8]) -> Result<Vec<u8>, Platform
 
     match received {
         Ok(BioReply::Ok(bytes)) => Ok(bytes),
-        Ok(BioReply::Err(code)) => Err(PlatformError::new(code)),
+        Ok(BioReply::Err(error)) => Err(error),
         Err(_) => {
             pending_remove(callback_id);
             let _ = with_env(|env, context| {
                 let class = platform_class(env, &context)?;
                 call_static_void(env, &class, "cancel", "(J)V", &[JValue::Long(callback_id)])
             });
-            Err(PlatformError::new(PlatformErrorCode::Internal))
+            // A prompt that outlives the bridge timeout is reported as a
+            // cancellation. Log it so it stays distinguishable from a real
+            // user cancel.
+            crate::core::log_warn("biometric prompt timed out after 180s; request cancelled");
+            Err(PlatformError::new(PlatformErrorCode::UserCancel))
         }
     }
 }
@@ -262,10 +290,11 @@ fn pending_remove(callback_id: i64) {
     }
 }
 
-fn map_code(code: i32) -> PlatformErrorCode {
-    match code {
+fn map_code(code: i32) -> PlatformError {
+    let code = match code {
         CODE_USER_CANCEL => PlatformErrorCode::UserCancel,
         CODE_LOCKOUT => PlatformErrorCode::Lockout,
+        CODE_LOCKOUT_PERMANENT => PlatformErrorCode::StrongUnavailable,
         CODE_KEY_INVALIDATED => PlatformErrorCode::KeyInvalidated,
         CODE_NO_HARDWARE => PlatformErrorCode::NoHardware,
         CODE_NOT_ENROLLED => PlatformErrorCode::NotEnrolled,
@@ -274,6 +303,12 @@ fn map_code(code: i32) -> PlatformErrorCode {
         CODE_CRYPTO => PlatformErrorCode::CryptoError,
         CODE_INTERNAL => PlatformErrorCode::Internal,
         _ => PlatformErrorCode::Internal,
+    };
+    let error = PlatformError::new(code);
+    if code == PlatformErrorCode::Lockout {
+        error.with_retry_after_ms(LOCKOUT_RETRY_AFTER_MS)
+    } else {
+        error
     }
 }
 
@@ -295,11 +330,11 @@ pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeComplete(
     };
     let reply = if code == CODE_OK {
         if data.as_raw().is_null() {
-            BioReply::Err(PlatformErrorCode::Internal)
+            BioReply::Err(PlatformError::new(PlatformErrorCode::Internal))
         } else {
             match env.convert_byte_array(&data) {
                 Ok(bytes) => BioReply::Ok(bytes),
-                Err(_) => BioReply::Err(PlatformErrorCode::Internal),
+                Err(_) => BioReply::Err(PlatformError::new(PlatformErrorCode::Internal)),
             }
         }
     } else {

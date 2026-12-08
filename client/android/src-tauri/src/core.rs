@@ -2,32 +2,33 @@ use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
 use keel_contracts::core::CoreInitResponse;
-use keel_contracts::error::CommandError;
+use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
-    AppLockedPayload, SoftLockedPayload, APP_LOCKED_EVENT, SOFT_LOCKED_EVENT,
+    AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
+    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, SOFT_LOCKED_EVENT,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
-    BiometricAvailability, MnemonicPreviewResponse, VaultAddressResponse,
+    BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest, VaultImportRequest,
     VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
     VaultValidateMnemonicResponse,
 };
 use keel_platform::{
-    evaluate_lock, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
-    PlatformError, PushPermission, PushRegistrar, PushStatus, SecureScreen,
+    evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
+    PlatformError, PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, SecureScreen,
 };
-use keel_session::{BiometricSnapshot, FileStore, SessionEnv, VaultSession};
+use keel_session::{BiometricSnapshot, BiometricTicket, FileStore, SessionEnv, VaultSession};
 use tauri::Emitter;
 use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
 use crate::error;
-use crate::platform::AndroidPlatform;
+use crate::platform::{AndroidPlatform, BIO_BLOB_REF};
 
 /// Session soft lock after two minutes in the background (D12, fixed).
 /// Owned by the shared platform crate; re-exported for the shell's callers.
@@ -58,11 +59,65 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// Serializes the shell commands that can create, replace or delete the Android
+/// biometric key. Two enables both sample `was_enabled` before either persists;
+/// without this gate one can clear the alias while the other is about to save a
+/// blob wrapped by the key it just deleted.
+struct BioOpsGate {
+    busy: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl BioOpsGate {
+    fn new() -> Self {
+        Self {
+            busy: Mutex::new(false),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Blocks the calling thread until the gate is free. Callers acquire this
+    /// on the blocking pool so waiting for a system prompt never parks an async
+    /// runtime worker.
+    fn acquire(self: &Arc<Self>) -> BioOpsPermit {
+        let mut busy = lock(&self.busy);
+        while *busy {
+            busy = match self.ready.wait(busy) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        *busy = true;
+        BioOpsPermit {
+            gate: Arc::clone(self),
+        }
+    }
+}
+
+impl Default for BioOpsGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Owned permit whose `Drop` releases the gate even when a command future is
+/// cancelled while waiting for the biometric prompt.
+struct BioOpsPermit {
+    gate: Arc<BioOpsGate>,
+}
+
+impl Drop for BioOpsPermit {
+    fn drop(&mut self) {
+        *lock(&self.gate.busy) = false;
+        self.gate.ready.notify_one();
+    }
+}
+
 /// Shell-side warning: this shell links no logger crate, so on Android this is
 /// the logcat sink (through `android.util.Log`); elsewhere it goes to stderr.
 /// Callers must never pass passwords, mnemonics or other secrets.
 #[cfg(target_os = "android")]
-fn log_warn(message: &str) {
+pub(crate) fn log_warn(message: &str) {
     use jni::objects::JValue;
     use jni::JavaVM;
 
@@ -93,7 +148,7 @@ fn log_warn(message: &str) {
 }
 
 #[cfg(not(target_os = "android"))]
-fn log_warn(message: &str) {
+pub(crate) fn log_warn(message: &str) {
     eprintln!("keel: {message}");
 }
 
@@ -118,6 +173,7 @@ fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
 pub trait EventSink: Send + Sync {
     fn emit_app_locked(&self, payload: AppLockedPayload);
     fn emit_soft_locked(&self, payload: SoftLockedPayload);
+    fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload);
     /// Production implementations store the app handle; tests ignore it.
     fn set_app(&self, _app: tauri::AppHandle) {}
 }
@@ -137,6 +193,12 @@ impl EventSink for TauriEventSink {
     fn emit_soft_locked(&self, payload: SoftLockedPayload) {
         if let Some(app) = self.app.get() {
             let _ = app.emit(SOFT_LOCKED_EVENT, payload);
+        }
+    }
+
+    fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(BIO_INVALIDATED_EVENT, payload);
         }
     }
 
@@ -169,6 +231,9 @@ struct CoreInner {
     /// `unlock` and write the flag; taking this lock around all of it keeps a
     /// concurrent lock's flag from being overwritten by a stale unlock result.
     lock_ops: Mutex<()>,
+    /// Serializes biometric key lifecycle commands (enable, disable, unlock and
+    /// vault mutations that clear the key) across the system prompt.
+    bio_ops: Arc<BioOpsGate>,
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
@@ -203,6 +268,16 @@ impl CoreState {
 
     pub fn attach_app(&self, app: tauri::AppHandle) {
         self.inner.events.set_app(app);
+    }
+
+    /// Takes the biometric-key lifecycle gate without blocking an async worker.
+    /// The returned permit is held across the whole command, including the
+    /// system prompt and the blocking finish step.
+    async fn acquire_bio_permit(&self) -> Result<BioOpsPermit, CommandError> {
+        let gate = Arc::clone(&self.inner.bio_ops);
+        tauri::async_runtime::spawn_blocking(move || gate.acquire())
+            .await
+            .map_err(|_| error::internal())
     }
 
     /// Samples the lifecycle clock with any debug offset applied.
@@ -308,6 +383,7 @@ impl CoreState {
         &self,
         request: VaultChangePasswordRequest,
     ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
         let inner = self.inner.clone();
         tauri::async_runtime::spawn_blocking(move || inner.change_password(request))
             .await
@@ -318,10 +394,114 @@ impl CoreState {
         &self,
         request: VaultEnableDuressRequest,
     ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
         let inner = self.inner.clone();
         tauri::async_runtime::spawn_blocking(move || inner.enable_duress(request))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    pub async fn enable_biometric(
+        &self,
+        request: PasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
+        let inner = self.inner.clone();
+        let begin_inner = inner.clone();
+        let (ticket, was_enabled) = tauri::async_runtime::spawn_blocking(move || {
+            begin_inner.enable_biometric_begin(&request.password)
+        })
+        .await
+        .map_err(|_| error::internal())??;
+
+        // Hold the ticket's MWK only across the platform wrap. The ticket is
+        // consumed by finish, whose generation check rejects a state change
+        // that happened while the system prompt was up.
+        let blob = inner
+            .platform
+            .wrap_with_mode(ticket.mwk(), was_enabled)
+            .await
+            .map_err(error::biometric_error)?;
+
+        let finish_inner = inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let bytes = blob.into_bytes();
+            finish_inner.enable_biometric_finish(ticket, BIO_BLOB_REF, &bytes)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    pub async fn disable_biometric(
+        &self,
+        request: PasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.disable_biometric(&request.password))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn unlock_biometric(&self) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
+        let inner = self.inner.clone();
+        let blob_inner = inner.clone();
+        let blob =
+            tauri::async_runtime::spawn_blocking(move || blob_inner.session()?.biometric_blob())
+                .await
+                .map_err(|_| error::internal())??;
+        let Some(blob) = blob else {
+            log_warn("biometric unlock requested with no stored blob");
+            return Err(CommandError::new(ErrorCode::BiometricUnavailable));
+        };
+
+        let mwk = match inner.platform.unwrap(&BioBlob::new(blob)).await {
+            Ok(mwk) => mwk,
+            Err(error) => {
+                match error.code() {
+                    // A dead platform key is self-healed by removing the wrap,
+                    // but the command must still fail closed: the vault may
+                    // remain unlocked, and returning Ok(status) here would let
+                    // the UI treat an unauthenticated failed attempt as a
+                    // successful unlock. The UI falls back to the password
+                    // after the `bio-invalidated` event.
+                    PlatformErrorCode::KeyInvalidated | PlatformErrorCode::CryptoError => {
+                        let discard_inner = inner.clone();
+                        match tauri::async_runtime::spawn_blocking(move || {
+                            discard_inner.discard_biometric()
+                        })
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(discard_error)) => log_warn(&format!(
+                                "discard_biometric failed after key invalidation ({:?})",
+                                discard_error.code
+                            )),
+                            Err(join_error) => log_warn(&format!(
+                                "discard_biometric task failed after key invalidation \
+                                 ({join_error})"
+                            )),
+                        }
+                        inner.emit_bio_invalidated();
+                        return Err(CommandError::new(ErrorCode::BiometricKeyInvalidated));
+                    }
+                    _ => return Err(error::biometric_error(error)),
+                }
+            }
+        };
+
+        let unlock_inner = inner.clone();
+        let result =
+            tauri::async_runtime::spawn_blocking(move || unlock_inner.unlock_biometric(mwk))
+                .await
+                .map_err(|_| error::internal())?;
+        if let Err(error) = &result {
+            if error.code == ErrorCode::BiometricKeyInvalidated {
+                inner.emit_bio_invalidated();
+            }
+        }
+        result
     }
 
     pub fn push_state(&self) -> PushState {
@@ -357,6 +537,7 @@ impl CoreInner {
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
             lock_ops: Mutex::new(()),
+            bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
             preview_secure: AtomicBool::new(false),
             locked_secure: AtomicBool::new(false),
@@ -367,8 +548,9 @@ impl CoreInner {
         }
     }
 
-    /// Soft-lock gate. B1 wraps this with the platform fact (biometric
-    /// enabled); until then it stays closed so the UI is never trapped.
+    /// Soft-lock gate. Biometrics must be enrolled in the vault, usable on
+    /// this device as strong biometrics, and not disabled by a duress entry.
+    /// Any read failure keeps the gate closed so the UI is never trapped.
     fn soft_lock_gate(&self) -> bool {
         #[cfg(test)]
         {
@@ -376,7 +558,21 @@ impl CoreInner {
         }
         #[cfg(not(test))]
         {
-            false
+            let Ok(session) = self.session() else {
+                return false;
+            };
+            if !session.biometric_enabled() {
+                return false;
+            }
+            match session.status() {
+                Ok(status) => {
+                    matches!(status.state, VaultState::Unlocked)
+                        && status.biometric == BiometricAvailability::Available
+                        && status.strong_biometric
+                        && !status.duress_enabled
+                }
+                Err(_) => false,
+            }
         }
     }
 
@@ -488,10 +684,13 @@ impl CoreInner {
         // internal and never exposed to JS. Android keeps a single keystore
         // alias, so whichever reference was removed the same idempotent sweep
         // covers it.
-        let _removed_blob_ref = self
+        let removed_blob_ref = self
             .session()?
             .change_password(&request.old_password, &request.new_password)?;
-        self.delete_biometric_after_mutation();
+        if removed_blob_ref.is_some() {
+            self.delete_biometric_after_mutation();
+        }
+        self.clear_soft_lock();
         self.session()?.status()
     }
 
@@ -499,10 +698,13 @@ impl CoreInner {
         &self,
         request: VaultEnableDuressRequest,
     ) -> Result<VaultStatus, CommandError> {
-        let _removed_blob_ref = self
+        let removed_blob_ref = self
             .session()?
             .enable_duress(&request.password, &request.duress_password)?;
-        self.delete_biometric_after_mutation();
+        if removed_blob_ref.is_some() {
+            self.delete_biometric_after_mutation();
+        }
+        self.clear_soft_lock();
         self.session()?.status()
     }
 
@@ -518,6 +720,77 @@ impl CoreInner {
                 error.code()
             ));
         }
+    }
+
+    /// First enable step. The existing-wrap flag decides whether the platform
+    /// may clear an orphan alias before wrapping.
+    fn enable_biometric_begin(
+        &self,
+        password: &str,
+    ) -> Result<(BiometricTicket, bool), CommandError> {
+        let session = self.session()?;
+        let was_enabled = session.biometric_enabled();
+        let ticket = session.enable_biometric_begin(password)?;
+        Ok((ticket, was_enabled))
+    }
+
+    fn enable_biometric_finish(
+        &self,
+        ticket: BiometricTicket,
+        blob_ref: &str,
+        blob: &[u8],
+    ) -> Result<VaultStatus, CommandError> {
+        self.session()?
+            .enable_biometric_finish(ticket, blob_ref, blob)
+    }
+
+    /// Disable succeeds only after the OS credential was deleted; the vault is
+    /// then persisted without a wrap. A held soft lock is cleared and the gate
+    /// closes, so a later `core_init` cannot replay it.
+    fn disable_biometric(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        let status = self.session()?.disable_biometric(password)?;
+        let _ops = lock(&self.lock_ops);
+        self.soft_locked.store(false, Ordering::SeqCst);
+        self.set_locked_secure(matches!(status.state, VaultState::Locked));
+        Ok(status)
+    }
+
+    fn discard_biometric(&self) -> Result<VaultStatus, CommandError> {
+        self.session()?.discard_biometric()
+    }
+
+    fn unlock_biometric(&self, mwk: Zeroizing<Vec<u8>>) -> Result<VaultStatus, CommandError> {
+        let (was_unlocked, outcome, locked_secure) = {
+            let _ops = lock(&self.lock_ops);
+            let was_unlocked = self.is_unlocked();
+            let outcome = self
+                .session()
+                .and_then(|session| session.unlock_biometric(mwk));
+            let locked_secure = match &outcome {
+                Ok(status) => {
+                    self.soft_locked.store(false, Ordering::SeqCst);
+                    matches!(status.state, VaultState::Locked)
+                }
+                Err(_) => self.vault_locked_fail_closed(),
+            };
+            self.set_locked_secure(locked_secure);
+            (was_unlocked, outcome, locked_secure)
+        };
+        if outcome.is_err() && was_unlocked && locked_secure {
+            self.emit_app_locked(UNLOCK_FAILURE_LOCK_REASON);
+        }
+        outcome
+    }
+
+    fn clear_soft_lock(&self) {
+        let _ops = lock(&self.lock_ops);
+        self.soft_locked.store(false, Ordering::SeqCst);
+    }
+
+    fn emit_bio_invalidated(&self) {
+        self.events.emit_bio_invalidated(BioInvalidatedPayload {
+            code: BioInvalidatedCode::KeyInvalidated,
+        });
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
@@ -945,6 +1218,8 @@ mod tests {
         fn emit_soft_locked(&self, _payload: SoftLockedPayload) {
             self.soft_locked.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn emit_bio_invalidated(&self, _payload: BioInvalidatedPayload) {}
     }
 
     fn test_core(data_dir: PathBuf) -> CoreInner {

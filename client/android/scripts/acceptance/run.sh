@@ -127,6 +127,9 @@ run_all() {
     08-screen-off-timing
     09-legacy-ime
     10-webview-guard
+    11-biometric-enable-unlock
+    12-biometric-soft-lock
+    13-biometric-cleanup
   )
   for name in "${names[@]}"; do
     echo "== $name"

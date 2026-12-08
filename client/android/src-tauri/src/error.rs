@@ -9,7 +9,6 @@ pub fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
 }
 
-#[allow(dead_code)]
 pub fn biometric_error(error: PlatformError) -> CommandError {
     let code = match error.code() {
         PlatformErrorCode::UserCancel => ErrorCode::BiometricCancelled,

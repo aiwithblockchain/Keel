@@ -325,6 +325,106 @@ print(f"OK: JNI export matches PLATFORM_CLASS ({expected})")
 PY
 ok "JNI export matches PLATFORM_CLASS"
 
+# B1 生物识别接线：alias 必须与 Kotlin 的 KEY_ALIAS 同源；三条命令必须同时
+# 出现在 debug/release handler；TS 客户端调用名必须与契约目录一致。
+python3 -I - "$BRIDGE_SOURCE" "$PLATFORM_SOURCE" "$ROOT/src-tauri/src/lib.rs" \
+  "$ROOT/src/core.ts" "$ROOT/../../packages/contracts/src/commands.ts" <<'PY'
+import re
+import sys
+
+
+def strip_comments(text):
+    """Removes // and /* */ comments while preserving string literals."""
+    out = []
+    i = 0
+    state = "code"
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                i += 2
+                state = "line"
+            elif ch == "/" and nxt == "*":
+                i += 2
+                state = "block"
+            elif ch == '"':
+                out.append(ch)
+                i += 1
+                state = "string"
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "line":
+            if ch == "\n":
+                out.append(ch)
+                state = "code"
+            i += 1
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                i += 2
+                state = "code"
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+        else:  # string literal
+            out.append(ch)
+            if ch == "\\" and i + 1 < length:
+                out.append(text[i + 1])
+                i += 2
+            else:
+                if ch == '"':
+                    state = "code"
+                i += 1
+    return "".join(out)
+
+
+bridge, platform, lib, core, commands = (
+    strip_comments(open(p, encoding="utf-8").read()) for p in sys.argv[1:]
+)
+
+def fail(message):
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+kotlin_alias = re.search(r'KEY_ALIAS\s*=\s*"([^"]+)"', platform)
+rust_alias = re.search(r'BIO_BLOB_REF\s*:\s*&str\s*=\s*"([^"]+)"', bridge)
+if not kotlin_alias or not rust_alias:
+    fail("biometric alias constant missing (KEY_ALIAS / BIO_BLOB_REF)")
+if kotlin_alias.group(1) != rust_alias.group(1):
+    fail(
+        "biometric alias mismatch: "
+        f"Kotlin {kotlin_alias.group(1)!r} != bridge {rust_alias.group(1)!r}"
+    )
+
+for needle in (
+    "AUTH_BIOMETRIC_STRONG",
+    "setUserAuthenticationRequired(true)",
+    "setInvalidatedByBiometricEnrollment(true)",
+    "deleteEntry(KEY_ALIAS)",
+):
+    if needle not in platform:
+        fail(f"KeelPlatform.kt must contain {needle}")
+
+for command in (
+    "vault_enable_biometric",
+    "vault_disable_biometric",
+    "vault_unlock_biometric",
+):
+    registered = lib.count(f"commands::{command}")
+    if registered != 2:
+        fail(f"{command} must be registered in both debug and release handlers (found {registered})")
+    if f'"{command}"' not in core:
+        fail(f"client/android/src/core.ts must invoke {command}")
+    if command not in commands:
+        fail(f"contracts COMMANDS is missing {command}")
+
+print("OK: biometric alias/commands/TS wiring")
+PY
+ok "biometric alias/commands/TS wiring"
+
 python3 -I - "$APP/src" <<'PY'
 import glob
 import os

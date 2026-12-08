@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { CommandError, VaultLockReason } from "@keel/contracts";
+import type { CommandError, VaultLockReason, VaultStatus } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -12,6 +12,7 @@ export function LockScreen({
   mode,
   reason,
   bioInvalid,
+  status,
   onUnlocked,
   onUsePassword,
   onResetToOnboarding,
@@ -22,6 +23,7 @@ export function LockScreen({
   mode: "hard" | "soft" | "failed";
   reason: VaultLockReason;
   bioInvalid: boolean;
+  status: VaultStatus | null;
   onUnlocked: () => void;
   onUsePassword: () => void;
   onResetToOnboarding: () => void;
@@ -32,9 +34,16 @@ export function LockScreen({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  // Biometrics are enabled from Settings (outside this slice) and the shell
-  // has no biometric unlock bridge yet, so neither lock screen offers it.
-  const canBiometric = false;
+  const [bioBusy, setBioBusy] = useState(false);
+  // Only the soft lock offers biometrics; a hard lock stays password-only.
+  const canBiometric =
+    mode === "soft" &&
+    !bioInvalid &&
+    status?.biometricEnabled === true &&
+    status.biometric === "available" &&
+    status.strongBiometric &&
+    !status.duressEnabled &&
+    typeof core.vaultUnlockBiometric === "function";
 
   // Keep the typed password out of memory/DOM while the app is backgrounded.
   // The error stays: a lock failure must still be explained on return.
@@ -99,6 +108,45 @@ export function LockScreen({
       });
   }
 
+  function unlockBiometric() {
+    if (bioBusy || !core.vaultUnlockBiometric) {
+      return;
+    }
+    setError("");
+    setBioBusy(true);
+    core
+      .vaultUnlockBiometric()
+      .then((next) => {
+        if (next.state === "unlocked") {
+          onUnlocked();
+        } else {
+          setError(copy.biometricFailed);
+        }
+      })
+      .catch((failure: CommandError) => {
+        if (failure?.code === "BIOMETRIC_KEY_INVALIDATED") {
+          // The shell discarded the dead wrap. Never treat this as an
+          // unlock: hide the biometric offer and continue on the password
+          // screen, where the bio-invalidated event also explains the reset.
+          setError(copy.biometricFailed);
+          onUsePassword();
+          return;
+        }
+        if (failure?.code === "BIOMETRIC_LOCKOUT") {
+          setError(
+            copy.biometricLockout(
+              Math.ceil((failure.retryAfterMs ?? 30_000) / 1000),
+            ),
+          );
+        } else {
+          setError(copy.biometricFailed);
+        }
+      })
+      .finally(() => {
+        setBioBusy(false);
+      });
+  }
+
   function retryLock() {
     if (busy) {
       return;
@@ -147,10 +195,16 @@ export function LockScreen({
           </div>
           <div className="lock-main soft">
             {canBiometric ? (
-              <button className="primary" type="button" disabled>
+              <button
+                className={`primary${bioBusy ? " disabled" : ""}`}
+                type="button"
+                disabled={bioBusy}
+                onClick={unlockBiometric}
+              >
                 {copy.useBiometrics}
               </button>
             ) : null}
+            {error ? <p className="lock-error">{error}</p> : null}
             <button className="ghost" type="button" onClick={onUsePassword}>
               {copy.usePassword}
             </button>

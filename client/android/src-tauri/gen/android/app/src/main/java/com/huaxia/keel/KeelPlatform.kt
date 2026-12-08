@@ -55,6 +55,7 @@ object KeelPlatform {
     private const val RESULT_UNSUPPORTED = 7
     private const val RESULT_CRYPTO = 8
     private const val RESULT_INTERNAL = 9
+    private const val RESULT_LOCKOUT_PERMANENT = 10
 
     @Volatile
     private var activityRef: WeakReference<Activity>? = null
@@ -222,17 +223,17 @@ object KeelPlatform {
     }
 
     @JvmStatic
-    fun wrap(mwk: ByteArray, callbackId: Long) {
+    fun wrap(mwk: ByteArray, replaceExisting: Boolean, callbackId: Long) {
         val copy = mwk.copyOf()
         mwk.fill(0)
-        start(callbackId, copy, encrypt = true)
+        start(callbackId, copy, encrypt = true, replaceExisting = replaceExisting)
     }
 
     @JvmStatic
     fun unwrap(blob: ByteArray, callbackId: Long) {
         val copy = blob.copyOf()
         blob.fill(0)
-        start(callbackId, copy, encrypt = false)
+        start(callbackId, copy, encrypt = false, replaceExisting = false)
     }
 
     @JvmStatic
@@ -263,7 +264,9 @@ object KeelPlatform {
      * trusting a credential that still exists.
      */
     @JvmStatic
-    fun deleteKey(): Boolean {
+    fun deleteKey(): Boolean = deleteKeyEntry()
+
+    private fun deleteKeyEntry(): Boolean {
         return try {
             val store = KeyStore.getInstance("AndroidKeyStore")
             store.load(null)
@@ -297,14 +300,21 @@ object KeelPlatform {
 
     external fun nativeComplete(callbackId: Long, code: Int, data: ByteArray?)
 
-    private fun start(callbackId: Long, input: ByteArray, encrypt: Boolean) {
+    private fun start(
+        callbackId: Long,
+        input: ByteArray,
+        encrypt: Boolean,
+        replaceExisting: Boolean,
+    ) {
         val activity = activityRef?.get() as? FragmentActivity
         if (activity == null) {
             input.fill(0)
             complete(callbackId, RESULT_NOT_CONFIGURED, null)
             return
         }
-        activity.runOnUiThread { startOnMain(activity, callbackId, input, encrypt) }
+        activity.runOnUiThread {
+            startOnMain(activity, callbackId, input, encrypt, replaceExisting)
+        }
     }
 
     private fun startOnMain(
@@ -312,47 +322,44 @@ object KeelPlatform {
         callbackId: Long,
         input: ByteArray,
         encrypt: Boolean,
+        replaceExisting: Boolean,
     ) {
         activePrompt?.cancelAuthentication()
         activePrompt = null
         activeCallbackId = callbackId
 
         try {
-            val key = if (encrypt) {
-                getOrCreateKey()
+            if (encrypt && input.size != MWK_BYTES) {
+                input.fill(0)
+                complete(callbackId, RESULT_CRYPTO, null)
+                return
+            }
+            if (!encrypt &&
+                (input.size != 1 + IV_BYTES + MWK_BYTES + TAG_BYTES ||
+                    input[0] != BLOB_VERSION)
+            ) {
+                input.fill(0)
+                complete(callbackId, RESULT_CRYPTO, null)
+                return
+            }
+
+            val cipher = if (encrypt) {
+                wrapCipher(replaceExisting)
             } else {
-                getExistingKey() ?: run {
+                val key = getExistingKey() ?: run {
                     input.fill(0)
                     complete(callbackId, RESULT_KEY_INVALIDATED, null)
                     clearActive(callbackId)
                     return
                 }
-            }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val plaintext: ByteArray?
-            val ciphertext: ByteArray?
-            if (encrypt) {
-                if (input.size != MWK_BYTES) {
-                    input.fill(0)
-                    complete(callbackId, RESULT_CRYPTO, null)
-                    return
-                }
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                plaintext = input
-                ciphertext = null
-            } else {
-                if (input.size != 1 + IV_BYTES + MWK_BYTES + TAG_BYTES ||
-                    input[0] != BLOB_VERSION
-                ) {
-                    input.fill(0)
-                    complete(callbackId, RESULT_CRYPTO, null)
-                    return
-                }
+                val cipher = Cipher.getInstance(TRANSFORMATION)
                 val iv = input.copyOfRange(1, 1 + IV_BYTES)
-                ciphertext = input.copyOfRange(1 + IV_BYTES, input.size)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-                plaintext = null
+                cipher
             }
+            val plaintext: ByteArray? = if (encrypt) input else null
+            val ciphertext: ByteArray? =
+                if (encrypt) null else input.copyOfRange(1 + IV_BYTES, input.size)
 
             val prompt = BiometricPrompt(
                 activity,
@@ -461,6 +468,48 @@ object KeelPlatform {
         return generator.generateKey()
     }
 
+    /**
+     * Builds an encryption cipher for a wrap.
+     *
+     * The existing key is never rotated while a previous blob may still be in
+     * use. When the platform reports the key as permanently invalidated, the
+     * alias is deleted and the wrap is retried exactly once; a second failure
+     * is reported as INTERNAL, not as a usable KEY_INVALIDATED result.
+     * With no existing wrap (`replaceExisting == false`) an orphan alias is
+     * cleared first; a failed delete is best effort and does not block the
+     * fresh wrap.
+     */
+    private fun wrapCipher(replaceExisting: Boolean): Cipher {
+        if (!replaceExisting) {
+            deleteKeyEntry()
+        }
+        return try {
+            createWrapCipher()
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            deleteKeyEntry()
+            retryWrapCipher()
+        } catch (_: UnrecoverableKeyException) {
+            deleteKeyEntry()
+            retryWrapCipher()
+        }
+    }
+
+    private fun createWrapCipher(): Cipher {
+        val key = getOrCreateKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        return cipher
+    }
+
+    private fun retryWrapCipher(): Cipher =
+        try {
+            createWrapCipher()
+        } catch (error: KeyPermanentlyInvalidatedException) {
+            throw IllegalStateException("biometric key invalidated after retry", error)
+        } catch (error: UnrecoverableKeyException) {
+            throw IllegalStateException("biometric key unrecoverable after retry", error)
+        }
+
     private fun complete(callbackId: Long, code: Int, data: ByteArray?) {
         try {
             nativeComplete(callbackId, code, data)
@@ -481,8 +530,8 @@ object KeelPlatform {
         BiometricPrompt.ERROR_NEGATIVE_BUTTON,
         BiometricPrompt.ERROR_CANCELED -> RESULT_USER_CANCEL
 
-        BiometricPrompt.ERROR_LOCKOUT,
-        BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> RESULT_LOCKOUT
+        BiometricPrompt.ERROR_LOCKOUT -> RESULT_LOCKOUT
+        BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> RESULT_LOCKOUT_PERMANENT
 
         BiometricPrompt.ERROR_NO_BIOMETRICS -> RESULT_NOT_ENROLLED
         BiometricPrompt.ERROR_HW_NOT_PRESENT -> RESULT_NO_HARDWARE
@@ -490,7 +539,7 @@ object KeelPlatform {
         BiometricPrompt.ERROR_SECURITY_UPDATE_REQUIRED -> RESULT_UNSUPPORTED
 
         BiometricPrompt.ERROR_UNABLE_TO_PROCESS,
-        BiometricPrompt.ERROR_TIMEOUT -> RESULT_INTERNAL
+        BiometricPrompt.ERROR_TIMEOUT -> RESULT_USER_CANCEL
 
         else -> RESULT_INTERNAL
     }

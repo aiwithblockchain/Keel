@@ -13,10 +13,12 @@ import type { VaultCoreClient } from "./types.ts";
 export function HomeScreen({
   core,
   t,
+  onOpenSettings,
   onLocked,
 }: {
   core: VaultCoreClient;
   t: Strings;
+  onOpenSettings: () => void;
   onLocked: (reason: VaultLockReason, failed: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -47,6 +49,9 @@ export function HomeScreen({
           onClick={lockNow}
         >
           {t.home.lockNow}
+        </button>
+        <button className="ghost" type="button" onClick={onOpenSettings}>
+          {t.home.settings}
         </button>
       </div>
     </div>

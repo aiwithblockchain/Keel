@@ -637,3 +637,57 @@ p {
     transform: translate(-50%, 0);
   }
 }
+
+.settings {
+  gap: 14px;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.settings-head h1 {
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.settings-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-row:first-of-type {
+  border-top: 1px solid var(--line);
+}
+
+.settings-value {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+}
+
+.settings-password {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0 4px;
+}
+
+.settings-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.settings-back {
+  margin-top: 8px;
+}

@@ -17,6 +17,10 @@ pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
 }
 
+/// Stable alias used by the Android implementation; kept for cross-platform
+/// compilation and static checks.
+pub const BIO_BLOB_REF: &str = "keel.mwk.v1";
+
 impl AndroidPlatform {
     pub fn new() -> Self {
         Self::default()
@@ -36,6 +40,14 @@ impl AndroidPlatform {
     }
 
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+    }
+
+    pub async fn wrap_with_mode(
+        &self,
+        _mwk: &[u8],
+        _replace_existing: bool,
+    ) -> Result<BioBlob, PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
 

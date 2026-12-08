@@ -5,6 +5,7 @@ import type {
   CoreInitRequest,
   CoreInitResponse,
   MnemonicPreviewResponse,
+  PasswordRequest,
   PushState,
   UiEventName,
   UiEventPayloads,
@@ -39,6 +40,9 @@ export interface AndroidCoreClient extends CoreClient {
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
   vaultChangePassword(request: VaultChangePasswordRequest): Promise<VaultStatus>;
   vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
+  vaultEnableBiometric(request: PasswordRequest): Promise<VaultStatus>;
+  vaultDisableBiometric(request: PasswordRequest): Promise<VaultStatus>;
+  vaultUnlockBiometric(): Promise<VaultStatus>;
   /**
    * Resolves once every UI event listener registered so far has been attached
    * to the Tauri event bridge. Never rejects.
@@ -150,6 +154,18 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     vaultEnableDuress(request) {
       return invoke<VaultStatus>("vault_enable_duress", { request });
+    },
+
+    vaultEnableBiometric(request) {
+      return invoke<VaultStatus>("vault_enable_biometric", { request });
+    },
+
+    vaultDisableBiometric(request) {
+      return invoke<VaultStatus>("vault_disable_biometric", { request });
+    },
+
+    vaultUnlockBiometric() {
+      return invoke<VaultStatus>("vault_unlock_biometric");
     },
 
     pushStatus() {

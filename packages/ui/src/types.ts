@@ -3,6 +3,7 @@ import type {
   CoreInitRequest,
   CoreInitResponse,
   MnemonicPreviewResponse,
+  PasswordRequest,
   VaultAddressResponse,
   VaultCommitRequest,
   VaultImportRequest,
@@ -30,6 +31,14 @@ export interface VaultCoreClient extends CoreClient {
   ): Promise<VaultValidateMnemonicResponse>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  /**
+   * Optional biometric commands. Shared UI shows biometric entry points only
+   * when the shell implements the corresponding method; shells without
+   * biometric support (currently iOS) simply omit them.
+   */
+  vaultEnableBiometric?(request: PasswordRequest): Promise<VaultStatus>;
+  vaultDisableBiometric?(request: PasswordRequest): Promise<VaultStatus>;
+  vaultUnlockBiometric?(): Promise<VaultStatus>;
   /**
    * Resolves once the shell has registered its UI event listeners.
    *

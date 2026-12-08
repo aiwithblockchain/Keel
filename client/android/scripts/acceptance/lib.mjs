@@ -858,6 +858,15 @@ export async function runScenario(name, fn) {
     summary.error = error?.stack || String(error);
   } finally {
     summary.finishedAt = new Date().toISOString();
+    // B1 coverage must not disappear behind a green skip: 11/12/13 are the
+    // required biometric surface on this device. Other scenarios keep their
+    // existing skip-as-pass behavior.
+    if (summary.skipped && /^1[123]-biometric-/.test(name)) {
+      summary.ok = false;
+      summary.error ??= `B1 scenario skipped: ${
+        summary.reason || "precondition not met"
+      }`;
+    }
     // Carry a best-effort screenshot failure into the summary so a passing
     // scenario never hides why the PNG is stale or missing.
     if (lastScreenshotError) summary.screenshotError ??= lastScreenshotError;

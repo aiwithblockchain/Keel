@@ -8,6 +8,11 @@ pub use android::AndroidPlatform;
 #[cfg(not(target_os = "android"))]
 pub use stub::AndroidPlatform;
 
+#[cfg(target_os = "android")]
+pub use android::BIO_BLOB_REF;
+#[cfg(not(target_os = "android"))]
+pub use stub::BIO_BLOB_REF;
+
 use tauri::{AppHandle, RunEvent};
 
 /// Lets the Android Activity accept the system back press once the page is up.

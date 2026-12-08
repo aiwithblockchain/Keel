@@ -7,10 +7,13 @@ import {
   useState,
 } from "react";
 
+import type { VaultStatus } from "@keel/contracts";
+
 import { useCore } from "./CoreProvider.tsx";
 import { HomeScreen } from "./HomeScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -90,6 +93,18 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const [bootAttempt, setBootAttempt] = useState(0);
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [screen, setScreen] = useState<"home" | "settings">("home");
+
+  // A successful enable (including re-enabling from Settings) makes the dead
+  // wrap's marker obsolete. Clearing it here also restores the soft-lock
+  // biometric button; the onboarding reset path only covers a fresh flow.
+  const applyVaultStatus = useCallback((status: VaultStatus) => {
+    setVaultStatus(status);
+    if (status.biometricEnabled) {
+      setBioInvalid(false);
+    }
+  }, []);
 
   // Merge every status-read trigger into one in-flight read (plus at most one
   // rerun for a signal that arrives while it is running).
@@ -112,6 +127,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         entry.rerun = false;
         try {
           const status = await core.vaultStatus();
+          applyVaultStatus(status);
           dispatch({ type: "status", state: status.state });
         } catch {
           // Keep the last known state; the next resume retries.
@@ -121,7 +137,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     })();
     reconcileRef.current = entry;
     return entry.promise;
-  }, [core]);
+  }, [core, applyVaultStatus]);
 
   // Register listeners before core_init: the core replays lock events during
   // init, and a replay emitted before the async bridge attaches was dropped.
@@ -130,15 +146,18 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       core.subscribeUiEvent("app-locked", (payload) => {
         // Lock now so the UI cannot flash unlocked, then reconcile with the
         // authoritative status (which may carry a different reason/timeout).
+        setScreen("home");
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
+        setScreen("home");
         dispatch({ type: "soft-locked" });
         void reconcile();
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
         setBioInvalid(true);
+        void reconcile();
       }),
     ];
     return () => {
@@ -159,6 +178,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         if (cancelled) {
           return;
         }
+        applyVaultStatus(response.vault);
         dispatch({ type: "status", state: response.vault.state });
         setBoot("ready");
       })
@@ -170,7 +190,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     return () => {
       cancelled = true;
     };
-  }, [core, osLocale, appVersion, bootAttempt]);
+  }, [core, osLocale, appVersion, bootAttempt, applyVaultStatus]);
 
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window
@@ -285,11 +305,16 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           mode={lockMode}
           reason={lockReason}
           bioInvalid={bioInvalid}
+          status={vaultStatus}
           onUsePassword={() =>
             dispatch({ type: "harden", fallback: "background" })
           }
-          onUnlocked={() => dispatch({ type: "explicit-unlock" })}
+          onUnlocked={() => {
+            setScreen("home");
+            dispatch({ type: "explicit-unlock" });
+          }}
           onResetToOnboarding={() => {
+            setScreen("home");
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
@@ -303,11 +328,21 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           t={t}
           onComplete={() => dispatch({ type: "explicit-unlock" })}
         />
+      ) : screen === "settings" ? (
+        <SettingsScreen
+          core={core}
+          t={t}
+          status={vaultStatus}
+          onStatus={applyVaultStatus}
+          onBack={() => setScreen("home")}
+        />
       ) : (
         <HomeScreen
           core={core}
           t={t}
+          onOpenSettings={() => setScreen("settings")}
           onLocked={(reason, failed) => {
+            setScreen("home");
             dispatch({ type: "lock-self", reason, failed });
           }}
         />

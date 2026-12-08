@@ -115,6 +115,8 @@ export interface Strings {
     useBiometrics: string;
     softLede: string;
     softUnavailable: string;
+    biometricFailed: string;
+    biometricLockout: (seconds: number) => string;
     emptyPassword: string;
     wrongPassword: string;
     failed: string;
@@ -125,6 +127,27 @@ export interface Strings {
   home: {
     unlocked: string;
     lockNow: string;
+    settings: string;
+  };
+
+  settings: {
+    title: string;
+    security: string;
+    securityLede: string;
+    biometrics: string;
+    biometricsEnabled: string;
+    biometricsDisabled: string;
+    biometricsUnavailable: string;
+    enable: string;
+    disable: string;
+    passwordPrompt: string;
+    passwordLabel: string;
+    passwordPlaceholder: string;
+    save: string;
+    cancel: string;
+    wrongPassword: string;
+    actionFailed: string;
+    biometricsHint: string;
   };
 }
 
@@ -243,6 +266,9 @@ const en: Strings = {
     useBiometrics: "Use biometrics",
     softLede: "Use biometrics to continue.",
     softUnavailable: "Biometrics are not available. Use your password.",
+    biometricFailed: "Biometric unlock failed. Use your password.",
+    biometricLockout: (seconds) =>
+      `Biometrics are locked. Try again in ${seconds}s or use your password.`,
     emptyPassword: "Enter your password.",
     wrongPassword: "Incorrect password.",
     failed: "Something went wrong. Try again.",
@@ -253,6 +279,27 @@ const en: Strings = {
   home: {
     unlocked: "Unlocked",
     lockNow: "Lock now",
+    settings: "Settings",
+  },
+  settings: {
+    title: "Settings",
+    security: "Security & Privacy",
+    securityLede: "Local lock, biometrics and password.",
+    biometrics: "Biometrics",
+    biometricsEnabled: "Enabled",
+    biometricsDisabled: "Disabled",
+    biometricsUnavailable: "Not available on this device",
+    enable: "Enable",
+    disable: "Disable",
+    passwordPrompt: "Enter your password to change biometric unlock.",
+    passwordLabel: "Password",
+    passwordPlaceholder: "Password",
+    save: "Save",
+    cancel: "Cancel",
+    wrongPassword: "Incorrect password.",
+    actionFailed: "Something went wrong. Try again.",
+    biometricsHint:
+      "Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.",
   },
 };
 
@@ -368,6 +415,9 @@ const zhHans: Strings = {
     useBiometrics: "使用生物识别",
     softLede: "使用生物识别继续。",
     softUnavailable: "生物识别不可用。请使用密码。",
+    biometricFailed: "生物识别解锁失败，请使用密码。",
+    biometricLockout: (seconds) =>
+      `生物识别已锁定，请在 ${seconds} 秒后重试或使用密码。`,
     emptyPassword: "请输入密码。",
     wrongPassword: "密码不正确。",
     failed: "出了点问题，请重试。",
@@ -377,6 +427,27 @@ const zhHans: Strings = {
   home: {
     unlocked: "已解锁",
     lockNow: "立即锁定",
+    settings: "设置",
+  },
+  settings: {
+    title: "设置",
+    security: "安全与隐私",
+    securityLede: "本地锁定、生物识别与密码。",
+    biometrics: "生物识别",
+    biometricsEnabled: "已开启",
+    biometricsDisabled: "已关闭",
+    biometricsUnavailable: "此设备不可用",
+    enable: "开启",
+    disable: "关闭",
+    passwordPrompt: "输入密码以更改生物识别解锁。",
+    passwordLabel: "密码",
+    passwordPlaceholder: "密码",
+    save: "保存",
+    cancel: "取消",
+    wrongPassword: "密码不正确。",
+    actionFailed: "出了点问题，请重试。",
+    biometricsHint:
+      "软锁使用生物识别；未开启时，应用在后台后仍保持解锁。设备生物识别发生变化时，应用会要求输入密码。",
   },
 };
 
