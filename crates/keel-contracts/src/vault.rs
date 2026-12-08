@@ -388,7 +388,7 @@ mod tests {
             (MnemonicValidationReason::Checksum, json!("checksum")),
         ] {
             let response = VaultValidateMnemonicResponse { reason };
-            let value = serde_json::to_value(&response).unwrap();
+            let value = serde_json::to_value(response).unwrap();
             assert_eq!(value, json!({ "reason": expected }));
             assert!(!value.to_string().contains("abandon"));
         }

@@ -618,6 +618,43 @@ mod tests {
     }
 
     #[test]
+    fn core_init_rejects_bad_arguments() {
+        let dir = TestDir::new("init-args");
+        let session = open_session(&dir);
+
+        let cases: Vec<(String, String, bool)> = vec![
+            // Bad locale or version: empty, whitespace, control, non-ASCII.
+            ("en-US".to_string(), String::new(), false),
+            ("en US".to_string(), "0.1.0".to_string(), false),
+            ("en-US".to_string(), "0.1.0\n".to_string(), false),
+            ("中文".to_string(), "0.1.0".to_string(), false),
+            // The limits are byte counts, so one past each is refused.
+            ("a".repeat(36), "0.1.0".to_string(), false),
+            ("en-US".to_string(), "0".repeat(65), false),
+            // Ordinary values, both length limits, and an underscore locale.
+            ("zh-Hans-CN".to_string(), "0.1.0".to_string(), true),
+            ("a".repeat(35), "0.1.0".to_string(), true),
+            ("en-US".to_string(), "0".repeat(64), true),
+            ("zh_Hans".to_string(), "0.1.0".to_string(), true),
+        ];
+
+        for (locale, version, accepted) in cases {
+            let result = session.core_init(&locale, &version);
+            if accepted {
+                result.unwrap_or_else(|error| {
+                    panic!("expected {locale:?}/{version:?} to be accepted, got {error:?}")
+                });
+            } else {
+                assert_eq!(
+                    result.expect_err("expected rejection").code,
+                    ErrorCode::InvalidInput,
+                    "{locale:?}/{version:?} must be rejected as invalid input"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn first_run_flow_persists_and_unlocks() {
         let dir = TestDir::new("first-run");
         let session = open_session(&dir);
