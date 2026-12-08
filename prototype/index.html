@@ -78,7 +78,13 @@
   .tabs{height:58px;flex:0 0 58px;display:flex;border-top:1px solid var(--line);background:var(--navy)}
   .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);font-size:11px}
   .tab.active{color:var(--signal)}
-  .tab .glyph{font-size:16px;line-height:1}
+  .tab .glyph{font-size:16px;line-height:1;position:relative;display:inline-flex;align-items:center;justify-content:center}
+  .tab-badge{
+    position:absolute;top:-7px;left:calc(50% + 3px);
+    min-width:15px;height:15px;padding:0 4px;border-radius:999px;
+    background:var(--signal);color:var(--navy);font-size:9px;font-weight:700;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+  }
   .page{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
   .content{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 24px}
   .appbar{
@@ -161,22 +167,37 @@
   .convo{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);width:100%}
   .convo:hover{background:var(--card)}
   .convo .grow{flex:1;min-width:0}
-  .convo .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px}
+  .convo .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px;min-width:0}
+  .convo .name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .convo .name .badge{flex:0 0 auto}
   .convo .preview{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
-  .convo .meta{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+  .convo .meta{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 auto}
+  .convo.unread-row .name{font-weight:700}
+  .convo.unread-row .preview{color:var(--ice)}
   .badge{font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted);letter-spacing:.06em}
   .badge.signal{border-color:var(--signal);color:var(--signal)}
   .badge.brass{border-color:var(--brass);color:var(--brass);background:var(--brass-dim)}
   .badge.pending{border-color:var(--muted-2);color:var(--muted)}
   .unread{min-width:18px;height:18px;border-radius:999px;background:var(--signal);color:var(--navy);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px}
   .request-banner{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--signal-dim)}
+  .request-banner:hover{filter:brightness(1.05)}
   .request-banner strong{font-size:13px}
   .request-banner .grow{flex:1}
+  .request-banner .tiny{color:var(--ice);white-space:nowrap}
+  .request-banner .badge{flex:0 0 auto}
   .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:48px 20px;color:var(--muted)}
   .empty strong{color:var(--ice);font-size:16px}
   .error-card{border:1px solid var(--line-strong);border-radius:14px;padding:16px;background:var(--card);display:flex;flex-direction:column;gap:10px;margin-top:12px}
+  .err-ref{font-size:10px;color:var(--muted-2);letter-spacing:.03em}
+  .chats-pad{padding:14px}
+  .empty-cta{width:auto;padding:11px 20px}
   .skeleton{height:64px;border-radius:12px;background:linear-gradient(90deg,var(--card),var(--card-2),var(--card));background-size:200% 100%;animation:sk 1.4s linear infinite;margin-bottom:10px}
   @keyframes sk{0%{background-position:0 0}100%{background-position:-200% 0}}
+  .refresh-strip{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:11px;color:var(--muted)}
+  .refresh-strip .dot{width:6px;height:6px;border-radius:50%;background:var(--signal);animation:recpulse 1s ease-in-out infinite}
+  @media (prefers-reduced-motion: reduce){
+    .skeleton,.refresh-strip .dot,.rec-dot{animation:none}
+  }
   .req-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:14px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
   .req-card .top{display:flex;align-items:center;gap:10px}
   .req-card .quote{font-size:13px;color:var(--ice);background:var(--card-2);border-radius:10px;padding:10px 12px}
@@ -488,6 +509,7 @@
       bioSupported: true,
       online: true,
       chatsState: "ready",
+      chatsChecking: false,
       conversations: [
         {
           id: "c-alice", addr: ADDR.alice, name: "alice", relation: "accepted", pending: false,
@@ -500,7 +522,7 @@
         },
         {
           id: "c-bob", addr: ADDR.bob, name: "bob", relation: "requested", pending: true,
-          unread: 0, time: "17:05", preview: "Request sent — waiting for acceptance",
+          unread: 0, time: "17:05", preview: "Hi Bob — found your address.",
           messages: [
             { id: "m-b1", from: "me", text: "Hi Bob — found your address.", time: "17:05", status: "sent" }
           ]
@@ -567,6 +589,7 @@
   let pressTimer = null;
   let toastTimer = null;
   let loadTimer = null;
+  let checkTimer = null;
   let lockTimer = null;
   let uploadTimers = {};
   let recTimer = null;
@@ -655,6 +678,25 @@
     return a.length > 22 ? a.slice(0, 12) + "…" + a.slice(-5) : a;
   }
   function initials(name){ return esc((name || "?").slice(0,1).toUpperCase()); }
+  function capCount(n){
+    return n > 99 ? "99+" : String(n);
+  }
+  function unreadTotal(){
+    return S.conversations.reduce(function(n, c){ return n + (c.unread || 0); }, 0);
+  }
+  function attentionCount(){
+    if(S.chatsState === "empty") return 0;
+    return unreadTotal() + S.requests.length;
+  }
+  function previewFor(c){
+    const msgs = c.messages || [];
+    const last = msgs[msgs.length - 1];
+    if(!last) return c.preview || "No messages yet";
+    const prefix = last.from === "me" ? "You: " : "";
+    if(last.media === "image") return prefix + "Photo";
+    if(last.media === "voice") return prefix + "Voice message";
+    return prefix + (last.text || c.preview || "");
+  }
   function avatarHTML(){
     return '<span class="avatar avatar-lg ' + (S.avatar ? "avatar-photo" : "") + '">' + initials(S.nickname || "You") + '</span>';
   }
@@ -707,6 +749,7 @@
   }
   function resetDemo(){
     if(loadTimer) clearTimeout(loadTimer);
+    if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
     if(lockTimer) clearTimeout(lockTimer);
     lockTimer = null;
     Object.keys(uploadTimers).forEach(function(k){ clearInterval(uploadTimers[k]); });
@@ -802,13 +845,18 @@
     }
     tabs.style.display = "flex";
     const active = tabForView();
+    const attention = attentionCount();
     tabs.innerHTML = [
       {id:"chats", icon:"◫", label:"Chats"},
       {id:"new", icon:"＋", label:"New"},
       {id:"settings", icon:"◎", label:"Settings"}
     ].map(function(t){
-      return '<button class="tab ' + (active === t.id ? "active" : "") + '" data-action="tab" data-tab="' + t.id + '">' +
-        '<span class="glyph" aria-hidden="true">' + t.icon + '</span><span>' + t.label + '</span></button>';
+      const badge = t.id === "chats" && attention
+        ? '<span class="tab-badge" aria-hidden="true">' + capCount(attention) + '</span>'
+        : "";
+      const label = t.id === "chats" && attention ? "Chats, " + attention + " unread or pending" : t.label;
+      return '<button class="tab ' + (active === t.id ? "active" : "") + '" data-action="tab" data-tab="' + t.id + '" aria-label="' + esc(label) + '">' +
+        '<span class="glyph" aria-hidden="true">' + t.icon + badge + '</span><span>' + t.label + '</span></button>';
     }).join("");
   }
 
@@ -818,7 +866,9 @@
       el.textContent =
         "view      " + S.view + "\n" +
         "lock      " + (S.lock || "—") + "\n" +
-        "chats     " + S.chatsState + "\n" +
+        "chats     " + S.chatsState + (S.chatsChecking ? " · checking" : "") + "\n" +
+        "requests  " + S.requests.length + "\n" +
+        "attention " + attentionCount() + "\n" +
         "online    " + (S.online ? "yes" : "no") + "\n" +
         "member    " + (S.membership.active ? "yes" : "no") + "\n" +
         "media     " + (S.voice ? "recording" : S.imageDraft ? "preview" : "—") + "\n" +
@@ -991,40 +1041,60 @@
   }
 
   function chatsHTML(){
-    const unread = S.conversations.reduce(function(n, c){ return n + (c.unread || 0); }, 0);
+    const state = S.chatsState;
+    const requestCount = S.requests.length;
+    const showRequests = requestCount > 0 && state !== "loading" && state !== "error" && state !== "empty";
     let body = "";
-    if(S.chatsState === "loading"){
-      body = '<div style="padding:14px"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><p class="hint">Loading conversations…</p></div>';
+    if(state === "loading"){
+      body = '<div class="chats-pad" aria-busy="true">' +
+        '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>' +
+        '<p class="hint" role="status">Loading conversations…</p></div>';
       if(loadTimer) clearTimeout(loadTimer);
       loadTimer = setTimeout(function(){
         if(S.chatsState === "loading"){ S.chatsState = "ready"; render(); }
       }, 1400);
-    } else if(S.chatsState === "error"){
-      body = '<div style="padding:14px"><div class="error-card"><strong>Couldn’t load conversations</strong>' +
-        '<p class="hint">Network error. Nothing was marked as read.</p>' +
-        '<button class="secondary" data-action="ctrl-chats-ready">Retry</button></div></div>';
-    } else if(S.chatsState === "empty" || S.conversations.length === 0){
+    } else if(state === "error"){
+      const offline = !S.online;
+      body = '<div class="chats-pad"><div class="error-card" role="alert">' +
+        '<strong>Couldn’t load conversations</strong>' +
+        '<p class="hint">' + (offline
+          ? "Offline — conversations can’t load. Reconnect, then retry."
+          : "Network error. Nothing was marked as read.") + '</p>' +
+        '<div class="err-ref mono">Error ref · NETWORK</div>' +
+        '<button class="secondary" data-action="chats-retry"' + (offline ? " disabled" : "") + '>Retry</button>' +
+        '</div></div>';
+    } else if(state === "empty" || S.conversations.length === 0){
       body = '<div class="empty"><strong>No conversations yet</strong><p>Start with an address or a QR code.</p>' +
-        '<button class="primary" style="width:auto;padding:11px 20px" data-action="tab" data-tab="new">New chat</button></div>';
+        '<button class="primary empty-cta" data-action="tab" data-tab="new">New chat</button></div>';
     } else {
       body = S.conversations.map(function(c){
-        return '<button class="convo" data-action="open-chat" data-id="' + c.id + '">' +
+        const count = c.unread || 0;
+        const preview = previewFor(c);
+        const label = c.name +
+          (c.pending ? ", request pending" : "") +
+          (count ? ", " + count + " unread" : "") +
+          ", " + preview + ", " + c.time;
+        return '<button class="convo' + (count ? " unread-row" : "") + '" data-action="open-chat" data-id="' + c.id + '" aria-label="' + esc(label) + '">' +
           '<span class="avatar">' + initials(c.name) + '</span>' +
-          '<span class="grow"><span class="name">' + esc(c.name) +
+          '<span class="grow"><span class="name"><span class="name-text">' + esc(c.name) + '</span>' +
             (c.pending ? '<span class="badge pending">Pending</span>' : '') +
-          '</span><span class="preview">' + esc(c.preview) + '</span></span>' +
+          '</span><span class="preview">' + esc(preview) + '</span></span>' +
           '<span class="meta"><span class="tiny">' + esc(c.time) + '</span>' +
-            (c.unread ? '<span class="unread">' + c.unread + '</span>' : '') +
+            (count ? '<span class="unread">' + capCount(count) + '</span>' : '') +
           '</span></button>';
       }).join("");
     }
 
-    const reqRow = S.requests.length
-      ? '<button class="request-banner" data-action="open-requests"><strong>Message requests</strong><span class="badge signal">' + S.requests.length + '</span><span class="grow"></span><span class="tiny">Review →</span></button>'
+    const checking = S.chatsChecking && state === "ready"
+      ? '<div class="refresh-strip" role="status"><span class="dot" aria-hidden="true"></span>Checking for messages…</div>'
+      : "";
+    const reqRow = showRequests
+      ? '<button class="request-banner" data-action="open-requests" aria-label="Message requests, ' + requestCount + ' waiting">' +
+          '<strong>Message requests</strong><span class="badge signal">' + capCount(requestCount) + '</span><span class="grow"></span><span class="tiny">Review ›</span></button>'
       : "";
 
-    return '<div class="page"><div class="appbar"><h1>Chats</h1><span class="muted">' + (unread ? unread + " unread" : "") + '</span></div>' +
-      offlineBar() + reqRow + '<div class="content" style="padding:0">' + body + '</div></div>';
+    return '<div class="page"><div class="appbar"><h1>Chats</h1></div>' +
+      offlineBar() + checking + reqRow + '<div class="content" style="padding:0">' + body + '</div></div>';
   }
 
   function requestsHTML(){
@@ -2094,7 +2164,7 @@
     if(c.relation !== "accepted"){
       c.relation = "requested";
       c.pending = true;
-      c.preview = "Request sent — waiting for acceptance";
+      c.preview = text;
       toast("Request sent — waiting for acceptance");
     } else {
       c.preview = text;
@@ -2115,7 +2185,7 @@
       name: r.name,
       relation: "accepted",
       pending: false,
-      unread: 1,
+      unread: 0,
       time: nowTime(),
       preview: r.text,
       messages: [{ id: "m-" + Date.now(), from: "them", text: r.text, time: nowTime(), status: "delivered" }]
@@ -2266,10 +2336,23 @@
         closeSidebar();
         break;
       case "ctrl-chats": S.view = "chats"; render(); closeSidebar(); break;
-      case "ctrl-chats-ready": S.chatsState = "ready"; S.view = "chats"; render(); closeSidebar(); break;
-      case "ctrl-chats-empty": S.chatsState = "empty"; S.view = "chats"; render(); closeSidebar(); break;
-      case "ctrl-chats-loading": S.chatsState = "loading"; S.view = "chats"; render(); closeSidebar(); break;
-      case "ctrl-chats-error": S.chatsState = "error"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-chats-ready":
+        if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
+        S.chatsChecking = false; S.chatsState = "ready"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-chats-empty":
+        if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
+        S.chatsChecking = false; S.chatsState = "empty"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-chats-loading":
+        if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
+        S.chatsChecking = false; S.chatsState = "loading"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-chats-error":
+        if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
+        S.chatsChecking = false; S.chatsState = "error"; S.view = "chats"; render(); closeSidebar(); break;
+      case "chats-retry":
+        if(!S.online){ toast("Offline — reconnect to retry"); break; }
+        S.chatsState = "loading";
+        render();
+        break;
       case "ctrl-media-picker":
         mediaDemoChat();
         S.imagePickerError = "";
@@ -2346,7 +2429,6 @@
           if(c.relation === "accepted") return;
           c.relation = "accepted";
           c.pending = false;
-          if(c.preview === "Request sent — waiting for acceptance") c.preview = "Accepted";
         });
         toast("Request accepted (demo)");
         render();
@@ -2398,9 +2480,22 @@
 
       case "event-push":
         S.lastEvent = "push-wake";
-        toast("push-wake → fetching encrypted messages");
-        if(S.view === "chats"){ S.chatsState = "loading"; }
-        render();
+        toast("push-wake → checking for messages");
+        if(S.view === "chats"){
+          if(S.chatsState === "ready"){
+            S.chatsChecking = true;
+            if(checkTimer) clearTimeout(checkTimer);
+            checkTimer = setTimeout(function(){
+              checkTimer = null;
+              S.chatsChecking = false;
+              render();
+            }, 1200);
+            render();
+          } else {
+            S.chatsState = "loading";
+            render();
+          }
+        }
         closeSidebar();
         break;
       case "event-bio":
