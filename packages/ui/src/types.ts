@@ -30,4 +30,13 @@ export interface VaultCoreClient extends CoreClient {
   ): Promise<VaultValidateMnemonicResponse>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  /**
+   * Resolves once the shell has registered its UI event listeners.
+   *
+   * The shell bridge registers listeners asynchronously, so a core that emits
+   * lock events during `coreInit` could otherwise race the subscription (the
+   * `soft-locked` replay from T5 was lost this way). Optional: shells with a
+   * synchronous bridge may omit it, and callers must not let it block boot.
+   */
+  whenUiEventsReady?(): Promise<void>;
 }

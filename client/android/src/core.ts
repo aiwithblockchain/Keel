@@ -35,11 +35,20 @@ export interface AndroidCoreClient extends CoreClient {
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  /**
+   * Resolves once every UI event listener registered so far has been attached
+   * to the Tauri event bridge. Never rejects.
+   */
+  whenUiEventsReady(): Promise<void>;
   pushStatus(): Promise<PushState>;
   pushSetEnabled(enabled: boolean): Promise<PushState>;
 }
 
 export function createAndroidCoreClient(): AndroidCoreClient {
+  // Every `subscribeUiEvent` starts an async `listen`; `core_init` must wait
+  // for these before the core replays lock events, or the replay is dropped.
+  const pendingUiEventListens: Promise<unknown>[] = [];
+
   return {
     subscribeUiEvent<K extends UiEventName>(
       name: K,
@@ -48,7 +57,7 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       let active = true;
       let unlisten: UnlistenFn | null = null;
 
-      void listen<UiEventPayloads[K]>(name, (event) => {
+      const pending = listen<UiEventPayloads[K]>(name, (event) => {
         if (active) {
           handler(event.payload);
         }
@@ -59,12 +68,29 @@ export function createAndroidCoreClient(): AndroidCoreClient {
           stop();
         }
       });
+      // Keep a rejection handler attached so a failed registration cannot
+      // surface as an unhandled rejection. The original promise stays
+      // rejectable so `whenUiEventsReady` can report the failure.
+      void pending.catch(() => undefined);
+      pendingUiEventListens.push(pending);
 
       return () => {
         active = false;
         unlisten?.();
         unlisten = null;
       };
+    },
+
+    async whenUiEventsReady(): Promise<void> {
+      const results = await Promise.allSettled(pendingUiEventListens);
+      const failed = results.filter(
+        (result) => result.status === "rejected",
+      ).length;
+      if (failed > 0) {
+        console.warn(
+          `[keel] ${failed} UI event listener(s) failed to register; events emitted during core_init may be lost`,
+        );
+      }
     },
 
     coreInit(request) {

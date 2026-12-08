@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-
-import type { VaultLockReason, VaultState } from "@keel/contracts";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 
 import { useCore } from "./CoreProvider.tsx";
 import { HomeScreen } from "./HomeScreen.tsx";
@@ -8,14 +13,55 @@ import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
+import type { VaultCoreClient } from "./types.ts";
+import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
 import "./styles.css";
 
 type Boot = "loading" | "ready" | "failed";
 
-type Lock = {
-  mode: "hard" | "soft" | "failed";
-  reason: VaultLockReason;
-};
+/**
+ * The shell decides the resume lock on a blocking worker, so a status read
+ * fired the instant we become visible can still see the vault as unlocked.
+ * Wait once after resume, then read; never poll.
+ */
+const RESUME_STATUS_DELAY_MS = 1500;
+
+/**
+ * Upper bound on waiting for the async event bridge. Boot must proceed even if
+ * the shell never reports readiness.
+ */
+const UI_EVENTS_READY_TIMEOUT_MS = 1000;
+
+async function waitForUiEvents(client: VaultCoreClient): Promise<void> {
+  const ready = client.whenUiEventsReady?.();
+  if (!ready) {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    await Promise.race([
+      // A failed bridge registration must not block init.
+      ready.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, UI_EVENTS_READY_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+  if (timedOut) {
+    // Boot continues; this only flags a possible lost init-time event replay.
+    console.warn(
+      `[keel] UI event bridge not ready after ${UI_EVENTS_READY_TIMEOUT_MS}ms; continuing boot, events emitted during core_init may be lost`,
+    );
+  }
+}
 
 export interface KeelAppProps {
   appVersion?: string;
@@ -42,20 +88,78 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
 
   const [boot, setBoot] = useState<Boot>("loading");
   const [bootAttempt, setBootAttempt] = useState(0);
-  const [vault, setVault] = useState<VaultState>("locked");
-  const [lock, setLock] = useState<Lock | null>(null);
+  const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
+
+  // Merge every status-read trigger into one in-flight read (plus at most one
+  // rerun for a signal that arrives while it is running).
+  const reconcileRef = useRef<{
+    promise: Promise<void>;
+    rerun: boolean;
+  } | null>(null);
+  const reconcile = useCallback((): Promise<void> => {
+    const running = reconcileRef.current;
+    if (running) {
+      running.rerun = true;
+      return running.promise;
+    }
+    const entry: { promise: Promise<void>; rerun: boolean } = {
+      promise: Promise.resolve(),
+      rerun: false,
+    };
+    entry.promise = (async () => {
+      do {
+        entry.rerun = false;
+        try {
+          const status = await core.vaultStatus();
+          dispatch({ type: "status", state: status.state });
+        } catch {
+          // Keep the last known state; the next resume retries.
+        }
+      } while (entry.rerun);
+      reconcileRef.current = null;
+    })();
+    reconcileRef.current = entry;
+    return entry.promise;
+  }, [core]);
+
+  // Register listeners before core_init: the core replays lock events during
+  // init, and a replay emitted before the async bridge attaches was dropped.
+  useEffect(() => {
+    const stops = [
+      core.subscribeUiEvent("app-locked", (payload) => {
+        // Lock now so the UI cannot flash unlocked, then reconcile with the
+        // authoritative status (which may carry a different reason/timeout).
+        dispatch({ type: "app-locked", reason: payload.reason });
+        void reconcile();
+      }),
+      core.subscribeUiEvent("soft-locked", () => {
+        dispatch({ type: "soft-locked" });
+        void reconcile();
+      }),
+      core.subscribeUiEvent("bio-invalidated", () => {
+        setBioInvalid(true);
+      }),
+    ];
+    return () => {
+      for (const stop of stops) {
+        stop();
+      }
+    };
+  }, [core, reconcile]);
 
   useEffect(() => {
     let cancelled = false;
-    core
-      .coreInit({ locale: osLocale, appVersion })
+    void (async () => {
+      // Let the bridge finish attaching so init-time event replays land.
+      await waitForUiEvents(core);
+      return core.coreInit({ locale: osLocale, appVersion });
+    })()
       .then((response) => {
         if (cancelled) {
           return;
         }
-        setVault(response.vault.state);
-        setLock(null);
+        dispatch({ type: "status", state: response.vault.state });
         setBoot("ready");
       })
       .catch(() => {
@@ -79,67 +183,58 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   }, [boot, platform]);
 
   // Reconcile after returning to the foreground: a dropped app-locked event
-  // must not leave the unlocked UI visible. The core applies the hard lock on
-  // resume, so re-check once the resume handler has had time to run.
+  // must not leave the unlocked UI visible. One delayed read per resume, not a
+  // poll; a background/unmount cancels it.
   useEffect(() => {
-    let active = true;
-    const check = () => {
-      if (!active) {
-        return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-      core
-        .vaultStatus()
-        .then((status) => {
-          if (!active) {
-            return;
-          }
-          if (status.state === "uninitialized") {
-            setVault("uninitialized");
-            setLock(null);
-          } else if (status.state === "locked") {
-            setVault("locked");
-            // Upgrade a soft lock to hard once the core reports locked.
-            setLock((current) =>
-              current?.mode === "hard"
-                ? current
-                : { mode: "hard", reason: current?.reason ?? "background" },
-            );
-          }
-        })
-        .catch(() => undefined);
     };
-    const stop = platform.subscribeAppState((state) => {
-      if (state !== "active") {
+    const schedule = () => {
+      const alreadyScheduled = timer !== null;
+      clear();
+      // Read immediately as well: if the core already finished the resume
+      // lock, waiting would leave the unlocked UI visible for another 1.5s.
+      // A second visibility listener must not double-read the same transition.
+      if (!alreadyScheduled) {
+        void reconcile();
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        void reconcile();
+      }, RESUME_STATUS_DELAY_MS);
+    };
+    const onVisibility = () => {
+      if (typeof document === "undefined") {
         return;
       }
-      check();
-      window.setTimeout(check, 1500);
+      if (document.visibilityState === "visible") {
+        schedule();
+      } else {
+        clear();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const stop = platform.subscribeAppState((state) => {
+      if (state === "active") {
+        schedule();
+      } else {
+        clear();
+      }
     });
     return () => {
-      active = false;
-      stop();
-    };
-  }, [core, platform]);
-
-  useEffect(() => {
-    const stops = [
-      core.subscribeUiEvent("app-locked", (payload) => {
-        setVault("locked");
-        setLock({ mode: "hard", reason: payload.reason });
-      }),
-      core.subscribeUiEvent("soft-locked", () => {
-        setLock({ mode: "soft", reason: "background" });
-      }),
-      core.subscribeUiEvent("bio-invalidated", () => {
-        setBioInvalid(true);
-      }),
-    ];
-    return () => {
-      for (const stop of stops) {
-        stop();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
       }
+      stop();
+      clear();
     };
-  }, [core]);
+  }, [platform, reconcile]);
 
   if (boot === "failed") {
     return (
@@ -174,7 +269,12 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     );
   }
 
+  const vault = vaultUi.vault;
+  const lock = vaultUi.lock;
   const locked = lock !== null || vault === "locked";
+  const lockMode = lock?.kind ?? "hard";
+  const lockReason =
+    lock?.kind === "hard" || lock?.kind === "failed" ? lock.reason : "manual";
 
   return (
     <div className="keel-app">
@@ -182,45 +282,33 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         <LockScreen
           core={core}
           t={t}
-          mode={lock?.mode ?? "hard"}
-          reason={lock?.reason ?? "manual"}
+          mode={lockMode}
+          reason={lockReason}
           bioInvalid={bioInvalid}
           onUsePassword={() =>
-            setLock({ mode: "hard", reason: lock?.reason ?? "background" })
+            dispatch({ type: "harden", fallback: "background" })
           }
-          onUnlocked={() => {
-            setVault("unlocked");
-            setLock(null);
-          }}
+          onUnlocked={() => dispatch({ type: "explicit-unlock" })}
           onResetToOnboarding={() => {
-            setVault("uninitialized");
-            setLock(null);
+            dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
           onLockRetried={() =>
-            setLock({ mode: "hard", reason: lock?.reason ?? "manual" })
+            dispatch({ type: "harden", fallback: "manual" })
           }
         />
       ) : vault === "uninitialized" ? (
         <Onboarding
           core={core}
           t={t}
-          onComplete={() => {
-            setVault("unlocked");
-            setLock(null);
-          }}
+          onComplete={() => dispatch({ type: "explicit-unlock" })}
         />
       ) : (
         <HomeScreen
           core={core}
           t={t}
           onLocked={(reason, failed) => {
-            setVault("locked");
-            setLock(
-              failed
-                ? { mode: "failed", reason }
-                : { mode: "hard", reason },
-            );
+            dispatch({ type: "lock-self", reason, failed });
           }}
         />
       )}
