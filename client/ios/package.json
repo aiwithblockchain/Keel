@@ -8,7 +8,8 @@
     "build": "vite build",
     "build:dev": "node scripts/build-frontend.mjs --development",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:ios:debug": "tauri ios build --debug --target aarch64-sim --config src-tauri/tauri.debug.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

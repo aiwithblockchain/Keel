@@ -15,14 +15,14 @@
 ## 构建与运行
 
 ```bash
-# 前端构建（Vite 产物到 dist/）；生产模式会因仍内置 dev adapter 被拒绝
+# 前端构建（Vite 产物到 dist/）；非 development 模式会因仍内置 dev adapter 被拒绝
 npm run build
 
 # 显式构建开发版前端（development 模式）
 npm run build:dev
 
-# 模拟器构建（无需签名）
-npm run tauri -- ios build --debug --target aarch64-sim
+# 模拟器 debug 构建（无需签名；经 tauri.debug.conf.json 走 development 前端构建）
+npm run tauri:ios:debug
 
 # 安装并启动到已开机的模拟器
 xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
@@ -35,7 +35,9 @@ xcrun simctl launch booted com.keel.app
 
 阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
 
-- `npm run build`（Vite 生产模式）在未显式开启时会直接报错退出；`npm run dev` 与 `tauri ios build --debug` 不受影响（debug 构建经 `scripts/build-frontend.mjs` 走 development 模式）。
+- 只有 development 模式放行：`npm run build`、`npx vite build --mode staging` 等一律报错退出；`npm run dev`、`npm run build:dev` 与 `npm run tauri:ios:debug` 走放行路径。
+- `tauri ios build --debug` 本身不再等于开发构建：不带参数时 `beforeBuildCommand` 走生产路径并被拒绝。必须用 `npm run tauri:ios:debug`，它通过 `--config src-tauri/tauri.debug.conf.json` 把 `beforeBuildCommand` 覆盖为 `node scripts/build-frontend.mjs --development`。
+- `scripts/build-frontend.mjs` 构建前先清空 `dist/`，闸门失败时不会把上一次的 dev 产物留给直连 xcodebuild 的场景。
 - 确需产出带 dev adapter 的包时，显式执行 `VITE_KEEL_DEV_ADAPTER=1 npm run build`；入口会在控制台警告这是开发包。
 - 运行期还有一道兜底：生产模式且未显式开启时，入口渲染错误说明并抛出，不会静默进入 dev 体验。
 - 接入 `keel-session` 后删除 dev adapter 与门禁。
@@ -50,7 +52,7 @@ xcrun simctl launch booted com.keel.app
 client/ios/scripts/ios-ui-test.sh
 ```
 
-脚本构建 debug App、启动并安装到默认的 iPhone 18 Pro 模拟器（可用 `KEEL_SIM_DEVICE` 覆盖），运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。等价的完整命令：
+脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到默认的 iPhone 18 Pro 模拟器（可用 `KEEL_SIM_DEVICE` 覆盖），运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。等价的完整命令：
 
 ```bash
 xcrun simctl boot "iPhone 18 Pro"

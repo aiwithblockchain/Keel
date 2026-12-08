@@ -14,7 +14,7 @@ if ! xcrun simctl list devices booted | grep -q "$SIM_NAME"; then
 fi
 xcrun simctl bootstatus "$SIM_NAME" -b
 
-npm run tauri -- ios build --debug --target aarch64-sim
+npm run tauri:ios:debug
 xcrun simctl install "$SIM_NAME" "$APP"
 
 (cd tests/ui && xcodegen generate)
