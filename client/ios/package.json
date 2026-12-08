@@ -7,11 +7,12 @@
     "dev": "vite",
     "build": "node scripts/build-frontend.mjs",
     "build:dev": "node scripts/build-frontend.mjs --development",
-    "build:release-dev": "VITE_KEEL_DEV_ADAPTER=1 vite build",
+    "build:release-dev": "VITE_KEEL_DEV_ADAPTER=1 vite build && printf 'dev adapter bundle, do not distribute\\n' > dist/DEV_BUILD",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:ios:debug": "tauri ios build --debug --target aarch64-sim --config src-tauri/tauri.debug.conf.json",
-    "tauri:ios:run": "npm run tauri:ios:debug && xcrun simctl install \"iPhone 18 Pro\" src-tauri/gen/apple/build/arm64-sim/Keel.app && xcrun simctl launch \"iPhone 18 Pro\" com.keel.app"
+    "tauri:ios:debug:device": "tauri ios build --debug --config src-tauri/tauri.debug.conf.json",
+    "tauri:ios:run": "npm run tauri:ios:debug && xcrun simctl install \"${KEEL_SIM_DEVICE:-iPhone 18 Pro}\" src-tauri/gen/apple/build/arm64-sim/Keel.app && xcrun simctl launch \"${KEEL_SIM_DEVICE:-iPhone 18 Pro}\" com.keel.app"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
