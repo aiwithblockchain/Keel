@@ -9,7 +9,13 @@ rmSync("dist", { recursive: true, force: true });
 
 const development = process.argv.includes("--development");
 const mode = development ? "development" : "production";
-const env = { ...process.env, ...(development ? { VITE_KEEL_DEV_ADAPTER: "1" } : {}) };
+const env = { ...process.env };
+if (development) {
+  env.VITE_KEEL_DEV_ADAPTER = "1";
+} else {
+  // An exported VITE_KEEL_DEV_ADAPTER must not leak into a release build.
+  delete env.VITE_KEEL_DEV_ADAPTER;
+}
 const result = spawnSync(
   "npx",
   ["--no-install", "vite", "build", "--mode", mode],

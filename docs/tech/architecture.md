@@ -178,5 +178,5 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 1. `npm create tauri-app`，选 React + TypeScript，Rust 核心先做空壳。
 2. 按上面「iOS 工程链路」建 `src-tauri/ios/`：entitlements、扩展（有原生能力才需要）、`project.yml` 模板。
 3. 把「必须在模板里做的几处设置」抄进模板。
-4. 本地 debug 包上真机跑通一次（`npx tauri ios build --debug`），确认签名、能力、首屏都正常。
+4. 本地 debug 包上真机跑通一次（在 `client/ios` 下运行 `npm run tauri:ios:debug`），确认签名、能力、首屏都正常。
 5. 再走 release + App Store 导出，按合规清单逐项打勾。

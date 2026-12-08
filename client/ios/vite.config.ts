@@ -5,17 +5,23 @@ import pkg from "./package.json";
 
 const host = process.env.TAURI_DEV_HOST;
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // The shell only knows the dev adapter until the native core is wired, so any
   // bundle outside development mode would ship a fake core (and its test hooks).
   // Fail the build instead of shipping it; only the dev server, the explicit
   // development builds, and the VITE_KEEL_DEV_ADAPTER=1 escape hatch pass.
-  if (mode !== "development" && process.env.VITE_KEEL_DEV_ADAPTER !== "1") {
+  // `vite preview` loads with command "serve" and does not bundle, so it is not
+  // gated.
+  if (
+    command === "build" &&
+    mode !== "development" &&
+    process.env.VITE_KEEL_DEV_ADAPTER !== "1"
+  ) {
     throw new Error(
       "Refusing to build the Keel iOS shell outside development mode: " +
         "@keel/ui/dev would be bundled. Use `npm run dev` or " +
-        "`npm run tauri:ios:debug`, or set VITE_KEEL_DEV_ADAPTER=1 for an " +
-        "explicit dev bundle.",
+        "`npm run tauri:ios:debug`, or `npm run build:release-dev` for a " +
+        "local-only dev bundle.",
     );
   }
 

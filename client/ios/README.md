@@ -15,11 +15,14 @@
 ## 构建与运行
 
 ```bash
-# 前端构建（Vite 产物到 dist/）；非 development 模式会因仍内置 dev adapter 被拒绝
+# 前端构建（经构建脚本，先清 dist）；非 development 模式会被闸门拒绝
 npm run build
 
 # 显式构建开发版前端（development 模式）
 npm run build:dev
+
+# 临时产出带 dev adapter 的 release 前端（仅本地验证，不得分发）
+npm run build:release-dev
 
 # 模拟器 debug 构建（无需签名；经 tauri.debug.conf.json 走 development 前端构建）
 npm run tauri:ios:debug
@@ -29,16 +32,17 @@ xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
 xcrun simctl launch booted com.keel.app
 ```
 
-也可以在 `client/ios` 下运行 `npm run tauri -- ios run "iPhone 18 Pro"` 让 Tauri 构建并启动模拟器。
+也可以在已开机的 iPhone 18 Pro 模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App（`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用）。
 
 ### 发布构建门禁
 
 阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
 
-- 只有 development 模式放行：`npm run build`、`npx vite build --mode staging` 等一律报错退出；`npm run dev`、`npm run build:dev` 与 `npm run tauri:ios:debug` 走放行路径。
-- `tauri ios build --debug` 本身不再等于开发构建：不带参数时 `beforeBuildCommand` 走生产路径并被拒绝。必须用 `npm run tauri:ios:debug`，它通过 `--config src-tauri/tauri.debug.conf.json` 把 `beforeBuildCommand` 覆盖为 `node scripts/build-frontend.mjs --development`。
-- `scripts/build-frontend.mjs` 构建前先清空 `dist/`，闸门失败时不会把上一次的 dev 产物留给直连 xcodebuild 的场景。
-- 确需产出带 dev adapter 的包时，显式执行 `VITE_KEEL_DEV_ADAPTER=1 npm run build`；入口会在控制台警告这是开发包。
+- 只有 development 模式放行：`npm run build`、`npx vite build --mode staging` 等一律报错退出；`npm run dev`、`npm run build:dev`、`npm run tauri:ios:debug` 与 `npm run tauri:ios:run` 走放行路径。`vite preview` 不打包，不受闸门影响。
+- `tauri ios build --debug` 本身不再等于开发构建：不带参数时 `beforeBuildCommand` 走生产路径并被拒绝。必须用 `npm run tauri:ios:debug`（或 `npm run tauri:ios:run`），它通过 `--config src-tauri/tauri.debug.conf.json` 把 `beforeBuildCommand` 覆盖为 `node scripts/build-frontend.mjs --development`。
+- `tauri ios build --config src-tauri/tauri.debug.conf.json`（不带 `--debug`）是 release 配置 + development 前端，属误用，不要这样跑。
+- `scripts/build-frontend.mjs` 构建前先清空 `dist/`，闸门失败时不会把上一次的 dev 产物留给直连 xcodebuild 的场景；`npm run build` 与 Tauri 构建都走这个脚本。脚本在非 development 构建中会剥掉 `VITE_KEEL_DEV_ADAPTER`，避免 shell export 漏进 release。
+- 确需产出带 dev adapter 的前端做临时验证时，用 `npm run build:release-dev`；它只用于本地验证，产物不得分发。该口子不能通过 `VITE_KEEL_DEV_ADAPTER=1 npm run build` 复现。
 - 运行期还有一道兜底：生产模式且未显式开启时，入口渲染错误说明并抛出，不会静默进入 dev 体验。
 - 接入 `keel-session` 后删除 dev adapter 与门禁。
 
