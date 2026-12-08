@@ -35,7 +35,7 @@ xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
 xcrun simctl launch booted com.keel.app
 ```
 
-也可以在已开机的 iPhone 18 Pro 模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；用 `KEEL_SIM_DEVICE=<设备名>` 覆盖目标模拟器（`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用）。
+也可以在已开机的模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；目标设备与 UI 测试共用同一套 UDID 解析（`KEEL_SIM_UDID` 优先，否则 `KEEL_SIM_DEVICE`，默认 `iPhone 18 Pro`）。`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用，脚本因此直接用 simctl 安装启动。
 
 ### 发布构建门禁
 
@@ -59,7 +59,7 @@ xcrun simctl launch booted com.keel.app
 client/ios/scripts/ios-ui-test.sh
 ```
 
-脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。等价的完整命令（`SIM_UDID` 按上述规则解析）：
+脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。脚本与 `tauri:ios:run` 共用 `tests/ui/.ui-test.lock` 加锁，同一工作区同一时刻只跑一个，并行调用会直接报错退出。等价的完整命令（`SIM_UDID` 按上述规则解析）：
 
 ```bash
 SIM_UDID=...  # 解析出的目标设备 UDID

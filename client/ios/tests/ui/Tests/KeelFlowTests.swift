@@ -50,6 +50,21 @@ final class KeelFlowTests: XCTestCase {
         (below.first ?? candidates[0]).tap()
     }
 
+    private func typePassword(_ field: XCUIElement, _ text: String) {
+        for _ in 0..<3 {
+            field.tap()
+            let focus = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+                object: field
+            )
+            if XCTWaiter.wait(for: [focus], timeout: 3) == .completed {
+                field.typeText(text)
+                return
+            }
+        }
+        XCTFail("password field did not take keyboard focus")
+    }
+
     func testOnboardingLockUnlock() throws {
         print("HIERARCHY-START")
         print(app.debugDescription)
@@ -85,10 +100,8 @@ final class KeelFlowTests: XCTestCase {
         let secureFields = app.secureTextFields.allElementsBoundByIndex
         print("SECURE-FIELDS: \(secureFields.count)")
         if secureFields.count >= 2 {
-            secureFields[0].tap()
-            app.typeText("keelpass123")
-            secureFields[1].tap()
-            app.typeText("keelpass123")
+            typePassword(secureFields[0], "keelpass123")
+            typePassword(secureFields[1], "keelpass123")
         } else {
             XCTFail("secure fields not exposed: \(secureFields.count)")
         }
@@ -112,8 +125,7 @@ final class KeelFlowTests: XCTestCase {
         shot("10-lock-empty")
 
         XCTAssertTrue(lockField.waitForExistence(timeout: 5), "lock password field missing")
-        lockField.tap()
-        app.typeText("keelpass123")
+        typePassword(lockField, "keelpass123")
         tap("Unlock")
         sleep(1)
         shot("11-unlocked")

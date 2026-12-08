@@ -4,58 +4,46 @@
 # is shut down afterwards, while one that was already booted is left alone.
 # Screenshots are exported with their attachment names into screenshots/phase1.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
-SIM_NAME="${KEEL_SIM_DEVICE:-iPhone 18 Pro}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+# shellcheck source=./sim-udid.sh
+source "$ROOT/scripts/sim-udid.sh"
+
 APP="src-tauri/gen/apple/build/arm64-sim/Keel.app"
 RESULT_DIR="tests/ui/build"
 SHOTS_DIR="screenshots/phase1"
+LOCK_DIR="$ROOT/tests/ui/.ui-test.lock"
 
-resolve_udid() {
-  python3 -c '
-import json
-import re
-import sys
-
-name = sys.argv[1]
-devices = json.load(sys.stdin)["devices"]
-matches = []
-for runtime, entries in devices.items():
-    version = re.search(r"iOS-(\d+)-(\d+)", runtime)
-    os_version = (int(version.group(1)), int(version.group(2))) if version else (0, 0)
-    for device in entries:
-        if device.get("name") == name and device.get("isAvailable", True):
-            matches.append((os_version, device["udid"]))
-if not matches:
-    sys.exit(f"no available simulator named {name!r}")
-latest = max(version for version, _ in matches)
-udids = [udid for version, udid in matches if version == latest]
-if len(udids) != 1:
-    sys.exit(f"expected exactly one {name!r} on the latest iOS runtime, found {len(udids)}")
-print(udids[0])
-' "$SIM_NAME"
+SIM_UDID=""
+WAS_BOOTED=false
+cleanup() {
+  if [[ "$WAS_BOOTED" == "false" && -n "$SIM_UDID" ]] && sim_is_booted "$SIM_UDID"; then
+    xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
+  fi
+  release_lock "$LOCK_DIR"
 }
 
-SIM_UDID="${KEEL_SIM_UDID:-}"
-if [[ -z "$SIM_UDID" ]]; then
-  SIM_UDID="$(xcrun simctl list devices available -j | resolve_udid)"
+if ! acquire_lock "$LOCK_DIR"; then
+  exit 1
 fi
+trap cleanup EXIT
 
-WAS_BOOTED=false
-if xcrun simctl list devices booted | grep -q "$SIM_UDID"; then
+SIM_UDID="$(resolve_sim_udid)"
+if sim_is_booted "$SIM_UDID"; then
   WAS_BOOTED=true
 else
   xcrun simctl boot "$SIM_UDID"
 fi
 
-cleanup() {
-  if [[ "$WAS_BOOTED" == "false" ]]; then
-    xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
-
-xcrun simctl bootstatus "$SIM_UDID" -b
+if ! xcrun simctl bootstatus "$SIM_UDID" -b; then
+  echo "error: simulator $SIM_UDID failed to boot" >&2
+  exit 1
+fi
+if ! sim_is_booted "$SIM_UDID"; then
+  echo "error: simulator $SIM_UDID is not booted after bootstatus" >&2
+  exit 1
+fi
 
 npm run tauri:ios:debug
 xcrun simctl install "$SIM_UDID" "$APP"

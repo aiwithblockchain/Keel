@@ -12,7 +12,7 @@
     "tauri": "tauri",
     "tauri:ios:debug": "tauri ios build --debug --target aarch64-sim --config src-tauri/tauri.debug.conf.json",
     "tauri:ios:debug:device": "tauri ios build --debug --config src-tauri/tauri.debug.conf.json",
-    "tauri:ios:run": "npm run tauri:ios:debug && xcrun simctl install \"${KEEL_SIM_DEVICE:-iPhone 18 Pro}\" src-tauri/gen/apple/build/arm64-sim/Keel.app && xcrun simctl launch \"${KEEL_SIM_DEVICE:-iPhone 18 Pro}\" com.keel.app"
+    "tauri:ios:run": "bash scripts/ios-run.sh"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
