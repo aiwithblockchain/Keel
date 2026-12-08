@@ -12,6 +12,11 @@ final class KeelFlowTests: XCTestCase {
         // fresh launch must land on onboarding; assert that instead of hiding
         // a dirty simulator behind a reset switch inside the app.
         app = XCUIApplication(bundleIdentifier: appBundleId)
+        // The physical test device runs a zh-Hans system, while every locator
+        // below matches the English (fallback) strings. Force the app's
+        // preferred language so the WebView renders English regardless of the
+        // phone's OS language.
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let create = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "Create new identity")
@@ -60,6 +65,14 @@ final class KeelFlowTests: XCTestCase {
         let done = app.buttons["Done"]
         if done.waitForExistence(timeout: 2), done.isHittable {
             done.tap()
+        } else {
+            // The accessory bar belongs to the system keyboard, so its label
+            // follows the device language rather than the app's: a zh-Hans
+            // phone shows 完成 instead of Done.
+            let localizedDone = app.buttons["完成"]
+            if localizedDone.waitForExistence(timeout: 2), localizedDone.isHittable {
+                localizedDone.tap()
+            }
         }
         let keyboard = app.keyboards.firstMatch
         let gone = XCTNSPredicateExpectation(
