@@ -20,7 +20,7 @@ for entries in devices.values():
             sys.exit(0)
 sys.exit(f"no available simulator with UDID {sys.argv[1]!r}")
 ' "$KEEL_SIM_UDID"
-    return 0
+    return $?
   fi
   xcrun simctl list devices available -j | python3 -c '
 import json
@@ -47,30 +47,46 @@ print(udids[0])
 }
 
 sim_is_booted() {
+  [[ -n "${1:-}" ]] || return 1
   xcrun simctl list devices booted | grep -qi -- "$1"
 }
 
 acquire_lock() {
   local lock_dir="$1"
-  local holder
-  if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$$" > "$lock_dir/pid"
-    return 0
-  fi
-  holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
-  if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-    echo "error: another Keel iOS script is running (pid $holder, lock $lock_dir)" >&2
-    return 1
-  fi
-  # Stale lock left by a crashed run.
-  rm -rf "$lock_dir"
-  if ! mkdir "$lock_dir" 2>/dev/null; then
-    echo "error: cannot create lock $lock_dir" >&2
-    return 1
-  fi
-  printf '%s\n' "$$" > "$lock_dir/pid"
+  local holder tries=0
+  while :; do
+    if mkdir "$lock_dir" 2>/dev/null; then
+      printf '%s\n' "$$" > "$lock_dir/pid"
+      return 0
+    fi
+    # The owner may have created the directory but not yet written its pid.
+    holder=""
+    for _ in 1 2 3 4 5; do
+      holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+      [[ -n "$holder" ]] && break
+      sleep 0.05
+    done
+    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
+      echo "error: another Keel iOS script is running (pid $holder, lock $lock_dir)" >&2
+      return 1
+    fi
+    # Stale lock: dead pid, or a pid that never appeared. PID reuse can keep a
+    # crashed run's lock alive; remove tests/ui/.ui-test.lock by hand if so.
+    rm -rf "$lock_dir"
+    tries=$((tries + 1))
+    if (( tries > 3 )); then
+      echo "error: could not acquire lock $lock_dir" >&2
+      return 1
+    fi
+  done
 }
 
 release_lock() {
-  rm -rf "$1"
+  local lock_dir="$1"
+  local holder
+  holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+  # Only the owner removes the lock; a stale takeover has a different pid.
+  if [[ "$holder" == "$$" ]]; then
+    rm -rf "$lock_dir"
+  fi
 }

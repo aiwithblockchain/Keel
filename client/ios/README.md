@@ -35,7 +35,7 @@ xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
 xcrun simctl launch booted com.keel.app
 ```
 
-也可以在已开机的模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；目标设备与 UI 测试共用同一套 UDID 解析（`KEEL_SIM_UDID` 优先，否则 `KEEL_SIM_DEVICE`，默认 `iPhone 18 Pro`）。`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用，脚本因此直接用 simctl 安装启动。
+也可以在已开机的模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；目标设备与 UI 测试共用同一套 UDID 解析（`KEEL_SIM_UDID` 优先，否则 `KEEL_SIM_DEVICE`，默认 `iPhone 18 Pro`），目标设备未开机时直接报错退出。`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用，脚本因此直接用 simctl 安装启动。
 
 ### 发布构建门禁
 
@@ -59,7 +59,7 @@ xcrun simctl launch booted com.keel.app
 client/ios/scripts/ios-ui-test.sh
 ```
 
-脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。脚本与 `tauri:ios:run` 共用 `tests/ui/.ui-test.lock` 加锁，同一工作区同一时刻只跑一个，并行调用会直接报错退出。等价的完整命令（`SIM_UDID` 按上述规则解析）：
+脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。脚本与 `tauri:ios:run` 共用 `tests/ui/.ui-test.lock` 加锁，同一工作区同一时刻只跑一个，并行调用会直接报错退出；锁是 per-worktree 的，跨 worktree 不互斥，系统级同一台模拟器同一时刻也只应跑一个脚本。等价的完整命令（`SIM_UDID` 按上述规则解析）：
 
 ```bash
 SIM_UDID=...  # 解析出的目标设备 UDID
@@ -86,5 +86,6 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
 
 - iOS 输入框聚焦时，WKWebView 会因输入字体小于 16px 自动放大页面，且放大状态会带到后续页面。当前壳在 `index.html` 的 viewport 里禁用缩放（`maximum-scale=1, user-scalable=no`），不改共享 UI 外观；代价是禁用双指缩放，阶段 3 评估改为 16px 输入字号或其他方案。
 - Xcode 27 默认开启脚本沙箱，可能拒绝 Rust 构建脚本读取 `gen/apple/.tauri`；出现时在模板/工程设置里置 `ENABLE_USER_SCRIPT_SANDBOXING: NO`。
+- `tests/ui/.ui-test.lock` 用 pid 判断存活；PID 复用可能让崩溃留下的锁被误判为存活，必要时手动删除该目录。
 - 同一时刻只允许一个 `tauri ios` 构建，否则会争抢共享的 `.tauri/cli-options-server.json`。
 - 当前 `gen/apple` 直接由 CLI 生成；引入 entitlement、Info.plist 或原生源码后，改为维护 `src-tauri/ios/` 模板并用脚本重新生成，不要把手工修改留在 `gen/apple`。

@@ -16,9 +16,9 @@ SHOTS_DIR="screenshots/phase1"
 LOCK_DIR="$ROOT/tests/ui/.ui-test.lock"
 
 SIM_UDID=""
-WAS_BOOTED=false
+BOOTED_BY_US=false
 cleanup() {
-  if [[ "$WAS_BOOTED" == "false" && -n "$SIM_UDID" ]] && sim_is_booted "$SIM_UDID"; then
+  if [[ "$BOOTED_BY_US" == "true" ]]; then
     xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
   fi
   release_lock "$LOCK_DIR"
@@ -31,9 +31,10 @@ trap cleanup EXIT
 
 SIM_UDID="$(resolve_sim_udid)"
 if sim_is_booted "$SIM_UDID"; then
-  WAS_BOOTED=true
+  BOOTED_BY_US=false
 else
   xcrun simctl boot "$SIM_UDID"
+  BOOTED_BY_US=true
 fi
 
 if ! xcrun simctl bootstatus "$SIM_UDID" -b; then
