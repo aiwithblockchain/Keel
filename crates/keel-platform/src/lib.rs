@@ -27,12 +27,14 @@
 mod biometric;
 mod error;
 mod lifecycle;
+mod lock;
 mod push;
 mod screen;
 
 pub use biometric::{BioBlob, BioStatus, BiometricVault};
 pub use error::{ALL_PLATFORM_ERROR_CODES, PlatformError, PlatformErrorCode};
 pub use lifecycle::{AppLifecycle, LifecycleEvent, LifecycleSink};
+pub use lock::{DEFAULT_HARD_LOCK_MS, LockAction, SOFT_LOCK_AFTER_MS, evaluate_lock};
 pub use push::{PushPermission, PushRegistrar, PushStatus, PushToken};
 pub use screen::SecureScreen;
 

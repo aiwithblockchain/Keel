@@ -54,6 +54,14 @@ enum Loaded {
     Ready(Box<Vault>),
 }
 
+/// Vault-side fields of a status response, taken under the vault lock so the
+/// snapshot cannot race a concurrent transition. Platform facts are read only
+/// after the lock is released.
+struct VaultSnapshot {
+    state: VaultState,
+    duress_enabled: bool,
+}
+
 /// Vault operations behind the `vault_*` commands, shared by every shell.
 ///
 /// A `VaultSession` owns one keystore path. Shells must create exactly one
@@ -103,24 +111,28 @@ impl VaultSession {
     }
 
     pub fn status(&self) -> Result<VaultStatus, CommandError> {
-        let (state, duress_enabled) = {
+        let snapshot = {
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
-            match &*slot {
-                Loaded::Absent => (VaultState::Uninitialized, false),
-                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-                Loaded::Ready(vault) if vault.is_locked() => (VaultState::Locked, false),
-                Loaded::Ready(vault) => (VaultState::Unlocked, vault.has_duress().unwrap_or(false)),
-            }
+            snapshot_from(&slot)
         };
+        Ok(self.status_from(snapshot))
+    }
+
+    /// Fills in platform facts for a vault snapshot.
+    ///
+    /// Must be called after the vault lock is released: `SessionEnv::biometric`
+    /// may reach the platform (JNI on Android), and running it under the vault
+    /// mutex would add a session-lock to platform-call lock ordering.
+    fn status_from(&self, snapshot: VaultSnapshot) -> VaultStatus {
         let biometric = self.env.biometric();
-        Ok(VaultStatus {
-            state,
+        VaultStatus {
+            state: snapshot.state,
             biometric: biometric.availability,
             strong_biometric: biometric.strong,
             has_pattern: false,
-            duress_enabled,
-        })
+            duress_enabled: snapshot.duress_enabled,
+        }
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
@@ -248,17 +260,26 @@ impl VaultSession {
     }
 
     pub fn lock(&self) -> Result<VaultStatus, CommandError> {
+        self.lock_with_transition().map(|(status, _)| status)
+    }
+
+    /// Locks the vault and reports, in one critical section, whether it was
+    /// unlocked beforehand. Shells use the flag to decide whether to emit the
+    /// app-locked event without racing a separate [`status`](Self::status) call.
+    pub fn lock_with_transition(&self) -> Result<(VaultStatus, bool), CommandError> {
         // A locked app must not be able to commit entropy previewed before the
         // lock; drop it before touching the vault.
         *self.lock_preview() = None;
-        {
+        let (snapshot, was_unlocked) = {
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
+            let was_unlocked = matches!(&*slot, Loaded::Ready(vault) if !vault.is_locked());
             if let Loaded::Ready(vault) = &mut *slot {
                 vault.lock();
             }
-        }
-        self.status()
+            (snapshot_from(&slot), was_unlocked)
+        };
+        Ok((self.status_from(snapshot), was_unlocked))
     }
 
     /// Returns the removed biometric blob reference, if any.
@@ -417,6 +438,23 @@ impl VaultSession {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+}
+
+/// Reads the vault-side status fields from a loaded slot.
+///
+/// Callers must hold the vault lock: the snapshot and any transition it
+/// accompanies must come from the same critical section.
+fn snapshot_from(slot: &Loaded) -> VaultSnapshot {
+    let (state, duress_enabled) = match slot {
+        Loaded::Absent => (VaultState::Uninitialized, false),
+        Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+        Loaded::Ready(vault) if vault.is_locked() => (VaultState::Locked, false),
+        Loaded::Ready(vault) => (VaultState::Unlocked, vault.has_duress().unwrap_or(false)),
+    };
+    VaultSnapshot {
+        state,
+        duress_enabled,
     }
 }
 
@@ -940,6 +978,50 @@ mod tests {
         assert_eq!(response.vault.state, VaultState::Uninitialized);
         assert!(!path.exists());
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn concurrent_lock_transition_is_reported_exactly_once() {
+        use std::sync::Barrier;
+
+        const THREADS: usize = 8;
+
+        let dir = TestDir::new("lock-concurrent");
+        let session = Arc::new(open_session(&dir));
+        import_words(&session, PASSWORD);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let session = Arc::clone(&session);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    session.lock_with_transition().expect("lock")
+                })
+            })
+            .collect();
+
+        let mut transitions = 0;
+        for handle in handles {
+            let (status, was_unlocked) = handle.join().expect("join");
+            assert_eq!(status.state, VaultState::Locked);
+            if was_unlocked {
+                transitions += 1;
+            }
+        }
+        // Checking the pre-lock state and locking share one critical section,
+        // so exactly one caller can observe the unlocked vault.
+        assert_eq!(transitions, 1);
+
+        // Further locks stay idempotent and report no transition.
+        let (status, was_unlocked) = session.lock_with_transition().expect("lock");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(!was_unlocked);
     }
 
     #[test]
