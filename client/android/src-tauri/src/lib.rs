@@ -1,3 +1,4 @@
+mod clock;
 mod commands;
 mod core;
 mod error;
@@ -10,7 +11,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .on_page_load(|_webview, payload| {
             // The Activity swallows back while a recreate/restore reloads the
             // WebView; release it once the page is up.
@@ -26,21 +27,44 @@ pub fn run() {
             platform.dispatch(keel_platform::LifecycleEvent::ProcessStarted);
             app.manage(state);
             Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            commands::core_init,
-            commands::vault_preview_mnemonic,
-            commands::vault_cancel_preview,
-            commands::clipboard_clear,
-            commands::vault_validate_mnemonic,
-            commands::vault_commit,
-            commands::vault_import,
-            commands::vault_status,
-            commands::vault_unlock,
-            commands::vault_lock,
-            commands::push_status,
-            commands::push_set_enabled,
-        ])
+        });
+
+    // Release builds must not carry the debug clock command at all, so the
+    // command list is chosen at compile time rather than filtered by cfg
+    // inside `generate_handler!`.
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::core_init,
+        commands::vault_preview_mnemonic,
+        commands::vault_cancel_preview,
+        commands::clipboard_clear,
+        commands::vault_validate_mnemonic,
+        commands::vault_commit,
+        commands::vault_import,
+        commands::vault_status,
+        commands::vault_unlock,
+        commands::vault_lock,
+        commands::push_status,
+        commands::push_set_enabled,
+        commands::debug_advance_clock,
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::core_init,
+        commands::vault_preview_mnemonic,
+        commands::vault_cancel_preview,
+        commands::clipboard_clear,
+        commands::vault_validate_mnemonic,
+        commands::vault_commit,
+        commands::vault_import,
+        commands::vault_status,
+        commands::vault_unlock,
+        commands::vault_lock,
+        commands::push_status,
+        commands::push_set_enabled,
+    ]);
+
+    builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| platform::handle_run_event(app, &event));

@@ -1,0 +1,119 @@
+# Phase 2 双机验收脚本（T1 准备稿）
+
+T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/acceptance/`；证据默认落 `/tmp/keel-phase2/evidence`（不入库）。脚本用 adb + CDP 驱动真实 APK，不修改仓库。
+
+## 前置
+
+- Node >= 26（全局 `fetch` / `WebSocket`，无 npm 依赖）。
+- `adb`、`python3`（仅用于 PNG 亮度分析，stdlib）。
+- 已安装 debug APK；设备已开 USB 调试 / 模拟器已启动。
+- 测试库存在或允许脚本用固定测试词创建。**口令/助记词是固定测试向量，可用 `KEEL_TEST_PASSWORD` / `KEEL_TEST_MNEMONIC` 覆盖。**
+
+默认参数（均可用环境变量覆盖）：
+
+| 变量 | 默认 |
+|---|---|
+| `KEEL_SERIAL` | `emulator-5554` |
+| `KEEL_APK` | `client/android/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` |
+| `KEEL_PACKAGE` | `com.keel.app` |
+| `KEEL_DEBUG_CLOCK_CMD` | `debug_advance_clock` |
+| `KEEL_CDP_PORT` | 模拟器 `9335`，真机 `9336` |
+| `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |
+| `KEEL_TEST_PASSWORD` | `eight8888`（固定测试向量，可用 env 覆盖） |
+| `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
+
+API 34 真机：
+
+```bash
+export KEEL_SERIAL=R3CRB0JSJPZ
+export KEEL_CDP_PORT=9336
+./run.sh doctor
+./run.sh install
+./run.sh all
+```
+
+API 36 模拟器：
+
+```bash
+export KEEL_SERIAL=emulator-5554
+export KEEL_CDP_PORT=9335
+./run.sh doctor
+./run.sh install
+./run.sh all
+```
+
+单场景：
+
+```bash
+./run.sh 01
+./run.sh 04-hard-lock-1h
+./run.sh setup
+```
+
+release 断言（T1 的 debug 命令不得进入 release）：
+
+```bash
+KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
+```
+
+## 场景与目标
+
+| # | 场景 | 主要断言 | 归属 |
+|---|---|---|---|
+| 00 | 准备 | vault unlocked、Home 可见、无软锁 | 全部 |
+| 01 | 冷启动锁 | force-stop → 启动 → LockScreen、`vault_status=locked` | T1 回归 |
+| 02 | 软锁 gate 关 | 后台 + `advance(130000)` → 前台仍 Home、unlocked、无事件 | T1/T5 |
+| 03 | 软锁 gate 开 | 默认 **SKIP**；`KEEL_SOFT_GATE=1` 后断言 soft 屏、unlocked、一条 `soft-locked` | B1 后 |
+| 04 | 1h 硬锁 | 后台 + `advance(3600001)` → LockScreen、locked、一条 `app-locked{timeout}` | T1 回归 |
+| 05 | FLAG_SECURE 时序 | 恢复瞬间 `dumpsys window` 有 FLAG_SECURE；`KEEL_STRICT_SECURE=1` 时要求截图黑屏；解锁后清除 | **T3** |
+| 06 | 重建后返回 | `always_finish_activities` 或 `font_scale` 触发重建 → Home → BACK；`KEEL_EXPECT_BACK=exit|stay` 断言 | T7 / T9 |
+| 07 | 事件丢失自愈 | 正常路径有事件；锁定 + reload 后无事件，UI 仍从 coreInit/status 显示锁屏 | **T6** |
+| 08 | 息屏计时 | 息屏 130s → 亮屏 Home；息屏 >1h → 亮屏 LockScreen + `app-locked{timeout}` | T1 回归 |
+| 09 | 旧 API 键盘 | API 34 聚焦锁屏输入框 → IME 显示、输入框不被遮挡、记录布局收缩值 | T9 |
+
+每个场景写入：
+
+```
+/tmp/keel-phase2/evidence/<YYYYMMDD>-<serial>-<scenario>/
+  summary.json        # 步骤、期望、实际、pass/fail、错误栈
+  logcat.txt          # 失败/成功都落盘
+  status.json / ui.json / events.json / *.png / dumpsys-*.txt
+```
+
+失败时 `summary.ok=false`，脚本退出码非 0，并打印第一个失败断言。
+
+## 关键实现说明
+
+- CDP：`adb forward tcp:<port> localabstract:webview_devtools_remote_<pid>`，Node 全局 `WebSocket` 连接 `/json/list` 的 page target。
+- 命令调用：`window.__TAURI_INTERNALS__.invoke(...)`。debug 时钟命令参数为 `{ ms }`。
+- 事件捕获：用 `window.__TAURI_INTERNALS__.transformCallback` + `plugin:event|listen`（`core:default` 已包含 `core:event:default`）。若内部 API 变更，`listenEvents` 返回 `{ok:false}`，场景会直接失败并提示，不会静默跳过。
+- 截图：`adb exec-out screencap -p`；`png_luma.py` 用 Python stdlib 解码 PNG，输出 `meanLuma/blackRatio`。
+- 时钟偏移：**后台采样之后、前台采样之前** 调 `debug_advance_clock`。两次采样都加同样偏移时 elapsed 不变。
+- `freshProcess()` 每个场景先 force-stop，既保证冷启动语义，也清掉进程内 debug 偏移（不持久化）。
+
+## API 34 / API 36 差异
+
+- **09 旧键盘**：默认只在 API 34 运行；API 36 需 `KEEL_IME_FORCE=1`。API 34 真机 SM-F711U1 可能要求先解锁系统 keyguard；`settings put` 一般可用。
+- **06 重建**：`settings put global always_finish_activities` 在部分真机/企业策略下不可写，脚本会记为 skipped 而非失败。`font_scale` 在 T7 改 `configChanges` 后不应再重建；用 `KEEL_EXPECT_FONT_SCALE_RECREATE=0` 断言。
+- **05 FLAG_SECURE**：不同 OEM 对 secure window 的 screencap 处理不同（黑屏/纯黑/系统占位）。默认只硬断言 `dumpsys` flag，黑屏用 `KEEL_STRICT_SECURE=1` 才硬断言。
+- **08 息屏**：模拟器无安全 keyguard；真机亮屏后可能需要 `wm dismiss-keyguard` / 手动滑锁。脚本已尝试两者。
+
+## 已知坑
+
+1. `am kill --user 0` 只杀后台缓存进程，回到前台可能复用进程；测冷启动用 `am force-stop`（保留磁盘 vault，清进程状态）。
+2. `am force-stop` 后任务可能被系统保留；脚本只断言进程消失，不依赖任务记录。
+3. `input keyevent` 只有窗口获得焦点后才可靠；脚本在启动后等待 `topResumedActivity` 再发按键。09 用 CDP `Input.dispatchMouseEvent` 聚焦输入框。
+4. `font_scale` 会触发 Activity 重建；重建期间旧 CDP target 失效，脚本等待新 target 并重新连接。
+5. 后台 WebView 计时器会被节流，但 `Runtime.evaluate` / IPC 仍可用；若 `advanceClock` 在后台失败，脚本会明确报错。
+6. `pm clear` 会销毁 vault；只有 `KEEL_CLEAR=1` 才执行。
+7. 05 的 secure 截图可能全黑导致 `png_luma.py` 也全 0；这是预期，不要据此判断解码失败。
+8. 03 本轮预期跳过；T1/T5 的 gate 恒 false。B1 生物识别启用后打开 `KEEL_SOFT_GATE=1`。
+9. 07 的“事件丢失”是锁定 + WebView reload 的模拟，不是真的丢弃 IPC；真正的补偿逻辑由 T6 验收。
+10. 事件捕获依赖 Tauri 内部 API；若升级 Tauri 后 `transformCallback` 变化，需要更新 `listenEvents`，或退化为 UI 状态断言（当前脚本选择显式失败而不是静默退化）。
+
+## 缺口
+
+- 未自动构建 APK；`run.sh install` 只安装现成产物。
+- 未覆盖真实生物识别（B1）、推送、duress（Phase 2/3）。
+- 06 的 BACK 期望值需要按 T7/T9 实际方案配置；默认只记录，不武断判失败。
+- 09 的“单次收缩”只在 `KEEL_IME_EXPECT_SINGLE_SHRINK=1` 时断言；具体阈值需在真机上按视觉基线校准。

@@ -40,8 +40,8 @@ pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
         if let Some(backgrounded) = backgrounded {
             use keel_contracts::vault::VaultLockReason;
             let state = app.state::<CoreState>();
-            match state.platform().lifecycle_clock_ms() {
-                Ok(clock) => {
+            match state.sample_clock() {
+                Some(clock) => {
                     let lifecycle = if backgrounded {
                         keel_platform::LifecycleEvent::Backgrounded {
                             monotonic_ms: clock,
@@ -55,7 +55,7 @@ pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
                 }
                 // Without a deep-sleep-aware clock the lock timeout cannot be
                 // evaluated; fail closed instead of mixing clocks.
-                Err(_) => {
+                None => {
                     let _ = state.lock_now(VaultLockReason::Background);
                 }
             }

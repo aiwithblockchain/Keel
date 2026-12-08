@@ -1,0 +1,607 @@
+// Shared adb + CDP helpers for Phase 2 acceptance.
+//
+// Node >= 26 is assumed (global fetch/WebSocket). No npm dependencies.
+// Only this directory and /tmp/keel-phase2/evidence/ are written.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+export const SERIAL =
+  process.env.KEEL_SERIAL || process.env.SERIAL || "emulator-5554";
+export const PKG = process.env.KEEL_PACKAGE || "com.keel.app";
+export const ACTIVITY = `${PKG}/.MainActivity`;
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+// Same layout run.sh relies on: scripts/acceptance -> client/android.
+export const APK =
+  process.env.KEEL_APK ||
+  join(
+    SCRIPT_DIR,
+    "../../src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk",
+  );
+export const DEBUG_CMD =
+  process.env.KEEL_DEBUG_CLOCK_CMD || "debug_advance_clock";
+export const CDP_PORT = Number(
+  process.env.KEEL_CDP_PORT ||
+    (SERIAL.startsWith("emulator-") ? 9335 : 9336),
+);
+export const EVIDENCE_ROOT =
+  process.env.KEEL_EVIDENCE_ROOT || "/tmp/keel-phase2/evidence";
+
+// Fixed test vectors. Override with env for a different throwaway vault.
+export const TEST_PASSWORD = process.env.KEEL_TEST_PASSWORD || "eight8888";
+export const TEST_MNEMONIC =
+  process.env.KEEL_TEST_MNEMONIC ||
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Run adb with argv (no shell quoting). */
+export function adb(...args) {
+  return execFileSync("adb", ["-s", SERIAL, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+}
+
+/** Run a command inside `adb shell`. Use for pipes/redirections. */
+export function sh(cmd) {
+  return adb("shell", cmd);
+}
+
+export function deviceInfo() {
+  const get = (prop) => {
+    try {
+      return sh(`getprop ${prop}`);
+    } catch {
+      return "";
+    }
+  };
+  return {
+    serial: SERIAL,
+    model: get("ro.product.model"),
+    sdk: Number(get("ro.build.version.sdk") || 0),
+    release: get("ro.build.version.release"),
+  };
+}
+
+export function alive() {
+  try {
+    return sh(`pidof ${PKG}`).split(/\s+/).filter(Boolean)[0] || "";
+  } catch {
+    return "";
+  }
+}
+
+export function topActivity() {
+  try {
+    return sh("dumpsys activity activities | grep -m1 topResumedActivity");
+  } catch {
+    return "";
+  }
+}
+
+export async function waitForResume(timeoutMs = 60000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      if (topActivity().includes(PKG)) return Date.now() - start;
+    } catch {
+      // dumpsys hiccup; retry.
+    }
+    await sleep(50);
+  }
+  return null;
+}
+
+// --- CDP ---------------------------------------------------------------
+
+export async function pageTargets() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+    return (await res.json()).filter((t) => t.type === "page");
+  } catch {
+    return [];
+  }
+}
+
+export async function forward(pid) {
+  if (!pid) throw new Error("forward: empty pid");
+  try {
+    adb("forward", "--remove", `tcp:${CDP_PORT}`);
+  } catch {
+    // No existing listener.
+  }
+  // `adb forward` is a host command, not something to run inside `adb shell`.
+  adb("forward", `tcp:${CDP_PORT}`, `localabstract:webview_devtools_remote_${pid}`);
+}
+
+export async function connect(url) {
+  const ws = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+  let id = 1;
+  const pending = new Map();
+  ws.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.id && pending.has(message.id)) {
+      pending.get(message.id)(message);
+      pending.delete(message.id);
+    }
+  };
+  const send = (method, params = {}, timeoutMs = 10000) => {
+    const next = id++;
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(next);
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      pending.set(next, (message) => {
+        clearTimeout(timer);
+        resolve(message);
+      });
+    });
+    ws.send(JSON.stringify({ id: next, method, params }));
+    return promise;
+  };
+  const evaluate = async (expression, timeoutMs = 10000) => {
+    const res = await send(
+      "Runtime.evaluate",
+      { expression, returnByValue: true, awaitPromise: true },
+      timeoutMs,
+    );
+    return res.result?.result?.value;
+  };
+  return { ws, send, evaluate };
+}
+
+export async function waitForPage(timeoutMs = 180000) {
+  const start = Date.now();
+  let fallback = null;
+  while (Date.now() - start < timeoutMs) {
+    for (const page of await pageTargets()) {
+      try {
+        const conn = await connect(page.webSocketDebuggerUrl);
+        const state = await conn.evaluate(
+          `({ ready: document.readyState, visible: document.visibilityState })`,
+        );
+        if (state?.ready === "complete" && state.visible === "visible") {
+          return conn;
+        }
+        if (state?.ready && !fallback) fallback = conn;
+        else conn.ws.close();
+      } catch {
+        // Mid-navigation; retry.
+      }
+    }
+    await sleep(200);
+  }
+  return fallback;
+}
+
+export async function waitForSelector(conn, selector, timeoutMs = 60000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const found = await conn
+      .evaluate(`!!document.querySelector(${JSON.stringify(selector)})`)
+      .catch(() => false);
+    if (found) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
+/** Start (or bring to front) the app and attach CDP. */
+export async function connectApp({ foreground = true } = {}) {
+  if (foreground) {
+    adb("shell", `am start -n ${ACTIVITY}`);
+    await waitForResume(120000);
+    await sleep(300);
+  }
+  const pid = alive();
+  if (!pid) throw new Error("app is not running");
+  await forward(pid);
+  const conn = await waitForPage(180000);
+  if (!conn) throw new Error("no visible WebView page target");
+  return conn;
+}
+
+/** Force-stop (resets the in-memory debug clock offset) and start fresh. */
+export async function freshProcess() {
+  forceStop();
+  await sleep(500);
+  return connectApp();
+}
+
+export function forceStop() {
+  adb("shell", `am force-stop ${PKG}`);
+}
+
+export function backgroundHome() {
+  adb("shell", "input keyevent 3");
+}
+
+export function pressBack() {
+  adb("shell", "input keyevent 4");
+}
+
+export function screenOff() {
+  adb("shell", "input keyevent 26");
+}
+
+export function screenOn() {
+  adb("shell", "input keyevent 26");
+  try {
+    adb("shell", "wm dismiss-keyguard");
+  } catch {
+    // Older devices may not have it; keyevent 82 is the fallback.
+  }
+  adb("shell", "input keyevent 82");
+}
+
+export async function foreground() {
+  adb("shell", `am start -n ${ACTIVITY}`);
+  await waitForResume(60000);
+  await sleep(300);
+}
+
+// --- Tauri commands ----------------------------------------------------
+
+export async function invoke(conn, name, args, timeoutMs = 15000) {
+  return conn.evaluate(
+    `(async () => {
+    try {
+      const value = await window.__TAURI_INTERNALS__.invoke(
+        ${JSON.stringify(name)},
+        ${JSON.stringify(args ?? null)}
+      );
+      return { ok: true, value };
+    } catch (e) {
+      let error;
+      try { error = JSON.parse(JSON.stringify(e)); } catch { error = String(e); }
+      return { ok: false, error };
+    }
+  })()`,
+    timeoutMs,
+  );
+}
+
+export async function status(conn) {
+  return invoke(conn, "vault_status");
+}
+
+export async function advanceClock(conn, ms) {
+  const result = await invoke(conn, DEBUG_CMD, { ms });
+  if (!result?.ok) {
+    throw new Error(
+      `debug clock command ${DEBUG_CMD} failed: ${JSON.stringify(result?.error)}; ` +
+        "is this a debug build with T1 registered?",
+    );
+  }
+  return result;
+}
+
+/**
+ * Subscribe to Tauri events from CDP. The app's own listeners are untouched.
+ * Returns { ok, reason? }; read with readEvents().
+ */
+export async function listenEvents(conn, names) {
+  return conn.evaluate(`(async () => {
+    window.__keelPhase2Events = window.__keelPhase2Events || [];
+    const internals = window.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.transformCallback !== "function") {
+      return { ok: false, reason: "no __TAURI_INTERNALS__.transformCallback" };
+    }
+    for (const event of ${JSON.stringify(names)}) {
+      const handler = internals.transformCallback((message) => {
+        window.__keelPhase2Events.push({
+          event: message?.event ?? event,
+          payload: message?.payload ?? null,
+          at: Date.now(),
+        });
+      });
+      await internals.invoke("plugin:event|listen", {
+        event,
+        target: { kind: "Any" },
+        handler,
+      });
+    }
+    return { ok: true };
+  })()`);
+}
+
+export async function readEvents(conn) {
+  return (await conn.evaluate(`window.__keelPhase2Events || []`)) || [];
+}
+
+export async function clearEvents(conn) {
+  await conn.evaluate(`window.__keelPhase2Events = []`);
+}
+
+// --- UI state / vault setup -------------------------------------------
+
+export async function uiState(conn) {
+  return conn.evaluate(`({
+    home: !!document.querySelector(".home-placeholder"),
+    lock: !!document.querySelector(".lock-screen"),
+    lockInput: !!document.querySelector(".lock-main input"),
+    soft: !!document.querySelector(".lock-main.soft"),
+    failed: !!document.querySelector(".lock-screen") && !document.querySelector(".lock-main input") && !document.querySelector(".lock-main.soft"),
+    lockError: document.querySelector(".lock-error")?.textContent ?? null,
+    body: (document.body?.innerText || "").slice(0, 240)
+  })`);
+}
+
+export async function settleUi(conn, timeoutMs = 60000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const state = await uiState(conn).catch(() => null);
+    if (state?.home || state?.lock) return state;
+    await sleep(200);
+  }
+  return uiState(conn);
+}
+
+export async function uiUnlock(conn) {
+  return conn.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (document.querySelector(".lock-main.soft")) {
+      document.querySelector(".lock-main.soft .ghost")?.click();
+      await wait(300);
+    }
+    const input = document.querySelector(".lock-main input");
+    if (!input) return { ok: false, reason: "no lock input" };
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(input, ${JSON.stringify(TEST_PASSWORD)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(100);
+    const button = document.querySelector(".lock-main button.primary");
+    if (!button) return { ok: false, reason: "no primary button" };
+    button.click();
+    for (let i = 0; i < 300; i++) {
+      if (document.querySelector(".home-placeholder")) return { ok: true };
+      const error = document.querySelector(".lock-error")?.textContent;
+      if (error) return { ok: false, error };
+      await wait(100);
+    }
+    return { ok: false, reason: "unlock timeout" };
+  })()`, 45000);
+}
+
+/** Reload the WebView and wait until the UI settles. */
+export async function reloadPage(conn, timeoutMs = 120000) {
+  try {
+    await conn.send("Page.reload", { ignoreCache: false });
+  } catch {
+    try {
+      await conn.evaluate("location.reload()");
+    } catch {
+      // Navigation can tear down the execution context.
+    }
+  }
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const state = await conn
+      .evaluate(
+        `({ ready: document.readyState, home: !!document.querySelector(".home-placeholder"), lock: !!document.querySelector(".lock-screen") })`,
+      )
+      .catch(() => null);
+    if (state?.ready === "complete" && (state.home || state.lock)) return conn;
+    await sleep(200);
+  }
+  const live = await waitForPage(30000);
+  if (live) return live;
+  throw new Error("page did not reload/settle");
+}
+
+export async function seedVault(conn) {
+  const imported = await invoke(conn, "vault_import", {
+    words: TEST_MNEMONIC.split(" "),
+    password: TEST_PASSWORD,
+  }, 60000);
+  if (!imported?.ok) {
+    throw new Error(`vault_import failed: ${JSON.stringify(imported?.error)}`);
+  }
+  const next = await reloadPage(conn);
+  if (!(await waitForSelector(next, ".home-placeholder", 60000))) {
+    throw new Error("home did not render after seeding a vault");
+  }
+  return { conn: next, imported };
+}
+
+/** Ensure a vault exists and the UI is on Home. Returns the (possibly new) conn. */
+export async function ensureHome(conn) {
+  let state = await settleUi(conn, 60000);
+  if (state?.home) return { conn, state, created: false };
+
+  if (state?.lockInput || state?.soft) {
+    const result = await uiUnlock(conn);
+    if (!result?.ok) {
+      throw new Error(`uiUnlock failed: ${JSON.stringify(result)}`);
+    }
+    state = await uiState(conn);
+    if (!state?.home) throw new Error("unlock succeeded but Home is absent");
+    return { conn, state, created: false };
+  }
+
+  const st = await status(conn);
+  if (st?.ok && st.value?.state === "uninitialized") {
+    const seeded = await seedVault(conn);
+    return { conn: seeded.conn, state: await uiState(seeded.conn), created: true };
+  }
+
+  if (st?.ok && st.value?.state === "locked") {
+    const unlocked = await invoke(conn, "vault_unlock", {
+      password: TEST_PASSWORD,
+    }, 30000);
+    if (!unlocked?.ok || unlocked.value?.state !== "unlocked") {
+      throw new Error(`vault_unlock failed: ${JSON.stringify(unlocked)}`);
+    }
+    const next = await reloadPage(conn);
+    if (!(await waitForSelector(next, ".home-placeholder", 60000))) {
+      throw new Error("Home did not render after direct unlock");
+    }
+    return { conn: next, state: await uiState(next), created: false };
+  }
+
+  throw new Error(`unexpected UI/state: ${JSON.stringify({ state, status: st })}`);
+}
+
+// --- Window / security / screenshots ----------------------------------
+
+export function secureWindowInfo() {
+  let dump = "";
+  try {
+    dump = sh("dumpsys window windows");
+  } catch (error) {
+    return { error: String(error), secure: null, dump: "" };
+  }
+  const lines = dump.split("\n");
+  let inApp = false;
+  let windowLine = "";
+  let secure = false;
+  for (const line of lines) {
+    if (/^\s*Window #\d+ Window\{/.test(line)) {
+      inApp = line.includes(PKG);
+      if (inApp) windowLine = line;
+    }
+    if (
+      inApp &&
+      /FLAG_SECURE|mAttrs=.*0x2000|(?:flags|fl)=0x[0-9a-f]*2000/i.test(line)
+    ) {
+      secure = true;
+    }
+  }
+  return { secure, windowLine, dump };
+}
+
+export function imeInfo() {
+  let dump = "";
+  try {
+    dump = sh("dumpsys input_method");
+  } catch (error) {
+    return { error: String(error), shown: null, dump: "" };
+  }
+  return {
+    shown: /mInputShown=true|mIsInputViewShown=true/.test(dump),
+    dump,
+  };
+}
+
+export function saveScreenshot(dir, name) {
+  const buf = execFileSync(
+    "adb",
+    ["-s", SERIAL, "exec-out", "screencap", "-p"],
+    { maxBuffer: 128 * 1024 * 1024 },
+  );
+  const path = join(dir, name);
+  writeFileSync(path, buf);
+  return path;
+}
+
+/** Decode a PNG with Python stdlib and return mean luminance/black ratio. */
+export function lumaOf(pngPath) {
+  const script = fileURLToPath(new URL("./png_luma.py", import.meta.url));
+  const out = execFileSync("python3", ["-I", script, pngPath], {
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  return JSON.parse(out);
+}
+
+// --- Evidence ----------------------------------------------------------
+
+export function evidenceDir(scenario) {
+  const date = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  const safe = scenario.replaceAll(/[^a-zA-Z0-9._-]/g, "_");
+  const dir = join(EVIDENCE_ROOT, `${date}-${SERIAL}-${safe}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function saveJson(dir, name, value) {
+  const path = join(dir, name);
+  writeFileSync(path, JSON.stringify(value, null, 2));
+  return path;
+}
+
+export function saveText(dir, name, value) {
+  const path = join(dir, name);
+  writeFileSync(path, value);
+  return path;
+}
+
+export function logcatTail(lines = 800) {
+  try {
+    const text = adb("logcat", "-d", "-t", String(lines));
+    // Never persist test credentials, even if some layer echoes command args.
+    return text
+      .replaceAll(TEST_PASSWORD, "[REDACTED]")
+      .replaceAll(TEST_MNEMONIC, "[REDACTED]");
+  } catch (error) {
+    return String(error);
+  }
+}
+
+export function logcatClear() {
+  try {
+    adb("logcat", "-c");
+  } catch {
+    // Best effort.
+  }
+}
+
+/**
+ * Run one scenario with uniform evidence and exit-code handling.
+ * fn receives { dir, summary, step, device }.
+ */
+export async function runScenario(name, fn) {
+  const dir = evidenceDir(name);
+  const device = deviceInfo();
+  const summary = {
+    scenario: name,
+    device,
+    apk: APK,
+    startedAt: new Date().toISOString(),
+    steps: [],
+    ok: false,
+  };
+  const step = (label, expected, actual, pass) => {
+    const ok = typeof pass === "boolean" ? pass : false;
+    summary.steps.push({ label, expected, actual, pass: ok });
+    if (!ok) {
+      throw new Error(
+        `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+      );
+    }
+  };
+  try {
+    await fn({ dir, summary, step, device });
+    summary.ok = true;
+  } catch (error) {
+    summary.error = error?.stack || String(error);
+  } finally {
+    summary.finishedAt = new Date().toISOString();
+    saveJson(dir, "summary.json", summary);
+    saveText(dir, "logcat.txt", logcatTail(800));
+    console.log(
+      JSON.stringify(
+        {
+          scenario: name,
+          ok: summary.ok,
+          dir,
+          steps: summary.steps,
+          error: summary.error || null,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!summary.ok) process.exitCode = 1;
+  }
+  return summary;
+}

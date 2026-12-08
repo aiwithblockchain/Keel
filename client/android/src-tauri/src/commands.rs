@@ -99,3 +99,12 @@ pub async fn push_set_enabled(
 ) -> Result<PushState, CommandError> {
     state.set_push_enabled(enabled).await
 }
+
+/// Debug-only: shifts the lifecycle clock used for resume decisions so a
+/// 1-hour background can be simulated. Never registered in release builds.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn debug_advance_clock(state: State<'_, CoreState>, ms: i64) -> Result<(), CommandError> {
+    state.advance_debug_clock(ms);
+    Ok(())
+}
