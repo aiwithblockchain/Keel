@@ -78,6 +78,13 @@ acquire_lock() {
          [[ "$(cat "$lock_dir/pid" 2>/dev/null)" == "$$" ]]; then
         return 0
       fi
+      # Never leave an unpublishable lock behind: its empty pid would read as
+      # another script's lock until the age threshold expires. A takeover by a
+      # reclaimer has published a different pid, and that lock is not ours.
+      holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+      if [[ -z "$holder" || "$holder" == "$$" ]]; then
+        rm -rf "$lock_dir"
+      fi
       echo "error: could not publish the lock pid in $lock_dir" >&2
       return 1
     fi
