@@ -1,3 +1,4 @@
+mod clock;
 mod commands;
 mod core;
 mod error;
@@ -9,7 +10,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .setup(|app| {
             // Resolve the data directory once. If it cannot be resolved or its
             // directories cannot be created, keep the failure in the state so
@@ -23,7 +24,9 @@ pub fn run() {
                     storage::ensure_secure_dir(&dir)?;
                     Ok(dir)
                 });
-            app.manage(core::CoreState::new(data_dir));
+            let state = crate::core::CoreState::new(data_dir);
+            state.attach_app(app.handle().clone());
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -36,7 +39,59 @@ pub fn run() {
             commands::vault_status,
             commands::vault_unlock,
             commands::vault_lock,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while building tauri application");
+        ]);
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            // Tauri emits iOS suspend/resume window events from the UIApplication
+            // delegate (`applicationWillResignActive` / `applicationWillEnterForeground`).
+            #[cfg(target_os = "ios")]
+            handle_run_event(_app, _event);
+        });
+}
+
+/// Tauri iOS lifecycle seam. Mirror of the Android shell's handler: sampler
+/// failure locks with the background reason instead of mixing clocks.
+#[cfg(target_os = "ios")]
+fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    use keel_contracts::vault::VaultLockReason;
+    use keel_platform::LifecycleSink;
+    use tauri::{Manager, RunEvent, WindowEvent};
+
+    let backgrounded = match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::Suspended,
+            ..
+        } => Some(true),
+        RunEvent::WindowEvent {
+            event: WindowEvent::Resumed,
+            ..
+        } => Some(false),
+        _ => None,
+    };
+    let Some(backgrounded) = backgrounded else {
+        return;
+    };
+    let state = app.state::<crate::core::CoreState>();
+    match state.sample_clock() {
+        Some(clock) => {
+            let lifecycle = if backgrounded {
+                keel_platform::LifecycleEvent::Backgrounded {
+                    monotonic_ms: clock,
+                }
+            } else {
+                keel_platform::LifecycleEvent::Foregrounded {
+                    monotonic_ms: clock,
+                }
+            };
+            state.lifecycle_bridge().on_lifecycle_event(lifecycle);
+        }
+        // Without the sleep-aware clock the timeout cannot be evaluated; fail
+        // closed instead of mixing clocks.
+        None => {
+            let _ = state.lock_now(VaultLockReason::Background);
+        }
+    }
 }

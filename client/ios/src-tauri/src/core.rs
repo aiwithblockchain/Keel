@@ -1,22 +1,38 @@
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
+use keel_contracts::events::{
+    AppLockedPayload, SoftLockedPayload, APP_LOCKED_EVENT, SOFT_LOCKED_EVENT,
+};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest, VaultImportRequest,
-    VaultLockReason, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
-use keel_platform::PlatformError;
+use keel_platform::{
+    evaluate_lock, LifecycleEvent, LifecycleSink, LockAction, PlatformError, DEFAULT_HARD_LOCK_MS,
+    SOFT_LOCK_AFTER_MS,
+};
 use keel_platform_ios::IosPlatform;
 use keel_session::{FileStore, SessionEnv, VaultSession};
+use tauri::Emitter;
 use zeroize::Zeroizing;
 
+use crate::clock::{Clock, PlatformClock};
 use crate::error;
 use crate::session_env::IosSessionEnv;
 use crate::storage::SECURE_DIR;
 
 const KEYSTORE_FILE: &str = "keystore.v1";
+
+/// A persistence failure can leave the session locked without going through
+/// `lock_with_transition`, so the shell has no transition reason to report.
+/// The contract has no persistence-failure variant; this reuses the same
+/// fallback the Android shell uses for unexpected locks.
+const WRITE_FAILURE_LOCK_REASON: VaultLockReason = VaultLockReason::Manual;
 
 /// Mirrors the Android shell: argument errors must win over a missing data
 /// directory, so this runs before `session()`.
@@ -36,17 +52,81 @@ fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The shell links no logger crate; stderr reaches Xcode's console. Callers
+/// must never pass passwords, mnemonics or other secrets.
+fn log_warn(message: &str) {
+    eprintln!("keel: {message}");
+}
+
+/// Where lock-state events go. Production forwards them to the Tauri app;
+/// tests record them without a runtime.
+pub trait EventSink: Send + Sync {
+    fn emit_app_locked(&self, payload: AppLockedPayload);
+    fn emit_soft_locked(&self, payload: SoftLockedPayload);
+    /// Production implementations store the app handle; tests ignore it.
+    fn set_app(&self, _app: tauri::AppHandle) {}
+}
+
+/// Production [`EventSink`]: emits to the WebView once the app is attached.
+pub struct TauriEventSink {
+    app: OnceLock<tauri::AppHandle>,
+}
+
+impl EventSink for TauriEventSink {
+    fn emit_app_locked(&self, payload: AppLockedPayload) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(APP_LOCKED_EVENT, payload);
+        }
+    }
+
+    fn emit_soft_locked(&self, payload: SoftLockedPayload) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(SOFT_LOCKED_EVENT, payload);
+        }
+    }
+
+    fn set_app(&self, app: tauri::AppHandle) {
+        let _ = self.app.set(app);
+    }
+}
+
 /// Shared kernel state owned by the Tauri app.
 struct CoreInner {
     /// Platform primitive shared with [`IosSessionEnv`]; the session uses it
     /// for Keychain deletion during a duress wipe.
     platform: Arc<IosPlatform>,
+    /// Lifecycle clock; iOS samples sleep-inclusive monotonic time.
+    clock: Arc<dyn Clock>,
+    /// Lock-state event sink (the only emitter of `app-locked`/`soft-locked`).
+    events: Arc<dyn EventSink>,
     /// Resolved once at setup. A failure here makes every command fail closed
     /// with `INTERNAL` instead of panicking.
     data_dir: Result<PathBuf, PlatformError>,
     /// Command semantics shared with the other shells; built lazily because
     /// construction needs the data directory.
     session: OnceLock<VaultSession>,
+    /// Timestamp of the first background event in the current interval.
+    background_at_ms: Mutex<Option<u64>>,
+    /// Whether a soft lock is currently announced. Suppresses duplicates.
+    soft_locked: AtomicBool,
+    /// Serializes lock transitions with init's soft-lock re-assert, so a hard
+    /// lock's reset cannot be undone by a stale announcement.
+    lock_ops: Mutex<()>,
+    /// Whether the UI has been told the vault is locked. Suppresses duplicate
+    /// `app-locked` events (for example a write failure after a normal lock),
+    /// and is cleared once the vault is observed unlocked.
+    app_locked_reported: AtomicBool,
+    /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
+    /// production gate stays closed until biometric enrollment (B1) lands.
+    #[cfg(test)]
+    soft_lock_gate_override: AtomicBool,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -57,14 +137,52 @@ pub struct CoreState {
 
 impl CoreState {
     pub fn new(data_dir: Result<PathBuf, PlatformError>) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new());
+        let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
+            app: OnceLock::new(),
+        });
         Self {
             inner: Arc::new(CoreInner {
                 // `IosPlatform` exposes `Default` as its constructor.
                 platform: Arc::new(IosPlatform::default()),
+                clock,
+                events,
                 data_dir,
                 session: OnceLock::new(),
+                background_at_ms: Mutex::new(None),
+                soft_locked: AtomicBool::new(false),
+                lock_ops: Mutex::new(()),
+                app_locked_reported: AtomicBool::new(false),
+                #[cfg(test)]
+                soft_lock_gate_override: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub fn attach_app(&self, app: tauri::AppHandle) {
+        self.inner.events.set_app(app);
+    }
+
+    /// Samples the lifecycle clock; `None` means the platform clock is
+    /// unavailable and resume timing must fail closed.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn sample_clock(&self) -> Option<u64> {
+        self.inner.sample_clock()
+    }
+
+    /// Builds the lifecycle fan-in driven by Tauri's suspend/resume events.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn lifecycle_bridge(&self) -> Arc<dyn LifecycleSink> {
+        Arc::new(LifecycleBridge {
+            inner: Arc::downgrade(&self.inner),
+        })
+    }
+
+    /// Blocking lock used when the lifecycle clock is unavailable, so an
+    /// unmeasurable interval fails closed instead of leaving the vault open.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn lock_now(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
+        self.inner.lock_with_reason(reason)
     }
 
     /// Mirrors Android: blocking work runs off the async runtime.
@@ -102,7 +220,7 @@ impl CoreState {
         request: VaultCommitRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.session()?.commit(request))
+        tauri::async_runtime::spawn_blocking(move || inner.commit(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -112,7 +230,7 @@ impl CoreState {
         request: VaultImportRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.session()?.import(request))
+        tauri::async_runtime::spawn_blocking(move || inner.import(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -146,9 +264,43 @@ impl CoreInner {
     /// Idempotent: the session is a `OnceLock`, so repeated calls (for example
     /// after a WebView reload) reuse it instead of rebuilding it. Argument
     /// errors run first, so bad input wins over missing storage.
+    ///
+    /// After a reload the shell only restores the event-related state: a held
+    /// soft lock is re-announced once. Secure-screen state is B1's concern.
     fn init(&self, locale: &str, app_version: &str) -> Result<CoreInitResponse, CommandError> {
         validate_init(locale, app_version)?;
-        self.session()?.core_init(locale, app_version)
+        let response = self.session()?.core_init(locale, app_version)?;
+        if self.soft_lock_gate() {
+            let _ops = lock(&self.lock_ops);
+            if self.soft_locked.load(Ordering::SeqCst) {
+                self.emit_soft_locked();
+            }
+        }
+        Ok(response)
+    }
+
+    fn sample_clock(&self) -> Option<u64> {
+        self.clock.sample()
+    }
+
+    /// Soft-lock gate. B1 wraps this with the biometric-enabled fact; until
+    /// then it stays closed so the UI is never masked unexpectedly.
+    fn soft_lock_gate(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.soft_lock_gate_override.load(Ordering::SeqCst)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// Test-only gate override, matching the seam production will use.
+    #[cfg(test)]
+    fn set_soft_lock_gate_for_test(&self, enabled: bool) {
+        self.soft_lock_gate_override
+            .store(enabled, Ordering::SeqCst);
     }
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
@@ -156,16 +308,150 @@ impl CoreInner {
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
-        self.session()?.unlock(password)
+        // Share `lock_ops` with init's re-assert and `lock_with_reason`: a
+        // successful unlock starts a fresh interval, so the held soft lock and
+        // the "UI already knows it is locked" marker must be cleared in the
+        // same critical section as the lock transitions are serialized with.
+        // The session call does not take `lock_ops`, so this cannot re-enter.
+        let _ops = lock(&self.lock_ops);
+        let result = self.session()?.unlock(password);
+        if result.is_ok() {
+            self.soft_locked.store(false, Ordering::SeqCst);
+            self.app_locked_reported.store(false, Ordering::SeqCst);
+        }
+        result
     }
 
-    /// Stage A1 does not consume the unlock→lock transition (no event is
-    /// emitted yet), but it still goes through `lock_with_transition` so the
-    /// shared session owns the transition semantics.
-    fn lock_with_reason(&self, _reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
-        self.session()?
-            .lock_with_transition()
-            .map(|(status, _was_unlocked)| status)
+    fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        let result = self.session()?.commit(request);
+        self.note_write_outcome(&result);
+        result
+    }
+
+    fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
+        let result = self.session()?.import(request);
+        self.note_write_outcome(&result);
+        result
+    }
+
+    /// A vault-write failure can leave the session locked. Keep the error for
+    /// the caller, but surface the lock transition to the UI exactly once so it
+    /// does not treat a locked vault as an ordinary failure.
+    fn note_write_outcome<T>(&self, result: &Result<T, CommandError>) {
+        match result {
+            Ok(_) => self.app_locked_reported.store(false, Ordering::SeqCst),
+            Err(_) => self.report_locked_after_write_failure(),
+        }
+    }
+
+    fn report_locked_after_write_failure(&self) {
+        let state = self
+            .session()
+            .and_then(|session| session.status())
+            .map(|status| status.state);
+        match state {
+            Ok(VaultState::Locked) => {
+                if !self.app_locked_reported.swap(true, Ordering::SeqCst) {
+                    self.emit_app_locked(WRITE_FAILURE_LOCK_REASON);
+                }
+            }
+            // Uninitialized or still unlocked: the failure did not lock the
+            // vault, so allow a later report.
+            Ok(_) => self.app_locked_reported.store(false, Ordering::SeqCst),
+            // Cannot confirm the state: emit nothing rather than guess.
+            Err(_) => {}
+        }
+    }
+
+    /// Locks through the shared session and announces the unlock → lock
+    /// transition exactly once. `reason` is preserved so timeout, manual and
+    /// background locks stay distinguishable in the UI.
+    fn lock_with_reason(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
+        let (status, was_unlocked) = {
+            let _ops = lock(&self.lock_ops);
+            let (status, was_unlocked) = self.session()?.lock_with_transition()?;
+            self.soft_locked.store(false, Ordering::SeqCst);
+            (status, was_unlocked)
+        };
+        if was_unlocked {
+            self.emit_app_locked(reason);
+        }
+        // The vault is locked after this call; the UI has now been told (or
+        // already knew), so a later write-failure report must not duplicate it.
+        self.app_locked_reported.store(true, Ordering::SeqCst);
+        Ok(status)
+    }
+
+    /// Hard lock after the maximum interval; soft lock after the shorter one
+    /// when the biometric gate is open. The shared policy owns the thresholds.
+    fn apply_resume(&self, elapsed_ms: u64) {
+        let needs_unlocked = elapsed_ms >= DEFAULT_HARD_LOCK_MS
+            || (elapsed_ms >= SOFT_LOCK_AFTER_MS && self.soft_lock_gate());
+        let unlocked = needs_unlocked && self.is_unlocked();
+        match resume_action(
+            elapsed_ms,
+            self.soft_lock_gate(),
+            unlocked,
+            self.soft_locked.load(Ordering::SeqCst),
+        ) {
+            LockAction::HardLock => {
+                if let Err(error) = self.lock_with_reason(VaultLockReason::Timeout) {
+                    // Never swallow a failed lock silently; log the code only.
+                    log_warn(&format!(
+                        "resume hard lock failed ({:?}); vault may still be unlocked",
+                        error.code
+                    ));
+                }
+            }
+            LockAction::SoftLock => {
+                // The atomic swap keeps concurrent or repeated resumes from
+                // emitting more than one soft-locked event.
+                if !self.soft_locked.swap(true, Ordering::SeqCst) {
+                    self.emit_soft_locked();
+                }
+            }
+            LockAction::None => {}
+        }
+    }
+
+    fn on_backgrounded(&self, now_ms: u64) {
+        // The first background timestamp wins; a second event in the same
+        // interval must not shorten the measured span.
+        let mut at = lock(&self.background_at_ms);
+        if at.is_none() {
+            *at = Some(now_ms);
+        }
+    }
+
+    /// Claims the pending background timestamp and returns the elapsed
+    /// interval. This must run on the lifecycle event thread, before any
+    /// deferred resume task: a fast foreground→background interleave would
+    /// otherwise rewrite the timestamp before it is measured.
+    fn take_background_elapsed(&self, now_ms: u64) -> Option<u64> {
+        let start = lock(&self.background_at_ms).take()?;
+        Some(now_ms.saturating_sub(start))
+    }
+
+    fn on_foregrounded(&self, now_ms: u64) -> Option<u64> {
+        self.take_background_elapsed(now_ms)
+    }
+
+    fn is_unlocked(&self) -> bool {
+        matches!(
+            self.session().and_then(|session| session.status()),
+            Ok(VaultStatus {
+                state: VaultState::Unlocked,
+                ..
+            })
+        )
+    }
+
+    fn emit_app_locked(&self, reason: VaultLockReason) {
+        self.events.emit_app_locked(AppLockedPayload { reason });
+    }
+
+    fn emit_soft_locked(&self) {
+        self.events.emit_soft_locked(SoftLockedPayload {});
     }
 
     fn session(&self) -> Result<&VaultSession, CommandError> {
@@ -182,12 +468,71 @@ impl CoreInner {
     }
 }
 
+/// Thin adapter over the shared lock policy. This is the only place the shell
+/// holds the elapsed/gate/unlocked inputs; thresholds live in `keel-platform`.
+pub fn resume_action(
+    elapsed_ms: u64,
+    soft_enabled: bool,
+    unlocked: bool,
+    already_soft: bool,
+) -> LockAction {
+    evaluate_lock(
+        elapsed_ms,
+        DEFAULT_HARD_LOCK_MS,
+        soft_enabled,
+        unlocked,
+        already_soft,
+    )
+}
+
+/// iOS has no screen-lock lifecycle event; Tauri reports suspend/resume from
+/// `applicationWillResignActive`/`applicationWillEnterForeground`, which cover
+/// the background interval. `ScreenLocked` is still handled here in case a
+/// platform source appears.
+struct LifecycleBridge {
+    inner: Weak<CoreInner>,
+}
+
+impl LifecycleSink for LifecycleBridge {
+    fn on_lifecycle_event(&self, event: LifecycleEvent) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        match event {
+            LifecycleEvent::Backgrounded { monotonic_ms }
+            | LifecycleEvent::ScreenLocked { monotonic_ms } => {
+                inner.on_backgrounded(monotonic_ms);
+            }
+            LifecycleEvent::Foregrounded { monotonic_ms } => {
+                // Claim the timestamp on the event thread so the next
+                // background event cannot overwrite it before it is measured.
+                let Some(elapsed) = inner.on_foregrounded(monotonic_ms) else {
+                    return;
+                };
+                let inner = inner.clone();
+                tauri::async_runtime::spawn_blocking(move || inner.apply_resume(elapsed));
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
     use keel_contracts::error::ErrorCode;
-    use keel_contracts::vault::VaultState;
     use keel_platform::PlatformErrorCode;
+
+    use crate::clock::TestClock;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PASSWORD: &str = "eight8888";
+
+    fn phrase_words() -> Vec<String> {
+        PHRASE.split(' ').map(str::to_owned).collect()
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("keel-ios-core-{name}-{}", std::process::id()));
@@ -196,22 +541,80 @@ mod tests {
         dir
     }
 
-    fn missing_storage() -> Result<PathBuf, PlatformError> {
-        Err(PlatformError::new(PlatformErrorCode::Internal))
+    fn test_core(data_dir: PathBuf) -> CoreInner {
+        test_core_ports(data_dir).0
     }
 
-    fn core_inner(data_dir: Result<PathBuf, PlatformError>) -> CoreInner {
-        CoreInner {
+    fn test_core_ports(data_dir: PathBuf) -> (CoreInner, Arc<TestClock>, Arc<RecordingSink>) {
+        let clock = Arc::new(TestClock::new(0));
+        let events = Arc::new(RecordingSink::default());
+        let inner = CoreInner {
             platform: Arc::new(IosPlatform::default()),
-            data_dir,
+            clock: clock.clone(),
+            events: events.clone(),
+            data_dir: Ok(data_dir),
             session: OnceLock::new(),
+            background_at_ms: Mutex::new(None),
+            soft_locked: AtomicBool::new(false),
+            lock_ops: Mutex::new(()),
+            app_locked_reported: AtomicBool::new(false),
+            soft_lock_gate_override: AtomicBool::new(false),
+        };
+        (inner, clock, events)
+    }
+
+    fn test_core_without_storage() -> CoreInner {
+        let mut inner = test_core(std::env::temp_dir());
+        inner.data_dir = Err(PlatformError::new(PlatformErrorCode::Internal));
+        inner
+    }
+
+    /// Records emissions without a Tauri runtime.
+    #[derive(Default)]
+    struct RecordingSink {
+        app_locked: Mutex<Vec<VaultLockReason>>,
+        soft_locked: AtomicUsize,
+    }
+
+    impl RecordingSink {
+        fn app_locked(&self) -> Vec<VaultLockReason> {
+            lock(&self.app_locked).clone()
         }
+
+        fn soft_locked(&self) -> usize {
+            self.soft_locked.load(Ordering::SeqCst)
+        }
+    }
+
+    impl EventSink for RecordingSink {
+        fn emit_app_locked(&self, payload: AppLockedPayload) {
+            lock(&self.app_locked).push(payload.reason);
+        }
+
+        fn emit_soft_locked(&self, _payload: SoftLockedPayload) {
+            self.soft_locked.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Imports a vault into a core with a steppable clock and a recording
+    /// sink, returning the ports so a test can inspect them.
+    fn imported_core(name: &str) -> (PathBuf, CoreInner, Arc<TestClock>, Arc<RecordingSink>) {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let (inner, clock, events) = test_core_ports(dir.clone());
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+        (dir, inner, clock, events)
     }
 
     #[test]
     fn core_init_is_idempotent_and_keeps_the_same_session() {
         let dir = temp_dir("init-idempotent");
-        let inner = core_inner(Ok(dir.clone()));
+        let inner = test_core(dir.clone());
 
         let first = inner.init("en-US", "0.1.0").unwrap();
         assert!(matches!(first.vault.state, VaultState::Uninitialized));
@@ -232,7 +635,7 @@ mod tests {
     #[test]
     fn init_validates_arguments_through_the_session() {
         let dir = temp_dir("init-arguments");
-        let inner = core_inner(Ok(dir.clone()));
+        let inner = test_core(dir.clone());
         assert_eq!(
             inner.init("", "0.1.0").unwrap_err().code,
             ErrorCode::InvalidInput
@@ -248,7 +651,7 @@ mod tests {
     fn missing_storage_with_bad_arguments_is_invalid_input() {
         // Argument validation runs before `session()`, so a broken data
         // directory cannot mask an input error as INTERNAL.
-        let inner = core_inner(missing_storage());
+        let inner = test_core_without_storage();
         assert_eq!(
             inner.init("", "0.1.0").unwrap_err().code,
             ErrorCode::InvalidInput
@@ -261,12 +664,200 @@ mod tests {
 
     #[test]
     fn commands_fail_closed_without_storage() {
-        let inner = core_inner(missing_storage());
+        let inner = test_core_without_storage();
         assert_eq!(inner.vault_status().unwrap_err().code, ErrorCode::Internal);
         assert_eq!(
             inner.init("en-US", "0.1.0").unwrap_err().code,
             ErrorCode::Internal
         );
         assert_eq!(inner.session().err().unwrap().code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn resume_action_matches_shared_policy() {
+        // (elapsed, gate, unlocked, already_soft, expected) — pins the shell
+        // adapter to the shared policy table.
+        let cases = [
+            (0u64, true, true, false, LockAction::None),
+            (119_999, true, true, false, LockAction::None),
+            (120_000, true, true, false, LockAction::SoftLock),
+            (120_000, false, true, false, LockAction::None),
+            (120_000, true, false, false, LockAction::None),
+            (120_000, true, true, true, LockAction::None),
+            (3_599_999, true, true, false, LockAction::SoftLock),
+            (3_600_000, true, true, false, LockAction::HardLock),
+            (3_600_000, false, true, true, LockAction::HardLock),
+            (3_600_000, false, false, true, LockAction::None),
+            (3_600_001, true, false, true, LockAction::None),
+        ];
+        for (elapsed, gate, unlocked, already_soft, expected) in cases {
+            assert_eq!(
+                resume_action(elapsed, gate, unlocked, already_soft),
+                expected,
+                "elapsed={elapsed} gate={gate} unlocked={unlocked} already_soft={already_soft}"
+            );
+        }
+    }
+
+    #[test]
+    fn hard_lock_emits_once_with_timeout_reason() {
+        let (dir, inner, _clock, events) = imported_core("sink-hard");
+        inner.apply_resume(DEFAULT_HARD_LOCK_MS);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        assert_eq!(events.soft_locked(), 0);
+
+        // Already locked: the shared policy returns None, so no second event.
+        inner.apply_resume(DEFAULT_HARD_LOCK_MS);
+        assert_eq!(events.app_locked().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn soft_lock_respects_gate_and_is_not_repeated() {
+        let (dir, inner, _clock, events) = imported_core("sink-soft-off");
+        inner.set_soft_lock_gate_for_test(false);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, events) = imported_core("sink-soft-on");
+        inner.set_soft_lock_gate_for_test(true);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 1);
+        // The atomic swap keeps a repeated resume from emitting again.
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 1);
+        assert_eq!(events.app_locked().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_lock_wins_over_open_gate_and_soft_lock() {
+        let (dir, inner, _clock, events) = imported_core("sink-hard-gate");
+        inner.set_soft_lock_gate_for_test(true);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 1);
+
+        inner.apply_resume(DEFAULT_HARD_LOCK_MS);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        assert_eq!(events.soft_locked(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_elapsed_is_measured_at_foreground() {
+        // Fast foreground→background interleave: each interval must be claimed
+        // synchronously, so a later background event cannot swallow it.
+        let dir = temp_dir("bg-elapsed");
+        let (inner, clock, _events) = test_core_ports(dir.clone());
+
+        inner.on_backgrounded(clock.now_ms()); // t0
+        clock.advance(30_000); // t1 = t0 + 30s
+        assert_eq!(inner.on_foregrounded(clock.now_ms()), Some(30_000));
+
+        // A second foreground with no fresh background timestamp is not a
+        // resume for lock purposes.
+        assert_eq!(inner.on_foregrounded(clock.now_ms()), None);
+
+        inner.on_backgrounded(clock.now_ms()); // t2 == t1
+        clock.advance(10_000); // t3 = t2 + 10s
+        assert_eq!(inner.on_foregrounded(clock.now_ms()), Some(10_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_resume_before_unlock_emits_soft_once() {
+        let (dir, inner, _clock, events) = imported_core("soft-repeat-before-unlock");
+        inner.set_soft_lock_gate_for_test(true);
+
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+
+        assert_eq!(events.soft_locked(), 1);
+        assert_eq!(events.app_locked().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlock_clears_soft_lock_so_it_can_fire_again() {
+        let (dir, inner, _clock, events) = imported_core("soft-after-unlock");
+        inner.set_soft_lock_gate_for_test(true);
+
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 1);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+
+        inner.unlock(PASSWORD).unwrap();
+        assert!(
+            !inner.soft_locked.load(Ordering::SeqCst),
+            "a successful unlock clears the held soft lock"
+        );
+
+        // A fresh interval after unlocking must announce the soft lock again.
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_reasserts_soft_lock_only_while_held() {
+        let (dir, inner, _clock, events) = imported_core("init-soft-boundary");
+        inner.set_soft_lock_gate_for_test(true);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+
+        // Reload while the soft lock is held: re-announce once.
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked(), 2);
+
+        // After a successful unlock the held soft lock is gone; a reload must
+        // not resurrect it.
+        inner.unlock(PASSWORD).unwrap();
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_lock_emits_once_only_when_unlocked() {
+        let (dir, inner, _clock, events) = imported_core("sink-manual");
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Manual]);
+
+        // Already locked: locking again is idempotent and emits nothing.
+        inner.lock_with_reason(VaultLockReason::Manual).unwrap();
+        assert_eq!(events.app_locked().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_reasserts_a_held_soft_lock_once() {
+        let dir = temp_dir("init-soft-assert");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        inner.set_soft_lock_gate_for_test(true);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked(), 1);
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert_eq!(events.soft_locked(), 2, "each reload announces once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_write_failure_reports_app_locked_once() {
+        let (dir, inner, _clock, events) = imported_core("write-failure-lock");
+        // A failed persist can lock the session without going through
+        // `lock_with_reason`, so the shell has not announced it yet.
+        inner.session().unwrap().lock().unwrap();
+        assert!(events.app_locked().is_empty());
+
+        inner.report_locked_after_write_failure();
+        assert_eq!(events.app_locked(), vec![WRITE_FAILURE_LOCK_REASON]);
+        inner.report_locked_after_write_failure();
+        assert_eq!(events.app_locked().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
