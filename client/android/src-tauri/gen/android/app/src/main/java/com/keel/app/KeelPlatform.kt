@@ -1,14 +1,19 @@
 package com.keel.app
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -60,6 +65,88 @@ object KeelPlatform {
     private var activePrompt: BiometricPrompt? = null
     @Volatile
     private var activeCallbackId: Long = 0
+
+    /** Longest a recreate/restore may swallow back before the user is let out. */
+    private const val BACK_GUARD_TIMEOUT_MS = 5_000L
+    /**
+     * Grace after the page reports loaded. The WebView can finish a cached
+     * page in tens of milliseconds, before React has mounted its own back
+     * handler, so releasing at that instant would leave a gap.
+     */
+    private const val BACK_GUARD_RELEASE_DELAY_MS = 1_500L
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Set while an Activity is being recreated or restored from a saved state.
+     * During that window the WebView is not running yet, so a back press is
+     * swallowed instead of closing the app.
+     */
+    @Volatile
+    private var backGuardActive = false
+
+    /**
+     * Highest-priority dispatcher callback, enabled only while armed.
+     *
+     * Since targetSdk 35 the system routes back through OnBackInvokedDispatcher
+     * instead of onBackPressed, and androidx registers a platform callback only
+     * while at least one dispatcher callback is enabled. A disabled callback
+     * therefore leaves the system on its default path (close the Activity)
+     * outside the boot window.
+     */
+    @Volatile
+    private var backGuardCallback: OnBackPressedCallback? = null
+    private val releaseBackGuardTask = Runnable { disarmBackGuard() }
+    private val backGuardTimeoutTask = Runnable { disarmBackGuard() }
+
+    /** The callback is added by MainActivity after Tauri registers its own. */
+    @JvmStatic
+    fun bindBackCallback(callback: OnBackPressedCallback) {
+        backGuardCallback = callback
+        callback.isEnabled = backGuardActive
+    }
+
+    @JvmStatic
+    fun unbindBackCallback(callback: OnBackPressedCallback) {
+        if (backGuardCallback === callback) backGuardCallback = null
+    }
+
+    /** Starts the boot back guard; a page load or the timeout releases it. */
+    @JvmStatic
+    fun armBackGuard() {
+        backGuardActive = true
+        backGuardCallback?.isEnabled = true
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
+    }
+
+    /** Called from Rust once the page has loaded, or by the timeout. */
+    @JvmStatic
+    fun releaseBackGuard() {
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.postDelayed(releaseBackGuardTask, BACK_GUARD_RELEASE_DELAY_MS)
+        // Anchor the hard timeout at the release request as well: a page that
+        // finishes late must still get the full grace period.
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
+    }
+
+    /** Drops any leftover guard state; used by a fresh (cold) launch. */
+    @JvmStatic
+    fun resetBackGuard() {
+        mainHandler.removeCallbacks(releaseBackGuardTask)
+        mainHandler.removeCallbacks(backGuardTimeoutTask)
+        disarmBackGuard()
+    }
+
+    /** True when the system back press must be swallowed during boot. */
+    @JvmStatic
+    fun consumeBackWhileBooting(): Boolean = backGuardActive
+
+    private fun disarmBackGuard() {
+        backGuardActive = false
+        backGuardCallback?.isEnabled = false
+    }
 
     @JvmStatic
     fun attach(activity: Activity) {
@@ -163,14 +250,41 @@ object KeelPlatform {
     @JvmStatic
     fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
+    /**
+     * Deletes the AndroidKeyStore entry that wraps the MWK. Returns false when
+     * the entry could not be removed, so callers can fail closed instead of
+     * trusting a credential that still exists.
+     */
     @JvmStatic
-    fun deleteKey() {
-        try {
+    fun deleteKey(): Boolean {
+        return try {
             val store = KeyStore.getInstance("AndroidKeyStore")
             store.load(null)
             store.deleteEntry(KEY_ALIAS)
+            !store.containsAlias(KEY_ALIAS)
         } catch (_: Throwable) {
-            // Nothing to delete, or the keystore is unavailable.
+            false
+        }
+    }
+
+    /**
+     * Best-effort clipboard wipe. Clearing may be refused (no focus, another
+     * app owns the clip); the UI treats this as advisory, so failures stay
+     * inside this method.
+     */
+    @JvmStatic
+    fun clearClipboard(context: Context) {
+        try {
+            val manager =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.clearPrimaryClip()
+            } else {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        } catch (_: Throwable) {
+            // Nothing to clear, or the clipboard is unavailable.
         }
     }
 

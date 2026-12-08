@@ -38,6 +38,16 @@ impl AndroidPlatform {
         bridge::elapsed_realtime_ms()
     }
 
+    pub fn clear_clipboard(&self) -> Result<(), PlatformError> {
+        bridge::clear_clipboard()
+    }
+
+    /// Synchronous variant used by security-critical paths that already run on a
+    /// blocking thread.
+    pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
+        bridge::delete_key()
+    }
+
     pub fn dispatch(&self, event: LifecycleEvent) {
         let sink = match self.sink.lock() {
             Ok(slot) => slot.clone(),
@@ -47,6 +57,11 @@ impl AndroidPlatform {
             sink.on_lifecycle_event(event);
         }
     }
+}
+
+/// Lets the Activity accept the system back press again after a reload.
+pub fn release_back_guard() {
+    let _ = bridge::release_back_guard();
 }
 
 #[async_trait]

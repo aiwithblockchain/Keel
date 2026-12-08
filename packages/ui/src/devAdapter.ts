@@ -6,6 +6,8 @@ import type {
   SafeAreaInsets,
 } from "@keel/contracts";
 
+import { createBackRouter } from "./backRouter.ts";
+
 function toKeelPermission(
   permission: NotificationPermission,
 ): KeelNotificationPermission {
@@ -28,7 +30,7 @@ function readNotificationPermission(): KeelNotificationPermission {
 
 export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
-  const backListeners = new Set<() => boolean>();
+  const backRouter = createBackRouter(() => undefined);
   const deepLinkListeners = new Set<(address: string) => void>();
   const insetsListeners = new Set<(insets: SafeAreaInsets) => void>();
 
@@ -49,11 +51,7 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
     if (event.key !== "Escape") {
       return;
     }
-    for (const handler of backListeners) {
-      if (handler()) {
-        return;
-      }
-    }
+    backRouter.dispatch(false);
   };
 
   let appStateAttached = false;
@@ -92,14 +90,14 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
       };
     },
     subscribeBackButton(handler) {
-      backListeners.add(handler);
+      const unsubscribe = backRouter.subscribe(handler);
       if (!backAttached && typeof window !== "undefined") {
         window.addEventListener("keydown", onKeyDown);
         backAttached = true;
       }
       return () => {
-        backListeners.delete(handler);
-        if (backAttached && backListeners.size === 0) {
+        unsubscribe();
+        if (backAttached && backRouter.size === 0) {
           window.removeEventListener("keydown", onKeyDown);
           backAttached = false;
         }
@@ -119,6 +117,16 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
       return () => {
         insetsListeners.delete(listener);
       };
+    },
+    async clearClipboard() {
+      const clipboard = navigator.clipboard;
+      if (clipboard && typeof clipboard.writeText === "function") {
+        try {
+          await clipboard.writeText("");
+        } catch {
+          // Best effort: the browser may refuse scripted clipboard writes.
+        }
+      }
     },
   };
 }

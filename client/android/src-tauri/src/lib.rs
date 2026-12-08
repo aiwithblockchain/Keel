@@ -11,6 +11,13 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_page_load(|_webview, payload| {
+            // The Activity swallows back while a recreate/restore reloads the
+            // WebView; release it once the page is up.
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                platform::release_back_guard();
+            }
+        })
         .setup(|app| {
             let platform = Arc::new(platform::AndroidPlatform::new());
             let state = core::CoreState::new(platform.clone());
@@ -24,6 +31,7 @@ pub fn run() {
             commands::core_init,
             commands::vault_preview_mnemonic,
             commands::vault_cancel_preview,
+            commands::clipboard_clear,
             commands::vault_validate_mnemonic,
             commands::vault_commit,
             commands::vault_import,

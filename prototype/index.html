@@ -2581,7 +2581,7 @@
       case "mnemonic-copy": {
         const phrase = WORDS.join(" ");
         const copied = "Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.";
-        const copyFailed = "Could not copy. Select the words manually.";
+        const copyFailed = "Could not copy. Write the words down manually.";
         if(navigator.clipboard && navigator.clipboard.writeText){
           navigator.clipboard.writeText(phrase).then(function(){ toast(copied); }, function(){ toast(copyFailed); });
         } else {

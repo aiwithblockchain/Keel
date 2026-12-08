@@ -436,7 +436,7 @@ flowchart TD
 
 **其他产品口径**
 
-- **助记词允许复制（2026-12-08 用户确认）**：OB-03 词表下方新增次按钮 **Copy**，位于词表与“I wrote it down”之间；点击把 12 词按顺序以单个空格拼成一行写入剪贴板，并弹非阻断 toast：「Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.」。不遮罩、不打断流程、不改变抄写确认；导入页保持粘贴。平台允许时 60 秒后尝试清空剪贴板（尽力而为，不作为验收阻断项；原型不做定时）。理由：禁止复制无法真正阻止（桌面 Ctrl+A/C、移动端长按选中均可绕开），反而把用户推向截图（相册云同步、留存更久）；App 内存短暂持有私钥不被视为威胁模型重点，因此**不禁截图**。
+- **助记词允许复制（2026-12-08 用户确认）**：OB-03 词表下方新增次按钮 **Copy**，位于词表与“I wrote it down”之间；点击把 12 词按顺序以单个空格拼成一行写入剪贴板，并弹非阻断 toast：「Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.」。不遮罩、不打断流程、不改变抄写确认；导入页保持粘贴。平台允许时 60 秒后尝试清空剪贴板（尽力而为，不作为验收阻断项；原型不做定时）。理由：禁止复制无法真正阻止（桌面 Ctrl+A/C、移动端长按选中均可绕开），反而把用户推向截图（相册云同步、留存更久）；App 内存短暂持有私钥不被视为威胁模型重点，因此不额外新增截图限制；Android 预览期现有 FLAG_SECURE 保留（2026-12-08 补充确认）——复制已是主动备份通道，系统截图会进入相册、云同步与最近任务缩略图，风险更大。
 
 契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`（见 [v3 草案](../contract/v3-draft.md) D11/D12）。
 

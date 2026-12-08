@@ -33,6 +33,14 @@ pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandEr
 }
 
 #[tauri::command]
+pub fn clipboard_clear(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state
+        .platform()
+        .clear_clipboard()
+        .map_err(|_| crate::error::internal())
+}
+
+#[tauri::command]
 pub fn vault_validate_mnemonic(
     state: State<'_, CoreState>,
     words: Vec<String>,

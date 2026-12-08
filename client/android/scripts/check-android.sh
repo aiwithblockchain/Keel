@@ -105,6 +105,131 @@ grep -Eq 'android:roundIcon="@mipmap/ic_launcher_round"' "$MANIFEST" \
   || fail "roundIcon missing"
 ok "backup disabled and round icon declared"
 
+MAIN_ACTIVITY="$APP/src/main/java/com/keel/app/MainActivity.kt"
+PLATFORM_SOURCE="$APP/src/main/java/com/keel/app/KeelPlatform.kt"
+python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+
+def strip_comments(text):
+    """Removes Kotlin comments without touching string or char literals."""
+    out = []
+    i = 0
+    state = "code"
+    quote = ""
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if state == "code":
+            if text.startswith('"""', i):
+                out.append('"""')
+                i += 3
+                state = "raw"
+            elif ch in ("'", '"'):
+                out.append(ch)
+                quote = ch
+                i += 1
+                state = "string"
+            elif ch == "/" and nxt == "/":
+                i += 2
+                state = "line"
+            elif ch == "/" and nxt == "*":
+                i += 2
+                state = "block"
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "line":
+            if ch == "\n":
+                out.append(ch)
+                state = "code"
+            i += 1
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                i += 2
+                state = "code"
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+        elif state == "string":
+            out.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 2
+            else:
+                if ch == quote:
+                    state = "code"
+                i += 1
+        else:  # raw string
+            if text.startswith('"""', i):
+                out.append('"""')
+                i += 3
+                state = "code"
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def fail(message):
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+main = strip_comments(open(sys.argv[1], encoding="utf-8").read())
+platform = strip_comments(open(sys.argv[2], encoding="utf-8").read())
+
+for needle in (
+    "super.onCreate(",
+    "KeelPlatform.armBackGuard()",
+    "KeelPlatform.consumeBackWhileBooting()",
+    "KeelPlatform.bindBackCallback(",
+    # API 35+ routes back through the dispatcher; without this callback the
+    # boot window cannot be covered at all.
+    "onBackPressedDispatcher.addCallback(",
+):
+    if needle not in main:
+        fail(f"MainActivity must contain {needle}")
+
+# The callback only wins over Tauri's because it is registered later: Tauri
+# adds its own callback during super.onCreate, and dispatcher callbacks run in
+# reverse registration order.
+super_at = main.find("super.onCreate(")
+callback_at = main.find("onBackPressedDispatcher.addCallback(")
+if super_at > callback_at:
+    fail("MainActivity must register the back callback after super.onCreate")
+
+for needle in (
+    "fun armBackGuard",
+    "fun releaseBackGuard",
+    "fun resetBackGuard",
+    "callback.isEnabled",
+):
+    if needle not in platform:
+        fail(f"KeelPlatform boot back guard is missing {needle}")
+
+android = "{http://schemas.android.com/apk/res/android}"
+values = set()
+for activity in ET.parse(sys.argv[3]).getroot().iter("activity"):
+    name = activity.get(android + "name") or ""
+    if not name.endswith("MainActivity"):
+        continue
+    values.update(filter(None, (activity.get(android + "configChanges") or "").split("|")))
+if not values:
+    fail("MainActivity has no android:configChanges")
+for flag in ("navigation", "touchscreen", "colorMode"):
+    if flag not in values:
+        fail(f"MainActivity configChanges must include {flag}")
+for flag in ("density", "fontScale"):
+    if flag in values:
+        fail(f"MainActivity configChanges must not include {flag}")
+
+print("OK: boot back guard wired (dispatcher callback, configChanges)")
+PY
+ok "boot back guard wired"
+
 python3 -I - "$APP/src" <<'PY'
 import glob
 import os
