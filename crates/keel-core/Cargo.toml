@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Test-only hooks. Off by default; never enable in a release build.
+test-hooks = []
+
 [dependencies]
 argon2 = "0.5"
 bech32 = "0.11"

@@ -1,5 +1,4 @@
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_core::KeystoreError;
 use keel_platform::{PlatformError, PlatformErrorCode};
 
 pub fn internal() -> CommandError {
@@ -8,26 +7,6 @@ pub fn internal() -> CommandError {
 
 pub fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
-}
-
-pub fn keystore_error(error: KeystoreError) -> CommandError {
-    match error {
-        KeystoreError::InvalidInput | KeystoreError::WeakPassword => invalid_input(),
-        KeystoreError::Locked => CommandError::new(ErrorCode::VaultLocked),
-        // The keystore file is unreadable, tampered with, or from a newer
-        // build; never report this as an uninitialized vault.
-        KeystoreError::Corrupt
-        | KeystoreError::Destroyed
-        | KeystoreError::EncryptFailed
-        | KeystoreError::LegacyKeystore
-        | KeystoreError::RandomUnavailable
-        | KeystoreError::UnsupportedKdf
-        | KeystoreError::UnsupportedVersion(_)
-        | KeystoreError::Mnemonic(_)
-        | KeystoreError::Derive(_)
-        | KeystoreError::DuressSameAsPassword => internal(),
-        _ => internal(),
-    }
 }
 
 #[allow(dead_code)]
@@ -70,26 +49,6 @@ pub fn push_error(error: PlatformError) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn maps_keystore_errors_without_leaking_uninitialized() {
-        assert_eq!(
-            keystore_error(KeystoreError::Locked).code,
-            ErrorCode::VaultLocked
-        );
-        assert_eq!(
-            keystore_error(KeystoreError::Corrupt).code,
-            ErrorCode::Internal
-        );
-        assert_eq!(
-            keystore_error(KeystoreError::Destroyed).code,
-            ErrorCode::Internal
-        );
-        assert_eq!(
-            keystore_error(KeystoreError::WeakPassword).code,
-            ErrorCode::InvalidInput
-        );
-    }
 
     #[test]
     fn maps_biometric_errors() {

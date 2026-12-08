@@ -350,6 +350,20 @@ impl Vault {
         self.keystore.bio.take().map(|bio| bio.blob_ref)
     }
 
+    /// Test-only hook that installs a biometric wrap without an OS keychain.
+    ///
+    /// Compiled only under the `test-hooks` feature. This is not a production
+    /// path: shell code must never call it, and it must never be enabled in a
+    /// release build. It exists so tests can exercise duress cleanup of a real
+    /// biometric blob.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_biometric_blob_for_test(&mut self, blob_ref: &str) {
+        self.keystore.bio = Some(BioWrap {
+            alg: BIO_ALG_OS_KEYCHAIN.to_string(),
+            blob_ref: blob_ref.to_string(),
+        });
+    }
+
     /// Whether the vault currently holds unlocked secrets.
     pub fn is_locked(&self) -> bool {
         self.unlocked.is_none()

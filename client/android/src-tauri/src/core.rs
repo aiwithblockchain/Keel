@@ -1,26 +1,24 @@
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
 use keel_contracts::core::CoreInitResponse;
-use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::error::CommandError;
 use keel_contracts::events::{
     AppLockedPayload, SoftLockedPayload, APP_LOCKED_EVENT, SOFT_LOCKED_EVENT,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
-    BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
-    VaultCommitRequest, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
-    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    BiometricAvailability, MnemonicPreviewResponse, VaultAddressResponse, VaultCommitRequest,
+    VaultImportRequest, VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
-use keel_contracts::CONTRACT_VERSION;
-use keel_core::{KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use keel_platform::{
     BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, PlatformError, PushPermission,
-    PushRegistrar, SecureScreen,
+    PushRegistrar, PushStatus, SecureScreen,
 };
+use keel_session::{BiometricSnapshot, FileStore, SessionEnv, VaultSession};
 use tauri::Emitter;
 use zeroize::Zeroizing;
 
@@ -49,142 +47,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// Verifies the three confirmation words against the previewed array.
-///
-/// The contract does not state the index basis; this shell treats `index` as a
-/// 0-based position in the `vault_preview_mnemonic` word array.
-fn validate_confirmation(
-    words: &[String],
-    confirm: &[MnemonicConfirmation],
-) -> Result<(), CommandError> {
-    if confirm.len() != 3 {
-        return Err(error::invalid_input());
-    }
-    for entry in confirm {
-        let expected = words
-            .get(usize::from(entry.index))
-            .ok_or_else(error::invalid_input)?;
-        if entry.word.trim() != expected {
-            return Err(error::invalid_input());
-        }
-    }
-    Ok(())
-}
-
-fn create_error(error: KeystoreError) -> CommandError {
-    match error {
-        KeystoreError::InvalidInput | KeystoreError::WeakPassword | KeystoreError::Mnemonic(_) => {
-            crate::error::invalid_input()
-        }
-        other => crate::error::keystore_error(other),
-    }
-}
-
-/// Product password floor, taken from the shared core so the two cannot drift.
-fn validate_password(password: &str) -> Result<(), CommandError> {
-    if password.chars().count() < keel_core::keystore::MIN_PASSWORD_CHARS {
-        Err(error::invalid_input())
+fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
+    let locale_ok = !locale.is_empty()
+        && locale.len() <= 35
+        && locale
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    let version_ok = !app_version.is_empty()
+        && app_version.len() <= 64
+        && !app_version.chars().any(char::is_control);
+    if locale_ok && version_ok {
+        Ok(())
     } else {
-        Ok(())
+        Err(error::invalid_input())
     }
-}
-
-/// Writes the keystore atomically and without clobbering an existing file.
-///
-/// The final name is claimed first with `create_new` (which fails atomically
-/// with `AlreadyExists`), then the bytes are written to a 0600 temp file and
-/// renamed over the empty claim. Android app-data SELinux blocks `hard_link`,
-/// so this is the no-clobber publish available there.
-fn persist_keystore(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut claim = std::fs::OpenOptions::new();
-    claim.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        claim.mode(0o600);
-    }
-    let claimed = claim.open(path)?;
-    claimed.sync_all()?;
-    drop(claimed);
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let result = (|| -> std::io::Result<()> {
-        let _ = std::fs::remove_file(&tmp);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)?;
-        if let Some(parent) = path.parent() {
-            // Best effort by design: the data file is fsynced and the rename
-            // is atomic; if the directory fsync fails we keep the commit rather
-            // than report INTERNAL for a file that already carries the bytes.
-            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        // Drop the empty claim so the caller can retry.
-        if std::fs::metadata(path)
-            .map(|meta| meta.len() == 0)
-            .unwrap_or(false)
-        {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    result
-}
-
-/// Removes the keystore file; returns false if it is still on disk afterwards.
-/// A file that cannot be deleted is truncated first so a restart can never
-/// treat it as a valid keystore.
-fn wipe_keystore_file(path: &Path) -> bool {
-    match std::fs::remove_file(path) {
-        Ok(()) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => {
-            let _ = std::fs::write(path, b"");
-            let _ = std::fs::remove_file(path);
-            !path.exists()
-        }
-    }
-}
-
-/// Revokes every credential a duress wipe must destroy: the keystore file and
-/// the OS keychain key. Both are attempted even if the other fails, and the
-/// result is false when either credential could survive.
-fn wipe_duress_credentials(
-    path: &Path,
-    delete_biometric_key: impl FnOnce() -> Result<(), PlatformError>,
-) -> bool {
-    let file_gone = wipe_keystore_file(path);
-    let key_gone = delete_biometric_key().is_ok();
-    file_gone && key_gone
-}
-
-enum LoadedVault {
-    Unloaded,
-    Absent,
-    Ready(Box<Vault>),
 }
 
 struct CoreInner {
     platform: Arc<AndroidPlatform>,
     data_dir: Result<PathBuf, PlatformError>,
     app: OnceLock<tauri::AppHandle>,
-    vault: Mutex<LoadedVault>,
-    /// Words of an in-progress create flow; never persisted or logged.
-    preview: Mutex<Option<Zeroizing<Vec<String>>>>,
+    /// Command semantics shared with the other shells; built lazily because
+    /// construction needs the data directory, which may be unavailable.
+    session: OnceLock<VaultSession>,
+    /// Whether a create-flow preview is live. The words exist only in the
+    /// shared session and the WebView; this tracks the secure-screen reason.
+    preview_active: AtomicBool,
+    /// Serializes the flag change with the session's preview state so a
+    /// background event can never leave a live preview with the flag off.
+    preview_ops: Mutex<()>,
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
@@ -192,14 +83,8 @@ struct CoreInner {
     /// finishing a preview must not release the flag for a locked vault.
     preview_secure: AtomicBool,
     locked_secure: AtomicBool,
-    /// Serializes commit/import so the existence check and publish are atomic.
-    create: Mutex<()>,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
-    /// Set when a duress wipe could not revoke the keystore file or the
-    /// biometric key. Unlock stays closed for this process so a failed wipe
-    /// never falls back to the normal password.
-    wipe_failed: AtomicBool,
     /// Soft lock requires `vault_unlock_biometric`, which is not wired yet;
     /// until it is, firing `soft-locked` would trap the UI behind a gate it
     /// cannot satisfy (D12 stays unimplemented).
@@ -220,15 +105,14 @@ impl CoreState {
                 platform,
                 data_dir,
                 app: OnceLock::new(),
-                vault: Mutex::new(LoadedVault::Unloaded),
-                preview: Mutex::new(None),
+                session: OnceLock::new(),
+                preview_active: AtomicBool::new(false),
+                preview_ops: Mutex::new(()),
                 secure: AtomicBool::new(false),
                 preview_secure: AtomicBool::new(false),
                 locked_secure: AtomicBool::new(false),
-                create: Mutex::new(()),
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
-                wipe_failed: AtomicBool::new(false),
                 soft_lock_enabled: false,
             }),
         }
@@ -270,33 +154,16 @@ impl CoreState {
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || {
-            inner.unlock(&password)?;
-            inner.vault_status()
-        })
-        .await
-        .map_err(|_| error::internal())?
+        tauri::async_runtime::spawn_blocking(move || inner.unlock(&password))
+            .await
+            .map_err(|_| error::internal())?
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
-        if self.inner.keystore_path()?.exists() {
-            return Err(error::invalid_input());
-        }
-        let mnemonic = Mnemonic::generate().map_err(|_| error::internal())?;
-        let phrase = mnemonic.phrase().map_err(|_| error::internal())?;
-        let words: Vec<String> = phrase.split(' ').map(str::to_owned).collect();
-        {
-            // Hold the preview lock across both steps so a concurrent
-            // background event can never leave a stored preview with the
-            // secure flag off.
-            let mut preview = lock(&self.inner.preview);
-            self.inner.engage_preview_secure();
-            *preview = Some(Zeroizing::new(words.clone()));
-        }
-        Ok(MnemonicPreviewResponse { words })
+        self.inner.begin_preview()
     }
 
-    /// Idempotent: clears the stored words (zeroizing them) and drops FLAG_SECURE.
+    /// Idempotent: clears the stored preview entropy and drops FLAG_SECURE.
     pub fn cancel_preview(&self) {
         self.inner.clear_preview();
     }
@@ -314,7 +181,7 @@ impl CoreState {
         request: VaultCommitRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.commit(&request))
+        tauri::async_runtime::spawn_blocking(move || inner.commit(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -324,7 +191,7 @@ impl CoreState {
         request: VaultImportRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.import(&request))
+        tauri::async_runtime::spawn_blocking(move || inner.import(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -356,26 +223,26 @@ impl CoreState {
 
 impl CoreInner {
     fn init(&self, locale: &str, app_version: &str) -> Result<CoreInitResponse, CommandError> {
+        // Argument errors must win over a missing data directory: callers
+        // relied on INVALID_INPUT before the session owned init.
         validate_init(locale, app_version)?;
-        // A crashed create can leave the temp copy or an empty claim behind.
-        if let Ok(path) = self.keystore_path() {
-            let mut tmp = path.as_os_str().to_owned();
-            tmp.push(".tmp");
-            let _ = std::fs::remove_file(PathBuf::from(tmp));
-            if std::fs::metadata(&path)
-                .map(|meta| meta.len() == 0)
-                .unwrap_or(false)
-            {
-                let _ = std::fs::remove_file(&path);
-            }
+        let response = self.session()?.core_init(locale, app_version)?;
+        self.set_locked_secure(matches!(response.vault.state, VaultState::Locked));
+        Ok(response)
+    }
+
+    fn session(&self) -> Result<&VaultSession, CommandError> {
+        if let Some(session) = self.session.get() {
+            return Ok(session);
         }
-        let vault = self.vault_status()?;
-        self.set_locked_secure(matches!(vault.state, VaultState::Locked));
-        Ok(CoreInitResponse {
-            contract_version: CONTRACT_VERSION,
-            vault,
-            push: self.push_state(),
-        })
+        let path = self.keystore_path()?;
+        let env: Arc<dyn SessionEnv> = Arc::new(AndroidSessionEnv {
+            platform: self.platform.clone(),
+        });
+        let _ = self
+            .session
+            .set(VaultSession::new(FileStore::new(path), env));
+        self.session.get().ok_or_else(error::internal)
     }
 
     fn keystore_path(&self) -> Result<PathBuf, CommandError> {
@@ -385,211 +252,73 @@ impl CoreInner {
             .map_err(|_| error::internal())
     }
 
-    fn ensure_loaded(&self, slot: &mut LoadedVault) -> Result<(), CommandError> {
-        if !matches!(slot, LoadedVault::Unloaded) {
-            return Ok(());
-        }
-        let path = self.keystore_path()?;
-        match std::fs::read(&path) {
-            Ok(bytes) if bytes.is_empty() => {
-                // Zero-length file: our create_new claim interrupted by a
-                // crash. It cannot be a valid keystore, so discard it here too
-                // in case core_init has not run yet.
-                let _ = std::fs::remove_file(&path);
-                *slot = LoadedVault::Absent;
-            }
-            Ok(bytes) => {
-                let vault = Vault::from_bytes(&bytes).map_err(error::keystore_error)?;
-                *slot = LoadedVault::Ready(Box::new(vault));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                *slot = LoadedVault::Absent;
-            }
-            Err(_) => return Err(error::internal()),
-        }
-        Ok(())
-    }
-
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
-        let (state, duress_enabled) = {
-            let mut slot = lock(&self.vault);
-            self.ensure_loaded(&mut slot)?;
-            match &*slot {
-                LoadedVault::Absent => (VaultState::Uninitialized, false),
-                LoadedVault::Unloaded => unreachable!("ensure_loaded sets a state"),
-                LoadedVault::Ready(vault) if vault.is_locked() => (VaultState::Locked, false),
-                LoadedVault::Ready(vault) => {
-                    (VaultState::Unlocked, vault.has_duress().unwrap_or(false))
-                }
-            }
-        };
-
-        let (biometric, strong_biometric) = map_biometric(BiometricVault::status(&*self.platform));
-        Ok(VaultStatus {
-            state,
-            biometric,
-            strong_biometric,
-            has_pattern: false,
-            duress_enabled,
-        })
+        self.session()?.status()
     }
 
     fn push_state(&self) -> PushState {
-        let status = PushRegistrar::status(&*self.platform);
-        PushState {
-            enabled: status.enabled,
-            permission: match status.permission {
-                PushPermission::Granted => keel_contracts::push::NotificationPermission::Granted,
-                PushPermission::Denied => keel_contracts::push::NotificationPermission::Denied,
-                PushPermission::Undetermined => {
-                    keel_contracts::push::NotificationPermission::Undetermined
-                }
-                _ => keel_contracts::push::NotificationPermission::Undetermined,
-            },
-            token_available: status.token_available,
-        }
+        map_push_state(PushRegistrar::status(&*self.platform))
     }
 
-    fn commit(&self, request: &VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
-        let _guard = lock(&self.create);
-        let path = self.keystore_path()?;
-        if path.exists() {
-            return Err(error::invalid_input());
-        }
-        let words = {
-            let preview = lock(&self.preview);
-            preview
-                .as_ref()
-                .map(|words| Zeroizing::new(words.to_vec()))
-                .ok_or_else(error::invalid_input)?
-        };
-        validate_confirmation(&words, &request.confirm)?;
-        let phrase = Zeroizing::new(words.join(" "));
-        self.create_and_persist(&phrase, &request.password, &path)
+    fn begin_preview(&self) -> Result<MnemonicPreviewResponse, CommandError> {
+        let _ops = lock(&self.preview_ops);
+        let response = self.session()?.preview_mnemonic()?;
+        self.preview_active.store(true, Ordering::SeqCst);
+        self.engage_preview_secure();
+        Ok(response)
     }
 
-    fn import(&self, request: &VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
-        let _guard = lock(&self.create);
-        let path = self.keystore_path()?;
-        if path.exists() {
-            return Err(error::invalid_input());
-        }
-        if !(12..=24).contains(&request.words.len()) {
-            return Err(error::invalid_input());
-        }
-        let phrase = Zeroizing::new(request.words.join(" "));
-        self.create_and_persist(&phrase, &request.password, &path)
+    fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        let address = self.session()?.commit(request)?;
+        self.finish_preview();
+        Ok(address)
     }
 
-    fn create_and_persist(
-        &self,
-        phrase: &str,
-        password: &str,
-        path: &Path,
-    ) -> Result<VaultAddressResponse, CommandError> {
-        validate_password(password)?;
-        let mnemonic = Mnemonic::parse(phrase).map_err(|_| error::invalid_input())?;
-        // `Vault::create` returns an already-unlocked vault, so no second
-        // Argon2 pass is needed before reading the address.
-        let mut vault = Vault::create(&mnemonic, password).map_err(create_error)?;
-        drop(mnemonic);
-        let address = vault.address().map_err(|_| error::internal())?;
-        let bytes = Zeroizing::new(vault.to_bytes().map_err(create_error)?);
-        match persist_keystore(path, bytes.as_slice()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                vault.wipe();
-                return Err(error::invalid_input());
-            }
-            Err(_) => {
-                vault.wipe();
-                return Err(error::internal());
-            }
-        }
-        *lock(&self.vault) = LoadedVault::Ready(Box::new(vault));
-        self.set_locked_secure(false);
-        self.clear_preview();
-        Ok(VaultAddressResponse { address })
+    fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
+        let address = self.session()?.import(request)?;
+        self.finish_preview();
+        Ok(address)
     }
 
-    fn unlock(&self, password: &str) -> Result<(), CommandError> {
-        if self.wipe_failed.load(Ordering::SeqCst) {
-            return Err(error::internal());
-        }
-        let path = self.keystore_path()?;
-        let outcome = {
-            let mut slot = lock(&self.vault);
-            self.ensure_loaded(&mut slot)?;
-            match &mut *slot {
-                LoadedVault::Absent => {
-                    return Err(CommandError::new(ErrorCode::VaultUninitialized));
-                }
-                LoadedVault::Unloaded => unreachable!("ensure_loaded sets a state"),
-                LoadedVault::Ready(vault) => {
-                    // Always verify, even if the vault is still unlocked in
-                    // memory: a failed lock must not turn any password into a
-                    // way back in.
-                    vault.unlock(password).map_err(error::keystore_error)?
-                }
-            }
-        };
-
-        match outcome {
-            UnlockOutcome::Unlocked => {
+    fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        match self.session()?.unlock(password) {
+            Ok(status) => {
                 self.soft_locked.store(false, Ordering::SeqCst);
-                self.set_locked_secure(false);
-                Ok(())
+                self.set_locked_secure(matches!(status.state, VaultState::Locked));
+                Ok(status)
             }
-            UnlockOutcome::InvalidPassword => {
-                // A failed unlock leaves the vault locked; keep FLAG_SECURE in
-                // step even when the hard lock was entered via the soft path.
-                self.set_locked_secure(true);
-                Err(CommandError::new(ErrorCode::AuthFailed))
-            }
-            UnlockOutcome::Duress => {
-                {
-                    let mut slot = lock(&self.vault);
-                    if let LoadedVault::Ready(vault) = &mut *slot {
-                        vault.wipe();
-                    }
-                    *slot = LoadedVault::Absent;
-                }
-                self.clear_preview();
-                self.set_locked_secure(false);
-                if !wipe_duress_credentials(&path, || self.platform.delete_biometric_key()) {
-                    // Fail closed: a wipe that leaves a loadable keystore or a
-                    // usable biometric key behind must never fall back to the
-                    // normal password.
-                    self.wipe_failed.store(true, Ordering::SeqCst);
-                    return Err(error::internal());
-                }
-                // Docs ask for the normal unlocked UI (with a decoy vault); no
-                // decoy exists yet, so degrade to what a wrong password already
-                // returns — still indistinguishable to the user.
-                Err(CommandError::new(ErrorCode::AuthFailed))
+            Err(error) => {
+                self.reconcile_secure();
+                Err(error)
             }
         }
+    }
+
+    /// Brings FLAG_SECURE in line with the vault after a failed unlock. A
+    /// wrong password leaves it locked; a duress wipe leaves it absent. If the
+    /// state cannot be read, keep the flag on rather than fail open.
+    fn reconcile_secure(&self) {
+        let locked = match self.session().and_then(|session| session.status()) {
+            Ok(status) => matches!(status.state, VaultState::Locked),
+            Err(_) => true,
+        };
+        self.set_locked_secure(locked);
     }
 
     fn lock_with_reason(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
         self.clear_preview();
-        let was_unlocked = {
-            let mut slot = lock(&self.vault);
-            self.ensure_loaded(&mut slot)?;
-            match &mut *slot {
-                LoadedVault::Ready(vault) => {
-                    let was_unlocked = !vault.is_locked();
-                    vault.lock();
-                    was_unlocked
-                }
-                _ => false,
-            }
-        };
+        let was_unlocked = matches!(
+            self.session().and_then(|session| session.status()),
+            Ok(VaultStatus {
+                state: VaultState::Unlocked,
+                ..
+            })
+        );
+        let status = self.session()?.lock()?;
         self.soft_locked.store(false, Ordering::SeqCst);
         if was_unlocked {
             self.emit_app_locked(reason);
         }
-        let status = self.vault_status()?;
         self.set_locked_secure(matches!(status.state, VaultState::Locked));
         Ok(status)
     }
@@ -607,15 +336,18 @@ impl CoreInner {
     }
 
     fn is_unlocked(&self) -> bool {
-        let mut slot = lock(&self.vault);
-        if self.ensure_loaded(&mut slot).is_err() {
-            return false;
-        }
-        matches!(&*slot, LoadedVault::Ready(vault) if !vault.is_locked())
+        matches!(
+            self.session().and_then(|session| session.status()),
+            Ok(VaultStatus {
+                state: VaultState::Unlocked,
+                ..
+            })
+        )
     }
 
-    /// Mirrors the shared session's classification: user mistakes are a
-    /// `reason`, never a command error, and the words are never echoed.
+    /// User mistakes come back as a `reason`, never a command error, and the
+    /// words are never echoed. This path stays off the session so a missing
+    /// data directory cannot turn a normal check into INTERNAL.
     fn validate_mnemonic(
         &self,
         request: &VaultValidateMnemonicRequest,
@@ -656,28 +388,45 @@ impl CoreInner {
         }
     }
 
-    /// Drops any previewed words and, if this core engaged it, secure-screen
+    /// Drops the preview entropy and, if this core engaged it, secure-screen
     /// mode. Called on cancel, successful create/import, lock, and duress wipe.
     fn clear_preview(&self) {
-        let mut preview = lock(&self.preview);
-        *preview = None;
+        let _ops = lock(&self.preview_ops);
+        if let Ok(session) = self.session() {
+            session.cancel_preview();
+        }
+        self.preview_active.store(false, Ordering::SeqCst);
         self.release_preview_secure();
     }
 
-    /// Drops the words but leaves FLAG_SECURE up. Used while backgrounded so a
-    /// recents snapshot cannot land in the window where the flag is already
-    /// off but the DOM still renders the words.
-    fn clear_preview_words(&self) {
-        *lock(&self.preview) = None;
+    /// Drops the preview entropy but leaves FLAG_SECURE up. Used while
+    /// backgrounded so a recents snapshot cannot land in the window where the
+    /// flag is already off but the DOM still renders the words.
+    fn drop_preview_entropy(&self) {
+        let _ops = lock(&self.preview_ops);
+        if self.preview_active.swap(false, Ordering::SeqCst) {
+            if let Ok(session) = self.session() {
+                session.cancel_preview();
+            }
+        }
     }
 
     /// Called on foreground: leaves secure-screen mode only once the preview
     /// is confirmed clear.
     fn release_secure_if_idle(&self) {
-        let preview = lock(&self.preview);
-        if preview.is_none() {
+        let _ops = lock(&self.preview_ops);
+        if !self.preview_active.load(Ordering::SeqCst) {
             self.release_preview_secure();
         }
+    }
+
+    /// After a successful commit/import the session has already dropped its
+    /// preview; only the shell-side flag and secure-screen reasons remain.
+    fn finish_preview(&self) {
+        let _ops = lock(&self.preview_ops);
+        self.preview_active.store(false, Ordering::SeqCst);
+        self.set_locked_secure(false);
+        self.release_preview_secure();
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
@@ -708,7 +457,7 @@ impl LifecycleSink for LifecycleBridge {
             | LifecycleEvent::ScreenLocked { monotonic_ms } => {
                 // A recents snapshot could otherwise capture the words. The
                 // secure flag stays up until we are foregrounded again.
-                inner.clear_preview_words();
+                inner.drop_preview_entropy();
                 let mut background_at = lock(&inner.background_at_ms);
                 if background_at.is_none() {
                     *background_at = Some(monotonic_ms);
@@ -731,6 +480,47 @@ impl LifecycleSink for LifecycleBridge {
     }
 }
 
+fn map_push_state(status: PushStatus) -> PushState {
+    PushState {
+        enabled: status.enabled,
+        permission: match status.permission {
+            PushPermission::Granted => keel_contracts::push::NotificationPermission::Granted,
+            PushPermission::Denied => keel_contracts::push::NotificationPermission::Denied,
+            PushPermission::Undetermined => {
+                keel_contracts::push::NotificationPermission::Undetermined
+            }
+            _ => keel_contracts::push::NotificationPermission::Undetermined,
+        },
+        token_available: status.token_available,
+    }
+}
+
+/// Platform facts the shared session asks for, taken from the same calls the
+/// shell's own status path uses.
+struct AndroidSessionEnv {
+    platform: Arc<AndroidPlatform>,
+}
+
+impl SessionEnv for AndroidSessionEnv {
+    fn biometric(&self) -> BiometricSnapshot {
+        let (availability, strong) = map_biometric(BiometricVault::status(&*self.platform));
+        BiometricSnapshot {
+            availability,
+            strong,
+        }
+    }
+
+    fn push_state(&self) -> PushState {
+        map_push_state(PushRegistrar::status(&*self.platform))
+    }
+
+    fn delete_biometric(&self, _blob_ref: &str) -> bool {
+        // Android keeps a single keystore alias, so the reference is not
+        // addressable; an absent alias still counts as deleted.
+        self.platform.delete_biometric_key().is_ok()
+    }
+}
+
 fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
     match status {
         BioStatus::Unsupported => (BiometricAvailability::Unsupported, false),
@@ -740,25 +530,12 @@ fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
     }
 }
 
-fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
-    let locale_ok = !locale.is_empty()
-        && locale.len() <= 35
-        && locale
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    let version_ok = !app_version.is_empty()
-        && app_version.len() <= 64
-        && !app_version.chars().any(char::is_control);
-    if locale_ok && version_ok {
-        Ok(())
-    } else {
-        Err(error::invalid_input())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keel_contracts::error::ErrorCode;
+    use keel_contracts::CONTRACT_VERSION;
+    use keel_core::{Mnemonic, Vault};
 
     fn elapsed_after(minutes: u64) -> u64 {
         minutes * 60 * 1000
@@ -794,15 +571,6 @@ mod tests {
         assert!(second >= first);
     }
 
-    #[test]
-    fn wipe_removes_keystore_file_and_tolerates_missing() {
-        let path = std::env::temp_dir().join(format!("keel-wipe-test-{}.tmp", std::process::id()));
-        std::fs::write(&path, b"keystore").unwrap();
-        assert!(wipe_keystore_file(&path));
-        assert!(!path.exists());
-        assert!(wipe_keystore_file(&path));
-    }
-
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("keel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -810,194 +578,208 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn duress_wipe_deletes_biometric_key() {
-        let dir = temp_dir("duress-key");
-        let path = dir.join(KEYSTORE_FILE);
-        std::fs::write(&path, b"keystore").unwrap();
-        let mut calls = 0;
-        assert!(wipe_duress_credentials(&path, || {
-            calls += 1;
-            Ok(())
-        }));
-        assert_eq!(calls, 1);
-        assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn duress_wipe_fails_closed_when_key_deletion_fails() {
-        use keel_platform::PlatformErrorCode;
-
-        let dir = temp_dir("duress-key-fail");
-        let path = dir.join(KEYSTORE_FILE);
-        std::fs::write(&path, b"keystore").unwrap();
-        assert!(!wipe_duress_credentials(&path, || {
-            Err(PlatformError::new(PlatformErrorCode::Internal))
-        }));
-        assert!(!path.exists(), "the file must still be wiped");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn duress_wipe_still_revokes_key_when_file_wipe_fails() {
-        let dir = temp_dir("duress-file-fail");
-        let mut calls = 0;
-        assert!(!wipe_duress_credentials(&dir, || {
-            calls += 1;
-            Ok(())
-        }));
-        assert_eq!(calls, 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     fn test_core(data_dir: PathBuf) -> CoreInner {
         CoreInner {
             platform: Arc::new(AndroidPlatform::new()),
             data_dir: Ok(data_dir),
             app: OnceLock::new(),
-            vault: Mutex::new(LoadedVault::Unloaded),
-            preview: Mutex::new(None),
+            session: OnceLock::new(),
+            preview_active: AtomicBool::new(false),
+            preview_ops: Mutex::new(()),
             secure: AtomicBool::new(false),
             preview_secure: AtomicBool::new(false),
             locked_secure: AtomicBool::new(false),
-            create: Mutex::new(()),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
-            wipe_failed: AtomicBool::new(false),
             soft_lock_enabled: false,
         }
     }
 
+    fn test_core_without_storage() -> CoreInner {
+        let mut inner = test_core(std::env::temp_dir());
+        inner.data_dir = Err(PlatformError::new(
+            keel_platform::PlatformErrorCode::Internal,
+        ));
+        inner
+    }
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PASSWORD: &str = "eight8888";
+
+    fn phrase_words() -> Vec<String> {
+        PHRASE.split(' ').map(str::to_owned).collect()
+    }
+
     #[test]
-    fn duress_unlock_fails_closed_when_the_key_cannot_be_deleted() {
-        const PASSWORD: &str = "password123";
+    fn init_reports_uninitialized_and_clears_crash_leftovers() {
+        let dir = temp_dir("core-init");
+        let path = dir.join(KEYSTORE_FILE);
+        std::fs::write(&path, b"").unwrap();
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, b"partial").unwrap();
+
+        let inner = test_core(dir.clone());
+        let response = inner.init("en-US", "0.1.0").unwrap();
+
+        assert!(matches!(response.vault.state, VaultState::Uninitialized));
+        assert_eq!(response.contract_version, CONTRACT_VERSION);
+        assert!(!response.push.enabled);
+        assert!(!path.exists(), "the empty claim must be removed");
+        assert!(!tmp.exists(), "the temp file must be removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_after_import_is_not_uninitialized() {
+        let dir = temp_dir("init-after-import");
+        let inner = test_core(dir.clone());
+        assert_eq!(
+            inner.init("en-US", "0.1.0").unwrap().vault.state,
+            VaultState::Uninitialized
+        );
+
+        let address = inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+        assert!(!address.address.is_empty());
+
+        // A second init (Activity recreate reloads the WebView) must see the
+        // vault the session just created, not a cached absent state.
+        assert_eq!(
+            inner.init("en-US", "0.1.0").unwrap().vault.state,
+            VaultState::Unlocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_rejects_bad_arguments_before_storage() {
+        let inner = test_core_without_storage();
+        assert_eq!(
+            inner.init("", "0.1.0").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            inner.init("en-US", "").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn validate_mnemonic_needs_no_storage() {
+        let inner = test_core_without_storage();
+        let response = inner
+            .validate_mnemonic(&VaultValidateMnemonicRequest {
+                words: vec!["abandon".to_string(); 11],
+            })
+            .unwrap();
+        assert_eq!(
+            response.reason,
+            keel_contracts::vault::MnemonicValidationReason::WordCount
+        );
+    }
+
+    #[test]
+    fn preview_then_commit_creates_vault() {
+        let dir = temp_dir("commit");
+        let inner = test_core(dir.clone());
+        let preview = inner.begin_preview().unwrap();
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+
+        let confirm = [0u8, 1, 2]
+            .into_iter()
+            .map(|index| keel_contracts::vault::MnemonicConfirmation {
+                index,
+                word: preview.words[usize::from(index)].clone(),
+            })
+            .collect();
+        let address = inner
+            .commit(VaultCommitRequest {
+                confirm,
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+
+        assert!(!address.address.is_empty());
+        assert!(!inner.preview_active.load(Ordering::SeqCst));
+        assert_eq!(inner.vault_status().unwrap().state, VaultState::Unlocked);
+        // The device path that used to regress: a WebView reload after an
+        // Activity recreate calls init again.
+        assert_eq!(
+            inner.init("en-US", "0.1.0").unwrap().vault.state,
+            VaultState::Unlocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_env_maps_platform_facts_without_faking_them() {
+        let env = AndroidSessionEnv {
+            platform: Arc::new(AndroidPlatform::new()),
+        };
+        assert_eq!(
+            env.biometric(),
+            BiometricSnapshot {
+                availability: BiometricAvailability::Unsupported,
+                strong: false,
+            }
+        );
+        assert!(!env.push_state().enabled);
+        // The host stub has no keychain, so deletion must report failure
+        // rather than a false success.
+        assert!(!env.delete_biometric("ignored"));
+
+        // Pin the mapping helpers the env relies on, not just the stub values.
+        assert_eq!(
+            map_biometric(BioStatus::Available { strong: true }),
+            (BiometricAvailability::Available, true)
+        );
+        assert_eq!(
+            map_biometric(BioStatus::NotEnrolled),
+            (BiometricAvailability::NotEnrolled, false)
+        );
+        let denied = map_push_state(PushStatus {
+            enabled: true,
+            permission: PushPermission::Denied,
+            token_available: false,
+        });
+        assert!(denied.enabled);
+        assert_eq!(
+            denied.permission,
+            keel_contracts::push::NotificationPermission::Denied
+        );
+    }
+
+    #[test]
+    fn duress_unlock_wipes_and_blocks_password_reentry() {
         const DURESS: &str = "duress12345";
         let dir = temp_dir("duress-unlock");
-        let mnemonic = Mnemonic::parse(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-        )
-        .unwrap();
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
         let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
         assert!(vault.enable_duress(PASSWORD, DURESS).unwrap().is_none());
-        let bytes = vault.to_bytes().unwrap();
-        std::fs::write(dir.join(KEYSTORE_FILE), &bytes).unwrap();
+        std::fs::write(dir.join(KEYSTORE_FILE), vault.to_bytes().unwrap()).unwrap();
 
-        // The host platform cannot touch AndroidKeyStore, which is exactly the
-        // failure the duress path must treat as a failed wipe.
         let inner = test_core(dir.clone());
-        let failure = inner.unlock(DURESS).expect_err("key deletion must fail");
-        assert_eq!(failure.code, ErrorCode::Internal);
-        assert!(inner.wipe_failed.load(Ordering::SeqCst));
+        // A duress password is indistinguishable from a wrong one.
+        assert_eq!(
+            inner.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
         assert!(!dir.join(KEYSTORE_FILE).exists());
-        // The normal password must not reopen anything after the wipe.
+        // No credential survives the wipe: the normal password cannot reopen.
         assert_eq!(
             inner.unlock(PASSWORD).unwrap_err().code,
-            ErrorCode::Internal
+            ErrorCode::VaultUninitialized
+        );
+        assert_eq!(
+            inner.vault_status().unwrap().state,
+            VaultState::Uninitialized
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn confirmation_requires_three_exact_zero_based_words() {
-        let words: Vec<String> = ["abandon", "about", "zoo"]
-            .iter()
-            .map(|word| word.to_string())
-            .collect();
-        let valid = [
-            MnemonicConfirmation {
-                index: 0,
-                word: " abandon ".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 2,
-                word: "zoo".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 1,
-                word: "about".to_string(),
-            },
-        ];
-        assert!(validate_confirmation(&words, &valid).is_ok());
-        assert!(validate_confirmation(&words, &valid[..2]).is_err());
-
-        let wrong_case = [
-            MnemonicConfirmation {
-                index: 2,
-                word: "Zoo".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 0,
-                word: "abandon".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 1,
-                word: "about".to_string(),
-            },
-        ];
-        assert!(validate_confirmation(&words, &wrong_case).is_err());
-
-        let out_of_range = [
-            MnemonicConfirmation {
-                index: 3,
-                word: "abandon".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 0,
-                word: "abandon".to_string(),
-            },
-            MnemonicConfirmation {
-                index: 1,
-                word: "about".to_string(),
-            },
-        ];
-        assert!(validate_confirmation(&words, &out_of_range).is_err());
-    }
-
-    #[test]
-    fn create_errors_map_to_invalid_input() {
-        use keel_core::MnemonicError;
-        assert_eq!(
-            create_error(KeystoreError::WeakPassword).code,
-            ErrorCode::InvalidInput
-        );
-        assert_eq!(
-            create_error(KeystoreError::Mnemonic(MnemonicError::UnknownWord)).code,
-            ErrorCode::InvalidInput
-        );
-        assert_eq!(
-            create_error(KeystoreError::RandomUnavailable).code,
-            ErrorCode::Internal
-        );
-    }
-
-    #[test]
-    fn persist_publishes_once_with_owner_only_mode() {
-        let dir = std::env::temp_dir().join(format!("keel-persist-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("keystore.v1");
-        persist_keystore(&path, b"first").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert!(!dir.join("keystore.v1.tmp").exists());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        let clobber = persist_keystore(&path, b"second").unwrap_err();
-        assert_eq!(clobber.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert!(!dir.join("keystore.v1.tmp").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn password_floor_is_eight_characters() {
-        assert!(validate_password("1234567").is_err());
-        assert!(validate_password("12345678").is_ok());
-        assert!(validate_password("123456789").is_ok());
     }
 }

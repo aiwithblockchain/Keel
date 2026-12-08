@@ -382,7 +382,12 @@ impl VaultSession {
         if !matches!(slot, Loaded::Unloaded) {
             return Ok(());
         }
-        match self.store.load().map_err(|_| internal())? {
+        match self.store.load().map_err(|error| match error {
+            // An oversized file is a bad input, not a storage fault; shells
+            // report it as INVALID_INPUT rather than INTERNAL.
+            StoreError::TooLarge => invalid_input(),
+            _ => internal(),
+        })? {
             Some(bytes) => {
                 let bytes = Zeroizing::new(bytes);
                 let vault = Vault::from_bytes(&bytes).map_err(map_keystore)?;
@@ -463,8 +468,11 @@ fn map_keystore(error: KeystoreError) -> CommandError {
     match error {
         KeystoreError::InvalidInput
         | KeystoreError::WeakPassword
-        | KeystoreError::Mnemonic(_)
         | KeystoreError::DuressSameAsPassword => invalid_input(),
+        // The payload authenticated but the recovered entropy is invalid; this
+        // comes from Vault::unlock in keel-core's keystore, and older shells
+        // always reported it as INTERNAL.
+        KeystoreError::Mnemonic(_) => internal(),
         KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
         KeystoreError::Locked => CommandError::new(ErrorCode::VaultLocked),
         _ => internal(),
@@ -474,9 +482,11 @@ fn map_keystore(error: KeystoreError) -> CommandError {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     use keel_contracts::push::NotificationPermission;
     use keel_contracts::vault::MnemonicValidationReason;
+    use keel_core::MnemonicError;
     use keel_core::keystore::MAX_KEYSTORE_BYTES;
 
     use super::*;
@@ -522,6 +532,30 @@ mod tests {
 
         fn delete_biometric(&self, _blob_ref: &str) -> bool {
             false
+        }
+    }
+
+    /// Records each blob reference passed to [`SessionEnv::delete_biometric`].
+    struct RecordingEnv {
+        calls: Mutex<Vec<String>>,
+        delete_ok: bool,
+    }
+
+    impl SessionEnv for RecordingEnv {
+        fn biometric(&self) -> BiometricSnapshot {
+            Env.biometric()
+        }
+
+        fn push_state(&self) -> PushState {
+            Env.push_state()
+        }
+
+        fn delete_biometric(&self, blob_ref: &str) -> bool {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(blob_ref.to_string());
+            self.delete_ok
         }
     }
 
@@ -758,6 +792,18 @@ mod tests {
     }
 
     #[test]
+    fn oversized_keystore_reports_invalid_input_not_internal() {
+        let dir = TestDir::new("oversized-status");
+        let session = open_session(&dir);
+        std::fs::write(
+            dir.path().join("keystore.v1"),
+            vec![0u8; MAX_KEYSTORE_BYTES + 1],
+        )
+        .expect("write");
+        assert_eq!(session.status().unwrap_err().code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
     fn file_store_rejects_oversized_files_and_wipes_temp_siblings() {
         let dir = TestDir::new("store");
         let store = FileStore::new(dir.path().join("keystore.v1"));
@@ -953,6 +999,85 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duress_unlock_deletes_biometric_blob() {
+        let dir = TestDir::new("duress-bio-blob");
+        let path = dir.path().join("keystore.v1");
+
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        assert!(
+            vault
+                .enable_duress(PASSWORD, DURESS)
+                .expect("enable")
+                .is_none()
+        );
+        vault.set_biometric_blob_for_test("bio-ref");
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let env = Arc::new(RecordingEnv {
+            calls: Mutex::new(Vec::new()),
+            delete_ok: true,
+        });
+        let session = VaultSession::new(FileStore::new(path.clone()), env.clone());
+
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            *env.calls.lock().expect("calls"),
+            vec!["bio-ref".to_string()]
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn duress_wipe_failure_still_revokes_key_and_blocks_unlock() {
+        let dir = TestDir::new("duress-bio-wipe-fail");
+        let path = dir.path().join("keystore.v1");
+
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        assert!(
+            vault
+                .enable_duress(PASSWORD, DURESS)
+                .expect("enable")
+                .is_none()
+        );
+        vault.set_biometric_blob_for_test("bio-ref");
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let env = Arc::new(RecordingEnv {
+            calls: Mutex::new(Vec::new()),
+            delete_ok: true,
+        });
+        let session = VaultSession::new(FileStore::new(path.clone()), env.clone());
+
+        // Load the vault into memory before making the store un-wipable, so the
+        // duress path reaches the wipe branch instead of failing at load.
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::create_dir(&path).expect("dir");
+
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            *env.calls.lock().expect("calls"),
+            vec!["bio-ref".to_string()]
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+    }
+
     fn validate(session: &VaultSession, words: Vec<String>) -> MnemonicValidationReason {
         session
             .validate_mnemonic(VaultValidateMnemonicRequest { words })
@@ -1070,5 +1195,164 @@ mod tests {
             VaultState::Uninitialized
         );
         assert!(!dir.path().join("keystore.v1").exists());
+    }
+
+    #[test]
+    fn keystore_errors_map_to_command_codes() {
+        assert_eq!(
+            map_keystore(KeystoreError::WeakPassword).code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::Mnemonic(MnemonicError::UnknownWord)).code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::WrongPassword).code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::DuressSameAsPassword).code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::Locked).code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::Corrupt).code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            map_keystore(KeystoreError::Destroyed).code,
+            ErrorCode::Internal
+        );
+    }
+
+    #[test]
+    fn corrupt_keystore_reports_internal_not_uninitialized() {
+        let dir = TestDir::new("corrupt");
+        let session = open_session(&dir);
+        std::fs::write(dir.path().join("keystore.v1"), b"not a keystore").expect("write");
+
+        let error = session.status().expect_err("corrupt file must not load");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_ne!(error.code, ErrorCode::VaultUninitialized);
+    }
+
+    #[test]
+    fn validate_confirmation_trims_rejects_case_and_out_of_bounds_index() {
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let phrase = mnemonic.phrase().expect("phrase");
+        let words: Vec<&str> = phrase.split(' ').collect();
+        assert_eq!(words.len(), 12);
+
+        let trimmed = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: format!("  {} ", words[0]),
+            },
+            MnemonicConfirmation {
+                index: 1,
+                word: words[1].to_string(),
+            },
+            MnemonicConfirmation {
+                index: 2,
+                word: words[2].to_string(),
+            },
+        ];
+        validate_confirmation(&mnemonic, &trimmed).expect("surrounding spaces are trimmed");
+
+        let mut capitalized = words[0].to_string();
+        capitalized.replace_range(..1, &words[0][..1].to_ascii_uppercase());
+        let upper = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: capitalized,
+            },
+            MnemonicConfirmation {
+                index: 1,
+                word: words[1].to_string(),
+            },
+            MnemonicConfirmation {
+                index: 2,
+                word: words[2].to_string(),
+            },
+        ];
+        assert_eq!(
+            validate_confirmation(&mnemonic, &upper).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+
+        // A 12-word phrase only has indices 0..=11; anything above is out of bounds.
+        for index in [12, u8::MAX] {
+            let out_of_bounds = vec![
+                MnemonicConfirmation {
+                    index: 0,
+                    word: words[0].to_string(),
+                },
+                MnemonicConfirmation {
+                    index: 1,
+                    word: words[1].to_string(),
+                },
+                MnemonicConfirmation {
+                    index,
+                    word: words[0].to_string(),
+                },
+            ];
+            assert_eq!(
+                validate_confirmation(&mnemonic, &out_of_bounds)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidInput
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_owner_only(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .expect("keystore metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "keystore file must stay owner-only");
+    }
+
+    #[cfg(not(unix))]
+    fn assert_owner_only(_path: &Path) {}
+
+    #[test]
+    fn keystore_file_is_owner_only_and_leaves_no_temp_files() {
+        let dir = TestDir::new("permissions");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        let path = dir.path().join("keystore.v1");
+        assert_owner_only(&path);
+
+        session
+            .change_password(PASSWORD, "another secret")
+            .expect("change password");
+        assert_owner_only(&path);
+
+        for entry in std::fs::read_dir(dir.path()).expect("read dir") {
+            let name = entry.expect("dir entry").file_name();
+            assert!(
+                !name.to_string_lossy().starts_with("keystore.v1.tmp"),
+                "leftover temp file: {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wiping_a_missing_file_is_idempotent() {
+        let dir = TestDir::new("wipe-missing");
+        let store = FileStore::new(dir.path().join("missing.v1"));
+
+        assert!(store.wipe());
+        assert!(!store.path().exists());
+        assert!(store.wipe());
     }
 }

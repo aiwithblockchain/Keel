@@ -2058,6 +2058,7 @@ dependencies = [
  "keel-contracts",
  "keel-core",
  "keel-platform",
+ "keel-session",
  "ndk-context",
  "tauri",
  "tauri-build",
@@ -2095,6 +2096,15 @@ name = "keel-platform"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "zeroize",
+]
+
+[[package]]
+name = "keel-session"
+version = "0.1.0"
+dependencies = [
+ "keel-contracts",
+ "keel-core",
  "zeroize",
 ]
 
