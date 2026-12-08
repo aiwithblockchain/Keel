@@ -300,6 +300,27 @@ interface PlatformAdapter {
 - 用户输入问题（词数/词表/校验和）全部通过响应的 `reason` 返回，不走 `CommandError`；只有内部故障返回 `INTERNAL`。`INVALID_INPUT` 仅用于请求 DTO 本身不合法（如 `words` 缺失或类型错误），不用于短语内容错误。UI 在导入页内联显示三类错误，不先进入密码页。
 - `words` 属秘密：请求 DTO 必须 Zeroize/ZeroizeOnDrop，Debug 只输出词数，禁止日志/错误上报；响应不得回显词。
 
+### 2.13 生物识别内核语义（B1，2026-12-08 已定）
+
+> 三条命令名已在目录中；B1 补齐内核实现，唯一新增字段为 `VaultStatus.biometricEnabled`。`CONTRACT_VERSION` 保持 3，命令 24 / 事件 6 / 错误码 20 不变。
+
+| 命令 | 请求 | 响应 | 主要错误码 | 状态 |
+|---|---|---|---|---|
+| `vault_enable_biometric` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`BIOMETRIC_UNAVAILABLE`、`VAULT_LOCKED`、`VAULT_UNINITIALIZED`、`INVALID_INPUT`（duress 已开启 / 票据失效）、`INTERNAL` | core + session 已实现；壳待接线 |
+| `vault_disable_biometric` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`VAULT_LOCKED`、`VAULT_UNINITIALIZED`、`INTERNAL`（OS 凭据删除失败） | 同上 |
+| `vault_unlock_biometric` | `{}`（壳先 unwrap 平台 blob，把 MWK 交给 session） | `VaultStatus` | `BIOMETRIC_UNAVAILABLE`、`BIOMETRIC_KEY_INVALIDATED`、`VAULT_UNINITIALIZED`、`INTERNAL` | 同上 |
+
+字段与语义：
+
+- `VaultStatus.biometricEnabled?: boolean`：语义为**文件里有 bio wrap**，不是“当前可用”；可用性仍看 `biometric` / `strongBiometric`。Rust `#[serde(default)]`，TS 可选，缺失按 false。
+- 启用为两段式（壳层）：`begin(password) -> ticket(MWK, generation)` → 平台 wrap → `finish(ticket, blobRef, blob)`；锁定、改密、disable 或擦除等状态变化会使 ticket 失效。
+- 关闭为 delete-first：先删 OS 凭据，失败返回 `INTERNAL` 且文件/内存保持启用；成功后移除 wrap，写盘失败不回滚内存，仍返回成功且 `enabled=false`（下次持久化补清）。
+- 解锁 AEAD 失败或 duress payload → `BIOMETRIC_KEY_INVALIDATED` 并自愈移除 wrap；结构损坏 → `INTERNAL`，不删 bio。自愈写盘失败不回滚内存，仍返回 `BIOMETRIC_KEY_INVALIDATED`。
+- duress 开启时不允许启用（`INVALID_INPUT`）；改密 / 启用 duress 会移除 bio。
+- `enable_duress` 的错密码与 `change_password` 一致：`WrongPassword` → `AUTH_FAILED`。
+
+实现状态：Rust 契约、`keel-core`、`keel-session` 已完成；Android/iOS/桌面壳接线与平台错误映射按平台排期（`CANCELLED`、`LOCKOUT` + `retryAfterMs`、`KEY_INVALIDATED`、`UNAVAILABLE`，`CRYPTO_ERROR` 按 `KEY_INVALIDATED` 处理）。
+
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
 
 > v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节。

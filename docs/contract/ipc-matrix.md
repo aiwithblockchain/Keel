@@ -33,10 +33,10 @@
 | 5 | `vault_cancel_preview` | `{}` | `—*`（建议 `void`） | OB-03 返回 | 响应未定义 |
 | 6 | `vault_import` | `VaultImportRequest { words, password }` | `VaultAddressResponse` | OB-03b/04 | 返回地址 |
 | 7 | `vault_unlock` | `PasswordRequest { password }` | `VaultStatus*` | LK-01 | 错误统一 `AUTH_FAILED` |
-| 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别 |
+| 8 | `vault_unlock_biometric` | `{}` | `VaultStatus*` | LK-01 | 平台弹系统生物识别；B1 内核已实现（core + session），壳待接 |
 | 9 | `vault_lock` | `VaultLockRequest { reason }` | `VaultStatus*` | 手动锁定 | reason 进入 `app-locked` |
-| 10 | `vault_enable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | 需先验证密码 |
-| 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | |
+| 10 | `vault_enable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | 需先验证密码；B1 两段式 begin/finish 已实现，壳待接 |
+| 11 | `vault_disable_biometric` | `PasswordRequest` | `VaultStatus*` | ST-04 | B1 delete-first + 自愈已实现，壳待接 |
 | 12 | `vault_change_password` | `VaultChangePasswordRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义 |
 | 13 | `vault_enable_duress` | `VaultEnableDuressRequest` | `—*`（建议 `void`） | ST-04 | 自毁密码不得与正常密码相同 |
 | 14 | `vault_set_pattern` | `VaultSetPatternRequest` | `—*`（建议 `void`） | ST-04 | 响应未定义；**v3 删除（D11）** |
@@ -65,7 +65,7 @@
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
 | OB-04 设置密码 | `vault_commit` / `vault_import` | 已有 | 同上 | 密码不落日志 |
 | OB-05 完成 | `core_init` / `vault_status` | 已有 | 启动时已调用 | 完成后进 CH-00 |
-| 生物识别（设置内） | `vault_enable_biometric` | 已有 | `{ password }` → `VaultStatus` | 首启不再出现；入口在 ST-04；图案已移除（2026-12-07），三条图案命令随 v3 直接删除（D11） |
+| 生物识别（设置内） | `vault_enable_biometric` | 已有（B1 内核已实现） | `{ password }` → `VaultStatus` | 首启不再出现；入口在 ST-04；图案已移除（2026-12-07），三条图案命令随 v3 直接删除（D11） |
 
 ### 2.2 Chats 与会话
 
@@ -116,7 +116,7 @@
 | ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 仅删服务端时存在异步任务；本地擦除完成后即可回 OB-01 |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
-| ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有 | `{ password }` → `VaultStatus` | |
+| ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有（B1 内核已实现） | `{ password }` → `VaultStatus` | |
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
 | ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `{ unblockedAt, cooldownUntil }` | 24 小时冷却 |
@@ -131,9 +131,9 @@
 | 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
 |---|---|---|---|---|
 | LK-01 密码解锁 | `vault_unlock` | 已有 | `{ password }` → `VaultStatus` | 错误统一文案 |
-| LK-01 生物识别解锁 | `vault_unlock_biometric` | 已有 | `{}` → `VaultStatus` | 失败回退密码 |
+| LK-01 生物识别解锁 | `vault_unlock_biometric` | 已有（B1 内核已实现） | `{}` → `VaultStatus` | 失败回退密码 |
 | LK-01 锁状态 | `vault_status` | 已有 | `{}` → `VaultStatus` | |
-| LK-02 软锁解锁 | `vault_unlock_biometric` | 已有 | `{}` → `VaultStatus` | 图案已移除；软锁仅在启用生物识别时触发，未启用则后台直接进；失败回退密码 |
+| LK-02 软锁解锁 | `vault_unlock_biometric` | 已有（B1 内核已实现） | `{}` → `VaultStatus` | 图案已移除；软锁仅在启用生物识别时触发，未启用则后台直接进；失败回退密码 |
 | 手动锁定 | `vault_lock` | 已有 | `{ reason: "manual" }` → `VaultStatus` | 触发 `app-locked` |
 | 推送开关 | `push_set_enabled` | 已有 | `{ enabled }` → `PushState` | |
 

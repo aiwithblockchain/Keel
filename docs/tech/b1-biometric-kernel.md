@@ -50,27 +50,27 @@ pub struct BiometricTicket {
 
 非 `Clone`、`Debug` 只输出 `<redacted>`、按值消费，drop 即清零；不缓存进 `VaultSession`，不进 JS、日志、序列化。
 
-### 1.3 v1 keystore 的两种形态
+### 1.3 v1 keystore 的形态
 
 | 形态 | bio 段 | 加载结果 |
 |---|---|---|
 | 无 bio | 字段缺失 | `None` |
-| 旧形态（理论不存在，B1 前无生产文件） | `{ alg, blob_ref }`，无 blob | 归一为 `None`，下次持久化清除 |
+| 旧形态（无历史文件） | `{ alg, blob_ref }`，无 blob | 归一为 `None`，下次持久化清除 |
 | 新形态 | `{ alg, blob_ref, blob }` | 启用 |
 
 不升 `KEYSTORE_VERSION`；不写迁移代码，读取路径兼容两种旧形态即可。
 
 ### 1.4 `state_generation` 自增点（阻断 1）
 
-独立的 `AtomicU64`（不挪用 `lock_generation`），**所有自增都在持有 vault 锁的临界区内**：
+独立的 `AtomicU64`（不挪用 `lock_generation`），自增位置（david 最终口径）：
 
-1. `apply_and_persist`：`store.replace` 成功后、返回前。
-2. `persist`：`store.create` 成功后（覆盖 create / import）。
+1. `apply_and_persist`：`store.replace` 成功后，仍在调用方的 vault 临界区内。
+2. `create` / `import`：在安装 `Loaded::Ready` 的 vault 临界区内自增，**不在 `persist` 写盘后锁外自增**。
 3. `lock_with_transition`：即使本来就已锁定也自增。
-4. `consume_duress_wipe`：进入擦除时（成败都让在途票据失效）。
-5. `enable_biometric_finish` 成功。
-6. `disable_biometric`：验密通过后、**在 early-return（无 bio）之前**自增，取消在途 enable。
-7. 自愈移除路径（不走 `apply_and_persist`，见 4.4）：移除成功后显式自增。
+4. duress 擦除：在把 slot 置 `Absent` 的 vault 临界区内自增；`consume_duress_wipe` 锁外不再自增。
+5. `enable_biometric_finish` 成功（由 `apply_and_persist` 覆盖）。
+6. `disable_biometric`：phase 1 验密后无条件自增（无 bio 也自增），phase 2 删除尝试后**无论成败**再自增一次。
+7. 自愈 / discard / disable phase 3 的自定义移除：**移除时立即自增**（即使随后写盘失败也保留这次自增）；OS 删除尝试后再自增一次。
 
 `begin` 在锁内读取，`finish` 在同一临界区比较、判定解锁状态。
 
@@ -130,12 +130,17 @@ pub fn unlock_with_mwk(&mut self, mwk: &[u8]) -> Result<BiometricUnlockOutcome, 
 | `DuressEnabled`（enable 时） | `INVALID_INPUT`（当前状态不允许；UI 在 duress 开启时隐藏开关） |
 | `BiometricNotEnabled`（unlock 时） | `BIOMETRIC_UNAVAILABLE` |
 | `InvalidBiometric` | `BIOMETRIC_KEY_INVALIDATED` |
-| `WrongPassword`（export_mwk / verify_password / disable 验密） | `AUTH_FAILED` |
-| OS 凭据删除失败（disable / 清理） | 不映射；只 log，不回滚、不报错 |
+| `WrongPassword`（export_mwk / verify_password / disable 验密 / enable_duress 验密） | `AUTH_FAILED` |
+| OS 凭据删除失败（disable phase 2） | `INTERNAL`，文件与内存不动（bio 仍启用） |
+| OS 凭据删除失败（change_password / enable_duress 清理） | 不映射；只 log |
 
 平台错误（`CANCELLED` / `LOCKOUT`+`retryAfterMs` / `KEY_INVALIDATED` / `UNAVAILABLE`）由壳映射，内核不接触。
 
 ## 3. Session 编排
+
+### 3.0 并发护栏 `bio_ops`
+
+新增 session 级 `bio_ops: Mutex<()>`，锁序固定 **`bio_ops` → vault**。`disable_biometric`、`enable_biometric_finish`、`unlock_biometric` / `discard_biometric` 的自愈路径都先取它，确保 enable finish 不能插进 disable 的 phase 1/3 之间，自愈的移除与 OS 删除也不会被 finish 插入。
 
 ### 3.1 启用
 
@@ -143,9 +148,10 @@ pub fn unlock_with_mwk(&mut self, mwk: &[u8]) -> Result<BiometricUnlockOutcome, 
   1. 锁外读 `SessionEnv::biometric()`：要求 `Available { strong: true }`，否则 `BIOMETRIC_UNAVAILABLE`（Android key 是 `AUTH_BIOMETRIC_STRONG`）。
   2. 锁内：已解锁、未初始化/销毁/duress 各自报错；`export_mwk_for_biometric`；记录代次。
 - `enable_biometric_finish(ticket, blob_ref, blob) -> Result<VaultStatus, CommandError>`
-  1. 锁内：仍解锁、代次一致（锁着 `VAULT_LOCKED`，仍解锁 `INVALID_INPUT`）。
-  2. `apply_and_persist` 安装；写失败回滚，`INTERNAL`，仍为未启用。
-  3. 旧 ref ≠ 新 ref 才删旧 OS 凭据（持久化成功后）；相同则不删。
+  1. 先取 `bio_ops`，再进 vault 锁。
+  2. 锁内：仍解锁、代次一致（锁着 `VAULT_LOCKED`，仍解锁 `INVALID_INPUT`）。
+  3. `apply_and_persist` 安装（`install_biometric_wrap` 必须在闭包内）；写失败回滚、`INTERNAL`、vault 变为锁定：**首次启用** → 仍为未启用（`enabled=false`）；**重装**（已有旧 bio）→ 回滚恢复旧 bio（`enabled=true`）。
+  4. 旧 ref ≠ 新 ref 才删旧 OS 凭据（持久化成功后）；相同则不删。
 
 平台 wrap 契约（写入正文，Android 已同步）：
 
@@ -153,18 +159,24 @@ pub fn unlock_with_mwk(&mut self, mwk: &[u8]) -> Result<BiometricUnlockOutcome, 
 - `enabled == true` 时先 wrap，仅 `KEY_INVALIDATED` 或别名不存在才删 alias 后重试一次；其他失败保留旧 wrap 与旧 alias，绝不先删有效 key。
 - `enabled == false` 时 wrap 前可无条件清孤儿 alias（此时没有需要保护的现有 wrap）。
 
-### 3.2 关闭（单调用，持久化先行）
+### 3.2 关闭（delete-first + fence）
 
 `disable_biometric(password) -> Result<VaultStatus, CommandError>`
 
-1. **锁内**：`verify_password`（失败 `AUTH_FAILED`）；`biometric_ref().map(str::to_owned)`；**自增 `state_generation`**（无 bio 也自增）。
-   - 有 bio：`take_biometric_blob` + `apply_and_persist` 移除并落盘；写失败回滚、vault 会变锁定、返回 `INTERNAL`，bio 保持。
-   - 无 bio：取 snapshot 后幂等返回成功（与 `media_ack` / `media_cancel` 一致）。
-   - 释放 guard。
-2. **锁外**：best-effort `delete_biometric(&owned)`。失败只 log，**不回滚、不报错、不返回 `INTERNAL`**。
-3. 没有第三步。删除发生在持久化成功之后，重启/断电最差只留惰性孤儿 key（文件已无 blob，无法解锁）。
+前置：vault 必须 unlocked（锁定 → `VAULT_LOCKED`）；Absent → `VAULT_UNINITIALIZED`。先取 `bio_ops`。
 
-disable 的 OS 清理与 `change_password` / `enable_duress` 同一口径：主操作成功即返回成功，别名不存在/已作废算删除成功。
+1. **phase 1（vault 锁内）**：`verify_password`（失败 `AUTH_FAILED`）→ 克隆 ref → **无条件自增 `state_generation`**（无 bio 也自增）。
+   - 无 bio：取 snapshot、释放 vault 锁与 `bio_ops`，返回幂等成功。
+   - 有 bio：释放 vault 锁，**仍持 `bio_ops`**。
+2. **phase 2（锁外）**：`SessionEnv::delete_biometric(ref)`。
+   - `false` → 重锁 vault、**自增一次**（取消 phase 1 之后可能开始的在途 enable），释放 `bio_ops`；内存与文件不动（bio 仍启用），返回 `INTERNAL`。
+   - `true` → 重锁 vault、**自增一次**，进入 phase 3。
+3. **phase 3（重锁后）**：`ensure_loaded`；Absent → `VAULT_UNINITIALIZED`；已无 bio → 返回当前 status；仍有 bio → **自定义移除，不走 `apply_and_persist`**：
+   - 内存 `take`，**立即自增 `state_generation`**（即使随后写盘失败也保留这次自增）；
+   - `to_bytes + store.replace` best-effort：成功清盘；失败**不回滚内存**、status 仍 `enabled=false`、只 log，**返回成功**。
+4. 返回 `VaultStatus(enabled=false)`；释放 `bio_ops`。
+
+删除发生在持久化之前；phase 2 失败时文件与内存不变但代次已前进；phase 3 失败时 OS key 已删、文件仍带 bio，靠重启后的 unlock 自愈收敛。
 
 ### 3.3 解锁与自愈
 
@@ -175,40 +187,42 @@ disable 的 OS 清理与 `change_password` / `enable_duress` 同一口径：主�
    - `Unlocked` → status。
    - `InvalidBiometric` → 捕获 `(ref: String, generation: u64)`，带出。
    - 结构错误 → `INTERNAL`，不删 bio。
-3. 自愈（**david 版**，不走 `apply_and_persist`）：
-   - 重锁、`ensure_loaded`，分支：
-     1. Absent（并发 duress 擦除）→ 直接返回 `BIOMETRIC_KEY_INVALIDATED`，不 take、不 panic、不 INTERNAL。
-     2. Ready 且 `state_generation != captured` → 跳过移除，按当前状态返回 `BIOMETRIC_KEY_INVALIDATED`。
-     3. Ready 且代次一致、`biometric_ref() == captured_ref` → 在临界区内直接把内存 bio 置 `None`，记 `after_removal = state_generation`（显式自增后读取），然后尝试 `to_bytes + store.replace`：
-        - 成功：清盘完成。
-        - 失败：**不回滚内存**（不得用 `apply_and_persist`，其失败会 `from_bytes` 恢复旧 bio 并锁库）；status 显示 false，仍返回 `BIOMETRIC_KEY_INVALIDATED`；后续任意成功持久化清盘。**窗口**：重启前旧文件仍带 bio，但对应 OS key 已被删/失效，`unlock_biometric` 会再次失败并自愈；密码解锁不受影响。
+3. 自愈（自定义移除，不走 `apply_and_persist`）：
+   - 先取 `bio_ops`；重锁、`ensure_loaded`，分支：
+     1. Absent（并发 duress 擦除）→ 跳过。
+     2. Ready 且 `state_generation != captured` → 跳过移除。
+     3. Ready 且代次一致、`biometric_ref() == captured_ref` → 内存 `take`，**立即自增 `state_generation`**，记 `after_removal` 为自增后的值；`to_bytes + store.replace` best-effort：成功清盘；失败**不回滚内存**、status 仍 `enabled=false`、只 log。
      4. Ready 但无 bio 或 ref 已不同 → 跳过移除。
-   - 锁外：仅当移除成功且当前 `state_generation == after_removal` 时 best-effort `delete_biometric(ref)`；不一致跳过（宁可留惰性孤儿，不误删新 key）。删除失败不影响主结果。
-4. 主结果恒为 `BIOMETRIC_KEY_INVALIDATED`；自愈失败不改错误码。
+   - 锁外（仍持 `bio_ops`）：若发生移除且当前 `state_generation == after_removal` → best-effort `delete_biometric(ref)`，**删除尝试后无论成败再自增一次**；代次不一致则跳过删除。持久化失败也照此尝试删除（key 已失效）。
+4. 主结果恒为 `BIOMETRIC_KEY_INVALIDATED`；自愈写盘失败不改错误码，也不改 status（enabled=false）。
 
-`discard_biometric()`（平台 unwrap 报 `KEY_INVALIDATED` 时壳调用）：同 3.3 的自愈移除，无密码；Absent 分支不 take；写失败语义相同。
+`discard_biometric()`（平台 unwrap 报 `KEY_INVALIDATED` / `CRYPTO_ERROR` 时壳调用）：同一 helper 与同一语义，无密码；Absent 分支不 take；返回 status（不是错误；写失败仍 enabled=false）。
 
 ### 3.4 擦除跨重启 fail-closed（wipe marker）
 
 `consume_duress_wipe`：
 
-1. 进入时自增 `state_generation`，并写 marker `<keystore>.wipe-pending`（`create_new` + fsync；已存在视为已写）。
+1. 擦除前 `create_new` + fsync 写 marker `<keystore>.wipe-pending`（0600、父目录 fsync；已存在视为已写；不含 secret）。
 2. 执行 bio 删除与 `store.wipe`。
-3. 都成功 → 删除 marker；任一失败 → 保留 marker，`wipe_failed = true`，返回 `INTERNAL`。
+3. 全成功 → 删除 marker；任一失败 → 保留 marker，`wipe_failed = true`，返回 `INTERNAL`。
 
-加载路径：
+加载路径（`ensure_loaded` / `core_init`）：
 
-- `ensure_loaded` 发现 marker → 视为 `Absent`（不读 keystore，解锁返回 `VAULT_UNINITIALIZED`），status 为 uninitialized。
-- `create` / `import` 发现 marker：先重试 `store.wipe()`，成功则删 marker 后继续；失败则 `INVALID_INPUT`/`INTERNAL` 拒绝（fail-closed，不覆盖旧文件）。
-- 成功 wipe 与成功 create 都清除 marker。
+- marker + keystore 同时存在 → **拒绝解锁 / 初始化返回 `INTERNAL`**（fail-closed，不读取文件）。
+- 只有 marker、无 keystore → 视为已擦除，**清 marker**，按 uninitialized 处理，允许 create。
 
-marker 只含空内容或固定字符串，不含秘密；放在 keystore 同目录。
+create / import：
+
+- 无 keystore 时**先清 marker 再写新 keystore**（避免新库已写、marker 未清的崩溃窗口）。
+- marker + keystore 存在 → create 因文件存在自然拒绝，**不自动重试 wipe**。
+
+marker 只含固定字符串，放在 keystore 同目录。
 
 ### 3.5 软锁 gate
 
 `biometric_enabled(&self) -> bool`：`wipe_failed` 期间返回 false；否则 `has_biometric()`。
 
-壳侧 gate = `biometricEnabled && availability == Available && strong`；读取失败回落 false，硬锁不受影响。disable 成功后壳清 `soft_locked` 并抑制 `core_init` 重放。
+壳侧 gate = `biometricEnabled && availability == Available && strong && !duressEnabled`；读取失败回落 false，硬锁不受影响。disable 成功后壳清 `soft_locked` 并抑制 `core_init` 重放。
 
 ## 4. 交叉语义
 
@@ -225,9 +239,9 @@ marker 只含空内容或固定字符串，不含秘密；放在 keystore 同目
 
 壳清理契约（`change_password` / `enable_duress`）：
 
-- 返回 Non-None 时必须删对应 OS 凭据；别名不存在/已作废算成功。
-- 真实删除失败：只 log，**不发事件、不回滚、不报主操作失败**；UI 靠返回的 `enabled=false` 刷新。
-- `bio-invalidated` 的唯一触发点：平台 `unwrap` 抛 `KEY_INVALIDATED`。
+- 返回 Non-None 时必须删对应 OS 凭据，且必须在命令返回前**同步完成**（不能排到异步队列）。
+- 别名不存在/已作废算成功；真实删除失败只 log，不发事件、不回滚、不报主操作失败；UI 靠返回的 `enabled=false` 刷新。
+- `bio-invalidated` 的唯一触发点：平台 `unwrap` 抛 `KEY_INVALIDATED`；平台的 `CRYPTO_ERROR` 同样按 `KEY_INVALIDATED` 处理（强制密码 + 清理）。
 
 ## 5. 契约
 
@@ -249,12 +263,14 @@ core：
 session：
 
 7. enable 持久化、锁态/weak/密码错拒绝；begin 后 lock/change_password/disable → finish 拒绝，错误码随状态（`VAULT_LOCKED` / `INVALID_INPUT`），**且未发生 wrap 时无 OS 删除调用**。
-8. 同 ref 不删旧 key；ref 变化且删除失败 → 主操作仍成功、旧 key 保留惰性孤儿。
-9. disable：无 bio 幂等成功且自增代次；OS 删除失败 → 命令成功、bio 已移除、仅 log 残留 alias；写盘失败 → `INTERNAL` 且 bio 保持（回滚）。
-10. 自愈：`wipe_failed` 闩锁下 unlock 拒绝且 enabled=false；错误 MWK → 移除 bio、`KEY_INVALIDATED`；自愈移除成功后 `delete_biometric` 恰好调用一次（防 `G_after` 自挡）；插入变更（测试缝只 bump 代次）→ 删除未调用、结果仍 `KEY_INVALIDATED`；failing store → 内存 false、文件仍带 bio、无回滚。
-11. status 各态：Absent/Locked/Unlocked 的 `biometricEnabled`；`change_password`/`enable_duress` 成功返回 ref、失败 bio 不动、成功 enabled=false。
-12. wipe marker：擦除失败 → 重启后加载为 uninitialized、密码/生物均不可解锁；create/import 先重试擦除；擦除与 create 成功清 marker。
-13. 契约：`biometricEnabled` camelCase、版本仍 3。
+8. `enable_finish` 写失败回滚：首次启用 → `enabled=false`；重装（已有旧 bio）→ 恢复旧 bio、`enabled=true`、vault locked、`INTERNAL`。
+9. 同 ref 不删旧 key；ref 变化且删除失败 → 主操作仍成功、旧 key 保留惰性孤儿。
+10. disable：无 bio 幂等成功且自增代次；OS 删除失败 → `INTERNAL`、内存与文件不动、bio 仍启用；phase 3 写失败 → **成功、`enabled=false`、内存不回滚**（只 log）；成功 → `enabled=false`。
+11. 自愈：`wipe_failed` 闩锁下 unlock 拒绝且 enabled=false；错误 MWK → 移除 bio、`KEY_INVALIDATED`、`delete_biometric` 恰好一次、删除尝试后再次 bump；插入变更（测试缝只 bump 代次）→ 删除未调用；failing store → 内存 false、文件仍带 bio、无回滚、仍 `KEY_INVALIDATED`；删除护栏在 persist 失败路径仍尝试删除。
+12. status 各态：Absent/Locked/Unlocked 的 `biometricEnabled`；`change_password`/`enable_duress` 成功返回 ref、失败 bio 不动、成功 enabled=false。
+13. wipe marker：marker+keystore 同时存在 → 拒绝解锁（INTERNAL）且 marker 保留；marker-only → 清 marker 后按 uninitialized 处理、允许 create；create 前先清 marker；擦除成功清 marker、失败保留。
+14. 契约：`biometricEnabled` camelCase、版本仍 3；`bio_ops` 锁序（finish 不能插入 disable 的 phase 1/3 之间）。
+15. 平台 A6（归平台线）：`enabled=true` + `KEY_INVALIDATED` → 删 alias 后重试成功；`enabled=true` + 取消/锁定 → 旧 wrap 与旧 alias 保留。
 
 ## 7. 设备验收（Android 壳，B1 接线后）
 
