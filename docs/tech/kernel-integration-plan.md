@@ -44,7 +44,8 @@
 
 - P1.1 完成（2026-12-08）：映射表与缺口清单见下。
 - P1.2 完成并收口（2026-12-08）：0b6dd37 + d719535，评审两轮无阻断，18 项测试通过。
-- P1.3 进行中（2026-12-08 取消分批）：bob 发现 batch 1 的 `status` 缓存 `Absent` 与壳自写 vault 混用会造成「重建后二次 init 回首启」的真回归，改为一次性迁移完整 vault 生命周期（`core_init`、`vault_*` 全部命令），壳侧保留 `SessionEnv`、FLAG_SECURE、事件、剪贴板、推送。
+- P1.3 完成（2026-12-08）：2175644。取消分批，一次性迁移九个 vault 命令；P1.4 的 `SessionEnv` 与平台事实随本批一并完成；test-hooks 测试钩子默认关闭；bob 与 alice 双评审「可提交」，仅一处错误码映射差异在提交前修正。
+- P1.5 进行中：API 36 已过创建/重建/解锁/锁定/导入冒烟；待补 API 34 真机与完整门禁证据。
 
 #### P1.1 结论与处置（2026-12-08）
 
@@ -71,6 +72,7 @@
 - 应修：`vault_validate_mnemonic` 不应依赖数据目录；`core_init` 错误码优先级（INVALID_INPUT vs INTERNAL）；超大 keystore 的 TooLarge 被映射成 INTERNAL；补 `init → import → init` 等回归用例。
 - 待办（不夹带）：biometric 桥错误被当 `Unsupported`（既有问题）；cleanup 依赖目录枚举，枚举失败时不删已知 `.tmp`；`lock` 的 `was_unlocked` 读取与加锁分两次取锁，存在并发窗口（Phase 2 收敛时让 `session.lock` 返回 `(status, was_unlocked)`）；`set_biometric_blob_for_test` 加 `#[doc(hidden)]`；`wipe_failed` 闩锁会在新建 vault 成功后复位（接生物识别前复核）；duress 仅在存在生物识别 wrap 时删 key，未来需处理 alias 残留。
 - 发布约束：发布/打包脚本禁止使用 `--all-features`，`test-hooks` 只允许测试依赖启用（CI 的 clippy 用 `--all-features` 仅做静态检查）。
+- 留档：`DuressSameAsPassword` 在 session 映射 `INVALID_INPUT`，旧壳为 `INTERNAL`；只有 `enable_duress`/`change_password` 会产生它，Android 命令面不可达；将来暴露 duress 命令时与 iOS 一并对齐错误码。
 
 ### Phase 2｜Android 生命周期与事件
 
