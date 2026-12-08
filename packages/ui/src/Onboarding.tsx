@@ -93,6 +93,11 @@ export function Onboarding({
   const validatingRef = useRef(false);
   const validationToken = useRef(0);
   const [enterBusy, setEnterBusy] = useState(false);
+  const [toast, setToast] = useState<{ text: string; failed: boolean } | null>(
+    null,
+  );
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clipboardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Incremented whenever local secrets are dropped so in-flight commands can
   // discard their results instead of restoring cleared state.
   const generation = useRef(0);
@@ -155,6 +160,73 @@ export function Onboarding({
       window.removeEventListener("blur", onBlur);
     };
   }, [core, step]);
+
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+      if (clipboardTimer.current !== null) {
+        clearTimeout(clipboardTimer.current);
+      }
+    },
+    [],
+  );
+
+  function showToast(text: string, failed: boolean) {
+    setToast({ text, failed });
+    if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
+  }
+
+  function clearClipboardLater() {
+    if (clipboardTimer.current !== null) {
+      clearTimeout(clipboardTimer.current);
+    }
+    clipboardTimer.current = setTimeout(() => {
+      const clipboard = navigator.clipboard;
+      if (clipboard && typeof clipboard.writeText === "function") {
+        void clipboard.writeText("").catch(() => undefined);
+      }
+    }, 60_000);
+  }
+
+  function legacyCopy(phrase: string): boolean {
+    const area = document.createElement("textarea");
+    area.value = phrase;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    document.body.removeChild(area);
+    return copied;
+  }
+
+  async function copyWords() {
+    const phrase = words.join(" ");
+    const clipboard = navigator.clipboard;
+    if (clipboard && typeof clipboard.writeText === "function") {
+      try {
+        await clipboard.writeText(phrase);
+        showToast(copy.mnemonic.copyHint, false);
+        clearClipboardLater();
+        return;
+      } catch {
+        // Fall through to the legacy path.
+      }
+    }
+    if (legacyCopy(phrase)) {
+      showToast(copy.mnemonic.copyHint, false);
+      clearClipboardLater();
+    } else {
+      showToast(copy.mnemonic.copyFailed, true);
+    }
+  }
 
   // Leaving the flow while the app is still visible (component unmount, e.g.
   // after a successful create) cancels the preview; a background unmount is
@@ -595,6 +667,14 @@ export function Onboarding({
               ))}
             </div>
             <button
+              className="secondary"
+              type="button"
+              onClick={() => void copyWords()}
+            >
+              {copy.mnemonic.copy}
+            </button>
+            <div className="space-8" />
+            <button
               className="primary"
               type="button"
               onClick={() => {
@@ -737,6 +817,16 @@ export function Onboarding({
           </>
         ) : null}
       </div>
+
+      {toast ? (
+        <div
+          className={`ob-toast${toast.failed ? " failed" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          {toast.text}
+        </div>
+      ) : null}
 
       {gateOpen ? (
         <div className="dialog-wrap show" role="dialog" aria-modal="true">
