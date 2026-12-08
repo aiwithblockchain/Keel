@@ -1,0 +1,80 @@
+# 共享内核接入计划
+
+2026-12-08 制定。开发完成后删除本文件。
+
+## 目标
+
+让共享 UI 跑在真实内核上：Android 与 iOS 壳都通过 `keel-session` / `keel-core` 提供 vault 能力，替换 Android 壳的自建实现和 iOS 壳的开发适配器。
+
+## 范围
+
+- Android 壳从直接使用 `keel-core` 迁移到 `keel-session` 的 `VaultSession`，命令面与用户可见行为保持不变。
+- iOS 壳接入 `keel-session`，并以 `keel-platform-ios` 实现生物识别与 Keychain。
+- 生物识别：本阶段完成，使用用户自有真机验证。
+- 推送：接口与代码路径保留并编译，但不做真机或服务端测试（等运营主体注册完成后再测），登记为已知风险。
+- 非目标：新功能、UI 改版、发布签名与商店合规。
+
+## 现状
+
+- Android：`client/android/src-tauri/src/core.rs` 直接依赖 `keel-core` 与 `keel-platform`，自带软锁、硬锁、事件与状态逻辑；共享 UI 已通过 `createAndroidCoreClient` 调用真实命令。
+- iOS：`client/ios` 使用 `@keel/ui/dev` 开发适配器；`crates/keel-platform-ios` 仍是 stub，未接 Security.framework 或 LocalAuthentication。
+- 共享内核：`crates/keel-session` 已提供 `VaultSession`、`SessionEnv`、`FileStore`，供两端复用。
+
+## 阶段
+
+### Phase 1｜Android 换底座
+
+按 fork 子会话拆分，一次一个任务、串行写主树：
+
+| 编号 | 任务 | 执行 | 写入 | 验收 |
+|---|---|---|---|---|
+| P1.1 | 映射与缺口核对：`core.rs` 每条命令、状态与 `VaultSession` 一一对照，列出缺口与差异 | Android PM 的 fork（只读） | 无 | 映射表 + 缺口清单 |
+| P1.2 | `keel-session` 缺口补齐（仅当 P1.1 有缺口） | iOS PM 的 fork | `crates/keel-session` | 缺口用例通过；clark 评审 |
+| P1.3 | 命令层迁移：`core_init`、`vault_*` 落到 `VaultSession`，命令面不变 | Android PM 的 fork | `client/android/src-tauri` | 命令面不变、单测通过 |
+| P1.4 | `SessionEnv` 与平台事实：生物识别快照、推送状态、`delete_biometric` | Android PM 的 fork | `client/android/src-tauri` | 编译、单测通过 |
+| P1.5 | 等价验收：真机 + API 36 矩阵、APK 对比、门禁 | Android PM 的 fork | 脚本与证据 | 矩阵全绿 |
+| P1.6 | 整体评审 | bob（只读） | 无 | 阻断/应修/建议结论 |
+
+- 每个 fork 只做一个任务，做完即返回：改动文件、测试输出、未决问题；由 PM 审阅 diff 后提交。
+- 同一时刻只允许一个写入的 fork；P1.2 若存在，先于 P1.3。
+- P1.1 的映射表不单独出文档，随 P1.1 的报告给出，供 P1.3 使用。
+- 估：P1.1 半天；P1.2 0–1 天；P1.3、P1.4 各半天到一天；P1.5 半天；P1.6 半天。合计 3–4 天。
+
+### Phase 2｜Android 生命周期与事件
+
+- 工作项：去掉壳内重复的锁定时钟与事件逻辑；前后台、软锁 2 分钟、硬锁 1 小时、状态事件统一由 session 驱动。
+- 验收：后台软锁、硬锁（可注入时钟）、进程恢复、锁屏返回、事件到达 UI；bob 评审。
+- 估：2–3 天。
+
+### Phase 3｜iOS 接入真实内核
+
+- 3a：`keel-session` 加文件 keystore、Tauri 命令、真实 `CoreClient`，替换 dev adapter（测试中保留）。
+- 3b：`keel-platform-ios` 实现 Security.framework / Keychain 与 LocalAuthentication 生物识别；用用户真机验证。
+- 验收：模拟器 XCUITest 全绿；真机 debug 包跑通创建、导入、解锁、生物识别；clark 一次整体评审。
+- 估：5–8 天。
+
+### Phase 4｜双端一致性验收
+
+- 同一套场景在两端跑：创建、导入、解锁、锁定、软/硬锁、错误码、duress、语言。
+- 更新架构文档与发布清单。
+- 验收：双端矩阵全绿；clark、bob 各自确认；向用户 checkpoint。
+- 估：2–3 天。
+
+## 工作方式
+
+- 平台开发直接写 main，不开平台分支，不做合并与合并后重验。
+- 同一时刻只允许一个实现会话写主树；评审只读，可并行。
+- **任务粒度与 fork**：每个任务控制在一个写入范围、不超过一天；PM 为每个任务开 fork 子会话执行，fork 完成即结束。PM 审阅 diff、验证输出后提交，再开下一个。长任务不堆在单个会话里，避免上下文过长带来的漂移和错误。
+- 共享构建清单只由项目经理修改。
+- 每阶段一次整体评审；非阻断建议进待办，集中清理，不夹在功能里无限追。
+- 每阶段结束向用户 checkpoint，用户只做范围与优先级决策。
+
+## 风险
+
+- `keel-session` 的缺口数量要到 Phase 1 才完全暴露，可能拉长 Phase 1。
+- iOS 生物识别 FFI 受签名与设备限制；用户自有真机可配合验证。
+- 推送不做测试，存在集成风险；等运营主体注册后补测。
+
+## 完成定义
+
+Phase 4 验收通过后删除本文件，并在 `docs/tech/architecture.md` 与各端 README 中同步最终形态。
