@@ -86,11 +86,30 @@
 
 ### Phase 2｜Android 生命周期与事件
 
-2026-12-08 启动：先由 Android PM 做只读对照（壳内锁定时钟、前后台监听、软/硬锁、状态事件与 session 能力），产出缺口与任务拆分后再动代码；共享内核变更由 iOS PM 写。
+2026-12-08 启动并完成只读盘点。结论：vault 状态与持久化已在 session；壳内仍自维护锁定时钟、软/硬锁、FLAG_SECURE、事件与返回监听。软锁机制可在本轮落地，但「用户已启用生物识别」尚无可信来源（Android 尚无生物识别启用/解锁），gate 本轮恒 false，待 B1 后生效。
 
-- 工作项：去掉壳内重复的锁定时钟与事件逻辑；前后台、软锁 2 分钟、硬锁 1 小时、状态事件统一由 session 驱动。
-- 验收：后台软锁、硬锁（可注入时钟）、进程恢复、锁屏返回、事件到达 UI；bob 评审。
-- 估：2–3 天。
+决策（2026-12-08）：
+
+- 软锁本轮只交付机制、gate 恒 false；B1 生物识别启用/解锁在 Phase 2 收口后立即排期（用户确认）。
+- 硬锁阈值固定 1h，暂不接 `Settings.lock_timeout_secs`；软锁状态暂不进契约。
+- 息屏维持超时锁（用户确认）：息屏计入后台时间，亮屏按 elapsed 判定；不做息屏立即锁。
+- 返回监听先 T7 真机止血，一天内决定是否追加 T9；manifest 变更提交并记入升级清单。
+- 软/硬锁判定做成无时间依赖的纯函数，随 T2 进共享内核，避免 iOS 再写一份。
+
+任务（串行，单一写者；先 T2 后 Android）：
+
+| # | 目标 | 写入 | 估时 | 归属 |
+|---|---|---|---|---|
+| T2 | `VaultSession::lock()` 同临界区返回 `(status, was_unlocked)`；软/硬锁判定纯函数 | `crates/keel-session`、共享 crate | 0.75d | iOS PM |
+| T1 | 可注入 Clock、apply_resume 纯函数化、EventSink 接缝、debug 时钟偏移 | 壳 | 1d | Android PM |
+| T3 | 前台先判定再撤 FLAG_SECURE；用 T2 结果只发一次 app-locked；unlock 失败补发 | 壳 `core.rs` | 1d | Android PM |
+| T4 | 手动锁收敛单一实现，删死分支 | 壳 | 0.5d | Android PM |
+| T5 | 软锁机制 + `core_init` 重断言 + gate 预留 | 壳 | 1d | Android PM |
+| T6 | 锁状态以 `coreInit`/`vaultStatus` 为权威，重载后收敛，去重现有补偿 | `packages/ui` | 1d | Android PM（先验收） |
+| T7–T9 | manifest configChanges 止血、旧 API 键盘、返回监听分发器（独立债批） | 壳 | 2–2.5d | Android PM |
+
+- 验收：TestClock 表驱动（119,999 / 120,000 / 3,599,999 / 3,600,000 / >hard、gate 关、已软锁、未解锁）；`lock` 并发断言 `was_unlocked` 恰好一次；EventSink 每类跃迁恰好一条；真机 8 场景（冷启动锁、软锁 gate 开关、1h 硬锁、FLAG_SECURE 时序、重建后返回、事件丢失自愈、旧 API 键盘、息屏计时）；bob 评审。
+- 估：核心 T1–T6 约 5–6 天（原估 2–3 天偏乐观），T7–T9 另计。
 
 ### Phase 3｜iOS 接入真实内核
 
