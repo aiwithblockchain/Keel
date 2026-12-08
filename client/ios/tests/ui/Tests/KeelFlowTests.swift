@@ -9,7 +9,7 @@ final class KeelFlowTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication(bundleIdentifier: "com.keel.app")
+        app = XCUIApplication(bundleIdentifier: "com.huaxia.keel")
         app.launch()
         sleep(2)
     }

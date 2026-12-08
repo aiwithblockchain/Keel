@@ -23,4 +23,4 @@ fi
 
 npm run tauri:ios:debug
 xcrun simctl install "$SIM_UDID" src-tauri/gen/apple/build/arm64-sim/Keel.app
-xcrun simctl launch "$SIM_UDID" com.keel.app
+xcrun simctl launch "$SIM_UDID" com.huaxia.keel

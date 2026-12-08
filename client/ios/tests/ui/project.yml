@@ -1,6 +1,6 @@
 name: KeelUITests
 options:
-  bundleIdPrefix: com.keel.uitest
+  bundleIdPrefix: com.huaxia.keel
   deploymentTarget:
     iOS: "15.0"
 settings:
@@ -16,7 +16,7 @@ targets:
       - Tests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.keel.uitest.flow
+        PRODUCT_BUNDLE_IDENTIFIER: com.huaxia.keel.uitests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   KeelUITests:

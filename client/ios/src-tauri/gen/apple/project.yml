@@ -1,6 +1,6 @@
 name: keel-ios
 options:
-  bundleIdPrefix: com.keel.app
+  bundleIdPrefix: com.huaxia.keel
   deploymentTarget:
     iOS: 15.0
 fileGroups: [../../src]
@@ -11,7 +11,9 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: Keel
-      PRODUCT_BUNDLE_IDENTIFIER: com.keel.app
+      PRODUCT_BUNDLE_IDENTIFIER: com.huaxia.keel
+      DEVELOPMENT_TEAM: 2XYK8RBB6M
+      CODE_SIGN_STYLE: Automatic
 targetTemplates:
   app:
     type: application

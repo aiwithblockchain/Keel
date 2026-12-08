@@ -32,7 +32,7 @@ npm run tauri:ios:debug:device
 
 # 安装并启动到已开机的模拟器
 xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
-xcrun simctl launch booted com.keel.app
+xcrun simctl launch booted com.huaxia.keel
 ```
 
 也可以在已开机的模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；目标设备与 UI 测试共用同一套 UDID 解析（`KEEL_SIM_UDID` 优先，否则 `KEEL_SIM_DEVICE`，默认 `iPhone 18 Pro`），目标设备未开机时直接报错退出。`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用，脚本因此直接用 simctl 安装启动。
