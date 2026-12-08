@@ -629,6 +629,14 @@ export async function ensureHome(conn) {
 
 // --- Window / security / screenshots ----------------------------------
 
+/** True when a dumpsys flags word (with or without `0x`) has bit 0x2000. */
+function flagsWordSecure(raw) {
+  if (!raw) return false;
+  const text = /^0[xX]/.test(raw) ? raw : `0x${raw}`;
+  const value = Number.parseInt(text, 16);
+  return Number.isFinite(value) && (value & 0x2000) !== 0;
+}
+
 export function secureWindowInfo() {
   let dump = "";
   try {
@@ -645,12 +653,15 @@ export function secureWindowInfo() {
       inApp = line.includes(PKG);
       if (inApp) windowLine = line;
     }
-    if (
-      inApp &&
-      /FLAG_SECURE|mAttrs=.*0x2000|(?:flags|fl)=0x[0-9a-f]*2000/i.test(line)
-    ) {
-      secure = true;
+    if (!inApp) continue;
+    // Some OEMs (Samsung API 34) print `fl=81812180` with no 0x prefix. Parse
+    // the flags word as hex either way and test the FLAG_SECURE bit. The `\b`
+    // keeps `pfl=`/`sfl=`/`mwfl=` from being mistaken for `fl=`.
+    for (const match of line.matchAll(/\b(?:flags|fl)=([0-9a-fA-FxX]+)/g)) {
+      if (flagsWordSecure(match[1])) secure = true;
     }
+    // Keep the literal flag name as a fallback when a dump spells it out.
+    if (line.includes("FLAG_SECURE")) secure = true;
   }
   return { secure, windowLine, dump };
 }
