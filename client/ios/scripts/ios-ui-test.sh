@@ -121,6 +121,7 @@ PY
 
 run_class KeelFlowTests keel-flow
 run_class KeelSettingsTests keel-settings
+run_class KeelImportTests keel-import
 
 echo "Screenshots: $SHOTS_DIR"
 if [[ "$FAILED" != "0" ]]; then
