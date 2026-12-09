@@ -13,6 +13,7 @@ import { useCore } from "./CoreProvider.tsx";
 import { HomeScreen } from "./HomeScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { createHomeNetworkGate, isNetworkGateHomeVisible } from "./networkGate.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
@@ -95,6 +96,21 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const [bioInvalid, setBioInvalid] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [screen, setScreen] = useState<"home" | "settings">("home");
+
+  // The gate opens on every Home visit; the core closes it on lock, so the UI
+  // never disables it. Onboarding, the lock screen and core_init never call.
+  const networkGate = useMemo(() => {
+    const enable = core.networkEnable;
+    return createHomeNetworkGate(
+      typeof enable === "function" ? () => enable.call(core) : undefined,
+      (failure) => {
+        console.warn(
+          "[keel] network_enable failed; the network gate stays closed",
+          failure,
+        );
+      },
+    );
+  }, [core]);
 
   // A successful enable (including re-enabling from Settings) makes the dead
   // wrap's marker obsolete. Clearing it here also restores the soft-lock
@@ -191,6 +207,19 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       cancelled = true;
     };
   }, [core, osLocale, appVersion, bootAttempt, applyVaultStatus]);
+
+  const homeVisible = isNetworkGateHomeVisible({
+    bootReady: boot === "ready",
+    vaultState: vaultUi.vault,
+    locked: vaultUi.lock !== null,
+    screen,
+  });
+
+  useEffect(() => {
+    if (homeVisible) {
+      void networkGate.enterHome();
+    }
+  }, [homeVisible, networkGate]);
 
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window

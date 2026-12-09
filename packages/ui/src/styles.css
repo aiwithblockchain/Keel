@@ -657,6 +657,25 @@ p {
   letter-spacing: -0.01em;
 }
 
+.icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ice);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.icon-btn:hover {
+  border-color: var(--muted);
+  background: var(--card-2);
+}
+
 .settings-row {
   width: 100%;
   display: flex;
@@ -691,6 +710,52 @@ p {
 
 .settings-back {
   margin-top: 8px;
+}
+
+.permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.perm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.perm-row:last-of-type {
+  border-bottom: 1px solid var(--line);
+}
+
+.perm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.perm-status {
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.perm-status.allowed {
+  border-color: var(--signal-dim);
+  background: var(--signal-dim);
+  color: var(--signal);
+}
+
+.perm-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
 }
 
 /* In-app BIP-39 keyboard (import screen). No input renders here: the system

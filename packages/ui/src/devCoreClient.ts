@@ -315,6 +315,11 @@ export function createDevCoreClient(): DevCoreClient {
       return status();
     },
 
+    // The dev shell has no network layer; the gate is a no-op.
+    async networkEnable() {
+      return undefined;
+    },
+
     dispose() {
       if (typeof window !== "undefined") {
         window.removeEventListener(DEV_EVENT, onDevEvent);

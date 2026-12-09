@@ -11,6 +11,7 @@ use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, SOFT_LOCKED_EVENT,
 };
+use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
@@ -314,6 +315,16 @@ impl CoreState {
     ) -> Result<CoreInitResponse, CommandError> {
         let inner = self.inner.clone();
         tauri::async_runtime::spawn_blocking(move || inner.init(&locale, &app_version))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Opens the P0 network gate. The shared UI calls this on every Home
+    /// visit; the kernel stays closed (and returns `enabled: false`) whenever
+    /// the vault is not unlocked, so a locked caller cannot open it.
+    pub async fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.network_enable())
             .await
             .map_err(|_| error::internal())?
     }
@@ -707,6 +718,10 @@ impl CoreInner {
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
         self.session()?.status()
+    }
+
+    fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        self.session()?.network_enable()
     }
 
     fn push_state(&self) -> PushState {

@@ -1,8 +1,24 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { CommandError, VaultStatus } from "@keel/contracts";
+import type {
+  AppSettingsTarget,
+  CommandError,
+  PermissionState,
+  VaultStatus,
+} from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import {
+  PERMISSION_ROWS,
+  permissionRowAction,
+  visiblePermissionRows,
+} from "./permissionCenter.ts";
+import {
+  applySettingsBack,
+  subscribeSettingsBack,
+  type SettingsPage,
+} from "./settingsBack.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
   validateDuressEnable,
@@ -10,8 +26,6 @@ import {
   vaultCommandError,
   vaultFormProblemMessage,
 } from "./vaultForms.ts";
-
-type SettingsPage = "root" | "security" | "password" | "duress";
 
 /**
  * Minimal Settings surface for B1. The full account/notification/membership
@@ -44,6 +58,75 @@ export function SettingsScreen({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [duressPassword, setDuressPassword] = useState("");
   const [duressConfirm, setDuressConfirm] = useState("");
+
+  const platform = usePlatform();
+  const pageRef = useRef<SettingsPage>(page);
+  useEffect(() => {
+    pageRef.current = page;
+  }, [page]);
+  const [permissions, setPermissions] = useState<PermissionState[] | null>(
+    null,
+  );
+  const [permissionBusy, setPermissionBusy] = useState(false);
+  const [permissionError, setPermissionError] = useState("");
+  const permissionReading = useRef(false);
+
+  // Reading status never prompts; only an explicit row tap does.
+  const refreshPermissions = useCallback(async () => {
+    if (permissionReading.current) {
+      return;
+    }
+    permissionReading.current = true;
+    try {
+      const next = await Promise.all(
+        PERMISSION_ROWS.map((kind) => platform.getPermission(kind)),
+      );
+      setPermissions(next);
+      setPermissionError("");
+    } catch {
+      setPermissionError(t.settings.permissionReadFailed);
+    } finally {
+      permissionReading.current = false;
+    }
+  }, [platform, t]);
+
+  useEffect(() => {
+    if (page !== "permissions") {
+      return;
+    }
+    void refreshPermissions();
+    // System settings can change while the app is in the background; re-read
+    // on resume instead of trusting the settings page having opened.
+    return platform.subscribeAppState((state) => {
+      if (state === "active") {
+        void refreshPermissions();
+      }
+    });
+  }, [page, platform, refreshPermissions]);
+
+  // System back is always consumed here: falling through to the native
+  // dispatcher would call finishAffinity() and tear down the whole Activity
+  // (and its WebView) from a page that only meant to go up one level.
+  useEffect(() => {
+    return subscribeSettingsBack(
+      (handler) => platform.subscribeBackButton(handler),
+      () => pageRef.current,
+      (action) =>
+        applySettingsBack(action, {
+          home: onBack,
+          page: (target) => {
+            if (target === "root") {
+              setPage("root");
+              setAskingPassword(false);
+              setPassword("");
+              setError("");
+            } else {
+              backToSecurity();
+            }
+          },
+        }),
+    );
+  }, [platform, onBack]);
 
   useEffect(() => {
     setCurrent(status);
@@ -241,12 +324,75 @@ export function SettingsScreen({
     }
   }
 
+  async function requestNotifications() {
+    if (permissionBusy) {
+      return;
+    }
+    setPermissionBusy(true);
+    setPermissionError("");
+    try {
+      const next = await platform.requestPermission("notifications");
+      setPermissions((current) =>
+        current
+          ? current.map((state) =>
+              state.kind === "notifications" ? next : state,
+            )
+          : [next],
+      );
+    } catch {
+      setPermissionError(t.settings.actionFailed);
+    } finally {
+      setPermissionBusy(false);
+    }
+  }
+
+  async function openSystemSettings(target: AppSettingsTarget) {
+    const opened = await platform
+      .openAppSettings(target)
+      .catch(() => false);
+    if (!opened) {
+      setPermissionError(t.settings.actionFailed);
+    }
+  }
+
+  function permissionName(state: PermissionState): string {
+    switch (state.kind) {
+      case "notifications":
+        return t.settings.permissionNotifications;
+      case "faceId":
+        return t.settings.permissionFaceId;
+      case "cellularData":
+        return t.settings.permissionCellular;
+      default:
+        return state.kind;
+    }
+  }
+
+  function permissionStatusLabel(state: PermissionState): string {
+    switch (state.status) {
+      case "granted":
+        return t.settings.permissionAllowed;
+      case "denied":
+        return t.settings.permissionDenied;
+      case "restricted":
+        return t.settings.permissionRestricted;
+      case "limited":
+        return t.settings.permissionLimited;
+      case "notDetermined":
+        return t.settings.permissionNotAsked;
+      default:
+        return t.settings.permissionUnknown;
+    }
+  }
+
   function title(): string {
     switch (page) {
       case "root":
         return t.settings.title;
       case "security":
         return t.settings.security;
+      case "permissions":
+        return t.settings.permissions;
       case "password":
         return t.settings.changePassword;
       case "duress":
@@ -379,10 +525,94 @@ export function SettingsScreen({
                 </span>
               </button>
             ) : null}
+            <button
+              className="settings-row"
+              type="button"
+              onClick={() => {
+                setPermissionError("");
+                setPage("permissions");
+              }}
+            >
+              <span>{t.settings.permissions}</span>
+              <span className="settings-value">›</span>
+            </button>
             {error ? <p className="lock-error">{error}</p> : null}
             {notice ? <p className="hint">{notice}</p> : null}
             <p className="hint">{t.settings.biometricsHint}</p>
           </>
+        ) : null}
+
+        {page === "permissions" ? (
+          <div className="permissions">
+            <p className="hint">{t.settings.permissionsLede}</p>
+            {visiblePermissionRows(permissions ?? []).map((state) => {
+              const action = permissionRowAction(state);
+              return (
+                <div className="perm-row" key={state.kind}>
+                  <div className="perm-head">
+                    <span>{permissionName(state)}</span>
+                    <span
+                      className={`perm-status${state.status === "granted" ? " allowed" : ""}`}
+                    >
+                      {permissionStatusLabel(state)}
+                    </span>
+                  </div>
+                  {state.kind === "cellularData" ? (
+                    <p className="perm-note">{t.settings.systemControlled}</p>
+                  ) : null}
+                  {state.kind === "notifications" &&
+                  state.status !== "granted" ? (
+                    <p className="perm-note">
+                      {t.settings.notificationsOffHint}
+                    </p>
+                  ) : null}
+                  {state.kind === "cellularData" ? (
+                    <p className="perm-note">{t.settings.cellularHint}</p>
+                  ) : null}
+                  {state.kind === "faceId" ? (
+                    <p className="perm-note">{t.settings.faceIdHint}</p>
+                  ) : null}
+                  {action === "request" ? (
+                    <button
+                      className={`secondary${permissionBusy ? " disabled" : ""}`}
+                      type="button"
+                      disabled={permissionBusy}
+                      onClick={() => void requestNotifications()}
+                    >
+                      {t.settings.permissionTurnOn}
+                    </button>
+                  ) : null}
+                  {action === "settings" ? (
+                    <button
+                      className="secondary"
+                      type="button"
+                      onClick={() =>
+                        void openSystemSettings(
+                          state.kind === "notifications"
+                            ? "notifications"
+                            : "app",
+                        )
+                      }
+                    >
+                      {t.settings.permissionOpenSettings}
+                    </button>
+                  ) : null}
+                  {action === "manage" ? (
+                    <button
+                      className="secondary"
+                      type="button"
+                      onClick={() => setPage("security")}
+                    >
+                      {t.settings.permissionManage}
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+            {permissionError ? (
+              <p className="lock-error">{permissionError}</p>
+            ) : null}
+          </div>
         ) : null}
 
         {page === "password" ? (

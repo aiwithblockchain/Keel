@@ -172,6 +172,25 @@ export interface Strings {
     passwordMismatch: string;
     duressSameAsPassword: string;
     saved: string;
+    permissions: string;
+    permissionsLede: string;
+    permissionNotifications: string;
+    permissionFaceId: string;
+    permissionCellular: string;
+    permissionNotAsked: string;
+    permissionAllowed: string;
+    permissionDenied: string;
+    permissionRestricted: string;
+    permissionLimited: string;
+    permissionUnknown: string;
+    systemControlled: string;
+    permissionOpenSettings: string;
+    permissionManage: string;
+    permissionTurnOn: string;
+    notificationsOffHint: string;
+    cellularHint: string;
+    faceIdHint: string;
+    permissionReadFailed: string;
   };
 }
 
@@ -352,6 +371,28 @@ const en: Strings = {
     duressSameAsPassword:
       "The duress password must be different from your password.",
     saved: "Saved.",
+    permissions: "System permissions",
+    permissionsLede:
+      "This page only shows system status. Keel asks for a permission only when you take the action that needs it.",
+    permissionNotifications: "Notifications",
+    permissionFaceId: "Face ID",
+    permissionCellular: "Cellular data",
+    permissionNotAsked: "Not asked",
+    permissionAllowed: "Allowed",
+    permissionDenied: "Denied",
+    permissionRestricted: "Restricted",
+    permissionLimited: "Limited",
+    permissionUnknown: "Unknown",
+    systemControlled: "System-controlled",
+    permissionOpenSettings: "Open Settings",
+    permissionManage: "Manage",
+    permissionTurnOn: "Turn on",
+    notificationsOffHint:
+      "Turn Keel notifications on in system settings.",
+    cellularHint:
+      "If Keel can’t connect on cellular, open Settings → Cellular → Keel.",
+    faceIdHint: "Face ID is managed together with biometrics.",
+    permissionReadFailed: "Couldn’t read permission status.",
   },
 };
 
@@ -525,6 +566,26 @@ const zhHans: Strings = {
     passwordMismatch: "两次输入的密码不一致。",
     duressSameAsPassword: "duress 密码必须与正常密码不同。",
     saved: "已保存。",
+    permissions: "系统权限",
+    permissionsLede:
+      "此页只显示系统状态；只有你执行需要该权限的操作时，Keel 才会发起请求。",
+    permissionNotifications: "通知",
+    permissionFaceId: "Face ID",
+    permissionCellular: "无线数据",
+    permissionNotAsked: "未请求",
+    permissionAllowed: "已允许",
+    permissionDenied: "已拒绝",
+    permissionRestricted: "受限",
+    permissionLimited: "部分允许",
+    permissionUnknown: "未知",
+    systemControlled: "由系统控制",
+    permissionOpenSettings: "打开设置",
+    permissionManage: "管理",
+    permissionTurnOn: "开启",
+    notificationsOffHint: "请在系统设置中开启 Keel 通知。",
+    cellularHint: "若 Keel 无法使用蜂窝网络，请打开 设置 → 蜂窝网络 → Keel。",
+    faceIdHint: "Face ID 随生物识别一起管理。",
+    permissionReadFailed: "无法读取权限状态。",
   },
 };
 

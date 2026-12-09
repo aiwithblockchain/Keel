@@ -53,4 +53,11 @@ export interface VaultCoreClient extends CoreClient {
    * synchronous bridge may omit it, and callers must not let it block boot.
    */
   whenUiEventsReady?(): Promise<void>;
+  /**
+   * Opens the core's default-closed network gate. Shared UI calls this on
+   * every return to Home; the kernel is idempotent, so repeated calls are
+   * harmless. Onboarding, the lock screen and core_init must never trigger it.
+   * Optional until a shell wires the command.
+   */
+  networkEnable?(): Promise<void>;
 }

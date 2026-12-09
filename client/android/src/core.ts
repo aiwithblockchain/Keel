@@ -55,6 +55,14 @@ export interface AndroidCoreClient extends CoreClient {
   whenUiEventsReady(): Promise<void>;
   pushStatus(): Promise<PushState>;
   pushSetEnabled(enabled: boolean): Promise<PushState>;
+  /**
+   * Opens the core's default-closed network gate; the shared UI calls it on
+   * every return to Home, and the kernel is idempotent, so repeated calls are
+   * harmless. keel-session implements the command: while the vault is locked
+   * or onboarding has no vault, it returns Ok({enabled: false}), keeps the
+   * gate closed and reports no error.
+   */
+  networkEnable(): Promise<void>;
 }
 
 export function createAndroidCoreClient(): AndroidCoreClient {
@@ -195,6 +203,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     pushSetEnabled(enabled) {
       return invoke<PushState>("push_set_enabled", { enabled });
+    },
+
+    networkEnable() {
+      return invoke<unknown>("network_enable").then(() => undefined);
     },
   };
 }

@@ -1,5 +1,6 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
+use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
@@ -85,6 +86,13 @@ pub fn open_app_settings(
         .platform()
         .open_app_settings(notifications)
         .map_err(|_| crate::error::internal())
+}
+
+#[tauri::command]
+pub async fn network_enable(
+    state: State<'_, CoreState>,
+) -> Result<NetworkEnableResponse, CommandError> {
+    state.network_enable().await
 }
 
 #[tauri::command]
