@@ -28,6 +28,25 @@ function readNotificationPermission(): KeelNotificationPermission {
   return toKeelPermission(Notification.permission);
 }
 
+/**
+ * Contract-shaped state for notifications in the dev shell. Kept free of the
+ * contract's named types on purpose (they are not re-exported by the package
+ * root); the object is structurally checked against PlatformAdapter.
+ */
+function notificationPermissionState() {
+  const permission = readNotificationPermission();
+  const status =
+    permission === "undetermined"
+      ? ("notDetermined" as const)
+      : permission;
+  return {
+    kind: "notifications" as const,
+    status,
+    supported: true,
+    canRequest: status === "notDetermined",
+  };
+}
+
 export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
   const backRouter = createBackRouter(() => undefined);
@@ -71,6 +90,31 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
       } catch {
         return readNotificationPermission();
       }
+    },
+    // Permission center before the dev adapter is wired to a real browser/OS
+    // capability: only notifications exists here; camera/photos/microphone and
+    // the settings-only kinds report unsupported so the UI hides them.
+    async getPermission(kind) {
+      if (kind === "notifications") {
+        return notificationPermissionState();
+      }
+      return { kind, status: "unknown", supported: false, canRequest: false };
+    },
+    async requestPermission(kind) {
+      if (kind !== "notifications") {
+        return { kind, status: "unknown", supported: false, canRequest: false };
+      }
+      if (typeof Notification !== "undefined") {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // Fall through to the read-back state.
+        }
+      }
+      return notificationPermissionState();
+    },
+    async openAppSettings() {
+      return false;
     },
     getAppState() {
       return appState;

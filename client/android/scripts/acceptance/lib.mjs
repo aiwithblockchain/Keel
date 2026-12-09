@@ -451,6 +451,47 @@ export async function waitForSelector(conn, selector, timeoutMs = 60000) {
   return false;
 }
 
+/**
+ * Type a recovery phrase into the in-app BIP-39 keyboard on the import page.
+ * The page renders no input/textarea on purpose (it must not summon the
+ * system keyboard), so automation clicks the drawn keys instead. Returns
+ * { ok } or { ok: false, missing } for a missing key.
+ */
+export async function typeMnemonicKeyboard(conn, phrase, timeoutMs = 120000) {
+  const words = phrase.trim().split(/\s+/).filter(Boolean);
+  return conn.evaluate(
+    `(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const words = ${JSON.stringify(words)};
+      for (const word of words) {
+        for (const letter of word) {
+          const key = [...document.querySelectorAll(".mn-key")].find(
+            (button) => (button.textContent || "").trim() === letter,
+          );
+          if (!key) return { ok: false, missing: letter };
+          key.click();
+          await wait(20);
+        }
+        const space = [...document.querySelectorAll(".mn-key.wide")][0];
+        if (!space) return { ok: false, missing: "space" };
+        space.click();
+        await wait(40);
+      }
+      return { ok: true };
+    })()`,
+    timeoutMs,
+  );
+}
+
+/** The words currently committed on the in-app keyboard, in order. */
+export async function readMnemonicKeyboard(conn) {
+  return conn.evaluate(
+    `[...document.querySelectorAll(".mn-word:not(.current)")].map(
+      (el) => (el.textContent || "").trim(),
+    )`,
+  );
+}
+
 /** Start (or bring to front) the app and attach CDP. */
 export async function connectApp({ foreground = true, previousPid = "" } = {}) {
   let pid = "";

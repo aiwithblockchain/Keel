@@ -14,6 +14,15 @@ mod bridge;
 /// Stable AndroidKeyStore alias stored as the session's `BioWrap.blob_ref`.
 pub const BIO_BLOB_REF: &str = bridge::BIO_BLOB_REF;
 
+/// Splits the Kotlin `"status|canRequest"` encoding returned by the
+/// notification permission bridge.
+fn parse_permission(raw: &str) -> (String, bool) {
+    let mut parts = raw.split('|');
+    let status = parts.next().unwrap_or("unknown").to_string();
+    let can_request = parts.next() == Some("1");
+    (status, can_request)
+}
+
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
     push_enabled: AtomicBool,
@@ -43,6 +52,49 @@ impl AndroidPlatform {
 
     pub fn clear_clipboard(&self) -> Result<(), PlatformError> {
         bridge::clear_clipboard()
+    }
+
+    pub fn read_clipboard_text(&self) -> Result<Option<String>, PlatformError> {
+        bridge::read_clipboard_text()
+    }
+
+    /// Reads OS permission state without prompting. Only notifications is
+    /// exposed today; every other kind is hidden from the UI.
+    pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {
+        if kind != "notifications" {
+            return crate::platform::PermissionInfo::unsupported(kind);
+        }
+        let (status, can_request) = bridge::notification_permission()
+            .map(|raw| parse_permission(&raw))
+            .unwrap_or_else(|_| ("unknown".to_string(), false));
+        crate::platform::PermissionInfo {
+            kind: kind.to_string(),
+            status,
+            supported: true,
+            can_request,
+        }
+    }
+
+    /// Asks the OS, blocking the calling worker thread until the system dialog
+    /// settles (the command runs on a blocking thread, never the UI thread).
+    pub fn request_permission(
+        &self,
+        kind: &str,
+    ) -> Result<crate::platform::PermissionInfo, PlatformError> {
+        if kind != "notifications" {
+            return Ok(crate::platform::PermissionInfo::unsupported(kind));
+        }
+        let (status, can_request) = parse_permission(&bridge::request_notification_permission()?);
+        Ok(crate::platform::PermissionInfo {
+            kind: kind.to_string(),
+            status,
+            supported: true,
+            can_request,
+        })
+    }
+
+    pub fn open_app_settings(&self, notifications: bool) -> Result<bool, PlatformError> {
+        bridge::open_app_settings(notifications)
     }
 
     /// Synchronous variant used by security-critical paths that already run on a

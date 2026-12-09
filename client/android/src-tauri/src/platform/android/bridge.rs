@@ -178,6 +178,88 @@ pub fn clear_clipboard() -> Result<(), PlatformError> {
     })
 }
 
+pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let value = env
+            .call_static_method(
+                &class,
+                "readClipboardText",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&context)],
+            )
+            .map_err(|_| jni_failure())?;
+        let object = value.l().map_err(|_| jni_failure())?;
+        if object.is_null() {
+            return Ok(None);
+        }
+        let text: String = env
+            .get_string(&JString::from(object))
+            .map_err(|_| jni_failure())?
+            .into();
+        Ok(Some(text))
+    })
+}
+
+fn call_static_string(
+    env: &mut jni::JNIEnv<'_>,
+    class: &JClass<'_>,
+    name: &str,
+    signature: &str,
+    args: &[JValue<'_, '_>],
+) -> Result<String, PlatformError> {
+    let value = env
+        .call_static_method(class, name, signature, args)
+        .map_err(|_| jni_failure())?;
+    let object = value.l().map_err(|_| jni_failure())?;
+    if object.is_null() {
+        return Err(jni_failure());
+    }
+    env.get_string(&JString::from(object))
+        .map(Into::into)
+        .map_err(|_| jni_failure())
+}
+
+pub fn notification_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "notificationPermission",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&context)],
+        )
+    })
+}
+
+pub fn request_notification_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "requestNotificationPermission",
+            "()Ljava/lang/String;",
+            &[],
+        )
+    })
+}
+
+pub fn open_app_settings(notifications: bool) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        env.call_static_method(
+            &class,
+            "openAppSettings",
+            "(Landroid/content/Context;Z)Z",
+            &[JValue::Object(&context), JValue::Bool(u8::from(notifications))],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
+    })
+}
+
 pub async fn wrap(mwk: &[u8], replace_existing: bool) -> Result<Vec<u8>, PlatformError> {
     request("wrap", mwk, Some(replace_existing)).await
 }

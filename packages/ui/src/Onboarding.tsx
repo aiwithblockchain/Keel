@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CommandError } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { MnemonicKeyboard } from "./MnemonicKeyboard.tsx";
 import {
   cancelsPreviewOnBack,
   cancelsPreviewOnUnmount,
@@ -644,18 +645,12 @@ export function Onboarding({
           <>
             <h1 className="ob-title">{copy.importStep.title}</h1>
             <p className="ob-lede">{copy.importStep.lede}</p>
-            <div className="field">
-              <label htmlFor="keel-import-words">{copy.importStep.label}</label>
-              <textarea
-                id="keel-import-words"
-                value={importText}
-                placeholder={copy.importStep.placeholder}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                onChange={(event) => setImportText(event.target.value)}
-              />
-            </div>
+            <MnemonicKeyboard
+              t={t}
+              label={copy.importStep.label}
+              initialText={importText}
+              onChange={setImportText}
+            />
             {error ? <p className="keel-error-hint">{error}</p> : null}
             <div className="divider" />
             <button

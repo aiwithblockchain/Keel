@@ -1,13 +1,19 @@
 package com.huaxia.keel
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -20,6 +26,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import androidx.fragment.app.FragmentActivity
 import java.lang.ref.WeakReference
 import java.security.KeyStore
@@ -279,6 +287,151 @@ object KeelPlatform {
             }
         } catch (_: Throwable) {
             // Nothing to clear, or the clipboard is unavailable.
+        }
+    }
+
+    /**
+     * Reads plain text from the system clipboard for the import screen's Paste
+     * button. Android only lets the focused app read the clip, and OEMs may
+     * refuse; every failure returns null and the UI shows its own hint.
+     */
+    @JvmStatic
+    fun readClipboardText(context: Context): String? {
+        return try {
+            val manager =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return null
+            val clip = manager.primaryClip ?: return null
+            if (clip.itemCount == 0) return null
+            clip.getItemAt(0).coerceToText(context)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private const val PERMISSION_PREFS = "keel.permissions"
+    private const val KEY_NOTIFICATION_REQUESTED = "notification_requested"
+
+    /** Whether the runtime POST_NOTIFICATIONS dialog was ever shown. */
+    private fun notificationRequested(context: Context): Boolean {
+        return try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_NOTIFICATION_REQUESTED, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun markNotificationRequested(context: Context) {
+        try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_NOTIFICATION_REQUESTED, true)
+                .apply()
+        } catch (_: Throwable) {
+            // Best effort: a lost flag only makes the state look unasked.
+        }
+    }
+
+    /**
+     * Reads notification permission state without prompting. On API 33+ the
+     * runtime POST_NOTIFICATIONS grant is authoritative; the app-level system
+     * toggle still wins (granted permission with notifications turned off
+     * reports denied). A not-granted permission distinguishes never-asked
+     * (notDetermined, can request) from a prior denial: a denial stays
+     * requestable while the system offers a rationale, otherwise it is
+     * permanent (settings-only). Encoded as "status|canRequest" (1/0).
+     */
+    @JvmStatic
+    fun notificationPermission(context: Context): String {
+        return try {
+            val manager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return "unknown|0"
+            val enabled = manager.areNotificationsEnabled()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted =
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED
+                val status: String
+                var canRequest = false
+                when {
+                    granted -> status = if (enabled) "granted" else "denied"
+                    !notificationRequested(context) -> {
+                        status = "notDetermined"
+                        canRequest = true
+                    }
+                    else -> {
+                        val rationale =
+                            activityRef?.get()?.shouldShowRequestPermissionRationale(
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) ?: false
+                        status = "denied"
+                        canRequest = rationale
+                    }
+                }
+                "$status|${if (canRequest) 1 else 0}"
+            } else {
+                "${if (enabled) "granted" else "denied"}|0"
+            }
+        } catch (_: Throwable) {
+            "unknown|0"
+        }
+    }
+
+    /**
+     * Asks for POST_NOTIFICATIONS through the Activity's launcher and blocks
+     * this (worker) thread until the system dialog settles. Must never run on
+     * the UI thread; the Rust command calls it from a blocking task.
+     */
+    @JvmStatic
+    fun requestNotificationPermission(): String {
+        val activity = activityRef?.get() ?: return "unknown|0"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return notificationPermission(activity)
+        }
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return notificationPermission(activity)
+        }
+        val wry = activity as? WryActivity ?: return notificationPermission(activity)
+        markNotificationRequested(activity)
+        val latch = CountDownLatch(1)
+        activity.runOnUiThread {
+            try {
+                wry.requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                ) { latch.countDown() }
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+        latch.await(120, TimeUnit.SECONDS)
+        return notificationPermission(activity)
+    }
+
+    /** Opens this app's notification settings (or app details). */
+    @JvmStatic
+    fun openAppSettings(context: Context, notifications: Boolean): Boolean {
+        return try {
+            val intent =
+                if (notifications) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                } else {
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + context.packageName),
+                    )
+                }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

@@ -691,3 +691,172 @@ p {
 .settings-back {
   margin-top: 8px;
 }
+
+/* In-app BIP-39 keyboard (import screen). No input renders here: the system
+   keyboard must never open for the recovery phrase. */
+.mn-input {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.mn-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Fixed height: the keyboard and the Continue button keep the same vertical
+   position at 0/12/24 words; longer phrases scroll inside this box. */
+.mn-words-wrap {
+  position: relative;
+}
+
+.mn-words {
+  height: 140px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-content: flex-start;
+  background: var(--card);
+}
+
+.mn-words::-webkit-scrollbar {
+  width: 4px;
+}
+
+.mn-words::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 2px;
+}
+
+.mn-scroll-hint {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--card-2);
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* Fixed one-line slot shared by the invalid-word and paste-failure hints: the
+   keyboard must not move when a hint appears, and an over-long hint is
+   ellipsized rather than wrapping. Empty state renders a non-breaking space. */
+.mn-error {
+  height: 26.5px;
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--signal);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mn-word {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 3px 7px;
+  font-size: 12px;
+  background: var(--card-2);
+}
+
+.mn-word.invalid {
+  border-color: #e88;
+  color: #f4a3a3;
+}
+
+.mn-word.current {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+
+.mn-caret {
+  opacity: 0.6;
+  margin-left: 1px;
+}
+
+.mn-empty {
+  color: var(--muted-2);
+  font-size: 12px;
+}
+
+.mn-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mn-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mn-paste {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.mn-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  height: 72px;
+  overflow-y: auto;
+}
+
+.mn-candidate {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--card-2);
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.mn-keyboard {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.mn-key {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  text-align: center;
+}
+
+.mn-key:active {
+  background: var(--card-2);
+}
+
+.mn-key.wide {
+  font-size: 12px;
+}
+
+.mn-keybar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}

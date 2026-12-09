@@ -35,6 +35,24 @@ function readNotificationPermission(): NotificationPermission {
 
 const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
+type PermissionStateShape = Awaited<
+  ReturnType<PlatformAdapter["getPermission"]>
+>;
+
+function permissionState(
+  stateKind: string,
+  status: string,
+  supported: boolean,
+  canRequest: boolean,
+): PermissionStateShape {
+  return {
+    kind: stateKind as PermissionStateShape["kind"],
+    status: status as PermissionStateShape["status"],
+    supported,
+    canRequest,
+  };
+}
+
 /**
  * Android shell platform adapter. Push permission and system permission
  * prompts are bridged by the core later; until then this reports the WebView's
@@ -162,6 +180,48 @@ export function createAndroidPlatform(): PlatformAdapter {
         await invoke("clipboard_clear");
       } catch {
         // Best effort: the native side may refuse while unfocused.
+      }
+    },
+    async readClipboardText() {
+      try {
+        const text = await invoke<string | null>("clipboard_read_text");
+        return typeof text === "string" ? text : null;
+      } catch {
+        // Android may refuse the read (e.g. no focus); the UI shows its own
+        // failure hint.
+        return null;
+      }
+    },
+    // Permission center: the shell returns a flat [kind, status, supported,
+    // canRequest] tuple (no serde on the Rust side); rebuild the contract
+    // object here. Unknown/unsupported kinds are hidden by the UI.
+    async getPermission(kind) {
+      try {
+        const [stateKind, status, supported, canRequest] = await invoke<
+          [string, string, boolean, boolean]
+        >("permission_get", { kind });
+        return permissionState(stateKind, status, supported, canRequest);
+      } catch {
+        return { kind, status: "unknown", supported: false, canRequest: false };
+      }
+    },
+    async requestPermission(kind) {
+      try {
+        const [stateKind, status, supported, canRequest] = await invoke<
+          [string, string, boolean, boolean]
+        >("permission_request", { kind });
+        return permissionState(stateKind, status, supported, canRequest);
+      } catch {
+        return { kind, status: "unknown", supported: false, canRequest: false };
+      }
+    },
+    async openAppSettings(target) {
+      try {
+        return await invoke<boolean>("open_app_settings", {
+          target: target ?? null,
+        });
+      } catch {
+        return false;
       }
     },
   };

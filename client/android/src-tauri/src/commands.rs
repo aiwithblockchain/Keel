@@ -41,6 +41,52 @@ pub fn clipboard_clear(state: State<'_, CoreState>) -> Result<(), CommandError> 
         .map_err(|_| crate::error::internal())
 }
 
+/// Reads the system clipboard for the import screen's Paste button. The UI
+/// calls this only on an explicit click; null means "nothing usable".
+#[tauri::command]
+pub fn clipboard_read_text(state: State<'_, CoreState>) -> Result<Option<String>, CommandError> {
+    state
+        .platform()
+        .read_clipboard_text()
+        .map_err(|_| crate::error::internal())
+}
+
+/// Reads OS permission state without prompting. Returns a flat tuple because
+/// this crate has no direct serde dependency; the TS adapter rebuilds the
+/// contracts `PermissionState` object from it.
+#[tauri::command]
+pub fn permission_get(
+    state: State<'_, CoreState>,
+    kind: String,
+) -> Result<(String, String, bool, bool), CommandError> {
+    Ok(state.platform().permission_state(&kind).into_tuple())
+}
+
+#[tauri::command]
+pub async fn permission_request(
+    state: State<'_, CoreState>,
+    kind: String,
+) -> Result<(String, String, bool, bool), CommandError> {
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || platform.request_permission(&kind))
+        .await
+        .map_err(|_| crate::error::internal())?
+        .map(crate::platform::PermissionInfo::into_tuple)
+        .map_err(|_| crate::error::internal())
+}
+
+#[tauri::command]
+pub fn open_app_settings(
+    state: State<'_, CoreState>,
+    target: Option<String>,
+) -> Result<bool, CommandError> {
+    let notifications = target.as_deref() == Some("notifications");
+    state
+        .platform()
+        .open_app_settings(notifications)
+        .map_err(|_| crate::error::internal())
+}
+
 #[tauri::command]
 pub fn vault_validate_mnemonic(
     state: State<'_, CoreState>,

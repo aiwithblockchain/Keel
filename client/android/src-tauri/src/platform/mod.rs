@@ -8,6 +8,35 @@ pub use android::AndroidPlatform;
 #[cfg(not(target_os = "android"))]
 pub use stub::AndroidPlatform;
 
+/// Shell-side mirror of the contracts `PermissionState` (which the contracts
+/// crate does not model). The command layer serializes it as a JSON array
+/// because this crate has no direct serde dependency; the TS adapter rebuilds
+/// the object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionInfo {
+    pub kind: String,
+    pub status: String,
+    pub supported: bool,
+    pub can_request: bool,
+}
+
+impl PermissionInfo {
+    pub fn into_tuple(self) -> (String, String, bool, bool) {
+        (self.kind, self.status, self.supported, self.can_request)
+    }
+
+    /// Every kind the shell does not expose reports unsupported so the UI
+    /// hides its row; the request path echoes the same shape.
+    pub fn unsupported(kind: &str) -> Self {
+        Self {
+            kind: kind.to_string(),
+            status: "unknown".to_string(),
+            supported: false,
+            can_request: false,
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 pub use android::BIO_BLOB_REF;
 #[cfg(not(target_os = "android"))]

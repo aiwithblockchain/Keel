@@ -75,6 +75,15 @@ export interface Strings {
       invalidPhrase: string;
       wordList: string;
       checksum: string;
+      keyboardLabel: string;
+      keyboardHint: string;
+      keySpace: string;
+      keyBackspace: string;
+      paste: string;
+      pasteFailed: string;
+      pasteTooMany: string;
+      invalidWord: (position: number) => string;
+      wordCount: (count: number) => string;
     };
     previewFailed: string;
     password: {
@@ -232,6 +241,17 @@ const en: Strings = {
         "Some words aren’t in the recovery phrase list. Check the spelling.",
       checksum:
         "The recovery phrase didn’t check out. Check the word order.",
+      keyboardLabel: "BIP-39 keyboard",
+      keyboardHint: "Type each word with the keyboard below.",
+      keySpace: "Space",
+      keyBackspace: "Backspace",
+      paste: "Paste",
+      pasteFailed: "Couldn’t read the clipboard. Type the words instead.",
+      pasteTooMany:
+        "That’s more than 24 words. Check your recovery phrase.",
+      invalidWord: (position) =>
+        `Word #${position} isn’t in the BIP-39 list.`,
+      wordCount: (count) => `${count} word${count === 1 ? "" : "s"}`,
     },
     previewFailed: "Couldn’t show your recovery phrase. Try again.",
     password: {
@@ -398,6 +418,15 @@ const zhHans: Strings = {
       invalidPhrase: "恢复短语无效，请检查单词拼写和顺序。",
       wordList: "有词不在恢复短语词表中，请检查拼写。",
       checksum: "恢复短语校验失败，请检查单词顺序。",
+      keyboardLabel: "BIP-39 键盘",
+      keyboardHint: "使用下方键盘逐词输入。",
+      keySpace: "空格",
+      keyBackspace: "退格",
+      paste: "粘贴",
+      pasteFailed: "无法读取剪贴板，请手动输入。",
+      pasteTooMany: "最多 24 个词，请检查恢复短语。",
+      invalidWord: (position) => `第 ${position} 个词不在 BIP-39 词表中。`,
+      wordCount: (count) => `已输入 ${count} 个词`,
     },
     previewFailed: "无法显示恢复短语，请重试。",
     password: {

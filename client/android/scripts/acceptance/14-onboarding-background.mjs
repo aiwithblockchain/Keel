@@ -25,6 +25,8 @@ import {
   status,
   TEST_MNEMONIC,
   TEST_PASSWORD,
+  readMnemonicKeyboard,
+  typeMnemonicKeyboard,
   waitForResume,
   waitForSelector,
 } from "./lib.mjs";
@@ -122,9 +124,9 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   // otherwise it opens the gate dialog instead of entering the mode.
   await sleep(200);
   await evalValue(conn, `document.querySelectorAll(".choice")[1].click()`);
-  const importReady = await waitForSelector(conn, "#keel-import-words", 60000);
+  const importReady = await waitForSelector(conn, ".mn-words", 60000);
   step(
-    "import step 2 shows the phrase input",
+    "import step 2 shows the in-app keyboard",
     true,
     importReady,
     importReady === true,
@@ -138,16 +140,18 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     secureImport.secure === true,
   );
 
-  const typed = await setNativeValue(
-    conn,
-    "#keel-import-words",
-    TEST_MNEMONIC,
-  );
+  const typed = await typeMnemonicKeyboard(conn, TEST_MNEMONIC);
+  const typedWords = typed?.ok === true ? await readMnemonicKeyboard(conn) : [];
   step(
-    "import phrase is in the textarea",
-    true,
-    typed?.ok === true && typed.value === TEST_MNEMONIC,
-    typed?.ok === true && typed.value === TEST_MNEMONIC,
+    "the phrase is committed on the in-app keyboard",
+    { words: 12, matches: true },
+    {
+      typed: typed?.ok === true,
+      missing: typed?.missing ?? null,
+      words: typedWords.length,
+      matches: typedWords.join(" ") === TEST_MNEMONIC,
+    },
+    typed?.ok === true && typedWords.join(" ") === TEST_MNEMONIC,
   );
   const importShot = saveScreenshot(dir, "01-import-page.png");
   summary.importPageLuma = importShot ? lumaOf(importShot) : null;
@@ -176,10 +180,8 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     { secure: secureAfter.secure },
     secureAfter.secure === true,
   );
-  const kept = await evalValue(
-    conn,
-    `document.querySelector("#keel-import-words")?.value ?? null`,
-  );
+  const keptWords = await readMnemonicKeyboard(conn);
+  const kept = keptWords.join(" ");
   step(
     "the typed import phrase survives the background trip",
     TEST_MNEMONIC,
@@ -187,8 +189,19 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     kept === TEST_MNEMONIC,
   );
 
-  // Back to step 1 without writing a vault.
-  await evalValue(conn, `document.querySelector(".ghost").click()`);
+  // Back to step 1 without writing a vault. The in-app keyboard's Paste
+  // button is also a `.ghost` earlier in the DOM, so take the last one (the
+  // step's Back button).
+  await evalValue(
+    conn,
+    `(() => {
+      const ghosts = [...document.querySelectorAll(".ghost")];
+      const target = ghosts[ghosts.length - 1];
+      if (!target) return { ok: false };
+      target.click();
+      return { ok: true, text: target.textContent };
+    })()`,
+  );
   const backToStepOne = await waitForSelector(conn, ".choice", 30000);
   step(
     "back returns to the choice step",

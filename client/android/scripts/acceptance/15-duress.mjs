@@ -33,6 +33,7 @@ import {
   status,
   TEST_MNEMONIC,
   TEST_PASSWORD,
+  typeMnemonicKeyboard,
   waitForSelector,
 } from "./lib.mjs";
 
@@ -87,10 +88,12 @@ async function importOnboarding(conn, { mnemonic, password }) {
   await sleep(200);
   await evalValue(conn, `document.querySelectorAll(".choice")[1].click()`);
 
-  const importReady = await waitForSelector(conn, "#keel-import-words", 60000);
+  const importReady = await waitForSelector(conn, ".mn-words", 60000);
   if (!importReady) throw new Error("import step did not render");
-  await setNativeValue(conn, "#keel-import-words", mnemonic);
-  await sleep(150);
+  const typed = await typeMnemonicKeyboard(conn, mnemonic);
+  if (!typed?.ok) {
+    throw new Error(`mnemonic keyboard failed: ${JSON.stringify(typed)}`);
+  }
   await evalValue(conn, `document.querySelector(".divider + .primary").click()`);
 
   const passwordReady = await waitForSelector(conn, "#keel-password", 30000);

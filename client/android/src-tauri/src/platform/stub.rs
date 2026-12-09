@@ -39,6 +39,25 @@ impl AndroidPlatform {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
 
+    pub fn read_clipboard_text(&self) -> Result<Option<String>, PlatformError> {
+        Ok(None)
+    }
+
+    pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {
+        crate::platform::PermissionInfo::unsupported(kind)
+    }
+
+    pub fn request_permission(
+        &self,
+        kind: &str,
+    ) -> Result<crate::platform::PermissionInfo, PlatformError> {
+        Ok(crate::platform::PermissionInfo::unsupported(kind))
+    }
+
+    pub fn open_app_settings(&self, _notifications: bool) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
