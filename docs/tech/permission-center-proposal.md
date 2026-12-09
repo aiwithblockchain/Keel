@@ -1,18 +1,19 @@
 # 权限中心与首次联网 · 设计提案（只读分析）
 
-> 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 本轮未改任何实现代码。
+> 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
 
 ## 0. 结论摘要
 
 - **推荐**：权限能力走 **PlatformAdapter**（TS 接口 + 各端壳命令），**不进 CoreClient、不改 `CONTRACT_VERSION`**。这与契约已有的「平台能力不塞进 CoreClient」一致（`ipc-matrix.md:313`），也复用了现有 `getNotificationPermission` 的承载位置。
 - **一律按需请求（2026-12-09 用户补充）**：任何页面（包括权限中心）进入时都**不得自动弹系统权限框**；只有用户明确动作（点 Not asked 行、点发送/录音/选图）或功能实际使用时才请求。权限中心的状态查询不算请求，不弹框。
 - **Face ID 不预取（2026-12-09 用户补充）**：权限中心不调用任何会触发认证的 API；仅当用户**在设置中开启生物识别**时，系统才弹出 Face ID 认证提示（用户动作触发的认证，不是预取，也不是权限申请）。权限中心该行只展示状态 + Manage，不提供第二个请求入口。
-- **首批范围**：网络门 + 权限中心框架（通知、Face ID、无线数据的展示/跳转/管理）+ 返回前台重检；**未实现的权限行不渲染**。相机/相册/麦克风的原生桥不在 P0 首批，随 S6 媒体功能落地。
+- **首批范围（2026-12-09 用户拍板）**：网络门（`keel-session`）+ 共享 UI 在 Home 首次联网触发 + 权限页骨架（通知、Face ID、无线数据的展示/跳转/管理，**未实现的行不渲染**）+ 返回前台重检。相机/相册/麦克风的原生桥不在 P0 首批，随 S6 媒体功能落地。
 - **首次联网**：在 `keel-session` 增加一个默认关闭的 **网络门**（`network_enable`），由共享 UI 在**首次进入 Home** 时打开；`core_init`、引导、锁定态一律不碰网络。push 注册同样受此门约束。
 - **状态模型**：`notDetermined | granted | denied | restricted | limited | unknown` + `supported`/`canRequest`；`supported=false` 表示该端/该批次不提供此行（未实现或平台不适用），UI 不渲染。iOS 无线数据恒为 `unknown`、`canRequest=false`。
 - **iOS 两个诚实边界**：无线数据无状态 API、无开关深链，只能控制首次触发时机并在文案里给手动路径；Face ID 没有独立的「权限查询」，权限中心只展示状态并链到既有 Biometrics 流程。
-- **P0 的零网络出口**：当前 App 没有任何网络实现，P0 只能证明「门已就位 + 应用自身路径无网络」；真正的端到端零网络证据要等 S2 的网络层落地后复验。iOS 系统键盘在首次输入时可能触发一次**系统级**无线数据提示，属 OS 行为，不是应用联网（根因与证据见 §7.3）。
-- **首批工作量**：约 **5–7 人天**（见 §8）。
+- **OS 例外（2026-12-09 用户拍板）**：iOS 中文系统键盘在首次输入时触发的无线数据弹窗**不拦截**；验收口径为「应用进程零网络、零权限申请」，系统键盘与 Face ID 认证提示都列为 OS 例外。真实根因见 §7.3：`kbd` 进程发起 QuickType/语言资产请求，同一时刻 `Keel(CFNetwork)` 为零。
+- **P0 的零网络出口**：当前 App 没有任何网络实现，P0 只能证明「门已就位 + 应用自身路径无网络」；真正的端到端零网络证据要等 S2 的网络层落地后复验。网络门只约束应用自身请求，**不声称能消除系统键盘弹窗**。
+- **首批工作量**：约 **3–4 人天**（见 §8）。
 
 ---
 
@@ -25,7 +26,7 @@
 - iOS 调试构建也**内嵌前端资源**：`client/ios/package.json:12` 的 `tauri:ios:debug` 是 `tauri ios build --debug`，`tauri.debug.conf.json` 只覆盖 `beforeBuildCommand`，没有 `devUrl`；设备包（Xcode archive/export）二进制内嵌 `/assets/index-*.js`，`syslog` 中 `localhost:1420` 出现 0 次。`tauri.conf.json` 的 CSP 只允许 `self`/`ipc`（`client/ios/src-tauri/tauri.conf.json:22`），IPC 走 `ipc://localhost` 自定义 scheme（`tauri-2.12.7/src/ipc/protocol.rs:611`）。
 - push 是桩：iOS `PushRegistrar::status` 恒 `Undetermined`、`set_enabled` 恒 `NotConfigured`（`crates/keel-platform-ios/src/lib.rs:368-386`）；Android 同样是桩，且注释明确「OS notification permission is not queried yet」（`client/android/src-tauri/src/platform/android/mod.rs:103-129`）。`core_init` 只返回 push 状态（`client/ios/src-tauri/src/core.rs:562`、`session_env.rs:55`），不注册、不联网。
 - 双端都没有 tauri-plugin-http / notification / updater 之类的插件（`Cargo.toml` 无匹配）。Tauri 内部只有嵌入资源加载。
-- 结论：**应用自身不会触发无线数据弹窗**；它将在消息 MVP 的第一次真实请求时出现，P0 要定义并落地的，是「这次请求必须在 Home 之后」的门。注意：iOS **系统键盘**在首次输入时可能独立触发一次系统级无线数据提示（不是应用请求），见 §7.3。
+- 结论：仓库没有应用网络；今天观察到的 iOS 无线数据弹窗**不是应用请求**，而是系统键盘 `kbd` 的 QuickType/语言资产请求（§7.3），同一时刻 `Keel(CFNetwork)` 为零。应用自身的首次网络仍将在消息 MVP 第一次真实请求时出现；P0 要落地的是「应用请求必须在 Home 之后」的门，并接受系统键盘弹窗为 OS 例外。
 
 ### 1.2 现有权限入口
 
@@ -95,7 +96,7 @@ Android manifest 目前只有 `INTERNET`、`USE_BIOMETRIC`、`USE_FINGERPRINT`�
 - 触发点：共享 UI 在**首次渲染 Home**（创建/导入完成点 Start 之后，或解锁后进入 Home）调用 `network_enable`。调用前先显示一次性的应用内说明（见 §6）。
 - 为什么不在 `commit/import/unlock` 成功时自动开：创建完成到点 Start 之间仍停留在引导页（"You're set"/地址页），自动开会在输入/展示页触发系统弹窗；解锁成功到 Home 之间也有一个过渡。**「Home 已显示」只有 UI 知道**，所以由 UI 发信号最可靠。
 - 为什么不在壳启动时开：冷启动可能直接落在锁屏或引导页。
-- 门只约束**应用自身**的网络；iOS 系统键盘的蜂窝请求发生在 App 进程之外，不受此门影响（§7.3）。
+- 门只约束**应用自身**的网络；iOS 系统键盘的蜂窝请求发生在 App 进程之外，不受此门影响（§7.3）。2026-12-09 用户拍板：接受该弹窗为 OS 例外，**不拦截**；网络门不声称能消除它。
 
 ### 3.2 push 也受同一道门
 
@@ -202,9 +203,10 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ### 7.1 「引导期零网络」
 
+- **验收口径（2026-12-09 用户拍板）**：以「应用进程零网络、零权限申请」为准；iOS 中文系统键盘的无线数据弹窗与 Face ID 认证提示列为 **OS 例外**，不拦截、不据此判失败；证据用应用进程的 `CFNetwork`/`WebKit.Networking` 请求为 0，不用「系统弹窗为 0」。
 - **P0 可证明的部分**：门默认关；`core_init`/引导命令不调用 push 注册/网络；现有仓库无应用网络代码，设备包内嵌前端（`tauri.debug.conf.json` 无 `devUrl`；二进制含 `/assets/index-*.js`；syslog 无 `localhost:1420`）。用单元/集成测试断言门关闭时网络层拒绝且不开 socket；服务端访问日志在引导期为空。
 - **真正端到端**：等 S2 的网络层落地后复验——本地服务器访问日志从 Home 的 `network_enable` 之后才有第一条；此前为零。P0 的完成定义应写成「门与契约就位 + 现有路径零网络」，不要写成「已证明未来网络不会提前」。
-- **iOS 真机的正常路径**：应用自身的首次网络在 Home（`network_enable` 后）；证据用应用进程的请求日志与服务端首条请求时间戳。**注意**：系统键盘可能在首次输入时先弹一次系统级无线数据提示，这不是应用请求（§7.3）；验收证据不能用「系统弹窗为 0」，要用「应用进程的 CFNetwork/WebKit.Networking 请求为 0」。
+- **iOS 真机的正常路径**：应用自身的首次网络在 Home（`network_enable` 后）；证据用应用进程的请求日志与服务端首条请求时间戳。系统键盘可能在首次输入时先弹一次系统级无线数据提示，按 OS 例外记录、不判失败（§7.3）；若需观察应用触发的无线数据提示，可另做关 Wi-Fi 开蜂窝 + 全新安装的一次性验证（可选，不作为判据）。
 - **Android**：没有等价弹窗；用服务器访问日志 + `adb shell dumpsys netstats`（必要时）证明 Home 前无流量。
 
 ### 7.2 权限各状态（首批）
@@ -217,13 +219,13 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ### 7.3 iOS「允许 Keel 使用无线数据？」弹窗的实际触发源（run1/2/8/9）
 
-**结论：不是应用网络，也不是 dev server；是 iOS 系统键盘进程 `kbd`（中文拼音）在输入框聚焦/开始输入时发起的 QuickType/语言资产请求，iOS 把系统键盘的蜂窝数据归因给前台应用 Keel。**
+**结论：不是应用网络，也不是 dev server；是 iOS 系统键盘进程 `kbd`（中文拼音）在输入框聚焦/开始输入时发起的 QuickType/语言资产请求，iOS 把系统键盘的蜂窝数据归因给前台应用 Keel。** 2026-12-09 用户拍板：接受为 OS 例外，不拦截；验收按「应用进程零网络、零权限申请」计。
 
 - **构建方式排除 dev**：设备包由 Xcode archive + export 生成（`client/ios/src-tauri/gen/apple/build/Packaging.log:1-20`，`ExportOptions.plist` 的 `method=debugging`）；IPA 二进制内嵌 `/assets/index-*.js`；`tauri.debug.conf.json` 只有 `beforeBuildCommand`，无 `devUrl`；syslog 全文件 `localhost:1420` 出现 **0** 次；IPC 走 `ipc://localhost`（`tauri-2.12.7/src/ipc/protocol.rs:611`）；前端 bundle 无外部 URL。
 - **触发时刻（run9，弹窗 16:11:29.295）**：16:11:29.215 `kbd(TextInputCore)` 复用 `zh_Hans-Pinyin`；29.242 `kbd(CFNetwork)` 启动 URLSession；29.261 `kbd(InputContext)` 报 `ProactiveQuickType`；29.269–29.293 `kbd(DataDeliveryServices)` 查询 `com.apple.MobileAsset.LinguisticData`；29.291 CommCenter `NEPathEvent Wi-Fi Blocked for com.huaxia.keel`；29.295 `Showing alert for bundle id: com.huaxia.keel`；SpringBoard 呈现该弹窗。更早 run8 的 16:10:18 同型。
 - **应用进程无请求**：同一时段 16:11:26–31，`Keel(CFNetwork)` **零条**；整个 syslog 的 `Keel(CFNetwork)` 只出现在启动时 WebKit 初始化。
 - **为什么之前没发现**：弹窗每次安装/重装后只出现一次（蜂窝权限状态重置）；出现在输入框聚焦/开始输入时，不是启动或页面加载时；设备当时走蜂窝（`Wi-Fi Blocked for com.huaxia.keel`）。
-- **对 P0 的含义**：`keel-session` 的门管的是应用自身 HTTP/WS/push，覆盖不到系统键盘；壳层 devUrl/ATS/Info.plist 也无法消除；恢复短语 textarea 已设 `autoComplete="off"`、`autoCapitalize="none"`、`spellCheck={false}`（`packages/ui/src/Onboarding.tsx:649-655`），本次仍触发，不能依赖属性关闭。可做的只有：验收前连 Wi-Fi 或先允许 Keel 的蜂窝；把这条列为 OS 例外；验收证据用「应用进程请求为 0」。
+- **对 P0 的含义**：`keel-session` 的门管的是应用自身 HTTP/WS/push，覆盖不到系统键盘；壳层 devUrl/ATS/Info.plist 也无法消除；恢复短语 textarea 已设 `autoComplete="off"`、`autoCapitalize="none"`、`spellCheck={false}`（`packages/ui/src/Onboarding.tsx:649-655`），本次仍触发，不能依赖属性关闭。用户拍板接受为 OS 例外、不拦截；验收证据用「应用进程请求为 0」，稳定跑测可临时连 Wi-Fi 或先允许蜂窝（不是判据）。
 
 ### 7.4 S6 媒体权限（预留）
 
@@ -235,7 +237,7 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ### 风险
 
-- **系统键盘的无线数据提示**：见 §7.3；不属应用网络，验收需环境控制 + 口径豁免，不能靠代码消除。
+- **系统键盘的无线数据提示**：见 §7.3；不属应用网络，已接受为 OS 例外（2026-12-09 用户拍板），验收不拦截、不据此判失败；稳定跑测可临时连 Wi-Fi 或先允许蜂窝，但不是判据。
 - **iOS 审核**：首批不渲染相机/相册/麦克风行，避免出现无实际效果的权限入口；Face ID 行不要制造第二个授权入口；通知文案与实际入口一致。
 - **无线数据不可检测**：只能 `unknown` + 手动路径；文案不能暗示 App 内可控。
 - **系统版本差异**：Android 13 `POST_NOTIFICATIONS`；通知设置在低版本用 `areNotificationsEnabled`；厂商对通知权限的差异。
@@ -244,15 +246,15 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 - **通知权限与 push token 耦合**：必须拆开，否则权限中心的一次请求可能顺带注册 token（网络），在引导期/锁屏时违反门。
 - **首批范围**：先不接媒体桥，避免为 S6 提前引入 AVFoundation/Photos 依赖；S6 再接时补 plist/manifest 与按需入口。
 
-### 粗估（首批 5–7 人天）
+### 粗估（首批 3–4 人天）
 
 | 项 | 估 |
 |---|---|
-| 契约（PlatformAdapter DTO + 网络门 DTO/命令 + 检查脚本） | 0.5–1 |
-| 共享 UI（权限页框架 + 通知/Face ID/无线数据三行 + 按需请求 + 返回重检 + 首次联网说明 + vitest） | 1.5–2 |
-| Android 壳（通知状态/请求 + Settings intent + Activity Result + 网络门接线） | 1–1.5 |
-| iOS 壳（通知状态/请求 + Face ID 状态复用 + 无线数据行 + `openSettingsURLString` + 网络门接线） | 1.5–2 |
-| 双端验收（真机/模拟器、证据） | 0.5–1 |
-| **合计** | **5–7 人天** |
+| 契约（PlatformAdapter DTO + 网络门 DTO/命令 + 检查脚本） | 0.5 |
+| 共享 UI（权限页骨架 + 通知/Face ID/无线数据三行 + 按需请求 + 返回重检 + 首次联网说明 + vitest） | 0.5–1 |
+| Android 壳（通知状态/请求 + Settings intent + 网络门接线） | 0.5 |
+| iOS 壳（通知状态/请求 + Face ID 状态复用 + 无线数据行 + `openSettingsURLString` + 网络门接线） | 1–1.5 |
+| 双端验收（真机/模拟器、证据） | 0.5 |
+| **合计** | **3–4 人天** |
 
-排期建议：契约先落 0.5–1 天，Android 与 iOS 壳可并行，共享 UI 串行；整体约 1–1.5 周。P0 完成后再启动 S0a。相机/相册/麦克风桥与媒体按需请求计入 S6（另加约 2–3 人天）。
+排期建议：契约 0.5 天先落，Android 与 iOS 壳并行，共享 UI 串行；整体约 0.5–1 周。P0 完成后再启动 S0a。相机/相册/麦克风桥与媒体按需请求计入 S6（另加约 2–3 人天）。
