@@ -1,7 +1,7 @@
 # B1 生物识别内核设计（v3）
 
 > 状态：设计定稿。已并入 david 评审（2 项阻断、11 项应修、建议项）。
-> 实现与验收：内核（`keel-core` / `keel-session` / contracts）已完成；Android 壳已接线，2026-12-08 真机 R3CRB0JSJPZ 验收通过；iOS 壳已接线（74ae51b），编译门禁通过，真机验收待做。
+> 实现与验收：内核（`keel-core` / `keel-session` / contracts）已完成；Android 壳已接线，2026-12-08 真机 R3CRB0JSJPZ 验收通过；iOS 壳已接线（74ae51b），编译门禁通过，2026-12-09 真机 00008150-001C59A12EA3C01C 验收通过（提交 9077d20）。
 > 实现顺序：keel-core → keel-session → contracts/文档。每完成一个写入范围报项目经理。
 > 契约不变：命令 24 条、事件 6 个、错误码 20 个、`CONTRACT_VERSION` 保持 3；唯一新增字段 `VaultStatus.biometricEnabled`。
 
@@ -60,6 +60,8 @@ pub struct BiometricTicket {
 | 无 bio | 字段缺失 | `None` |
 | 旧形态（无历史文件） | `{ alg, blob_ref }`，无 blob | 归一为 `None`，下次持久化清除 |
 | 新形态 | `{ alg, blob_ref, blob }` | 启用 |
+
+启用与关闭生物识别都会重写 `keystore.v1`（启用经 `apply_and_persist`；关闭走 §3.2 phase 3 的自定义移除 + `store.replace`）。实测同一库：bio 段存在时文件 546B，不存在时 495B（差 51B）；bio 段为 `{ alg: "os-keychain", blob_ref: "keel.mwk.v1", blob: "kc1" }`。解锁成功路径只读不写。
 
 不升 `KEYSTORE_VERSION`；不写迁移代码，读取路径兼容两种旧形态即可。
 
@@ -201,6 +203,25 @@ pub fn unlock_with_mwk(&mut self, mwk: &[u8]) -> Result<BiometricUnlockOutcome, 
 
 `discard_biometric()`（平台 unwrap 报 `KEY_INVALIDATED` / `CRYPTO_ERROR` 时壳调用）：同一 helper 与同一语义，无密码；Absent 分支不 take；返回 status（不是错误；写失败仍 enabled=false）。
 
+### 3.3.1 iOS 解锁读（单次 Keychain 读取）
+
+读取用单次 `SecItemCopyMatching` 携带一个从未评估过的 `LAContext`（`kSecUseAuthenticationContext`）：系统在读取时弹出一次生物识别；应用不预先评估 context，因此也无法主动关闭弹窗，取消只由用户触发（`errSecUserCanceled`）。
+
+原先的存在性探测（属性查询 + `kSecUseAuthenticationUIFail`）对 `biometryCurrentSet` 条目必然返回 `-25308`，已删除，读路径不再先探测。
+
+读路径错误映射：
+
+| OSStatus | 平台错误 | 契约 | 处理 |
+|---|---|---|---|
+| -128（UserCancel） | `UserCancel` | `BIOMETRIC_CANCELLED` | 不删除 |
+| -25293（AuthFailed）/ -25300（ItemNotFound） | `KeyInvalidated` | `BIOMETRIC_KEY_INVALIDATED` | 触发自愈：删 wrap 与 Keychain 条目恰好一次 |
+| -25308（InteractionNotAllowed） | `StrongUnavailable` | `BIOMETRIC_UNAVAILABLE` | 绝不删除 |
+| 其他 | `Internal` | `INTERNAL` | 不删除 |
+
+证据：`crates/keel-platform-ios/src/keychain.rs` 的 `copy_item`、`crates/keel-platform-ios/src/mapping.rs` 的 `read_error`，以及 `client/ios/src-tauri/src/core.rs` 的自愈分支；`map_keychain_status` / `map_keychain_failure` 仍服务于删除与新增路径，不参与解锁读。
+
+连续错脸：命中 iOS 应用级重试上限（`LACMechanismUserInfoKeyMaxFailuresExceeded`）后，`coreauthd` 主动停用生物识别，应用回落密码页；不产生设备级 lockout，也不返回 `-8`。这与既有的「iOS 永不产生 `BIOMETRIC_LOCKOUT`」决策并列：`LAError.BiometryLockout`（-8）若出现按 `StrongUnavailable` 映射，不生成带 `retryAfterMs` 的锁定错误。
+
 ### 3.4 擦除跨重启 fail-closed（wipe marker）
 
 `consume_duress_wipe`：
@@ -226,6 +247,12 @@ marker 只含固定字符串，放在 keystore 同目录。
 `biometric_enabled(&self) -> bool`：`wipe_failed` 期间返回 false；否则 `has_biometric()`。
 
 壳侧 gate = `biometricEnabled && availability == Available && strong && !duressEnabled`；读取失败回落 false，硬锁不受影响。disable 成功后壳清 `soft_locked` 并抑制 `core_init` 重放。
+
+### 3.6 已知限制（iOS）
+
+- 180s watchdog 到期后命令以 `USER_CANCEL` 返回，但系统弹窗可能仍在显示；此时用户再次点击解锁会发起第二次系统认证（可能叠出两个系统弹窗），无数据损坏。
+- enable 超时可能留下本次创建的 Keychain 条目；下次启用因 `replace_existing=false` 先删后建而自愈。
+- 从 Keychain 返回的 `CFData` 明文副本无法擦除；只有中间 `Vec` 会被清零。
 
 ## 4. 交叉语义
 
@@ -275,13 +302,18 @@ session：
 14. 契约：`biometricEnabled` camelCase、版本仍 3；`bio_ops` 锁序（finish 不能插入 disable 的 phase 1/3 之间）。
 15. 平台 A6（归平台线）：`enabled=true` + `KEY_INVALIDATED` → 删 alias 后重试成功；`enabled=true` + 取消/锁定 → 旧 wrap 与旧 alias 保留。
 
-## 7. 设备验收（Android 壳，B1 接线后）
+## 7. 设备验收（Android / iOS 壳，B1 接线后）
 
 - 真机：启用指纹 → 增删指纹 → 解锁 → `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` + enabled 清除 + 回密码 + 可重新启用。
 - 模拟器：`adb emu finger touch` 覆盖成功/取消；连续失败 → `BIOMETRIC_LOCKOUT` 带 `retryAfterMs`。
 - 系统已作废 key 时关闭 → 删除别名算成功、命令成功、enabled=false。
 - 启用状态下改密码 → 命令成功、别名被删、enabled=false。
 - 别名已删时 unwrap → 必须映射 `KEY_INVALIDATED`，不是 `UNAVAILABLE`。
+
+iOS 壳（2026-12-09，设备 00008150-001C59A12EA3C01C，提交 9077d20）：
+
+- 通过：软锁下 Face ID 解锁；用户取消（-128）；重复错脸后回落密码；设置开关关闭/重开（先删后建、非同步）；重开后软锁解锁。
+- 未覆盖：Face ID 重录后的自愈；设备锁屏态下的 -25308。
 
 ## 8. 建议项（david）
 

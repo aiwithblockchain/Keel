@@ -125,7 +125,10 @@ fn is_strong_biometry_type(raw: isize) -> bool {
 /// deadline, so the command always returns and its `bio_ops` permit is
 /// released even if the worker is stuck inside a system call. The worker
 /// thread itself cannot be interrupted mid-call; it exits (and revokes any
-/// prompt it still polls) when the call returns.
+/// prompt it still polls) when the call returns. The watchdog bounds only the
+/// wait: an enable that times out may leave the Keychain item this attempt
+/// created behind; the next enable deletes before creating
+/// (`replace_existing == false`) and self-heals.
 #[cfg(target_os = "ios")]
 async fn run_biometric_blocking<T, F>(
     cancelled: Arc<std::sync::atomic::AtomicBool>,

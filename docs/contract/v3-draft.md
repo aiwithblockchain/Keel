@@ -320,7 +320,7 @@ interface PlatformAdapter {
 - duress 开启时不允许启用（`INVALID_INPUT`）；改密 / 启用 duress 会移除 bio。
 - `enable_duress` 的错密码与 `change_password` 一致：`WrongPassword` → `AUTH_FAILED`。
 
-实现状态：Rust 契约、`keel-core`、`keel-session` 已完成；Android 壳已接线，2026-12-08 在真机 R3CRB0JSJPZ 上验收通过（含取消、lockout、改密清 bio、指纹增删后的 `KEY_INVALIDATED` 与重新启用）；iOS 壳已接线并提交（74ae51b），编译门禁通过，真机验收待做；桌面壳待接。平台错误映射（`CANCELLED`、`LOCKOUT` + `retryAfterMs`、`KEY_INVALIDATED`、`UNAVAILABLE`，`CRYPTO_ERROR` 按 `KEY_INVALIDATED` 处理）已随双端接线实现，iOS 待真机验证。
+实现状态：Rust 契约、`keel-core`、`keel-session` 已完成；Android 壳已接线，2026-12-08 在真机 R3CRB0JSJPZ 上验收通过（含取消、lockout、改密清 bio、指纹增删后的 `KEY_INVALIDATED` 与重新启用）；iOS 壳已接线，2026-12-09 在真机 00008150-001C59A12EA3C01C 上验收通过（提交 9077d20，含软锁下 Face ID 解锁、用户取消、重复错脸回落密码、开关往返；Face ID 重录自愈与锁屏态 `-25308` 未覆盖）；桌面壳待接。平台错误映射（`CANCELLED`、`LOCKOUT` + `retryAfterMs`、`KEY_INVALIDATED`、`UNAVAILABLE`，`CRYPTO_ERROR` 按 `KEY_INVALIDATED` 处理）已随双端接线实现并经真机验证；iOS 解锁读为单次 Keychain 读取，见 [B1 文档](../tech/b1-biometric-kernel.md) §3.3.1。
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
 
