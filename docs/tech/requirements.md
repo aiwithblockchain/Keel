@@ -776,7 +776,8 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - `pk` 是 33 字节压缩通信公钥；服务端从 `pk` 推导地址，不直接接收 `addr`，避免大小写/HRP 差异。
 - 线上签名固定 64 字节 `r || s` 大端，必须 low-S（`s ≤ n/2`）；验签拒绝 `r`/`s` 越界、high-S、DER，不接受其它编码。
 - `/v1/auth/verify` 的签名字段用 base64url 无填充。
-- challenge 首次 verify 即原子作废，无论成败；发放限流同时按 IP 与地址（见 2.4.6）。
+- challenge 首次 verify 即原子作废，无论成败；已消费后再次 verify 一律 401，不得幂等返回首次结果；发放限流同时按 IP 与地址（见 2.4.6）。
+- 已消费 challenge 在 D1 保留 **24 小时（86,400 秒）**，从 `consumed_at` 起算，仅用于识别「已消费」与排障，**不是放行依据**；**已消费、未知或已过期 challenge 一律 401 `unauthorized`（幂等拒绝）**，不得返回成功或首次结果。
 - 固定测试向量：固定私钥/挑战/`iat`，覆盖 64B low-S、base64url 无填充、high-S/DER/越界拒绝；与 G3 的两个签名域一起纳入 2.8。
 
 #### 2.11.2 G2 refresh 令牌
@@ -786,6 +787,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 原子轮换：每次 refresh 消费旧 token 并签发新 token；超出固定 30 秒幂等窗后旧 token 再次出现即视为重放，吊销整个 token family 并强制重新登录。
 - 并发竞态：客户端 single-flight；服务端对上一 refresh token 保留固定 30 秒幂等窗。D1 单批：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+30` → 同批把旧 token hash 标记 `used_at` → 输家读胜者行返回同一后继。`new_token_ct` 为 AES-GCM 密文，`new_token_iv` 为 12B 随机 IV，AAD = `UTF8("keel/refresh/v1") || old_hash || family_id`，同 secret 下不得复用 IV。窗内重放解密返回同一后继；超窗或已吊销则吊销整个 family 并 401，吊销按 `family_id` 清理。`idem_until < now` 的记录由 Cron 与读时惰性删除。密文、IV 与明文均不入日志。长期 token 表仍只存 hash。
 - 存储与寿命：refresh 存系统钥匙串（iOS/macOS Keychain、Android Keystore、Windows DPAPI），access 只存内存；access 10–15 分钟；refresh/family 30 天绝对过期，轮换不延长绝对到期。
+- 过期 access token 的校验/吊销记录（hash 或 jti）在服务端保留 **24 小时（86,400 秒）**，从 `accessExpiresAt` 起算，仅供幂等拒绝与排障；**无论保留期是否已过、记录是否存在，过期或未知 access token 一律 401**，保留期不是安全依赖。
 - 吊销触发：登出、改密码、自毁擦除、账号删除、新设备登录；生物识别失效不吊销。`device_id` 只用于观测/日志，不做安全授权（见 2.1.5）。
 - WS 鉴权过期：允许短暂重连宽限；宽限内必须完成 refresh 并重新鉴权，否则断开；过期连接不得继续收消息。
 - 威胁模型残余风险：refresh token 被盗 = 攻击者会话可持续到检测/吊销或用户重新登录；短期 access 与轮换只缩短窗口，不消除风险。

@@ -134,8 +134,8 @@
 
 - 每次 `/v1/auth/challenge` 生成 32B 随机挑战，TTL 5 分钟，绑定 `pk` 推导出的地址与 `purpose`。
 - MVP 中 `purpose` 仅 `"login"`；`"delete"` 挑战按技术要求 2.11.3 走账号删除流程（S5），不与登录挑战混用。
-- 存储由 D1 承载；首次 verify 用单条条件更新原子消费（`consumed_at IS NULL`），无论验签成功与否都作废。
-- 过期清理：读时惰性删除 + 定期清理任务；清理不影响已消费记录的审计窗口（S1 定保留期）。
+- 存储由 D1 承载；首次 verify 用单条条件更新原子消费（`consumed_at IS NULL`），无论验签成功与否都作废；**已消费的 challenge 再次 verify 一律 401，不得幂等返回首次结果**。
+- 过期清理：读时惰性删除 + 定期清理任务；已消费 challenge 保留 **24 小时（86,400 秒）**（从 `consumed_at` 起算），仅用于识别「已消费」与排障，**不是放行依据**；**已消费、未知或已过期 challenge 一律 401 `unauthorized`（幂等拒绝）**，不得返回成功或首次结果。
 - 客户端不得复用 challenge；verify 失败必须重新申请。
 
 ### 3.5 开发环境 TTL
@@ -146,6 +146,7 @@
 
 - access 10–15 分钟，仅存 core 内存；refresh 30 天绝对上限，存系统钥匙串（Android Keystore/EncryptedSharedPreferences、iOS Keychain）。
 - **access token 形态由服务端自选**（opaque 或 JWT）；客户端**不得解析**，只作 `Bearer` 使用，过期时间以响应字段 `accessExpiresAt` 为准。
+- 服务端保留过期 access token 的校验/吊销记录（hash 或 jti）**24 小时（86,400 秒）**，从 `accessExpiresAt` 起算，仅供幂等拒绝与排障；**无论保留期是否已过、记录是否存在，过期或未知 access token 一律 401**，保留期不是安全依赖。
 - refresh 为 256 位不透明 token；服务端只存 hash（唯一例外见下条：30 秒幂等窗内的后继 AES-GCM 密文）；`POST /v1/auth/refresh` 原子轮换，旧 token 立即失效。
 - 客户端 single-flight；服务端幂等窗固定 **30 秒**，窗内重放旧 refresh 返回**同一后继 token**。D1 单批完成建行与轮换：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+30` → 同一批把旧 token hash 标记 `used_at`（防止清理后旧 token 被当作新 refresh）→ 输家按 `old_hash` 读胜者行并返回同一后继。`rotation_id` 是胜者标记列，避免同毫秒时间戳歧义。字段：`old_hash`（PK）、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until`、`rotation_id`。
 - `new_token_ct` 为后继 token 的 AES-GCM 密文（**「只存 hash」的有意例外**，仅存 30 秒）：`new_token_iv` 为 12B 随机 IV，AAD 绑定 `UTF8("keel/refresh/v1") || old_hash || family_id`；同一 Worker secret 下不得复用 IV。窗内解密返回同一后继；超窗或 family 已吊销 → 吊销 family 并 401。family 吊销时按 `family_id` 清理；`idem_until < now` 的记录由 Cron 与读时惰性删除，不等 family 吊销。`new_token_ct`/`new_token_iv` 不写日志、不导出。
