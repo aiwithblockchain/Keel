@@ -74,6 +74,27 @@ pub(crate) const fn map_keychain_failure(
     }
 }
 
+/// Classifies the `OSStatus` of the single authenticated read.
+///
+/// `None` means the item was read. A user cancel stays a cancel; a missing
+/// item or a failed authentication means the credential can no longer back
+/// the persisted wrap, so the core may self-heal; an item that cannot be
+/// authenticated right now is reported as unavailable and must not be
+/// deleted on that doubt; anything else is internal.
+pub(crate) const fn read_error(status: i32) -> Option<PlatformErrorCode> {
+    if status == ERR_SEC_SUCCESS {
+        None
+    } else if status == ERR_SEC_USER_CANCELED {
+        Some(PlatformErrorCode::UserCancel)
+    } else if status == ERR_SEC_AUTH_FAILED || status == ERR_SEC_ITEM_NOT_FOUND {
+        Some(PlatformErrorCode::KeyInvalidated)
+    } else if status == ERR_SEC_INTERACTION_NOT_ALLOWED {
+        Some(PlatformErrorCode::StrongUnavailable)
+    } else {
+        Some(PlatformErrorCode::Internal)
+    }
+}
+
 /// What to do after `SecItemAdd` reports a duplicate item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddAction {
@@ -252,6 +273,31 @@ mod tests {
             map_keychain_failure(-128, PlatformErrorCode::Internal),
             PlatformErrorCode::UserCancel
         );
+    }
+
+    #[test]
+    fn maps_the_read_status_by_table() {
+        let cases: &[(i32, Option<PlatformErrorCode>)] = &[
+            (0, None),
+            (-128, Some(PlatformErrorCode::UserCancel)),
+            // An enrollment change invalidates the credential.
+            (-25293, Some(PlatformErrorCode::KeyInvalidated)),
+            // The item vanished: also a credential the core may self-heal.
+            (-25300, Some(PlatformErrorCode::KeyInvalidated)),
+            // Not authenticatable right now: unavailable, never deleted.
+            (-25308, Some(PlatformErrorCode::StrongUnavailable)),
+            // Not one of the classified read codes: must fail closed as
+            // internal rather than borrow another status's meaning.
+            (-25330, Some(PlatformErrorCode::Internal)),
+            (42, Some(PlatformErrorCode::Internal)),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(
+                read_error(*status),
+                *expected,
+                "read status {status} mapped incorrectly"
+            );
+        }
     }
 
     #[test]

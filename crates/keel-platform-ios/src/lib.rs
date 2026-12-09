@@ -111,17 +111,21 @@ fn is_strong_biometry_type(raw: isize) -> bool {
 /// Runs a blocking biometric job on a dedicated worker thread.
 ///
 /// `LAContext` is not `Send`, so the whole prompt + Keychain flow must stay on
-/// one thread; the async caller only awaits a result channel. If the caller's
-/// future is dropped, the accompanying [`local_auth::PromptGuard`] flips
-/// `cancelled` and the worker invalidates the context.
+/// one thread; the async caller only awaits a result channel.
 ///
-/// The whole job — including the authenticated Keychain read, which can block in
-/// system UI when iOS declines to reuse the evaluation — is bounded by
-/// [`local_auth::PROMPT_TIMEOUT`]. A watchdog thread reports `CANCELLED` and sets
-/// the cancellation flag at the deadline, so the command always returns and its
-/// `bio_ops` permit is released even if the worker is stuck inside a system
-/// call. The worker thread itself cannot be interrupted mid-call; it exits (and
-/// revokes any prompt it still polls) when the call returns.
+/// The enable path drives the prompt itself and passes a
+/// [`local_auth::PromptGuard`] token, so a dropped future revokes it. The
+/// unlock path hands a fresh, never-evaluated context to
+/// `SecItemCopyMatching` and lets Security.framework start the authentication
+/// during the read; the worker cannot dismiss that prompt, so dropping its
+/// future only stops the wait.
+///
+/// The whole job is bounded by [`local_auth::PROMPT_TIMEOUT`]. A watchdog
+/// thread reports `USER_CANCEL` and sets the cancellation flag at the
+/// deadline, so the command always returns and its `bio_ops` permit is
+/// released even if the worker is stuck inside a system call. The worker
+/// thread itself cannot be interrupted mid-call; it exits (and revokes any
+/// prompt it still polls) when the call returns.
 #[cfg(target_os = "ios")]
 async fn run_biometric_blocking<T, F>(
     cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -165,8 +169,10 @@ where
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     if !finished.load(Ordering::SeqCst) {
-                        // Ask the worker to revoke an in-flight prompt; it
-                        // cannot be interrupted inside a Keychain call.
+                        // Report a cancel so the command returns and the
+                        // `bio_ops` permit is released. The worker may still be
+                        // inside the system call, and a prompt it raised can
+                        // stay on screen; its eventual result is discarded.
                         cancelled.store(true, Ordering::SeqCst);
                         let _ =
                             sender.try_send(Err(PlatformError::new(PlatformErrorCode::UserCancel)));
@@ -303,39 +309,38 @@ impl BiometricVault for IosPlatform {
     async fn unwrap(&self, blob: &BioBlob) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
         #[cfg(target_os = "ios")]
         {
-            use crate::mapping::PromptOperation;
-
             if !mapping::is_blob_marker(blob.as_bytes()) {
                 return Err(PlatformError::new(PlatformErrorCode::CryptoError));
             }
-            let guard = local_auth::PromptGuard::new();
-            let result = run_biometric_blocking(guard.token(), move |cancelled| {
-                // No-prompt existence probe first: a missing item means the
-                // Keychain credential no longer matches the persisted wrap.
-                if !keychain::item_exists(BIOMETRIC_KEYCHAIN_SERVICE, BIOMETRIC_KEYCHAIN_ACCOUNT)? {
-                    return Err(PlatformError::new(PlatformErrorCode::KeyInvalidated));
+            // One read, one system prompt: the query names the item and asks
+            // for the data, and the fresh context handed to it is
+            // authenticated by Security.framework during this call.
+            //
+            // No existence probe precedes the read: a query against this ACL
+            // without interaction is always refused with
+            // errSecInteractionNotAllowed. The read does not rely on the
+            // reuse behavior of a pre-evaluated context.
+            //
+            // The context is never evaluated, so the app cannot invalidate it
+            // to dismiss the prompt; only the user can cancel (USER_CANCEL).
+            // The blocking runner's deadline still ends the command, not the
+            // prompt, and reports USER_CANCEL with the late result discarded.
+            let reason = local_auth::unlock_reason();
+            let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            run_biometric_blocking(cancelled, move |_cancelled| {
+                let mwk = keychain::copy_item(
+                    BIOMETRIC_KEYCHAIN_SERVICE,
+                    BIOMETRIC_KEYCHAIN_ACCOUNT,
+                    &reason,
+                )?;
+                // `mwk` is already zeroizing, so the length-check failure path
+                // clears the plaintext too.
+                if mwk.len() != BIOMETRIC_MWK_LEN {
+                    return Err(PlatformError::new(PlatformErrorCode::CryptoError));
                 }
-                local_auth::with_authenticated_context(
-                    PromptOperation::Unlock,
-                    cancelled,
-                    |context| {
-                        let mwk = keychain::copy_item(
-                            BIOMETRIC_KEYCHAIN_SERVICE,
-                            BIOMETRIC_KEYCHAIN_ACCOUNT,
-                            context,
-                        )?;
-                        // `mwk` is already zeroizing, so the length-check
-                        // failure path clears the plaintext too.
-                        if mwk.len() != BIOMETRIC_MWK_LEN {
-                            return Err(PlatformError::new(PlatformErrorCode::CryptoError));
-                        }
-                        Ok(mwk)
-                    },
-                )
+                Ok(mwk)
             })
-            .await;
-            drop(guard);
-            result
+            .await
         }
         #[cfg(not(target_os = "ios"))]
         {

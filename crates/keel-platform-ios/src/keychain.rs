@@ -19,6 +19,7 @@ use core_foundation::dictionary::CFMutableDictionary;
 use core_foundation::error::CFErrorRef;
 use core_foundation::string::{CFString, CFStringRef};
 use keel_platform::{PlatformError, PlatformErrorCode};
+use objc2_foundation::NSString;
 use objc2_local_authentication::LAContext;
 use security_framework_sys::access_control::{
     SecAccessControlCreateWithFlags, kSecAccessControlBiometryCurrentSet,
@@ -34,7 +35,7 @@ use security_framework_sys::keychain_item::{SecItemAdd, SecItemCopyMatching};
 use zeroize::Zeroizing;
 
 use crate::mapping::{
-    AddAction, KeychainStatus, decide_add, map_keychain_failure, map_keychain_status,
+    AddAction, KeychainStatus, decide_add, map_keychain_failure, map_keychain_status, read_error,
 };
 
 /// Defines a safe accessor for an immutable Security.framework static.
@@ -155,24 +156,28 @@ fn probe_item(service: &str, account: &str) -> Result<Probe, PlatformError> {
     }
 }
 
-/// No-prompt existence probe used before the authenticated read.
+/// Reads the MWK with a single `SecItemCopyMatching`.
 ///
-/// A missing item means the credential was invalidated; an item that cannot be
-/// assessed now is reported as unavailable and left untouched.
-pub(super) fn item_exists(service: &str, account: &str) -> Result<bool, PlatformError> {
-    match probe_item(service, account)? {
-        Probe::Exists => Ok(true),
-        Probe::Missing => Ok(false),
-        Probe::Unassessable => Err(PlatformError::new(PlatformErrorCode::StrongUnavailable)),
-    }
-}
-
-/// Reads the MWK using an already authenticated context.
+/// The query carries a fresh `LAContext` that was never evaluated.
+/// Security.framework starts the authentication on it during the read
+/// (SecItem.h: "If the specified context has not been previously
+/// authenticated, the new authentication will be started on this context…"),
+/// so the flow shows exactly one biometric prompt. No
+/// `kSecUseAuthenticationUI` is set, so the system is free to present its UI.
+/// The empty fallback title hides the "Use Password…" button, and
+/// `localizedReason` is what the keychain-triggered prompt displays.
 ///
-/// Passing `kSecUseAuthenticationContext` is intended to reuse the just
-/// completed evaluation instead of prompting twice. NOTE: this reuse has not
-/// been verified on a device yet; if iOS ignores it, the read would prompt
-/// again (still with biometrics only).
+/// Security.framework maps its outcome through [`read_error`]: a user cancel
+/// stays a cancel, a missing or unauthenticatable credential is invalidated,
+/// and an item that cannot be authenticated right now is unavailable.
+///
+/// The app never evaluates the context, so it holds no handle that could
+/// dismiss the prompt; only the user can cancel (reported as
+/// `errSecUserCanceled`). The runner's deadline bounds how long the command
+/// waits, not how long the prompt stays up.
+///
+/// The `biometryCurrentSet` ACL cannot fall back to the device passcode, so
+/// the system prompt offers biometrics only.
 ///
 /// KNOWN LIMITATION: the `CFData` returned by Security.framework owns one
 /// plaintext copy of the MWK that cannot be wiped before it is released; only
@@ -180,39 +185,41 @@ pub(super) fn item_exists(service: &str, account: &str) -> Result<bool, Platform
 pub(super) fn copy_item(
     service: &str,
     account: &str,
-    context: &LAContext,
+    reason: &str,
 ) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
     let (mut query, _service, _account) = base_query(service, account);
+
+    // SAFETY: `LAContext::new` returns a valid retained Objective-C object;
+    // the property setters copy the strings they are given.
+    let context = unsafe {
+        let context = LAContext::new();
+        let no_fallback = NSString::from_str("");
+        context.setLocalizedFallbackTitle(Some(&no_fallback));
+        let localized_reason = NSString::from_str(reason);
+        context.setLocalizedReason(&localized_reason);
+        context
+    };
+
     query.add(&key_return_data(), &boolean_true());
     query.add(
         &key_use_authentication_context(),
-        &(context as *const LAContext as *const c_void),
+        &(&*context as *const LAContext as *const c_void),
     );
 
     let mut result: CFTypeRef = ptr::null();
     // SAFETY: `query` is live, the context outlives the call, and on success
     // the result is a +1 CFData released by `wrap_under_create_rule`.
     let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    match map_keychain_status(status) {
-        KeychainStatus::Success => {
-            if result.is_null() {
-                return Err(PlatformError::new(PlatformErrorCode::Internal));
-            }
-            // SAFETY: success returns a +1 object of the type promised by the
-            // kSecReturnData query.
-            let data = unsafe { CFData::wrap_under_create_rule(result as CFDataRef) };
-            Ok(Zeroizing::new(data.bytes().to_vec()))
-        }
-        // The item vanished between the probe and the authenticated read.
-        KeychainStatus::ItemNotFound => Err(PlatformError::new(PlatformErrorCode::KeyInvalidated)),
-        KeychainStatus::InteractionNotAllowed => {
-            Err(PlatformError::new(PlatformErrorCode::StrongUnavailable))
-        }
-        KeychainStatus::Other => Err(PlatformError::new(map_keychain_failure(
-            status,
-            PlatformErrorCode::Internal,
-        ))),
+    if let Some(code) = read_error(status) {
+        return Err(PlatformError::new(code));
     }
+    if result.is_null() {
+        return Err(PlatformError::new(PlatformErrorCode::Internal));
+    }
+    // SAFETY: success returns a +1 object of the type promised by the
+    // kSecReturnData query.
+    let data = unsafe { CFData::wrap_under_create_rule(result as CFDataRef) };
+    Ok(Zeroizing::new(data.bytes().to_vec()))
 }
 
 /// Adds the MWK item with a `biometryCurrentSet` ACL.

@@ -1,9 +1,14 @@
 //! LocalAuthentication FFI: availability and an authenticated `LAContext`.
 //!
 //! The whole flow runs on a dedicated worker thread because `LAContext` is not
-//! `Send`: it is created, evaluated, used for the Keychain read and released on
-//! the same thread. The async caller only awaits a channel, and a
-//! [`PromptGuard`] allows a dropped future to revoke a prompt that is still up.
+//! `Send`: it is created, used and released on the same thread. The async
+//! caller only awaits a channel.
+//!
+//! Only the enable path drives its own prompt; there a [`PromptGuard`] lets a
+//! dropped future revoke a prompt that is still up. The unlock path hands a
+//! fresh, never-evaluated context to `SecItemCopyMatching` and lets
+//! Security.framework start the authentication during the read, so no guard
+//! applies: dropping that future merely stops the wait.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,14 +24,16 @@ use objc2_local_authentication::{LAContext, LAPolicy};
 use crate::mapping::{PromptOperation, map_la_evaluation_error, prompt_reason};
 use crate::{is_strong_biometry_type, map_la_error_code};
 
-/// Upper bound for a single prompt. When it expires the context is invalidated
-/// so the system dialog cannot outlive the command. The same budget also bounds
-/// the Keychain work that runs after the evaluation: `run_biometric_blocking`
-/// enforces it across the whole worker job, including the authenticated read.
+/// Upper bound for a single biometric job. `run_biometric_blocking` enforces it
+/// with a watchdog: when it expires the command returns `USER_CANCEL` and its
+/// permit is released. On the enable path the worker also invalidates its
+/// context, so the dialog cannot outlive the command. On the unlock path the
+/// prompt is raised by Security.framework and the worker cannot dismiss it; the
+/// deadline ends only the wait, and a late result is discarded.
 pub(super) const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// How often a waiting worker checks for cancellation. Bounds how long a
-/// dropped future can leave a prompt on screen.
+/// dropped future can leave a self-driven prompt (the enable path) on screen.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// Revokes an in-flight prompt when the owning future is dropped.
@@ -83,6 +90,15 @@ fn preferred_language() -> String {
         .firstObject()
         .map(|language| language.to_string())
         .unwrap_or_default()
+}
+
+/// Localized reason for the keychain-triggered unlock prompt.
+///
+/// The unlock read sets it on a fresh `LAContext` as `localizedReason`, which
+/// is what Security.framework displays when it starts the authentication
+/// during `SecItemCopyMatching`.
+pub(super) fn unlock_reason() -> String {
+    prompt_reason(PromptOperation::Unlock, &preferred_language()).to_owned()
 }
 
 /// Runs one biometric prompt and hands the authenticated context to `work`.
