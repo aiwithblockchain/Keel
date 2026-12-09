@@ -111,8 +111,19 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 11 | 生物识别启用/解锁/取消 | 强生物识别已注册：enable → 锁 → 指纹解锁 → 再次锁定后取消 = `BIOMETRIC_CANCELLED`，取消后仍 locked | B1 |
 | 12 | 生物识别软锁 | 已启用生物识别：后台 + `advance(130000)` → soft 屏含生物按钮，指纹解锁回 Home | B1 |
 | 13 | 生物识别清理 | `change_password`/`disable` 后 `biometricEnabled=false` 且 `vault_unlock_biometric`=`BIOMETRIC_UNAVAILABLE`；`KEEL_BIOMETRIC_INVALIDATE=1` 额外验 `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` | B1 |
+| 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建 | 引导跨后台 |
 
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
+
+14 需要**未初始化**的 vault，因此不在 `run.sh all` 的既有序列里（`00-setup` 会先建库）。单独运行：
+
+```bash
+./run.sh 14
+# 若设备上已有 vault，可显式清库（会销毁测试库）：
+KEEL_ALLOW_CLEAR=1 ./run.sh 14
+```
+
+脚本默认把系统息屏超时临时调到 10 分钟并在退出时恢复，保证 32s 后台期间屏幕不会熄灭；`KEEL_BACKGROUND_MS` 可覆盖后台时长。
 
 每个场景写入：
 
