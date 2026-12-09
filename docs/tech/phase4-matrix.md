@@ -38,3 +38,14 @@
 6. **iOS 错误码断言加固**（并入 1 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
 
 依赖链：1 → 2；4 可独立执行；5、6 可随时插入。
+
+## 已知问题 / 风险（2026-12-09）
+
+### Android 按设计退出必现 SIGABRT
+
+- **现象**：按设计退出（Home 返回）时必现 SIGABRT：`FORTIFY: pthread_mutex_lock called on a destroyed mutex` → `WebViewFunctorManager::destroyFunctor`（libhwui RenderThread），发生在 `finishAffinity()` 后约 0.8–1.1s。
+- **设备**：R3CRB0JSJPZ / SM-F711U1 / Android 15（SDK 35）/ WebView 158.0.8127.92；累计复现 12/12，force-stop（SIGKILL）不触发。
+- **表现**：无可见崩溃对话框、冷启动正常、数据无损；Play Console 会记 native crash。
+- **已试方案 b1**：`finishAffinity` 前 removeView → stopLoading → destroy（try/catch），首次退出仍复现，已回退。
+- **决策**：2026-12-09 用户拍板接受为已知风险；后续版本再评估 WebView 升级，不在 Phase 4 内处理。
+- **关联**：设置返回订阅（`settingsBack.ts`）修复后「按设计退出」路径仍复现，确认与本条独立。
