@@ -9,10 +9,10 @@ use keel_contracts::events::{
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, SOFT_LOCKED_EVENT,
 };
 use keel_contracts::vault::{
-    MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultCommitRequest,
-    VaultEnableDuressRequest, VaultExportMnemonicResponse, VaultExportWalletKeyResponse,
-    VaultImportRequest, VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
+    VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse,
+    VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
+    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 // Only the production soft-lock gate compares the availability field.
 #[cfg(not(test))]
@@ -477,6 +477,20 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    /// Serialized with the biometric commands: a password change removes the
+    /// biometric wrap, so it must not interleave with an enable that is about
+    /// to persist one.
+    pub async fn change_password(
+        &self,
+        request: VaultChangePasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.change_password(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     /// Serialized with the biometric commands: enabling duress removes the
     /// biometric wrap, so it must not interleave with an enable that is about
     /// to persist one.
@@ -630,6 +644,36 @@ impl CoreInner {
         let _ops = lock(&self.lock_ops);
         self.soft_locked.store(false, Ordering::SeqCst);
         Ok(status)
+    }
+
+    /// Changes the password. The session drops any biometric wrap as part of
+    /// the mutation and hands back the reference it removed; the OS credential
+    /// is deleted before this returns so a command never reports success while
+    /// a usable item survives (B1 §4). iOS keeps one fixed Keychain account, so
+    /// the reference is only a signal, and the platform delete already treats
+    /// an absent item as success. A failed delete is logged, not reported: the
+    /// mutation is persisted and must not fail.
+    fn change_password(
+        &self,
+        request: VaultChangePasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let removed = self
+            .session()?
+            .change_password(&request.old_password, &request.new_password)?;
+        if removed.is_some() {
+            if let Err(error) = self.platform.delete_biometric_key() {
+                log_warn(&format!(
+                    "biometric key cleanup after changing the password failed ({:?})",
+                    error.code()
+                ));
+            }
+        }
+        // A held soft lock would otherwise be replayed by the next `core_init`.
+        {
+            let _ops = lock(&self.lock_ops);
+            self.soft_locked.store(false, Ordering::SeqCst);
+        }
+        self.session()?.status()
     }
 
     /// Enables the duress password. The session drops any biometric wrap as
@@ -925,6 +969,7 @@ mod tests {
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const PASSWORD: &str = "eight8888";
+    const NEW_PASSWORD: &str = "nine9999";
     const DURESS: &str = "duress-pass-16";
     /// `crates/keel-core/src/keys.rs` pins this key for the all-zero-entropy
     /// BIP-39 vector above.
@@ -1408,6 +1453,77 @@ mod tests {
             inner.vault_status().expect("status").state,
             VaultState::Locked,
             "export self-verifies the password and never unlocks the session"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changing_the_password_rotates_the_credential() {
+        let (dir, inner, _clock, _events) = imported_core("change-password");
+        let status = inner
+            .change_password(VaultChangePasswordRequest {
+                old_password: PASSWORD.to_string(),
+                new_password: NEW_PASSWORD.to_string(),
+            })
+            .expect("change password");
+        assert!(matches!(status.state, VaultState::Unlocked));
+
+        let session = inner.session().expect("session");
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed,
+            "the old password must no longer open the vault"
+        );
+        assert!(
+            session.unlock(NEW_PASSWORD).is_ok(),
+            "the new password must open the vault"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changing_the_password_reports_biometrics_disabled() {
+        // A host build cannot install a real wrap: `IosPlatform` reports
+        // biometrics unsupported, so `enable_biometric_begin` refuses before a
+        // ticket (and therefore a persisted wrap) can exist. The strongest
+        // shell-level assertion is that the command's returned status carries
+        // no biometric wrap; the wrap-removal branch runs only on a device and
+        // is covered there.
+        let (dir, inner, _clock, _events) = imported_core("change-password-bio");
+        let status = inner
+            .change_password(VaultChangePasswordRequest {
+                old_password: PASSWORD.to_string(),
+                new_password: NEW_PASSWORD.to_string(),
+            })
+            .expect("change password");
+        assert!(!status.biometric_enabled);
+        assert!(!inner.vault_status().expect("status").biometric_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changing_the_password_with_a_wrong_old_password_leaves_the_vault_untouched() {
+        let (dir, inner, _clock, _events) = imported_core("change-password-wrong");
+        let before = inner.vault_status().expect("status");
+        let error = inner
+            .change_password(VaultChangePasswordRequest {
+                old_password: "wrong-pass-16".to_string(),
+                new_password: NEW_PASSWORD.to_string(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+
+        let after = inner.vault_status().expect("status");
+        assert_eq!(after.state, before.state);
+        let session = inner.session().expect("session");
+        assert!(
+            session.unlock(PASSWORD).is_ok(),
+            "the original password still opens the vault"
+        );
+        assert_eq!(
+            session.unlock(NEW_PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed,
+            "the rejected new password was never installed"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
