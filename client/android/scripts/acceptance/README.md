@@ -13,16 +13,17 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 
 | 变量 | 默认 |
 |---|---|
-| `KEEL_SERIAL` | 真机优先：`adb devices` 中恰好一台在线物理设备（非 `emulator-*`）时用它；否则 `emulator-5554`。显式设置时最高优先级 |
+| `KEEL_SERIAL` | 真机优先：`adb devices` 中恰好一台在线物理设备（非 `emulator-*`）时用它；没有物理设备时用 `emulator-5554`；**多台物理设备直接报错退出**，必须显式设置（不再静默回退模拟器）。显式设置时最高优先级 |
 | `KEEL_APK` | `client/android/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` |
 | `KEEL_PACKAGE` | `com.huaxia.keel` |
 | `KEEL_DEBUG_CLOCK_CMD` | `debug_advance_clock` |
 | `KEEL_CDP_PORT` | 串号以 `emulator-` 开头为 `9335`，其余（含自动选中的真机）为 `9336` |
 | `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |
+| `KEEL_RUN_ID` | 每次 `run.sh` 调用生成一个时间戳（`YYYYMMDD-HHMMSS`）；证据写入其子目录，避免跨轮混文件 |
 | `KEEL_TEST_PASSWORD` | `eight8888`（固定测试向量，可用 env 覆盖） |
 | `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
 
-真机优先，模拟器补充。默认流程（自动选真机；只有模拟器时自动回退）：
+真机优先，模拟器补充。默认流程（自动选真机；没有物理设备时才用模拟器；多台物理设备会报错并要求显式 `KEEL_SERIAL`）：
 
 ```bash
 ./run.sh doctor
@@ -141,23 +142,28 @@ KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 ./run.sh 15
 KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
 ```
 
-每个场景写入：
+每个场景写入（`<run-id>` 由 `KEEL_RUN_ID` 固定，本轮所有证据都在同一子目录；**脚本从不删除旧证据**，新轮次只会写新目录）：
 
 ```
-/tmp/keel-phase2/evidence/<YYYYMMDD>-<serial>-<scenario>/
-  summary.json        # 步骤、期望、实际、pass/fail、错误栈
+<KEEL_EVIDENCE_ROOT>/<run-id>/<YYYYMMDD>-<serial>-<scenario>/
+  summary.json        # 步骤、期望、实际、pass/fail、错误栈、console 摘要、截图清单
   logcat.txt          # 失败/成功都落盘
+  console.json        # CDP 捕获的 WebView console 记录（有则写）
+  notes.json          # connectApp/freshProcess 等回退提示（有则写）
   status.json / ui.json / events.json / *.png / dumpsys-*.txt
 ```
 
-失败时 `summary.ok=false`，脚本退出码非 0，并打印第一个失败断言。
+失败时 `summary.ok=false`，脚本退出码非 0，并打印第一个失败断言。证据写入失败时打印的 JSON 也是 `ok:false`（附带 `evidenceWriteError`），不会出现“写盘失败但显示 ok:true”。
 
 ## 关键实现说明
 
 - CDP：`adb forward tcp:<port> localabstract:webview_devtools_remote_<pid>`，Node 全局 `WebSocket` 连接 `/json/list` 的 page target。
 - 命令调用：`window.__TAURI_INTERNALS__.invoke(...)`。debug 时钟命令参数为 `{ ms }`。
 - 事件捕获：用 `window.__TAURI_INTERNALS__.transformCallback` + `plugin:event|listen`（`core:default` 已包含 `core:event:default`）。若内部 API 变更，`listenEvents` 返回 `{ok:false}`，场景会直接失败并提示，不会静默跳过。
-- 截图：`adb exec-out screencap -p`；`png_luma.py` 用 Python stdlib 解码 PNG，输出 `meanLuma/blackRatio`。
+- console 捕获：每个 CDP 连接先 `Runtime.discardConsoleEntries` 再 `Runtime.enable`，把 `Runtime.consoleAPICalled` 的 `warning`/`error` 写入 `console.json` 并计入失败判定（logcat 看不到 WebView console）；先 discard 是为了不让 Chromium 重放旧轮/旧页的 console 记录造成误判。`log`/`info` 仅作证据。01 冷启动另加事件监听，断言不产生 `app-locked`/`soft-locked`（锁屏来自 coreInit/status，而非事件）。
+- 截图：`adb exec-out screencap`。先解析真实 display id（`dumpsys SurfaceFlinger --display-id`，优先 `HWC display 0`）传给 `-d`；折叠屏上 `-d 0` 会返回 0 字节，解析失败或该 id 被拒时回退无 `-d` 的 `screencap -p` 并裁掉 PNG 签名前的警告。`png_luma.py` 用 Python stdlib 解码 PNG，输出 `meanLuma/blackRatio`。每次截图结果按 `{path,error}` 逐条记录在 `summary.screenshots`，不再用单槽全局串味。
+- 超时：`waitForPage(timeoutMs)` 以调用方传入值为准，不再内部截断到 60s（01/07 的 120s/90s 因此生效）。
+- 证据目录：`<KEEL_EVIDENCE_ROOT>/<KEEL_RUN_ID>/...`，每轮独立；旧证据不删。
 - 时钟偏移：**后台采样之后、前台采样之前** 调 `debug_advance_clock`。两次采样都加同样偏移时 elapsed 不变。
 - `freshProcess()` 每个场景先 force-stop，既保证冷启动语义，也清掉进程内 debug 偏移（不持久化）。
 - 返回链路：Android 壳用**常启用**的 `OnBackPressedCallback`（`super.onCreate` 后注册，是最新启用者）统一调度；`handleOnBackPressed` 先看 `consumeBackWhileBooting`，再在 300ms 内调用 `window.__keelBack()`（`backRouter.tryDispatch()`）决定是否消费；未消费走 `canGoBack ? goBack : finishAffinity()`，JS 无响应也不会让 BACK 失效。Tauri `onBackButtonPress` 不再收到事件（保留监听仅作兼容）。
@@ -181,6 +187,8 @@ KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
 8. 03 需已启用生物识别且 `KEEL_SOFT_GATE=1`；B1 后 gate 按真实能力计算，12 覆盖软锁主路径。
 9. 07 的“事件丢失”是锁定 + WebView reload 的模拟，不是真的丢弃 IPC；真正的补偿逻辑由 T6 验收。
 10. 事件捕获依赖 Tauri 内部 API；若升级 Tauri 后 `transformCallback` 变化，需要更新 `listenEvents`，或退化为 UI 状态断言（当前脚本选择显式失败而不是静默退化）。
+11. 证据目录每轮独立（`KEEL_RUN_ID` 子目录），不会再有旧 PNG 残留；但也不会清理历史，磁盘需要时由人工归档。
+12. WebView `console.warn`/`error` 现在会使场景失败；若出现误报，先看 `console.json` 的 `url`/`line` 定位来源，不要直接关掉捕获。
 
 ## 缺口
 

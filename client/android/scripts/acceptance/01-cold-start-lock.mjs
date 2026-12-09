@@ -8,6 +8,8 @@ import {
   forceStop,
   forward,
   invoke,
+  listenEvents,
+  readEvents,
   runScenario,
   saveJson,
   saveScreenshot,
@@ -48,8 +50,18 @@ await runScenario("01-cold-start-lock", async ({ dir, step }) => {
   const live = await waitForPage(120000);
   step("WebView page is visible", true, Boolean(live), Boolean(live));
 
+  // Attach the listener before the UI assertions so a spurious lock event
+  // after the cold start is observed directly, not inferred from the UI.
+  const listening = await listenEvents(live, ["soft-locked", "app-locked"]);
+  step("event listener attached", true, listening, listening?.ok === true);
+
   const state = await settleUi(live, 60000);
   const st = await invoke(live, "vault_status");
+  // Give the shell's async resume task time to run before counting events.
+  await sleep(1500);
+  const events = await readEvents(live);
+  const appLocked = events.filter((e) => e.event === "app-locked");
+  const softLocked = events.filter((e) => e.event === "soft-locked");
 
   step("lock screen is visible", true, state.lock, state.lock === true);
   step(
@@ -64,9 +76,24 @@ await runScenario("01-cold-start-lock", async ({ dir, step }) => {
     st?.value?.state,
     st?.ok === true && st.value?.state === "locked",
   );
+  // A cold start with an already-locked vault is not an unlock→lock
+  // transition: the lock screen must come from coreInit/status, not an event.
+  step(
+    "cold start emits no app-locked event",
+    0,
+    appLocked.length,
+    appLocked.length === 0,
+  );
+  step(
+    "cold start emits no soft-locked event",
+    0,
+    softLocked.length,
+    softLocked.length === 0,
+  );
 
   saveJson(dir, "ui.json", state);
   saveJson(dir, "status.json", st);
+  saveJson(dir, "events.json", events);
   saveScreenshot(dir, "cold-start-lock.png");
   saveJson(dir, "top.json", { top: topActivity(), pid, resumeMs });
 });

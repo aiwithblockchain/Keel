@@ -8,8 +8,41 @@ import { mkdirSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-export const SERIAL =
-  process.env.KEEL_SERIAL || process.env.SERIAL || "emulator-5554";
+/**
+ * Resolve the target device. An explicit KEEL_SERIAL/SERIAL wins. Otherwise
+ * prefer a single attached physical device. More than one physical device is
+ * an error: silently falling back to emulator-5554 can run the suite against
+ * the wrong target, which is exactly what this hardening removes.
+ */
+function detectSerial() {
+  const explicit = process.env.KEEL_SERIAL || process.env.SERIAL;
+  if (explicit) return explicit;
+  let devices = [];
+  try {
+    devices = execFileSync("adb", ["devices"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 10000,
+    })
+      .split("\n")
+      .slice(1)
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => parts.length >= 2 && parts[1] === "device")
+      .map((parts) => parts[0]);
+  } catch {
+    return "emulator-5554";
+  }
+  const physical = devices.filter((serial) => !serial.startsWith("emulator-"));
+  if (physical.length > 1) {
+    throw new Error(
+      `multiple physical devices attached (${physical.join(", ")}); ` +
+        "set KEEL_SERIAL explicitly",
+    );
+  }
+  return physical.length === 1 ? physical[0] : "emulator-5554";
+}
+
+export const SERIAL = detectSerial();
 export const PKG = process.env.KEEL_PACKAGE || "com.huaxia.keel";
 export const ACTIVITY = `${PKG}/.MainActivity`;
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -29,6 +62,16 @@ export const CDP_PORT = Number(
 export const EVIDENCE_ROOT =
   process.env.KEEL_EVIDENCE_ROOT || "/tmp/keel-phase2/evidence";
 
+// One evidence subdirectory per run, so a re-run never mixes its screenshots
+// and dumps with an older round. Nothing is ever deleted.
+export const RUN_ID =
+  process.env.KEEL_RUN_ID ||
+  new Date()
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d+Z$/, "")
+    .replace("T", "-");
+
 // Fixed test vectors. Override with env for a different throwaway vault.
 export const TEST_PASSWORD = process.env.KEEL_TEST_PASSWORD || "eight8888";
 export const TEST_MNEMONIC =
@@ -37,17 +80,38 @@ export const TEST_MNEMONIC =
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Write a line synchronously so process.exit() cannot truncate stdout. */
+/**
+ * Write a whole buffer to fd 1. writeSync may perform a short write, so loop
+ * until every byte is out; a closed stdout just stops the loop.
+ */
 function emit(text) {
-  try {
-    writeSync(1, text);
-  } catch {
-    // stdout closed; nothing else to do.
+  const buf = Buffer.from(text);
+  let offset = 0;
+  while (offset < buf.length) {
+    try {
+      const written = writeSync(1, buf, offset);
+      if (written <= 0) break;
+      offset += written;
+    } catch (error) {
+      // Non-blocking stdout can report EAGAIN; retry once the buffer drains.
+      // Any other error (EPIPE/EBADF) means stdout is gone.
+      if (error?.code === "EAGAIN") continue;
+      break;
+    }
   }
 }
 
 export function log(message) {
   emit(`${message}\n`);
+}
+
+// Notes that belong in the evidence, not only on stdout (e.g. connectApp's
+// fallback to a stale process). runScenario writes them to summary/notes.
+const runNotes = [];
+
+export function note(message) {
+  log(message);
+  runNotes.push({ at: new Date().toISOString(), message });
 }
 
 /** Run adb with argv (no shell quoting). A timeout is a failure with stderr. */
@@ -135,6 +199,26 @@ export async function waitForResume(timeoutMs = 60000) {
 // down before process.exit() even when a scenario forgets one.
 const liveConns = new Set();
 
+// WebView console.warn/error captured via CDP Runtime.consoleAPICalled. These
+// never reach logcat; runScenario persists them and treats warning/error as a
+// scenario failure.
+const consoleRecords = [];
+
+export function consoleRecordsSnapshot() {
+  return consoleRecords.slice();
+}
+
+function consoleArgText(arg) {
+  if (!arg) return "";
+  if (arg.value !== undefined) {
+    return typeof arg.value === "string" ? arg.value : JSON.stringify(arg.value);
+  }
+  if (arg.unserializableValue !== undefined) return String(arg.unserializableValue);
+  if (arg.description !== undefined) return String(arg.description);
+  if (arg.type === "undefined") return "undefined";
+  return arg.type || "";
+}
+
 // Device pid the current `adb forward tcp:<port>` points at.
 let forwardedPid = "";
 
@@ -214,11 +298,35 @@ export async function connect(url, openTimeoutMs = 3000) {
   });
   let id = 1;
   const pending = new Map();
+  const consoleEvents = [];
   ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
     if (message.id && pending.has(message.id)) {
       pending.get(message.id)(message);
       pending.delete(message.id);
+      return;
+    }
+    // Runtime.consoleAPICalled is the only place WebView console.warn/error
+    // is observable; logcat never sees it.
+    if (message.method === "Runtime.consoleAPICalled") {
+      const params = message.params || {};
+      const args = Array.isArray(params.args) ? params.args : [];
+      const frame = params.stackTrace?.callFrames?.[0] ?? null;
+      const record = {
+        type: params.type || "unknown",
+        text: args.map(consoleArgText).join(" "),
+        at: new Date().toISOString(),
+        timestamp: typeof params.timestamp === "number" ? params.timestamp : null,
+        url: frame?.url ?? null,
+        line: frame?.lineNumber ?? null,
+      };
+      consoleEvents.push(record);
+      consoleRecords.push(record);
     }
   };
   const send = (method, params = {}, timeoutMs = 10000) => {
@@ -244,16 +352,27 @@ export async function connect(url, openTimeoutMs = 3000) {
     );
     return res.result?.result?.value;
   };
-  const conn = { ws, send, evaluate };
+  const conn = { ws, send, evaluate, consoleEvents };
   liveConns.add(conn);
   ws.onclose = () => liveConns.delete(conn);
   ws.onerror = () => liveConns.delete(conn);
+  // Clear replayed console history before enabling capture. Chromium replays
+  // the page's stored console messages to every new Runtime client; without
+  // this, an earlier probe/scenario's warning would fail this one too. The
+  // discard-then-enable order keeps only messages emitted after attach (or
+  // replayed into a client before its enable, which we never see).
+  void send("Runtime.discardConsoleEntries", {}, 5000)
+    .catch(() => undefined)
+    .then(() => send("Runtime.enable", {}, 5000))
+    .catch(() => undefined);
   return conn;
 }
 
 export async function waitForPage(timeoutMs = 60000) {
-  // Cold start is 2-3s; 60s is already generous. Never wait longer than that.
-  const budget = Math.min(timeoutMs, 60000);
+  // Honor the caller's budget. Callers already pass explicit values (01/07:
+  // 120s/90s); an extra 60s cap here silently truncated them and made the
+  // two timeouts disagree.
+  const budget = timeoutMs;
   const start = Date.now();
   let fallback = null;
   let lastLog = 0;
@@ -350,7 +469,7 @@ export async function connectApp({ foreground = true, previousPid = "" } = {}) {
     if (!pid) {
       pid = alive();
       if (!pid) throw new Error("app is not running after am start");
-      log(
+      note(
         `[connectApp] no new pid within 20s (previous=${previousPid || "-"}); ` +
           `falling back to pid ${pid}`,
       );
@@ -380,11 +499,12 @@ export async function freshProcess() {
   }
   const remaining = alive();
   if (remaining) {
-    log(
+    note(
       `[freshProcess] old process ${remaining} still alive after 5s; ` +
         `starting anyway`,
     );
   } else {
+    // Normal path: stdout only, not an evidence warning.
     log(
       `[freshProcess] process stopped${previousPid ? ` (was ${previousPid})` : ""}`,
     );
@@ -717,44 +837,89 @@ function describeBuf(buf) {
   return `len=${buf.length} head=${JSON.stringify(head)}`;
 }
 
-let lastScreenshotError = null;
+let resolvedDisplayId; // undefined = not resolved, null = unavailable
 
-/** Last screenshot failure from a best-effort save (null after a success). */
+/**
+ * Resolve the display token `screencap -d` actually expects. `-d 0` is
+ * rejected on foldables (this SM-F711 returns zero bytes); the valid ids are
+ * the SurfaceFlinger display tokens, e.g. `Display 4630947232161729154
+ * (HWC display 0)`. Prefer the primary HWC display.
+ */
+export function resolveDisplayId() {
+  if (resolvedDisplayId !== undefined) return resolvedDisplayId;
+  let id = null;
+  try {
+    const dump = sh("dumpsys SurfaceFlinger --display-id");
+    const hwc0 = /Display\s+(\d+)\s+\(HWC display 0\)/.exec(dump);
+    const any = /^\s*Display\s+(\d+)/m.exec(dump);
+    id = hwc0?.[1] ?? any?.[1] ?? null;
+  } catch {
+    id = null;
+  }
+  resolvedDisplayId = id;
+  return id;
+}
+
+// Every screenshot this run produced, with its own path/error. Unlike the old
+// single-slot global, one step's failure cannot bleed into another step's
+// record; runScenario persists the whole list.
+const screenshotRecords = [];
+
+/** Error of the most recent saveScreenshot call (null if it succeeded). */
 export function screenshotError() {
-  return lastScreenshotError;
+  const last = screenshotRecords.at(-1);
+  return last ? last.error : null;
 }
 
 /**
- * Save a screenshot. Best-effort by default: capture/write errors are recorded
- * and `null` is returned instead of throwing, so FLAG_SECURE lock screens do
- * not fail an otherwise passing scenario. Pass `{ strict: true }` to throw.
+ * Save a screenshot and return `{ path, error }`. Best-effort by default:
+ * capture/write errors are recorded and `path` is null instead of throwing,
+ * so FLAG_SECURE lock screens do not fail an otherwise passing scenario.
+ * Pass `{ strict: true }` to throw.
  */
-export function saveScreenshot(dir, name, opts = {}) {
+export function saveScreenshotDetailed(dir, name, opts = {}) {
   const strict = opts.strict === true;
-  // Foldables expose several displays; plain `screencap -p` can emit an ASCII
-  // warning before the PNG. Ask for display 0 first, then fall back once, and
-  // in both cases trim any prefix before the PNG signature.
-  let attempt = runScreencap(["-p", "-d", "0"]);
-  let buf = attempt.buf;
-  let source = "screencap -p -d 0";
-  let at = buf.indexOf(PNG_SIG);
-  if (at < 0) {
-    attempt = runScreencap(["-p"]);
+  const displayId = resolveDisplayId();
+  const attempts = [];
+  let attempt = null;
+  let buf = null;
+  let at = -1;
+  let source = "screencap";
+
+  if (displayId) {
+    attempt = runScreencap(["-p", "-d", displayId]);
     buf = attempt.buf;
-    source = "screencap -p";
     at = buf.indexOf(PNG_SIG);
+    source = `screencap -p -d ${displayId}`;
+    attempts.push({ source, code: attempt.code, png: at >= 0 });
   }
   if (at < 0) {
-    const error = attempt.error;
+    // No display token (or the token was rejected): plain screencap still
+    // works and prints a multi-display warning before the PNG, which the
+    // trim below handles.
+    attempt = runScreencap(["-p"]);
+    buf = attempt.buf;
+    at = buf.indexOf(PNG_SIG);
+    source = "screencap -p";
+    attempts.push({ source, code: attempt.code, png: at >= 0 });
+  }
+  if (at < 0) {
+    const error = attempt?.error;
     const detail = error
       ? `exit=${attempt.code ?? "?"}, signal=${error.signal ?? "-"}: ${error.message}`
-      : `exit=${attempt.code ?? 0}`;
+      : `exit=${attempt?.code ?? 0}`;
     const message =
       `screencap produced no PNG via ${source} (${detail}); ` +
-      `payload ${describeBuf(buf)}`;
-    lastScreenshotError = message;
+      `payload ${describeBuf(buf ?? Buffer.alloc(0))}`;
+    screenshotRecords.push({
+      name,
+      path: null,
+      error: message,
+      displayId,
+      attempts,
+    });
     if (strict) throw new Error(message);
-    return null;
+    return { path: null, error: message };
   }
   if (at > 0) buf = buf.subarray(at);
 
@@ -763,12 +928,29 @@ export function saveScreenshot(dir, name, opts = {}) {
     writeFileSync(path, buf);
   } catch (error) {
     const message = `screencap write failed (${path}): ${error?.message || error}`;
-    lastScreenshotError = message;
+    screenshotRecords.push({
+      name,
+      path: null,
+      error: message,
+      displayId,
+      attempts,
+    });
     if (strict) throw new Error(message);
-    return null;
+    return { path: null, error: message };
   }
-  lastScreenshotError = null;
-  return path;
+  screenshotRecords.push({
+    name,
+    path,
+    error: null,
+    displayId,
+    attempts,
+  });
+  return { path, error: null };
+}
+
+/** Back-compat wrapper: returns the path, or null on a best-effort failure. */
+export function saveScreenshot(dir, name, opts = {}) {
+  return saveScreenshotDetailed(dir, name, opts).path;
 }
 
 /** Decode a PNG with Python stdlib and return mean luminance/black ratio. */
@@ -786,7 +968,8 @@ export function lumaOf(pngPath) {
 export function evidenceDir(scenario) {
   const date = new Date().toISOString().slice(0, 10).replaceAll("-", "");
   const safe = scenario.replaceAll(/[^a-zA-Z0-9._-]/g, "_");
-  const dir = join(EVIDENCE_ROOT, `${date}-${SERIAL}-${safe}`);
+  // RUN_ID isolates this run from earlier rounds without deleting anything.
+  const dir = join(EVIDENCE_ROOT, RUN_ID, `${date}-${SERIAL}-${safe}`);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -832,6 +1015,11 @@ export function logcatClear() {
  * WebSocket keeps the event loop alive and run.sh never returns.
  */
 export async function runScenario(name, fn) {
+  // Per-process buffers, reset here so a caller that reuses the module for a
+  // second scenario never carries evidence from the first.
+  consoleRecords.length = 0;
+  screenshotRecords.length = 0;
+  runNotes.length = 0;
   const dir = evidenceDir(name);
   const device = deviceInfo();
   const summary = {
@@ -867,37 +1055,94 @@ export async function runScenario(name, fn) {
         summary.reason || "precondition not met"
       }`;
     }
-    // Carry a best-effort screenshot failure into the summary so a passing
-    // scenario never hides why the PNG is stale or missing.
-    if (lastScreenshotError) summary.screenshotError ??= lastScreenshotError;
-    let writeError = null;
-    try {
-      saveJson(dir, "summary.json", summary);
-      saveText(dir, "logcat.txt", logcatTail(800));
-    } catch (error) {
-      writeError = error;
+    // WebView console.warn/error never reaches logcat. They are evidence and,
+    // like a failed assertion, fail the scenario.
+    const consoleIssues = consoleRecords.filter(
+      (record) => record.type === "warning" || record.type === "error",
+    );
+    summary.console = {
+      total: consoleRecords.length,
+      issues: consoleIssues.length,
+    };
+    if (consoleRecords.length > 0) {
+      summary.console.records = consoleRecords.slice();
     }
+    if (consoleIssues.length > 0) {
+      summary.ok = false;
+      summary.error ??=
+        `console warning/error captured (${consoleIssues.length}): ` +
+        `${consoleIssues[0].text}`;
+    }
+    // Carry every best-effort screenshot outcome, not a single global slot, so
+    // a passing scenario still shows which PNG is missing and why.
+    if (screenshotRecords.length > 0) {
+      summary.screenshots = screenshotRecords.map((record) => ({
+        name: record.name,
+        path: record.path,
+        error: record.error,
+        displayId: record.displayId,
+      }));
+      const failedShots = screenshotRecords.filter((record) => record.error);
+      if (failedShots.length > 0 && !summary.screenshotError) {
+        summary.screenshotError = failedShots[0].error;
+      }
+    }
+    if (runNotes.length > 0) summary.warnings = runNotes.slice();
+    // Write side evidence first; any failure becomes part of the summary, and
+    // summary.json is written last so its `ok` reflects the real outcome.
+    const evidenceErrors = [];
+    const writeEvidence = (label, write) => {
+      try {
+        write();
+      } catch (error) {
+        evidenceErrors.push(`${label}: ${error?.stack || error}`);
+      }
+    };
+    writeEvidence("logcat.txt", () => saveText(dir, "logcat.txt", logcatTail(800)));
+    if (consoleRecords.length > 0) {
+      writeEvidence("console.json", () =>
+        saveJson(dir, "console.json", consoleRecords.slice()),
+      );
+    }
+    if (runNotes.length > 0) {
+      writeEvidence("notes.json", () =>
+        saveJson(dir, "notes.json", runNotes.slice()),
+      );
+    }
+    if (evidenceErrors.length > 0) {
+      summary.ok = false;
+      summary.evidenceErrors = evidenceErrors;
+      summary.error ??= `evidence write failed: ${evidenceErrors[0]}`;
+    }
+    writeEvidence("summary.json", () => saveJson(dir, "summary.json", summary));
+    // The printed result must match the real outcome: a failed evidence write
+    // is a failure even when every assertion passed.
+    const ok = summary.ok && evidenceErrors.length === 0;
     log(
       JSON.stringify(
         {
           scenario: name,
-          ok: summary.ok,
+          ok,
           dir,
           steps: summary.steps,
+          console: summary.console,
+          warnings: summary.warnings ?? [],
+          screenshotError: summary.screenshotError ?? null,
+          evidenceWriteError: evidenceErrors.length > 0 ? evidenceErrors : null,
           error: summary.error || null,
         },
         null,
         2,
       ),
     );
-    if (writeError) {
+    if (evidenceErrors.length > 0) {
       log(
         `[runScenario] failed to write evidence: ` +
-          `${writeError?.stack || writeError}`,
+          `${evidenceErrors.join(" | ")}`,
       );
     }
     closeAllConns();
-    process.exit(summary.ok && !writeError ? 0 : 1);
+    process.exit(ok ? 0 : 1);
   }
   return summary;
 }

@@ -14,12 +14,14 @@
 #
 # Parameters (env):
 #   KEEL_SERIAL       device serial; explicit value wins. Otherwise a single
-#                     attached physical device is preferred, then emulator-5554
+#                     attached physical device is used, then emulator-5554.
+#                     More than one physical device is an error: set KEEL_SERIAL.
 #   KEEL_APK          debug APK path
 #   KEEL_PACKAGE      package name (default com.huaxia.keel)
 #   KEEL_DEBUG_CLOCK_CMD  debug command (default debug_advance_clock)
 #   KEEL_CDP_PORT     host CDP port (default 9335 emulator / 9336 device)
 #   KEEL_EVIDENCE_ROOT evidence root (default /tmp/keel-phase2/evidence)
+#   KEEL_RUN_ID       evidence subdirectory per run (default local timestamp)
 #   KEEL_CLEAR=1      pm clear before setup (DESTROYS THE VAULT)
 #   KEEL_RELEASE_APK  release APK path for release-check
 set -uo pipefail
@@ -27,7 +29,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Physical device first: if exactly one non-emulator-* device is attached and
-# online, use it. Anything else falls back to emulator-5554.
+# online, use it. No physical device falls back to emulator-5554. More than
+# one physical device is ambiguous and fails instead of silently picking the
+# emulator or an arbitrary phone.
 detect_serial() {
   if ! command -v adb >/dev/null 2>&1; then
     echo "emulator-5554"
@@ -37,6 +41,10 @@ detect_serial() {
   devices="$(adb devices 2>/dev/null | awk 'NR > 1 && $2 == "device" { print $1 }')"
   physical="$(printf '%s\n' "$devices" | awk 'NF && $1 !~ /^emulator-/ { print $1 }')"
   count="$(printf '%s\n' "$physical" | awk 'NF { c++ } END { print c + 0 }')"
+  if [[ "$count" -gt 1 ]]; then
+    printf 'multiple physical devices attached:\n%s\n' "$physical" >&2
+    return 1
+  fi
   if [[ "$count" -eq 1 ]]; then
     printf '%s\n' "$physical" | awk 'NF { print $1; exit }'
   else
@@ -44,7 +52,17 @@ detect_serial() {
   fi
 }
 
-export KEEL_SERIAL="${KEEL_SERIAL:-${SERIAL:-$(detect_serial)}}"
+if [[ -n "${KEEL_SERIAL:-}" ]]; then
+  :
+elif [[ -n "${SERIAL:-}" ]]; then
+  KEEL_SERIAL="$SERIAL"
+else
+  KEEL_SERIAL="$(detect_serial)" || {
+    printf 'FAIL: multiple physical devices attached; set KEEL_SERIAL explicitly.\n' >&2
+    exit 1
+  }
+fi
+export KEEL_SERIAL
 export KEEL_APK="${KEEL_APK:-$ROOT/../../src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk}"
 export KEEL_PACKAGE="${KEEL_PACKAGE:-com.huaxia.keel}"
 export KEEL_DEBUG_CLOCK_CMD="${KEEL_DEBUG_CLOCK_CMD:-debug_advance_clock}"
@@ -55,6 +73,8 @@ if [[ -z "${KEEL_CDP_PORT:-}" ]]; then
   esac
 fi
 export KEEL_EVIDENCE_ROOT="${KEEL_EVIDENCE_ROOT:-/tmp/keel-phase2/evidence}"
+# One run directory per run.sh invocation; repeated rounds never share files.
+export KEEL_RUN_ID="${KEEL_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
 
 ADB=(adb -s "$KEEL_SERIAL")
 
@@ -194,7 +214,7 @@ case "${1:-all}" in
   evidence) ls -la "$KEEL_EVIDENCE_ROOT" 2>/dev/null || echo "no evidence yet" ;;
   all) run_all ;;
   -h|--help|help)
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
   *) run_one "$1" ;;
 esac
