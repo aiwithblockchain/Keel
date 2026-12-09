@@ -8,24 +8,24 @@
 | 条目 | Android 证据 | iOS 证据 | 缺口 |
 |---|---|---|---|
 | 创建 | 14（create 预览跨后台后继续完成创建）；00/15 经 `vault_import` 播种 | `KeelFlowTests.testCreateLockUnlock`（条款门→助记词→确认→落库→Home） | 无 |
-| 导入 | 15 经 UI 导入向导建库；其余场景 `seedVault` 走 IPC | **无** | iOS 完全缺 UI 导入流程 |
+| 导入 | 15 经 UI 导入向导建库；其余场景 `seedVault` 走 IPC | `KeelImportTests.testImportFlow`（校验和拒绝文案→合法向量导入→设密→Home→锁/解锁） | 无 |
 | 解锁 | 01（冷启动密码）、11/12（生物识别）、15（duress 口令失败）、16/17（改密前后） | Flow 测试（密码锁定/解锁）、Settings 测试（改密后旧密码失败/新密码成功）；B1 文档记录真机 Face ID 解锁/取消/回落密码 | iOS 无自动化生物识别解锁（仅真机记录） |
 | 锁定（手动） | 06（`vault_lock`→LockScreen）、01 | Flow 测试 “Lock now” | 无 |
 | 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | 仅 B1 文档真机记录（软锁下 Face ID 解锁） | iOS 无自动化 E2E |
 | 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令 |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
 | duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | Settings 测试（开关、relaunch 持久化） | iOS 无擦除 E2E |
-| 语言 | 17 同时接受 en/zh 文案，但未切系统语言 | 无（测试固定英文标签） | 双端均无语言切换验收 |
+| 语言 | 17 同时接受 en/zh 文案，但未切系统语言（设备原 locale 为 zh-Hans-CN） | 无（测试固定英文标签） | 双端均无语言切换验收；口径为「中文原值 → 临时 en-US → 恢复中文」三向对照 |
 
 内核单测（session/core/platform）覆盖了所有条目的逻辑面，但不能替代上表的端到端缺口。
 
 ## 最小补齐清单（按依赖排序）
 
-1. **iOS 导入流程 UI 测试**（iOS 模拟器；不依赖生物识别、不切语言；新建容器即可，无需清库）——补「导入」。
+1. ~~**iOS 导入流程 UI 测试**~~ 已完成（42ef33e）——补「导入」。
 2. **iOS duress 擦除 E2E**（iOS 模拟器；不依赖生物识别；需清库/独立容器；独立用例，模拟 Android 15）——补 duress 擦除。
 3. **iOS 软锁 E2E**（iOS 模拟器；依赖生物识别：需先在设置启用 Face ID；可真实等待 120s，无需清库）——补软锁。
 4. **iOS 硬锁 E2E**（iOS 模拟器；不依赖生物识别；需先给 iOS 壳加 `debug_advance_clock`，属实现前置）——补硬锁。
-5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；需切换系统语言 zh-Hans 并重启 App，断言关键页文案）——补语言。
+5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；基线为中文原值，切 en-US 断言英文后恢复中文并比对原值）——补语言。
 6. **iOS 错误码断言加固**（并入 1/3 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
 
 依赖链：1 → 2（同用独立容器）；3 → 4（4 需要 debug 时钟实现）；5、6 可随时插入。
