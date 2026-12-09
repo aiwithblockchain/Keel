@@ -2,6 +2,8 @@
 
 > 只读盘点，2026-12-09。范围：创建、导入、解锁、锁定、软锁/硬锁、错误码、duress、语言。
 > Android 证据为 `client/android/scripts/acceptance/00–17`（17 的真机验收进行中）；iOS 证据为 `client/ios/tests/ui/Tests/` 与 B1 真机验收记录；内核证据为 `crates/` 单测。
+>
+> **2026-12-09 用户拍板**：Face ID 属可选项且在系统设置内，不纳入 Phase 4 验收，不再安排专门的 Face ID 真机/模拟器测试；run10 已通过的 S1–S3（开启 Face ID→软锁→Face ID 解锁、改密后生物识别失效、duress 移除生物识别）保留为参考记录，不再补跑。依赖生物识别的 iOS 软锁 E2E 一并推迟。
 
 ## 矩阵
 
@@ -9,9 +11,9 @@
 |---|---|---|---|
 | 创建 | 14（create 预览跨后台后继续完成创建）；00/15 经 `vault_import` 播种 | `KeelFlowTests.testCreateLockUnlock`（条款门→助记词→确认→落库→Home） | 无 |
 | 导入 | 15 经 UI 导入向导建库；其余场景 `seedVault` 走 IPC | `KeelImportTests.testImportFlow`（校验和拒绝文案→合法向量导入→设密→Home→锁/解锁） | 无 |
-| 解锁 | 01（冷启动密码）、11/12（生物识别）、15（duress 口令失败）、16/17（改密前后） | Flow 测试（密码锁定/解锁）、Settings 测试（改密后旧密码失败/新密码成功）；B1 文档记录真机 Face ID 解锁/取消/回落密码 | iOS 无自动化生物识别解锁（仅真机记录） |
+| 解锁 | 01（冷启动密码）、11/12（生物识别）、15（duress 口令失败）、16/17（改密前后） | Flow 测试（密码锁定/解锁）、Settings 测试（改密后旧密码失败/新密码成功）；B1 文档记录真机 Face ID 解锁/取消/回落密码（2026-12-09 起不再补测） | Face ID 部分推迟验收；密码链路已覆盖 |
 | 锁定（手动） | 06（`vault_lock`→LockScreen）、01 | Flow 测试 “Lock now” | 无 |
-| 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | 仅 B1 文档真机记录（软锁下 Face ID 解锁） | iOS 无自动化 E2E |
+| 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | B1 文档真机记录；run10 S1 软锁+Face ID 通过（参考） | 推迟：依赖 Face ID，不纳入本轮 |
 | 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令 |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
 | duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | 证据边界：iOS 无 status/keystore 直断，靠界面推断 |
@@ -30,9 +32,9 @@
 
 1. ~~**iOS 导入流程 UI 测试**~~ 已完成（42ef33e）——补「导入」。
 2. ~~**iOS duress 擦除 E2E**~~ 已完成（c9e3efe）——补 duress 擦除；但见下方「duress 擦除后的界面口径」待决项。
-3. **iOS 软锁 E2E**（iOS 模拟器；依赖生物识别：需先在设置启用 Face ID；可真实等待 120s，无需清库）——补软锁。
+3. ~~**iOS 软锁 E2E**~~ 推迟（2026-12-09 用户拍板：Face ID 为可选项，不纳入 Phase 4；run10 S1 已有参考记录）。
 4. **iOS 硬锁 E2E**（iOS 模拟器；不依赖生物识别；需先给 iOS 壳加 `debug_advance_clock`，属实现前置）——补硬锁。
 5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；基线为中文原值，切 en-US 断言英文后恢复中文并比对原值）——补语言。
-6. **iOS 错误码断言加固**（并入 1/3 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
+6. **iOS 错误码断言加固**（并入 1 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
 
-依赖链：1 → 2（同用独立容器）；3 → 4（4 需要 debug 时钟实现）；5、6 可随时插入。
+依赖链：1 → 2；4 可独立执行；5、6 可随时插入。
