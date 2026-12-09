@@ -1,21 +1,22 @@
 # 消息 MVP 开发计划（一对一文字）
 
-> 2026-12-09 制定，状态：草案。启动前提：Phase 4 双端一致性验收收口，且用户确认开工。
-> 范围依据：[产品需求 2.x/3/5](../product/requirements.md)、[技术要求 2.3/2.4](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
+> 2026-12-09 制定，2026-12-09 按 alice 评审修订（草案 v2）。启动前提：Phase 4 双端一致性验收收口，且用户确认开工。
+> 范围依据：[产品需求 2.x/3/5](../product/requirements.md)、[技术要求 2.3/2.4](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)、[交互基线](../design/ui.md)、[IPC 契约矩阵](../contract/ipc-matrix.md)、[v3 契约草案](../contract/v3-draft.md)。
 
 ## 目标
 
-打通一对一文字消息的最小闭环：登录鉴权 → 地址目录 → 消息请求 → 接受/拒绝 → 文字收发 → ack → 7 天 TTL，并在 Android 真机与 iOS 模拟器之间端到端验证。
+打通一对一文字消息的最小闭环：登录鉴权 → 地址目录 → 添加联系人（New）→ 消息请求 → 接受/拒绝 → 文字收发 → ack → 7 天 TTL，并在 Android 真机与 iOS 模拟器之间端到端验证。
 
 ## 范围
 
 **本期做**
 
-- 挑战-签名的服务端登录与 token 轮换。
-- 地址精确查询（目录）。
+- 挑战-签名的服务端登录与 token 轮换；首次登录完成挑战-签名即注册并写目录。
+- 地址精确查询（目录）与 New 屏（输入/粘贴地址、校验、发起首条消息）。
 - 文字信封的端到端加密、投递、离线信箱、ack 与 7 天 TTL。
 - 消息请求：首条陌生消息限制、接受/拒绝、拒绝即拉黑、解除拉黑 24 小时冷却。
-- 客户端会话列表、聊天页、消息请求页；重启后本地持久化与重连补发。
+- 客户端会话列表、聊天页、消息请求页、New 屏；重启后本地持久化、重连补拉与发送重试。
+- 本地消息库：信封/本地密文落盘、`secure_delete`、锁定关库。
 - 服务端本地开发环境（`wrangler dev`），契约测试与固定测试向量。
 
 **本期不做**
@@ -23,7 +24,7 @@
 - 图片、语音、视频、文件、贴纸、位置、名片、实时音视频（媒体单独第二拍）。
 - 群聊（阶段二，MLS）。
 - 会员、IAP、防骚扰的会员档位。
-- 昵称头像、举报、账号删除的服务端实现。
+- 昵称头像（会话行暂以地址回退展示）、举报、账号删除的服务端实现。
 - 推送真机联调（等运营主体注册；接口保留）。
 - 多设备同时在线（首期单设备，新设备登录吊销旧 token）。
 
@@ -31,45 +32,57 @@
 
 | 编号 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|
-| S0 | 契约冻结 | 总架构师（只读） | `docs/contract/`、`docs/tech/` | MVP 的 HTTP API、IPC 命令增量、错误码、信封固定测试向量、TTL/幂等口径、**debug 日志字段与脱敏规范**；经 alice 评审、用户与 Cloudflare PM 确认 | 0.5–1 天 |
-| S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 3 天 |
-| S2 | 内核信封与本地库 | iOS PM | `crates/` | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、本地 SQLite 消息与关系表、token 抽象；与 S0 向量逐条对齐；david 评审 | 约 3 天 |
-| S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、会话列表/聊天页/请求页；连本地服务端，单端双身份可收发；bob 评审 | 约 4 天 |
-| S4 | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；两端连同一本地服务端互发 | 2–3 天 |
-| S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用调试时钟或短 TTL 配置 | 1–2 天 |
+| S0a | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1–1.5 天 |
+| S0b | 契约冻结·第二批（S3 前必须） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`server_seq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径、`CONTRACT_VERSION` 是否升 4 | 0.5–1 天 |
+| S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
+| S2 | 内核信封与本地库 | iOS PM | `crates/` | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
+| S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
+| S4 | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
+| S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**并行**：S1 与 S2 在 S0 冻结后并行（`server/` 与 `crates/` 不重叠）；其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
+**并行与顺序**：S0a 冻结并完成契约落码后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠）；S0b 必须在 S3 开工前完成。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
+
+**契约命名**：统一采用 `v3-draft.md` 一套（与现有 `media_ack` 风格一致），S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不再维护第三套命令名。
 
 ## 分工
 
-- **总架构师**：S0 契约与测试向量，跨端语义；不写产品代码。
-- **Cloudflare 开发经理**（`local_2a3c71d7`）：S1、S6 服务端；只写 `server/`。
-- **iOS 开发经理**：S2 共享内核、S4 iOS 同步；S2 期间不与 S1 抢共享清单。
+- **总架构师**：S0a/S0b 契约、测试向量与跨端语义；可改 `docs/contract/` 与两端契约源文件，不改产品实现代码。
+- **Cloudflare 开发经理**（`local_2a3c71d7`）：S1、S6 服务端；只写 `server/`。`server/` 作为**独立包**（自带 `package.json` 与 lock），不加入根 workspaces；若后续要加入，由主 PM 单点改根清单。
+- **iOS 开发经理**：S2 共享内核（含 HTTP/WS 客户端）、S4 iOS 同步；S2 期间不与 S1 抢共享清单。
 - **Android 开发经理**：S3 共享 UI 与 Android 壳；共享 UI 先在此验收，再交 iOS 同步。
 - **评审**：alice（方案与契约）、david（内核）、bob（Android/共享 UI）、iOS 评审（iOS）；只读，可并行。
-- **设备**：Merria 负责 Android 真机与模拟器操作，kavin 负责 iOS；S5 由两端 PM 编排。
-- **主 PM**：拆解、派发、审 diff、提交、checkpoint；不写实现代码。
+- **设备**：Merria 负责 Android 真机与模拟器操作，kavin 负责 iOS；S3/S5 由两端 PM 编排。
+- **主 PM**：拆解、派发、审 diff、提交、checkpoint；不写实现代码；共享清单（根 `Cargo.toml`、根 `package.json`/lock、共享 crate 与 `packages/ui` 清单/tsconfig）单点修改。
 - `cargo test` 与相关测试命令仍由用户运行；验收类长命令由平台 PM 派子 agent 执行。
+
+## 本地联调
+
+- **网络层归属**：HTTP 与 WS 客户端都在 Rust（`keel-session`）；WebView CSP 只允许 self/ipc，不直连服务端，与「WebView 不直接访问 Cloudflare」一致。因此 iOS ATS 与 Android cleartext 策略不适用于应用流量；若将来动用平台栈或 WebView，才需要 dev-only 的 `NSAllowsLocalNetworking` / 明文例外。
+- **base URL**：由构建期环境变量或 debug 配置提供，不在 UI 里硬编码；release 只允许 HTTPS，不得走明文。
+- **iOS 模拟器**：`http://127.0.0.1:8787`（模拟器与 Mac 共享 loopback）。
+- **Android 真机**：使用 Mac 局域网 IP，服务端以 `wrangler dev --ip 0.0.0.0` 启动（默认只绑 localhost）；手机与 Mac 同一网段，必要时放行 macOS 防火墙；iOS 14+ 首次局域网访问会弹权限框，属预期。
+- **调试日志**：记录 base URL 的主机部分与连接状态，不记录 token 与请求正文。
 
 ## 测试与调试（贯穿各阶段，不单列里程碑）
 
 **测试分层**
 
-- **服务端（S1/S6）**：每个路由至少 1 条成功 + 1 条失败用例；固定向量契约测试；Mailbox DO 单元测试覆盖去重、alarm、配额、关系双向同步、拒绝/拉黑语义；用 `wrangler dev` + vitest/miniflare 本地跑，由 Cloudflare PM 执行并归档证据。
-- **内核（S2）**：固定向量逐条对齐；状态机、错误码映射、zeroize 与「不落盘明文」约束各有用例；`cargo test` 由用户运行。
+- **服务端（S1/S6）**：每个路由至少 1 条成功 + 1 条失败用例；固定向量契约测试；Mailbox DO 单元测试覆盖去重、alarm、配额、关系双向同步、拒绝/拉黑语义、refresh 轮换与复用吊销、解除拉黑冷却；用 `wrangler dev` + vitest/miniflare 本地跑，由 Cloudflare PM 执行并归档证据。
+- **内核（S2）**：`docs/contract/vectors/` 的同一份 JSON 由 Rust 与 TS 测试共同读取；状态机、错误码映射、zeroize、本地库密文落盘与锁定不可读各有用例；WS 重连与重复投递、ack 幂等、请求过期、发送重试各有用例；`cargo test` 由用户运行。
 - **客户端（S3/S4）**：共享 UI 的状态与表单逻辑能单测的用 vitest；Android 走 acceptance 脚本、iOS 走 XCUITest。每个阶段新增的用例随阶段一起提交，不攒到 S5。
-- **端到端（S5）**：双端矩阵；按既定口径，窄改动只跑相关场景，里程碑才跑矩阵，不做每次全量设备回归。
+- **端到端（S5）**：双端矩阵；窄改动只跑相关场景，里程碑才跑矩阵，不做每次全量设备回归。
 
-**Debug 日志（产品代码里常驻，仅 debug 构建或显式 debug 开关输出；release 关闭并 strip）**
+**Debug 日志（编译期 debug feature 开启；release 编入受控 logger 但不输出，并由静态检查断言）**
 
 - 关键环节必须打点：登录挑战/验签/刷新、WS 连接与重连、发信/收信/去重、ack、请求接受/拒绝/拉黑、TTL 清理、本地库读写失败。
-- 只记录：状态跃迁、错误码、消息 id、`server_seq`、耗时、重试次数、连接状态、地址哈希或前缀。
-- 禁止记录：助记词、密码、消息明文、密钥、token 原文、完整聊天地址、密文内容。
+- 只记录：状态跃迁、错误码、消息 id、`server_seq`、耗时、重试次数、连接状态、地址哈希（算法与盐在 S0a 定，只留哈希，不留前缀）。
+- 禁止记录：助记词、密码、消息明文、密钥、token 原文（服务端用 jti）、完整聊天地址、密文内容。
 - 服务端：记录请求 id、地址哈希、状态码、限流命中；不记录密文与正文。
-- 日志字段与脱敏规则在 S0 冻结，评审逐条核对；测试证据与日志按 run id 归档。
+- 客户端现有 `log_warn` 未按 debug 编译（Android/iOS 均始终编入），S2/S4 需替换为受控 logger，并加静态检查（参考 `check-android.sh` 的 strings 断言）；「显式 debug 开关」是编译期 feature，不是 release 里的运行期开关。
+- 日志字段与脱敏规则在 S0a 冻结，评审逐条核对；测试证据与日志按 run id 归档。
 
-## 契约轮廓（S0 冻结前的草稿）
+## 契约轮廓（S0a/S0b 冻结前的草稿）
 
 **HTTP（草案，取自技术要求 2.4.7 的子集）**
 
@@ -77,22 +90,30 @@
 - `GET /v1/directory/{addr}`
 - `POST /v1/messages`、`GET /v1/ws`、`POST /v1/ack`
 - `GET /v1/requests`、`POST /v1/requests/{peer}/accept`、`POST /v1/requests/{peer}/reject`
-- `POST /v1/block/{peer}`
+- `POST /v1/block/{peer}`、`DELETE /v1/block/{peer}`、`GET /v1/block`
 
-**IPC 命令（草案，最终以 S0 为准）**
+错误体、状态码与 `ERROR_CODES` 的映射、被拉黑/不存在的不可区分错误、429 与 `Retry-After` 由 S0a 冻结。
+
+**IPC 命令（草案，统一采用 v3-draft 命名，最终以 S0a 为准）**
 
 - 登录态：`session_status`、`session_login`、`session_logout`
-- 消息：`message_send_text`、`message_list`、`conversation_list`、`message_ack`
-- 请求与关系：`request_list`、`request_accept`、`request_reject`、`peer_block`、`peer_unblock`
+- 消息：`message_send`、`message_list`、`message_ack`、`message_retry`、`conversation_list`、`conversation_mark_read`、`sync_pull`
+- 请求与关系：`request_list`、`request_accept`、`request_reject`、`block_add`、`block_remove`、`block_list`
+- 目录：`directory_lookup`
 
-**信封**：套件 1 = 双 ECDH（临时×静态 + 静态×静态）+ HKDF-SHA256 + XChaCha20-Poly1305，外层 CBOR、内层填充；不逐条签名。固定测试向量覆盖文字信封、ack 控制帧与请求首条限制。
+**IPC 事件（S0b 冻结，TS 与 Rust 同时落地）**：新消息到达、请求状态更新、送达回执、关系/拉黑变化、会话状态变化；事件只带 id、状态与计数，不带明文。
+
+**WS 帧（S0b 冻结）**：连接鉴权握手、帧类型（消息/ack/回执/请求控制/关系/错误）、`server_seq` 位置、心跳与关闭码、补发批次与完成标记、重复投递的去重责任方。
+
+**信封**：套件 1 = 双 ECDH（临时×静态 + 静态×静态）+ HKDF-SHA256 + XChaCha20-Poly1305，外层 CBOR、内层填充；不逐条签名。固定测试向量覆盖文字信封、ack 控制帧与请求首条限制，文件放 `docs/contract/vectors/`。
 
 ## 验收
 
 - **服务端**：本地 `wrangler dev` + 契约测试；固定向量与内核实现互验；DO 的去重、alarm、配额、关系双向同步各有用例。
-- **内核**：`cargo test`（用户运行）；固定向量逐条通过；锁定时零化与本地库不落明文沿用现有约束。
-- **客户端**：Android 真机（R3CRB0JSJPZ）与 iOS 模拟器（444E4F41）为两个身份；S5 覆盖请求→接受→发送→ack、重启持久化、拒绝与拉黑、TTL 过期。
-- **TTL**：不真实等待 7 天；用 Android 既有调试时钟与 iOS 调试时钟（S5 前补齐）或开发环境短 TTL 配置验证过期与清理。
+- **内核**：`cargo test`（用户运行）；固定向量逐条通过；锁定时零化、本地库不落明文、锁定后库不可读。
+- **客户端**：Android 真机（R3CRB0JSJPZ）与 iOS 模拟器（444E4F41）为两个身份；S5 覆盖请求→接受→发送→ack、重启持久化、拒绝与拉黑、TTL 过期。S3 阶段的双身份用 Android 真机 + Android 模拟器（两个安装）验证。
+- **可观察量**：发送方从「发送中」变「已送达」；接收方重启后仍可见；ack 后服务端不再补发；TTL 后双方都看不到。
+- **TTL**：不真实等待 7 天；选**服务端开发短 TTL 配置**（S1 提供，如 `DEV_MESSAGE_TTL_SECONDS`），客户端调试时钟只用于本地状态展示；请求 7 天过期用同一机制验证。
 - **证据**：日志、截图、服务端与设备时间戳，按 run id 归档；报告按设备分开列。
 
 ## 风险与待决
@@ -102,8 +123,10 @@
 - **WS 生命周期**：移动端后台断连、回前台重连与补拉；iOS/Android 生命周期差异在 S4 专项验证。
 - **Cloudflare 账号**：本地开发不需要线上账号；部署到 staging/production 需要用户账号与授权，届时单独确认。
 - **单设备**：新设备登录吊销旧 token 的行为需服务端用例覆盖，客户端只做最简处理。
-- **契约漂移**：S1 与 S2 并行，固定测试向量是唯一对齐锚点；S0 不接受口头约定。
+- **契约漂移**：S1 与 S2 并行，固定测试向量是唯一对齐锚点；S0a 不接受口头约定，向量文件是唯一事实源。
+- **排期**：S1 与 S3 估算偏紧（S1 4 天、S3 5 天），按实际进度调整并登记风险。
+- **昵称头像**：会话行在 MVP 回退为地址展示，后续接入时再改。
 
 ## 完成定义
 
-S5 矩阵全绿、各阶段测试随阶段落地、S0 的 debug 日志与脱敏规范经评审核对、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 在 Phase 4 收口后删除，本文件承接后续开发计划。
+S5 矩阵全绿、各阶段测试随阶段落地、S0a 的 debug 日志与脱敏规范经评审核对、S0b 的 WS/IPC 事件契约无阻断、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 在 Phase 4 收口后删除，本文件承接后续开发计划。
