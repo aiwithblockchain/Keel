@@ -405,6 +405,18 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    /// Disabling duress leaves the biometric wrap untouched, so unlike enabling
+    /// it takes no bio permit.
+    pub async fn disable_duress(
+        &self,
+        request: PasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.disable_duress(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     /// Exports the BIP-39 phrase after the session verifies `password`.
     ///
     /// Export is password-gated, not session-gated: the shared kernel derives
@@ -750,6 +762,14 @@ impl CoreInner {
             self.delete_biometric_after_mutation();
         }
         self.clear_soft_lock();
+        self.session()?.status()
+    }
+
+    fn disable_duress(
+        &self,
+        request: PasswordRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        self.session()?.disable_duress(&request.password)?;
         self.session()?.status()
     }
 
@@ -2087,6 +2107,65 @@ mod tests {
             .unwrap();
         assert!(!inner.onboarding_secure.load(Ordering::SeqCst));
         assert!(!inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disable_duress_turns_the_wipe_password_off() {
+        const DURESS: &str = "duress12345";
+        let (dir, inner, _clock, _events) = imported_core("duress-disable");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        assert!(inner.vault_status().unwrap().duress_enabled);
+
+        let status = inner
+            .disable_duress(PasswordRequest {
+                password: PASSWORD.to_string(),
+            })
+            .expect("disable duress");
+        assert!(!status.duress_enabled);
+        assert!(!inner.vault_status().unwrap().duress_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disable_duress_requires_the_normal_password() {
+        const DURESS: &str = "duress12345";
+        let (dir, inner, _clock, _events) = imported_core("duress-disable-wrong");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+
+        let error = inner
+            .disable_duress(PasswordRequest {
+                password: DURESS.to_string(),
+            })
+            .expect_err("the duress password must not disable duress");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(
+            inner.vault_status().unwrap().duress_enabled,
+            "a failed disable leaves duress enabled"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disable_duress_rejects_an_uninitialized_vault() {
+        let dir = temp_dir("duress-disable-uninit");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let error = inner
+            .disable_duress(PasswordRequest {
+                password: PASSWORD.to_string(),
+            })
+            .expect_err("an uninitialized vault has no duress password");
+        assert_eq!(error.code, ErrorCode::VaultUninitialized);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
