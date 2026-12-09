@@ -1,0 +1,401 @@
+import XCTest
+
+/// Drives the shared Settings surface: password change and the duress toggle.
+///
+/// Self-contained: the runner installs the app fresh before this class, so the
+/// test creates its own vault. The duress erase path is covered by its own
+/// acceptance; this test never enters the duress password on the lock screen.
+final class KeelSettingsTests: XCTestCase {
+    private var app: XCUIApplication!
+    private let password = "keelpass123"
+    private let changedPassword = "keelpass456"
+    private let duressPassword = "duresspass9"
+    private let appBundleId = "com.huaxia.keel"
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app = XCUIApplication(bundleIdentifier: appBundleId)
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let create = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Create new identity")
+        ).firstMatch
+        XCTAssertTrue(
+            create.waitForExistence(timeout: 30),
+            "expected a clean install to reach onboarding, got:\n\(app.debugDescription)"
+        )
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func tap(_ label: String, timeout: TimeInterval = 15) {
+        let exact = app.buttons[label]
+        if exact.waitForExistence(timeout: 3) {
+            exact.tap()
+            return
+        }
+        let any = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", label)
+        ).firstMatch
+        if any.waitForExistence(timeout: timeout) {
+            any.tap()
+            return
+        }
+        XCTFail("missing control: \(label)\n\(app.debugDescription)")
+    }
+
+    private func waitForStaticText(_ label: String, timeout: TimeInterval = 15) {
+        XCTAssertTrue(
+            app.staticTexts[label].waitForExistence(timeout: timeout),
+            "missing text: \(label)\n\(app.debugDescription)"
+        )
+    }
+
+    private func dismissKeyboard() {
+        let done = app.buttons["Done"]
+        if done.waitForExistence(timeout: 2), done.isHittable {
+            done.tap()
+        } else {
+            let localizedDone = app.buttons["完成"]
+            if localizedDone.waitForExistence(timeout: 2), localizedDone.isHittable {
+                localizedDone.tap()
+            }
+        }
+        let keyboard = app.keyboards.firstMatch
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: keyboard
+        )
+        _ = XCTWaiter.wait(for: [gone], timeout: 5)
+    }
+
+    private func typePassword(_ field: XCUIElement, _ text: String) {
+        for _ in 0..<3 {
+            field.tap()
+            let focus = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+                object: field
+            )
+            if XCTWaiter.wait(for: [focus], timeout: 3) == .completed {
+                field.typeText(text)
+                return
+            }
+        }
+        XCTFail("password field did not take keyboard focus")
+    }
+
+    private func numberedWord(_ label: String) -> (position: Int, word: String)? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = try? NSRegularExpression(
+            pattern: "^([0-9]{1,2})[^A-Za-z0-9]*([A-Za-z]+)$"
+        ) else {
+            return nil
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = regex.firstMatch(in: trimmed, range: range),
+              let positionRange = Range(match.range(at: 1), in: trimmed),
+              let wordRange = Range(match.range(at: 2), in: trimmed),
+              let position = Int(trimmed[positionRange]) else {
+            return nil
+        }
+        return (position, trimmed[wordRange].lowercased())
+    }
+
+    private func isSingleWord(_ label: String) -> Bool {
+        label.range(of: "^[a-z]+$", options: .regularExpression) != nil
+    }
+
+    private func extractWordsOnce() -> [String] {
+        var scopes: [XCUIElementQuery] = [app.staticTexts]
+        scopes.append(app.otherElements)
+
+        for query in scopes {
+            let elements = query.allElementsBoundByIndex.filter { $0.exists }
+
+            var byPosition: [Int: String] = [:]
+            for element in elements {
+                if let parsed = numberedWord(element.label) {
+                    byPosition[parsed.position] = parsed.word
+                }
+            }
+            if byPosition.count == 12 {
+                return (1...12).compactMap { byPosition[$0] }
+            }
+
+            let words = elements
+                .filter { isSingleWord($0.label) && $0.elementType != .button }
+                .sorted {
+                    if abs($0.frame.minY - $1.frame.minY) > 4 {
+                        return $0.frame.minY < $1.frame.minY
+                    }
+                    return $0.frame.minX < $1.frame.minX
+                }
+                .map { $0.label.lowercased() }
+            if words.count >= 12 {
+                return Array(words.prefix(12))
+            }
+        }
+        return []
+    }
+
+    private func readMnemonicWords(timeout: TimeInterval = 20) -> [String] {
+        XCTAssertTrue(
+            app.buttons["I wrote it down"].waitForExistence(timeout: timeout),
+            "recovery-phrase page did not appear\n\(app.debugDescription)"
+        )
+        let deadline = Date().addingTimeInterval(timeout)
+        var words: [String] = []
+        repeat {
+            words = extractWordsOnce()
+            if words.count == 12 {
+                print("MNEMONIC: \(words.joined(separator: " "))")
+                return words
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
+
+        print("MNEMONIC-HIERARCHY-START")
+        print(app.debugDescription)
+        print("MNEMONIC-HIERARCHY-END")
+        XCTFail("could not read 12 words from the recovery-phrase page (got \(words.count))")
+        return words
+    }
+
+    private func confirmWord(_ position: Int, in words: [String]) {
+        guard position >= 1, position <= words.count else {
+            XCTFail("confirmation asked for position \(position) outside the phrase")
+            return
+        }
+        let answer = words[position - 1]
+        let prompt = app.staticTexts["Word #\(position)"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10), "missing prompt Word #\(position)")
+
+        let candidates = app.buttons.allElementsBoundByIndex.filter { $0.label == answer }
+        XCTAssertFalse(candidates.isEmpty, "no option offering \(answer) for word #\(position)")
+        if candidates.count == 1 {
+            candidates[0].tap()
+            return
+        }
+        let below = candidates
+            .filter { $0.frame.midY >= prompt.frame.midY }
+            .sorted { $0.frame.midY < $1.frame.midY }
+        (below.first ?? candidates[0]).tap()
+    }
+
+    private func completeOnboardingAndReachHome() {
+        shot("s01-onboarding-root")
+        tap("Create new identity")
+        tap("Agree and continue", timeout: 10)
+
+        let words = readMnemonicWords()
+        tap("I wrote it down")
+
+        let firstPrompt = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH 'Word #'")
+        ).firstMatch
+        XCTAssertTrue(firstPrompt.waitForExistence(timeout: 10), "confirmation page did not appear")
+        let positions = app.staticTexts.allElementsBoundByIndex
+            .compactMap { prompt -> Int? in
+                guard prompt.label.hasPrefix("Word #") else { return nil }
+                return Int(prompt.label.replacingOccurrences(of: "Word #", with: ""))
+            }
+            .sorted()
+        XCTAssertEqual(positions.count, 3, "expected 3 confirmation prompts, got \(positions)")
+        for position in positions {
+            confirmWord(position, in: words)
+        }
+
+        let continueButton = app.buttons["Continue"]
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: continueButton
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [enabled], timeout: 10), .completed,
+            "confirmation did not complete: \(words)\n\(app.debugDescription)"
+        )
+        continueButton.tap()
+
+        waitForStaticText("Set a local password")
+        let fields = app.secureTextFields.allElementsBoundByIndex
+        XCTAssertEqual(fields.count, 2, "expected two password fields, got \(fields.count)")
+        typePassword(fields[0], password)
+        typePassword(fields[1], password)
+        dismissKeyboard()
+        tap("Continue")
+
+        waitForStaticText("You’re set", timeout: 40)
+        tap("Start")
+        waitForStaticText("Unlocked", timeout: 15)
+        shot("s02-home-unlocked")
+    }
+
+    private func openSecurity() {
+        tap("Settings")
+        waitForStaticText("Settings", timeout: 10)
+        tap("Security & Privacy")
+        waitForStaticText("Security & Privacy", timeout: 10)
+    }
+
+    private func openPasswordPage() {
+        tap("Change password")
+        waitForStaticText("Change password", timeout: 10)
+    }
+
+    private func fillPasswordFields(current: String, new: String) {
+        let fields = app.secureTextFields.allElementsBoundByIndex
+        XCTAssertEqual(fields.count, 3, "expected three password fields, got \(fields.count)")
+        typePassword(fields[0], current)
+        typePassword(fields[1], new)
+        typePassword(fields[2], new)
+        dismissKeyboard()
+    }
+
+    private func duressRow() -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Duress password")
+        ).firstMatch
+    }
+
+    /// Restarts the app and unlocks with the shared password. The unlock also
+    /// proves the password change was written to disk: if the old password had
+    /// survived anywhere, keelpass123 would be rejected here.
+    private func relaunchAndUnlock() {
+        app.terminate()
+        app.launch()
+        waitForStaticText("Locked", timeout: 30)
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(
+            field.waitForExistence(timeout: 10),
+            "lock password field missing after relaunch\n\(app.debugDescription)"
+        )
+        tap("Unlock")
+        waitForStaticText("Enter your password.", timeout: 10)
+        typePassword(field, password)
+        dismissKeyboard()
+        tap("Unlock")
+        waitForStaticText("Unlocked", timeout: 20)
+    }
+
+    func testPasswordChangeAndDuressToggle() throws {
+        completeOnboardingAndReachHome()
+
+        // --- password change: wrong current password ---------------------
+        openSecurity()
+        shot("s03-security")
+        openPasswordPage()
+        fillPasswordFields(current: "wrongpass1", new: changedPassword)
+        tap("Save")
+        waitForStaticText("Incorrect password.", timeout: 15)
+        shot("s04-password-rejected")
+
+        // Back to Security; the rejected form is cleared on the way out.
+        tap("Back")
+        waitForStaticText("Security & Privacy", timeout: 10)
+        openPasswordPage()
+        fillPasswordFields(current: password, new: changedPassword)
+        tap("Save")
+        waitForStaticText("Saved.", timeout: 15)
+        shot("s05-password-saved")
+
+        // --- old password is dead, new password unlocks ------------------
+        tap("Back")
+        waitForStaticText("Settings", timeout: 10)
+        tap("Back")
+        waitForStaticText("Unlocked", timeout: 10)
+        tap("Lock now")
+        waitForStaticText("Locked", timeout: 15)
+        tap("Unlock")
+        waitForStaticText("Enter your password.", timeout: 10)
+
+        let lockField = app.secureTextFields.firstMatch
+        XCTAssertTrue(lockField.waitForExistence(timeout: 10), "lock password field missing")
+        typePassword(lockField, password)
+        dismissKeyboard()
+        tap("Unlock")
+        waitForStaticText("Incorrect password.", timeout: 15)
+        waitForStaticText("Locked", timeout: 10)
+        shot("s06-old-password-rejected")
+
+        XCTAssertTrue(lockField.waitForExistence(timeout: 10), "lock password field missing")
+        typePassword(lockField, changedPassword)
+        dismissKeyboard()
+        tap("Unlock")
+        waitForStaticText("Unlocked", timeout: 20)
+        shot("s07-new-password-unlocked")
+
+        // --- restore the shared test password ---------------------------
+        openSecurity()
+        openPasswordPage()
+        fillPasswordFields(current: changedPassword, new: password)
+        tap("Save")
+        waitForStaticText("Saved.", timeout: 15)
+
+        // --- duress: enable then disable --------------------------------
+        let row = duressRow()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "duress row missing\n\(app.debugDescription)")
+        XCTAssertTrue(row.label.contains("Off"), "duress should start off: \(row.label)")
+        row.tap()
+        waitForStaticText("Duress password", timeout: 10)
+
+        let enableFields = app.secureTextFields.allElementsBoundByIndex
+        XCTAssertEqual(enableFields.count, 3, "expected three duress fields, got \(enableFields.count)")
+        typePassword(enableFields[0], password)
+        typePassword(enableFields[1], duressPassword)
+        typePassword(enableFields[2], duressPassword)
+        dismissKeyboard()
+        tap("Save")
+        waitForStaticText("Saved.", timeout: 15)
+        let enabledRow = duressRow()
+        XCTAssertTrue(enabledRow.waitForExistence(timeout: 10), "duress row missing after enable")
+        XCTAssertTrue(enabledRow.label.contains("On"), "duress should be on: \(enabledRow.label)")
+        shot("s08-duress-on")
+
+        // The setting must survive a relaunch. Unlocking here also proves the
+        // restored password (keelpass123) reached disk, not keelpass456.
+        relaunchAndUnlock()
+        openSecurity()
+        let persistedOnRow = duressRow()
+        XCTAssertTrue(
+            persistedOnRow.waitForExistence(timeout: 10),
+            "duress row missing after relaunch\n\(app.debugDescription)"
+        )
+        XCTAssertTrue(
+            persistedOnRow.label.contains("On"),
+            "duress should still be on after relaunch: \(persistedOnRow.label)"
+        )
+        shot("s09-duress-on-persisted")
+
+        persistedOnRow.tap()
+        waitForStaticText("Once disabled, the duress password stops working.", timeout: 10)
+        let disableFields = app.secureTextFields.allElementsBoundByIndex
+        XCTAssertEqual(disableFields.count, 1, "expected one duress field, got \(disableFields.count)")
+        typePassword(disableFields[0], password)
+        dismissKeyboard()
+        tap("Save")
+        waitForStaticText("Saved.", timeout: 15)
+        let disabledRow = duressRow()
+        XCTAssertTrue(disabledRow.waitForExistence(timeout: 10), "duress row missing after disable")
+        XCTAssertTrue(disabledRow.label.contains("Off"), "duress should be off: \(disabledRow.label)")
+        shot("s10-duress-off")
+
+        // The disabled flag must persist across a relaunch as well.
+        relaunchAndUnlock()
+        openSecurity()
+        let persistedOffRow = duressRow()
+        XCTAssertTrue(
+            persistedOffRow.waitForExistence(timeout: 10),
+            "duress row missing after relaunch\n\(app.debugDescription)"
+        )
+        XCTAssertTrue(
+            persistedOffRow.label.contains("Off"),
+            "duress should still be off after relaunch: \(persistedOffRow.label)"
+        )
+        shot("s11-duress-off-persisted")
+    }
+}

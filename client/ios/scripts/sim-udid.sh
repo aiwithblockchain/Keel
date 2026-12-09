@@ -22,6 +22,46 @@ sys.exit(f"no available simulator with UDID {sys.argv[1]!r}")
 ' "$KEEL_SIM_UDID"
     return $?
   fi
+
+  # With no explicit target, reuse whatever simulator is already booted. A
+  # script must never boot a second device beside one the user is using. A
+  # booted device on the newest runtime wins; an ambiguous set asks for an
+  # explicit KEEL_SIM_UDID instead of picking one arbitrarily.
+  if [[ -z "${KEEL_SIM_DEVICE:-}" ]]; then
+    local booted
+    booted="$(xcrun simctl list devices booted -j | python3 -c '
+import json
+import re
+import sys
+
+devices = json.load(sys.stdin)["devices"]
+booted = []
+for runtime, entries in devices.items():
+    version = re.search(r"iOS-(\d+)-(\d+)", runtime)
+    # watchOS/tvOS simulators boot too; only iOS runtimes are test targets.
+    if not version:
+        continue
+    os_version = (int(version.group(1)), int(version.group(2)))
+    for device in entries:
+        if device.get("state") == "Booted" and device.get("isAvailable", True):
+            booted.append((os_version, device["udid"]))
+if not booted:
+    sys.exit(0)
+latest = max(version for version, _ in booted)
+udids = [udid for version, udid in booted if version == latest]
+if len(udids) != 1:
+    version_text = f"{latest[0]}.{latest[1]}"
+    sys.exit(
+        f"multiple booted simulators on iOS {version_text}: set KEEL_SIM_UDID to choose one"
+    )
+print(udids[0])
+')"
+    if [[ -n "$booted" ]]; then
+      printf '%s\n' "$booted"
+      return 0
+    fi
+  fi
+
   xcrun simctl list devices available -j | python3 -c '
 import json
 import re

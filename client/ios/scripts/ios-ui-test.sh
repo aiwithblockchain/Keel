@@ -47,37 +47,63 @@ if ! sim_is_booted "$SIM_UDID"; then
 fi
 
 npm run tauri:ios:debug
-# The vault is persisted in the app container now, so a reinstall over an
-# existing install would resume on the lock screen instead of onboarding.
-# Uninstall first to give the UI test a clean, uninitialized vault.
-xcrun simctl uninstall "$SIM_UDID" com.huaxia.keel >/dev/null 2>&1 || true
-xcrun simctl install "$SIM_UDID" "$APP"
 
 (cd tests/ui && xcodegen generate)
 
-rm -rf "$RESULT_DIR"
-mkdir -p "$RESULT_DIR"
+rm -rf "$RESULT_DIR" "$SHOTS_DIR"
+mkdir -p "$RESULT_DIR" "$SHOTS_DIR"
 
-xcodebuild test \
-  -project tests/ui/KeelUITests.xcodeproj \
-  -scheme KeelUITests \
-  -destination "id=$SIM_UDID" \
-  -resultBundlePath "$RESULT_DIR/result.xcresult"
-
-rm -rf "$SHOTS_DIR"
-mkdir -p "$SHOTS_DIR"
-xcrun xcresulttool export attachments \
-  --path "$RESULT_DIR/result.xcresult" \
-  --output-path "$SHOTS_DIR" >/dev/null
-
-python3 - "$SHOTS_DIR" <<'PY'
+# Each class gets its own clean install: both start from onboarding, and a
+# vault created by one class must not leak into the other.
+FAILED=0
+run_class() {
+  local class="$1"
+  local result="$2"
+  local log="$RESULT_DIR/$result.log"
+  # The vault is persisted in the app container now, so a reinstall over an
+  # existing install would resume on the lock screen instead of onboarding.
+  # Uninstall first to give each class a clean, uninitialized vault.
+  xcrun simctl uninstall "$SIM_UDID" com.huaxia.keel >/dev/null 2>&1 || true
+  xcrun simctl install "$SIM_UDID" "$APP"
+  # xcodebuild exits 0 when -only-testing matches nothing, so the output is
+  # checked below for the suite that was actually executed.
+  if ! xcodebuild test \
+    -project tests/ui/KeelUITests.xcodeproj \
+    -scheme KeelUITests \
+    -destination "id=$SIM_UDID" \
+    -only-testing:"KeelUITests/$class" \
+    -resultBundlePath "$RESULT_DIR/$result.xcresult" 2>&1 | tee "$log"; then
+    FAILED=1
+  fi
+  # A class that never started (wrong -only-testing or a renamed class) and a
+  # class that executed no tests are both failures, not green runs.
+  if ! grep -q "Test Suite '$class' started" "$log"; then
+    echo "error: $class did not start (check the class name passed to run_class)" >&2
+    FAILED=1
+  fi
+  if grep -q "Executed 0 tests" "$log"; then
+    echo "error: $class executed 0 tests" >&2
+    FAILED=1
+  fi
+  # A manifest left behind by the previous class makes the next attachment
+  # export fail to write its index.
+  rm -f "$SHOTS_DIR/manifest.json"
+  if ! xcrun xcresulttool export attachments \
+    --path "$RESULT_DIR/$result.xcresult" \
+    --output-path "$SHOTS_DIR" >/dev/null; then
+    echo "warning: could not export attachments for $class" >&2
+  fi
+  python3 - "$SHOTS_DIR" <<'PY'
 import json
 import os
 import re
 import sys
 
 out = sys.argv[1]
-with open(os.path.join(out, "manifest.json")) as manifest_file:
+manifest_path = os.path.join(out, "manifest.json")
+if not os.path.exists(manifest_path):
+    sys.exit(0)
+with open(manifest_path) as manifest_file:
     manifest = json.load(manifest_file)
 for test in manifest:
     for attachment in test.get("attachments", []):
@@ -89,7 +115,15 @@ for test in manifest:
         source = os.path.join(out, exported)
         if os.path.exists(source):
             os.replace(source, os.path.join(out, named))
-os.remove(os.path.join(out, "manifest.json"))
+os.remove(manifest_path)
 PY
+}
+
+run_class KeelFlowTests keel-flow
+run_class KeelSettingsTests keel-settings
 
 echo "Screenshots: $SHOTS_DIR"
+if [[ "$FAILED" != "0" ]]; then
+  echo "error: at least one UI test class failed" >&2
+  exit 1
+fi
