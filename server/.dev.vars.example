@@ -1,0 +1,9 @@
+# 复制为 .dev.vars 后由 `wrangler dev` 读取；不要提交真实 .dev.vars。
+# 消息 TTL（秒）。默认 604800（7 天）；验收 TTL 时可设短值（如 120）。
+# 只缩短、不延长 7 天上限。
+DEV_MESSAGE_TTL_SECONDS=120
+# 请求 TTL（秒），独立于消息 TTL（冻结稿 §3.5）；同样只缩短。
+DEV_REQUEST_TTL_SECONDS=120
+# refresh 后继 token 的 AES-256-GCM key：32 字节 base64url（仅本地开发；生产用 secret）。
+# 生成示例：node -e 'console.log(require("crypto").randomBytes(32).toString("base64url"))'
+REFRESH_SEAL_KEY=WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo

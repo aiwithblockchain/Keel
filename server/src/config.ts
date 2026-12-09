@@ -1,0 +1,132 @@
+/**
+ * 运行时配置（DRAFT）。
+ *
+ * 口径来源：docs/tech/requirements.md §2.4.6 —— 消息从**服务端接收时间**起最长保留 7 天；
+ * 客户端 `exp` 只能缩短、不能延长。S5 用 `DEV_MESSAGE_TTL_SECONDS` 的短值验证 TTL，
+ * 不真实等待 7 天。
+ *
+ * 契约冻结（S0a）后如调整 TTL 口径，只改本文件与 mailbox 的 expire_at 计算。
+ */
+import type { Mailbox } from "./mailbox";
+
+/** 平台固定上限：7 天（秒）。 */
+export const MAX_MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60; // 604800
+
+/** 默认 TTL：与平台上限一致；本地/测试可通过 env 覆盖。 */
+export const DEFAULT_MESSAGE_TTL_SECONDS = MAX_MESSAGE_TTL_SECONDS;
+
+/** 请求（消息请求）默认 7 天过期；开发可用 `DEV_REQUEST_TTL_SECONDS` 缩短。 */
+export const DEFAULT_REQUEST_TTL_SECONDS = MAX_MESSAGE_TTL_SECONDS;
+
+/** refresh 幂等窗固定 30 秒（冻结稿 §4；alice 评审中，变更另行通知）。 */
+export const REFRESH_IDEMPOTENCY_WINDOW_MS = 30_000;
+
+/** 挑战有效期：5 分钟（冻结稿 §3.4）。 */
+export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+/** 限流窗口：固定 60 秒 / 自然小时（冻结稿 §3.2）。 */
+export const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+/** 登录挑战：10 次/小时（IP + 地址，冻结稿 §3.2）。 */
+export const CHALLENGE_RATE_LIMIT = 10;
+
+/** 目录查询：60 次/小时（IP + 令牌，冻结稿 §3.2）。 */
+export const DIRECTORY_RATE_LIMIT = 60;
+
+/** 固定 60 秒窗口（消息发送维度，冻结稿 §3.2）。 */
+export const RATE_LIMIT_MINUTE_WINDOW_MS = 60 * 1000;
+
+/** 自然日窗口（UTC，冻结稿 §3.2 的每日配额）。 */
+export const RATE_LIMIT_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** 已接受会话发送：全局发件人 60 条/分钟、2,000 条/天（冻结稿 §3.2）。 */
+export const MESSAGE_SENDER_RATE_LIMIT = 60;
+export const MESSAGE_SENDER_DAILY_RATE_LIMIT = 2000;
+
+/** 收件箱入站：每收件人 300 条/分钟（冻结稿 §3.2）。 */
+export const MESSAGE_RECIPIENT_RATE_LIMIT = 300;
+
+/** 新请求发起：全局发件人 5 条/天、20 条/周（冻结稿 §3.2）。 */
+export const REQUEST_SENDER_DAILY_LIMIT = 5;
+export const REQUEST_SENDER_WEEKLY_LIMIT = 20;
+
+/** 单收件人待处理请求上限：20 条（冻结稿 §3.2）。 */
+export const PENDING_REQUESTS_PER_RECIPIENT = 20;
+
+/** 固定 7 天窗口（周配额；按 epoch 对齐，契约允许自然/滑动窗口，S1 先固定窗）。 */
+export const RATE_LIMIT_WEEK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 解除拉黑后的 24 小时冷却（冻结稿 §3.1，requirements §2.4.4）。 */
+export const UNBLOCK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+/** 首条陌生请求的密文上限：4 KiB（冻结稿 §1，requirements §2.4.4）。 */
+export const FIRST_REQUEST_MAX_CT_BYTES = 4 * 1024;
+
+/**
+ * 已消费 challenge / 过期 access token 的保留期（24h，契约已定值）。
+ * 只用于幂等判定与排障，不是安全依赖：记录不存在时一律拒绝。
+ */
+export const AUTH_RECORD_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export interface Env {
+  /** D1：目录、会员、删除任务（见 migrations/0001_init.sql）。 */
+  DB: D1Database;
+  /** 每个收件人一个 Mailbox Durable Object；`idFromName(address)`。 */
+  MAILBOX: DurableObjectNamespace<Mailbox>;
+  /**
+   * 开发用消息 TTL 覆盖（秒，字符串来自 wrangler vars / .dev.vars）。
+   * 只缩短、不延长 7 天上限。
+   */
+  DEV_MESSAGE_TTL_SECONDS?: string;
+  /** 开发用请求 TTL 覆盖（秒）；独立于消息 TTL（冻结稿 §3.5）。 */
+  DEV_REQUEST_TTL_SECONDS?: string;
+  /**
+   * refresh 后继 token 加密 key（32B base64url）。
+   *
+   * 仅 `refresh_rotations.new_token_ct` 的 AES-GCM 加解密使用；本地 `.dev.vars`、
+   * 生产用 `wrangler secret put`。缺失时 refresh 端点失败关闭（500 `internal`）。
+   */
+  REFRESH_SEAL_KEY?: string;
+}
+
+/** 解析开发 TTL：未设置/非法/<=0 回退默认；大于 7 天钳到 7 天。 */
+function parseTtlSeconds(
+  raw: string | undefined,
+  fallback: number,
+): number {
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallback;
+  }
+  return Math.min(Math.floor(parsed), MAX_MESSAGE_TTL_SECONDS);
+}
+
+export function messageTtlSeconds(
+  env: Pick<Env, "DEV_MESSAGE_TTL_SECONDS">,
+): number {
+  return parseTtlSeconds(env.DEV_MESSAGE_TTL_SECONDS, DEFAULT_MESSAGE_TTL_SECONDS);
+}
+
+export function requestTtlSeconds(
+  env: Pick<Env, "DEV_REQUEST_TTL_SECONDS">,
+): number {
+  return parseTtlSeconds(env.DEV_REQUEST_TTL_SECONDS, DEFAULT_REQUEST_TTL_SECONDS);
+}
+
+/**
+ * 信封过期时间：`expireAt = receivedAt + ttl`（冻结稿 §3）。
+ *
+ * DRAFT（待架构师答复缺口 #1）：requirements §2.4.3 还写过
+ * `min(received_at + 7d, received_at + 客户端 exp)`，但客户端 `exp` 在内层
+ * E2E payload 中，服务端不可见；冻结稿 §3 明确服务端只认 `receivedAt`、
+ * 客户端 `exp` 只在客户端本地生效。答复前**不实现** min(exp) 逻辑。
+ */
+export function expireAt(
+  receivedAtMs: number,
+  ttlSeconds: number = DEFAULT_MESSAGE_TTL_SECONDS,
+): number {
+  return receivedAtMs + ttlSeconds * 1000;
+}

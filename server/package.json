@@ -1,0 +1,29 @@
+{
+  "name": "@keel/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Keel messaging MVP server (Cloudflare Workers + D1 + Durable Objects)",
+  "engines": {
+    "node": ">=26.13.0 <27",
+    "npm": ">=11.20.0 <12"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply keel --local"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@noble/curves": "2.5.0",
+    "@scure/base": "2.4.0"
+  }
+}

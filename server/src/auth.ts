@@ -1,0 +1,532 @@
+/**
+ * 登录鉴权（冻结稿 §3.3/§3.4/§4/§5，requirements §2.11.1 G1）。
+ *
+ * 已实现：
+ * - `POST /v1/auth/challenge`：32B 挑战、5 分钟、绑定 pk/address/purpose=login，
+ *   写入 D1 `challenges`；发新挑战时惰性清理过期未消费记录。
+ * - `POST /v1/auth/verify`：条件 UPDATE 原子消费（changes=1 才继续，成功与否都作废）、
+ *   secp256k1 low-S 验签、首登同事务建 accounts（D1 batch）、签发 access/refresh。
+ * - access token 校验（`resolveAccessToken`）。
+ *
+ * - `POST /v1/auth/refresh`：单批「建行 → 条件 UPDATE CAS → 标记旧 token 已用 →
+ *   写后继/access」；30s 幂等窗内重放旧 token 返回同一后继（后继以 AES-GCM 密文存
+ *   `refresh_rotations`，AAD 绑定 `keel/refresh/v1 || old_hash || family_id`）；
+ *   超窗/记录已清理/解密失败吊销整个 family。
+ */
+import { secp256k1 } from "@noble/curves/secp256k1.js";
+
+import { deriveAddress } from "./address";
+import { concatBytes, encodeBytes, encodeMap, encodeText, encodeUint } from "./cbor";
+import {
+  CHALLENGE_RATE_LIMIT,
+  CHALLENGE_TTL_MS,
+  RATE_LIMIT_WINDOW_MS,
+  REFRESH_IDEMPOTENCY_WINDOW_MS,
+} from "./config";
+import type { Env } from "./config";
+import { base64UrlDecode, base64UrlEncode } from "./encoding";
+import { invalidRequest, unauthorized } from "./errors";
+import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
+import { clientIp, enforceRateLimit } from "./ratelimit";
+import { openToken, sealAad, sealToken, toUint8Array } from "./seal";
+import {
+  ACCESS_TTL_MS,
+  REFRESH_TTL_MS,
+  randomToken,
+  sha256Hex,
+} from "./tokens";
+
+const CHALLENGE_BYTES = 32;
+const COMPRESSED_PK_BYTES = 33;
+const COMPACT_SIG_BYTES = 64;
+const LOGIN_DOMAIN = new TextEncoder().encode("keel/auth/v1");
+
+export interface AccessContext {
+  address: string;
+  tokenHash: string;
+}
+
+interface ChallengeRow {
+  pk: string;
+  challenge: string | null;
+  address: string | null;
+  purpose: string;
+  issued_at: number;
+  iat: number | null;
+  expires_at: number;
+  consumed_at: number | null;
+}
+
+/** 登录签名原文：UTF8("keel/auth/v1") || 0x00 || canonical_cbor。 */
+export function loginSigningBytes(input: {
+  publicKey: Uint8Array;
+  challenge: Uint8Array;
+  iat: number;
+}): Uint8Array {
+  const payload = encodeMap([
+    ["act", encodeText("login")],
+    ["pk", encodeBytes(input.publicKey)],
+    ["ch", encodeBytes(input.challenge)],
+    ["iat", encodeUint(input.iat)],
+  ]);
+  return concatBytes(LOGIN_DOMAIN, new Uint8Array([0x00]), payload);
+}
+
+/**
+ * 登录签名校验的唯一入口（冻结稿 2026-12-09：`iat` 已冻结）。
+ *
+ * 签名对象/编码/验签参数只在这里实现，后续格式变更只改本函数。
+ * 当前口径：`act/pk/ch/iat`、规范 CBOR、域标签 `keel/auth/v1`、
+ * SHA-256 prehash、low-S、64B compact r‖s。
+ */
+export function verifyLoginSignature(input: {
+  signature: Uint8Array;
+  publicKey: Uint8Array;
+  challenge: Uint8Array;
+  iat: number;
+}): boolean {
+  const signingBytes = loginSigningBytes({
+    publicKey: input.publicKey,
+    challenge: input.challenge,
+    iat: input.iat,
+  });
+  return secp256k1.verify(input.signature, signingBytes, input.publicKey);
+}
+
+export async function handleChallenge(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  assertOnlyKeys(body, ["pk"]);
+
+  const pk = body.pk;
+  if (typeof pk !== "string" || pk === "") {
+    throw invalidRequest("pk is required (base64url compressed public key)");
+  }
+
+  let pkBytes: Uint8Array;
+  try {
+    pkBytes = base64UrlDecode(pk);
+  } catch {
+    throw invalidRequest("pk must be base64url without padding");
+  }
+  if (
+    pkBytes.length !== COMPRESSED_PK_BYTES ||
+    (pkBytes[0] !== 0x02 && pkBytes[0] !== 0x03)
+  ) {
+    throw invalidRequest("pk must be a 33-byte compressed secp256k1 public key");
+  }
+
+  const address = deriveAddress(pkBytes);
+  await enforceRateLimit(
+    env,
+    "auth_challenge",
+    `${clientIp(request)}|${address}`,
+    CHALLENGE_RATE_LIMIT,
+    RATE_LIMIT_WINDOW_MS,
+  );
+
+  const challengeBytes = crypto.getRandomValues(new Uint8Array(CHALLENGE_BYTES));
+  const challengeId = crypto.randomUUID();
+  const issuedAtMs = Date.now();
+  const iat = Math.floor(issuedAtMs / 1000);
+  const expiresAt = issuedAtMs + CHALLENGE_TTL_MS;
+
+  // 冻结稿 §3.4：过期未消费挑战读时惰性删除。
+  await env.DB.prepare(
+    "DELETE FROM challenges WHERE expires_at <= ? AND consumed_at IS NULL",
+  )
+    .bind(issuedAtMs)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO challenges
+       (challenge_id, pk, challenge, address, purpose, issued_at, iat, expires_at)
+     VALUES (?, ?, ?, ?, 'login', ?, ?, ?)`,
+  )
+    .bind(
+      challengeId,
+      base64UrlEncode(pkBytes),
+      base64UrlEncode(challengeBytes),
+      address,
+      issuedAtMs,
+      iat,
+      expiresAt,
+    )
+    .run();
+
+  return jsonResponse({
+    challengeId,
+    challenge: base64UrlEncode(challengeBytes),
+    iat,
+    expiresAt,
+    purpose: "login",
+  });
+}
+
+export async function handleVerify(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  // HTTP 契约字段是 `sig`（messaging-v1-draft.md §1）；IPC 的 `session_login.signature`
+  // 是另一层字段，不要混用。
+  assertOnlyKeys(body, ["challengeId", "sig"]);
+
+  const { challengeId, sig } = body;
+  if (typeof challengeId !== "string" || challengeId === "") {
+    throw invalidRequest("challengeId is required");
+  }
+  if (typeof sig !== "string" || sig === "") {
+    throw invalidRequest("sig is required (base64url, 64-byte r||s)");
+  }
+
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = base64UrlDecode(sig);
+  } catch {
+    throw invalidRequest("sig must be base64url without padding");
+  }
+  if (sigBytes.length !== COMPACT_SIG_BYTES) {
+    throw invalidRequest("sig must be 64 bytes (r||s)");
+  }
+
+  const row = await env.DB.prepare(
+    `SELECT pk, challenge, address, purpose, issued_at, iat, expires_at, consumed_at
+       FROM challenges WHERE challenge_id = ?`,
+  )
+    .bind(challengeId)
+    .first<ChallengeRow>();
+
+  if (row === null || row.purpose !== "login" || row.challenge === null) {
+    throw unauthorized();
+  }
+
+  const now = Date.now();
+  // 冻结稿 §3.4：首次 verify 用单条条件更新原子消费，验签成功与否都作废。
+  const consumed = await env.DB.prepare(
+    `UPDATE challenges SET consumed_at = ?
+       WHERE challenge_id = ? AND consumed_at IS NULL AND expires_at > ?`,
+  )
+    .bind(now, challengeId, now)
+    .run();
+  if ((consumed.meta.changes ?? 0) !== 1) {
+    throw unauthorized();
+  }
+
+  let pkBytes: Uint8Array;
+  let challengeBytes: Uint8Array;
+  try {
+    pkBytes = base64UrlDecode(row.pk);
+    challengeBytes = base64UrlDecode(row.challenge);
+  } catch {
+    throw unauthorized();
+  }
+
+  // 冻结稿：iat 只认挑战记录值，客户端不能自选。
+  const iat = row.iat ?? Math.floor(row.issued_at / 1000);
+  if (iat !== Math.floor(row.issued_at / 1000)) {
+    throw unauthorized();
+  }
+  const verified = verifyLoginSignature({
+    signature: sigBytes,
+    publicKey: pkBytes,
+    challenge: challengeBytes,
+    iat,
+  });
+  if (!verified) {
+    throw unauthorized();
+  }
+
+  const address = deriveAddress(pkBytes);
+  if (row.address !== null && row.address !== address) {
+    throw unauthorized();
+  }
+
+  // 首登即注册：同一 D1 batch 内建账号/更新状态、吊销旧 refresh family、写 token。
+  const accessToken = randomToken(32);
+  const refreshToken = randomToken(32);
+  const accessExpiresAt = now + ACCESS_TTL_MS;
+  const refreshExpiresAt = now + REFRESH_TTL_MS;
+  const accessTokenHash = await sha256Hex(accessToken);
+  const refreshTokenHash = await sha256Hex(refreshToken);
+  const familyId = crypto.randomUUID();
+
+  const existing = await env.DB.prepare(
+    "SELECT 1 AS found FROM accounts WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ found: number }>();
+  const isNewAccount = existing === null;
+
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO accounts (address, updated_at) VALUES (?, ?)",
+    ).bind(address, now),
+    // MVP 单设备：新登录吊销该地址此前所有 refresh family（冻结稿 §4）。
+    env.DB.prepare(
+      "UPDATE refresh_tokens SET revoked_at = ? WHERE address = ? AND revoked_at IS NULL",
+    ).bind(now, address),
+    env.DB.prepare(
+      `INSERT INTO refresh_tokens
+         (token_hash, family_id, address, issued_at, expires_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).bind(refreshTokenHash, familyId, address, now, refreshExpiresAt),
+    env.DB.prepare(
+      `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
+       VALUES (?, ?, ?, ?)`,
+    ).bind(accessTokenHash, address, now, accessExpiresAt),
+  ]);
+
+  return jsonResponse({
+    address,
+    accessToken,
+    accessExpiresAt,
+    refreshToken,
+    refreshExpiresAt,
+    isNewAccount,
+  });
+}
+
+interface RefreshRow {
+  family_id: string;
+  address: string;
+  expires_at: number;
+  rotated_at: number | null;
+  revoked_at: number | null;
+}
+
+async function revokeFamily(env: Env, familyId: string, now: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+    ).bind(now, familyId),
+    env.DB.prepare("DELETE FROM refresh_rotations WHERE family_id = ?").bind(
+      familyId,
+    ),
+  ]);
+}
+
+async function issueAccessToken(
+  env: Env,
+  address: string,
+  now: number,
+): Promise<{ accessToken: string; accessExpiresAt: number }> {
+  const accessToken = randomToken(32);
+  const accessExpiresAt = now + ACCESS_TTL_MS;
+  await env.DB.prepare(
+    "INSERT INTO access_tokens (token_hash, address, issued_at, expires_at) VALUES (?, ?, ?, ?)",
+  )
+    .bind(await sha256Hex(accessToken), address, now, accessExpiresAt)
+    .run();
+  return { accessToken, accessExpiresAt };
+}
+
+/**
+ * 30s 幂等窗内返回同一后继；窗已过或轮换记录已被清理 → 吊销 family + 401。
+ *
+ * 冻结稿 §4：旧 token hash 的 `rotated_at` 是永久的「已使用」标记，
+ * `refresh_rotations` 清理后旧 hash 仍不得被当作新 refresh 接受。
+ */
+async function replayOrRevoke(
+  env: Env,
+  row: RefreshRow,
+  oldHash: string,
+  now: number,
+): Promise<Response> {
+  const rotation = await env.DB.prepare(
+    `SELECT new_hash, new_token_ct, new_token_iv, rotation_id, idem_until
+       FROM refresh_rotations WHERE old_hash = ?`,
+  )
+    .bind(oldHash)
+    .first<{
+      new_hash: string;
+      new_token_ct: ArrayBuffer | number[];
+      new_token_iv: ArrayBuffer | number[];
+      rotation_id: string | null;
+      idem_until: number;
+    }>();
+
+  if (
+    rotation === null ||
+    rotation.rotation_id === null ||
+    rotation.idem_until <= now
+  ) {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+
+  let successorToken: string;
+  try {
+    successorToken = await openToken(
+      env,
+      toUint8Array(rotation.new_token_iv),
+      toUint8Array(rotation.new_token_ct),
+      sealAad(oldHash, row.family_id),
+    );
+  } catch {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+  if ((await sha256Hex(successorToken)) !== rotation.new_hash) {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+
+  // 窗内重放：返回同一后继 refresh；access 重新签发（短寿命，不缓存）。
+  const issued = await issueAccessToken(env, row.address, now);
+  return jsonResponse({
+    address: row.address,
+    accessToken: issued.accessToken,
+    accessExpiresAt: issued.accessExpiresAt,
+    refreshToken: successorToken,
+    refreshExpiresAt: row.expires_at,
+  });
+}
+
+export async function handleRefresh(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  assertOnlyKeys(body, ["refreshToken"]);
+
+  const refreshToken = body.refreshToken;
+  if (typeof refreshToken !== "string" || refreshToken === "") {
+    throw invalidRequest("refreshToken is required");
+  }
+
+  const now = Date.now();
+  const oldHash = await sha256Hex(refreshToken);
+
+  // 冻结稿 §4：30s 幂等窗；过期轮换记录读时清理（Cron 兜底见 scheduled）。
+  await env.DB.prepare("DELETE FROM refresh_rotations WHERE idem_until <= ?")
+    .bind(now)
+    .run();
+
+  const row = await env.DB.prepare(
+    "SELECT family_id, address, expires_at, rotated_at, revoked_at FROM refresh_tokens WHERE token_hash = ?",
+  )
+    .bind(oldHash)
+    .first<RefreshRow>();
+
+  if (row === null || row.revoked_at !== null || row.expires_at <= now) {
+    throw unauthorized();
+  }
+
+  // 旧 token 已被使用：只允许 30s 幂等重放；记录已清理则按复用处理。
+  if (row.rotated_at !== null) {
+    return replayOrRevoke(env, row, oldHash, now);
+  }
+
+  // 冻结稿 §4 单批顺序：
+  //   建行（rotation_id=NULL, idem_until=now+30）→ 条件 UPDATE CAS 写入赢家与后继
+  //   → 标记旧 token 已用 → 以 rotation_id 为条件写后继/access。
+  // 输家不写任何行；同一批提交后读胜者行返回同一后继。
+  const rotationId = crypto.randomUUID();
+  const successor = randomToken(32);
+  const successorHash = await sha256Hex(successor);
+  const refreshExpiresAt = row.expires_at; // 30 天绝对上限：轮换不延长
+  const accessToken = randomToken(32);
+  const accessExpiresAt = now + ACCESS_TTL_MS;
+  const accessHash = await sha256Hex(accessToken);
+  const sealed = await sealToken(env, successor, sealAad(oldHash, row.family_id));
+  const idemUntil = now + REFRESH_IDEMPOTENCY_WINDOW_MS;
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO refresh_rotations (old_hash, rotation_id, idem_until)
+       VALUES (?, NULL, ?)
+       ON CONFLICT(old_hash) DO NOTHING`,
+    ).bind(oldHash, idemUntil),
+    env.DB.prepare(
+      `UPDATE refresh_rotations
+          SET rotation_id = ?, family_id = ?, new_hash = ?, new_token_ct = ?,
+              new_token_iv = ?, rotated_at = ?, idem_until = ?
+        WHERE old_hash = ? AND rotation_id IS NULL AND idem_until > ?
+          AND NOT EXISTS (
+            SELECT 1 FROM refresh_tokens WHERE family_id = ? AND revoked_at IS NOT NULL
+          )`,
+    ).bind(
+      rotationId,
+      row.family_id,
+      successorHash,
+      sealed.ciphertext,
+      sealed.iv,
+      now,
+      idemUntil,
+      oldHash,
+      now,
+      row.family_id,
+    ),
+    env.DB.prepare(
+      `UPDATE refresh_tokens SET rotated_at = ?
+        WHERE token_hash = ? AND rotated_at IS NULL AND revoked_at IS NULL
+          AND (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
+    ).bind(now, oldHash, oldHash, rotationId),
+    env.DB.prepare(
+      `INSERT INTO refresh_tokens
+         (token_hash, family_id, address, issued_at, expires_at)
+       SELECT ?, ?, ?, ?, ?
+       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
+    ).bind(
+      successorHash,
+      row.family_id,
+      row.address,
+      now,
+      refreshExpiresAt,
+      oldHash,
+      rotationId,
+    ),
+    env.DB.prepare(
+      `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
+       SELECT ?, ?, ?, ?
+       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
+    ).bind(accessHash, row.address, now, accessExpiresAt, oldHash, rotationId),
+  ]);
+
+  if ((results[1]?.meta.changes ?? 0) === 1) {
+    return jsonResponse({
+      address: row.address,
+      accessToken,
+      accessExpiresAt,
+      refreshToken: successor,
+      refreshExpiresAt,
+    });
+  }
+
+  // 输家：并发请求或已过窗；只有 30s 窗内、胜者记录完整时返回同一后继。
+  return replayOrRevoke(env, row, oldHash, now);
+}
+
+/** 校验 `Authorization: Bearer <access>` 并返回调用地址（冻结稿 §4）。 */
+export async function resolveAccessToken(
+  request: Request,
+  env: Env,
+): Promise<AccessContext> {
+  const header = request.headers.get("authorization");
+  if (header === null) throw unauthorized();
+
+  const parts = header.trim().split(/\s+/);
+  if (
+    parts.length !== 2 ||
+    parts[0]?.toLowerCase() !== "bearer" ||
+    parts[1] === undefined ||
+    parts[1] === ""
+  ) {
+    throw unauthorized();
+  }
+
+  const tokenHash = await sha256Hex(parts[1]);
+  const row = await env.DB.prepare(
+    "SELECT address, expires_at, revoked_at FROM access_tokens WHERE token_hash = ?",
+  )
+    .bind(tokenHash)
+    .first<{ address: string; expires_at: number; revoked_at: number | null }>();
+
+  if (row === null || row.revoked_at !== null || row.expires_at <= Date.now()) {
+    throw unauthorized();
+  }
+  return { address: row.address, tokenHash };
+}

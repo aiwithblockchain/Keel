@@ -1,0 +1,44 @@
+{
+  // DRAFT: 路由、状态码与错误体由 S0a 冻结（docs/tech/requirements.md §2.3.2 / §2.4.x / §2.11）。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "keel-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    // 7 天（秒）。本地/测试可用 .dev.vars 或 miniflare bindings 覆盖为短路值。
+    "DEV_MESSAGE_TTL_SECONDS": "604800",
+    // 请求（消息请求）7 天过期，独立于消息 TTL（冻结稿 §3.5）。
+    "DEV_REQUEST_TTL_SECONDS": "604800"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "keel",
+      // TODO(S1 deploy): 替换为真实 D1 database_id；本地 dev / vitest 不需要真实 id。
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MAILBOX",
+        "class_name": "Mailbox"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["Mailbox"]
+    }
+  ],
+  // Cron 兜底：清理过期 refresh 轮换记录（读时也会清理）。
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}
