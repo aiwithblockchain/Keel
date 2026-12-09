@@ -32,22 +32,22 @@
 
 | 编号 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|
-| S0a | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1–1.5 天 |
-| S0b | 契约冻结·第二批（S3 前必须） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`server_seq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径、`CONTRACT_VERSION` 是否升 4 | 0.5–1 天 |
+| S0a | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
+| S0b | 契约冻结·第二批（**S1/S2 前必须**） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`server_seq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径、`CONTRACT_VERSION` 是否升 4 | 0.5–1 天 |
 | S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
-| S2 | 内核信封与本地库 | iOS PM | `crates/` | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
-| S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
+| S2 | 内核信封与本地库 | iOS PM | `crates/`（**不含 `crates/keel-contracts`**，契约缺口回总架构师） | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、IPC 事件消费、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
+| S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
 | S4 | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
 | S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**并行与顺序**：S0a 冻结并完成契约落码后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠）；S0b 必须在 S3 开工前完成。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
+**并行与顺序**：S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
 
-**契约命名**：统一采用 `v3-draft.md` 一套（与现有 `media_ack` 风格一致），S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不再维护第三套命令名。
+**契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 现有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
 
 ## 分工
 
-- **总架构师**：S0a/S0b 契约、测试向量与跨端语义；可改 `docs/contract/` 与两端契约源文件，不改产品实现代码。
+- **总架构师**：S0a/S0b 契约、测试向量与跨端语义；可改 `docs/contract/` 与两端契约源文件（`packages/contracts/src`、`crates/keel-contracts/src`），契约清单变更走主 PM，不改产品实现代码。
 - **Cloudflare 开发经理**（`local_2a3c71d7`）：S1、S6 服务端；只写 `server/`。`server/` 作为**独立包**（自带 `package.json` 与 lock），不加入根 workspaces；若后续要加入，由主 PM 单点改根清单。
 - **iOS 开发经理**：S2 共享内核（含 HTTP/WS 客户端）、S4 iOS 同步；S2 期间不与 S1 抢共享清单。
 - **Android 开发经理**：S3 共享 UI 与 Android 壳；共享 UI 先在此验收，再交 iOS 同步。
@@ -61,7 +61,9 @@
 - **网络层归属**：HTTP 与 WS 客户端都在 Rust（`keel-session`）；WebView CSP 只允许 self/ipc，不直连服务端，与「WebView 不直接访问 Cloudflare」一致。因此 iOS ATS 与 Android cleartext 策略不适用于应用流量；若将来动用平台栈或 WebView，才需要 dev-only 的 `NSAllowsLocalNetworking` / 明文例外。
 - **base URL**：由构建期环境变量或 debug 配置提供，不在 UI 里硬编码；release 只允许 HTTPS，不得走明文。
 - **iOS 模拟器**：`http://127.0.0.1:8787`（模拟器与 Mac 共享 loopback）。
-- **Android 真机**：使用 Mac 局域网 IP，服务端以 `wrangler dev --ip 0.0.0.0` 启动（默认只绑 localhost）；手机与 Mac 同一网段，必要时放行 macOS 防火墙；iOS 14+ 首次局域网访问会弹权限框，属预期。
+- **Android 真机**：使用 Mac 局域网 IP，服务端以 `wrangler dev --ip 0.0.0.0` 启动（默认只绑 localhost）；手机与 Mac 同一网段，必要时放行 macOS 防火墙。
+- **Android 模拟器**：`http://10.0.2.2:8787`（模拟器访问宿主 loopback 的标准别名）；用局域网 IP 也可，但要多走防火墙与网段条件。
+- **iOS 真机**（如需）：局域网 IP；iOS 14+ 首次局域网访问会弹权限框，属预期（S5 用模拟器，不会触发）。
 - **调试日志**：记录 base URL 的主机部分与连接状态，不记录 token 与请求正文。
 
 ## 测试与调试（贯穿各阶段，不单列里程碑）
@@ -80,6 +82,7 @@
 - 禁止记录：助记词、密码、消息明文、密钥、token 原文（服务端用 jti）、完整聊天地址、密文内容。
 - 服务端：记录请求 id、地址哈希、状态码、限流命中；不记录密文与正文。
 - 客户端现有 `log_warn` 未按 debug 编译（Android/iOS 均始终编入），S2/S4 需替换为受控 logger，并加静态检查（参考 `check-android.sh` 的 strings 断言）；「显式 debug 开关」是编译期 feature，不是 release 里的运行期开关。
+- **日志泄漏断言**：S2/S3 沿用 Android 15/17 的 logcat 明文扫描（助记词、token 原文、完整地址、消息明文不得出现）；S1 对日志字段做白名单断言。扫描作为阶段出口，不只靠人工评审。
 - 日志字段与脱敏规则在 S0a 冻结，评审逐条核对；测试证据与日志按 run id 归档。
 
 ## 契约轮廓（S0a/S0b 冻结前的草稿）
@@ -94,18 +97,27 @@
 
 错误体、状态码与 `ERROR_CODES` 的映射、被拉黑/不存在的不可区分错误、429 与 `Retry-After` 由 S0a 冻结。
 
-**IPC 命令（草案，统一采用 v3-draft 命名，最终以 S0a 为准）**
+**IPC 命令（草案；S0a 以此表为起点冻结，并同步 `ipc-matrix.md` 与 `v3-draft.md`）**
 
-- 登录态：`session_status`、`session_login`、`session_logout`
-- 消息：`message_send`、`message_list`、`message_ack`、`message_retry`、`conversation_list`、`conversation_mark_read`、`sync_pull`
-- 请求与关系：`request_list`、`request_accept`、`request_reject`、`block_add`、`block_remove`、`block_list`
-- 目录：`directory_lookup`
+| 命令 | 入参（草案） | 备注 |
+|---|---|---|
+| `session_status` / `session_login` / `session_logout` | `{}` / `{ challengeId, signature }` / `{}` | 登录态 |
+| `conversation_list` | `{}` | 含未读、最后消息摘要、`pending`/`blocked` 状态 |
+| `message_list` | `{ address, beforeSeq?, limit }` | 按地址分页；不采用 `conversationId` 方案 |
+| `message_send` | `{ to, clientId, kind: "text", text }` | 首条请求同命令；重试复用 id |
+| `message_retry` | `{ id }` | 不自动重发 |
+| `message_ack` | `{ ids }` | 本地持久化后再 ack |
+| `conversation_mark_read` | `{ address }` | 与 ack 区分 |
+| `sync_pull` | `{ cursor, limit? }` | cursor 失效时全量刷新 |
+| `request_list` / `request_accept` / `request_reject` | `{}` / `{ peer }` / `{ peer }` | 拒绝即拉黑 |
+| `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{}` | 不采用合并的 `block_set` |
+| `directory_lookup` | `{ address }` | 精确匹配，不返回相似地址 |
 
 **IPC 事件（S0b 冻结，TS 与 Rust 同时落地）**：新消息到达、请求状态更新、送达回执、关系/拉黑变化、会话状态变化；事件只带 id、状态与计数，不带明文。
 
 **WS 帧（S0b 冻结）**：连接鉴权握手、帧类型（消息/ack/回执/请求控制/关系/错误）、`server_seq` 位置、心跳与关闭码、补发批次与完成标记、重复投递的去重责任方。
 
-**信封**：套件 1 = 双 ECDH（临时×静态 + 静态×静态）+ HKDF-SHA256 + XChaCha20-Poly1305，外层 CBOR、内层填充；不逐条签名。固定测试向量覆盖文字信封、ack 控制帧与请求首条限制，文件放 `docs/contract/vectors/`。
+**信封**：套件 1 = 双 ECDH（临时×静态 + 静态×静态）+ HKDF-SHA256 + XChaCha20-Poly1305，外层 CBOR、内层填充；不逐条签名。固定测试向量覆盖文字信封与 ack 控制帧；请求首条限制属于服务端契约测试，不进加密向量。文件放 `docs/contract/vectors/`。
 
 ## 验收
 
@@ -124,7 +136,7 @@
 - **Cloudflare 账号**：本地开发不需要线上账号；部署到 staging/production 需要用户账号与授权，届时单独确认。
 - **单设备**：新设备登录吊销旧 token 的行为需服务端用例覆盖，客户端只做最简处理。
 - **契约漂移**：S1 与 S2 并行，固定测试向量是唯一对齐锚点；S0a 不接受口头约定，向量文件是唯一事实源。
-- **排期**：S1 与 S3 估算偏紧（S1 4 天、S3 5 天），按实际进度调整并登记风险。
+- **排期**：S0a 1.5–2 天要完成命令表、双端契约落码、向量文件与文档同步，偏紧；S1 4 天、S3 5 天同样偏紧。按实际进度调整并登记风险。
 - **昵称头像**：会话行在 MVP 回退为地址展示，后续接入时再改。
 
 ## 完成定义
