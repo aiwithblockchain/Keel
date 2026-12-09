@@ -310,7 +310,7 @@ flowchart TD
 - 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
 - 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
 - 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节。
-- `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结并已进契约**（4 命令 + 2 事件）；core 与服务端未实现，原型只演示 UI 状态，标 “Contract v3”；`CONTRACT_VERSION` 已为 3，不伪装已实现。
+- `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结并已进契约**（4 命令 + 2 事件）；core 与服务端未实现，原型只演示 UI 状态，标 “Contract v3”；`CONTRACT_VERSION` 现为 4（S0a，2026-12-09），不伪装已实现。
 - 阶段一不做视频、文件、实时音视频；视频与文件归阶段二。
 
 ### 4.10 系统权限（相机 / 相册 / 麦克风 / 通知）

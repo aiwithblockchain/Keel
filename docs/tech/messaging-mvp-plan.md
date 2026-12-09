@@ -1,7 +1,7 @@
 # 消息 MVP 开发计划（一对一文字）
 
 > 2026-12-09 制定，2026-12-09 按 alice 评审修订（草案 v2）。启动前提：Phase 4 双端一致性验收收口，且用户确认开工。
-> 范围依据：[产品需求 2.x/3/5](../product/requirements.md)、[技术要求 2.3/2.4](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)、[交互基线](../design/ui.md)、[IPC 契约矩阵](../contract/ipc-matrix.md)、[v3 契约草案](../contract/v3-draft.md)。
+> 范围依据：[产品需求 2.x/3/5](../product/requirements.md)、[技术要求 2.3/2.4](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)、[消息 MVP 契约（S0a 冻结）](../contract/messaging-v1-draft.md)、[交互基线](../design/ui.md)、[IPC 契约矩阵](../contract/ipc-matrix.md)、[v3 契约草案](../contract/v3-draft.md)。
 
 ## 目标
 
@@ -51,20 +51,22 @@
 
 ## 里程碑
 
-| 编号 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
-|---|---|---|---|---|---|
-| S0a | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
-| S0b | 契约冻结·第二批（**S1/S2 前必须**） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`serverSeq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径；在 `CONTRACT_VERSION = 4` 内追加 | 0.5–1 天 |
-| S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
-| S2 | 内核信封与本地库 | iOS PM | `crates/`（**不含 `crates/keel-contracts`**，契约缺口回总架构师） | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、IPC 事件消费、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
-| S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
-| S4 | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
-| S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
-| S6 | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
+> 进度（2026-12-09）：S0a 契约已冻结（`CONTRACT_VERSION = 4`）；S1 服务端最小闭环已落地 `server/`（服务端测试 160/160、typecheck、`wrangler dev` 冒烟通过）。均仅本地提交，未推送。
 
-**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a/S0b → S1∥S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
+| 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
+|---|---|---|---|---|---|---|
+| S0a | 已完成 2026-12-09 | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
+| S0b | — | 契约冻结·第二批（**S2/S3 前必须**） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`serverSeq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径；在 `CONTRACT_VERSION = 4` 内追加 | 0.5–1 天 |
+| S1 | 已完成 2026-12-09 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
+| S2 | — | 内核信封与本地库 | iOS PM | `crates/`（**不含 `crates/keel-contracts`**，契约缺口回总架构师） | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、IPC 事件消费、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
+| S3 | — | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
+| S4 | — | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
+| S5 | — | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
+| S6 | — | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 现有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
+**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a → S1（已完成）→ S0b → S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S1 已按 S0a 落地（`server/`，WS 仅握手桩）；S0b 冻结帧协议与 IPC 事件后 S2 才能开工，S2 完成后进 S3（S3 依赖 `keel-session` 与共享 UI，按顺序推进）。S0b 是 **S2/S3 的前置**。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
+
+**契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 原有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 已在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
 
 ## 分工
 
@@ -106,9 +108,9 @@
 - **日志泄漏断言**：S2/S3 沿用 Android 15/17 的 logcat 明文扫描（助记词、token 原文、完整地址、消息明文不得出现）；S1 对日志字段做白名单断言。扫描作为阶段出口，不只靠人工评审。
 - 日志字段与脱敏规则在 S0a 冻结，评审逐条核对；测试证据与日志按 run id 归档。
 
-## 契约轮廓（S0a/S0b 冻结前的草稿）
+## 契约轮廓（S0a 已冻结；S0b 待冻结）
 
-**HTTP（草案，取自技术要求 2.4.7 的子集）**
+**HTTP（S0a 已冻结，以 [消息 MVP 契约](../contract/messaging-v1-draft.md) 为准）**
 
 - `POST /v1/auth/challenge`、`POST /v1/auth/verify`、`POST /v1/auth/refresh`
 - `GET /v1/directory/{addr}`
@@ -116,9 +118,9 @@
 - `GET /v1/requests`、`POST /v1/requests/{peer}/accept`、`POST /v1/requests/{peer}/reject`
 - `POST /v1/block/{peer}`、`DELETE /v1/block/{peer}`、`GET /v1/block`
 
-错误体、状态码与 `ERROR_CODES` 的映射、被拉黑/不存在的不可区分错误、429 与 `Retry-After` 由 S0a 冻结。
+错误体、状态码与 `ERROR_CODES` 的映射、被拉黑/不存在的不可区分错误、429 与 `Retry-After` 已在 S0a 冻结（见 [消息 MVP 契约](../contract/messaging-v1-draft.md)）。
 
-**IPC 命令（草案；S0a 以此表为起点冻结，并同步 `ipc-matrix.md` 与 `v3-draft.md`）**
+**IPC 命令（S0a 已冻结，见 [消息 MVP 契约](../contract/messaging-v1-draft.md) 与 [IPC 矩阵](../contract/ipc-matrix.md)；下表为冻结时的起点表）**
 
 | 命令 | 入参（草案） | 备注 |
 |---|---|---|
@@ -162,4 +164,4 @@
 
 ## 完成定义
 
-P0 权限中心与引导期不联网完成、S5 矩阵全绿、各阶段测试随阶段落地、S0a 的 debug 日志与脱敏规范经评审核对、S0b 的 WS/IPC 事件契约无阻断、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 在 Phase 4 收口后删除，本文件承接后续开发计划。
+P0 权限中心与引导期不联网完成、S5 矩阵全绿、各阶段测试随阶段落地、S0a 的 debug 日志与脱敏规范经评审核对、S0b 的 WS/IPC 事件契约无阻断、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 作为内核接入记录保留（两端壳已依赖 `keel-session`），不再驱动排期，后续计划以本文件为准。
