@@ -620,14 +620,12 @@ impl CoreInner {
         // relied on INVALID_INPUT before the session owned init.
         validate_init(locale, app_version)?;
         let response = self.session()?.core_init(locale, app_version)?;
-        self.set_locked_secure(matches!(response.vault.state, VaultState::Locked));
+        let (locked_secure, onboarding_secure) = secure_reasons(response.vault.state);
+        self.set_locked_secure(locked_secure);
         // The onboarding flow (including the import page's plaintext phrase)
         // is reachable only while the vault is uninitialized; keep the flag on
         // for that whole window so recents never captures it.
-        self.set_onboarding_secure(matches!(
-            response.vault.state,
-            VaultState::Uninitialized
-        ));
+        self.set_onboarding_secure(onboarding_secure);
         // Re-assert a held soft lock after a WebView reload. Read and emit
         // under `lock_ops` so a concurrent hard lock's reset cannot be undone.
         if self.soft_lock_gate() {
@@ -778,13 +776,16 @@ impl CoreInner {
             let outcome = self
                 .session()
                 .and_then(|session| session.unlock_biometric(mwk));
-            let locked_secure = match &outcome {
+            let (locked_secure, onboarding_secure) = match &outcome {
                 Ok(status) => {
                     self.soft_locked.store(false, Ordering::SeqCst);
-                    matches!(status.state, VaultState::Locked)
+                    secure_reasons(status.state)
                 }
-                Err(_) => self.vault_locked_fail_closed(),
+                Err(_) => self.vault_secure_fail_closed(),
             };
+            // Turn a reason on before clearing the other so FLAG_SECURE never
+            // blinks off in the middle of a state transition.
+            self.set_onboarding_secure(onboarding_secure);
             self.set_locked_secure(locked_secure);
             (was_unlocked, outcome, locked_secure)
         };
@@ -816,17 +817,24 @@ impl CoreInner {
             let _ops = lock(&self.lock_ops);
             let was_unlocked = self.is_unlocked();
             let outcome = self.session().and_then(|session| session.unlock(password));
-            // Derive the flag from this attempt's own session result while
+            // Derive the flags from this attempt's own session result while
             // still under `lock_ops`; a failed state read fails closed.
-            let locked_secure = match &outcome {
+            let (locked_secure, onboarding_secure) = match &outcome {
                 Ok(status) => {
                     // Drop the soft lock inside this same critical section, so
                     // init's re-assert can never announce after a success.
                     self.soft_locked.store(false, Ordering::SeqCst);
-                    matches!(status.state, VaultState::Locked)
+                    secure_reasons(status.state)
                 }
-                Err(_) => self.vault_locked_fail_closed(),
+                Err(_) => self.vault_secure_fail_closed(),
             };
+            // A duress unlock wipes the vault and reports AUTH_FAILED; the
+            // status turns uninitialized and the UI falls back to onboarding
+            // in the same process, without a reload or `init`. Apply the same
+            // rule as `init` so that page (and its plaintext phrase) stays
+            // under FLAG_SECURE. Turn the onboarding reason on before clearing
+            // the lock reason so the flag never blinks off mid-transition.
+            self.set_onboarding_secure(onboarding_secure);
             self.set_locked_secure(locked_secure);
             (was_unlocked, outcome, locked_secure)
         };
@@ -845,14 +853,14 @@ impl CoreInner {
         }
     }
 
-    /// Reports whether the vault is locked after a failed unlock. This only
-    /// reads: the caller commits FLAG_SECURE inside its own `lock_ops` section,
-    /// so a second flag write cannot reopen the stale-state window. If the
-    /// state cannot be read, report locked rather than fail open.
-    fn vault_locked_fail_closed(&self) -> bool {
+    /// Reports the secure-screen reasons after a failed unlock. A still-locked
+    /// vault keeps the lock reason; an erased vault (duress wipe) turns the
+    /// onboarding reason back on, matching `init`. If the state cannot be read,
+    /// hold the lock reason rather than fail open.
+    fn vault_secure_fail_closed(&self) -> (bool, bool) {
         match self.session().and_then(|session| session.status()) {
-            Ok(status) => matches!(status.state, VaultState::Locked),
-            Err(_) => true,
+            Ok(status) => secure_reasons(status.state),
+            Err(_) => (true, false),
         }
     }
 
@@ -1157,6 +1165,17 @@ fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
         BioStatus::Available { strong } => (BiometricAvailability::Available, strong),
         _ => (BiometricAvailability::Unsupported, false),
     }
+}
+
+/// FLAG_SECURE reasons implied by a vault state: `(locked, onboarding)`.
+/// Used by `init` and by unlock so both transitions agree: a locked vault keeps
+/// the lock screen protected, and an uninitialized vault keeps onboarding
+/// (including its plaintext phrase) protected.
+fn secure_reasons(state: VaultState) -> (bool, bool) {
+    (
+        matches!(state, VaultState::Locked),
+        matches!(state, VaultState::Uninitialized),
+    )
 }
 
 #[cfg(test)]
@@ -1946,6 +1965,60 @@ mod tests {
             !inner.secure.load(Ordering::SeqCst),
             "a successful import ends the protected onboarding window"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_restores_the_onboarding_secure_window() {
+        const DURESS: &str = "duress12345";
+        let dir = temp_dir("onboarding-duress-secure");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+        assert!(!inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(!inner.secure.load(Ordering::SeqCst));
+
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+
+        // The duress password is rejected like a wrong one but erases the
+        // vault; the UI then falls back to onboarding in the same process.
+        let error = inner.unlock(DURESS).expect_err("duress must not unlock");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            inner.vault_status().unwrap().state,
+            VaultState::Uninitialized
+        );
+        assert!(
+            inner.onboarding_secure.load(Ordering::SeqCst),
+            "the onboarding page must regain FLAG_SECURE after a duress wipe"
+        );
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "the returned onboarding page stays protected without a reload"
+        );
+
+        // Rebuilding the vault ends the protected onboarding window again.
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+        assert!(!inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(!inner.secure.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

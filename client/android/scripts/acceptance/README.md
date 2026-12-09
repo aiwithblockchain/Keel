@@ -112,6 +112,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 12 | 生物识别软锁 | 已启用生物识别：后台 + `advance(130000)` → soft 屏含生物按钮，指纹解锁回 Home | B1 |
 | 13 | 生物识别清理 | `change_password`/`disable` 后 `biometricEnabled=false` 且 `vault_unlock_biometric`=`BIOMETRIC_UNAVAILABLE`；`KEEL_BIOMETRIC_INVALIDATE=1` 额外验 `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` | B1 |
 | 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建 | 引导跨后台 |
+| 15 | duress 擦除 | 固定向量建库并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
 
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
 
@@ -124,6 +125,14 @@ KEEL_ALLOW_CLEAR=1 ./run.sh 14
 ```
 
 脚本默认把系统息屏超时临时调到 10 分钟并在退出时恢复，保证 32s 后台期间屏幕不会熄灭；`KEEL_BACKGROUND_MS` 可覆盖后台时长。
+
+15 duress 擦除同样需要（或会销毁）测试库，因此也是 standalone，不进 `run.sh all`。只有 `KEEL_ALLOW_CLEAR=1` 时脚本才先 `pm clear com.huaxia.keel`；duress 口令用 `KEEL_TEST_DURESS` 覆盖（默认 10 位，且必须不同于主密码）：
+
+```bash
+KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 ./run.sh 15
+```
+
+脚本用固定向量（`eight8888` + `abandon … about`）经既有导入引导建库；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾会再重建同一固定向量库、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。
 
 每个场景写入：
 
@@ -160,7 +169,7 @@ KEEL_ALLOW_CLEAR=1 ./run.sh 14
 3. `input keyevent` 只有窗口获得焦点后才可靠；脚本在启动后等待 `topResumedActivity` 再发按键。09 用 CDP `Input.dispatchMouseEvent` 聚焦输入框。
 4. `font_scale` 会触发 Activity 重建；重建期间旧 CDP target 失效，脚本等待新 target 并重新连接。
 5. 后台 WebView 计时器会被节流，但 `Runtime.evaluate` / IPC 仍可用；若 `advanceClock` 在后台失败，脚本会明确报错。
-6. `pm clear` 会销毁 vault；只有 `KEEL_CLEAR=1` 才执行。
+6. `pm clear` 会销毁 vault；只有 `KEEL_CLEAR=1`（14/15 用 `KEEL_ALLOW_CLEAR=1`）才执行。
 7. 05 的 secure 截图可能全黑导致 `png_luma.py` 也全 0；这是预期，不要据此判断解码失败。
 8. 03 需已启用生物识别且 `KEEL_SOFT_GATE=1`；B1 后 gate 按真实能力计算，12 覆盖软锁主路径。
 9. 07 的“事件丢失”是锁定 + WebView reload 的模拟，不是真的丢弃 IPC；真正的补偿逻辑由 T6 验收。
@@ -169,6 +178,6 @@ KEEL_ALLOW_CLEAR=1 ./run.sh 14
 ## 缺口
 
 - 未自动构建 APK；`run.sh install` 只安装现成产物。
-- B1 已覆盖 11/12/13；lockout、永久 lockout 与指纹增删后的 KEY_INVALIDATED 需人工触摸/改指纹，未完成时 11/12/13 记为失败（skip 不再视为通过）。推送、duress 仍未覆盖。
+- B1 已覆盖 11/12/13；lockout、永久 lockout 与指纹增删后的 KEY_INVALIDATED 需人工触摸/改指纹，未完成时 11/12/13 记为失败（skip 不再视为通过）。推送仍未覆盖；duress 由 standalone 的 15 覆盖。
 - 06 的 Home BACK 默认断言 `exit`：SPA 无 `pushState`，Home 只有一条历史，原生 fallback 走 `canGoBack=false → finishAffinity`；锁屏 BACK 恒断言 `stay`。`KEEL_EXPECT_BACK=record` 可退化为只记录。
 - 09 的“单次收缩”只在 `KEEL_IME_EXPECT_SINGLE_SHRINK=1` 时断言；具体阈值需在真机上按视觉基线校准。

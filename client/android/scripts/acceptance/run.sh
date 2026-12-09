@@ -7,6 +7,8 @@
 #   ./run.sh release-check
 #   ./run.sh setup | 00
 #   ./run.sh 01 | 01-cold-start-lock
+#   ./run.sh 14            # standalone: needs/clears an uninitialized vault
+#   ./run.sh 15            # standalone: duress erase (KEEL_ALLOW_CLEAR=1)
 #   ./run.sh all
 #
 # Parameters (env):
