@@ -14,15 +14,21 @@
 | 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | 仅 B1 文档真机记录（软锁下 Face ID 解锁） | iOS 无自动化 E2E |
 | 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令 |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
-| duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | Settings 测试（开关、relaunch 持久化） | iOS 无擦除 E2E |
+| duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | iOS 擦除后的界面语义待产品确认（见下） |
 | 语言 | 17 同时接受 en/zh 文案，但未切系统语言（设备原 locale 为 zh-Hans-CN） | 无（测试固定英文标签） | 双端均无语言切换验收；口径为「中文原值 → 临时 en-US → 恢复中文」三向对照 |
 
 内核单测（session/core/platform）覆盖了所有条目的逻辑面，但不能替代上表的端到端缺口。
 
+## duress 擦除后的界面口径（2026-12-09 已定）
+
+- 结论：擦除后回到创建/导入页，不提示「已销毁」，以 `docs/tech/requirements.md` 2.6.4 为准。
+- 2026-12-09 用户拍板维持两端现状；`docs/tech/kernel-integration-plan.md` Phase 1 里「显示正常的已解锁界面（空壳库）」的旧表述已修正。
+- 因此 `KeelDuressTests.testDuressWipe` 可作为该口径的验收证据。
+
 ## 最小补齐清单（按依赖排序）
 
 1. ~~**iOS 导入流程 UI 测试**~~ 已完成（42ef33e）——补「导入」。
-2. **iOS duress 擦除 E2E**（iOS 模拟器；不依赖生物识别；需清库/独立容器；独立用例，模拟 Android 15）——补 duress 擦除。
+2. ~~**iOS duress 擦除 E2E**~~ 已完成（c9e3efe）——补 duress 擦除；但见下方「duress 擦除后的界面口径」待决项。
 3. **iOS 软锁 E2E**（iOS 模拟器；依赖生物识别：需先在设置启用 Face ID；可真实等待 120s，无需清库）——补软锁。
 4. **iOS 硬锁 E2E**（iOS 模拟器；不依赖生物识别；需先给 iOS 壳加 `debug_advance_clock`，属实现前置）——补硬锁。
 5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；基线为中文原值，切 en-US 断言英文后恢复中文并比对原值）——补语言。
