@@ -148,6 +148,21 @@ export interface Strings {
     wrongPassword: string;
     actionFailed: string;
     biometricsHint: string;
+    changePassword: string;
+    currentPasswordLabel: string;
+    newPasswordLabel: string;
+    confirmPasswordLabel: string;
+    duressPassword: string;
+    duressOn: string;
+    duressOff: string;
+    duressLabel: string;
+    duressConfirmLabel: string;
+    duressEnableNote: string;
+    duressDisableNote: string;
+    invalidPassword: string;
+    passwordMismatch: string;
+    duressSameAsPassword: string;
+    saved: string;
   };
 }
 
@@ -300,6 +315,23 @@ const en: Strings = {
     actionFailed: "Something went wrong. Try again.",
     biometricsHint:
       "Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.",
+    changePassword: "Change password",
+    currentPasswordLabel: "Current password",
+    newPasswordLabel: "New password",
+    confirmPasswordLabel: "Confirm new password",
+    duressPassword: "Duress password",
+    duressOn: "On",
+    duressOff: "Off",
+    duressLabel: "Duress password",
+    duressConfirmLabel: "Confirm duress password",
+    duressEnableNote:
+      "Entering the duress password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
+    duressDisableNote: "Once disabled, the duress password stops working.",
+    invalidPassword: "The password doesn’t meet the requirements.",
+    passwordMismatch: "The passwords don’t match.",
+    duressSameAsPassword:
+      "The duress password must be different from your password.",
+    saved: "Saved.",
   },
 };
 
@@ -448,6 +480,22 @@ const zhHans: Strings = {
     actionFailed: "出了点问题，请重试。",
     biometricsHint:
       "软锁使用生物识别；未开启时，应用在后台后仍保持解锁。设备生物识别发生变化时，应用会要求输入密码。",
+    changePassword: "修改密码",
+    currentPasswordLabel: "当前密码",
+    newPasswordLabel: "新密码",
+    confirmPasswordLabel: "确认新密码",
+    duressPassword: "Duress 密码",
+    duressOn: "已开启",
+    duressOff: "已关闭",
+    duressLabel: "Duress 密码",
+    duressConfirmLabel: "确认 Duress 密码",
+    duressEnableNote:
+      "在解锁界面输入 duress 密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
+    duressDisableNote: "关闭后，duress 密码不再生效。",
+    invalidPassword: "密码不符合要求。",
+    passwordMismatch: "两次输入的密码不一致。",
+    duressSameAsPassword: "duress 密码必须与正常密码不同。",
+    saved: "已保存。",
   },
 };
 

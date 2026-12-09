@@ -8,7 +8,9 @@ import {
   type PushState,
   type UiEventName,
   type VaultAddressResponse,
+  type VaultChangePasswordRequest,
   type VaultCommitRequest,
+  type VaultEnableDuressRequest,
   type VaultImportRequest,
   type VaultLockReason,
   type VaultStatus,
@@ -91,6 +93,8 @@ export function createDevCoreClient(): DevCoreClient {
   let unlocked = false;
   let biometricEnabled = false;
   let preview: string[] | null = null;
+  let vaultPassword = "";
+  let duressPassword: string | null = null;
 
   const onDevEvent = (event: Event) => {
     const detail = (
@@ -121,7 +125,8 @@ export function createDevCoreClient(): DevCoreClient {
     biometric: initialized ? "available" : "unsupported",
     strongBiometric: initialized,
     hasPattern: false,
-    duressEnabled: false,
+    // Mirrors the kernel: duress is only reported while the vault is unlocked.
+    duressEnabled: unlocked && duressPassword !== null,
     biometricEnabled,
   });
 
@@ -169,6 +174,7 @@ export function createDevCoreClient(): DevCoreClient {
       initialized = true;
       unlocked = true;
       preview = null;
+      vaultPassword = request.password;
       return { address: FAKE_ADDRESS };
     },
 
@@ -181,6 +187,7 @@ export function createDevCoreClient(): DevCoreClient {
       }
       initialized = true;
       unlocked = true;
+      vaultPassword = request.password;
       return { address: FAKE_ADDRESS };
     },
 
@@ -202,7 +209,7 @@ export function createDevCoreClient(): DevCoreClient {
       if (!initialized) {
         throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
       }
-      if (!password) {
+      if (password !== vaultPassword) {
         throw { code: "AUTH_FAILED" } satisfies CommandError;
       }
       unlocked = true;
@@ -259,6 +266,52 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "BIOMETRIC_UNAVAILABLE" } satisfies CommandError;
       }
       unlocked = true;
+      return status();
+    },
+
+    async vaultChangePassword(request: VaultChangePasswordRequest) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (request.oldPassword !== vaultPassword) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      if (
+        request.newPassword.length < 8 ||
+        request.newPassword === duressPassword
+      ) {
+        throw invalidInput();
+      }
+      vaultPassword = request.newPassword;
+      return status();
+    },
+
+    async vaultEnableDuress(request: VaultEnableDuressRequest) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (request.password !== vaultPassword) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      if (
+        request.duressPassword.length < 8 ||
+        request.duressPassword === vaultPassword
+      ) {
+        throw invalidInput();
+      }
+      duressPassword = request.duressPassword;
+      return status();
+    },
+
+    async vaultDisableDuress(request: PasswordRequest) {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (request.password !== vaultPassword) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      // Disabling an already-disabled duress password is idempotent.
+      duressPassword = null;
       return status();
     },
 
