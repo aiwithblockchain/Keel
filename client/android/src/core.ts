@@ -13,6 +13,8 @@ import type {
   VaultChangePasswordRequest,
   VaultCommitRequest,
   VaultEnableDuressRequest,
+  VaultExportMnemonicResponse,
+  VaultExportWalletKeyResponse,
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
@@ -40,6 +42,8 @@ export interface AndroidCoreClient extends CoreClient {
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
   vaultChangePassword(request: VaultChangePasswordRequest): Promise<VaultStatus>;
   vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
+  vaultExportMnemonic(password: string): Promise<VaultExportMnemonicResponse>;
+  vaultExportWalletKey(password: string): Promise<VaultExportWalletKeyResponse>;
   vaultEnableBiometric(request: PasswordRequest): Promise<VaultStatus>;
   vaultDisableBiometric(request: PasswordRequest): Promise<VaultStatus>;
   vaultUnlockBiometric(): Promise<VaultStatus>;
@@ -154,6 +158,18 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     vaultEnableDuress(request) {
       return invoke<VaultStatus>("vault_enable_duress", { request });
+    },
+
+    vaultExportMnemonic(password) {
+      return invoke<VaultExportMnemonicResponse>("vault_export_mnemonic", {
+        password,
+      });
+    },
+
+    vaultExportWalletKey(password) {
+      return invoke<VaultExportWalletKeyResponse>("vault_export_wallet_key", {
+        password,
+      });
     },
 
     vaultEnableBiometric(request) {

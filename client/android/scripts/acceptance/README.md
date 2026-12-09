@@ -113,6 +113,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 13 | 生物识别清理 | `change_password`/`disable` 后 `biometricEnabled=false` 且 `vault_unlock_biometric`=`BIOMETRIC_UNAVAILABLE`；`KEEL_BIOMETRIC_INVALIDATE=1` 额外验 `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` | B1 |
 | 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建 | 引导跨后台 |
 | 15 | duress 擦除 | 固定向量建库并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
+| 16 | 导出命令 | 解锁态与锁定态、正确密码：mnemonic 返回 12 词且与固定向量一致，wallet key 为 64 位小写 hex 且与仓库已知向量一致，各两次调用一致；锁定态导出成功且 vault 仍为 locked（export 自验密码、不依赖会话解锁）；错误密码两命令均 `AUTH_FAILED` 且错误体不含导出内容；logcat 不含口令、任一助记词、私钥原文；结束保持 unlocked 并在 Home | 导出 |
 
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
 
@@ -133,6 +134,12 @@ KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 ./run.sh 15
 ```
 
 脚本用固定向量（`eight8888` + `abandon … about`）经既有导入引导建库；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾会再重建同一固定向量库、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。
+
+16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有固定向量库（`00-setup`/15 留下），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic`/`export_wallet_key` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、SHA-256 摘要、格式、错误码与耗时，不落助记词或私钥原文。logcat 检查对全缓冲区断言口令、完整助记词与私钥；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词（实测有一条 telephone 日志含 `about`）：
+
+```bash
+KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
+```
 
 每个场景写入：
 

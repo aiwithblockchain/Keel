@@ -14,9 +14,9 @@ use keel_contracts::events::{
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
-    VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest, VaultImportRequest,
-    VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
+    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
+    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_platform::{
     evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
@@ -403,6 +403,41 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || inner.enable_duress(request))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    /// Exports the BIP-39 phrase after the session verifies `password`.
+    ///
+    /// Export is password-gated, not session-gated: the shared kernel derives
+    /// the key from the supplied password, so the call also succeeds while the
+    /// vault is locked. The returned phrase is zeroized on drop inside the
+    /// kernel and must only be handed to the UI.
+    pub async fn export_mnemonic(
+        &self,
+        password: String,
+    ) -> Result<VaultExportMnemonicResponse, CommandError> {
+        let inner = self.inner.clone();
+        let password = Zeroizing::new(password);
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.session()?.export_mnemonic(&password)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    /// Exports the wallet private key as lowercase hex after the session
+    /// verifies `password`. Like the mnemonic export, it does not need the
+    /// session to be unlocked.
+    pub async fn export_wallet_key(
+        &self,
+        password: String,
+    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
+        let inner = self.inner.clone();
+        let password = Zeroizing::new(password);
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.session()?.export_wallet_key(&password)
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     pub async fn enable_biometric(
