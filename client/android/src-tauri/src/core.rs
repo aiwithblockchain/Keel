@@ -237,10 +237,14 @@ struct CoreInner {
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
-    /// Secure-screen reasons. The flag stays on while either holds, so
-    /// finishing a preview must not release the flag for a locked vault.
+    /// Secure-screen reasons. The flag stays on while any holds, so finishing
+    /// a preview must not release the flag for a locked vault.
     preview_secure: AtomicBool,
     locked_secure: AtomicBool,
+    /// Holds FLAG_SECURE while the vault is uninitialized and the onboarding
+    /// pages can paint plaintext (the import phrase in particular) that a
+    /// recents snapshot would otherwise capture.
+    onboarding_secure: AtomicBool,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
@@ -541,6 +545,7 @@ impl CoreInner {
             secure: AtomicBool::new(false),
             preview_secure: AtomicBool::new(false),
             locked_secure: AtomicBool::new(false),
+            onboarding_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
             #[cfg(test)]
@@ -616,6 +621,13 @@ impl CoreInner {
         validate_init(locale, app_version)?;
         let response = self.session()?.core_init(locale, app_version)?;
         self.set_locked_secure(matches!(response.vault.state, VaultState::Locked));
+        // The onboarding flow (including the import page's plaintext phrase)
+        // is reachable only while the vault is uninitialized; keep the flag on
+        // for that whole window so recents never captures it.
+        self.set_onboarding_secure(matches!(
+            response.vault.state,
+            VaultState::Uninitialized
+        ));
         // Re-assert a held soft lock after a WebView reload. Read and emit
         // under `lock_ops` so a concurrent hard lock's reset cannot be undone.
         if self.soft_lock_gate() {
@@ -914,9 +926,10 @@ impl CoreInner {
     }
 
     fn on_backgrounded(&self, now_ms: u64) {
-        // A recents snapshot could otherwise capture the words. The secure
-        // flag stays up until we are foregrounded again.
-        self.drop_preview_entropy();
+        // The preview entropy and FLAG_SECURE survive background and screen
+        // lock, like iOS: the user may leave the app to store the words and
+        // come back to the same preview. The words stay painted behind a
+        // flag-protected window, so a recents snapshot cannot capture them.
         let mut at = lock(&self.background_at_ms);
         if at.is_none() {
             *at = Some(now_ms);
@@ -987,11 +1000,17 @@ impl CoreInner {
         self.sync_secure();
     }
 
+    fn set_onboarding_secure(&self, onboarding: bool) {
+        self.onboarding_secure.store(onboarding, Ordering::SeqCst);
+        self.sync_secure();
+    }
+
     /// FLAG_SECURE is on while any reason holds; only this core ever clears
     /// the flag it set.
     fn sync_secure(&self) {
-        let want =
-            self.preview_secure.load(Ordering::SeqCst) || self.locked_secure.load(Ordering::SeqCst);
+        let want = self.preview_secure.load(Ordering::SeqCst)
+            || self.locked_secure.load(Ordering::SeqCst)
+            || self.onboarding_secure.load(Ordering::SeqCst);
         if want {
             if !self.secure.swap(true, Ordering::SeqCst) {
                 SecureScreen::set_secure(&*self.platform, true);
@@ -1012,18 +1031,6 @@ impl CoreInner {
         self.release_preview_secure();
     }
 
-    /// Drops the preview entropy but leaves FLAG_SECURE up. Used while
-    /// backgrounded so a recents snapshot cannot land in the window where the
-    /// flag is already off but the DOM still renders the words.
-    fn drop_preview_entropy(&self) {
-        let _ops = lock(&self.preview_ops);
-        if self.preview_active.swap(false, Ordering::SeqCst) {
-            if let Ok(session) = self.session() {
-                session.cancel_preview();
-            }
-        }
-    }
-
     /// Called on foreground: leaves secure-screen mode only once the preview
     /// is confirmed clear.
     fn release_secure_if_idle(&self) {
@@ -1034,10 +1041,12 @@ impl CoreInner {
     }
 
     /// After a successful commit/import the session has already dropped its
-    /// preview; only the shell-side flag and secure-screen reasons remain.
+    /// preview; only the shell-side flag and secure-screen reasons remain. The
+    /// vault is initialized now, so the onboarding reason ends here too.
     fn finish_preview(&self) {
         let _ops = lock(&self.preview_ops);
         self.preview_active.store(false, Ordering::SeqCst);
+        self.onboarding_secure.store(false, Ordering::SeqCst);
         self.set_locked_secure(false);
         self.release_preview_secure();
     }
@@ -1855,7 +1864,7 @@ mod tests {
     fn background_keeps_secure_while_a_preview_is_live() {
         let dir = temp_dir("bg-keeps-secure");
         let (inner, clock, _events) = test_core_ports(dir.clone());
-        let _preview = inner.begin_preview().unwrap();
+        let preview = inner.begin_preview().unwrap();
         assert!(inner.preview_active.load(Ordering::SeqCst));
         assert!(inner.preview_secure.load(Ordering::SeqCst));
         assert!(inner.secure.load(Ordering::SeqCst));
@@ -1863,8 +1872,8 @@ mod tests {
         inner.on_backgrounded(clock.now_ms());
 
         assert!(
-            !inner.preview_active.load(Ordering::SeqCst),
-            "the entropy is dropped so a recents snapshot cannot capture it"
+            inner.preview_active.load(Ordering::SeqCst),
+            "the preview survives background so the returning commit keeps its entropy"
         );
         assert!(
             inner.preview_secure.load(Ordering::SeqCst),
@@ -1873,6 +1882,69 @@ mod tests {
         assert!(
             inner.secure.load(Ordering::SeqCst),
             "FLAG_SECURE stays up while backgrounded"
+        );
+
+        clock.advance(30_000);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+        inner.apply_resume(elapsed);
+        assert!(inner.preview_active.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        let confirm = [0u8, 1, 2]
+            .into_iter()
+            .map(|index| keel_contracts::vault::MnemonicConfirmation {
+                index,
+                word: preview.words[usize::from(index)].clone(),
+            })
+            .collect();
+        inner
+            .commit(VaultCommitRequest {
+                confirm,
+                password: PASSWORD.to_string(),
+            })
+            .expect("the same preview commits after a background trip");
+        assert!(!inner.preview_active.load(Ordering::SeqCst));
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uninitialized_onboarding_holds_secure_until_import() {
+        let dir = temp_dir("onboarding-secure");
+        let (inner, clock, _events) = test_core_ports(dir.clone());
+
+        inner.init("en-US", "0.1.0").unwrap();
+        assert!(
+            inner.onboarding_secure.load(Ordering::SeqCst),
+            "the import page must be protected from its first paint"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(30_000);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("a background interval was recorded");
+        inner.apply_resume(elapsed);
+
+        assert!(inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "the import page stays protected across background and resume"
+        );
+
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .unwrap();
+        assert!(!inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(
+            !inner.secure.load(Ordering::SeqCst),
+            "a successful import ends the protected onboarding window"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

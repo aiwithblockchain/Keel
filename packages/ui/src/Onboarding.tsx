@@ -109,11 +109,11 @@ export function Onboarding({
   const generation = useRef(0);
   const cancelOnReturn = useRef(false);
 
-  // iOS keeps the create/import flow when the app leaves the foreground: the
-  // shell covers the window before the app-switcher snapshot, so the same step
-  // and the same words come back. Android and desktop still drop the words,
-  // password and confirmation state on a hidden page or a real window blur; the
-  // core preview is cancelled once that page returns.
+  // iOS and Android keep the create/import flow when the app leaves the
+  // foreground: each shell protects the window before the app-switcher
+  // snapshot, so the same step and the same words come back. Desktop still
+  // drops the words, password and confirmation state on a hidden page or a
+  // real window blur; the core preview is cancelled once that page returns.
   useEffect(() => {
     const clearSecrets = () => {
       if (step >= 4) {

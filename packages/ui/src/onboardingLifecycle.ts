@@ -5,14 +5,13 @@ export type OnboardingMode = "create" | "import";
 /**
  * Whether leaving the app must drop the local secrets of steps 1–3.
  *
- * iOS covers the window before the app-switcher snapshot, so the same step and
- * the same words survive a trip to another app. Android keeps dropping them:
- * FLAG_SECURE only covers the create preview, and the Android shell also drops
- * the preview entropy on background or screen lock. Revisit once that shell
- * keeps the preview, like iOS does now.
+ * Both mobile shells keep the flow when the app leaves the foreground: iOS
+ * covers the window before the app-switcher snapshot, and Android holds
+ * FLAG_SECURE while the preview or the onboarding pages are live and no
+ * longer drops the preview entropy on background. Desktop still drops them.
  */
 export function clearsOnBackground(kind: PlatformKind): boolean {
-  return kind !== "ios";
+  return kind !== "ios" && kind !== "android";
 }
 
 /**

@@ -11,10 +11,10 @@ import {
   type OnboardingMode,
 } from "../src/onboardingLifecycle.ts";
 
-test("background clearing: only the iOS shell keeps the flow", () => {
+test("background clearing: both mobile shells keep the flow", () => {
   const cases: Array<[PlatformKind, boolean]> = [
     ["ios", false],
-    ["android", true],
+    ["android", false],
     ["macos", true],
     ["windows", true],
   ];
