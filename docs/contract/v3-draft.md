@@ -329,7 +329,7 @@ interface PlatformAdapter {
 
 | 命令 | 请求 | 响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
-| `vault_disable_duress` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`VAULT_UNINITIALIZED`、`INTERNAL` | Rust 契约 + `keel-session` 已实现；壳待接线 |
+| `vault_disable_duress` | `PasswordRequest` | `VaultStatus` | `AUTH_FAILED`、`VAULT_UNINITIALIZED`、`INTERNAL` | Rust 契约 + `keel-session` 已实现；Android/iOS 壳已接线（2026-12-09） |
 
 语义：
 

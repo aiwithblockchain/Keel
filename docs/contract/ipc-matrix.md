@@ -116,7 +116,7 @@
 | ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 仅删服务端时存在异步任务；本地擦除完成后即可回 OB-01 |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
-| ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，壳待接） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
+| ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，Android/iOS 壳已接线） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
 | ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有（B1 内核已实现） | `{ password }` → `VaultStatus` | |
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
@@ -283,7 +283,7 @@ interface PlatformAdapter {
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `vault_disable_duress` | `{ password }` | `VaultStatus` | Rust 契约 + `keel-session` 已实现；壳待接线 | 只接受正常密码；不动 bio wrap；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.14 |
+| `vault_disable_duress` | `{ password }` | `VaultStatus` | Rust 契约 + `keel-session` 已实现；Android/iOS 壳已接线（2026-12-09） | 只接受正常密码；不动 bio wrap；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.14 |
 
 ## 4. 4 个现有 UI 事件 → 页面状态
 
