@@ -31,7 +31,7 @@
 
 | 编号 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|
-| S0 | 契约冻结 | 总架构师（只读） | `docs/contract/`、`docs/tech/` | MVP 的 HTTP API、IPC 命令增量、错误码、信封固定测试向量、TTL/幂等口径；经 alice 评审、用户与 Cloudflare PM 确认 | 0.5–1 天 |
+| S0 | 契约冻结 | 总架构师（只读） | `docs/contract/`、`docs/tech/` | MVP 的 HTTP API、IPC 命令增量、错误码、信封固定测试向量、TTL/幂等口径、**debug 日志字段与脱敏规范**；经 alice 评审、用户与 Cloudflare PM 确认 | 0.5–1 天 |
 | S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 3 天 |
 | S2 | 内核信封与本地库 | iOS PM | `crates/` | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、本地 SQLite 消息与关系表、token 抽象；与 S0 向量逐条对齐；david 评审 | 约 3 天 |
 | S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、会话列表/聊天页/请求页；连本地服务端，单端双身份可收发；bob 评审 | 约 4 天 |
@@ -51,6 +51,23 @@
 - **设备**：Merria 负责 Android 真机与模拟器操作，kavin 负责 iOS；S5 由两端 PM 编排。
 - **主 PM**：拆解、派发、审 diff、提交、checkpoint；不写实现代码。
 - `cargo test` 与相关测试命令仍由用户运行；验收类长命令由平台 PM 派子 agent 执行。
+
+## 测试与调试（贯穿各阶段，不单列里程碑）
+
+**测试分层**
+
+- **服务端（S1/S6）**：每个路由至少 1 条成功 + 1 条失败用例；固定向量契约测试；Mailbox DO 单元测试覆盖去重、alarm、配额、关系双向同步、拒绝/拉黑语义；用 `wrangler dev` + vitest/miniflare 本地跑，由 Cloudflare PM 执行并归档证据。
+- **内核（S2）**：固定向量逐条对齐；状态机、错误码映射、zeroize 与「不落盘明文」约束各有用例；`cargo test` 由用户运行。
+- **客户端（S3/S4）**：共享 UI 的状态与表单逻辑能单测的用 vitest；Android 走 acceptance 脚本、iOS 走 XCUITest。每个阶段新增的用例随阶段一起提交，不攒到 S5。
+- **端到端（S5）**：双端矩阵；按既定口径，窄改动只跑相关场景，里程碑才跑矩阵，不做每次全量设备回归。
+
+**Debug 日志（产品代码里常驻，仅 debug 构建或显式 debug 开关输出；release 关闭并 strip）**
+
+- 关键环节必须打点：登录挑战/验签/刷新、WS 连接与重连、发信/收信/去重、ack、请求接受/拒绝/拉黑、TTL 清理、本地库读写失败。
+- 只记录：状态跃迁、错误码、消息 id、`server_seq`、耗时、重试次数、连接状态、地址哈希或前缀。
+- 禁止记录：助记词、密码、消息明文、密钥、token 原文、完整聊天地址、密文内容。
+- 服务端：记录请求 id、地址哈希、状态码、限流命中；不记录密文与正文。
+- 日志字段与脱敏规则在 S0 冻结，评审逐条核对；测试证据与日志按 run id 归档。
 
 ## 契约轮廓（S0 冻结前的草稿）
 
@@ -89,4 +106,4 @@
 
 ## 完成定义
 
-S5 矩阵全绿、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 在 Phase 4 收口后删除，本文件承接后续开发计划。
+S5 矩阵全绿、各阶段测试随阶段落地、S0 的 debug 日志与脱敏规范经评审核对、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 在 Phase 4 收口后删除，本文件承接后续开发计划。
