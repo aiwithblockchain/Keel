@@ -49,3 +49,8 @@
 - **已试方案 b1**：`finishAffinity` 前 removeView → stopLoading → destroy（try/catch），首次退出仍复现，已回退。
 - **决策**：2026-12-09 用户拍板接受为已知风险；后续版本再评估 WebView 升级，不在 Phase 4 内处理。
 - **关联**：设置返回订阅（`settingsBack.ts`）修复后「按设计退出」路径仍复现，确认与本条独立。
+- **公开证据（2026-12-09 检索）**：同一代码路径已在多个公开记录中出现，指向 Android System WebView 在 RenderThread 拆除时的缺陷，宿主应用无法从应用层修复：
+  - tutao/tutanota #7159（2024-07，Android 14 / GrapheneOS）：栈为 `WebViewFunctorManager::destroyFunctor` → `~WebViewFunctor` → `WebViewFunctor::destroyContext`，挂在 `RenderThread::threadLoop()`，发生在 WebView 上下文拆除时；未修复，以 not planned 关闭。<https://github.com/tutao/tutanota/issues/7159>
+  - uazo/cromite #3069（2026-09）：System WebView 在多个无关宿主 App 中于 RenderThread 崩溃（`WebViewFunctor::~WebViewFunctor()` / `onDestroyed`），WebView 153.0.8010.37 回归，官方 stock WebView 亦可复现，issue 仍开放；唯一有效缓解为回退 WebView 版本。<https://github.com/uazo/cromite/issues/3069>
+  - flutter/flutter #192047：同一 FORTIFY 文案，但未证实与 WebView 关联，仅作参考。<https://github.com/flutter/flutter/issues/192047>
+  - 说明：本机表现为 FORTIFY destroyed mutex（WebView 158），cromite 为 DanglingPtr SIGTRAP（153），tutanota 为 MTE SIGSEGV（Android 14），同路径不同检测器；Chromium 官方 tracker 需登录，未取得官方 bug 编号。若上游修复，升级 WebView 即消失。
