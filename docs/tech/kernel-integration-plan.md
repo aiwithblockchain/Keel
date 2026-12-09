@@ -1,6 +1,6 @@
 # 共享内核接入计划
 
-2026-12-08 制定。开发完成后删除本文件。
+2026-12-08 制定；本文件为 Phase 1–3 内核接入记录，保留不删。现状以 [消息 MVP 计划](messaging-mvp-plan.md) 与 [技术要求](requirements.md) 为准；本文件不再驱动排期。
 
 ## 目标
 
@@ -16,9 +16,9 @@
 
 ## 现状
 
-- Android：`client/android/src-tauri/src/core.rs` 直接依赖 `keel-core` 与 `keel-platform`，自带软锁、硬锁、事件与状态逻辑；共享 UI 已通过 `createAndroidCoreClient` 调用真实命令。
-- iOS：`client/ios` 使用 `@keel/ui/dev` 开发适配器；`crates/keel-platform-ios` 仍是 stub，未接 Security.framework 或 LocalAuthentication。
-- 共享内核：`crates/keel-session` 已提供 `VaultSession`、`SessionEnv`、`FileStore`，供两端复用。
+- Android：`client/android/src-tauri/src/core.rs` 已通过 `keel-session` 的 `VaultSession` 提供 vault 命令；壳只保留锁定时序、事件与平台事实。共享 UI 经 `createAndroidCoreClient` 调用真实命令。
+- iOS：`client/ios` 已通过 `keel-session` 的 `VaultSession` 接入；`crates/keel-platform-ios` 已实现 LocalAuthentication 与 Security.framework Keychain，不再使用开发适配器或 stub。
+- 共享内核：`crates/keel-session` 提供 `VaultSession`、`SessionEnv`、`FileStore`，两端复用。
 
 ## 阶段
 
@@ -193,4 +193,4 @@
 
 ## 完成定义
 
-Phase 4 验收通过后删除本文件，并在 `docs/tech/architecture.md` 与各端 README 中同步最终形态。
+本文件作为 Phase 1–3 接入记录保留，不删除（与 `messaging-mvp-plan.md` 的保留口径一致）；最终形态在 `docs/tech/architecture.md` 与各端 README 中同步。

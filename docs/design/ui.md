@@ -531,7 +531,7 @@
 | 无可恢复项 | 未找到购买 | 明确说明 | 返回 | 伪装成功 |
 | 离线 | 无网络 | 保留当前等级；购买/恢复禁用并说明原因；Manage 仍可进入系统订阅页 | 查看权益、Terms/Privacy、Manage | Upgrade、Restore |
 
-### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知）
+### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知 / 无线数据）
 
 入口：Settings → Security & Privacy → System permissions → Permissions。页面只展示系统状态与“去设置”入口，**不出现 App 内权限开关**；App 内开关只用于应用级行为（如推送预览、声音）。
 
@@ -543,12 +543,14 @@
 | 已允许 | 系统已授权 | “Allowed” Signal 状态 | 操作继续；不再重复弹框 |
 | 已拒绝 | 用户拒绝，但系统仍可能允许再次请求 | “Denied” 中性状态 | 在拍照/选图/录音/通知入口显示说明 + “Open Settings” |
 | 受限 / 不再询问 | iOS 受 Screen Time、家长控制或设备策略限制；Android 选择“不再询问” | iOS “Restricted”，Android “Don’t ask again” | 同拒绝；说明平台原因，只提供去系统设置 |
+| Unknown（无线数据，仅 iOS） | 平台无状态 API，无法查询 | “Unknown” 中性状态 + Open Settings | 只跳本应用系统设置页；恒 `unknown`、`canRequest=false`；Android 不渲染该行 |
 
 - 首次申请只走系统弹窗：除通知在首次发/收消息后的一句 inline 说明（非模态、不拦路）外，App 不先画“为什么需要权限”的自绘框；系统弹窗的文案、按钮与顺序由 OS 决定，原型用带 “System prompt · demo” 标识的对话框模拟。
 - 被拒后不重复弹系统框：在对应操作入口显示一句说明、当前状态与“Open Settings”；不循环请求、不伪造已允许。
 - “Open Settings”只能打开系统本应用设置页（iOS Settings → Keel；Android 应用详情/权限；Web 站点设置），**不能深链到单个开关，也不能程序化改开关**。
 - 返回前台后自动重检权限；状态恢复为已允许时，继续用户原来的待办动作（如选图、拍照、开启通知）。语音是按住手势，重检后回到输入区并提示“按住录音”，不自动开始录音。
 - 不提供“网络权限”开关：iOS 没有该权限；Android INTERNET 安装时授予。
+- 无线数据（仅 iOS）：只做展示与跳转，恒 `unknown`、`canRequest=false`；不尝试请求、不画应用内开关。用户拒绝后后续请求以 `NETWORK` 失败，文案给手动路径，与 [权限中心提案](../tech/permission-center-proposal.md) 一致。
 - 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送内容不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。未请求时通知组只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；两种情况都隐藏 App 推送开关，作为手动兜底；允许后才显示应用级 Push notifications / Preview / Sound 开关。被拒或受限后不重复弹系统框，只留系统状态与去设置。
 - 视觉：权限页用状态胶囊（Allowed 用 Signal；Denied / Restricted 用中性色）+ “System-controlled” 标识，行内不放 switch；系统设置路径用等宽字体独立展示，避免与 App 内开关混淆。
 - 点击预算：Settings（1）→ Security & Privacy（1）→ Permissions（1）= 3；从权限页去系统设置再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
