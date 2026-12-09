@@ -10,8 +10,9 @@ use keel_contracts::events::{
 };
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultCommitRequest,
-    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
-    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultEnableDuressRequest, VaultExportMnemonicResponse, VaultExportWalletKeyResponse,
+    VaultImportRequest, VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
 // Only the production soft-lock gate compares the availability field.
 #[cfg(not(test))]
@@ -476,6 +477,20 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    /// Serialized with the biometric commands: enabling duress removes the
+    /// biometric wrap, so it must not interleave with an enable that is about
+    /// to persist one.
+    pub async fn enable_duress(
+        &self,
+        request: VaultEnableDuressRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let _permit = self.acquire_bio_permit().await?;
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.enable_duress(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     /// Exports the BIP-39 phrase after the session verifies `password`.
     ///
     /// Export is password-gated, not session-gated: the shared kernel derives
@@ -615,6 +630,36 @@ impl CoreInner {
         let _ops = lock(&self.lock_ops);
         self.soft_locked.store(false, Ordering::SeqCst);
         Ok(status)
+    }
+
+    /// Enables the duress password. The session drops any biometric wrap as
+    /// part of the mutation and hands back the reference it removed; the OS
+    /// credential is deleted before this returns so a command never reports
+    /// success while a usable item survives (B1 §4). iOS keeps one fixed
+    /// Keychain account, so the reference is only a signal, and the platform
+    /// delete already treats an absent item as success. A failed delete is
+    /// logged, not reported: the mutation is persisted and must not fail.
+    fn enable_duress(
+        &self,
+        request: VaultEnableDuressRequest,
+    ) -> Result<VaultStatus, CommandError> {
+        let removed = self
+            .session()?
+            .enable_duress(&request.password, &request.duress_password)?;
+        if removed.is_some() {
+            if let Err(error) = self.platform.delete_biometric_key() {
+                log_warn(&format!(
+                    "biometric key cleanup after enabling duress failed ({:?})",
+                    error.code()
+                ));
+            }
+        }
+        // A held soft lock would otherwise be replayed by the next `core_init`.
+        {
+            let _ops = lock(&self.lock_ops);
+            self.soft_locked.store(false, Ordering::SeqCst);
+        }
+        self.session()?.status()
     }
 
     fn discard_biometric(&self) -> Result<VaultStatus, CommandError> {
@@ -880,6 +925,7 @@ mod tests {
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const PASSWORD: &str = "eight8888";
+    const DURESS: &str = "duress-pass-16";
     /// `crates/keel-core/src/keys.rs` pins this key for the all-zero-entropy
     /// BIP-39 vector above.
     const WALLET_KEY: &str = "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727";
@@ -1362,6 +1408,54 @@ mod tests {
             inner.vault_status().expect("status").state,
             VaultState::Locked,
             "export self-verifies the password and never unlocks the session"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enabling_duress_reports_it_in_status() {
+        let (dir, inner, _clock, _events) = imported_core("duress-enable");
+        let status = inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        assert!(status.duress_enabled);
+        assert!(inner.vault_status().expect("status").duress_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enabling_duress_with_a_wrong_password_fails_closed() {
+        let (dir, inner, _clock, _events) = imported_core("duress-wrong-password");
+        let error = inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: "wrong-pass-16".to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(!inner.vault_status().expect("status").duress_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_duress_unlock_wipes_the_vault() {
+        let (dir, inner, _clock, _events) = imported_core("duress-unlock");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+
+        let error = inner.session().expect("session").unlock(DURESS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized,
+            "a duress unlock erases the vault like Android"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

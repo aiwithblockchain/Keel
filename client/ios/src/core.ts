@@ -9,6 +9,7 @@ import type {
   UiEventPayloads,
   VaultAddressResponse,
   VaultCommitRequest,
+  VaultEnableDuressRequest,
   VaultExportMnemonicResponse,
   VaultExportWalletKeyResponse,
   VaultImportRequest,
@@ -39,6 +40,7 @@ export interface IosCoreClient extends VaultCoreClient {
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
   vaultExportMnemonic(password: string): Promise<VaultExportMnemonicResponse>;
   vaultExportWalletKey(password: string): Promise<VaultExportWalletKeyResponse>;
   vaultEnableBiometric(request: PasswordRequest): Promise<VaultStatus>;
@@ -161,6 +163,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     vaultLock(reason) {
       return invoke<VaultStatus>("vault_lock", { reason });
+    },
+
+    vaultEnableDuress(request) {
+      return invoke<VaultStatus>("vault_enable_duress", { request });
     },
 
     vaultExportMnemonic(password) {
