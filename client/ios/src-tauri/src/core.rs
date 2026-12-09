@@ -10,8 +10,8 @@ use keel_contracts::events::{
 };
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultCommitRequest,
-    VaultImportRequest, VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
+    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 // Only the production soft-lock gate compares the availability field.
 #[cfg(not(test))]
@@ -475,6 +475,37 @@ impl CoreState {
             .await
             .map_err(|_| error::internal())?
     }
+
+    /// Exports the BIP-39 phrase after the session verifies `password`.
+    ///
+    /// Export is password-gated, not session-gated: the shared kernel derives
+    /// the key from the supplied password, so the call also succeeds while the
+    /// vault is locked. The returned phrase is zeroized on drop inside the
+    /// kernel and must only be handed to the UI.
+    pub async fn export_mnemonic(
+        &self,
+        password: String,
+    ) -> Result<VaultExportMnemonicResponse, CommandError> {
+        let inner = self.inner.clone();
+        let password = Zeroizing::new(password);
+        tauri::async_runtime::spawn_blocking(move || inner.session()?.export_mnemonic(&password))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Exports the wallet private key as lowercase hex after the session
+    /// verifies `password`. Like the mnemonic export, it does not need the
+    /// session to be unlocked.
+    pub async fn export_wallet_key(
+        &self,
+        password: String,
+    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
+        let inner = self.inner.clone();
+        let password = Zeroizing::new(password);
+        tauri::async_runtime::spawn_blocking(move || inner.session()?.export_wallet_key(&password))
+            .await
+            .map_err(|_| error::internal())?
+    }
 }
 
 impl CoreInner {
@@ -849,6 +880,9 @@ mod tests {
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const PASSWORD: &str = "eight8888";
+    /// `crates/keel-core/src/keys.rs` pins this key for the all-zero-entropy
+    /// BIP-39 vector above.
+    const WALLET_KEY: &str = "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727";
 
     fn phrase_words() -> Vec<String> {
         PHRASE.split(' ').map(str::to_owned).collect()
@@ -1266,6 +1300,68 @@ mod tests {
         assert!(
             !state.is_previewing(),
             "a successful import leaves no phrase on screen"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exports_match_the_fixed_vector_while_unlocked() {
+        let (dir, inner, _clock, _events) = imported_core("export-unlocked");
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        let session = inner.session().expect("session");
+
+        let mnemonic = session.export_mnemonic(PASSWORD).expect("export mnemonic");
+        assert_eq!(mnemonic.words, phrase_words());
+
+        let wallet = session
+            .export_wallet_key(PASSWORD)
+            .expect("export wallet key");
+        assert_eq!(wallet.private_key, WALLET_KEY);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_with_a_wrong_password_fails_closed() {
+        let (dir, inner, _clock, _events) = imported_core("export-wrong-password");
+        let session = inner.session().expect("session");
+        assert_eq!(
+            session.export_mnemonic("wrong-pass-16").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.export_wallet_key("wrong-pass-16").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_works_while_locked_and_leaves_the_vault_locked() {
+        let (dir, inner, _clock, _events) = imported_core("export-locked");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let session = inner.session().expect("session");
+
+        let mnemonic = session.export_mnemonic(PASSWORD).expect("export mnemonic");
+        assert_eq!(mnemonic.words, phrase_words());
+        let wallet = session
+            .export_wallet_key(PASSWORD)
+            .expect("export wallet key");
+        assert_eq!(wallet.private_key, WALLET_KEY);
+
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked,
+            "export self-verifies the password and never unlocks the session"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

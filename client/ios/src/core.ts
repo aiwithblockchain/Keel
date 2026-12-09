@@ -9,6 +9,8 @@ import type {
   UiEventPayloads,
   VaultAddressResponse,
   VaultCommitRequest,
+  VaultExportMnemonicResponse,
+  VaultExportWalletKeyResponse,
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
@@ -20,10 +22,10 @@ import type { VaultCoreClient } from "@keel/ui";
 /**
  * The Rust core surface exposed by the iOS shell.
  *
- * Only the nine vault commands registered by `src-tauri/src/lib.rs` are
- * bridged; biometric, push and settings stay unwired until their commands
- * exist. Command arguments mirror the frozen request DTOs; the Rust side owns
- * validation and returns `CommandError` payloads on rejection.
+ * Every command registered by `src-tauri/src/lib.rs` — the core and vault
+ * surface iOS exposes — is bridged; push and settings stay unwired until their
+ * commands exist. Command arguments mirror the frozen request DTOs; the Rust
+ * side owns validation and returns `CommandError` payloads on rejection.
  */
 export interface IosCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
@@ -37,6 +39,8 @@ export interface IosCoreClient extends VaultCoreClient {
   vaultStatus(): Promise<VaultStatus>;
   vaultUnlock(password: string): Promise<VaultStatus>;
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
+  vaultExportMnemonic(password: string): Promise<VaultExportMnemonicResponse>;
+  vaultExportWalletKey(password: string): Promise<VaultExportWalletKeyResponse>;
   vaultEnableBiometric(request: PasswordRequest): Promise<VaultStatus>;
   vaultDisableBiometric(request: PasswordRequest): Promise<VaultStatus>;
   vaultUnlockBiometric(): Promise<VaultStatus>;
@@ -157,6 +161,18 @@ export function createIosCoreClient(): IosCoreClient {
 
     vaultLock(reason) {
       return invoke<VaultStatus>("vault_lock", { reason });
+    },
+
+    vaultExportMnemonic(password) {
+      return invoke<VaultExportMnemonicResponse>("vault_export_mnemonic", {
+        password,
+      });
+    },
+
+    vaultExportWalletKey(password) {
+      return invoke<VaultExportWalletKeyResponse>("vault_export_wallet_key", {
+        password,
+      });
     },
 
     vaultEnableBiometric(request) {

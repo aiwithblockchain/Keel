@@ -46,6 +46,8 @@ pub fn run() {
             commands::vault_status,
             commands::vault_unlock,
             commands::vault_lock,
+            commands::vault_export_mnemonic,
+            commands::vault_export_wallet_key,
             commands::vault_enable_biometric,
             commands::vault_disable_biometric,
             commands::vault_unlock_biometric,
