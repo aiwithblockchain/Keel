@@ -86,6 +86,9 @@ struct VaultSnapshot {
     biometric_enabled: bool,
 }
 
+#[cfg(test)]
+type BiometricCaptureHook = Box<dyn FnOnce(&VaultSession) + Send>;
+
 /// Vault operations behind the `vault_*` commands, shared by every shell.
 ///
 /// A `VaultSession` owns one keystore path. Shells must create exactly one
@@ -118,7 +121,7 @@ pub struct VaultSession {
     /// `bio_ops` -> vault).
     bio_ops: Mutex<()>,
     #[cfg(test)]
-    biometric_capture_hook: Mutex<Option<Box<dyn FnOnce(&VaultSession) + Send>>>,
+    biometric_capture_hook: Mutex<Option<BiometricCaptureHook>>,
 }
 
 impl VaultSession {
@@ -181,7 +184,7 @@ impl VaultSession {
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
-        if self.store.exists() {
+        if self.store.exists().map_err(|_| internal())? {
             return Err(invalid_input());
         }
         let mnemonic = Mnemonic::generate().map_err(|_| internal())?;
@@ -201,7 +204,7 @@ impl VaultSession {
         request: VaultCommitRequest,
     ) -> Result<VaultAddressResponse, CommandError> {
         let _bootstrap = self.lock_bootstrap();
-        if self.store.exists() {
+        if self.store.exists().map_err(|_| internal())? {
             return Err(invalid_input());
         }
         // Validate against a copy first: a wrong confirmation must not discard
@@ -215,7 +218,6 @@ impl VaultSession {
         };
         let mnemonic = Mnemonic::from_entropy(&entropy).map_err(|_| invalid_input())?;
         validate_confirmation(&mnemonic, &request.confirm)?;
-        *self.lock_preview() = None;
         self.create_and_persist(&mnemonic, &request.password)
     }
 
@@ -254,7 +256,7 @@ impl VaultSession {
         if self.lock_generation.load(Ordering::SeqCst) != generation {
             return Err(invalid_input());
         }
-        if self.store.exists() {
+        if self.store.exists().map_err(|_| internal())? {
             return Err(invalid_input());
         }
         if !(12..=24).contains(&request.words.len()) {
@@ -799,7 +801,7 @@ impl VaultSession {
             return Ok(());
         }
         if self.store.wipe_pending() {
-            if self.store.exists() {
+            if self.store.exists().map_err(|_| internal())? {
                 // A marker beside a live keystore means an erase was started
                 // but did not complete: never load that file.
                 return Err(internal());
@@ -1305,6 +1307,50 @@ mod tests {
         assert!(created.address.starts_with("keel1"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_commit_keeps_the_preview_for_a_retry() {
+        let dir = TestDir::new("commit-write-fail-preview");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+        let confirm = || {
+            vec![
+                MnemonicConfirmation {
+                    index: 0,
+                    word: preview.words[0].clone(),
+                },
+                MnemonicConfirmation {
+                    index: 5,
+                    word: preview.words[5].clone(),
+                },
+                MnemonicConfirmation {
+                    index: 11,
+                    word: preview.words[11].clone(),
+                },
+            ]
+        };
+
+        set_dir_mode(dir.path(), 0o500);
+        let error = session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm: confirm(),
+            })
+            .unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+
+        // The write failed, so the previewed entropy must survive for a retry.
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(!dir.path().join("keystore.v1").exists());
+        let created = session
+            .commit(VaultCommitRequest {
+                password: PASSWORD.to_string(),
+                confirm: confirm(),
+            })
+            .expect("retry commit");
+        assert!(created.address.starts_with("keel1"));
+    }
+
     #[test]
     fn oversized_keystore_reports_invalid_input_not_internal() {
         let dir = TestDir::new("oversized-status");
@@ -1395,13 +1441,37 @@ mod tests {
         let store = FileStore::new(dir.path().join("keystore.v1"));
 
         std::fs::write(store.path(), b"").expect("write");
-        assert!(!store.exists());
+        assert!(!store.exists().expect("exists"));
         assert!(!store.path().exists());
         assert!(store.load().expect("load").is_none());
 
         std::fs::write(store.path(), b"").expect("write");
         store.cleanup_incomplete();
         assert!(!store.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_exists_reports_io_errors_instead_of_absent() {
+        let dir = TestDir::new("store-exists-error");
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"file").expect("write");
+        let store = FileStore::new(blocker.join("keystore.v1"));
+
+        // ENOTDIR must surface as an error, never as "no keystore".
+        assert!(matches!(store.exists(), Err(StoreError::Io(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_wipe_pending_fails_closed_on_stat_errors() {
+        let dir = TestDir::new("store-wipe-pending-error");
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"file").expect("write");
+        let store = FileStore::new(blocker.join("keystore.v1"));
+
+        // An unreadable marker path counts as pending, never as absent.
+        assert!(store.wipe_pending());
     }
 
     #[test]
@@ -1819,6 +1889,38 @@ mod tests {
         assert_eq!(
             session.unlock(PASSWORD).unwrap_err().code,
             ErrorCode::Internal
+        );
+    }
+
+    #[test]
+    fn import_after_a_failed_wipe_clears_the_latch() {
+        let dir = TestDir::new("wipe-latch-reset");
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        vault.set_biometric_blob_for_test("bio-ref", &[0x01; 61]);
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let session = VaultSession::new(FileStore::new(path.clone()), Arc::new(FailBiometricEnv));
+        // The wipe did not complete (the OS credential survived), so the call
+        // fails closed with INTERNAL instead of reporting the duress outcome.
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        // The keystore is gone but the OS credential survived: fail closed.
+        assert!(!path.exists());
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
+        );
+
+        // Publishing a new vault clears the latch for this process.
+        import_words(&session, PASSWORD);
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
         );
     }
 

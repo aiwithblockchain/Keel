@@ -49,15 +49,17 @@ impl FileStore {
     ///
     /// A zero-length file is a creation claim interrupted by a crash; it is
     /// removed here and reported absent so it can never be mistaken for an
-    /// initialized vault.
-    pub fn exists(&self) -> bool {
+    /// initialized vault. Any error other than `NotFound` is reported, never
+    /// treated as "absent".
+    pub fn exists(&self) -> Result<bool, StoreError> {
         match std::fs::metadata(&self.path) {
             Ok(metadata) if metadata.len() == 0 => {
                 let _ = std::fs::remove_file(&self.path);
-                false
+                Ok(false)
             }
-            Ok(_) => true,
-            Err(_) => false,
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(StoreError::Io(error)),
         }
     }
 
@@ -114,7 +116,13 @@ impl FileStore {
             }
             Err(error) => return Err(StoreError::Io(error)),
         };
-        let _ = claim.sync_all();
+        if let Err(error) = claim.sync_all() {
+            // The claim never reached disk; remove it so a retry can claim the
+            // name and a restart cannot see it as a valid keystore.
+            drop(claim);
+            self.remove_claim();
+            return Err(StoreError::Io(error));
+        }
         drop(claim);
         match self.write_and_rename(bytes) {
             Ok(()) => {
@@ -205,9 +213,15 @@ impl FileStore {
     ///
     /// Written before a duress wipe touches any credential; while it exists a
     /// restart must not treat the keystore as loadable even if the file
-    /// deletion failed.
+    /// deletion failed. A stat error other than `NotFound` is treated as
+    /// "marker present" so a transient failure cannot fall back to a normal
+    /// load.
     pub fn wipe_pending(&self) -> bool {
-        self.wipe_marker_path().exists()
+        match std::fs::metadata(self.wipe_marker_path()) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        }
     }
 
     /// Creates the marker and fsyncs it before the erase proceeds. An existing
@@ -270,6 +284,12 @@ impl FileStore {
         }
     }
 
+    /// Removes temp siblings left behind by an interrupted write.
+    ///
+    /// A temp name carries the process id and a counter, so there is no known
+    /// path to delete directly: leftovers are only discoverable by listing the
+    /// parent directory. If that listing fails, crash leftovers stay behind;
+    /// an accepted limitation.
     fn remove_temp_files(&self) {
         let Some(parent) = self.path.parent() else {
             return;

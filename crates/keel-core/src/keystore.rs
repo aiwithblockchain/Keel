@@ -497,6 +497,7 @@ impl Vault {
     /// release build. It exists so tests can exercise duress cleanup of a real
     /// biometric blob.
     #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn set_biometric_blob_for_test(&mut self, blob_ref: &str, blob: &[u8]) {
         self.keystore.bio = Some(BioWrap {
             alg: BIO_ALG_OS_KEYCHAIN.to_string(),
