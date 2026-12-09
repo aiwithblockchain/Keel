@@ -43,8 +43,8 @@
 
 - 共享 UI：权限中心页与按需请求组件（Android PM）。
 - 平台壳：iOS 用 AVFoundation/Photos/UserNotifications/LocalAuthentication + `openSettingsURLString`；Android 用运行时权限与 Settings intent（各端 PM）。
-- 出口：双端引导全程零网络、零权限弹窗；权限中心状态、跳转、返回重检可用；iOS 真机首次联网弹窗出现在无输入任务的页面；设计基线 `docs/design/ui.md` 的权限页同步补「无线数据」与首次联网时机。
-- 排期：Phase 4 收口后启动，与 S0/S1/S2 可并行（不碰同一批文件），最迟在 S3 开工前完成；共享 UI 与 S3 串行。
+- 出口：双端引导全程零网络、零权限弹窗；**首次联网在创建/导入完成、进入首页后初始化**；权限中心状态、跳转、返回重检可用；iOS 真机首次联网弹窗出现在无输入任务的页面；设计基线 `docs/design/ui.md` 的权限页同步补「无线数据」与首次联网时机。
+- 排期：**Phase 4 收口后先做 P0，完成后再启动消息 MVP（S0a 起）**；P0 不与消息 MVP 并行。
 
 ## 里程碑
 
@@ -59,7 +59,7 @@
 | S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**并行与顺序**：S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。P0 与 S0a/S0b/S1/S2 可并行（不碰同一批文件），但 P0 与 S3 都写 `packages/ui`，两者串行。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
+**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a/S0b → S1∥S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
 
 **契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 现有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
 
