@@ -1915,6 +1915,39 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_bridge_foreground_without_interval_releases_secure_inline() {
+        // Cold start: no background interval is pending, so the Foregrounded
+        // arm of `LifecycleBridge` must take its early return — release the
+        // secure flag on the event thread and schedule no resume task, so no
+        // lock decision can follow. This pins the arm itself, not just the
+        // `on_foregrounded` helper it delegates to.
+        let (dir, inner, _clock, events) = imported_core("bridge-fg-none");
+        let inner = Arc::new(inner);
+        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.secure.store(true, Ordering::SeqCst);
+        assert!(lock(&inner.background_at_ms).is_none());
+
+        let bridge = LifecycleBridge {
+            inner: Arc::downgrade(&inner),
+        };
+        keel_platform::LifecycleSink::on_lifecycle_event(
+            &bridge,
+            LifecycleEvent::Foregrounded { monotonic_ms: 0 },
+        );
+
+        assert!(
+            !inner.preview_secure.load(Ordering::SeqCst),
+            "the early-return arm releases the flag inline"
+        );
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        assert!(
+            lock(&events.app_locked).is_empty(),
+            "no interval means no resume decision"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn background_keeps_secure_while_a_preview_is_live() {
         let dir = temp_dir("bg-keeps-secure");
         let (inner, clock, _events) = test_core_ports(dir.clone());

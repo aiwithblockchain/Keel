@@ -85,14 +85,6 @@ object KeelPlatform {
     @Volatile
     private var backGuardActive = false
 
-    /**
-     * Highest-priority dispatcher callback. Retained for the arm/disarm
-     * toggles below, but MainActivity no longer registers its always-enabled
-     * callback here: the boot guard is now a pure query through
-     * [consumeBackWhileBooting], so it must never disable that callback.
-     */
-    @Volatile
-    private var backGuardCallback: OnBackPressedCallback? = null
     private val releaseBackGuardTask = Runnable { disarmBackGuard() }
     private val backGuardTimeoutTask = Runnable { disarmBackGuard() }
 
@@ -101,24 +93,17 @@ object KeelPlatform {
      *
      * The callback must run for the whole Activity lifetime; the boot guard
      * only decides whether a press is swallowed, never whether the callback
-     * is enabled. We therefore keep [backGuardCallback] unset (so arm/disarm
-     * leave the callback on) and only make sure it starts enabled.
+     * is enabled, so this only makes sure it starts enabled.
      */
     @JvmStatic
     fun bindBackCallback(callback: OnBackPressedCallback) {
         callback.isEnabled = true
     }
 
-    @JvmStatic
-    fun unbindBackCallback(callback: OnBackPressedCallback) {
-        if (backGuardCallback === callback) backGuardCallback = null
-    }
-
     /** Starts the boot back guard; a page load or the timeout releases it. */
     @JvmStatic
     fun armBackGuard() {
         backGuardActive = true
-        backGuardCallback?.isEnabled = true
         mainHandler.removeCallbacks(releaseBackGuardTask)
         mainHandler.removeCallbacks(backGuardTimeoutTask)
         mainHandler.postDelayed(backGuardTimeoutTask, BACK_GUARD_TIMEOUT_MS)
@@ -149,7 +134,6 @@ object KeelPlatform {
 
     private fun disarmBackGuard() {
         backGuardActive = false
-        backGuardCallback?.isEnabled = false
     }
 
     @JvmStatic

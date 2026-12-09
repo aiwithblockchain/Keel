@@ -33,8 +33,8 @@ export interface VaultCoreClient extends CoreClient {
   vaultLock(reason: VaultLockReason): Promise<VaultStatus>;
   /**
    * Optional biometric commands. Shared UI shows biometric entry points only
-   * when the shell implements the corresponding method; shells without
-   * biometric support (currently iOS) simply omit them.
+   * when the shell implements the corresponding method; shells that lack
+   * biometric capability or have not wired it up simply omit them.
    */
   vaultEnableBiometric?(request: PasswordRequest): Promise<VaultStatus>;
   vaultDisableBiometric?(request: PasswordRequest): Promise<VaultStatus>;
