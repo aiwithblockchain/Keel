@@ -1250,6 +1250,7 @@ mod tests {
     #[test]
     fn a_successful_import_clears_the_preview_flag() {
         let dir = temp_dir("import-clears-preview");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         let state = CoreState::new(Ok(dir.clone()));
         state.preview_mnemonic().expect("preview");
         assert!(state.is_previewing());
