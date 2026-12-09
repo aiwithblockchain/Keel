@@ -17,7 +17,7 @@
 | 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令（iOS 硬锁 E2E 等 S4 调试时钟落地后承接） |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
 | duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | 证据边界：iOS 无 status/keystore 直断，靠界面推断 |
-| 语言 | 17 同时接受 en/zh 文案，但未切系统语言（设备原 locale 为 zh-Hans-CN） | 无（测试固定英文标签） | 双端均无语言切换验收；口径为「中文原值 → 临时 en-US → 恢复中文」三向对照 |
+| 语言 | 17 三向对照通过（2026-12-09，最终包 8025b5dc / R3CRB0JSJPZ / Android 15）：zh-Hans 基线 → en-US 断言英文 → 恢复中文并比对原值一致；zh-Hant 按约定回退英文。 | 模拟器 444E4F41（iPhone 17 / iOS 27.0，2026-12-09 21:13–21:23）三向对照 PASS：zh-Hans / en-US / zh-Hant→en，恢复 zh-Hans 与基线 diff IDENTICAL；截图 `/tmp/keel-acceptance/att2-{hans,en,hant}/`。 | 无（2026-12-09 双端完成） |
 
 内核单测（session/core/platform）覆盖了所有条目的逻辑面，但不能替代上表的端到端缺口。
 
@@ -34,7 +34,7 @@
 2. ~~**iOS duress 擦除 E2E**~~ 已完成（c9e3efe）——补 duress 擦除；但见下方「duress 擦除后的界面口径」待决项。
 3. ~~**iOS 软锁 E2E**~~ 推迟（2026-12-09 用户拍板：Face ID 为可选项，不纳入 Phase 4；run10 S1 已有参考记录）。
 4. **iOS 硬锁 E2E**：不现在做；等 S4 调试时钟落地后承接（S4 补 iOS `debug_advance_clock` IPC，见 `docs/tech/messaging-mvp-plan.md` S4 行）。
-5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；基线为中文原值，切 en-US 断言英文后恢复中文并比对原值）——补语言。
+5. ~~**语言切换验收**~~ 已完成 2026-12-09（Android 真机 17 + iOS 模拟器 444E4F41，三向对照）。
 6. **iOS 错误码断言加固**（并入 1 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
 
 依赖链：1 → 2；4 可独立执行；5、6 可随时插入。
