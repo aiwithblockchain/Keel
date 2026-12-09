@@ -1,0 +1,239 @@
+# 消息 MVP 契约（第一批·S0a 冻结）
+
+> 状态：**S0a 冻结（2026-12-09）**。`CONTRACT_VERSION = 4`。
+> 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
+> 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
+> 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
+> 本文件只冻结第一批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段。WS 帧与 IPC 事件在 S0b 冻结（版本仍为 4）。
+
+## 1. HTTP API（MVP 子集）
+
+- 所有请求与响应 JSON；`Authorization: Bearer <access>`；`content-type: application/json`。
+- 二进制字段（pk、challenge、sig、id、信封）一律 base64url 无填充。
+- 地址一律为完整 bech32m 字符串（`keel1…`）。
+- 时间戳为毫秒整数（UTC）。
+
+| 方法 | 路径 | 鉴权 | 请求 | 成功响应 |
+|---|---|---|---|---|
+| POST | `/v1/auth/challenge` | 无 | `{ pk }`（33B 压缩公钥） | `{ challengeId, challenge, iat, expiresAt, purpose:"login" }`；`iat` 为 Unix 秒整数，客户端原样签入 |
+| POST | `/v1/auth/verify` | 挑战签名 | `{ challengeId, sig }`（64B `r‖s`，低 S） | `{ address, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt, isNewAccount }` |
+| POST | `/v1/auth/refresh` | refresh | `{ refreshToken }` | 同 verify 的 token 字段（不含 `isNewAccount`） |
+| GET | `/v1/directory/{addr}` | access | — | `{ address, exists, suites }`；未知地址 `exists:false`、`suites:[]`，恒 200 |
+| POST | `/v1/messages` | access | `{ envelope }`（CBOR 信封的 base64url） | `202 { id, serverSeq, receivedAt }` |
+| GET | `/v1/ws` | access（头） | —（升级 WebSocket） | 101；禁止 query 传 token |
+| POST | `/v1/ack` | access | `{ ids: [b64url(16)] }` | `{ acked: [id] }`；幂等 |
+| GET | `/v1/requests` | access | — | `{ requests: [{ peer, receivedAt, id }] }`（不含明文） |
+| POST | `/v1/requests/{peer}/accept` | access | `{}` | `{ acceptedAt }` |
+| POST | `/v1/requests/{peer}/reject` | access | `{}` | `{ blockedAt }` |
+| POST | `/v1/block/{peer}` | access | `{}` | `{ blockedAt }` |
+| DELETE | `/v1/block/{peer}` | access | — | `{ unblockedAt, cooldownUntil }` |
+| GET | `/v1/block` | access | — | `{ blocks: [{ address, blockedAt, cooldownUntil? }] }` |
+
+约束：
+
+- 发信校验顺序：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致 → 直接 202 原 `serverSeq`，不再走后续校验）；`envelope.to == 目标收件箱地址`（等值）；尺寸/版本/`kind`；`kind=media` 先判会员（非会员任何场景 403 `membership_required`，先于目录/拉黑/关系）；关系与策略（目录存在/账号可用/拉黑 → 通用 403；未接受先判每对 1 条 → 429，再判 text-only）；限流与配额；全部通过才写库。任何不满足都不得泄露「对方是否拉黑/是否存在」。
+- `POST /v1/messages` 的 `202` 表示 D1 已持久化（消息行 + `serverSeq`），不代表对方已收；DO 推送失败不回滚。送达回执走 WS（S0b）。
+- 媒体接口不在本批（S6）。
+- 首条陌生请求（通过 16/64 KiB 检查后）：先做 media 会员判断——非会员发 media 一律 403 `membership_required`；会员才继续。随后判该对是否已有待处理请求，有 → 429；无待处理时仅 `kind=text`：会员发 media → 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 403（策略上限，不是 413）。已接受 + media 才允许（会员）。
+- `/v1/ws` 只接受 Upgrade；普通 GET 返回 426，映射 `NETWORK`。S1 只做握手桩（可升级后不发帧、关闭码 1000/1013）；帧协议 S0b。
+
+## 2. 错误体与映射
+
+服务端错误体（所有非 2xx）：
+
+```json
+{ "error": { "code": "rate_limited", "message": "optional", "retryAfterMs": 1200, "requestId": "..." } }
+```
+
+- `code` 为服务端稳定小写蛇形码；`message` 不面向用户、可省略；`retryAfterMs` 仅限流时出现；`requestId` 为 UUID v4，同一值回显在响应头 `X-Request-Id`，不含用户信息。
+- 服务端码与 HTTP 状态固定：`invalid_request` 400、`unauthorized` 401、`forbidden` 403（通用，不解释原因）、`membership_required` 403、`not_found` 404、`method_not_allowed` 405、`conflict` 409、`payload_too_large` 413、`upgrade_required` 426、`rate_limited` 429（同时带 `Retry-After` 秒）、`mailbox_full` 429（同时带 `Retry-After` 秒）、`internal` 500、`unavailable` 503。
+- 请求体不是合法 JSON、`content-type` 不是 `application/json`、字段类型/未知字段不合法：一律 400 `invalid_request`，不另设码。
+- 客户端（core）映射为 `CommandError`：
+
+| 服务端 | core `ErrorCode` |
+|---|---|
+| 400 `invalid_request` | `INVALID_INPUT` |
+| 401 `unauthorized`（refresh 后仍失败） | `AUTH_FAILED` |
+| 403 `forbidden` | `FORBIDDEN`（新增；UI 只显示通用失败文案） |
+| 403 `membership_required` | `MEMBERSHIP_REQUIRED` |
+| 404 `not_found` | `NOT_FOUND` |
+| 405 `method_not_allowed` | `INVALID_INPUT` |
+| 409 `conflict` | `CONFLICT` |
+| 413 `payload_too_large` | `INVALID_INPUT` |
+| 426 `upgrade_required` | `NETWORK` |
+| 429 `rate_limited` | `RATE_LIMITED`（`retryAfterMs` 透传） |
+| 429 `mailbox_full` | `RATE_LIMITED`（`retryAfterMs` 透传；收件箱腾空后可重试） |
+| 503 `unavailable` | `NETWORK`（可重试；客户端用同一 `id` 重试） |
+| 500 / 未知 code | `INTERNAL` |
+| 传输失败、超时、DNS、TLS | `NETWORK` |
+| WS 鉴权失败 / 关闭码 4401 | `AUTH_FAILED` |
+
+- 未知服务端码一律按 `INTERNAL`；拒绝/拉黑/对方不存在对发送方一律 403 `forbidden`，不得区分。
+- `FORBIDDEN` 是唯一新增错误码（20→21）；旧客户端按未知码处理为 `INTERNAL`。
+
+## 3. TTL 与幂等
+
+- 消息 `id` 为 128 位随机数；重试复用同一 `id`（可重新加密，但 `id` 与 `from` 不变）。
+- 服务端按全局唯一索引 `(from_addr, id)` 去重（落在 `messages` 或独立 `message_ids` 表）：重复请求返回 `202` 与同一 `serverSeq`，不重复入队、不重复推送；冲突时比较 `to`，不匹配 → 409 `conflict`，匹配 → 返回同一 seq。查重在任何关系/限流判断之前只读执行：已投递消息在收件人拉黑后重试仍返回 `202` + 原 `serverSeq`；首条请求待处理时重试同一 `id` 不受「每对 1 条」限制；`(from,id)` 相同但 `to` 不同一律 409。
+- **TTL 锚点**：服务端只认 `receivedAt + 7d`。`receivedAt` 在 D1 插入时确定；信封内层 `exp` 服务端不可见，也不参与服务端过期；客户端 `exp` 只能让本地提前丢弃，不能延长服务端 7 天。服务端不信任客户端时钟。
+- ack 幂等：已 ack 的 id 视为成功；`acked` 返回收到的 id 集合（含已处理）。服务端只处理属于调用者收件箱（`to == token 地址`）的 id；其他收件箱的 id 忽略且不出现在 `acked`，不报错、不泄露。
+- ack 只清空该消息的密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据至 7 天；`to` 是重试查重比较所需字段，去重锚点不得随 ack 消失。
+- 请求 7 天未处理 → 过期并删除；发件人可重试（受全局限流）。
+- 拉黑解除冷却 24 小时（服务端执行）；冷却期内再次发起请求返回通用 403。
+- 收件箱配额：每收件箱待处理 ≤ 10,000 条或 256 MiB；每对 ≤ 100 条；满 → 429 `mailbox_full`（映射 `RATE_LIMITED`，`Retry-After` 至少 60 秒，收件人 ack 后才可能恢复）。
+- `serverSeq` 由 D1 在消息插入的同一批内分配（每收件人 `seq_counters(address, next_seq)`），收件人维度单调递增，JSON 中按 number 传，上限 `2^53-1`（避免 JS 精度丢失）。服务端不得发出超过该值的 `serverSeq`；异常时失败关闭（500 `internal`）并告警，不回绕、不截断。
+
+### 3.1 幂等边界（逐条）
+
+| 场景 | 行为 |
+|---|---|
+| 重复发送同一 `(from, id)` | 202，返回首次的 `serverSeq`/`receivedAt`，不重复入队或推送 |
+| 同一 `(from, id)` 换了 `to` | 409 `conflict` |
+| 重复 accept | 200，返回同一 `acceptedAt` |
+| 对已接受会话再 accept | 200，同上（幂等） |
+| 重复 reject / 已拉黑再 reject | 200，返回同一 `blockedAt` |
+| 对已接受会话 reject | 409 `conflict`（拉黑请用 `block_add`，避免一条命令叠加两种语义） |
+| accept 一个已拉黑自己（或已被自己拉黑）的 peer | 404 `not_found`（没有待处理请求；不区分拉黑/不存在） |
+| accept/reject 不存在的 peer 或无待处理请求 | 404 `not_found`（与目录查询一致，不泄露存在性） |
+| accept/reject 自己 | 400 `invalid_request` |
+| 发送给自己 | 400 `invalid_request` |
+| 重复 block_add（含冷却期内再 block） | 200，返回同一 `blockedAt`；冷却从下次 unblock 起重新计算 |
+| block 不存在地址 | 200（本地黑名单，不做存在性校验，避免成为目录探测） |
+| block 自己 | 400 `invalid_request` |
+| 重复 unblock（冷却中） | 200，返回原 `unblockedAt` 与 `cooldownUntil` |
+| unblock 从未拉黑/已过冷却 | 200，`unblockedAt: null`（或原值）、`cooldownUntil: null` |
+
+### 3.2 限流（可观察面冻结）
+
+- 窗口：固定 60 秒；日/周/小时配额按自然窗口（UTC）或滑动窗口由 S1 实现，但 `Retry-After` 必须为「距窗口重置的秒数」，至少 1。
+- 命中一律 429：通用配额用 `rate_limited`，收件箱满用 `mailbox_full`；两者都带 `Retry-After`，并映射 `RATE_LIMITED`。
+- key 维度与配额（来自技术要求 2.4.6，S1 在此框架内校准数值需同步改本文）：
+
+| 维度 | key | 配额 |
+|---|---|---|
+| 登录挑战 | IP + 地址 | 10 次/小时 |
+| 目录查询 | IP + 令牌 | 60 次/小时 |
+| 已接受会话发送 | 全局发件人 | 60 条/分钟、2,000 条/天 |
+| 收件箱入站 | 收件人 | 300 条/分钟 |
+| 新请求发起 | 全局发件人 | 5 条/天、20 条/周 |
+| 单对未接受 | `(from, to)` | 1 条 |
+| 单收件人待处理请求 | 收件人 | 20 条 |
+| WS 连接尝试 | 账号 + IP | 10 次/分钟（S1 起） |
+
+- 计数权威在 D1 `rate_counters`（`key`、`window_start`、`count`），用原子 UPSERT 递增；账号 DO 的 `rate_windows` 仅作热缓存，驱逐后从 D1 重建。**全局发件人维度必须查 D1**，不得只看收件人 DO，否则换收件人即可绕过。收件箱与单对状态仍在收件人 DO，计数同样回写 D1。
+
+### 3.3 存储分层与发信顺序
+
+- **D1 = 权威持久态**：accounts/目录、messages（外层信封密文、`serverSeq`、`receivedAt`、过期时间、ack 标记）、`seq_counters`、requests、blocks、challenges、refresh family/token hash 与 `refresh_rotations`（30 秒密文例外）、devices、`rate_counters`。TTL、过期与吊销清理均在 D1 侧执行（Cron + 读时惰性）。
+- **每账号 DO = 实时态**：`rate_windows` 热缓存、收件箱/单对配额状态、WS 连接与 fanout。DO 不持久化消息、密文或元数据，也不分配 `serverSeq`；被驱逐后从 D1 重建。
+- **发信顺序（单批原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致 → 202 原 seq；`to` 不一致 → 409），再依次校验 `to` 等值、尺寸/版本/`kind`、关系/策略（目录存在/账号可用与拉黑合并为通用 403）、限流/配额，全部通过后 D1 批内：`seq_counters` upsert → 以全局唯一索引 `(from_addr, id)` 做 insert-select 并分配 `next_seq` → `changes()=1` 时递增 counter → select 返回同一 `serverSeq`；`changes()=0` 表示已存在，读取胜者行比较 `to`：一致返回原 seq，不一致 409。并发或重试同一 id 只有一侧得到 `changes()=1`，双方都返回胜者的 seq，不重复推送。
+- 202 在 D1 提交后返回；DO 推送是提交后的尽力步骤，失败不丢消息，由重连补发/`sync_pull` 恢复。**S1 只保证 D1 持久化与 ack 幂等；推送丢失后的补发属 S0b。**
+- 具体表结构、索引与迁移归 S1；本文冻结字段锚点（`messages.serverSeq`、`messages.receivedAt`、全局唯一索引 `(from_addr, id)`、`seq_counters(address, next_seq)`、`refresh_rotations`、`rate_counters`）与上述顺序。
+
+### 3.4 Challenge 生命周期
+
+- 每次 `/v1/auth/challenge` 生成 32B 随机挑战，TTL 5 分钟，绑定 `pk` 推导出的地址与 `purpose`。
+- MVP 中 `purpose` 仅 `"login"`；`"delete"` 挑战按技术要求 2.11.3 走账号删除流程（S5），不与登录挑战混用。
+- 存储由 D1 承载；首次 verify 用单条条件更新原子消费（`consumed_at IS NULL`），无论验签成功与否都作废。
+- 过期清理：读时惰性删除 + 定期清理任务；清理不影响已消费记录的审计窗口（S1 定保留期）。
+- 客户端不得复用 challenge；verify 失败必须重新申请。
+
+### 3.5 开发环境 TTL
+
+- `DEV_MESSAGE_TTL_SECONDS` 只缩短消息过期；请求过期另设 `DEV_REQUEST_TTL_SECONDS`，两者可独立设置，生产默认均为 7 天。
+
+## 4. Token 轮换与吊销
+
+- access 10–15 分钟，仅存 core 内存；refresh 30 天绝对上限，存系统钥匙串（Android Keystore/EncryptedSharedPreferences、iOS Keychain）。
+- **access token 形态由服务端自选**（opaque 或 JWT）；客户端**不得解析**，只作 `Bearer` 使用，过期时间以响应字段 `accessExpiresAt` 为准。
+- refresh 为 256 位不透明 token；服务端只存 hash（唯一例外见下条：30 秒幂等窗内的后继 AES-GCM 密文）；`POST /v1/auth/refresh` 原子轮换，旧 token 立即失效。
+- 客户端 single-flight；服务端幂等窗固定 **30 秒**，窗内重放旧 refresh 返回**同一后继 token**。D1 单批完成建行与轮换：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+30` → 同一批把旧 token hash 标记 `used_at`（防止清理后旧 token 被当作新 refresh）→ 输家按 `old_hash` 读胜者行并返回同一后继。`rotation_id` 是胜者标记列，避免同毫秒时间戳歧义。字段：`old_hash`（PK）、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until`、`rotation_id`。
+- `new_token_ct` 为后继 token 的 AES-GCM 密文（**「只存 hash」的有意例外**，仅存 30 秒）：`new_token_iv` 为 12B 随机 IV，AAD 绑定 `UTF8("keel/refresh/v1") || old_hash || family_id`；同一 Worker secret 下不得复用 IV。窗内解密返回同一后继；超窗或 family 已吊销 → 吊销 family 并 401。family 吊销时按 `family_id` 清理；`idem_until < now` 的记录由 Cron 与读时惰性删除，不等 family 吊销。`new_token_ct`/`new_token_iv` 不写日志、不导出。
+- 长期 token 表仍只存 hash；30 秒密文记录与 token 原文不进入日志、事件或 UI。
+- 吊销触发：登出、改密码、duress 擦除、账号删除、新设备登录（MVP 单设备：新登录吊销旧 refresh family）。生物识别失效不吊销。
+- WS 过期重连给短暂宽限；401 后 core 只尝试一次 refresh，失败则登出并返回 `AUTH_FAILED`。
+- token 原文不得进入日志、事件或 UI。
+
+## 5. 首次登录语义
+
+- 不存在单独注册接口：`POST /v1/auth/verify` 通过即视为登录；地址不在目录时，服务端在同一事务内创建账号与目录行，响应 `isNewAccount: true`。
+- 目录的 `pk` 由 challenge 绑定并验签，服务端从 `pk` 推导地址，不接收客户端传入地址。
+- 已存在地址登录只更新设备/token 状态，不覆盖昵称、头像、会员等账号数据。
+- 首登与后续登录的错误面一致：无效签名/过期挑战一律 401 `unauthorized`，不区分「新/老账号」。
+
+### 5.1 客户端持久化与 202 职责
+
+- `message_send` 先在本地库写入消息行（`id`、`clientId`、`to`、状态 `sending`、明文仅按本地加密策略保存），再发起 HTTP；HTTP 202 后把状态置 `sent` 并记录 `serverSeq`/`receivedAt`。UI 不得在无本地行时显示已发送。
+- 收到信封时先持久化密文，再解密到内存并 ack；持久化失败不 ack，服务端保留到 7 天 TTL。
+- 进程崩溃/重启后，`sending` 状态的行按 `clientId` 与服务端去重对齐：同 `clientId` 已有服务端记录则转为 `sent`，否则允许重试。
+- 202 只表示服务端已持久化并入队；送达仍以 WS 回执（S0b）为准。
+
+## 6. IPC 命令表（冻结，43 条）
+
+vault/push/settings/media 维持既有 25 条；本批新增 18 条：
+
+| 命令 | 入参 | 响应（S0a 约定） |
+|---|---|---|
+| `network_enable` | `{}` | `{ enabled: boolean }` |
+| `session_status` | `{}` | `SessionStatus`（含地址、登录态、token 过期时间，不含 token） |
+| `session_login` | `{ challengeId, signature }` | `SessionStatus` |
+| `session_logout` | `{}` | `{ loggedOut: boolean }` |
+| `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` |
+| `message_list` | `{ address, beforeSeq?, limit }` | `{ messages: Message[], hasMore }` |
+| `message_send` | `{ to, clientId, kind:"text", text }` | `{ id, status, sentAt? }` |
+| `message_retry` | `{ id }` | `{ id, status }` |
+| `message_ack` | `{ ids }` | `{ acked: string[] }` |
+| `conversation_mark_read` | `{ address }` | `VaultStatus` 之外的 `{ address, unread: 0 }` |
+| `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync }` |
+| `request_list` | `{}` | `{ requests: MessageRequest[] }` |
+| `request_accept` | `{ peer }` | `ConversationSummary` |
+| `request_reject` | `{ peer }` | `{ blockedAt }` |
+| `block_add` | `{ address }` | `BlockedAddress` |
+| `block_remove` | `{ address }` | `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则两项省略） |
+| `block_list` | `{}` | `{ blocks: BlockedAddress[] }` |
+| `directory_lookup` | `{ address }` | `{ address, exists, suites }` |
+
+- 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
+- DTO 已落 `crates/keel-contracts/src/messaging.rs` 与 `packages/contracts/src/messaging.ts`；S0b 只补事件、分页与 `sync_pull` 细节。
+
+### 6.1 `clientId` 与消息 `id`
+
+- `clientId`：调用方（UI）生成的幂等键，UUID v4；core 在本地库持久化 `clientId` 与消息行的映射，作用域为 `(from, to)`。重复 `message_send` 传入同一 `clientId` 时返回已存在的消息（同一 `id` 与状态），不重复入队、不重复加密。
+- `id`：core 生成的 128 位随机数，首次发送时确定，重试不变；服务端按 `(from, id)` 去重，并校验同一 `(from, id)` 的 `to` 不变，不匹配返回 409 `conflict`。
+- `message_retry` 只收本地 `id`；core 先用 `clientId→id` 映射定位，再按原 `id` 重发。
+
+## 7. Debug 日志字段与脱敏（S0a 冻结）
+
+允许字段（客户端与服务端同一白名单）：
+
+- 状态跃迁名、`ErrorCode`/服务端错误码、消息 `id`、`serverSeq`、耗时（ms）、重试次数、连接状态、请求 `requestId`、限流命中维度。
+- 地址只允许哈希：`sha256("keel-log-addr-v1" ‖ address)` 的前 16 字节小写 hex；不得记录前缀、长度以外的原文。
+
+禁止字段（任何级别日志、错误上报、事件、崩溃报告）：
+
+- 助记词、密码、duress 密码、消息明文、内层 payload、信封密文、密钥、token 原文（服务端可记 token hash 或 jti）、完整地址、附件内容与对象 key 原文。
+- `refresh_rotations.new_token_ct`（AES-GCM 密文）及其解密后的后继 token 明文同样不得入日志、事件或导出。
+
+约束：
+
+- 客户端 debug 打点为编译期 feature；release 编入受控 logger 但不输出，并由静态检查（strings 断言）验证不得出现敏感字面量。
+- 服务端只记 `requestId`、地址哈希、状态码、限流命中；不记请求体与响应体。
+- 日志泄漏断言作为阶段出口：沿用 Android 15/17 的 logcat 明文扫描；S1 对日志字段做白名单断言。
+
+## 8. 信封固定向量（S0a）
+
+文件：`docs/contract/vectors/suite1-envelope.json`（TS 与 Rust 测试**读取同一份**）。当前含 2 条：`suite1-text-hello`（kind=1）与 `suite1-control-ack`（kind=3，内层 `{t:6,ack:[id]}`）。
+
+固定字节布局（向量文件 `kdf` 字段也记录）：
+
+- `salt = SHA-256("keel-ecies-v1")`；`ikm = S1 || S2`；HKDF-SHA256 取 32B（单块 `HMAC(prk, info || 0x01)`）。
+- `info = UTF8("keel/msg/v1") || 0x00 || v(u8) || suite(u8) || from(UTF-8) || 0x00 || to(UTF-8) || 0x00 || id(16) || ts(u64 BE) || eph(33) || b_pub(33)`。
+- `AAD` = 头部字段（无 `ct`/`sig`）的规范 CBOR map，键按编码字节排序（RFC 8949 §4.2.1）；字段 `v,id,to,ts,eph,from,kind,nonce,suite`。
+- 明文 = `u16 BE 内层长度 || 内层 payload || 0x00 填充至 256 字节倍数`；nonce 24B；`ct` 含 AEAD tag。
+- 向量中的地址是固定测试字符串（视为不透明 UTF-8，**该层不校验地址格式**，不是合法 bech32m；合法地址校验由上层完成），私钥/临时密钥/`id`/`ts`/`nonce` 均为固定输入；期望值覆盖 `S1/S2/salt/key/aad/padded/ct`。
+- 内层 payload 的 `exp`（若出现）是相对秒数，语义见技术要求 2.6.5（首次阅读起算、未读不计时）；服务端不读取。
+- S2 实现必须逐条通过这些向量；任何字段布局变更必须同时改向量文件与本文件并升契约版本。
+
+## 9. 待 S0b
+
+WS 帧协议（握手、帧类型、`serverSeq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC 事件增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 细节；均在 `CONTRACT_VERSION = 4` 内追加。

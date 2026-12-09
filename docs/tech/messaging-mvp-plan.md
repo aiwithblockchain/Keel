@@ -54,7 +54,7 @@
 | 编号 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|
 | S0a | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
-| S0b | 契约冻结·第二批（**S1/S2 前必须**） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`server_seq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径、`CONTRACT_VERSION` 是否升 4 | 0.5–1 天 |
+| S0b | 契约冻结·第二批（**S1/S2 前必须**） | 总架构师（不改产品实现） | 同上 | WS 帧协议（握手鉴权、帧类型、`serverSeq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC **事件**增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 口径；在 `CONTRACT_VERSION = 4` 内追加 | 0.5–1 天 |
 | S1 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
 | S2 | 内核信封与本地库 | iOS PM | `crates/`（**不含 `crates/keel-contracts`**，契约缺口回总架构师） | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、IPC 事件消费、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；david 评审 | 约 4 天 |
 | S3 | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
@@ -62,7 +62,7 @@
 | S5 | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a/S0b → S1∥S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。其余写入串行，同一时刻只有一个实现会话写主树；共享构建清单由主 PM 单点修改。
+**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a/S0b → S1∥S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S0a 与 S0b **连续完成**（契约冻结合计约 2–3 天，中间不插实现）后，S1 与 S2 并行（`server/` 与 `crates/` 不重叠，S2 不碰 `keel-contracts`）。S0b 是 **S1/S2 的前置**，不是 S3 的前置；S3 开工时 S0b 已就该完成。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
 
 **契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 现有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
 
@@ -91,7 +91,7 @@
 
 **测试分层**
 
-- **服务端（S1/S6）**：每个路由至少 1 条成功 + 1 条失败用例；固定向量契约测试；Mailbox DO 单元测试覆盖去重、alarm、配额、关系双向同步、拒绝/拉黑语义、refresh 轮换与复用吊销、解除拉黑冷却；用 `wrangler dev` + vitest/miniflare 本地跑，由 Cloudflare PM 执行并归档证据。
+- **服务端（S1/S6）**：每个路由至少 1 条成功 + 1 条失败用例；固定向量契约测试；D1 覆盖去重/seq 分配/配额/TTL/关系与拒绝拉黑/refresh 轮换与复用吊销/解除拉黑冷却，Mailbox DO 覆盖推送与 WS 实时态；用 `wrangler dev` + vitest/miniflare 本地跑，由 Cloudflare PM 执行并归档证据。
 - **内核（S2）**：`docs/contract/vectors/` 的同一份 JSON 由 Rust 与 TS 测试共同读取；状态机、错误码映射、zeroize、本地库密文落盘与锁定不可读各有用例；WS 重连与重复投递、ack 幂等、请求过期、发送重试各有用例；`cargo test` 由用户运行。
 - **客户端（S3/S4）**：共享 UI 的状态与表单逻辑能单测的用 vitest；Android 走 acceptance 脚本、iOS 走 XCUITest。每个阶段新增的用例随阶段一起提交，不攒到 S5。
 - **端到端（S5）**：双端矩阵；窄改动只跑相关场景，里程碑才跑矩阵，不做每次全量设备回归。
@@ -99,7 +99,7 @@
 **Debug 日志（编译期 debug feature 开启；release 编入受控 logger 但不输出，并由静态检查断言）**
 
 - 关键环节必须打点：登录挑战/验签/刷新、WS 连接与重连、发信/收信/去重、ack、请求接受/拒绝/拉黑、TTL 清理、本地库读写失败。
-- 只记录：状态跃迁、错误码、消息 id、`server_seq`、耗时、重试次数、连接状态、地址哈希（算法与盐在 S0a 定，只留哈希，不留前缀）。
+- 只记录：状态跃迁、错误码、消息 id、`serverSeq`、耗时、重试次数、连接状态、地址哈希（算法与盐在 S0a 定，只留哈希，不留前缀）。
 - 禁止记录：助记词、密码、消息明文、密钥、token 原文（服务端用 jti）、完整聊天地址、密文内容。
 - 服务端：记录请求 id、地址哈希、状态码、限流命中；不记录密文与正文。
 - 客户端现有 `log_warn` 未按 debug 编译（Android/iOS 均始终编入），S2/S4 需替换为受控 logger，并加静态检查（参考 `check-android.sh` 的 strings 断言）；「显式 debug 开关」是编译期 feature，不是 release 里的运行期开关。
@@ -136,7 +136,7 @@
 
 **IPC 事件（S0b 冻结，TS 与 Rust 同时落地）**：新消息到达、请求状态更新、送达回执、关系/拉黑变化、会话状态变化；事件只带 id、状态与计数，不带明文。
 
-**WS 帧（S0b 冻结）**：连接鉴权握手、帧类型（消息/ack/回执/请求控制/关系/错误）、`server_seq` 位置、心跳与关闭码、补发批次与完成标记、重复投递的去重责任方。
+**WS 帧（S0b 冻结）**：连接鉴权握手、帧类型（消息/ack/回执/请求控制/关系/错误）、`serverSeq` 位置、心跳与关闭码、补发批次与完成标记、重复投递的去重责任方。
 
 **信封**：套件 1 = 双 ECDH（临时×静态 + 静态×静态）+ HKDF-SHA256 + XChaCha20-Poly1305，外层 CBOR、内层填充；不逐条签名。固定测试向量覆盖文字信封与 ack 控制帧；请求首条限制属于服务端契约测试，不进加密向量。文件放 `docs/contract/vectors/`。
 

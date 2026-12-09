@@ -14,13 +14,14 @@ pub mod core;
 pub mod error;
 pub mod events;
 pub mod media;
+pub mod messaging;
 pub mod push;
 pub mod settings;
 pub mod vault;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 3;
+pub const CONTRACT_VERSION: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -41,12 +42,12 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 3);
+        assert_eq!(super::CONTRACT_VERSION, 4);
     }
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 25);
+        assert_eq!(COMMANDS.len(), 43);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }
@@ -54,7 +55,7 @@ mod tests {
 
     #[test]
     fn error_codes_use_stable_unique_strings() {
-        assert_eq!(ALL_ERROR_CODES.len(), 20);
+        assert_eq!(ALL_ERROR_CODES.len(), 21);
 
         let mut strings: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
         strings.sort_unstable();
@@ -211,7 +212,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&response).unwrap(),
             json!({
-                "contractVersion": 3,
+                "contractVersion": super::CONTRACT_VERSION,
                 "vault": {
                     "state": "uninitialized",
                     "biometric": "unsupported",

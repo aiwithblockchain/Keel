@@ -1,0 +1,631 @@
+//! Messaging MVP contract DTOs (CONTRACT_VERSION 4, S0a).
+//!
+//! Requests and responses use `camelCase` JSON. Message text and previews are
+//! local plaintext: `Debug` never prints them, and `message_send` zeroizes its
+//! text on drop.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// Relationship between this account and a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Relation {
+    None,
+    Requested,
+    Accepted,
+    Rejected,
+    Blocked,
+}
+
+/// Direction of a stored message relative to this account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MessageDirection {
+    In,
+    Out,
+}
+
+/// Local delivery state of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MessageStatus {
+    Sending,
+    Sent,
+    Delivered,
+    Expired,
+    Failed,
+}
+
+/// Message kind accepted by `message_send` in this phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MessageKind {
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkEnableResponse {
+    pub enabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    pub logged_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_expires_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_expires_at: Option<u64>,
+}
+
+impl fmt::Debug for SessionStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionStatus")
+            .field("address", &self.address.as_ref().map(|_| "<redacted>"))
+            .field("logged_in", &self.logged_in)
+            .field("access_expires_at", &self.access_expires_at)
+            .field("refresh_expires_at", &self.refresh_expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLoginRequest {
+    pub challenge_id: String,
+    pub signature: String,
+}
+
+impl fmt::Debug for SessionLoginRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionLoginRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("signature", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLogoutResponse {
+    pub logged_out: bool,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendRequest {
+    pub to: String,
+    pub client_id: String,
+    #[zeroize(skip)]
+    pub kind: MessageKind,
+    pub text: String,
+}
+
+impl fmt::Debug for MessageSendRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageSendRequest")
+            .field("to", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .field("kind", &self.kind)
+            .field("text", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendResponse {
+    pub id: String,
+    pub status: MessageStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRetryRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRetryResponse {
+    pub id: String,
+    pub status: MessageStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAckRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAckResponse {
+    pub acked: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageListRequest {
+    pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_seq: Option<u64>,
+    pub limit: u32,
+}
+
+impl fmt::Debug for MessageListRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageListRequest")
+            .field("address", &"<redacted>")
+            .field("before_seq", &self.before_seq)
+            .field("limit", &self.limit)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub address: String,
+    #[serde(rename = "direction")]
+    pub direction: MessageDirection,
+    pub status: MessageStatus,
+    pub sent_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Message")
+            .field("id", &self.id)
+            .field("address", &"<redacted>")
+            .field("direction", &self.direction)
+            .field("status", &self.status)
+            .field("sent_at", &self.sent_at)
+            .field("server_seq", &self.server_seq)
+            .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageListResponse {
+    pub messages: Vec<Message>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSummary {
+    pub address: String,
+    pub unread: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<u64>,
+    pub relation: Relation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_preview: Option<String>,
+}
+
+impl fmt::Debug for ConversationSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationSummary")
+            .field("address", &"<redacted>")
+            .field("unread", &self.unread)
+            .field("last_message_at", &self.last_message_at)
+            .field("relation", &self.relation)
+            .field(
+                "last_preview",
+                &self.last_preview.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationListResponse {
+    pub conversations: Vec<ConversationSummary>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMarkReadResponse {
+    pub address: String,
+    pub unread: u32,
+}
+
+impl fmt::Debug for ConversationMarkReadResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationMarkReadResponse")
+            .field("address", &"<redacted>")
+            .field("unread", &self.unread)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPullRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// One incremental change. Final field set is frozen in S0b.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChange {
+    pub address: String,
+    pub server_seq: u64,
+    pub id: String,
+}
+
+impl fmt::Debug for SyncChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncChange")
+            .field("address", &"<redacted>")
+            .field("server_seq", &self.server_seq)
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPullResponse {
+    pub changes: Vec<SyncChange>,
+    pub next_cursor: String,
+    pub resync: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRequest {
+    pub id: String,
+    pub peer: String,
+    pub received_at: u64,
+}
+
+impl fmt::Debug for MessageRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRequest")
+            .field("id", &self.id)
+            .field("peer", &"<redacted>")
+            .field("received_at", &self.received_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestListResponse {
+    pub requests: Vec<MessageRequest>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestAcceptRequest {
+    pub peer: String,
+}
+
+impl fmt::Debug for RequestAcceptRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestAcceptRequest")
+            .field("peer", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestRejectRequest {
+    pub peer: String,
+}
+
+impl fmt::Debug for RequestRejectRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestRejectRequest")
+            .field("peer", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestRejectResponse {
+    pub blocked_at: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockRequest {
+    pub address: String,
+}
+
+impl fmt::Debug for BlockRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockRequest")
+            .field("address", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedAddress {
+    pub address: String,
+    pub blocked_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<u64>,
+}
+
+impl fmt::Debug for BlockedAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockedAddress")
+            .field("address", &"<redacted>")
+            .field("blocked_at", &self.blocked_at)
+            .field("cooldown_until", &self.cooldown_until)
+            .finish()
+    }
+}
+
+/// `block_remove` result. Both timestamps are absent when the address was not
+/// blocked, so the command is idempotent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockRemoveResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unblocked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockListResponse {
+    pub blocks: Vec<BlockedAddress>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryLookupRequest {
+    pub address: String,
+}
+
+impl fmt::Debug for DirectoryLookupRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DirectoryLookupRequest")
+            .field("address", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryLookupResponse {
+    pub address: String,
+    pub exists: bool,
+    pub suites: Vec<u8>,
+}
+
+impl fmt::Debug for DirectoryLookupResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DirectoryLookupResponse")
+            .field("address", &"<redacted>")
+            .field("exists", &self.exists)
+            .field("suites", &self.suites)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn message_send_uses_camel_case_and_redacts_text() {
+        let request = MessageSendRequest {
+            to: "keel1peer".to_string(),
+            client_id: "c1".to_string(),
+            kind: MessageKind::Text,
+            text: "hello".to_string(),
+        };
+        let value = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(
+            value,
+            json!({ "to": "keel1peer", "clientId": "c1", "kind": "text", "text": "hello" })
+        );
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("hello"));
+        assert!(!debug.contains("keel1peer"));
+    }
+
+    #[test]
+    fn message_and_conversation_redact_plaintext() {
+        let message = Message {
+            id: "m1".to_string(),
+            address: "keel1peer".to_string(),
+            direction: MessageDirection::In,
+            status: MessageStatus::Delivered,
+            sent_at: 1,
+            server_seq: Some(2),
+            text: Some("secret text".to_string()),
+        };
+        let debug = format!("{message:?}");
+        assert!(!debug.contains("secret text"));
+        assert!(!debug.contains("keel1peer"));
+
+        let conversation = ConversationSummary {
+            address: "keel1peer".to_string(),
+            unread: 1,
+            last_message_at: Some(3),
+            relation: Relation::Accepted,
+            last_preview: Some("preview text".to_string()),
+        };
+        let debug = format!("{conversation:?}");
+        assert!(!debug.contains("preview text"));
+        assert!(!debug.contains("keel1peer"));
+    }
+
+    #[test]
+    fn status_snapshots_use_camel_case() {
+        let status = SessionStatus {
+            address: None,
+            logged_in: false,
+            access_expires_at: Some(10),
+            refresh_expires_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).expect("serialize"),
+            json!({ "loggedIn": false, "accessExpiresAt": 10 })
+        );
+    }
+
+    #[test]
+    fn message_send_zeroizes_text() {
+        let mut request = MessageSendRequest {
+            to: "keel1peer".to_string(),
+            client_id: "c1".to_string(),
+            kind: MessageKind::Text,
+            text: "leave no trace".to_string(),
+        };
+        request.zeroize();
+        assert!(request.text.is_empty());
+    }
+
+    #[test]
+    fn address_bearing_dtos_redact_debug() {
+        let secret = "keel1secretaddress";
+        let requests: Vec<String> = vec![
+            format!(
+                "{:?}",
+                MessageListRequest {
+                    address: secret.into(),
+                    before_seq: None,
+                    limit: 20,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationMarkReadResponse {
+                    address: secret.into(),
+                    unread: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                SyncChange {
+                    address: secret.into(),
+                    server_seq: 1,
+                    id: "m1".into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                MessageRequest {
+                    id: "m1".into(),
+                    peer: secret.into(),
+                    received_at: 1,
+                }
+            ),
+            format!(
+                "{:?}",
+                RequestAcceptRequest {
+                    peer: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RequestRejectRequest {
+                    peer: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                BlockRequest {
+                    address: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                BlockedAddress {
+                    address: secret.into(),
+                    blocked_at: 1,
+                    cooldown_until: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                DirectoryLookupRequest {
+                    address: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                DirectoryLookupResponse {
+                    address: secret.into(),
+                    exists: true,
+                    suites: vec![1],
+                }
+            ),
+            format!(
+                "{:?}",
+                SessionStatus {
+                    address: Some(secret.into()),
+                    logged_in: true,
+                    access_expires_at: None,
+                    refresh_expires_at: None,
+                }
+            ),
+        ];
+        for debug in requests {
+            assert!(!debug.contains(secret), "{debug}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+        }
+
+        let login = SessionLoginRequest {
+            challenge_id: "c1".into(),
+            signature: "sig-secret".into(),
+        };
+        let debug = format!("{login:?}");
+        assert!(!debug.contains("sig-secret"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn block_remove_omits_absent_timestamps() {
+        let empty = BlockRemoveResponse {
+            unblocked_at: None,
+            cooldown_until: None,
+        };
+        assert_eq!(serde_json::to_value(&empty).expect("serialize"), json!({}));
+
+        let unblocked = BlockRemoveResponse {
+            unblocked_at: Some(10),
+            cooldown_until: Some(20),
+        };
+        assert_eq!(
+            serde_json::to_value(&unblocked).expect("serialize"),
+            json!({ "unblockedAt": 10, "cooldownUntil": 20 })
+        );
+    }
+}

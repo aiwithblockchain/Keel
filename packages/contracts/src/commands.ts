@@ -21,8 +21,32 @@ export const COMMANDS = {
   pushStatus: "push_status",
   pushSetEnabled: "push_set_enabled",
 
+  networkEnable: "network_enable",
+
   settingsGet: "settings_get",
   settingsUpdate: "settings_update",
+
+  sessionStatus: "session_status",
+  sessionLogin: "session_login",
+  sessionLogout: "session_logout",
+
+  conversationList: "conversation_list",
+  messageList: "message_list",
+  messageSend: "message_send",
+  messageRetry: "message_retry",
+  messageAck: "message_ack",
+  conversationMarkRead: "conversation_mark_read",
+  syncPull: "sync_pull",
+
+  requestList: "request_list",
+  requestAccept: "request_accept",
+  requestReject: "request_reject",
+
+  blockAdd: "block_add",
+  blockRemove: "block_remove",
+  blockList: "block_list",
+
+  directoryLookup: "directory_lookup",
 
   mediaUpload: "media_upload",
   mediaDownload: "media_download",

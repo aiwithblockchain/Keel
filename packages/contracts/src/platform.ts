@@ -1,4 +1,9 @@
 import type { NotificationPermission } from "./push.ts";
+import type {
+  AppSettingsTarget,
+  PermissionKind,
+  PermissionState,
+} from "./permissions.ts";
 
 export type PlatformKind = "ios" | "android" | "macos" | "windows";
 
@@ -21,6 +26,22 @@ export interface PlatformAdapter {
   getNotificationPermission(): Promise<NotificationPermission>;
   requestNotificationPermission(): Promise<NotificationPermission>;
 
+  /** Reads OS permission state; never triggers a system prompt. */
+  getPermission(kind: PermissionKind): Promise<PermissionState>;
+
+  /**
+   * Asks the OS, only from an explicit user gesture or when a feature actually
+   * needs the permission. `faceId` is settings-managed and never requested
+   * here; unsupported kinds return `supported: false`.
+   */
+  requestPermission(kind: PermissionKind): Promise<PermissionState>;
+
+  /**
+   * Opens this app's system settings page. `true` means the page was opened,
+   * not that the permission changed: callers must re-read state on resume.
+   */
+  openAppSettings(target?: AppSettingsTarget): Promise<boolean>;
+
   getAppState(): AppState;
   subscribeAppState(listener: (state: AppState) => void): () => void;
 
@@ -38,4 +59,12 @@ export interface PlatformAdapter {
    * platform can honour it; failures are swallowed by the caller.
    */
   clearClipboard?(): Promise<void>;
+
+  /**
+   * Reads plain text from the system clipboard. The UI calls this only from an
+   * explicit user gesture (the import screen's Paste button); a null return or
+   * a rejection is treated as a failed read. Optional so shells can wire it
+   * separately.
+   */
+  readClipboardText?(): Promise<string | null>;
 }

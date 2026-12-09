@@ -146,6 +146,13 @@ notDetermined | granted | denied | restricted | limited | unknown
 
 Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNET` 安装时授予，设计已明确不提供网络权限开关，`ui.md:551`）。
 
+### 4.2.1 UI 口径（P0）
+
+- 通知：Not asked / Allowed / Denied / Restricted；首批唯一允许 `requestPermission` 的行。
+- Face ID：只显示状态 + Manage（`openAppSettings("app")`）；不放请求按钮，不调用 `evaluatePolicy`。
+- 无线数据（仅 iOS）：恒 `unknown` + Open Settings；Android 不渲染该行。
+- 所有 Open Settings 走 `openAppSettings`；返回前台按 `AppState.active` 重查，不把 `true` 当作授权。
+
 ### 4.3 重检
 
 - 共享 UI 在 `PlatformAdapter.subscribeAppState` 收到 `active` 时重查（该接口已存在，`packages/contracts/src/platform.ts:24-25`），继续原待办；这与设计 6.4「返回前台后自动重检」一致（`ui.md:550`）。
@@ -155,10 +162,10 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ## 5. 契约增量
 
-### 5.1 PlatformAdapter（推荐路径）
+### 5.1 PlatformAdapter（推荐路径，已落地 2026-12-09）
 
-- 文件：`packages/contracts/src/platform.ts`。
-- 新增 `PermissionKind`、`PermissionStatus`、`PermissionState`，以及 `getPermission` / `requestPermission` / `openAppSettings`。
+- 文件：`packages/contracts/src/permissions.ts`（类型）与 `packages/contracts/src/platform.ts`（方法）。
+- 已新增 `PermissionKind`、`PermissionStatus`、`PermissionState`、`AppSettingsTarget`，以及 `getPermission` / `requestPermission` / `openAppSettings`。
 - **首批语义**：`getPermission` 对通知、Face ID、无线数据返回状态；`requestPermission` 首批只对 `notifications` 有效（其他 kind 返回 `supported=false` 或 no-op）；`faceId` 不提供 request；相机/相册/麦克风的 kind 先定义，S6 再实现，届时 UI 才渲染对应行。
 - 现有 `getNotificationPermission` / `requestNotificationPermission` 保留为通知的便捷方法或改为内部委托，避免两套枚举长期并存（建议统一到 `PermissionState`）。
 - **不新增 CoreClient 命令，不改 `keel-contracts`，不升 `CONTRACT_VERSION`**；壳命令（`permission_get` 等）是各端内部能力，不进入 `COMMANDS`/`contract_dump`（与 `open_app_settings` 的既有定位一致）。

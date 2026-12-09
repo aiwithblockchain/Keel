@@ -20,15 +20,39 @@ pub const VAULT_EXPORT_WALLET_KEY: &str = "vault_export_wallet_key";
 pub const PUSH_STATUS: &str = "push_status";
 pub const PUSH_SET_ENABLED: &str = "push_set_enabled";
 
+pub const NETWORK_ENABLE: &str = "network_enable";
+
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_UPDATE: &str = "settings_update";
+
+pub const SESSION_STATUS: &str = "session_status";
+pub const SESSION_LOGIN: &str = "session_login";
+pub const SESSION_LOGOUT: &str = "session_logout";
+
+pub const CONVERSATION_LIST: &str = "conversation_list";
+pub const MESSAGE_LIST: &str = "message_list";
+pub const MESSAGE_SEND: &str = "message_send";
+pub const MESSAGE_RETRY: &str = "message_retry";
+pub const MESSAGE_ACK: &str = "message_ack";
+pub const CONVERSATION_MARK_READ: &str = "conversation_mark_read";
+pub const SYNC_PULL: &str = "sync_pull";
+
+pub const REQUEST_LIST: &str = "request_list";
+pub const REQUEST_ACCEPT: &str = "request_accept";
+pub const REQUEST_REJECT: &str = "request_reject";
+
+pub const BLOCK_ADD: &str = "block_add";
+pub const BLOCK_REMOVE: &str = "block_remove";
+pub const BLOCK_LIST: &str = "block_list";
+
+pub const DIRECTORY_LOOKUP: &str = "directory_lookup";
 
 pub const MEDIA_UPLOAD: &str = "media_upload";
 pub const MEDIA_DOWNLOAD: &str = "media_download";
 pub const MEDIA_ACK: &str = "media_ack";
 pub const MEDIA_CANCEL: &str = "media_cancel";
 
-pub const COMMANDS: [&str; 25] = [
+pub const COMMANDS: [&str; 43] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -48,8 +72,26 @@ pub const COMMANDS: [&str; 25] = [
     VAULT_EXPORT_WALLET_KEY,
     PUSH_STATUS,
     PUSH_SET_ENABLED,
+    NETWORK_ENABLE,
     SETTINGS_GET,
     SETTINGS_UPDATE,
+    SESSION_STATUS,
+    SESSION_LOGIN,
+    SESSION_LOGOUT,
+    CONVERSATION_LIST,
+    MESSAGE_LIST,
+    MESSAGE_SEND,
+    MESSAGE_RETRY,
+    MESSAGE_ACK,
+    CONVERSATION_MARK_READ,
+    SYNC_PULL,
+    REQUEST_LIST,
+    REQUEST_ACCEPT,
+    REQUEST_REJECT,
+    BLOCK_ADD,
+    BLOCK_REMOVE,
+    BLOCK_LIST,
+    DIRECTORY_LOOKUP,
     MEDIA_UPLOAD,
     MEDIA_DOWNLOAD,
     MEDIA_ACK,

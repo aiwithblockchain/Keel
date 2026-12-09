@@ -5,7 +5,7 @@ fn main() {
     let error_codes: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
     let dump = json!({
         "contractVersion": CONTRACT_VERSION,
-        "commands": commands::COMMANDS,
+        "commands": commands::COMMANDS.as_slice(),
         "events": events::UI_EVENTS,
         "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
         "errorCodes": error_codes,

@@ -168,7 +168,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 1. 发送方 A 生成一次性临时密钥对 `(e, E)`（secp256k1）。
 2. `S1 = ECDH(e, B_static)`：提供机密性。
 3. `S2 = ECDH(A_static, B_static)`：提供发送方真实性；只有知道 A 或 B 私钥的一方能算出 S2。
-4. `ikm = S1 || S2`；`key = HKDF-SHA256(ikm, salt = SHA256("keel-ecies-v1"), info = "keel/msg/v1" || v || suite || from || to || id || ts || E || B_pub, 32 bytes)`。
+4. `ikm = S1 || S2`；`key = HKDF-SHA256(ikm, salt = SHA256("keel-ecies-v1"), info = UTF8("keel/msg/v1") || 0x00 || v(u8) || suite(u8) || from(UTF-8) || 0x00 || to(UTF-8) || 0x00 || id(16) || ts(u64 BE) || E(33) || B_pub(33), 32 bytes)`。`0x00` 为分隔符；`id` 定长 16 字节，`ts` 大端 8 字节，公钥均为 33 字节压缩格式。
 5. 用 XChaCha20-Poly1305 加密内层 payload；随机 24 字节 nonce。
 6. AAD = 外层头部（去掉 `ct`/`sig`）的规范 CBOR 字节；头部与密文绑定。
 7. 不逐条签名；`sig` 字段在 suite 1 中必须不存在，出现则拒绝，避免歧义。
@@ -208,7 +208,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 - 编码：CBOR，确定编码（RFC 8949 §4.2.1）；AAD = 头部字段（去掉 `ct`/`sig`）的规范 CBOR 字节。禁止用 JSON 做密码学输入。
 - `kind` 参与 AAD：服务器不能把 media 改成 text 绕过会员策略；客户端也不能在加密后改 kind。
 - 大小限制：文字密文 ≤ 16 KiB（明文约 15 KiB）；整个信封 ≤ 64 KiB；陌生请求首条密文 ≤ 4 KiB。
-- 服务端校验：`from == 设备令牌绑定的地址`；`to == 当前 Mailbox 的地址`；未知 `v/suite/kind` 拒绝；尺寸超限 413。
+- 服务端校验：`from == 设备令牌绑定的地址`；`to == 目标收件箱地址`；未知 `v/suite/kind` 拒绝；文字密文 > 16 KiB 或整个信封 > 64 KiB → 413 `payload_too_large`；通过后首条陌生请求再判：`4 KiB < 文字密文 ≤ 16 KiB` → 通用 403，`kind=media` → 通用 403（完整顺序见 2.4.3）。
 
 #### 2.3.3 内层 payload（仅接收方解密后可见）
 
@@ -247,7 +247,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 - `id` 为 128 位随机数；客户端重试必须复用同一个 `id` 和同一份密文（或重新加密但保持 `id` 不变）。
 - 客户端持久化已见 `id`，重复直接丢弃；被阅后即焚删除的消息保留 id 墓碑，防止重放重新显示。
 - 服务端在 7 天存储期内按 `(from, id)` 去重；重复投递返回成功但不重复入队。
-- 服务端在收件人邮箱内分配单调 `server_seq`；客户端收到的消息按 `server_seq` 排序，自己发的按本地发送顺序；跨方向合并用本地接收时间。`ts` 只用于展示，不做安全排序依据。
+- 服务端在收件人邮箱内分配单调 `serverSeq`；客户端收到的消息按 `serverSeq` 排序，自己发的按本地发送顺序；跨方向合并用本地接收时间。`ts` 只用于展示，不做安全排序依据。
 - `ack` 幂等；ack 丢失由服务端重发 + 客户端去重兜底。
 
 #### 2.3.5 媒体加密
@@ -265,7 +265,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3，媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -288,25 +288,26 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 #### 2.4.1 拓扑
 
 ```text
-客户端 A ──HTTPS/WS──> Worker ──> MailboxDO(B) ──> 存储密文 / 推送 / 投递给 B 的 WS
-                                  │
-                                  └─DO RPC─> MailboxDO(A)（送达回执、关系状态）
-D1：目录、会员、设备、推送令牌
+客户端 A ──HTTPS/WS──> Worker ──> D1（密文、消息、关系、seq_counters、rate_counters）
+                          └──────> MailboxDO(B)（实时推送 / WS，不持久化消息）
+                                     └─DO RPC─> MailboxDO(A)（送达回执通知）
 R2：加密媒体
 ```
 
-- 每个收件人一个 Mailbox DO；DO id 用地址字符串（`idFromName(address)`）；地址公开，不作为秘密。
+- 每个收件人一个 Mailbox DO，只负责实时推送与 WS；DO id 用地址字符串（`idFromName(address)`）；地址公开，不作为秘密。消息密文与元数据落 D1，DO 不持久化消息。
 - 客户端只需连一条 WebSocket 到自己的邮箱 DO。
-- 发件人写入收件人的 DO，不在服务端保存发件箱副本；发件人本地保存已发送消息。
-- 回执：收件人 ack 后，收件人 DO 通过 DO RPC 通知发件人 DO；发件人离线时，回执作为短期控制记录暂存，最长 7 天。
+- 发件人消息密文写 D1，服务端不保存发件箱副本；发件人本地保存已发送消息。
+- 回执：收件人 ack 写 D1；收件人 DO 通过 DO RPC 通知发件人 DO。发件人离线时，回执作为 D1 短期控制记录暂存，最长 7 天。
 
 #### 2.4.2 存储分工
 
 | 数据 | 位置 | 保留 |
 |---|---|---|
-| 未投递消息密文 | 收件人 DO SQLite | ack 即删；最长 7 天 |
-| 消息请求（首条陌生消息） | 收件人 DO SQLite | 接受/拒绝/7 天过期 |
-| 请求状态、拉黑关系 | 两个相关 DO（接受需双向写入） | 长期（随账号删除） |
+| 未投递消息密文 | D1（`messages`） | ack 后清空密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据至 7 天；仅 E2E 密文，服务端无解密能力 |
+| 消息请求（首条陌生消息） | D1（`requests`） | 接受/拒绝/7 天过期 |
+| 请求状态、拉黑关系 | D1（权威；DO 只读缓存，不持久化） | 长期（随账号删除） |
+| 送达回执（短期控制记录） | D1 | 最长 7 天 |
+| 限流计数 | D1 `rate_counters`（原子 UPSERT；DO `rate_windows` 仅热缓存） | 窗口重置覆盖 |
 | 公钥目录 | D1 | 长期（随账号删除） |
 | 会员状态 | D1 | 到期后保留必要支付记录 |
 | 设备与推送令牌 | D1 | 吊销/过期；建议 ≤90 天，access token 更短 |
@@ -318,25 +319,29 @@ R2：加密媒体
 
 1. 客户端用通信钥匙加密，构造信封；`kind` 由内层类型映射（文字→text，媒体→media）。
 2. `POST /v1/messages`，`Authorization: Bearer <access_token>`；服务端校验 token → 地址，要求 `envelope.from == token.address`。
-3. Worker 校验大小、版本、`kind`、目标地址存在、全局发件人限流；转给 `MailboxDO(to)`。
-4. MailboxDO 校验 `to == 本邮箱地址`；加载 `peers(from)`：是否被拉黑、请求状态、是否已接受。
-5. 策略：
-   - 被拉黑 → 通用 403（不泄露原因）。
-   - 未接受且是首条请求 → 只允许 `kind=text`、密文 ≤ 4 KiB、每对 1 条；否则 403/429。
-   - 已接受 → 正常。
-   - `kind=media` → 校验发件人会员状态；非会员拒绝。
-6. 限流（全局 + 每对 + 每收件人）；检查邮箱配额。
-7. 写入 `mailbox`，按 `(from,id)` 去重；`expire_at = min(received_at + 7d, received_at + 客户端 exp)`；设置/更新 DO alarm。
-8. 收件人在线 → 推送一帧；否则触发 APNs/FCM 通用推送。
-9. 返回 `202` 与 `server_seq`。
+3. **只读查重（先于关系/限流）**：按全局唯一索引 `(from_addr, id)` 查已有行。命中且存量行 `to` 与 `envelope.to` 一致 → 直接 `202` 返回首次的 `serverSeq`/`receivedAt`，不再走尺寸、关系与限流（收件人事后拉黑、首条请求仍待处理都不影响重试幂等）；命中且 `to` 不一致 → 409 `conflict`；未命中继续。此步只读，并发正确性仍由步骤 9 的批内唯一索引保证。
+4. 校验 `envelope.to == 目标收件箱地址`（本次投递的目标）；不等返回通用 403。目录存在性与账号可用性不在本步判断，并入步骤 6 的通用 403。
+5. 尺寸、版本与 `kind`：未知 `v/suite/kind` 拒绝（`invalid_request`）；文字密文 > 16 KiB、整个信封 > 64 KiB → 413 `payload_too_large`。16/64 KiB 检查先于步骤 6 的 4 KiB 策略判断。
+6. 会员与关系策略（D1 权威）：
+   - `kind=media` 在任何目录/拉黑/关系判断之前先判会员：非会员一律 403 `membership_required`（不依赖目标状态，避免反推拉黑）；会员继续后续判断。
+   - 目录存在/账号可用/拉黑三类判断，任一不满足 → 通用 403，不泄露「是否存在、是否拉黑」。
+   - 未接受（首条陌生请求）：先判该对是否已有待处理请求，有 → 429（「每对 1 条」）；无待处理再判 text-only：`kind=media`（会员发出）→ 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 通用 403（策略上限）。
+   - 已接受 + `kind=text` → 正常。
+   - 已接受 + `kind=media`（会员）→ 正常。
+   - 429 只用于「每对 1 条」与限流/配额。
+7. 限流（D1 权威：全局 + 每对 + 每收件人）；检查收件箱配额（D1）。任何一步不通过直接拒绝，不写库。
+8. 全部校验通过后才写入 D1（按下一步的单批原子分配），成功后通知 `MailboxDO(to)` 推送。
+9. D1 单批原子分配：`seq_counters` upsert → 按全局唯一索引 `(from_addr, id)` insert-select 并分配 `next_seq` → `changes()=1` 时递增 counter → 返回同一 `serverSeq`；`receivedAt` 与 `expire_at = received_at + 7d`（服务端不读内层 `exp`）。
+10. 并发/重试同一 `(from_addr,id)`：步骤 3 未命中但并发插入时只有一侧 `changes()=1`；双方读取胜者行，`to` 一致返回同一 seq，`to` 不一致返回 409。
+11. 返回 `202` 与 `serverSeq`（D1 提交后）；DO 推送为尽力步骤，失败由重连补发/`sync_pull` 恢复（S0b）。
 
 #### 2.4.4 关系状态必须双向一致（R1）
 
-- **接受**：B 的 DO 更新 `peers(A)=accepted`，并通过 DO RPC 幂等地把 **A 的 DO** 中 `peers(B)` 置为 `accepted`；通知 A 客户端。
+- **接受**：D1 事务写 `peers(A)=accepted`（双向视图读同一权威行），并通知双方 DO 推送给客户端。
 - **直接回复 = 接受**：B 客户端先调用 accept，再发送回复。
-- **拒绝**：B 的 DO 删除请求消息、标记 `peers(A)=rejected/blocked`；A 的 DO 不一定需要拉黑状态，但 A 客户端收到通用“未送达”控制通知。
-- **拉黑/解除**：在拉黑方 DO 更新；解除后 24 小时冷却由拉黑方 DO 执行。
-- 若选择 D1 关系表为权威，两个 DO 读取时缓存；接受写 D1，并接受短暂不一致窗口。
+- **拒绝**：D1 删除请求消息、标记 `peers(A)=rejected/blocked`；A 客户端收到通用“未送达”控制通知。
+- **拉黑/解除**：D1 更新；解除后 24 小时冷却由 D1 时间戳判定，DO 只负责推送。
+- 关系表权威在 D1；DO 只读缓存，不持久化关系状态。
 - 验收用例：A 请求 → B 接受 → B 发文字/图片给 A → A 正常收到，不触发第二次请求限制。
 
 关系状态：
@@ -352,7 +357,7 @@ R2：加密媒体
 转移：
 
 1. `none` + A 发首条文字 → `requested`；消息进入 B 的请求队列，不进入主会话；A 最多只能发这 1 条。
-2. B 接受（显式按钮或直接回复）→ `accepted`；请求消息移入主会话；双方 DO 同步；A 收到“已接受”控制通知。
+2. B 接受（显式按钮或直接回复）→ `accepted`；请求消息移入主会话；D1 更新后双方 DO 只负责推送；A 收到“已接受”控制通知。
 3. B 拒绝 → `rejected` + 拉黑；服务器删除请求消息；A 只看到通用“未送达”；A 不能再发。
 4. B 在 `accepted` 中拉黑 → `blocked`；A 的消息被通用 403 拒绝，不推送。
 5. B 解除拉黑 → `none`（或保留 `rejected` 冷却）；A 在 24 小时后可再发 1 条新请求。
@@ -364,44 +369,44 @@ R2：加密媒体
 #### 2.4.5 接收、ack 与回执
 
 1. 客户端收到信封，先持久化密文，再批量 `POST /v1/ack` 或通过 WS 发 ack；存储满/写失败不 ack。
-2. MailboxDO 删除对应行；向发件人 DO 发回执。
-3. 客户端按 `id` 去重；重连时 DO 补发所有未 ack 的行。
+2. D1 清空该消息的密文/内容（置空），保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据（步骤 3/10 的 `to` 比较依赖该字段）至 7 天；通知发件人 DO 发回执。
+3. 客户端按 `id` 去重；重连时按 D1 中未 ack 的行补发（补发帧协议 S0b）。
 4. 媒体单独 `media_ack`：收到信封 ≠ 下载完媒体；否则服务器会在接收方下载前删媒体。
 5. 发送方状态：发送中 → 已送达（收到回执）→（未来可选）已读；7 天未 ack → 未送达（已过期）。
 6. 回执由服务端断言，不是接收方签名；若产品要求强送达证明，再引入签名回执。
 
 #### 2.4.6 TTL、重试、配额与限流
 
-- **7 天**从服务器接收时间起算；客户端 `exp` 只能缩短、不能延长；服务端不信任客户端时间。
-- 到期未 ack → DO alarm 清理；客户端下次上线不再收到；发件人本地标记“未送达（已过期）”。
+- **7 天**从服务器接收时间起算；客户端 `exp` 只影响本地提前丢弃，不改变服务端 7 天；服务端不信任客户端时间。
+- 到期未 ack → D1 TTL 清理（Cron + 读时惰性）；客户端下次上线不再收到；发件人本地标记“未送达（已过期）”。
 - 媒体与消息同一 7 天上限；消息受理后媒体 TTL 锚定消息服务端接收时间；未发送的孤儿媒体对象按上传时间 + 7 天清理。消息 ack 与媒体 media_ack 分离。不含内容的 tombstone 元数据最长 14 天（见 2.4.2）。
-- 离线密文保留期固定 7 天（2026-12-07 确认不变）；不提供服务端密文备份或恢复。“恢复”仅指用助记词重新登录后拉取服务器上未过期、未 ack 的密文，不是服务端备份恢复。接收方 ack/下载完成确认后服务端立即删除；重装、换机或重新导入助记词后，超过 7 天的消息与媒体不可恢复。
-- 重试：DO 在客户端重连时补发；推送只作唤醒；客户端拉取后 ack。
-- **邮箱配额**：每邮箱待处理 ≤ 10,000 条或 256 MiB（按实际 DO 限额校准）；每发件人对单收件人待处理 ≤ 100 条；满则 429 `mailbox_full`。
+- 离线密文保留期固定 7 天（2026-12-07 确认不变）；不提供服务端密文备份或恢复。“恢复”仅指用助记词重新登录后拉取服务器上未过期、未 ack 的密文，不是服务端备份恢复。接收方 ack 后服务端立即清空该消息的密文/内容（媒体对象直接删除）；重装、换机或重新导入助记词后，超过 7 天的消息与媒体不可恢复。
+- 重试：客户端重连时按 D1 未 ack 行补发（S0b 帧协议）；推送只作唤醒；客户端拉取后 ack。
+- **收件箱配额**：每收件箱待处理 ≤ 10,000 条或 256 MiB（按 D1 配额校准）；每发件人对单收件人待处理 ≤ 100 条；满则 429 `mailbox_full`。
 - **限流（初始值，可调）**：
 
 | 维度 | 限制 | 执行位置 |
 |---|---|---|
-| 单条文字密文 | ≤ 16 KiB | Worker/DO |
+| 单条文字密文 | ≤ 16 KiB | Worker |
 | 单个信封 | ≤ 64 KiB | Worker |
-| 已接受会话发送 | 60 条/分钟、2,000 条/天/发件人 | 全局发件人计数 + 收件人 DO |
-| 收件箱入站 | 300 条/分钟/收件人 | 收件人 DO |
-| 新请求发起 | 5 条/天、20 条/周/发件人 | **全局发件人计数** |
-| 单对未接受 | 1 条 | 收件人 DO |
-| 单收件人待处理请求 | 20 条 | 收件人 DO |
+| 已接受会话发送 | 60 条/分钟、2,000 条/天/发件人 | D1（全局发件人 + 收件人维度）；DO 热缓存 |
+| 收件箱入站 | 300 条/分钟/收件人 | D1；DO 热缓存 |
+| 新请求发起 | 5 条/天、20 条/周/发件人 | **D1（全局发件人）** |
+| 单对未接受 | 1 条 | D1；DO 热缓存 |
+| 单收件人待处理请求 | 20 条 | D1；DO 热缓存 |
 | 媒体上传 | 100 个/天、1 GiB/天（会员） | Worker |
 | 目录查询 | 60 次/小时/IP + 令牌 | Worker |
 | 登录挑战 | 10 次/小时/IP + 地址 | Worker |
 | 媒体下载签名 | 按地址限流（初始值随实现校准） | Worker |
 
-- 全局发件人计数不能只放在收件人 DO；必须由 Worker 或发件人自己的 DO 维护，否则换收件人即可绕过。
+- 全局发件人计数不能只放在收件人 DO（换收件人即可绕过）；权威计数在 D1 `rate_counters`（原子 UPSERT），DO 的窗口仅作热缓存。
 - 429 返回 `Retry-After`；对陌生请求使用通用错误，不暴露拉黑/不存在等细节。
 
 #### 2.4.7 API 轮廓
 
 | 方法 | 路径 | 鉴权 | 用途 |
 |---|---|---|---|
-| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址与 purpose；`purpose=login\|delete`） |
+| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址与 purpose；响应含 `iat`，Unix 秒整数，由服务端下发；`purpose=login\|delete`） |
 | POST | `/v1/auth/verify` | 挑战签名 | 换 access/refresh token；`sig` 为 base64url 无填充 |
 | POST | `/v1/auth/refresh` | refresh token（不透明，原子轮换） | 轮换 access token（refresh 轮换） |
 | POST | `/v1/devices/push` | access token | 登记/更新/注销推送 |
@@ -435,7 +440,7 @@ R2：加密媒体
 - 联网时额外询问“是否同时删除服务端账号”，默认关闭；用户确认后才构造并提交通信钥匙签名的删除请求。
 - 执行顺序（选择删服务端时）：验证密码 → 构造并提交通信钥匙签名的删除请求 → 服务端受理并返回任务 id → 本地擦除。**不得先销毁签名钥匙**，否则服务端无法验证且会留下无法删除的残留数据。
 - 离线：只允许本地擦除；服务端账号保留，之后可用助记词找回。界面必须说明服务端未删除。
-- 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、两个 DO 的消息与关系、R2 媒体与头像对象；本地走擦除流程。
+- 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、D1 中该账号的消息与关系、R2 媒体与头像对象；DO 只清理实时连接；本地走擦除流程。
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`；响应含 `alreadyAccepted`；`deletion_jobs` 独立保留 7 天。
 - 删除操作异步执行；服务端受理并返回任务 id 后，客户端可立即完成本地擦除，不等待异步任务完成，不阻塞退出。删除请求幂等。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
@@ -476,7 +481,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | `kind` | 含义 | 会员要求 | 服务端动作 |
 |---|---|---|---|
 | 1 `text` | 纯文字 | 无 | 允许；密文 ≤ 16 KiB |
-| 2 `media` | 任何附件 | 发件人必须是有效会员 | 非会员 403 `membership_required`；媒体上传接口也拒绝 |
+| 2 `media` | 已接受会话中的媒体 | 发件人必须是有效会员 | 非会员任何场景一律 403 `membership_required`（先于目录/拉黑判断）；会员的已接受会话允许，首条请求中 media → 通用 403（不能作为首条）；媒体上传接口也拒绝非会员 |
 | 3 `control` | 协议控制（预留） | 无 | 只允许已接受会话/已登录设备 |
 
 - 内层 `t` 才是 image/voice/video/file；服务端不解析。
@@ -491,9 +496,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 **拉黑**
 
 - 会话内提供拉黑/解除；设置内提供黑名单管理页，列出已拉黑地址与拉黑时间，可解除。
-- 拉黑后：本地隐藏会话、停止推送、拒收新消息；服务端在相关 DO 标记 `blocked`，对方向该地址发送返回通用 403，不泄露“被拉黑”还是“不存在”。
-- 解除后 24 小时冷却，由拉黑方 DO 执行；冷却期内对方不能重新发起请求。
-- 拉黑关系长期保留，随账号删除清理；客户端缓存只用于 UI，服务端 DO 为权威。
+- 拉黑后：本地隐藏会话、停止推送、拒收新消息；服务端在 D1 标记 `blocked`，对方向该地址发送返回通用 403，不泄露“被拉黑”还是“不存在”。
+- 解除后 24 小时冷却，由 D1 时间戳判定；冷却期内对方不能重新发起请求。
+- 拉黑关系长期保留，随账号删除清理；客户端缓存只用于 UI，服务端以 D1 为权威。
 
 **举报入口**
 
@@ -642,10 +647,10 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.6.5 阅后即焚 / 定时清理
 
-- 内层 `exp` 由发送方设置；接收方本地记录 `expire_at`，在解锁/启动/定时任务中删除消息密文、LSK blob、附件缓存与缩略图。
+- 内层 `exp` 为**相对秒数**（从首次阅读起算，未读不计时）；接收方在首次打开消息时记录 `expire_at = 首次阅读时间 + exp`，在解锁/启动/定时任务中删除消息密文、LSK blob、附件缓存与缩略图。
 - 服务端仍按自己的 7 天 TTL 清理，不读取 `exp`；客户端 `exp` 只影响本地。
 - 首期不做双方同步删除；UI 只写“本机将在 X 后删除”，不承诺“对方已销毁”。
-- 发送方本地也按自己的 `exp` 清理自己的副本；对方是否已读/已删不可知。
+- 发送方本地副本从发送时间起算自己的 `exp`；对方是否已读/已删不可知。
 
 #### 2.6.6 备份、截图、日志、剪贴板
 
@@ -711,7 +716,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 **负载与运维测试：**
 
-- 单邮箱队列上限、DO alarm 清理、WS 重连补发、批量 ack、429 比例、推送失败率。
+- 单邮箱队列上限、D1 TTL 清理、WS 重连补发、批量 ack、429 比例、推送失败率。
 - 依赖审计、许可证检查、可复现构建；自研密码学外部审计。
 
 ### 2.9 决策状态（汇总）
@@ -746,9 +751,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 3`；25 条命令、6 个 UI 事件、20 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 契约版本 `CONTRACT_VERSION = 4`（S0a 消息契约冻结）；43 条命令、6 个 UI 事件（S0b 将追加消息事件）、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3，媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 6 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
@@ -762,12 +767,12 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.11 协议定稿（G1–G4，2026-12-07）
 
-> 本节记录 iris 复核后定稿的 G1–G4；与 [协议评审备忘](protocol-review.md) 对应。`CONTRACT_VERSION` 保持 3；这些是协议/服务端要求，不是新增 IPC 命令。
+> 本节记录 iris 复核后定稿的 G1–G4；与 [协议评审备忘](protocol-review.md) 对应。这些是协议/服务端要求，不是新增 IPC 命令；契约版本现已为 4（S0a 消息契约冻结）。
 
 #### 2.11.1 G1 登录签名
 
 - 签名字节固定为 `UTF-8("keel/auth/v1") || 0x00 || deterministic_cbor`；k256 ECDSA 内部哈希为 SHA-256；ECDSA nonce 按 RFC 6979 确定性派生（HMAC-SHA256），不得使用随机 nonce，固定测试向量按该派生方式生成。
-- CBOR 按 RFC 8949 §4.2.1 确定编码：最短整数、长度优先键序。字段固定为 `act: tstr = "login"`、`pk: bstr(33)`、`ch: bstr(32)`、`iat: uint`（Unix 秒）。
+- CBOR 按 RFC 8949 §4.2.1 确定编码：最短整数、长度优先键序。字段固定为 `act: tstr = "login"`、`pk: bstr(33)`、`ch: bstr(32)`、`iat: uint`（Unix 秒）。`iat` 由 `/v1/auth/challenge` 响应下发，客户端必须原样签入；服务端校验它等于挑战记录值且在 5 分钟有效期内，不接受客户端自选时间。
 - `pk` 是 33 字节压缩通信公钥；服务端从 `pk` 推导地址，不直接接收 `addr`，避免大小写/HRP 差异。
 - 线上签名固定 64 字节 `r || s` 大端，必须 low-S（`s ≤ n/2`）；验签拒绝 `r`/`s` 越界、high-S、DER，不接受其它编码。
 - `/v1/auth/verify` 的签名字段用 base64url 无填充。
@@ -777,9 +782,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 #### 2.11.2 G2 refresh 令牌
 
 - refresh 只校验不透明 token；`/v1/auth/refresh` 不引入额外签名步骤。
-- refresh token 为 256 位随机、不透明；服务端只存 hash（建议 SHA-256），不存明文、不写日志。
-- 原子轮换：每次 refresh 消费旧 token 并签发新 token；超出 10–30 秒幂等窗后旧 token 再次出现即视为重放，吊销整个 token family 并强制重新登录。
-- 并发竞态：客户端 single-flight；服务端对上一 refresh token 保留 10–30 秒幂等窗。窗口内重复请求不返回缓存明文（服务端只存 hash），而是重签同一 family 的新后继 token；首次签发的后继与窗口内重签的后继均有效；窗口外任何旧 token 再出现按重放处理，吊销整个 family。
+- refresh token 为 256 位随机、不透明；服务端只存 hash（建议 SHA-256），不存明文、不写日志。唯一例外是 30 秒幂等窗内的后继 AES-GCM 密文（见 2.11.2）。
+- 原子轮换：每次 refresh 消费旧 token 并签发新 token；超出固定 30 秒幂等窗后旧 token 再次出现即视为重放，吊销整个 token family 并强制重新登录。
+- 并发竞态：客户端 single-flight；服务端对上一 refresh token 保留固定 30 秒幂等窗。D1 单批：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+30` → 同批把旧 token hash 标记 `used_at` → 输家读胜者行返回同一后继。`new_token_ct` 为 AES-GCM 密文，`new_token_iv` 为 12B 随机 IV，AAD = `UTF8("keel/refresh/v1") || old_hash || family_id`，同 secret 下不得复用 IV。窗内重放解密返回同一后继；超窗或已吊销则吊销整个 family 并 401，吊销按 `family_id` 清理。`idem_until < now` 的记录由 Cron 与读时惰性删除。密文、IV 与明文均不入日志。长期 token 表仍只存 hash。
 - 存储与寿命：refresh 存系统钥匙串（iOS/macOS Keychain、Android Keystore、Windows DPAPI），access 只存内存；access 10–15 分钟；refresh/family 30 天绝对过期，轮换不延长绝对到期。
 - 吊销触发：登出、改密码、自毁擦除、账号删除、新设备登录；生物识别失效不吊销。`device_id` 只用于观测/日志，不做安全授权（见 2.1.5）。
 - WS 鉴权过期：允许短暂重连宽限；宽限内必须完成 refresh 并重新鉴权，否则断开；过期连接不得继续收消息。

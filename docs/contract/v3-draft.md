@@ -1,15 +1,16 @@
 # 契约 v3 草案（P0 缺口）
 
-> 状态：**草案 / 待确认**（媒体增量已于 2026-12-07 冻结，见 [媒体契约增量](media-v3-draft.md)；D11 图案命令删除已实现）。本文除 D11 外不修改 `crates/keel-contracts` 或 `packages/contracts`。
-> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。其余命令仍为提案。
+> 状态：**已冻结（2026-12-09，S0a）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
+> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
 > 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，core 与 Android UI 已实现，iOS/桌面壳待接。
 > 2026-12-09 追加：`vault_disable_duress` 在 v3 内追加、不升版本（见 2.14）；命令 24 → 25。
-> 命名、DTO 与错误码均为提案，需架构评审后再双端同步。
+> 2026-12-09 追加：消息 MVP 契约（S0a）冻结，`CONTRACT_VERSION` 3 → 4；命令 25 → 43，错误码 20 → 21（新增 `FORBIDDEN`）。见 [消息 MVP 契约](messaging-v1-draft.md) 与本文 2.15。
+> 除已冻结的消息 MVP、媒体与导入/自毁切片外，命名、DTO 与错误码仍为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
 - 命令名：`snake_case`；JSON 字段：`camelCase`；UI 事件：`kebab-case`。
 - 所有响应失败时统一返回 `CommandError { code, message?, retryAfterMs? }`。
-- 本文命令与 [IPC 矩阵](ipc-matrix.md) 的建议存在命名差异，以本文（v3 提案）为准；最终命名待确认。
+- 本文命令与 [IPC 矩阵](ipc-matrix.md) 已于 2026-12-09 同批对齐（43 条）；消息 MVP、媒体与导入/自毁切片的命名以此为准，不再标为提案。其余缺口命令仍为提案。
 - 产品决策（阶段二 MLS、7 天离线密文、不提供服务端备份/恢复、美国运营主体）以 [产品需求](../product/requirements.md) 与 [技术要求](../tech/requirements.md) 为准；本文不重复。
 - 最小密码长度为 8 个 Unicode scalar value，属于命令边界的契约语义：短于该值 core 返回 `INVALID_INPUT`。`crates/keel-contracts` 与 `@keel/contracts` 各自只有这一处定义（两端手工同步，值必须一致）；不升 `CONTRACT_VERSION`。
 
@@ -40,7 +41,7 @@
 | 21 | `settings_get` | `{}` | `Settings` |
 | 22 | `settings_update` | `{ patch }` | `Settings` |
 
-> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；媒体 4 条、导入校验 1 条与关闭自毁 1 条已进契约，现为 25 条（见 2.12、2.14）。
+> **V3 删除（已实现，2026-12-07，D11）**：#14–16 三条图案命令及其 DTO 已从 Rust/TS 双向契约删除，不留兼容壳。删除后命令为 19 条、`CONTRACT_VERSION` 已升 3；媒体 4 条、导入校验 1 条、关闭自毁 1 条与消息 MVP 18 条已进契约，现为 43 条（见 2.12、2.14、2.15）。
 
 ## 2. P0 缺口命令（提案）
 
@@ -201,14 +202,14 @@ interface MembershipState {
 
 > 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应新增 `alreadyAccepted`。`deleteServer=false` 时只执行本地擦除，不产生服务端任务。
 
-### 2.9 新增错误码（媒体 5 个已进契约；`BLOCKED` 待消息切片）
+### 2.9 新增错误码（媒体 5 个 + 消息 1 个已进契约）
 
-现有 15 个错误码保持不变，v3 只做增量；当前已进契约为 20 个：
+现有 15 个错误码保持不变，v3/v4 只做增量；当前已进契约为 21 个：
 
 | 建议错误码 | 用途 | 状态 / 备注 |
 |---|---|---|
 | `RATE_LIMITED` | 发送/请求频率超限 | 已进契约；携带 `retryAfterMs` |
-| `BLOCKED` | 对方已拉黑或关系不允许发送 | 待消息切片；对外只显示通用失败，不暴露是否被拉黑 |
+| `FORBIDDEN` | 被拉黑或关系不允许发送（通用失败） | 已进契约（S0a）；对发送方不区分「被拉黑/对方不存在」，UI 只显示通用失败 |
 | `CONFLICT` | 同步 cursor 失效、版本冲突、媒体幂等冲突 | 已进契约；`sync_pull` 用 `resync` 表达，未必需要独立码 |
 | `MEDIA_TOO_LARGE` | 超出大小上限 | 已进契约；附件 10 MB（按明文计量）；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
 | `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 已进契约；首期图片 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
@@ -218,23 +219,48 @@ interface MembershipState {
 
 客户端必须把未知错误码按 `INTERNAL` 处理并显示通用文案，避免旧客户端因新增码崩溃。
 
-### 2.10 平台设置页（PlatformAdapter，提案）
+### 2.10 平台设置页与权限中心（PlatformAdapter，已定稿 2026-12-09）
 
-> 这不是 v3 的 core 命令，不进入 `COMMANDS`，也不改变 `CONTRACT_VERSION`（保持 3）；本节只记录待评审的平台能力提案。
+> 这些是 `PlatformAdapter` 能力，不进入 `COMMANDS`，也不改变 `CONTRACT_VERSION`（版本 4 由 S0a 决定，本节不另升）。`permissions.ts` 定义类型，`platform.ts` 导入并声明方法。
 
-| 建议能力 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
+| 能力 | `PlatformAdapter` 方法 | 请求 | 响应 | 备注 |
 |---|---|---|---|---|
-| `open_app_settings`（`PlatformAdapter.openAppSettings`） | `{ target?: "app" \| "notifications" }` | `{ opened: boolean }` | 无（平台能力，不返回 `CommandError`） | 缺失·待确认。只拉起系统设置页；是否需要在 core 侧再包一层待架构确认 |
+| `permission_get` | `getPermission(kind)` | `{ kind: PermissionKind }` | `PermissionState` | 只读，不得触发系统弹框 |
+| `permission_request` | `requestPermission(kind)` | `{ kind: PermissionKind }` | `PermissionState` | 只在用户动作或功能实际使用时调用；`faceId` 不提供请求 |
+| `open_app_settings` | `openAppSettings(target?)` | `{ target?: "app" \| "notifications" }` | `boolean` | 只表示页面已拉起，不代表授权变更 |
+| 读取剪贴板 | `readClipboardText?()` | — | `string \| null` | 可选方法；UI 做能力检测，仅导入页 Paste 按钮在用户手势内调用 |
 
 ```ts
-// 草案
+// permissions.ts
+type PermissionKind =
+  | "camera" | "photos" | "microphone"
+  | "notifications" | "faceId" | "cellularData";
+type PermissionStatus =
+  | "notDetermined" | "granted" | "denied"
+  | "restricted" | "limited" | "unknown";
+interface PermissionState {
+  kind: PermissionKind;
+  status: PermissionStatus;
+  supported: boolean; // false：该端/该批次不提供此行，UI 不渲染
+  canRequest: boolean; // false：只能去系统设置恢复
+}
 type AppSettingsTarget = "app" | "notifications";
 
+// platform.ts（同一接口）
 interface PlatformAdapter {
-  /** 打开本应用的系统设置页。只表示页面已拉起，不表示权限已变更。 */
+  getPermission(kind: PermissionKind): Promise<PermissionState>;
+  requestPermission(kind: PermissionKind): Promise<PermissionState>;
   openAppSettings(target?: AppSettingsTarget): Promise<boolean>;
+  readClipboardText?(): Promise<string | null>;
 }
 ```
+
+首批语义（P0）：
+
+- `supported=true` 首批只有 `notifications`、`faceId`（仅 iOS）、`cellularData`（仅 iOS，恒 `unknown`）；Android 的 `faceId`/`cellularData` 返回 `supported=false`。相机/相册/麦克风的 kind 先定义，实现随 S6，届时 UI 才渲染对应行。
+- `requestPermission` 首批只对 `notifications` 有效；`faceId` 由设置里的生物识别开关触发既有认证流程，权限中心只读状态 + Manage。
+- `getNotificationPermission`/`requestNotificationPermission` 保留为便捷方法，映射 `undetermined↔notDetermined`、`granted↔granted`、`denied↔denied`，与 `getPermission("notifications")` 共用同一原生状态源。
+- `getPermission`/`requestPermission` 为必需方法，双端壳同批实现；`readClipboardText` 保持可选：iOS 与桌面尚未接线，改必需会迫使双端同批且让未实现端编译失败，UI 以能力检测隐藏 Paste 更符合按端推进。
 
 平台语义：
 
@@ -246,17 +272,17 @@ interface PlatformAdapter {
 客户端重查：
 
 - 返回前台已有承载：`PlatformAdapter.subscribeAppState`（`"active" | "background"`）与 `getAppState()`。
-- 通知权限已有 `getNotificationPermission()`；麦克风/相机权限读取接口**待定**。
-- `opened: true` 只表示设置页已拉起；权限状态必须重查，不得据此更新 UI 授权态。
+- 权限状态统一用 `getPermission(kind)` 重查；`getNotificationPermission()` 保留为通知的便捷方法。
+- `openAppSettings` 返回 `true` 只表示设置页已拉起；权限状态必须重查，不得据此更新 UI 授权态。
 
 ### 2.11 协议底座定稿（G1–G4，非 IPC 命令）
 
-> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令，不改变 `CONTRACT_VERSION`（保持 3）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
+> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令。该节当时未升版；契约现为 4（S0a 消息契约冻结）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
 
 #### 2.11.1 G1 登录签名
 
 - 签名字节：`UTF-8("keel/auth/v1") || 0x00 || deterministic_cbor`；k256 ECDSA/SHA-256；ECDSA nonce 按 RFC 6979（HMAC-SHA256）确定性派生，固定测试向量按其生成。
-- CBOR RFC 8949 §4.2.1；字段 `act="login"`、`pk:bstr(33)`、`ch:bstr(32)`、`iat:uint`；服务端从 `pk` 推导地址，不传 `addr`。
+- CBOR RFC 8949 §4.2.1；字段 `act="login"`、`pk:bstr(33)`、`ch:bstr(32)`、`iat:uint`；`iat` 由挑战响应下发（Unix 秒），客户端原样签入；服务端从 `pk` 推导地址，不传 `addr`。
 - 签名线上 64B `r||s` 大端、low-S；拒绝 `r`/`s` 越界、high-S、DER；`/v1/auth/verify` 的 `sig` 用 base64url 无填充。
 - challenge 首次 verify 原子作废（无论成败）；发放限流按 IP + 地址。
 - 固定测试向量（固定私钥/挑战/`iat`）；与 G3 两个签名域一起覆盖。
@@ -264,7 +290,7 @@ interface PlatformAdapter {
 #### 2.11.2 G2 refresh 令牌
 
 - refresh 为 256 位不透明 token，服务端只存 hash，原子轮换；窗口外复用即吊销 family 并强制重登。
-- 客户端 single-flight；服务端对上一 token 给 10–30 秒幂等窗，窗口内重签同 family 新后继；首次签发的后继与重签的后继均有效（服务端仍只存 hash），窗口外按重放处理。
+- 客户端 single-flight；服务端对上一 token 给固定 30 秒幂等窗，窗内重放返回同一后继（记录在 D1 `refresh_rotations`，后继为 AES-GCM 密文，条件 UPDATE CAS；超窗/已吊销吊销 family 并 401）；窗口外按重放处理。
 - refresh 存系统钥匙串，access 仅内存；access 10–15 分钟，refresh/family 30 天绝对；WS 过期重连给短暂宽限。
 - 吊销：登出、改密码、自毁、账号删除、新设备登录；生物识别失效不吊销；`device_id` 仅观测，不做安全授权。
 - 残余风险：refresh 被盗 = 会话持续到检测/吊销或重登。
@@ -303,7 +329,7 @@ interface PlatformAdapter {
 
 ### 2.13 生物识别内核语义（B1，2026-12-08 已定）
 
-> 三条命令名已在目录中；B1 补齐内核实现，唯一新增字段为 `VaultStatus.biometricEnabled`。`CONTRACT_VERSION` 保持 3，命令 24 / 事件 6 / 错误码 20 不变。
+> 三条命令名已在目录中；B1 补齐内核实现，唯一新增字段为 `VaultStatus.biometricEnabled`。该切片当时未升版；现版本 4、43 命令 / 6 事件 / 21 错误码。
 
 | 命令 | 请求 | 响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
@@ -325,7 +351,7 @@ interface PlatformAdapter {
 
 ### 2.14 关闭自毁密码（v3 内追加，2026-12-09 已定）
 
-> 共享设置页需要 duress 开关，原目录只有开启命令。`keel-core` 的 `Vault::disable_duress` 已存在并有测试；本切片补契约名与 `keel-session` 编排，`CONTRACT_VERSION` 保持 3（增量命令，不升版本）。
+> 共享设置页需要 duress 开关，原目录只有开启命令。`keel-core` 的 `Vault::disable_duress` 已存在并有测试；本切片补契约名与 `keel-session` 编排，当时未升版；契约现为 4。
 
 | 命令 | 请求 | 响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
@@ -338,6 +364,28 @@ interface PlatformAdapter {
 - 写盘失败：`apply_and_persist` 回滚内存 vault（vault 随之变为锁定），返回 `INTERNAL`，duress 仍开启。locked 态下 `VaultStatus.duressEnabled` 按设计恒为 false，设置页只能在 `state == Unlocked` 时渲染 duress 开关。
 - **不动生物识别 wrap**（B1 §4）：成功返回后 `biometricEnabled` 不变，不删除 OS 凭据。
 - 响应取 `VaultStatus`（与其他 vault 变更命令一致），UI 直接读 `duressEnabled`。
+
+### 2.15 消息 MVP 契约（S0a，2026-12-09 冻结；版本 4）
+
+> 完整 HTTP API、错误体映射、TTL/幂等、token 轮换与吊销、首登语义、日志字段见 [消息 MVP 契约](messaging-v1-draft.md)。本节只同步 IPC 命令账本；DTO 已落 `crates/keel-contracts/src/messaging.rs` 与 `packages/contracts/src/messaging.ts`。
+> 命名以 [消息 MVP 计划](../tech/messaging-mvp-plan.md) 的命令表为起点冻结：不采用 `conversationId` 分页、不采用合并的 `block_set`。
+
+| 命令 | 入参 | 备注 |
+|---|---|---|
+| `network_enable` | `{}` | P0 网络门；返回 `{ enabled }` |
+| `session_status` / `session_login` / `session_logout` | `{}` / `{ challengeId, signature }` / `{}` | 登录态；token 不进 UI |
+| `conversation_list` | `{}` | 含未读、最后消息摘要、关系状态 |
+| `message_list` | `{ address, beforeSeq?, limit }` | 按地址分页 |
+| `message_send` | `{ to, clientId, kind:"text", text }` | 首条请求同命令；重试复用 id |
+| `message_retry` | `{ id }` | 不自动重发 |
+| `message_ack` | `{ ids }` | 本地持久化后再 ack |
+| `conversation_mark_read` | `{ address }` | 与 ack 区分 |
+| `sync_pull` | `{ cursor, limit? }` | cursor 失效时 `resync` |
+| `request_list` / `request_accept` / `request_reject` | `{}` / `{ peer }` / `{ peer }` | 拒绝即拉黑 |
+| `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{}` | 解除后 24h 冷却 |
+| `directory_lookup` | `{ address }` | 精确匹配，不返回相似地址 |
+
+事件（新消息、请求更新、送达回执、关系/拉黑、会话状态）与 WS 帧在 S0b 冻结，版本仍为 4。
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
 
@@ -355,8 +403,8 @@ interface PlatformAdapter {
 ## 4. 兼容策略
 
 1. **只增 + 明确删除**：v3 新增命令、DTO、错误码与 UI 事件，并删除三条图案命令（`vault_set_pattern` / `vault_verify_pattern` / `vault_clear_pattern`，含 DTO；2026-12-07 已定，D11）。其余 19 条 v2 命令的名称、请求/响应语义与错误码不变。
-2. **版本升级**：D11 删除已在 Rust/TS 双端合并，`CONTRACT_VERSION` 已为 3；媒体 4 条、导入校验 1 条与关闭自毁 1 条契约已随 v3 落地，不另升版本。`check:contracts` 与 `contract_dump` 已同步为 25 条。
-3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 25 / N 的目录断言。
+2. **版本升级**：D11 删除已在 Rust/TS 双端合并；S0a 消息契约使 `CONTRACT_VERSION` 升到 4。媒体 4 条、导入校验 1 条、关闭自毁 1 条与消息 MVP 18 条已落契约。`check:contracts` 与 `contract_dump` 已同步为 43 条。
+3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 43 / N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
 6. **回滚**：v3 客户端连 v2 核心时，缺失命令按 `INTERNAL` 处理并隐藏入口；不引入运行时探测式降级。
@@ -374,7 +422,7 @@ interface PlatformAdapter {
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
 | D7 | `account_delete_status` 的轮询还是推送 | 后台任务与能耗 |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |
-| D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 分层、双端实现与重查能力 |
+| D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 已定（2026-12-09）：只留在 `PlatformAdapter`；读取统一为 `getPermission(kind)`，不新增 core 命令 |
 | D10 | `message_decrypt` 是否正式从 v3 移除 | 始终自动解密后仅剩历史提案价值 |
 | D11 | 图案移除后的 `vault_*_pattern` 命令废弃方式；`account_delete` 增加“是否删服务端”语义 | 已定（2026-12-07）：直接删除三条图案命令（含 DTO，不留兼容壳）；`account_delete` 增加 `deleteServer: boolean`，默认 false，仅 true 时签名提交服务端删除 |
 | D12 | 昵称/头像的 IPC/中继接口 | 已定（2026-12-07）：服务端统一 account；`GET/PATCH /v1/account`、`PUT/DELETE /v1/account/avatar`、`GET /v1/profile/{address}`、`GET /v1/avatar/{address}`；客户端经 `account_get` / `account_update` / `profile_get`，token 只在 core；昵称与头像明文存储、服务端可读，不做 E2E 与逐次签名 |
@@ -383,14 +431,14 @@ interface PlatformAdapter {
 
 | 产出 | 状态 |
 |---|---|
-| 本文档（v3 草案） | 草案 / 待确认 |
+| 本文档（v3 草案） | 已冻结（2026-12-09，S0a） |
 | D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；D11 已改 contracts |
-| 命令账本 | 25 条（22 − 3 图案 + 4 媒体 + 1 导入校验 + 1 关闭自毁） | 其他 v3 缺口命令仍为提案 |
-| `crates/keel-contracts` 修改 | D11、媒体契约与导入校验已落 | 其余命令未落 |
-| `packages/contracts` 修改 | D11、媒体契约与导入校验已落 | 其余命令未落 |
-| PlatformAdapter 设置页提案 | 待确认（本轮只改文档） |
+| 命令账本 | 43 条（25 + 消息 MVP 18） | 消息面见 2.15；其他缺口命令仍为提案 |
+| `crates/keel-contracts` 修改 | D11、媒体契约、导入校验与 S0a 消息 MVP 已落 | 其余命令未落 |
+| `packages/contracts` 修改 | D11、媒体契约、导入校验与 S0a 消息 MVP 已落 | 其余命令未落 |
+| PlatformAdapter 权限/设置页 | 已进契约（2026-12-09） | `permissions.ts` + `platform.ts`；不改 core 命令与版本 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；core/服务端未实现 |
-| G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，`CONTRACT_VERSION` 保持 3 |
-| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，`CONTRACT_VERSION` 保持 3 |
-| `CONTRACT_VERSION` | 已为 3（D11 删除已合并）；媒体加入不再另升 |
-| 命令实现（Rust/TS/壳） | 导入校验已实现（Rust/TS + keel-core/keel-session + Android UI）；iOS/桌面待接；其余命令仍为提案 |
+| G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，当时未升版；现为 4 |
+| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，当时未升版；现为 4 |
+| `CONTRACT_VERSION` | 已为 4（S0a 消息契约冻结） |
+| 命令实现（Rust/TS/壳） | 导入校验已实现（Rust/TS + keel-core/keel-session + Android UI）；消息 MVP 命令已进 Rust/TS 契约、core 未实现；iOS/桌面待接；其余命令仍为提案 |
