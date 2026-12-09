@@ -95,6 +95,14 @@ pub async fn vault_enable_duress(
 }
 
 #[tauri::command]
+pub async fn vault_disable_duress(
+    state: State<'_, CoreState>,
+    request: PasswordRequest,
+) -> Result<VaultStatus, CommandError> {
+    state.disable_duress(request).await
+}
+
+#[tauri::command]
 pub async fn vault_export_mnemonic(
     state: State<'_, CoreState>,
     password: String,
