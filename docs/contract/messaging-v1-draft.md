@@ -79,7 +79,7 @@
 - ack 幂等：已 ack 的 id 视为成功；`acked` 返回收到的 id 集合（含已处理）。服务端只处理属于调用者收件箱（`to == token 地址`）的 id；其他收件箱的 id 忽略且不出现在 `acked`，不报错、不泄露。
 - ack 只清空该消息的密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据至 7 天；`to` 是重试查重比较所需字段，去重锚点不得随 ack 消失。
 - 请求 7 天未处理 → 过期并删除；发件人可重试（受全局限流）。
-- 拉黑解除冷却 24 小时（服务端执行）；冷却期内再次发起请求返回通用 403。
+- 拉黑解除冷却 24 小时（服务端执行，D1 时间戳）：**仅约束被拉黑方再次发起请求**，冷却期内返回通用 403；**解除方主动发消息不受限**。
 - 收件箱配额：每收件箱待处理 ≤ 10,000 条或 256 MiB；每对 ≤ 100 条；满 → 429 `mailbox_full`（映射 `RATE_LIMITED`，`Retry-After` 至少 60 秒，收件人 ack 后才可能恢复）。
 - `serverSeq` 由 D1 在消息插入的同一批内分配（每收件人 `seq_counters(address, next_seq)`），收件人维度单调递增，JSON 中按 number 传，上限 `2^53-1`（避免 JS 精度丢失）。服务端不得发出超过该值的 `serverSeq`；异常时失败关闭（500 `internal`）并告警，不回绕、不截断。
 
@@ -121,12 +121,14 @@
 | WS 连接尝试 | 账号 + IP | 10 次/分钟（S1 起） |
 
 - 计数权威在 D1 `rate_counters`（`key`、`window_start`、`count`），用原子 UPSERT 递增；账号 DO 的 `rate_windows` 仅作热缓存，驱逐后从 D1 重建。**全局发件人维度必须查 D1**，不得只看收件人 DO，否则换收件人即可绕过。收件箱与单对状态仍在收件人 DO，计数同样回写 D1。
+- **配额分级**：严格类——窗口配额（5 条/天、20 条/周等）由 D1 `rate_counters` 原子 UPSERT；未接受单对 1 条由插入批内的「无待处理请求」守卫严格保证：未接受且未被拉黑时 pending 命中 → 429，与 block 同时命中按 403（不泄露，分类见 §3.3）。库存类——每对 ≤100（已接受）、单收件人待处理 ≤20、收件箱 ≤10,000 条/256 MiB——MVP 采用先读后插，允许并发小超限，记录为残余风险，**不作为安全边界**。
 
 ### 3.3 存储分层与发信顺序
 
 - **D1 = 权威持久态**：accounts/目录、messages（外层信封密文、`serverSeq`、`receivedAt`、过期时间、ack 标记）、`seq_counters`、requests、blocks、challenges、refresh family/token hash 与 `refresh_rotations`（30 秒密文例外）、devices、`rate_counters`。TTL、过期与吊销清理均在 D1 侧执行（Cron + 读时惰性）。
 - **每账号 DO = 实时态**：`rate_windows` 热缓存、收件箱/单对配额状态、WS 连接与 fanout。DO 不持久化消息、密文或元数据，也不分配 `serverSeq`；被驱逐后从 D1 重建。
-- **发信顺序（单批原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致 → 202 原 seq；`to` 不一致 → 409），再依次校验 `to` 等值、尺寸/版本/`kind`、关系/策略（目录存在/账号可用与拉黑合并为通用 403）、限流/配额，全部通过后 D1 批内：`seq_counters` upsert → 以全局唯一索引 `(from_addr, id)` 做 insert-select 并分配 `next_seq` → `changes()=1` 时递增 counter → select 返回同一 `serverSeq`；`changes()=0` 表示已存在，读取胜者行比较 `to`：一致返回原 seq，不一致 409。并发或重试同一 id 只有一侧得到 `changes()=1`，双方都返回胜者的 seq，不重复推送。
+- **发信顺序（批内原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致 → 202 原 seq；`to` 不一致 → 409），再依次校验 `to` 等值、尺寸/版本/`kind`、关系/策略（目录存在/账号可用与拉黑合并为通用 403）、限流/配额。全部通过后进入消息插入批：① 先查 `(from_addr,id)`——存在则读取存量行：`to` 一致返回 202 原 `serverSeq`/`receivedAt`，不一致 409，绝不能因后续守卫判成 403；② 不存在则带 `NOT EXISTS` 守卫做条件插入（block/关系；未接受对另加「无待处理请求」）；③ `changes()=1` 时分配 `next_seq`（`seq_counters(address, next_seq)`）并递增 counter；`changes()=0` 时**先重读 `(from_addr,id)`**：存在 → 202 原 seq / 409（即使此时已有 block/pending，也不得判 403/429）；仅当不存在再做诊断读分类：block/关系命中 → 通用 403；未接受且已有待处理请求 → 429；两者同时命中按 403（不泄露）；都未命中视为竞态，重试一次或 500 失败关闭。并发或重试同一 id 只有一侧得到 `changes()=1`；守卫命中时两侧都可能为 0，按上述分类处理。
+- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交**且不存在同 id 行**时插入 `changes()=0` → 通用 403、不得落库；先插入后 block 的已落库消息自然保留，不回删。
 - 202 在 D1 提交后返回；DO 推送是提交后的尽力步骤，失败不丢消息，由重连补发/`sync_pull` 恢复。**S1 只保证 D1 持久化与 ack 幂等；推送丢失后的补发属 S0b。**
 - 具体表结构、索引与迁移归 S1；本文冻结字段锚点（`messages.serverSeq`、`messages.receivedAt`、全局唯一索引 `(from_addr, id)`、`seq_counters(address, next_seq)`、`refresh_rotations`、`rate_counters`）与上述顺序。
 

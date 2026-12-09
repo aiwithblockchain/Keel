@@ -331,9 +331,10 @@ R2：加密媒体
    - 429 只用于「每对 1 条」与限流/配额。
 7. 限流（D1 权威：全局 + 每对 + 每收件人）；检查收件箱配额（D1）。任何一步不通过直接拒绝，不写库。
 8. 全部校验通过后才写入 D1（按下一步的单批原子分配），成功后通知 `MailboxDO(to)` 推送。
-9. D1 单批原子分配：`seq_counters` upsert → 按全局唯一索引 `(from_addr, id)` insert-select 并分配 `next_seq` → `changes()=1` 时递增 counter → 返回同一 `serverSeq`；`receivedAt` 与 `expire_at = received_at + 7d`（服务端不读内层 `exp`）。
-10. 并发/重试同一 `(from_addr,id)`：步骤 3 未命中但并发插入时只有一侧 `changes()=1`；双方读取胜者行，`to` 一致返回同一 seq，`to` 不一致返回 409。
+9. D1 单批原子分配：批内先查 `(from_addr, id)`——存在 → 按步骤 3 返回 202/409，不得因守卫判成 403；不存在 → 带 `NOT EXISTS` 守卫（block/关系；未接受对另加「无待处理请求」）条件插入并分配 `next_seq`；`changes()=1` 时递增 counter 并返回同一 `serverSeq`；`receivedAt` 与 `expire_at = received_at + 7d`（服务端不读内层 `exp`）。
+10. 并发/重试同一 `(from_addr,id)`：只有一侧 `changes()=1`；守卫命中时两侧都可能为 `changes()=0`，**先重读 `(from_addr,id)`**：存在 → 202/409（即使此时已有 block/pending，也不得判 403/429）；仅当不存在才按分类处理：block/关系命中 → 通用 403；未接受且已有待处理请求 → 429；两者同时命中 → 403（不泄露）；都未命中视为竞态，重试一次或 500 失败关闭。`to` 不一致仍返回 409。
 11. 返回 `202` 与 `serverSeq`（D1 提交后）；DO 推送为尽力步骤，失败由重连补发/`sync_pull` 恢复（S0b）。
+- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交**且不存在同 id 行**时插入 `changes()=0` → 通用 403、不得落库；先插入后 block 的已落库消息自然保留，不回删。
 
 #### 2.4.4 关系状态必须双向一致（R1）
 
