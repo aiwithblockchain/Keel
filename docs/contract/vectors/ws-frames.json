@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "description": "S0b WebSocket frame fixtures. Text frames only; `type` is snake_case and data fields are camelCase. Vectors lock field names and optionality, not cryptography. Tokens, envelopes and ids are fixed dummy values; never log real values.",
+  "frames": [
+    {
+      "name": "client-auth",
+      "direction": "client",
+      "frame": {
+        "type": "auth",
+        "v": 1,
+        "data": {
+          "accessToken": "test-access-token"
+        }
+      }
+    },
+    {
+      "name": "client-ack",
+      "direction": "client",
+      "frame": {
+        "type": "ack",
+        "v": 1,
+        "data": {
+          "ids": ["000102030405060708090a0b0c0d0e0f"]
+        }
+      }
+    },
+    {
+      "name": "client-resume",
+      "direction": "client",
+      "frame": {
+        "type": "resume",
+        "v": 1,
+        "data": {
+          "afterSeq": 41,
+          "limit": 200
+        }
+      }
+    },
+    {
+      "name": "client-ping",
+      "direction": "client",
+      "frame": {
+        "type": "ping",
+        "v": 1,
+        "data": {}
+      }
+    },
+    {
+      "name": "server-auth-ok",
+      "direction": "server",
+      "frame": {
+        "type": "auth_ok",
+        "v": 1,
+        "data": {
+          "accessExpiresAt": 1765324800000
+        }
+      }
+    },
+    {
+      "name": "server-message",
+      "direction": "server",
+      "frame": {
+        "type": "message",
+        "v": 1,
+        "data": {
+          "messageId": "000102030405060708090a0b0c0d0e0f",
+          "serverSeq": 42,
+          "envelope": "dGVzdC1lbnZlbG9wZQ",
+          "receivedAt": 1765324800000
+        }
+      }
+    },
+    {
+      "name": "server-receipt",
+      "direction": "server",
+      "frame": {
+        "type": "receipt",
+        "v": 1,
+        "data": {
+          "messageId": "000102030405060708090a0b0c0d0e0f",
+          "status": "delivered"
+        }
+      }
+    },
+    {
+      "name": "server-request",
+      "direction": "server",
+      "frame": {
+        "type": "request",
+        "v": 1,
+        "data": {
+          "change": "created",
+          "pendingCount": 1
+        }
+      }
+    },
+    {
+      "name": "server-relation",
+      "direction": "server",
+      "frame": {
+        "type": "relation",
+        "v": 1,
+        "data": {
+          "change": "blocked",
+          "blockedCount": 1
+        }
+      }
+    },
+    {
+      "name": "server-error",
+      "direction": "server",
+      "frame": {
+        "type": "error",
+        "v": 1,
+        "data": {
+          "code": "RATE_LIMITED",
+          "retryAfterMs": 1000,
+          "requestId": "0f0e0d0c-0b0a-4908-8706-050403020100"
+        }
+      }
+    },
+    {
+      "name": "server-resume-done",
+      "direction": "server",
+      "frame": {
+        "type": "resume_done",
+        "v": 1,
+        "data": {
+          "lastSeq": 42,
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "name": "server-pong",
+      "direction": "server",
+      "frame": {
+        "type": "pong",
+        "v": 1,
+        "data": {}
+      }
+    }
+  ]
+}

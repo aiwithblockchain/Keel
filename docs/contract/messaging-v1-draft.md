@@ -1,10 +1,11 @@
-# 消息 MVP 契约（第一批·S0a 冻结）
+# 消息 MVP 契约（S0a + S0b 冻结）
 
-> 状态：**S0a 冻结（2026-12-09）**。`CONTRACT_VERSION = 4`。
+> 状态：**S0a + S0b 冻结（2026-12-09）**。`CONTRACT_VERSION = 4`。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
+> 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；版本仍为 4，关闭码不属于 21 个 IPC 错误码。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
-> 本文件只冻结第一批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段。WS 帧与 IPC 事件在 S0b 冻结（版本仍为 4）。
+> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。均在同一 `CONTRACT_VERSION = 4` 内。
 
 ## 1. HTTP API（MVP 子集）
 
@@ -20,7 +21,8 @@
 | POST | `/v1/auth/refresh` | refresh | `{ refreshToken }` | 同 verify 的 token 字段（不含 `isNewAccount`） |
 | GET | `/v1/directory/{addr}` | access | — | `{ address, exists, suites }`；未知地址 `exists:false`、`suites:[]`，恒 200 |
 | POST | `/v1/messages` | access | `{ envelope }`（CBOR 信封的 base64url） | `202 { id, serverSeq, receivedAt }` |
-| GET | `/v1/ws` | access（头） | —（升级 WebSocket） | 101；禁止 query 传 token |
+| POST | `/v1/messages/status` | access | `{ ids: [b64url(16)] }`（≤200 条） | `{ statuses: [{ id, status }] }`；`status ∈ delivered\|undelivered\|expired`，仅返回调用方自己发出的消息，其余 id 忽略不回 |
+| GET | `/v1/ws` | access（仅首帧 `auth`） | —（升级 WebSocket） | 101；禁止 query/头传 token |
 | POST | `/v1/ack` | access | `{ ids: [b64url(16)] }` | `{ acked: [id] }`；幂等 |
 | GET | `/v1/requests` | access | — | `{ requests: [{ peer, receivedAt, id }] }`（不含明文） |
 | POST | `/v1/requests/{peer}/accept` | access | `{}` | `{ acceptedAt }` |
@@ -32,10 +34,10 @@
 约束：
 
 - 发信校验顺序：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致 → 直接 202 原 `serverSeq`，不再走后续校验）；`envelope.to == 目标收件箱地址`（等值）；尺寸/版本/`kind`；`kind=media` 先判会员（非会员任何场景 403 `membership_required`，先于目录/拉黑/关系）；关系与策略（目录存在/账号可用/拉黑 → 通用 403；未接受先判每对 1 条 → 429，再判 text-only）；限流与配额；全部通过才写库。任何不满足都不得泄露「对方是否拉黑/是否存在」。
-- `POST /v1/messages` 的 `202` 表示 D1 已持久化（消息行 + `serverSeq`），不代表对方已收；DO 推送失败不回滚。送达回执走 WS（S0b）。
+- `POST /v1/messages` 的 `202` 表示 D1 已持久化（消息行 + `serverSeq`），不代表对方已收；DO 推送失败不回滚。送达回执走 WS（§9），为 best-effort 提示。
 - 媒体接口不在本批（S6）。
 - 首条陌生请求（通过 16/64 KiB 检查后）：先做 media 会员判断——非会员发 media 一律 403 `membership_required`；会员才继续。随后判该对是否已有待处理请求，有 → 429；无待处理时仅 `kind=text`：会员发 media → 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 403（策略上限，不是 413）。已接受 + media 才允许（会员）。
-- `/v1/ws` 只接受 Upgrade；普通 GET 返回 426，映射 `NETWORK`。S1 只做握手桩（可升级后不发帧、关闭码 1000/1013）；帧协议 S0b。
+- `/v1/ws` 只接受 Upgrade；普通 GET 返回 426，映射 `NETWORK`。S1 只做握手桩（可升级后不发帧、关闭码 1000/1013）；帧协议见 §9。
 
 ## 2. 错误体与映射
 
@@ -129,7 +131,7 @@
 - **每账号 DO = 实时态**：`rate_windows` 热缓存、收件箱/单对配额状态、WS 连接与 fanout。DO 不持久化消息、密文或元数据，也不分配 `serverSeq`；被驱逐后从 D1 重建。
 - **发信顺序（批内原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致 → 202 原 seq；`to` 不一致 → 409），再依次校验 `to` 等值、尺寸/版本/`kind`、关系/策略（目录存在/账号可用与拉黑合并为通用 403）、限流/配额。全部通过后进入消息插入批：① 先查 `(from_addr,id)`——存在则读取存量行：`to` 一致返回 202 原 `serverSeq`/`receivedAt`，不一致 409，绝不能因后续守卫判成 403；② 不存在则带 `NOT EXISTS` 守卫做条件插入（block/关系；未接受对另加「无待处理请求」）；③ `changes()=1` 时分配 `next_seq`（`seq_counters(address, next_seq)`）并递增 counter；`changes()=0` 时**先重读 `(from_addr,id)`**：存在 → 202 原 seq / 409（即使此时已有 block/pending，也不得判 403/429）；仅当不存在再做诊断读分类：block/关系命中 → 通用 403；未接受且已有待处理请求 → 429；两者同时命中按 403（不泄露）；都未命中视为竞态，重试一次或 500 失败关闭。并发或重试同一 id 只有一侧得到 `changes()=1`；守卫命中时两侧都可能为 0，按上述分类处理。
 - **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交**且不存在同 id 行**时插入 `changes()=0` → 通用 403、不得落库；先插入后 block 的已落库消息自然保留，不回删。
-- 202 在 D1 提交后返回；DO 推送是提交后的尽力步骤，失败不丢消息，由重连补发/`sync_pull` 恢复。**S1 只保证 D1 持久化与 ack 幂等；推送丢失后的补发属 S0b。**
+- 202 在 D1 提交后返回；DO 推送是提交后的尽力步骤，失败不丢消息，由重连补发/`sync_pull` 恢复（§10）。**S1 只保证 D1 持久化与 ack 幂等；推送丢失后的补发属 S0b。**
 - 具体表结构、索引与迁移归 S1；本文冻结字段锚点（`messages.serverSeq`、`messages.receivedAt`、全局唯一索引 `(from_addr, id)`、`seq_counters(address, next_seq)`、`refresh_rotations`、`rate_counters`）与上述顺序。
 
 ### 3.4 Challenge 生命周期
@@ -169,7 +171,7 @@
 - `message_send` 先在本地库写入消息行（`id`、`clientId`、`to`、状态 `sending`、明文仅按本地加密策略保存），再发起 HTTP；HTTP 202 后把状态置 `sent` 并记录 `serverSeq`/`receivedAt`。UI 不得在无本地行时显示已发送。
 - 收到信封时先持久化密文，再解密到内存并 ack；持久化失败不 ack，服务端保留到 7 天 TTL。
 - 进程崩溃/重启后，`sending` 状态的行按 `clientId` 与服务端去重对齐：同 `clientId` 已有服务端记录则转为 `sent`，否则允许重试。
-- 202 只表示服务端已持久化并入队；送达仍以 WS 回执（S0b）为准。
+- 202 只表示服务端已持久化并入队；送达以 D1 消息状态为准，WS 回执仅为 best-effort 提示（§9/§10）。
 
 ## 6. IPC 命令表（冻结，43 条）
 
@@ -197,7 +199,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` |
 
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
-- DTO 已落 `crates/keel-contracts/src/messaging.rs` 与 `packages/contracts/src/messaging.ts`；S0b 只补事件、分页与 `sync_pull` 细节。
+- DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 
 ### 6.1 `clientId` 与消息 `id`
 
@@ -237,6 +239,73 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - 内层 payload 的 `exp`（若出现）是相对秒数，语义见技术要求 2.6.5（首次阅读起算、未读不计时）；服务端不读取。
 - S2 实现必须逐条通过这些向量；任何字段布局变更必须同时改向量文件与本文件并升契约版本。
 
-## 9. 待 S0b
+## 9. WS 帧协议（S0b 冻结）
 
-WS 帧协议（握手、帧类型、`serverSeq` 位置、心跳/关闭码、补发批次与完成标记、去重责任方）、IPC 事件增量（新消息、请求更新、送达回执、关系/拉黑、会话状态）、分页与 `sync_pull` 细节；均在 `CONTRACT_VERSION = 4` 内追加。
+- 仅 WSS；本地 `wrangler dev` 允许 `ws://` 例外。`GET /v1/ws` Upgrade。access token **只放客户端首帧 `auth`**，不得放 URL、请求头或日志。
+- 服务端接受连接后等待首帧：5 秒未到 → 4408；首帧是合法 JSON 但不是 `auth` → 4400；非法 JSON → 4400；`v != 1` → 4400 且客户端不自动重连。校验失败 → 4401。成功后回 `auth_ok { accessExpiresAt }`，不回显地址或 token。
+- 不做帧内 re-auth：access 过期宽限 30 秒（过期连接不得继续收消息）后关闭 4401；客户端走 HTTPS refresh（只尝试一次），再重连并重新 `auth` + `resume`。
+- 帧为文本 JSON：`{ v: 1, type, data }`。`type` 为 snake_case，`data` 字段为 camelCase；二进制帧拒绝（4400）。
+- 关闭前先发 `error` 帧：4401/4403/4429/4500；4429 必带 `retryAfterMs`，并把同一值写入 close reason（≤123B UTF-8）作 best-effort 兜底；未知 `type` 先发 `error{INVALID_INPUT}` 再 4400；4400 若帧不可解析可直接关闭。
+
+客户端 → 服务端：
+
+| type | data | 说明 |
+|---|---|---|
+| `auth` | `{ accessToken }` | 必须首帧；5 秒超时 4408 |
+| `ack` | `{ ids: string[] }` | 本地持久化后再 ack；幂等 |
+| `resume` | `{ afterSeq, limit? }` | 补发消息流；`limit` 默认 200，超限 clamp 到 200；`afterSeq` 大于上界 → `resume_done { lastSeq: 上界, hasMore: false }` |
+| `ping` | `{}` | 应用层心跳 |
+
+服务端 → 客户端：
+
+| type | data | 说明 |
+|---|---|---|
+| `auth_ok` | `{ accessExpiresAt }` | 鉴权成功 |
+| `message` | `{ messageId, serverSeq, envelope, receivedAt }` | 唯一携带 `serverSeq` 的实时帧 |
+| `receipt` | `{ messageId, status }` | 只发给消息发送方；`status ∈ DeliveryStatus`；best-effort，**不带 `serverSeq`** |
+| `request` | `{ change: "created"\|"accepted"\|"rejected", pendingCount }` | 只发给请求接收方（pending 列表所有者）；`pendingCount` 为接收方变更后的待处理数 |
+| `relation` | `{ change: "blocked"\|"unblocked", blockedCount }` | 只发给操作方，绝不发给被拉黑方 |
+| `error` | `{ code, message?, retryAfterMs?, requestId? }` | `code` 类型允许 21 个；服务端实际只发 `AUTH_FAILED`/`FORBIDDEN`/`NETWORK`/`RATE_LIMITED`/`INTERNAL`/`INVALID_INPUT`；`message` 不得含 token、地址或明文，客户端日志只打 `code` |
+| `resume_done` | `{ lastSeq, hasMore }` | `lastSeq = next_seq - 1`（已分配最大 seq） |
+| `pong` | `{}` | 心跳应答 |
+
+- `receipt`、`request`、`relation` 都不带 `serverSeq`；它们不进 resume 重放（见 §10）。
+- 请求方的结果通过 `receipt` 传达：首条请求被 accept 即视为 `delivered`（与请求接受同批写回执账本，不依赖收件方 ack）；reject → `undelivered`（UI 只显示通用「未送达」，不暴露拒绝）。后续消息的 `delivered` 仍以收件方 ack 为准。
+- `message.envelope` 与 `POST /v1/messages` 的 `envelope` 是**同一字节串**（整段外层 CBOR，base64url），内含 `from/ts/nonce/eph`；`messageId` 必须等于信封内 `id`。WS 传输允许，日志/事件/崩溃报告禁止。
+
+心跳与关闭码：
+
+- 客户端每 25 秒发 `ping`；60 秒内未收到任何帧即重连；服务端 90 秒未收到 `ping` 关闭。
+- 关闭码：1000 正常；1001 服务端重启/下线；1013 过载稍后重试；4400 协议错误；4401 鉴权失败/过期；4403 账号不可用；4408 首帧鉴权超时；4409 `session-replaced`；4429 限流（附 `retryAfterMs`）；4500 内部错误。
+- 客户端关闭行为：4400 不自动重连；4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
+- 关闭码不属于 21 个 IPC 错误码；`check-contracts` 的 `errorCodes` 仍为 21。
+- 4409 是 best-effort：旧设备离线收不到时，refresh 返回 401 时客户端同样视为会话失效并登出。MVP 接受旧 access 在到期前（≤15 分钟）仍可调 HTTP 的窗口；refresh family 在新登录时立即吊销。将来用 epoch/版本号做即时吊销，列入 S1b 备注。
+
+## 10. 补发、去重与 `sync_pull`（S0b 冻结）
+
+- `serverSeq` 只属于消息流：每收件人单调递增，服务端按升序发送 `message` 帧。`lastAppliedSeq` 只由 `message` 帧推进，与 `receipt`/`request`/`relation` 无关。
+- **回放帧按序应用，不做缺口检测**：resume 返回的 `message` 帧即使序号不连续也直接应用，acked/过期造成的空洞可信。缺口检测只用于实时推送：`seq <= lastAppliedSeq` 丢弃；`seq > lastAppliedSeq + 1` 视为缺口，立即发 `resume { afterSeq: lastAppliedSeq }`。
+- `lastAppliedSeq` 初始化为本地已持久化 inbound 消息的最大 `serverSeq`，不得超前于持久化；消息行落库与游标推进在同一本地事务内完成。resume 做 single-flight/合并；resume 进行中收到的实时帧先缓冲，结束后按序应用。
+- `resume` 的权威查询是 D1 消息表（`recipient, server_seq` 索引），过滤 `acked_at IS NULL AND expire_at > now`；keyset 分页每批 ≤200 条或 512 KiB，批末发 `resume_done { lastSeq, hasMore }`。`lastSeq = next_seq - 1`（已分配的最大 seq，含被过滤/删除的行），客户端用它推进 `lastAppliedSeq`，确保下一条实时 `seq == next_seq` 不被丢弃。客户端循环至 `hasMore=false`。
+- **resume 只重放 `message`**，不重放 `receipt`/`request`/`relation`。错过的 receipt 只能由 `POST /v1/messages/status` 回取；错过的请求/关系变化由 `request_list`/`block_list`/`conversation_list` 全量刷新兜底。
+- `receipt` 状态为终态：`delivered`/`undelivered`/`expired` 先到先定、只升不降；本地无该消息行时忽略该 receipt，由状态端点补齐。`DeliveryStatus → MessageStatus` 固定映射：`delivered → delivered`、`undelivered → failed`（UI 只显示通用「未送达」）、`expired → expired`；本地行只按此映射更新，不倒推。
+- 幂等与去重责任：服务端对发送 `(from, id)` 幂等；客户端按 `messageId` 去重消息，按 `messageId + status` 去重 `receipt`。`clientId` 只存在于 UI→core，服务端不可见。
+- **发送方回执账本是事实来源**：`POST /v1/messages/status` 只读该账本，不依赖消息行是否存在。reject 或 TTL 到期删除消息行前，服务端必须先写 `undelivered` / `expired`（终态、幂等、保留 ≥7 天）；已 `delivered` 的消息 TTL 删除后账本仍保持 `delivered`。发送方只可见该条消息的 `deliveryStatus`，不暴露收件方其他信息。
+- `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求/关系/会话用列表命令全量刷新。`resync: true` 只由 core 在本地 cursor 无法映射（如本地库重置）时设置；服务端不产生该信号，`resume_done` 不加字段。
+
+## 11. IPC 事件增量（S0b 冻结，6 → 11）
+
+新增 5 个事件，命名 lower-hyphen；TS 在 `packages/contracts/src/events.ts`，Rust 在 `crates/keel-contracts/src/events.rs`：
+
+| 事件 | payload | UI 行为 / 后续命令 |
+|---|---|---|
+| `message-received` | `{ messageId, serverSeq, unreadCount? }` | 刷新当前会话或会话列表；`message_list` / `conversation_list` |
+| `request-updated` | `{ pendingCount }` | 只刷新 `request_list`（接收方角标） |
+| `receipt-updated` | `{ messageId, status: DeliveryStatus }` | 更新该条消息状态；请求方收到首条请求结果（delivered/undelivered）时刷新 `conversation_list`；`messages/status` 兜底 |
+| `relation-updated` | `{ blockedCount }` | 刷新黑名单/关系；`block_list` / `conversation_list` |
+| `session-updated` | `{ loggedIn, accessExpiresAt? }` | 登录态或访问令牌过期时间变化（登出、4409、token 过期）；`session_status` |
+
+- 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
+- `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
+- 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。
+- `push-wake` 仍保留，作为推送唤醒信号，不携带新消息内容。

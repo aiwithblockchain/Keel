@@ -9,6 +9,8 @@ import {
   ERROR_CODES,
   LOCK_TIMEOUT_OPTIONS,
   UI_EVENTS,
+  WS_CLOSE_CODES,
+  WS_PROTOCOL_VERSION,
 } from "../src/index.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -35,6 +37,8 @@ const checks = [
   ["lockTimeouts", rust.lockTimeouts, [...LOCK_TIMEOUT_OPTIONS]],
   ["errorCodes", rust.errorCodes, [...ERROR_CODES]],
   ["bioInvalidatedCodes", rust.bioInvalidatedCodes, [...BIO_INVALIDATED_CODES]],
+  ["wsProtocolVersion", rust.wsProtocolVersion, WS_PROTOCOL_VERSION],
+  ["wsCloseCodes", rust.wsCloseCodes, [...WS_CLOSE_CODES]],
 ];
 
 function normalize(value) {
@@ -59,8 +63,9 @@ for (const [label, rustValue, tsValue] of checks) {
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
 const expectedCounts = [
   ["commands", rust.commands.length, Object.keys(COMMANDS).length, 43],
-  ["events", rust.events.length, Object.keys(UI_EVENTS).length, 6],
+  ["events", rust.events.length, Object.keys(UI_EVENTS).length, 11],
   ["errorCodes", rust.errorCodes.length, ERROR_CODES.length, 21],
+  ["wsCloseCodes", rust.wsCloseCodes.length, WS_CLOSE_CODES.length, 10],
 ];
 
 for (const [label, rustCount, tsCount, expected] of expectedCounts) {
@@ -77,5 +82,5 @@ if (failed) {
 }
 
 console.log(
-  `contracts match: version ${CONTRACT_VERSION}, ${Object.keys(COMMANDS).length} commands, ${Object.keys(UI_EVENTS).length} events, ${ERROR_CODES.length} error codes`,
+  `contracts match: version ${CONTRACT_VERSION}, ${Object.keys(COMMANDS).length} commands, ${Object.keys(UI_EVENTS).length} events, ${ERROR_CODES.length} error codes, ws v${WS_PROTOCOL_VERSION}/${WS_CLOSE_CODES.length} close codes`,
 );

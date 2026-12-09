@@ -1,4 +1,4 @@
-//! Messaging MVP contract DTOs (CONTRACT_VERSION 4, S0a).
+//! Messaging MVP contract DTOs (CONTRACT_VERSION 4, S0a + S0b).
 //!
 //! Requests and responses use `camelCase` JSON. Message text and previews are
 //! local plaintext: `Debug` never prints them, and `message_send` zeroizes its
@@ -48,6 +48,32 @@ pub enum MessageStatus {
 #[non_exhaustive]
 pub enum MessageKind {
     Text,
+}
+
+/// Server-authoritative delivery state for outgoing messages.
+///
+/// Used by WS `receipt`, IPC `receipt-updated`, and `POST /v1/messages/status`.
+/// Local message rows keep using [`MessageStatus`]; map with
+/// [`DeliveryStatus::to_message_status`] and never infer backwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum DeliveryStatus {
+    Delivered,
+    Undelivered,
+    Expired,
+}
+
+impl DeliveryStatus {
+    /// Fixed mapping: `delivered → delivered`, `undelivered → failed`
+    /// (UI shows a generic "not delivered"), `expired → expired`.
+    pub const fn to_message_status(self) -> MessageStatus {
+        match self {
+            Self::Delivered => MessageStatus::Delivered,
+            Self::Undelivered => MessageStatus::Failed,
+            Self::Expired => MessageStatus::Expired,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +462,27 @@ impl fmt::Debug for DirectoryLookupResponse {
     }
 }
 
+/// Sender-side status query. At most 200 ids per request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageStatusRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageStatusEntry {
+    pub id: String,
+    pub status: DeliveryStatus,
+}
+
+/// Only messages sent by the caller are returned; other ids are omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageStatusResponse {
+    pub statuses: Vec<MessageStatusEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,6 +673,57 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&unblocked).expect("serialize"),
             json!({ "unblockedAt": 10, "cooldownUntil": 20 })
+        );
+    }
+
+    #[test]
+    fn message_status_dtos_use_camel_case_and_fixed_mapping() {
+        let request = MessageStatusRequest {
+            ids: vec!["m-1".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("serialize"),
+            json!({ "ids": ["m-1"] })
+        );
+
+        let response = MessageStatusResponse {
+            statuses: vec![
+                MessageStatusEntry {
+                    id: "m-1".into(),
+                    status: DeliveryStatus::Delivered,
+                },
+                MessageStatusEntry {
+                    id: "m-2".into(),
+                    status: DeliveryStatus::Undelivered,
+                },
+                MessageStatusEntry {
+                    id: "m-3".into(),
+                    status: DeliveryStatus::Expired,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&response).expect("serialize"),
+            json!({
+                "statuses": [
+                    { "id": "m-1", "status": "delivered" },
+                    { "id": "m-2", "status": "undelivered" },
+                    { "id": "m-3", "status": "expired" }
+                ]
+            })
+        );
+
+        assert_eq!(
+            DeliveryStatus::Delivered.to_message_status(),
+            MessageStatus::Delivered
+        );
+        assert_eq!(
+            DeliveryStatus::Undelivered.to_message_status(),
+            MessageStatus::Failed
+        );
+        assert_eq!(
+            DeliveryStatus::Expired.to_message_status(),
+            MessageStatus::Expired
         );
     }
 }

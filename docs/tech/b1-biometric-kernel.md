@@ -3,7 +3,7 @@
 > 状态：设计定稿。已并入 david 评审（2 项阻断、11 项应修、建议项）。
 > 实现与验收：内核（`keel-core` / `keel-session` / contracts）已完成；Android 壳已接线，2026-12-08 真机 R3CRB0JSJPZ 验收通过；iOS 壳已接线（74ae51b），编译门禁通过，2026-12-09 真机 00008150-001C59A12EA3C01C 验收通过（提交 9077d20）。
 > 实现顺序：keel-core → keel-session → contracts/文档。每完成一个写入范围报项目经理。
-> 契约不变：该切片未升版；唯一新增字段 `VaultStatus.biometricEnabled`。（2026-12-09 追加关闭自毁命令后为 25 条，与 B1 切片无关；S0a 后现为 4、43 命令 / 6 事件 / 21 错误码）
+> 契约不变：该切片未升版；唯一新增字段 `VaultStatus.biometricEnabled`。（2026-12-09 追加关闭自毁命令后为 25 条，与 B1 切片无关；S0a/S0b 后现为 4、43 命令 / 11 事件 / 21 错误码）
 
 ## 0. 范围
 

@@ -5,6 +5,7 @@ export * from "./push.ts";
 export * from "./settings.ts";
 export * from "./media.ts";
 export * from "./messaging.ts";
+export * from "./ws.ts";
 export * from "./permissions.ts";
 export * from "./events.ts";
 export * from "./platform.ts";

@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a、P0 网络门）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a 消息 MVP 契约于 2026-12-09 冻结）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12：昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`。
 
@@ -331,9 +331,9 @@ interface PlatformAdapter {
 |---|---|---|---|---|
 | `vault_disable_duress` | `{ password }` | `VaultStatus` | Rust 契约 + `keel-session` 已实现；Android/iOS 壳已接线（2026-12-09） | 只接受正常密码；不动 bio wrap；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.14 |
 
-## 4. 4 个现有 UI 事件 → 页面状态
+## 4. 11 个 UI 事件 → 页面状态
 
-> 媒体增量新增 2 个进度事件（`media-upload-progress`、`media-download-progress`），见 [媒体契约增量](media-v3-draft.md) 第 3 节；下表只列 v2 的 4 个事件。
+> 媒体增量新增 2 个进度事件（`media-upload-progress`、`media-download-progress`），见 [媒体契约增量](media-v3-draft.md) 第 3 节；S0b 新增 5 个消息/关系/会话事件，见 [消息 MVP 契约](messaging-v1-draft.md) §11。
 
 | 事件 | payload | 页面 | UI 行为 | 后续 IPC |
 |---|---|---|---|---|
@@ -341,11 +341,17 @@ interface PlatformAdapter {
 | `bio-invalidated` | `{ code: "BIOMETRIC_KEY_INVALIDATED" }` | LK-01 / ST-04 | 强制密码解锁；提示“生物识别已失效，请重新登记”；不静默降级 | `vault_unlock`（密码）；`vault_enable_biometric` 重新登记 |
 | `app-locked` | `{ reason: "manual"\|"timeout"\|"background"\|"screenLock" }` | LK-01 | 全屏硬锁；清 UI 明文；显示通用原因，不泄露内容 | `vault_unlock` / `vault_unlock_biometric` |
 | `soft-locked` | `{}` | LK-02 | 生物识别软锁；清 UI 明文；不 zeroize 内存密钥；未启用生物识别时不触发 | `vault_unlock_biometric` |
+| `message-received` | `{ messageId, serverSeq, unreadCount? }` | CH-02 / CH-00 | 刷新当前会话或会话列表；不展示内容 | `message_list` / `conversation_list` |
+| `request-updated` | `{ pendingCount }` | CH-03 | 只刷新请求页角标（接收方） | `request_list` |
+| `receipt-updated` | `{ messageId, status }` | CH-02 | 更新该条消息状态；请求方结果刷新会话列表 | `messages/status` / `conversation_list` |
+| `relation-updated` | `{ blockedCount }` | ST-03 | 刷新黑名单/关系 | `block_list` / `conversation_list` |
+| `session-updated` | `{ loggedIn, accessExpiresAt? }` | 全局 | 登录态变化（登出、4409、token 过期） | `session_status` |
 
 事件约束：
 
 - 事件 payload 不得包含消息内容、发件人、完整地址、token、密钥。
 - `push-wake` 不能直接携带新消息；必须由 UI 主动拉取。
+- `message-received` / `request-updated` / `receipt-updated` / `relation-updated` / `session-updated` 只带 id、状态、计数与 `serverSeq`，UI 收到后必须用命令重取；事件是唤醒信号，不是权威数据源。
 - `app-locked` / `soft-locked` 是锁状态的唯一事件来源；UI 不自行合成。
 - `bio-invalidated` 不是锁事件；是否同时触发硬锁由 `VaultStatus` 与产品策略决定（待确认）。
 
@@ -404,5 +410,5 @@ interface PlatformAdapter {
 | `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，契约现为 4 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件已落 Rust/TS；core/服务端未实现 |
 | 导入短语校验 | 已实现（2026-12-07） | v3 内追加、不升版本；Rust/TS 契约 + core + Android UI 已实现；iOS/桌面壳待接 |
-| 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件，共 6 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节） |
-| contracts 修改 | 媒体与 S0a 已落（2026-12-09） | 媒体切片 4 命令/2 事件/5 错误码；S0a 18 命令、`FORBIDDEN`、版本 4、消息 DTO；媒体 core/服务端未实现，消息 MVP 客户端 core 未实现、服务端 S1 已实现（2026-12-09） |
+| 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件与 5 个 S0b 消息事件，共 11 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节与 [消息 MVP 契约](messaging-v1-draft.md) §11） |
+| contracts 修改 | 媒体与 S0a/S0b 已落（2026-12-09） | 媒体切片 4 命令/2 事件/5 错误码；S0a 18 命令、`FORBIDDEN`、版本 4、消息 DTO；S0b 5 事件、WS 帧类型与固定向量，事件 6→11、命令 43、错误码 21、版本 4 不变；媒体 core/服务端未实现，消息 MVP 客户端 core 未实现、服务端 S1 已实现，WS 帧/连接登记/限流/回执账本/首帧 auth/error 帧归 S1b（2026-12-09） |

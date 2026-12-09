@@ -1,5 +1,6 @@
 import type { CommandError } from "./errors.ts";
 import type { MediaTaskPhase } from "./media.ts";
+import type { DeliveryStatus } from "./messaging.ts";
 import type { VaultLockReason } from "./vault.ts";
 
 export const UI_EVENTS = {
@@ -9,6 +10,11 @@ export const UI_EVENTS = {
   softLocked: "soft-locked",
   mediaUploadProgress: "media-upload-progress",
   mediaDownloadProgress: "media-download-progress",
+  messageReceived: "message-received",
+  requestUpdated: "request-updated",
+  receiptUpdated: "receipt-updated",
+  relationUpdated: "relation-updated",
+  sessionUpdated: "session-updated",
 } as const;
 
 export type UiEventName = (typeof UI_EVENTS)[keyof typeof UI_EVENTS];
@@ -48,6 +54,35 @@ export interface MediaDownloadProgressPayload {
   error?: CommandError;
 }
 
+/** New message persisted by core; identifiers only, never plaintext. */
+export interface MessageReceivedPayload {
+  messageId: string;
+  serverSeq: number;
+  unreadCount?: number;
+}
+
+/** Pending request count changed; UI refetches `request_list`. */
+export interface RequestUpdatedPayload {
+  pendingCount: number;
+}
+
+/** Delivery receipt for an outgoing message; requestor results also arrive here. */
+export interface ReceiptUpdatedPayload {
+  messageId: string;
+  status: DeliveryStatus;
+}
+
+/** Block list changed; carries a count only, never an address. */
+export interface RelationUpdatedPayload {
+  blockedCount: number;
+}
+
+/** Login state changed (logout, session replaced, token expiry). */
+export interface SessionUpdatedPayload {
+  loggedIn: boolean;
+  accessExpiresAt?: number;
+}
+
 export interface UiEventPayloads {
   "push-wake": PushWakePayload;
   "bio-invalidated": BioInvalidatedPayload;
@@ -55,4 +90,9 @@ export interface UiEventPayloads {
   "soft-locked": SoftLockedPayload;
   "media-upload-progress": MediaUploadProgressPayload;
   "media-download-progress": MediaDownloadProgressPayload;
+  "message-received": MessageReceivedPayload;
+  "request-updated": RequestUpdatedPayload;
+  "receipt-updated": ReceiptUpdatedPayload;
+  "relation-updated": RelationUpdatedPayload;
+  "session-updated": SessionUpdatedPayload;
 }

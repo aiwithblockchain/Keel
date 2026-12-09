@@ -1,10 +1,11 @@
 # 契约 v3 草案（P0 缺口）
 
-> 状态：**已冻结（2026-12-09，S0a）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
-> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
+> 状态：**已冻结（2026-12-09，S0a + S0b）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a/S0b 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
+> D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a/S0b）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
 > 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，core 与 Android UI 已实现，iOS/桌面壳待接。
 > 2026-12-09 追加：`vault_disable_duress` 在 v3 内追加、不升版本（见 2.14）；命令 24 → 25。
 > 2026-12-09 追加：消息 MVP 契约（S0a）冻结，`CONTRACT_VERSION` 3 → 4；命令 25 → 43，错误码 20 → 21（新增 `FORBIDDEN`）。见 [消息 MVP 契约](messaging-v1-draft.md) 与本文 2.15。
+> 2026-12-09 追加：S0b 冻结 WS 帧、补发/去重与 IPC 事件增量，事件 6 → 11；命令仍 43、错误码仍 21、版本仍 4（关闭码不属于 IPC 错误码）。
 > 除已冻结的消息 MVP、媒体与导入/自毁切片外，命名、DTO 与错误码仍为提案，需架构评审后再双端同步。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有缺口盘点见 [IPC 矩阵](ipc-matrix.md)。
 
@@ -277,7 +278,7 @@ interface PlatformAdapter {
 
 ### 2.11 协议底座定稿（G1–G4，非 IPC 命令）
 
-> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令。该节当时未升版；契约现为 4（S0a 消息契约冻结）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
+> 2026-12-07 iris 复核定稿；只记录协议/服务端要求，不新增 IPC 命令。该节当时未升版；契约现为 4（S0a + S0b 消息契约冻结）。完整实现细节见 [技术要求 2.11](../tech/requirements.md)。
 
 #### 2.11.1 G1 登录签名
 
@@ -329,7 +330,7 @@ interface PlatformAdapter {
 
 ### 2.13 生物识别内核语义（B1，2026-12-08 已定）
 
-> 三条命令名已在目录中；B1 补齐内核实现，唯一新增字段为 `VaultStatus.biometricEnabled`。该切片当时未升版；现版本 4、43 命令 / 6 事件 / 21 错误码。
+> 三条命令名已在目录中；B1 补齐内核实现，唯一新增字段为 `VaultStatus.biometricEnabled`。该切片当时未升版；现版本 4、43 命令 / 11 事件 / 21 错误码。
 
 | 命令 | 请求 | 响应 | 主要错误码 | 状态 |
 |---|---|---|---|---|
@@ -365,7 +366,7 @@ interface PlatformAdapter {
 - **不动生物识别 wrap**（B1 §4）：成功返回后 `biometricEnabled` 不变，不删除 OS 凭据。
 - 响应取 `VaultStatus`（与其他 vault 变更命令一致），UI 直接读 `duressEnabled`。
 
-### 2.15 消息 MVP 契约（S0a，2026-12-09 冻结；版本 4）
+### 2.15 消息 MVP 契约（S0a + S0b，2026-12-09 冻结；版本 4）
 
 > 完整 HTTP API、错误体映射、TTL/幂等、token 轮换与吊销、首登语义、日志字段见 [消息 MVP 契约](messaging-v1-draft.md)。本节只同步 IPC 命令账本；DTO 已落 `crates/keel-contracts/src/messaging.rs` 与 `packages/contracts/src/messaging.ts`。
 > 命名以 [消息 MVP 计划](../tech/messaging-mvp-plan.md) 的命令表为起点冻结：不采用 `conversationId` 分页、不采用合并的 `block_set`。
@@ -385,11 +386,11 @@ interface PlatformAdapter {
 | `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{}` | 解除后 24h 冷却 |
 | `directory_lookup` | `{ address }` | 精确匹配，不返回相似地址 |
 
-事件（新消息、请求更新、送达回执、关系/拉黑、会话状态）与 WS 帧在 S0b 冻结，版本仍为 4。
+WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP 契约](messaging-v1-draft.md) §9–§11；帧类型与关闭码落 `crates/keel-contracts/src/ws.rs` 与 `packages/contracts/src/ws.ts`，事件 6 → 11（见下节），版本仍为 4。
 
-## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个）
+## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个 + S0b 5 个 = 11）
 
-> v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节。
+> v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节；S0b 新增 5 个消息/关系/会话事件，见 [消息 MVP 契约](messaging-v1-draft.md) §11。
 
 | 事件 | payload | 触发后 UI 行为 | 后续命令（v3 提案） |
 |---|---|---|---|
@@ -397,6 +398,11 @@ interface PlatformAdapter {
 | `bio-invalidated` | `{ code: "BIOMETRIC_KEY_INVALIDATED" }` | 强制密码解锁；提示重新登记；不静默降级 | `vault_unlock`、`vault_enable_biometric` |
 | `app-locked` | `{ reason }` | 全屏硬锁；清 UI 明文；不泄露原因细节 | `vault_unlock` / `vault_unlock_biometric` |
 | `soft-locked` | `{}` | 生物识别软锁；清 UI 明文；不 zeroize 内存密钥；未启用生物识别时不触发 | `vault_unlock_biometric` |
+| `message-received` | `{ messageId, serverSeq, unreadCount? }` | 刷新当前会话/会话列表；不展示内容 | `message_list` / `conversation_list` |
+| `request-updated` | `{ pendingCount }` | 只刷新 `request_list`（接收方角标） |
+| `receipt-updated` | `{ messageId, status }` | 更新该条消息状态；请求方结果刷新 `conversation_list`；错过由状态端点兜底 | `messages/status` / `conversation_list` |
+| `relation-updated` | `{ blockedCount }` | 刷新黑名单/关系 | `block_list` / `conversation_list` |
+| `session-updated` | `{ loggedIn, accessExpiresAt? }` | 登录态变化（登出、4409、token 过期） | `session_status` |
 
 约束：事件 payload 不含消息内容、发件人、完整地址、token 或密钥；`push-wake` 只作为拉取信号。
 
@@ -431,14 +437,14 @@ interface PlatformAdapter {
 
 | 产出 | 状态 |
 |---|---|
-| 本文档（v3 草案） | 已冻结（2026-12-09，S0a） |
+| 本文档（v3 草案） | 已冻结（2026-12-09，S0a + S0b） |
 | D11 / D12 | 已定（2026-12-07） | 图案命令删除、统一 account 与头像上服务端；D11 已改 contracts |
 | 命令账本 | 43 条（25 + 消息 MVP 18） | 消息面见 2.15；其他缺口命令仍为提案 |
-| `crates/keel-contracts` 修改 | D11、媒体契约、导入校验与 S0a 消息 MVP 已落 | 其余命令未落 |
+| `crates/keel-contracts` 修改 | D11、媒体契约、导入校验与 S0a/S0b 消息 MVP 已落 | S0b 含 WS 帧类型、关闭码与 5 个事件；其余命令未落 |
 | `packages/contracts` 修改 | D11、媒体契约、导入校验与 S0a 消息 MVP 已落 | 其余命令未落 |
 | PlatformAdapter 权限/设置页 | 已进契约（2026-12-09） | `permissions.ts` + `platform.ts`；不改 core 命令与版本 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；core/服务端未实现 |
 | G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，当时未升版；现为 4 |
 | `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，当时未升版；现为 4 |
-| `CONTRACT_VERSION` | 已为 4（S0a 消息契约冻结） |
+| `CONTRACT_VERSION` | 已为 4（S0a + S0b 消息契约冻结） |
 | 命令实现（Rust/TS/壳） | 导入校验已实现（Rust/TS + keel-core/keel-session + Android UI）；消息 MVP 命令已进 Rust/TS 契约、core 未实现；iOS/桌面待接；其余命令仍为提案 |

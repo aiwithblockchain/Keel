@@ -18,6 +18,7 @@ pub mod messaging;
 pub mod push;
 pub mod settings;
 pub mod vault;
+pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
@@ -31,10 +32,14 @@ mod tests {
     use crate::events::{
         APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
         BioInvalidatedPayload, MEDIA_DOWNLOAD_PROGRESS_EVENT, MEDIA_UPLOAD_PROGRESS_EVENT,
-        MediaDownloadProgressPayload, MediaUploadProgressPayload, PUSH_WAKE_EVENT, PushWakePayload,
-        SOFT_LOCKED_EVENT, SoftLockedPayload, UI_EVENTS,
+        MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload, MediaUploadProgressPayload,
+        MessageReceivedPayload, PUSH_WAKE_EVENT, PushWakePayload, RECEIPT_UPDATED_EVENT,
+        RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload,
+        RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+        SessionUpdatedPayload, SoftLockedPayload, UI_EVENTS,
     };
     use crate::media::MediaTaskPhase;
+    use crate::messaging::DeliveryStatus;
     use crate::push::{NotificationPermission, PushState};
     use crate::settings::{self, SettingsPatch};
     use crate::vault::{BiometricAvailability, VaultLockReason, VaultState, VaultStatus};
@@ -128,7 +133,12 @@ mod tests {
         assert_eq!(SOFT_LOCKED_EVENT, "soft-locked");
         assert_eq!(MEDIA_UPLOAD_PROGRESS_EVENT, "media-upload-progress");
         assert_eq!(MEDIA_DOWNLOAD_PROGRESS_EVENT, "media-download-progress");
-        assert_eq!(UI_EVENTS.len(), 6);
+        assert_eq!(MESSAGE_RECEIVED_EVENT, "message-received");
+        assert_eq!(REQUEST_UPDATED_EVENT, "request-updated");
+        assert_eq!(RECEIPT_UPDATED_EVENT, "receipt-updated");
+        assert_eq!(RELATION_UPDATED_EVENT, "relation-updated");
+        assert_eq!(SESSION_UPDATED_EVENT, "session-updated");
+        assert_eq!(UI_EVENTS.len(), 11);
 
         let mut sorted = UI_EVENTS.to_vec();
         sorted.sort_unstable();
@@ -177,6 +187,43 @@ mod tests {
                 "downloadedBytes": 100,
                 "totalBytes": null
             })
+        );
+    }
+
+    #[test]
+    fn messaging_event_payloads_use_camel_case() {
+        assert_eq!(
+            serde_json::to_value(MessageReceivedPayload {
+                message_id: "m-1".into(),
+                server_seq: 7,
+                unread_count: Some(2),
+            })
+            .unwrap(),
+            json!({ "messageId": "m-1", "serverSeq": 7, "unreadCount": 2 })
+        );
+        assert_eq!(
+            serde_json::to_value(RequestUpdatedPayload { pending_count: 3 }).unwrap(),
+            json!({ "pendingCount": 3 })
+        );
+        assert_eq!(
+            serde_json::to_value(ReceiptUpdatedPayload {
+                message_id: "m-2".into(),
+                status: DeliveryStatus::Delivered,
+            })
+            .unwrap(),
+            json!({ "messageId": "m-2", "status": "delivered" })
+        );
+        assert_eq!(
+            serde_json::to_value(RelationUpdatedPayload { blocked_count: 1 }).unwrap(),
+            json!({ "blockedCount": 1 })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionUpdatedPayload {
+                logged_in: true,
+                access_expires_at: Some(1_765_324_800_000),
+            })
+            .unwrap(),
+            json!({ "loggedIn": true, "accessExpiresAt": 1_765_324_800_000i64 })
         );
     }
 

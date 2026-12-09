@@ -9,6 +9,38 @@ export type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "fail
 
 export type MessageKind = "text";
 
+/** Server-authoritative delivery state; WS receipt and `messages/status` use it. */
+export const DELIVERY_STATUSES = ["delivered", "undelivered", "expired"] as const;
+
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
+/** Fixed mapping; never infer backwards. `undelivered` shows a generic "not delivered". */
+export function deliveryStatusToMessageStatus(status: DeliveryStatus): MessageStatus {
+  switch (status) {
+    case "delivered":
+      return "delivered";
+    case "undelivered":
+      return "failed";
+    case "expired":
+      return "expired";
+  }
+}
+
+export interface MessageStatusRequest {
+  /** At most 200 ids per request. */
+  ids: string[];
+}
+
+export interface MessageStatusEntry {
+  id: string;
+  status: DeliveryStatus;
+}
+
+/** Only messages sent by the caller are returned; other ids are omitted. */
+export interface MessageStatusResponse {
+  statuses: MessageStatusEntry[];
+}
+
 export interface NetworkEnableResponse {
   enabled: boolean;
 }

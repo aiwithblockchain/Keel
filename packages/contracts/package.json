@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "check:contracts": "node scripts/check-contracts.mjs"
+    "check:contracts": "node scripts/check-contracts.mjs && node scripts/check-ws-vectors.mjs"
   },
   "devDependencies": {
     "typescript": "^7.0.2"

@@ -127,7 +127,7 @@ Keystore v1 {
 
 #### 2.1.5 多设备
 
-- **首期：一个身份一个活动设备。** 新设备用同一助记词登录时，提示“将接管此身份，旧设备会被登出”；服务端吊销旧设备令牌并断开旧 WebSocket。7 天 TTL、ack 删除、单令牌限流保持简单。
+- **首期：一个身份一个活动设备。** 新设备用同一助记词登录时，提示“将接管此身份，旧设备会被登出”；服务端吊销旧 refresh family 并断开旧 WebSocket。旧 access token 在到期前（≤15 分钟）仍可能调通 HTTP，MVP 接受该窗口；将来用 epoch/版本号做即时吊销（S1b）。7 天 TTL、ack 删除、单令牌限流保持简单。
 - 协议预留 `device_id` 与每设备队列；首期 `device_id` 只用于观测/日志，不做安全授权。第二阶段再做设备子钥匙、消息 fan-out、设备列表签名；首期不向用户暴露。
 - 多设备已确认放到后续版本；未来若支持，必须在协议层引入每设备独立子钥匙与队列，不能靠同一把钥匙共用 ack。（2026-12-07 已确认）
 
@@ -411,8 +411,9 @@ R2：加密媒体
 | POST | `/v1/auth/verify` | 挑战签名 | 换 access/refresh token；`sig` 为 base64url 无填充 |
 | POST | `/v1/auth/refresh` | refresh token（不透明，原子轮换） | 轮换 access token（refresh 轮换） |
 | POST | `/v1/devices/push` | access token | 登记/更新/注销推送 |
-| GET | `/v1/ws` | access token（头或首帧） | 收件人邮箱 WebSocket；禁止 query 传 token |
+| GET | `/v1/ws` | access token（仅首帧 `auth`） | 收件人邮箱 WebSocket；禁止 query/头传 token |
 | POST | `/v1/messages` | access token | 投递信封 |
+| POST | `/v1/messages/status` | access token | 查询自己发出消息的送达状态（`delivered\|undelivered\|expired`，≤200 条） |
 | POST | `/v1/ack` | access token | 批量确认消息 |
 | POST | `/v1/media` | access token + 会员 | 上传加密媒体 |
 | POST | `/v1/media/{key}/sign` | access token | 签发媒体下载 URL（G4） |
@@ -752,12 +753,12 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 4`（S0a 消息契约冻结）；43 条命令、6 个 UI 事件（S0b 将追加消息事件）、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；43 条命令、11 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
 - 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
-- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`。事件 payload 不得包含密钥、助记词、token 或完整地址。
+- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
-- `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 6 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
+- `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 11 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
 - `appDataDir` 只能由 shell 通过 Tauri path API 注入 Rust core；JS 不得传入路径。
 - 平台能力（生物识别、推送、安全屏幕、生命周期）必须在 `core_init` 前注册；缺失时 `core_init` 返回 `INTERNAL`，shell 直接失败，不得降级启动。
 - 非法锁档位由 `settings_update` 返回 `INVALID_INPUT`；通知权限被拒返回 `NOTIFICATION_DENIED` 且推送保持 disabled。
@@ -790,7 +791,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 存储与寿命：refresh 存系统钥匙串（iOS/macOS Keychain、Android Keystore、Windows DPAPI），access 只存内存；access 10–15 分钟；refresh/family 30 天绝对过期，轮换不延长绝对到期。
 - 过期 access token 的校验/吊销记录（hash 或 jti）在服务端保留 **24 小时（86,400 秒）**，从 `accessExpiresAt` 起算，仅供幂等拒绝与排障；**无论保留期是否已过、记录是否存在，过期或未知 access token 一律 401**，保留期不是安全依赖。
 - 吊销触发：登出、改密码、自毁擦除、账号删除、新设备登录；生物识别失效不吊销。`device_id` 只用于观测/日志，不做安全授权（见 2.1.5）。
-- WS 鉴权过期：允许短暂重连宽限；宽限内必须完成 refresh 并重新鉴权，否则断开；过期连接不得继续收消息。
+- WS 鉴权过期：30 秒宽限后关闭 4401；客户端 refresh 后重连并重新 `auth` + `resume`；过期连接不得继续收消息。
 - 威胁模型残余风险：refresh token 被盗 = 攻击者会话可持续到检测/吊销或用户重新登录；短期 access 与轮换只缩短窗口，不消除风险。
 
 #### 2.11.3 G3 账号删除签名与幂等

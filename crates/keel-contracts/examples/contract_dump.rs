@@ -1,4 +1,4 @@
-use keel_contracts::{CONTRACT_VERSION, commands, error::ALL_ERROR_CODES, events, settings};
+use keel_contracts::{CONTRACT_VERSION, commands, error::ALL_ERROR_CODES, events, settings, ws};
 use serde_json::json;
 
 fn main() {
@@ -10,6 +10,8 @@ fn main() {
         "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
         "errorCodes": error_codes,
         "bioInvalidatedCodes": [events::BioInvalidatedCode::KeyInvalidated.as_str()],
+        "wsProtocolVersion": ws::WS_PROTOCOL_VERSION,
+        "wsCloseCodes": ws::WS_CLOSE_CODES,
     });
     println!(
         "{}",

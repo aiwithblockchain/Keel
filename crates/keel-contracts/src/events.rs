@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorCode;
 use crate::media::MediaTaskPhase;
+use crate::messaging::DeliveryStatus;
 use crate::vault::VaultLockReason;
 
 pub const PUSH_WAKE_EVENT: &str = "push-wake";
@@ -12,14 +13,24 @@ pub const APP_LOCKED_EVENT: &str = "app-locked";
 pub const SOFT_LOCKED_EVENT: &str = "soft-locked";
 pub const MEDIA_UPLOAD_PROGRESS_EVENT: &str = "media-upload-progress";
 pub const MEDIA_DOWNLOAD_PROGRESS_EVENT: &str = "media-download-progress";
+pub const MESSAGE_RECEIVED_EVENT: &str = "message-received";
+pub const REQUEST_UPDATED_EVENT: &str = "request-updated";
+pub const RECEIPT_UPDATED_EVENT: &str = "receipt-updated";
+pub const RELATION_UPDATED_EVENT: &str = "relation-updated";
+pub const SESSION_UPDATED_EVENT: &str = "session-updated";
 
-pub const UI_EVENTS: [&str; 6] = [
+pub const UI_EVENTS: [&str; 11] = [
     PUSH_WAKE_EVENT,
     BIO_INVALIDATED_EVENT,
     APP_LOCKED_EVENT,
     SOFT_LOCKED_EVENT,
     MEDIA_UPLOAD_PROGRESS_EVENT,
     MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    MESSAGE_RECEIVED_EVENT,
+    REQUEST_UPDATED_EVENT,
+    RECEIPT_UPDATED_EVENT,
+    RELATION_UPDATED_EVENT,
+    SESSION_UPDATED_EVENT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,4 +128,45 @@ pub struct MediaDownloadProgressPayload {
     pub total_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<crate::error::CommandError>,
+}
+
+/// New message persisted by core; carries identifiers only, never plaintext.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageReceivedPayload {
+    pub message_id: String,
+    pub server_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_count: Option<u32>,
+}
+
+/// Pending request count changed; UI refetches `request_list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestUpdatedPayload {
+    pub pending_count: u32,
+}
+
+/// Delivery receipt for an outgoing message; requestor results also arrive here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptUpdatedPayload {
+    pub message_id: String,
+    pub status: DeliveryStatus,
+}
+
+/// Block list changed; carries a count only, never an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationUpdatedPayload {
+    pub blocked_count: u32,
+}
+
+/// Login state changed (logout, session replaced, token expiry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUpdatedPayload {
+    pub logged_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_expires_at: Option<u64>,
 }
