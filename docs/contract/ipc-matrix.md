@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案、新增 4 条媒体与 1 条导入校验后为 24 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3 删除 3 条图案、新增 4 条媒体、1 条导入校验与 1 条关闭自毁后为 25 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -20,7 +20,7 @@
 > 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 的 v3 提案为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 提案为准。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3 删除 #14–16、新增 4 条媒体与 1 条导入校验后为 24 条）
+## 1. v2 的 22 条命令（v3 删除 #14–16、新增 4 条媒体、1 条导入校验与 1 条关闭自毁后为 25 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -116,6 +116,7 @@
 | ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 仅删服务端时存在异步任务；本地擦除完成后即可回 OB-01 |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
+| ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，壳待接） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
 | ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有（B1 内核已实现） | `{ password }` → `VaultStatus` | |
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
@@ -278,6 +279,12 @@ interface PlatformAdapter {
 |---|---|---|---|---|
 | `vault_validate_mnemonic` | `{ words: string[] }` | `{ reason: "ok" \| "wordCount" \| "wordList" \| "checksum" }` | 已实现（Rust 契约 + core + Android）；iOS/桌面待接 | 只读、无需解锁；core 复用 `Mnemonic::parse`；词数仅 12/15/18/21/24；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.12 |
 
+### 3.12 关闭自毁密码
+
+| 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
+|---|---|---|---|---|
+| `vault_disable_duress` | `{ password }` | `VaultStatus` | Rust 契约 + `keel-session` 已实现；壳待接线 | 只接受正常密码；不动 bio wrap；v3 内追加不升版本，详见 [v3 草案](v3-draft.md) 2.14 |
+
 ## 4. 4 个现有 UI 事件 → 页面状态
 
 > 媒体增量新增 2 个进度事件（`media-upload-progress`、`media-download-progress`），见 [媒体契约增量](media-v3-draft.md) 第 3 节；下表只列 v2 的 4 个事件。
@@ -301,7 +308,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - 本文除 D11 与媒体契约切片外不修改 `crates/keel-contracts` 或 `packages/contracts`；`CONTRACT_VERSION` 为 3。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、24 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、25 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -343,7 +350,7 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | 除媒体契约切片外未改 contracts |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 24 条（v2 为 22 条，D11 删除 3 条、媒体新增 4 条、导入校验新增 1 条） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 25 条（v2 为 22 条，D11 删除 3 条、媒体新增 4 条、导入校验新增 1 条、关闭自毁新增 1 条） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |

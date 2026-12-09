@@ -699,6 +699,19 @@ impl VaultSession {
         }
     }
 
+    /// Disables the duress password. The biometric wrap is left untouched.
+    pub fn disable_duress(&self, password: &str) -> Result<(), CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &mut *slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            Loaded::Ready(vault) => {
+                self.apply_and_persist(vault, |vault| vault.disable_duress(password))
+            }
+        }
+    }
+
     pub fn export_mnemonic(
         &self,
         password: &str,
@@ -1955,6 +1968,127 @@ mod tests {
             vec!["bio-ref".to_string()]
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn disable_duress_turns_off_the_wipe_password() {
+        let dir = TestDir::new("disable-duress");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("enable");
+        assert!(session.status().expect("status").duress_enabled);
+
+        session.disable_duress(PASSWORD).expect("disable");
+        assert!(!session.status().expect("status").duress_enabled);
+
+        session.lock().expect("lock");
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+        session.lock().expect("lock");
+        // The former duress password is now just a wrong password: it must not
+        // wipe the vault or unlock it.
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+        assert!(dir.path().join("keystore.v1").exists());
+
+        // The change is persisted, not only held in the in-memory vault.
+        let restarted = open_session(&dir);
+        assert_eq!(
+            restarted.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            restarted.unlock(PASSWORD).expect("unlock").state,
+            VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn disable_duress_without_duress_is_idempotent() {
+        let dir = TestDir::new("disable-duress-idempotent");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+
+        session.disable_duress(PASSWORD).expect("first disable");
+        session.disable_duress(PASSWORD).expect("second disable");
+        assert!(!session.status().expect("status").duress_enabled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disable_duress_write_failure_rolls_back_and_locks() {
+        let dir = TestDir::new("disable-duress-write-fail");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("enable");
+
+        set_dir_mode(dir.path(), 0o500);
+        let error = session.disable_duress(PASSWORD).unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+
+        // The failed write restores the vault from disk, which leaves it locked.
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        // The persisted file still carries duress.
+        let restarted = open_session(&dir);
+        restarted.unlock(PASSWORD).expect("unlock");
+        assert!(restarted.status().expect("status").duress_enabled);
+    }
+
+    #[test]
+    fn disable_duress_requires_the_normal_password() {
+        let dir = TestDir::new("disable-duress-wrong");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("enable");
+
+        assert_eq!(
+            session.disable_duress("wrong password").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.disable_duress(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(session.status().expect("status").duress_enabled);
+    }
+
+    #[test]
+    fn disable_duress_rejects_an_uninitialized_vault() {
+        let dir = TestDir::new("disable-duress-absent");
+        let session = open_session(&dir);
+        assert_eq!(
+            session.disable_duress(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized
+        );
+    }
+
+    #[test]
+    fn disable_duress_keeps_the_biometric_wrap() {
+        let dir = TestDir::new("disable-duress-bio");
+        let env = StrongRecordingEnv::new(true);
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        vault.set_biometric_blob_for_test("bio-ref", &BIO_BLOB);
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let session = VaultSession::new(FileStore::new(path), env.clone());
+        session.unlock(PASSWORD).expect("unlock");
+        session.disable_duress(PASSWORD).expect("disable");
+
+        assert!(!session.status().expect("status").duress_enabled);
+        assert!(session.biometric_enabled());
+        assert!(env.calls().is_empty());
     }
 
     #[test]

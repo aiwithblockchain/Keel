@@ -13,6 +13,7 @@ pub const VAULT_ENABLE_BIOMETRIC: &str = "vault_enable_biometric";
 pub const VAULT_DISABLE_BIOMETRIC: &str = "vault_disable_biometric";
 pub const VAULT_CHANGE_PASSWORD: &str = "vault_change_password";
 pub const VAULT_ENABLE_DURESS: &str = "vault_enable_duress";
+pub const VAULT_DISABLE_DURESS: &str = "vault_disable_duress";
 pub const VAULT_EXPORT_MNEMONIC: &str = "vault_export_mnemonic";
 pub const VAULT_EXPORT_WALLET_KEY: &str = "vault_export_wallet_key";
 
@@ -27,7 +28,7 @@ pub const MEDIA_DOWNLOAD: &str = "media_download";
 pub const MEDIA_ACK: &str = "media_ack";
 pub const MEDIA_CANCEL: &str = "media_cancel";
 
-pub const COMMANDS: [&str; 24] = [
+pub const COMMANDS: [&str; 25] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -42,6 +43,7 @@ pub const COMMANDS: [&str; 24] = [
     VAULT_DISABLE_BIOMETRIC,
     VAULT_CHANGE_PASSWORD,
     VAULT_ENABLE_DURESS,
+    VAULT_DISABLE_DURESS,
     VAULT_EXPORT_MNEMONIC,
     VAULT_EXPORT_WALLET_KEY,
     PUSH_STATUS,

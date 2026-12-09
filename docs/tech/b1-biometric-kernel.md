@@ -3,7 +3,7 @@
 > 状态：设计定稿。已并入 david 评审（2 项阻断、11 项应修、建议项）。
 > 实现与验收：内核（`keel-core` / `keel-session` / contracts）已完成；Android 壳已接线，2026-12-08 真机 R3CRB0JSJPZ 验收通过；iOS 壳已接线（74ae51b），编译门禁通过，2026-12-09 真机 00008150-001C59A12EA3C01C 验收通过（提交 9077d20）。
 > 实现顺序：keel-core → keel-session → contracts/文档。每完成一个写入范围报项目经理。
-> 契约不变：命令 24 条、事件 6 个、错误码 20 个、`CONTRACT_VERSION` 保持 3；唯一新增字段 `VaultStatus.biometricEnabled`。
+> 契约不变：命令 24 条、事件 6 个、错误码 20 个、`CONTRACT_VERSION` 保持 3；唯一新增字段 `VaultStatus.biometricEnabled`。（2026-12-09 追加关闭自毁命令后为 25 条，与 B1 切片无关）
 
 ## 0. 范围
 
@@ -277,7 +277,7 @@ marker 只含固定字符串，放在 keystore 同目录。
 
 - `VaultStatus` / `VaultSnapshot` 增 `biometric_enabled: bool`；Rust `#[serde(default)]`，TS `biometricEnabled?: boolean`（缺失按 false）。
 - 语义：**文件里有 bio wrap**，不是「当前可用」；可用性仍看 `biometric` / `strongBiometric`。
-- 不挪用 `hasPattern`。不升 `CONTRACT_VERSION`；`contract_version_is_current` 与 24/6/20 计数断言不改，只改 `vault_status_uses_camel_case` / `core_init_response_uses_camel_case` 的精确 JSON。
+- 不挪用 `hasPattern`。不升 `CONTRACT_VERSION`；`contract_version_is_current` 与 24/6/20 计数断言不改，只改 `vault_status_uses_camel_case` / `core_init_response_uses_camel_case` 的精确 JSON。（2026-12-09 追加关闭自毁命令后命令数为 25，与 B1 切片无关）
 
 ## 6. 测试清单
 
