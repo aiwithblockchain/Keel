@@ -1,7 +1,10 @@
+mod clipboard;
 mod clock;
 mod commands;
 mod core;
 mod error;
+mod permissions;
+mod safe_area;
 mod screen_guard;
 mod session_env;
 mod storage;
@@ -34,7 +37,33 @@ pub fn run() {
                 std::sync::Arc::new(move || state.is_previewing())
             });
             app.manage(state);
+            // First paint can happen before the scene/window hooks fire, so
+            // the inset is also pushed on a fixed timer.
+            safe_area::start(app.handle().clone());
             Ok(())
+        })
+        // The shared layout pads with env(safe-area-inset-bottom), which is 0
+        // in this WKWebView; inject the real inset once the page exists, when
+        // the window becomes key (scene activation) and on every layout change
+        // (rotation/resize).
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                if let Some(window) = webview.app_handle().get_webview_window(webview.label()) {
+                    safe_area::apply(&window);
+                }
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    | tauri::WindowEvent::Focused(true)
+            ) {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    safe_area::apply(&webview);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::core_init,
@@ -54,6 +83,10 @@ pub fn run() {
             commands::vault_enable_biometric,
             commands::vault_disable_biometric,
             commands::vault_unlock_biometric,
+            commands::permission_get,
+            commands::permission_request,
+            commands::open_app_settings,
+            commands::clipboard_read_text,
         ]);
 
     builder

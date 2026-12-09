@@ -1,0 +1,282 @@
+//! System permission center (P0).
+//!
+//! Permission checks are platform capabilities, not core commands: the shell
+//! registers them, but they never enter the frozen contract command table.
+//! `get_permission` only reads OS state and never prompts; `request_permission`
+//! is the only call that can show a system dialog.
+//!
+//! The commands return a flat `(kind, status, supported, canRequest)` tuple,
+//! matching the Android shell; the TS adapter rebuilds the contract object.
+
+use keel_platform::BioStatus;
+
+const NOT_DETERMINED: &str = "notDetermined";
+const GRANTED: &str = "granted";
+const DENIED: &str = "denied";
+const RESTRICTED: &str = "restricted";
+const UNKNOWN: &str = "unknown";
+
+/// Contract-shaped permission state, kept free of serde like the Android
+/// shell: it crosses the bridge as a tuple.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionState {
+    pub kind: String,
+    pub status: &'static str,
+    pub supported: bool,
+    pub can_request: bool,
+}
+
+impl PermissionState {
+    pub fn into_tuple(self) -> (String, String, bool, bool) {
+        (
+            self.kind,
+            self.status.to_owned(),
+            self.supported,
+            self.can_request,
+        )
+    }
+}
+
+fn state(kind: &str, status: &'static str, supported: bool, can_request: bool) -> PermissionState {
+    PermissionState {
+        kind: kind.to_owned(),
+        status,
+        supported,
+        can_request,
+    }
+}
+
+fn unsupported(kind: &str) -> PermissionState {
+    state(kind, UNKNOWN, false, false)
+}
+
+/// Reads OS permission state. Never prompts.
+pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
+    match kind {
+        "notifications" => notification_state(imp::notification_status()),
+        "faceId" => face_id_state(biometric),
+        // iOS exposes the cellular-data choice only in Settings; there is no
+        // API to read it, so the row is informational.
+        "cellularData" => state(kind, UNKNOWN, true, false),
+        // Not part of the first iOS batch; the UI hides unsupported rows.
+        _ => unsupported(kind),
+    }
+}
+
+/// Asks the OS. Only notifications can prompt; `faceId` is settings-managed
+/// and never requested here.
+pub fn request_permission(kind: &str, biometric: BioStatus) -> PermissionState {
+    if kind == "notifications" {
+        imp::request_notifications();
+    }
+    get_permission(kind, biometric)
+}
+
+/// Opens the app's page in Settings. The first batch has no per-permission
+/// deep link on iOS, so both targets land on the app settings page, which
+/// lists Notifications; callers re-read state on resume.
+pub fn open_settings(_target: Option<&str>) -> bool {
+    imp::open_settings()
+}
+
+fn notification_state(raw: Option<isize>) -> PermissionState {
+    // UNAuthorizationStatus: 0 notDetermined, 1 denied, 2 authorized,
+    // 3 provisional (quiet delivery), 4 ephemeral (App Clips). Provisional and
+    // ephemeral both grant delivery, so they map to granted; `limited` belongs
+    // to partial photo access, not notifications.
+    let status = match raw {
+        Some(0) => NOT_DETERMINED,
+        Some(1) => DENIED,
+        Some(2) => GRANTED,
+        Some(3) => GRANTED,
+        Some(4) => GRANTED,
+        _ => UNKNOWN,
+    };
+    state("notifications", status, true, status == NOT_DETERMINED)
+}
+
+fn face_id_state(biometric: BioStatus) -> PermissionState {
+    // Face ID has no per-app prompt; enrollment is managed in Settings, so the
+    // row is read-only. Not enrolled is "system not set up", not an app-level
+    // denial, and unsupported/passcode-not-set is a policy restriction.
+    match biometric {
+        BioStatus::Available { .. } => state("faceId", GRANTED, true, false),
+        BioStatus::NotEnrolled => state("faceId", NOT_DETERMINED, true, false),
+        _ => state("faceId", RESTRICTED, true, false),
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod imp {
+    use std::ptr::NonNull;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2::MainThreadMarker;
+    use objc2_foundation::{NSOperationQueue, NSURL};
+    use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
+    };
+
+    const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The authorization prompt waits for the user, so the request may take a
+    /// long time; the command runs on a blocking worker, never the UI thread.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+    pub(super) fn notification_status() -> Option<isize> {
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: the completion handler receives a live settings object
+            // for the duration of the call.
+            let status = unsafe { settings.as_ref().authorizationStatus() }.0;
+            let _ = tx.send(status);
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&block);
+        rx.recv_timeout(STATUS_TIMEOUT).ok()
+    }
+
+    pub(super) fn request_notifications() {
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(
+            move |granted: Bool, _error: *mut objc2_foundation::NSError| {
+                let _ = tx.send(granted.as_bool());
+            },
+        );
+        let options = UNAuthorizationOptions::Alert
+            | UNAuthorizationOptions::Badge
+            | UNAuthorizationOptions::Sound;
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(options, &block);
+        // The caller re-reads the settings; waiting here only keeps the
+        // command from returning while the prompt is still on screen.
+        let _ = rx.recv_timeout(REQUEST_TIMEOUT);
+    }
+
+    pub(super) fn open_settings() -> bool {
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(move || {
+            let _ = tx.send(open_on_main());
+        });
+        // SAFETY: only the main queue may touch UIKit; the block owns its
+        // channel sender and borrows nothing else.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+    }
+
+    #[allow(deprecated)] // openURL: is the one-call synchronous API.
+    fn open_on_main() -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let app = UIApplication::sharedApplication(mtm);
+        // SAFETY: the settings URL is an immutable framework static.
+        let raw = unsafe { UIApplicationOpenSettingsURLString };
+        let Some(url) = NSURL::URLWithString(raw) else {
+            return false;
+        };
+        app.openURL(&url)
+    }
+}
+
+/// Host builds run the shell's unit tests only; no OS permission APIs exist.
+#[cfg(not(target_os = "ios"))]
+mod imp {
+    pub(super) fn notification_status() -> Option<isize> {
+        None
+    }
+
+    pub(super) fn request_notifications() {}
+
+    pub(super) fn open_settings() -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_kinds_are_unsupported_rows() {
+        for kind in ["camera", "photos", "microphone", "mystery"] {
+            assert_eq!(
+                get_permission(kind, BioStatus::Unsupported),
+                PermissionState {
+                    kind: kind.to_owned(),
+                    status: UNKNOWN,
+                    supported: false,
+                    can_request: false,
+                },
+                "kind {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn cellular_data_is_informational() {
+        assert_eq!(
+            get_permission("cellularData", BioStatus::Unsupported),
+            PermissionState {
+                kind: "cellularData".to_owned(),
+                status: UNKNOWN,
+                supported: true,
+                can_request: false,
+            }
+        );
+    }
+
+    #[test]
+    fn notification_status_mapping() {
+        let cases = [
+            (0, NOT_DETERMINED, true),
+            (1, DENIED, false),
+            (2, GRANTED, false),
+            (3, GRANTED, false),
+            (4, GRANTED, false),
+        ];
+        for (raw, status, can_request) in cases {
+            let mapped = notification_state(Some(raw));
+            assert_eq!(mapped.status, status, "raw {raw}");
+            assert!(mapped.supported);
+            assert_eq!(mapped.can_request, can_request, "raw {raw}");
+        }
+        let failed = notification_state(None);
+        assert_eq!(failed.status, UNKNOWN);
+        assert!(!failed.can_request);
+    }
+
+    #[test]
+    fn face_id_status_mapping() {
+        assert_eq!(
+            face_id_state(BioStatus::Available { strong: true }).status,
+            GRANTED
+        );
+        // Not enrolled is the system's setup state, not an app-level denial.
+        assert_eq!(face_id_state(BioStatus::NotEnrolled).status, NOT_DETERMINED);
+        assert_eq!(face_id_state(BioStatus::Unsupported).status, RESTRICTED);
+        for status in [
+            face_id_state(BioStatus::Available { strong: false }),
+            face_id_state(BioStatus::NotEnrolled),
+            face_id_state(BioStatus::Unsupported),
+        ] {
+            assert!(status.supported);
+            assert!(!status.can_request);
+        }
+    }
+
+    #[test]
+    fn requests_never_prompt_for_face_id() {
+        assert_eq!(
+            request_permission("faceId", BioStatus::Available { strong: true }).status,
+            GRANTED
+        );
+        assert_eq!(
+            request_permission("camera", BioStatus::Unsupported).status,
+            UNKNOWN
+        );
+    }
+}

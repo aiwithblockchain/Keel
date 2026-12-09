@@ -9,6 +9,7 @@ use keel_contracts::vault::{
 use tauri::State;
 
 use crate::core::CoreState;
+use crate::permissions;
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn core_init(
@@ -139,4 +140,52 @@ pub async fn vault_unlock_biometric(
     state: State<'_, CoreState>,
 ) -> Result<VaultStatus, CommandError> {
     state.unlock_biometric().await
+}
+
+/// Reads OS permission state without prompting. Returns a flat tuple matching
+/// the Android shell; the TS adapter rebuilds the contract object.
+#[tauri::command]
+pub async fn permission_get(
+    state: State<'_, CoreState>,
+    kind: String,
+) -> Result<(String, String, bool, bool), CommandError> {
+    let biometric = state.permission_biometric();
+    tauri::async_runtime::spawn_blocking(move || {
+        permissions::get_permission(&kind, biometric).into_tuple()
+    })
+    .await
+    .map_err(|_| crate::error::internal())
+}
+
+/// Prompts for the kinds that can ask (notifications only); every other kind
+/// returns its read-only state.
+#[tauri::command]
+pub async fn permission_request(
+    state: State<'_, CoreState>,
+    kind: String,
+) -> Result<(String, String, bool, bool), CommandError> {
+    let biometric = state.permission_biometric();
+    tauri::async_runtime::spawn_blocking(move || {
+        permissions::request_permission(&kind, biometric).into_tuple()
+    })
+    .await
+    .map_err(|_| crate::error::internal())
+}
+
+/// Opens the app's page in system Settings. `true` means the page opened, not
+/// that the permission changed.
+#[tauri::command]
+pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || permissions::open_settings(target.as_deref()))
+        .await
+        .map_err(|_| crate::error::internal())
+}
+
+/// Reads the system clipboard for the import screen's Paste button. The UI
+/// calls this only on an explicit click; null means "nothing usable".
+#[tauri::command]
+pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::clipboard::read_clipboard_text)
+        .await
+        .map_err(|_| crate::error::internal())
 }

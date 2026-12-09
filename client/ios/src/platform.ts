@@ -1,33 +1,87 @@
+import { invoke } from "@tauri-apps/api/core";
 import type {
   AppState,
   NotificationPermission,
+  PermissionKind,
+  PermissionState,
   PlatformAdapter,
   SafeAreaInsets,
 } from "@keel/contracts";
 
-function readNotificationPermission(): NotificationPermission {
-  if (typeof Notification === "undefined") {
-    return "undetermined";
-  }
-  switch (Notification.permission) {
+const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+// The shell returns a flat [kind, status, supported, canRequest] tuple, like
+// the Android shell (no serde on the Rust side); rebuild the contract object
+// here. Unknown/unsupported kinds are hidden by the UI.
+function permissionState(
+  stateKind: string,
+  status: string,
+  supported: boolean,
+  canRequest: boolean,
+): PermissionState {
+  return {
+    kind: stateKind as PermissionState["kind"],
+    status: status as PermissionState["status"],
+    supported,
+    canRequest,
+  };
+}
+
+const permissionFallback = (kind: PermissionKind): PermissionState => ({
+  kind,
+  status: "unknown",
+  supported: false,
+  canRequest: false,
+});
+
+/** Maps the permission-center status onto the push contract's three states. */
+function toNotificationPermission(
+  state: PermissionState,
+): NotificationPermission {
+  switch (state.status) {
     case "granted":
+    case "limited":
       return "granted";
     case "denied":
+    case "restricted":
       return "denied";
     default:
       return "undetermined";
   }
 }
 
-const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+async function fetchPermission(
+  kind: PermissionKind,
+): Promise<PermissionState> {
+  try {
+    const [stateKind, status, supported, canRequest] = await invoke<
+      [string, string, boolean, boolean]
+    >("permission_get", { kind });
+    return permissionState(stateKind, status, supported, canRequest);
+  } catch {
+    return permissionFallback(kind);
+  }
+}
+
+async function requestPermissionState(
+  kind: PermissionKind,
+): Promise<PermissionState> {
+  try {
+    const [stateKind, status, supported, canRequest] = await invoke<
+      [string, string, boolean, boolean]
+    >("permission_request", { kind });
+    return permissionState(stateKind, status, supported, canRequest);
+  } catch {
+    return permissionFallback(kind);
+  }
+}
 
 /**
  * iOS shell platform adapter.
  *
- * Mirrors the Android shell minus the back button (iOS has none). Push
- * permission and system permission prompts are bridged by the core later;
- * until then this reports the WebView's own state and treats deep links as not
- * wired.
+ * Mirrors the Android shell minus the back button (iOS has none). Notification
+ * permission and the permission center read the same native source (the shell
+ * commands); deep links are still not wired.
  */
 export function createIosPlatform(): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
@@ -48,16 +102,39 @@ export function createIosPlatform(): PlatformAdapter {
   return {
     kind: "ios",
     async getNotificationPermission() {
-      return readNotificationPermission();
+      // Same native source as the permission center: WKWebView has no
+      // Notification API, so its own state would always read undetermined.
+      return toNotificationPermission(await fetchPermission("notifications"));
     },
     async requestNotificationPermission() {
-      if (typeof Notification === "undefined") {
-        return readNotificationPermission();
-      }
+      return toNotificationPermission(
+        await requestPermissionState("notifications"),
+      );
+    },
+    async getPermission(kind) {
+      return fetchPermission(kind);
+    },
+    async requestPermission(kind) {
+      return requestPermissionState(kind);
+    },
+    async openAppSettings(target) {
       try {
-        return (await Notification.requestPermission()) as NotificationPermission;
+        return await invoke<boolean>("open_app_settings", {
+          target: target ?? null,
+        });
       } catch {
-        return readNotificationPermission();
+        return false;
+      }
+    },
+    async readClipboardText() {
+      // Called only from the import screen's Paste button. iOS 16+ may raise
+      // the system "Allow Paste" prompt on the first read; the UI treats a
+      // null return as "nothing usable".
+      try {
+        const text = await invoke<string | null>("clipboard_read_text");
+        return typeof text === "string" ? text : null;
+      } catch {
+        return null;
       }
     },
     getAppState() {

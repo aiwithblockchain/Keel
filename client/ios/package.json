@@ -11,7 +11,8 @@
     "tauri": "tauri",
     "tauri:ios:debug": "tauri ios build --debug --target aarch64-sim --config src-tauri/tauri.debug.conf.json",
     "tauri:ios:debug:device": "tauri ios build --debug --config src-tauri/tauri.debug.conf.json",
-    "tauri:ios:run": "bash scripts/ios-run.sh"
+    "tauri:ios:run": "bash scripts/ios-run.sh",
+    "typecheck": "npx --no-install tsc --noEmit"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

@@ -18,7 +18,7 @@ use keel_contracts::vault::{
 #[cfg(not(test))]
 use keel_contracts::vault::BiometricAvailability;
 use keel_platform::{
-    evaluate_lock, BioBlob, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
+    evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
     PlatformError, PlatformErrorCode, DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS,
 };
 use keel_platform_ios::{should_cleanup, IosPlatform, BIOMETRIC_KEYCHAIN_ACCOUNT};
@@ -253,6 +253,12 @@ impl CoreState {
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub fn sample_clock(&self) -> Option<u64> {
         self.inner.sample_clock()
+    }
+
+    /// Read-only biometric availability for the permission center.
+    /// `canEvaluatePolicy` never prompts.
+    pub fn permission_biometric(&self) -> BioStatus {
+        self.inner.platform.status()
     }
 
     /// Builds the lifecycle fan-in driven by Tauri's suspend/resume events.
@@ -1584,7 +1590,11 @@ mod tests {
             })
             .expect("enable duress");
 
-        let error = inner.session().expect("session").unlock(DURESS).unwrap_err();
+        let error = inner
+            .session()
+            .expect("session")
+            .unlock(DURESS)
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert_eq!(
             inner.vault_status().expect("status").state,

@@ -94,28 +94,15 @@ final class KeelDuressTests: XCTestCase {
         XCTFail("field did not take keyboard focus\n\(app.debugDescription)")
     }
 
-    private func importField() -> XCUIElement {
-        let area = app.textViews.firstMatch
-        if area.waitForExistence(timeout: 5) {
-            return area
-        }
-        let line = app.textFields.firstMatch
-        if line.waitForExistence(timeout: 5) {
-            return line
-        }
-        XCTFail("recovery phrase field missing\n\(app.debugDescription)")
-        return area
-    }
-
-    /// Imports the fixed vector and stops on Home unlocked.
+    /// Imports the fixed vector through the in-app BIP-39 keyboard.
     private func completeOnboardingByImport() {
         tap("Import recovery phrase")
         let agree = app.buttons["Agree and continue"]
         if agree.waitForExistence(timeout: 5) {
             agree.tap()
         }
-        typeText(importField(), vector)
-        dismissKeyboard()
+        app.enterMnemonicPhrase(vector.split(separator: " ").map(String.init))
+        waitForStaticText("12 words", timeout: 15)
         tap("Continue")
 
         waitForStaticText("Set a local password", timeout: 15)
