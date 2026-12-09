@@ -372,7 +372,7 @@ interface PlatformAdapter {
 
 | 命令 | 入参 | 备注 |
 |---|---|---|
-| `network_enable` | `{}` | P0 网络门；返回 `{ enabled }` |
+| `network_enable` | `{}` | P0 网络门；返回 `{ enabled }`（未解锁/引导态返回 `false` 且门保持关闭；keystore 读取/解析或存储故障返回 `INTERNAL`，文件超限返回 `INVALID_INPUT`） |
 | `session_status` / `session_login` / `session_logout` | `{}` / `{ challengeId, signature }` / `{}` | 登录态；token 不进 UI |
 | `conversation_list` | `{}` | 含未读、最后消息摘要、关系状态 |
 | `message_list` | `{ address, beforeSeq?, limit }` | 按地址分页 |

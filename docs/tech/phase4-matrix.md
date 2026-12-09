@@ -14,7 +14,7 @@
 | 解锁 | 01（冷启动密码）、11/12（生物识别）、15（duress 口令失败）、16/17（改密前后） | Flow 测试（密码锁定/解锁）、Settings 测试（改密后旧密码失败/新密码成功）；B1 文档记录真机 Face ID 解锁/取消/回落密码（2026-12-09 起不再补测） | Face ID 部分推迟验收；密码链路已覆盖 |
 | 锁定（手动） | 06（`vault_lock`→LockScreen）、01 | Flow 测试 “Lock now” | 无 |
 | 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | B1 文档真机记录；run10 S1 软锁+Face ID 通过（参考） | 推迟：依赖 Face ID，不纳入本轮 |
-| 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令 |
+| 硬锁 | 04（1h `app-locked{timeout}`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无 E2E；无 debug 时钟命令（iOS 硬锁 E2E 等 S4 调试时钟落地后承接） |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
 | duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | 证据边界：iOS 无 status/keystore 直断，靠界面推断 |
 | 语言 | 17 同时接受 en/zh 文案，但未切系统语言（设备原 locale 为 zh-Hans-CN） | 无（测试固定英文标签） | 双端均无语言切换验收；口径为「中文原值 → 临时 en-US → 恢复中文」三向对照 |
@@ -33,7 +33,7 @@
 1. ~~**iOS 导入流程 UI 测试**~~ 已完成（42ef33e）——补「导入」。
 2. ~~**iOS duress 擦除 E2E**~~ 已完成（c9e3efe）——补 duress 擦除；但见下方「duress 擦除后的界面口径」待决项。
 3. ~~**iOS 软锁 E2E**~~ 推迟（2026-12-09 用户拍板：Face ID 为可选项，不纳入 Phase 4；run10 S1 已有参考记录）。
-4. **iOS 硬锁 E2E**（iOS 模拟器；不依赖生物识别；需先给 iOS 壳加 `debug_advance_clock`，属实现前置）——补硬锁。
+4. **iOS 硬锁 E2E**：不现在做；等 S4 调试时钟落地后承接（S4 补 iOS `debug_advance_clock` IPC，见 `docs/tech/messaging-mvp-plan.md` S4 行）。
 5. **语言切换验收**（Android 真机 + iOS 模拟器各一次；不依赖生物识别、不需清库；基线为中文原值，切 en-US 断言英文后恢复中文并比对原值）——补语言。
 6. **iOS 错误码断言加固**（并入 1 的用例：断言横幅对应具体错误码，而非仅文案）——提升错误码粒度。
 

@@ -67,6 +67,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::core_init,
+            commands::network_enable,
             commands::vault_preview_mnemonic,
             commands::vault_cancel_preview,
             commands::vault_validate_mnemonic,

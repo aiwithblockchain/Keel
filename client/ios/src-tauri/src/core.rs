@@ -8,6 +8,7 @@ use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, SOFT_LOCKED_EVENT,
 };
+use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
     VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse,
@@ -274,6 +275,12 @@ impl CoreState {
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub fn lock_now(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
         self.inner.lock_with_reason(reason)
+    }
+
+    /// Opens the P0 network gate. The shared UI calls it once Home is on
+    /// screen; init, onboarding and the locked state never reach the network.
+    pub fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        self.inner.network_enable()
     }
 
     /// Mirrors Android: blocking work runs off the async runtime.
@@ -616,6 +623,10 @@ impl CoreInner {
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
         self.session()?.status()
+    }
+
+    fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        self.session()?.network_enable()
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
@@ -1143,6 +1154,56 @@ mod tests {
     }
 
     #[test]
+    fn network_enable_opens_the_gate_until_the_next_lock() {
+        // P0: init and onboarding never open the gate; only the explicit
+        // command does, and a lock closes it again.
+        let dir = temp_dir("network-gate");
+        let inner = test_core(dir.clone());
+        inner.init("en-US", "0.1.0").expect("init");
+        // Onboarding has no vault: the command reports the gate closed.
+        assert!(
+            !inner
+                .network_enable()
+                .expect("enable on an absent vault")
+                .enabled
+        );
+        assert!(!inner.session().expect("session").network_enabled());
+
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(inner.network_enable().expect("enable").enabled);
+        assert!(inner.session().expect("session").network_enabled());
+        // Idempotent.
+        assert!(inner.network_enable().expect("enable again").enabled);
+
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert!(
+            !inner.session().expect("session").network_enabled(),
+            "a lock must close the gate"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_never_opens_the_network_gate() {
+        // A hard-lock resume closes the gate; it never opens it.
+        let (dir, inner, _clock, _events) = imported_core("network-gate-resume");
+        assert!(inner.network_enable().expect("enable").enabled);
+        inner.apply_resume(DEFAULT_HARD_LOCK_MS);
+        assert!(
+            !inner.session().expect("session").network_enabled(),
+            "a hard-lock resume must close the gate"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn commands_fail_closed_without_storage() {
         let inner = test_core_without_storage();
         assert_eq!(inner.vault_status().unwrap_err().code, ErrorCode::Internal);
@@ -1582,6 +1643,9 @@ mod tests {
 
     #[test]
     fn a_duress_unlock_wipes_the_vault() {
+        // Android acceptance 15: the command reports AUTH_FAILED, the keystore
+        // disappears, the vault reads uninitialized and the normal password no
+        // longer opens it.
         let (dir, inner, _clock, _events) = imported_core("duress-unlock");
         inner
             .enable_duress(VaultEnableDuressRequest {
@@ -1589,6 +1653,8 @@ mod tests {
                 duress_password: DURESS.to_string(),
             })
             .expect("enable duress");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        assert!(keystore.exists(), "the fixture must have a keystore");
 
         let error = inner
             .session()
@@ -1596,10 +1662,23 @@ mod tests {
             .unlock(DURESS)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(!keystore.exists(), "the keystore must be erased");
+        let status = inner.vault_status().expect("status");
         assert_eq!(
-            inner.vault_status().expect("status").state,
+            status.state,
             VaultState::Uninitialized,
             "a duress unlock erases the vault like Android"
+        );
+        assert!(!status.biometric_enabled, "the wipe also clears biometrics");
+        assert_eq!(
+            inner
+                .session()
+                .expect("session")
+                .unlock(PASSWORD)
+                .unwrap_err()
+                .code,
+            ErrorCode::VaultUninitialized,
+            "the normal password must not open a wiped vault"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

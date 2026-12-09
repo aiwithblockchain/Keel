@@ -57,7 +57,7 @@
 
 | # | 命令 | 请求 | 响应 | 状态 |
 |---|---|---|---|---|
-| 1 | `network_enable` | `{}` | `{ enabled }` | 已冻结（P0） |
+| 1 | `network_enable` | `{}` | `{ enabled }` | 内核 + iOS 壳已落地 2026-12-09；Android 已接线，待真机复验 |
 | 2 | `session_status` | `{}` | `SessionStatus` | 已冻结 |
 | 3 | `session_login` | `{ challengeId, signature }` | `SessionStatus` | 已冻结 |
 | 4 | `session_logout` | `{}` | `{ loggedOut }` | 已冻结 |

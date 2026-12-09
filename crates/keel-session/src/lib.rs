@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod network;
 mod store;
 
 use std::fmt;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use keel_contracts::CONTRACT_VERSION;
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
@@ -25,6 +27,7 @@ use keel_contracts::vault::{
 use keel_core::{BiometricUnlockOutcome, KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use zeroize::Zeroizing;
 
+pub use network::NetworkGate;
 pub use store::{FileStore, StoreError};
 
 /// Platform facts the shell supplies for status responses.
@@ -120,6 +123,9 @@ pub struct VaultSession {
     /// finish, disable, and self-heal all take it first (lock order
     /// `bio_ops` -> vault).
     bio_ops: Mutex<()>,
+    /// Default-closed P0 network gate; every lock or duress wipe closes it.
+    /// Shared with the S2 network client through [`Self::network_gate`].
+    network: Arc<NetworkGate>,
     #[cfg(test)]
     biometric_capture_hook: Mutex<Option<BiometricCaptureHook>>,
 }
@@ -136,6 +142,7 @@ impl VaultSession {
             lock_generation: AtomicU64::new(0),
             state_generation: AtomicU64::new(0),
             bio_ops: Mutex::new(()),
+            network: Arc::new(NetworkGate::new()),
             #[cfg(test)]
             biometric_capture_hook: Mutex::new(None),
         }
@@ -155,6 +162,43 @@ impl VaultSession {
             vault: self.status()?,
             push: self.env.push_state(),
         })
+    }
+
+    /// Opens the P0 network gate. The shared UI calls this on every Home
+    /// render, after the vault is unlocked; the call is idempotent.
+    ///
+    /// Fail-closed: while the vault is not unlocked the gate stays shut and
+    /// the response reports `enabled: false`, so onboarding or a locked state
+    /// can never open the network whatever the caller does. Kernel-side locks
+    /// and duress wipes close it; only this call reopens it.
+    ///
+    /// The unlock check and the store share one vault critical section: the
+    /// lock and duress paths close the gate while holding the same lock, so an
+    /// enable racing them can never reopen a locked or erased vault.
+    pub fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        let mut slot = self.lock_vault();
+        if let Err(error) = self.ensure_loaded(&mut slot) {
+            // A vault read failure must not leave a previously open gate on.
+            self.network.disable();
+            return Err(error);
+        }
+        if !matches!(&*slot, Loaded::Ready(vault) if !vault.is_locked()) {
+            // Keep `{enabled:false}` truthful: a refused enable also closes
+            // any stale open state.
+            self.network.disable();
+            return Ok(NetworkEnableResponse { enabled: false });
+        }
+        Ok(self.network.enable())
+    }
+
+    pub fn network_enabled(&self) -> bool {
+        self.network.is_enabled()
+    }
+
+    /// Hands the S2 HTTP/WS client the same gate the commands use, so push
+    /// registration and messaging requests share one source of truth.
+    pub fn network_gate(&self) -> Arc<NetworkGate> {
+        Arc::clone(&self.network)
     }
 
     pub fn status(&self) -> Result<VaultStatus, CommandError> {
@@ -302,6 +346,10 @@ impl VaultSession {
             UnlockOutcome::Duress => {
                 let removed_bio = {
                     let mut slot = self.lock_vault();
+                    // Same critical section as `network_enable`: the vault is
+                    // erased below, so the gate must be closed before the lock
+                    // is released.
+                    self.network.disable();
                     let removed = match &mut *slot {
                         Loaded::Ready(vault) => vault.take_biometric_blob(),
                         _ => None,
@@ -324,6 +372,8 @@ impl VaultSession {
     /// Destroys the remaining duress credentials and fails closed if either
     /// survives. Both are attempted regardless of the other's result.
     fn consume_duress_wipe(&self, removed_bio: Option<String>) -> Result<(), CommandError> {
+        // A wipe ends the session: no later request may leave the device.
+        self.network.disable();
         // Persist the fail-closed marker before anything is removed: a restart
         // must see an uninitialized vault even if the file deletion fails.
         let marked = self.store.mark_wipe_pending().is_ok();
@@ -351,6 +401,9 @@ impl VaultSession {
     /// unlocked beforehand. Shells use the flag to decide whether to emit the
     /// app-locked event without racing a separate [`status`](Self::status) call.
     pub fn lock_with_transition(&self) -> Result<(VaultStatus, bool), CommandError> {
+        // A locked app must not keep sending: close the gate before any vault
+        // work so an in-flight S2 request is refused from here on.
+        self.network.disable();
         let (snapshot, was_unlocked) = {
             // Serialize with create-state commit/import so a lock cannot slip
             // between copying the preview entropy and installing the unlocked
@@ -360,11 +413,19 @@ impl VaultSession {
             // the lock; drop it before touching the vault.
             *self.lock_preview() = None;
             let mut slot = self.lock_vault();
+            // Close again while holding the same lock `network_enable` takes:
+            // an enable that already passed its unlock check cannot store
+            // `true` after this point, so a lock never leaves the gate open.
+            self.network.disable();
             self.ensure_loaded(&mut slot)?;
             let was_unlocked = matches!(&*slot, Loaded::Ready(vault) if !vault.is_locked());
             if let Loaded::Ready(vault) = &mut *slot {
                 vault.lock();
             }
+            // Close once more after the vault transition, still holding the
+            // vault lock: a concurrent `network_enable` that passed its
+            // unlock check can never store `true` past this point.
+            self.network.disable();
             let result = (self.snapshot_from(&slot), was_unlocked);
             // Still holding bootstrap: an import queued across this lock sees
             // the advanced generation when it finally acquires the mutex.
@@ -782,11 +843,16 @@ impl VaultSession {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(error) => {
                 *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+                // The restored vault is locked; the gate must follow it. A
+                // failed `from_bytes` keeps the mutated vault in memory, whose
+                // unlocked state is consistent with an open gate.
+                self.network.disable();
                 return Err(map_keystore(error));
             }
         };
         if self.store.replace(&bytes).is_err() {
             *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+            self.network.disable();
             return Err(internal());
         }
         self.state_generation.fetch_add(1, Ordering::SeqCst);
@@ -1107,6 +1173,115 @@ mod tests {
         assert_eq!(response.vault.biometric, BiometricAvailability::Unsupported);
         assert!(!response.vault.has_pattern);
         assert!(session.core_init("", "0.1.0").is_err());
+    }
+
+    #[test]
+    fn network_gate_starts_closed_and_opens_only_on_request() {
+        let dir = TestDir::new("network-gate");
+        let session = open_session(&dir);
+        assert!(!session.network_enabled(), "a fresh process starts offline");
+        assert_eq!(
+            session.network_gate().require_enabled().unwrap_err().code,
+            ErrorCode::Network
+        );
+
+        // Onboarding has no vault yet: the command must not open the gate.
+        let response = session.network_enable().expect("enable on empty vault");
+        assert!(!response.enabled, "no vault means no network");
+
+        import_words(&session, "gatepass1");
+        let response = session.network_enable().expect("enable");
+        assert!(response.enabled);
+        assert!(session.network_enabled());
+        assert!(session.network_gate().require_enabled().is_ok());
+        // The gate handed to the network client is the same one.
+        assert!(session.network_gate().is_enabled());
+
+        // A locked vault refuses to open the gate, fail-closed.
+        session.lock().expect("lock");
+        let response = session.network_enable().expect("enable while locked");
+        assert!(!response.enabled, "a locked vault must stay offline");
+        assert!(!session.network_enabled());
+    }
+
+    #[test]
+    fn lock_closes_the_network_gate() {
+        let dir = TestDir::new("network-gate-lock");
+        let session = open_session(&dir);
+        import_words(&session, "lockpass1");
+        assert!(session.network_enable().expect("enable").enabled);
+
+        session.lock().expect("lock");
+        assert!(
+            !session.network_enabled(),
+            "a lock must stop outbound traffic"
+        );
+        assert_eq!(
+            session.network_gate().require_enabled().unwrap_err().code,
+            ErrorCode::Network
+        );
+    }
+
+    #[test]
+    fn duress_wipe_closes_the_network_gate() {
+        let dir = TestDir::new("network-gate-duress");
+        let session = open_session(&dir);
+        import_words(&session, "duresspass1");
+        session
+            .enable_duress("duresspass1", "duresspass2")
+            .expect("enable duress");
+        assert!(session.network_enable().expect("enable").enabled);
+
+        assert_eq!(
+            session.unlock("duresspass2").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(
+            !session.network_enabled(),
+            "a duress wipe must stop all traffic"
+        );
+    }
+
+    #[test]
+    fn a_lock_never_loses_to_a_concurrent_enable() {
+        use std::sync::atomic::AtomicBool;
+
+        const ROUNDS: usize = 8;
+
+        for round in 0..ROUNDS {
+            let dir = TestDir::new(&format!("network-race-{round}"));
+            let session = Arc::new(open_session(&dir));
+            import_words(&session, "racepass1");
+            assert!(session.network_enable().expect("enable").enabled);
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let enabler = {
+                let session = Arc::clone(&session);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        // Before the lock this may legally open the gate; from
+                        // the first lock on the vault is locked, so every call
+                        // must be refused. Yield each pass: without it the
+                        // tight loop starves the lock thread's mutex wait and
+                        // the case takes minutes instead of seconds.
+                        let _ = session.network_enable();
+                        std::thread::yield_now();
+                    }
+                })
+            };
+
+            session.lock_with_transition().expect("lock");
+            stop.store(true, Ordering::Relaxed);
+            enabler.join().expect("enabler");
+
+            // A lock that returned must have closed the gate: no enable that
+            // observed `unlocked` may store `true` after it.
+            assert!(
+                !session.network_enabled(),
+                "round {round}: a lock lost to a concurrent enable"
+            );
+        }
     }
 
     #[test]
@@ -2029,6 +2204,7 @@ mod tests {
         let session = open_session(&dir);
         import_words(&session, PASSWORD);
         session.enable_duress(PASSWORD, DURESS).expect("enable");
+        assert!(session.network_enable().expect("enable network").enabled);
 
         set_dir_mode(dir.path(), 0o500);
         let error = session.disable_duress(PASSWORD).unwrap_err();
@@ -2037,6 +2213,12 @@ mod tests {
         // The failed write restores the vault from disk, which leaves it locked.
         assert_eq!(error.code, ErrorCode::Internal);
         assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        // A restored locked vault must also close the gate: no traffic may
+        // keep flowing under a lock the UI never saw.
+        assert!(
+            !session.network_enabled(),
+            "a rollback to a locked vault must close the gate"
+        );
         // The persisted file still carries duress.
         let restarted = open_session(&dir);
         restarted.unlock(PASSWORD).expect("unlock");

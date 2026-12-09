@@ -177,7 +177,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 
 | 命令 | 入参 | 响应（S0a 约定） |
 |---|---|---|
-| `network_enable` | `{}` | `{ enabled: boolean }` |
+| `network_enable` | `{}` | `{ enabled: boolean }`（未解锁/引导态返回 `enabled:false` 且门保持关闭；keystore 读取/解析或存储故障返回 `INTERNAL`，文件超限返回 `INVALID_INPUT`） |
 | `session_status` | `{}` | `SessionStatus`（含地址、登录态、token 过期时间，不含 token） |
 | `session_login` | `{ challengeId, signature }` | `SessionStatus` |
 | `session_logout` | `{}` | `{ loggedOut: boolean }` |

@@ -1,5 +1,6 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
+use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -18,6 +19,18 @@ pub async fn core_init(
     app_version: String,
 ) -> Result<CoreInitResponse, CommandError> {
     state.init(locale, app_version).await
+}
+
+#[tauri::command]
+pub async fn network_enable(
+    state: State<'_, CoreState>,
+) -> Result<NetworkEnableResponse, CommandError> {
+    // The gate check takes the vault lock (keystore load on a cold call), so
+    // keep it off the async runtime like the other blocking commands.
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.network_enable())
+        .await
+        .map_err(|_| crate::error::internal())?
 }
 
 #[tauri::command]

@@ -4,6 +4,7 @@ import type {
   CoreInitRequest,
   CoreInitResponse,
   MnemonicPreviewResponse,
+  NetworkEnableResponse,
   PasswordRequest,
   UiEventName,
   UiEventPayloads,
@@ -31,6 +32,11 @@ import type { VaultCoreClient } from "@keel/ui";
  */
 export interface IosCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
+  /**
+   * Opens the P0 network gate. The shared UI calls it once Home is on screen;
+   * nothing before that (init, onboarding, locked) may reach the network.
+   */
+  networkEnable(): Promise<void>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
@@ -126,6 +132,10 @@ export function createIosCoreClient(): IosCoreClient {
         locale: request.locale,
         appVersion: request.appVersion,
       });
+    },
+
+    async networkEnable(): Promise<void> {
+      await invoke<NetworkEnableResponse>("network_enable");
     },
 
     vaultPreviewMnemonic() {
