@@ -55,6 +55,7 @@
 > 进度（2026-12-10）：S1b 已完成（WS 帧、连接枢纽、发送方回执账本、`/v1/messages/status`；服务端测试 225/225、typecheck 通过；提交 `4194cef`），仅本地提交，未推送。
 > 进度（2026-12-10）：S2 已完成（`keel-core`/`keel-session`；用户本机 `cargo test -p keel-core -p keel-session` 95 + 130 全过；提交 `b439cfb`），仅本地提交，未推送。
 > 进度（2026-12-10）：S3 已完成并通过双身份验收——D1–D6 已提交（`4696d72`/`6a3b06e`/`7777d06`/`d03c060`/`ffdf0ad`/`e3d33c9`），基址校验收口与 `Message.localSeq` 游标（`b6a6ce5`/`adf194d`/`9722923`/`0800b69`）；验收用例 1–9 全过（真机 R3CRB0JSJPZ + 模拟器 keel-api36，构建 sha `ee56c071…`，HEAD `71b64c0`），证据 `/tmp/keel-s3-acceptance/`（final-summary.json + 各用例 JSON/PNG）。验收中修复：服务端 ack 不为未接受首条请求写 delivered（`9706f43`）、内核 `conversation_list` 只返回我方发起或已接受（`1c499d2`）、UI 兜底退役（`d18b24a`）。均仅本地提交，未推送。
+> 进度（2026-12-10）：线上部署完成——生产与预发两条 Custom Domain 已绑定并验证（404+X-Request-Id、WS 101→4408、Let's Encrypt），workers.dev 已关；配置见 `31da9a6`、文档 `d7d7d39`、本地 dev 自动迁移 `26dbd59`，域名以 `server/DEPLOYMENT.md` 为准。S4：iOS 壳 D1–D5a 与 D6（`4fcb4c0`/`ef80380`/`71b64c0`）已提交，模拟器 8 项验收通过（软锁回放并入 S5）；新增两端退出登录与 iOS 剪贴板清除（`aa71ff1`/`aeab3d7`），快速验证两台全过。头像文档定稿（`5fc8ae2`，merge `64432be`）。
 
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
