@@ -65,6 +65,23 @@ impl fmt::Debug for KeyPair {
     }
 }
 
+#[cfg(test)]
+impl KeyPair {
+    /// Builds a pair from raw key material; only fixed-vector tests need this.
+    pub(crate) fn from_secret_bytes(secret: [u8; 32]) -> Result<Self, DeriveError> {
+        use k256::elliptic_curve::sec1::ToEncodedPoint;
+
+        let key = k256::SecretKey::from_slice(&secret).map_err(|_| DeriveError::Derivation)?;
+        let point = key.public_key().to_encoded_point(true);
+        let mut public = [0u8; 33];
+        public.copy_from_slice(point.as_bytes());
+        Ok(Self {
+            secret: Zeroizing::new(secret),
+            public,
+        })
+    }
+}
+
 /// Derives the wallet key at [`WALLET_PATH`].
 pub fn wallet_key(mnemonic: &Mnemonic) -> Result<KeyPair, DeriveError> {
     derive_key(mnemonic, WALLET_PATH)

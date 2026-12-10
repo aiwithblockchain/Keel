@@ -1,0 +1,301 @@
+//! Messaging layer shared by every shell.
+//!
+//! [`MessagingService`] owns the local database, token store, HTTP and WS
+//! transports, login state, and the event sink, and listens to the kernel's
+//! lock hook. Transport types live behind traits so tests never touch the
+//! network.
+//!
+//! Command surface (contract §6, 18 messaging commands): `network_enable`
+//! stays on [`crate::VaultSession`]; the other 17 are methods here:
+//! `session_status`/`session_login`/`session_logout`, `directory_lookup`,
+//! `message_send`/`message_retry`/`message_ack`/`message_list`,
+//! `conversation_list`/`conversation_mark_read`, `sync_pull`,
+//! `request_list`/`request_accept`/`request_reject`, and
+//! `block_add`/`block_remove`/`block_list`.
+//!
+//! Events: the WS supervisor and the session layer emit the five
+//! `MessagingEvent` variants through the registered sink; payloads carry ids,
+//! states, and counts only, never addresses, tokens, or plaintext.
+//!
+//! Lock order: the kernel may fire the hook (which takes the database and
+//! session mutexes) while it holds the vault lock, so command code must never
+//! take the vault lock while holding either one.
+
+pub mod blocks;
+pub mod clock;
+pub mod conversations;
+pub mod db;
+pub mod directory;
+pub mod error;
+pub mod events;
+pub mod http;
+pub mod messages;
+pub mod requests;
+pub mod rows;
+pub mod session;
+pub mod sync;
+pub mod tokens;
+pub mod transport;
+pub mod ws;
+
+#[cfg(test)]
+mod stage_tests;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use keel_contracts::error::{CommandError, ErrorCode};
+
+use crate::{LockSignal, NetworkGate, VaultSession};
+use clock::{Clock, SystemClock};
+use db::MessageDb;
+use events::{MessagingEvent, MessagingEventSink, NoopSink};
+use session::SessionState;
+use tokens::{MemoryTokenStore, RefreshTokenStore};
+use transport::{HttpTransport, ReqwestTransport};
+use ws::conn::{TungsteniteConnector, WsConnector};
+
+pub(crate) fn internal_error() -> CommandError {
+    CommandError::new(ErrorCode::Internal)
+}
+
+pub(crate) fn auth_failed() -> CommandError {
+    CommandError::new(ErrorCode::AuthFailed)
+}
+
+/// Wires the messaging layer to the vault session.
+pub struct MessagingService {
+    vault: Arc<VaultSession>,
+    db: Arc<MessageDb>,
+    clock: Arc<dyn Clock>,
+    tokens: Arc<dyn RefreshTokenStore>,
+    network: Arc<NetworkGate>,
+    http: Arc<dyn HttpTransport>,
+    ws: Arc<dyn WsConnector>,
+    events: Arc<dyn MessagingEventSink>,
+    base_url: String,
+    session: Arc<Mutex<SessionState>>,
+    /// Serializes token refresh across HTTP requests and the WS supervisor.
+    refresh_guard: tokio::sync::Mutex<()>,
+}
+
+impl MessagingService {
+    /// Opens (or creates) the local database at `db_path` and registers the
+    /// lock hook: any kernel lock or duress wipe closes the database, drops the
+    /// refresh token, and forgets the login state.
+    pub fn new(
+        vault: Arc<VaultSession>,
+        db_path: impl Into<PathBuf>,
+        base_url: impl Into<String>,
+    ) -> Result<Self, CommandError> {
+        let transport = ReqwestTransport::new()?;
+        Self::with_transport(vault, db_path, base_url, Arc::new(transport))
+    }
+
+    /// Same as [`new`](Self::new) with an injected transport (tests).
+    pub fn with_transport(
+        vault: Arc<VaultSession>,
+        db_path: impl Into<PathBuf>,
+        base_url: impl Into<String>,
+        http: Arc<dyn HttpTransport>,
+    ) -> Result<Self, CommandError> {
+        let db = Arc::new(MessageDb::open(db_path)?);
+        let tokens: Arc<dyn RefreshTokenStore> = Arc::new(MemoryTokenStore::new());
+        let session = Arc::new(Mutex::new(SessionState::default()));
+
+        let hook_db = Arc::clone(&db);
+        let hook_tokens = Arc::clone(&tokens);
+        let hook_session = Arc::clone(&session);
+        vault.register_lock_hook(Arc::new(move |_signal: LockSignal| {
+            hook_db.close();
+            let _ = hook_tokens.clear();
+            *hook_session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionState::default();
+        }));
+
+        // A service constructed while the vault is still locked/absent must
+        // not keep the message database open.
+        if vault.chat_address().is_err() {
+            db.close();
+        }
+
+        let network = vault.network_gate();
+        Ok(Self {
+            vault,
+            db,
+            clock: Arc::new(SystemClock::new()),
+            tokens,
+            network,
+            http,
+            ws: Arc::new(TungsteniteConnector::new()),
+            events: Arc::new(NoopSink),
+            base_url: base_url.into(),
+            session,
+            refresh_guard: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn vault(&self) -> &Arc<VaultSession> {
+        &self.vault
+    }
+
+    pub fn db(&self) -> &Arc<MessageDb> {
+        &self.db
+    }
+
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    pub fn tokens(&self) -> &Arc<dyn RefreshTokenStore> {
+        &self.tokens
+    }
+
+    pub fn transport(&self) -> &Arc<dyn HttpTransport> {
+        &self.http
+    }
+
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub(crate) fn ws_connector(&self) -> &Arc<dyn WsConnector> {
+        &self.ws
+    }
+
+    /// Replaces the WS connector (tests); the production default is
+    /// tungstenite over rustls.
+    pub fn with_ws_connector(mut self, ws: Arc<dyn WsConnector>) -> Self {
+        self.ws = ws;
+        self
+    }
+
+    /// Registers the platform event emitter (the shell turns these into
+    /// `message-received` etc.). Must not block.
+    pub fn with_event_sink(mut self, sink: Arc<dyn MessagingEventSink>) -> Self {
+        self.events = sink;
+        self
+    }
+
+    pub(crate) fn emit(&self, event: MessagingEvent) {
+        self.events.emit(event);
+    }
+
+    /// Fail-closed gate check shared by every outbound path.
+    pub(crate) fn require_network(&self) -> Result<(), CommandError> {
+        self.network.require_enabled()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use keel_contracts::push::{NotificationPermission, PushState};
+    use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
+    use keel_core::Mnemonic;
+
+    use super::*;
+    use crate::store::FileStore;
+    use crate::{BiometricSnapshot, SessionEnv};
+
+    const PASSWORD: &str = "correct horse battery staple";
+
+    struct Env;
+
+    impl SessionEnv for Env {
+        fn biometric(&self) -> BiometricSnapshot {
+            BiometricSnapshot {
+                availability: BiometricAvailability::Unsupported,
+                strong: false,
+            }
+        }
+
+        fn push_state(&self) -> PushState {
+            PushState {
+                enabled: false,
+                permission: NotificationPermission::Undetermined,
+                token_available: false,
+            }
+        }
+
+        fn delete_biometric(&self, _blob_ref: &str) -> bool {
+            true
+        }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("keel-msg-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn locking_the_vault_closes_the_database_and_drops_tokens() {
+        let dir = TestDir::new("lock-hook");
+        let session = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        session
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+
+        let service = MessagingService::new(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "http://127.0.0.1:1",
+        )
+        .expect("db");
+        service.tokens().store("refresh-token").expect("store");
+        assert!(service.db().is_open());
+        assert!(service.tokens().load().expect("load").is_some());
+
+        session.lock().expect("lock");
+        assert!(!service.db().is_open());
+        assert!(service.tokens().load().expect("load").is_none());
+    }
+
+    #[test]
+    fn a_service_built_while_locked_does_not_keep_the_database_open() {
+        let dir = TestDir::new("constructed-locked");
+        let session = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let service = MessagingService::new(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "https://api.test",
+        )
+        .expect("construct");
+        assert!(!service.db().is_open());
+    }
+}

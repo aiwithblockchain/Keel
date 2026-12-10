@@ -1,0 +1,681 @@
+//! Login, token refresh, and login state (contract §1, §3).
+//!
+//! Access tokens live only in memory; the refresh token goes through
+//! [`RefreshTokenStore`](super::tokens::RefreshTokenStore). Every outbound call
+//! first checks the kernel network gate and re-checks it after the response, so
+//! a lock that lands mid-request discards the result and closes the session.
+//!
+//! The `session_login` request is empty: only the kernel holds the key and the
+//! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
+//! Nothing caller-supplied is ever trusted.
+
+use keel_contracts::error::CommandError;
+use keel_contracts::events::SessionUpdatedPayload;
+use keel_contracts::messaging::{SessionLoginRequest, SessionLogoutResponse, SessionStatus};
+use serde::Deserialize;
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use super::error::TransportError;
+use super::events::MessagingEvent;
+use super::http;
+use super::tokens::AccessToken;
+use super::transport::HttpMethod;
+use super::{MessagingService, auth_failed, internal_error};
+
+/// Access tokens this close to expiry are refreshed before use.
+const ACCESS_SKEW_MS: u64 = 30_000;
+
+/// Login state; cleared by logout and by the kernel lock hook.
+#[derive(Default)]
+pub(crate) struct SessionState {
+    access: Option<AccessToken>,
+    address: Option<String>,
+    refresh_expires_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallengeResponse {
+    challenge_id: String,
+    challenge: String,
+    iat: u64,
+    purpose: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialsResponse {
+    address: String,
+    access_token: String,
+    access_expires_at: u64,
+    refresh_token: String,
+    refresh_expires_at: u64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    is_new_account: Option<bool>,
+}
+
+impl MessagingService {
+    pub fn session_status(&self) -> Result<SessionStatus, CommandError> {
+        let logged_in = self.tokens.load().map_err(|_| internal_error())?.is_some();
+        let state = self.state();
+        Ok(SessionStatus {
+            address: state.address.clone(),
+            logged_in,
+            access_expires_at: state.access.as_ref().map(AccessToken::expires_at_ms),
+            refresh_expires_at: state.refresh_expires_at,
+        })
+    }
+
+    /// Runs the whole login flow: fetch a challenge, sign it with the
+    /// communication key, verify, and store the tokens.
+    pub async fn session_login(
+        &self,
+        _request: SessionLoginRequest,
+    ) -> Result<SessionStatus, CommandError> {
+        self.require_network()?;
+        let public_key = self.vault.comm_public_key()?;
+
+        let challenge_body = json!({ "pk": http::base64url_encode(&public_key) });
+        let bytes = http::request_json(
+            &*self.http,
+            HttpMethod::Post,
+            self.url("/v1/auth/challenge"),
+            None,
+            Some(&challenge_body),
+        )
+        .await
+        .map_err(CommandError::from)?;
+        let challenge: ChallengeResponse = http::decode_json(&bytes).map_err(CommandError::from)?;
+        if challenge.purpose != "login" {
+            return Err(internal_error());
+        }
+        let challenge_bytes =
+            http::base64url_decode(&challenge.challenge).ok_or_else(internal_error)?;
+        let signature = self.vault.sign_login(&challenge_bytes, challenge.iat)?;
+
+        // A lock may have landed while the challenge was in flight.
+        self.require_network()?;
+        let verify_body = json!({
+            "challengeId": challenge.challenge_id,
+            "sig": http::base64url_encode(&signature),
+        });
+        let bytes = http::request_json(
+            &*self.http,
+            HttpMethod::Post,
+            self.url("/v1/auth/verify"),
+            None,
+            Some(&verify_body),
+        )
+        .await
+        .map_err(CommandError::from)?;
+        let credentials: CredentialsResponse =
+            http::decode_json(&bytes).map_err(CommandError::from)?;
+        self.require_network()?;
+        self.apply_credentials(credentials)?;
+        self.session_status()
+    }
+
+    /// Local-only logout: the contract has no logout endpoint; the server
+    /// revokes the family on the next login or password change.
+    pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
+        self.clear_session();
+        Ok(SessionLogoutResponse { logged_out: true })
+    }
+
+    /// A fresh access token for the WS handshake, refreshing if needed.
+    pub(crate) async fn access_token_for_ws(&self) -> Result<Zeroizing<String>, CommandError> {
+        self.require_network()?;
+        if let Some((token, expires_at_ms)) = self.current_access()
+            && self.access_is_fresh(expires_at_ms)
+        {
+            return Ok(token);
+        }
+        self.refresh_inner(false).await?;
+        match self.current_access() {
+            Some((token, expires_at_ms)) if self.access_is_fresh(expires_at_ms) => Ok(token),
+            _ => Err(internal_error()),
+        }
+    }
+
+    /// One forced refresh for a 4401 close; the caller logs out on failure.
+    pub(crate) async fn recover_auth(&self) -> Result<(), CommandError> {
+        self.refresh_inner(true).await.map(|_| ())
+    }
+
+    /// Drops the login state without touching local message data.
+    pub(crate) fn end_session(&self) {
+        self.clear_session();
+    }
+
+    /// Sends an authenticated request, refreshing once on a 401 and replaying.
+    pub(crate) async fn authorized_json(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Vec<u8>, CommandError> {
+        self.require_network()?;
+        let mut refreshed = false;
+        loop {
+            let token = match self.current_access() {
+                Some((token, expires_at_ms)) if self.access_is_fresh(expires_at_ms) => token,
+                _ => {
+                    self.refresh_inner(false).await?;
+                    match self.current_access() {
+                        Some((token, expires_at_ms)) if self.access_is_fresh(expires_at_ms) => {
+                            token
+                        }
+                        _ => return Err(internal_error()),
+                    }
+                }
+            };
+            let result = http::request_json(
+                &*self.http,
+                method,
+                self.url(path),
+                Some(token.as_str()),
+                body,
+            )
+            .await;
+            match result {
+                Ok(bytes) => {
+                    // Discard a response that raced a lock.
+                    self.require_network()?;
+                    return Ok(bytes);
+                }
+                Err(TransportError::Server { status: 401, .. }) if !refreshed => {
+                    refreshed = true;
+                    self.refresh_inner(true).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    async fn refresh_inner(&self, force: bool) -> Result<SessionStatus, CommandError> {
+        self.require_network()?;
+        let _guard = self.refresh_guard.lock().await;
+
+        // Another task may have refreshed while this one waited for the guard.
+        if !force
+            && let Some((_, expires_at_ms)) = self.current_access()
+            && self.access_is_fresh(expires_at_ms)
+        {
+            return self.session_status();
+        }
+
+        let refresh_token = match self.tokens.load() {
+            Ok(Some(token)) => token,
+            Ok(None) => return Err(auth_failed()),
+            Err(_) => return Err(internal_error()),
+        };
+        let body = json!({ "refreshToken": refresh_token.as_str() });
+        let bytes = match http::request_json(
+            &*self.http,
+            HttpMethod::Post,
+            self.url("/v1/auth/refresh"),
+            None,
+            Some(&body),
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(TransportError::Server { status: 401, .. }) => {
+                self.clear_session();
+                return Err(auth_failed());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let credentials: CredentialsResponse =
+            http::decode_json(&bytes).map_err(CommandError::from)?;
+        // A refresh that completed after a lock must not resurrect the session.
+        if let Err(error) = self.require_network() {
+            self.clear_session();
+            return Err(error);
+        }
+        self.apply_credentials(credentials)?;
+        self.session_status()
+    }
+
+    fn apply_credentials(&self, credentials: CredentialsResponse) -> Result<(), CommandError> {
+        self.tokens
+            .store(&credentials.refresh_token)
+            .map_err(|_| internal_error())?;
+        let access_expires_at = credentials.access_expires_at;
+        let mut state = self.state();
+        state.access = Some(AccessToken::new(
+            credentials.access_token,
+            credentials.access_expires_at,
+        ));
+        state.address = Some(credentials.address);
+        state.refresh_expires_at = Some(credentials.refresh_expires_at);
+        drop(state);
+        self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
+            logged_in: true,
+            access_expires_at: Some(access_expires_at),
+        }));
+        Ok(())
+    }
+
+    fn clear_session(&self) {
+        let _ = self.tokens.clear();
+        *self.state() = SessionState::default();
+        self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
+            logged_in: false,
+            access_expires_at: None,
+        }));
+    }
+
+    fn current_access(&self) -> Option<(Zeroizing<String>, u64)> {
+        let state = self.state();
+        state.access.as_ref().map(|token| {
+            (
+                Zeroizing::new(token.value().to_owned()),
+                token.expires_at_ms(),
+            )
+        })
+    }
+
+    fn access_is_fresh(&self, expires_at_ms: u64) -> bool {
+        expires_at_ms > self.clock.now_ms().saturating_add(ACCESS_SKEW_MS)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SessionState> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn url(&self, path: &str) -> String {
+        http::url_join(self.base_url(), path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use keel_contracts::error::ErrorCode;
+    use keel_contracts::messaging::DirectoryLookupRequest;
+    use keel_contracts::push::{NotificationPermission, PushState};
+    use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
+    use keel_core::Mnemonic;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::messaging::transport::{HttpRequest, MockHttp};
+    use crate::store::FileStore;
+    use crate::{BiometricSnapshot, SessionEnv, VaultSession};
+
+    const PASSWORD: &str = "correct horse battery staple";
+    const CHALLENGE: [u8; 32] = [0x5A; 32];
+    const IAT: u64 = 1_700_000_000;
+    const FAR_FUTURE: u64 = 4_000_000_000_000;
+    /// Canonical address from the keel-core reference vectors.
+    const PEER_ADDRESS: &str = "keel1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqlf6v2z";
+
+    struct Env;
+
+    impl SessionEnv for Env {
+        fn biometric(&self) -> BiometricSnapshot {
+            BiometricSnapshot {
+                availability: BiometricAvailability::Unsupported,
+                strong: false,
+            }
+        }
+
+        fn push_state(&self) -> PushState {
+            PushState {
+                enabled: false,
+                permission: NotificationPermission::Undetermined,
+                token_available: false,
+            }
+        }
+
+        fn delete_biometric(&self, _blob_ref: &str) -> bool {
+            true
+        }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("keel-msg-session-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Harness {
+        vault: Arc<VaultSession>,
+        service: MessagingService,
+        mock: Arc<MockHttp>,
+        _dir: TestDir,
+    }
+
+    fn harness(name: &str, enable_network: bool) -> Harness {
+        let dir = TestDir::new(name);
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        if enable_network {
+            assert!(vault.network_enable().expect("enable").enabled);
+        }
+        let mock = Arc::new(MockHttp::new());
+        let service = MessagingService::with_transport(
+            Arc::clone(&vault),
+            dir.path().join("messages.db"),
+            "https://api.test",
+            Arc::clone(&mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
+        )
+        .expect("service");
+        Harness {
+            vault,
+            service,
+            mock,
+            _dir: dir,
+        }
+    }
+
+    fn challenge_body() -> Vec<u8> {
+        json!({
+            "challengeId": "challenge-1",
+            "challenge": http::base64url_encode(&CHALLENGE),
+            "iat": IAT,
+            "expiresAt": FAR_FUTURE,
+            "purpose": "login",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn credentials_body(access: &str, refresh: &str) -> Vec<u8> {
+        json!({
+            "address": "keel1me",
+            "accessToken": access,
+            "accessExpiresAt": FAR_FUTURE,
+            "refreshToken": refresh,
+            "refreshExpiresAt": FAR_FUTURE,
+            "isNewAccount": false,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn login_request() -> SessionLoginRequest {
+        SessionLoginRequest {}
+    }
+
+    fn bearer(request: &HttpRequest) -> Option<String> {
+        request
+            .bearer
+            .as_ref()
+            .map(|token| token.as_str().to_owned())
+    }
+
+    #[tokio::test]
+    async fn login_fetches_the_challenge_signs_it_and_stores_tokens() {
+        let harness = harness("login", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+
+        let status = harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        assert!(status.logged_in);
+        assert_eq!(status.address.as_deref(), Some("keel1me"));
+        assert_eq!(status.access_expires_at, Some(FAR_FUTURE));
+        assert_eq!(status.refresh_expires_at, Some(FAR_FUTURE));
+
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].url, "https://api.test/v1/auth/challenge");
+        assert!(requests[0].bearer.is_none());
+        let body: Value = serde_json::from_slice(requests[0].body.as_deref().expect("body"))
+            .expect("challenge json");
+        let public_key = harness.vault.comm_public_key().expect("key");
+        assert_eq!(
+            body["pk"].as_str(),
+            Some(http::base64url_encode(&public_key).as_str())
+        );
+
+        assert_eq!(requests[1].url, "https://api.test/v1/auth/verify");
+        let body: Value = serde_json::from_slice(requests[1].body.as_deref().expect("body"))
+            .expect("verify json");
+        assert_eq!(body["challengeId"].as_str(), Some("challenge-1"));
+        let signature = http::base64url_decode(body["sig"].as_str().expect("sig")).expect("decode");
+        let signature: [u8; 64] = signature.try_into().expect("64 bytes");
+        assert!(keel_core::sign::verify_login(
+            &public_key,
+            &CHALLENGE,
+            IAT,
+            &signature
+        ));
+
+        assert_eq!(
+            harness
+                .service
+                .tokens()
+                .load()
+                .expect("load")
+                .as_deref()
+                .map(String::as_str),
+            Some("refresh-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn login_signs_the_challenge_the_server_returned() {
+        // The request is empty; the kernel must sign the challenge it fetched
+        // itself, never a caller-supplied one.
+        let harness = harness("login-untrusted", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        let request = SessionLoginRequest {};
+        harness.service.session_login(request).await.expect("login");
+        let body: Value =
+            serde_json::from_slice(harness.mock.requests()[1].body.as_deref().expect("body"))
+                .expect("verify json");
+        assert_eq!(body["challengeId"].as_str(), Some("challenge-1"));
+    }
+
+    #[tokio::test]
+    async fn network_calls_fail_closed_when_the_gate_is_closed() {
+        let harness = harness("gate", false);
+        let error = harness
+            .service
+            .session_login(login_request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+
+        let error = harness
+            .service
+            .directory_lookup(DirectoryLookupRequest {
+                address: PEER_ADDRESS.into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(harness.mock.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn directory_refreshes_once_after_a_401_and_replays() {
+        let harness = harness("directory", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        harness
+            .mock
+            .push(401, br#"{"code":"unauthorized"}"#.to_vec());
+        harness
+            .mock
+            .push(200, credentials_body("access-2", "refresh-2"));
+        harness.mock.push(
+            200,
+            format!(r#"{{"address":"{PEER_ADDRESS}","exists":true,"suites":[1]}}"#).into_bytes(),
+        );
+
+        let response = harness
+            .service
+            .directory_lookup(DirectoryLookupRequest {
+                address: PEER_ADDRESS.into(),
+            })
+            .await
+            .expect("lookup");
+        assert!(response.exists);
+        assert_eq!(response.suites, vec![1]);
+
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(bearer(&requests[2]).as_deref(), Some("access-1"));
+        assert_eq!(requests[3].url, "https://api.test/v1/auth/refresh");
+        assert!(requests[3].bearer.is_none());
+        assert_eq!(
+            requests[4].url,
+            format!("https://api.test/v1/directory/{PEER_ADDRESS}")
+        );
+        assert_eq!(bearer(&requests[4]).as_deref(), Some("access-2"));
+        assert_eq!(
+            harness
+                .service
+                .tokens()
+                .load()
+                .expect("load")
+                .as_deref()
+                .map(String::as_str),
+            Some("refresh-2")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_logs_out_and_clears_tokens() {
+        let harness = harness("refresh-fail", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        harness
+            .mock
+            .push(401, br#"{"code":"unauthorized"}"#.to_vec());
+        let error = harness.service.refresh_inner(true).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.service.tokens().load().expect("load").is_none());
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(status.address.is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_clears_the_login_state() {
+        let harness = harness("logout", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        assert!(harness.service.session_logout().expect("logout").logged_out);
+        assert!(harness.service.tokens().load().expect("load").is_none());
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(status.address.is_none());
+        assert!(status.access_expires_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_locked_vault_closes_the_session() {
+        let harness = harness("lock-session", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        harness.vault.lock().expect("lock");
+        let error = harness
+            .service
+            .directory_lookup(DirectoryLookupRequest {
+                address: PEER_ADDRESS.into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(status.address.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_verify_response_stores_nothing() {
+        let harness = harness("malformed", true);
+        harness.mock.push(200, challenge_body());
+        harness.mock.push(200, br#"{"unexpected":true}"#.to_vec());
+        let error = harness
+            .service
+            .session_login(login_request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(harness.service.tokens().load().expect("load").is_none());
+        assert!(!harness.service.session_status().expect("status").logged_in);
+    }
+}

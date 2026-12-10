@@ -1,0 +1,118 @@
+//! Conversation list and read markers, aggregated from the local database.
+
+use keel_contracts::error::CommandError;
+use keel_contracts::messaging::{
+    ConversationListResponse, ConversationMarkReadResponse, ConversationSummary, Relation,
+};
+
+use super::MessagingService;
+use super::rows;
+
+impl MessagingService {
+    pub fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
+        self.vault.chat_address()?;
+        let peers: Vec<String> = self
+            .db
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT peer FROM messages WHERE kind = ?1 \
+                     GROUP BY peer ORDER BY MAX(sent_at) DESC",
+                )?;
+                let iter = statement.query_map([rows::KIND_TEXT], |row| row.get(0))?;
+                let mut out = Vec::new();
+                for row in iter {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .map_err(CommandError::from)?;
+
+        let mut conversations = Vec::with_capacity(peers.len());
+        for peer in peers {
+            conversations.push(self.conversation_summary(&peer)?);
+        }
+        Ok(ConversationListResponse { conversations })
+    }
+
+    pub fn conversation_mark_read(
+        &self,
+        address: &str,
+    ) -> Result<ConversationMarkReadResponse, CommandError> {
+        self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(address)?;
+        self.db
+            .with_connection(|connection| {
+                connection.execute(
+                    "UPDATE messages SET unread = 0 WHERE peer = ?1 AND direction = ?2",
+                    rusqlite::params![peer, rows::DIRECTION_IN],
+                )?;
+                Ok(())
+            })
+            .map_err(CommandError::from)?;
+        Ok(ConversationMarkReadResponse {
+            address: peer,
+            unread: 0,
+        })
+    }
+
+    pub(crate) fn conversation_summary(
+        &self,
+        peer: &str,
+    ) -> Result<ConversationSummary, CommandError> {
+        let (unread, last_at, last_id) = self
+            .db
+            .with_connection(|connection| {
+                let unread: i64 = connection.query_row(
+                    "SELECT COALESCE(SUM(CASE WHEN direction = ?2 AND unread = 1 THEN 1 ELSE 0 END), 0) \
+                     FROM messages WHERE peer = ?1",
+                    rusqlite::params![peer, rows::DIRECTION_IN],
+                    |row| row.get(0),
+                )?;
+                let (last_at, last_id): (Option<i64>, Option<String>) = connection.query_row(
+                    "SELECT MAX(sent_at), \
+                     (SELECT id FROM messages latest WHERE latest.peer = ?1 \
+                      ORDER BY latest.local_seq DESC LIMIT 1) \
+                     FROM messages WHERE peer = ?1",
+                    [peer],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                Ok((unread, last_at, last_id))
+            })
+            .map_err(CommandError::from)?;
+
+        let preview = last_id
+            .and_then(|id| self.stored_by("id", &id).ok().flatten())
+            .and_then(|row| self.decrypt_row(&row));
+        Ok(ConversationSummary {
+            address: peer.to_owned(),
+            unread: u32::try_from(unread).unwrap_or(0),
+            last_message_at: last_at.and_then(|value| u64::try_from(value).ok()),
+            relation: self.relation_of(peer)?,
+            last_preview: preview,
+        })
+    }
+
+    pub(crate) fn relation_of(&self, peer: &str) -> Result<Relation, CommandError> {
+        use rusqlite::OptionalExtension;
+
+        let name: Option<String> = self
+            .db
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT relation FROM relations WHERE peer = ?1",
+                        [peer],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .map_err(CommandError::from)?;
+        Ok(match name.as_deref() {
+            Some("requested") => Relation::Requested,
+            Some("accepted") => Relation::Accepted,
+            Some("rejected") => Relation::Rejected,
+            Some("blocked") => Relation::Blocked,
+            _ => Relation::None,
+        })
+    }
+}

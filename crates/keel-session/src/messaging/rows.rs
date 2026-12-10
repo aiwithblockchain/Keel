@@ -1,0 +1,131 @@
+//! Shared row helpers: direction/kind constants, id encoding, status names,
+//! peer key derivation, and local decryption of stored messages.
+
+use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::messaging::MessageStatus;
+
+use super::db::StoredMessage;
+use super::http;
+use super::{MessagingService, internal_error};
+
+pub(crate) const DIRECTION_IN: i64 = 1;
+pub(crate) const DIRECTION_OUT: i64 = 2;
+pub(crate) const KIND_TEXT: i64 = 1;
+pub(crate) const SCOPE_INBOUND: &str = "inbound";
+
+pub(crate) fn status_name(status: MessageStatus) -> &'static str {
+    match status {
+        MessageStatus::Sending => "sending",
+        MessageStatus::Sent => "sent",
+        MessageStatus::Delivered => "delivered",
+        MessageStatus::Expired => "expired",
+        _ => "failed",
+    }
+}
+
+pub(crate) fn parse_status(name: &str) -> MessageStatus {
+    match name {
+        "sending" => MessageStatus::Sending,
+        "sent" => MessageStatus::Sent,
+        "delivered" => MessageStatus::Delivered,
+        "expired" => MessageStatus::Expired,
+        _ => MessageStatus::Failed,
+    }
+}
+
+/// Wire and IPC form of a message id: base64url without padding.
+pub(crate) fn message_id_text(id: &[u8; 16]) -> String {
+    http::base64url_encode(id)
+}
+
+pub(crate) fn parse_message_id(text: &str) -> Option<[u8; 16]> {
+    http::base64url_decode(text)?.try_into().ok()
+}
+
+/// Validates a peer address and returns its public key and canonical form.
+pub(crate) fn peer_key(address: &str) -> Result<([u8; 33], String), CommandError> {
+    let decoded = keel_core::address::decode(address)
+        .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
+    let canonical =
+        keel_core::address::encode(&decoded.public_key).map_err(|_| internal_error())?;
+    Ok((decoded.public_key, canonical))
+}
+
+impl MessagingService {
+    /// Decrypts a stored message's text (plaintext never leaves memory).
+    pub(crate) fn decrypt_row(&self, row: &StoredMessage) -> Option<String> {
+        if row.direction == DIRECTION_OUT {
+            let lsk = self.vault.lsk_copy().ok()?;
+            let nonce: [u8; keel_core::lsk::NONCE_BYTES] =
+                row.nonce.as_ref()?.as_slice().try_into().ok()?;
+            let inner = keel_core::lsk::open(&lsk, &nonce, row.local_blob.as_ref()?).ok()?;
+            return match keel_core::envelope::parse_inner(&inner).ok()? {
+                keel_core::envelope::InnerPayload::Text(text) => Some(text),
+                _ => None,
+            };
+        }
+
+        let bytes = row.envelope.as_ref()?;
+        let (key, canonical) = peer_key(&row.peer).ok()?;
+        let opened = self.vault.open_envelope(&canonical, &key, bytes).ok()?;
+        if opened.kind != keel_core::envelope::KIND_TEXT {
+            return None;
+        }
+        match keel_core::envelope::parse_inner(&opened.inner).ok()? {
+            keel_core::envelope::InnerPayload::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Encrypts local plaintext with the vault's LSK.
+    pub(crate) fn lsk_seal(
+        &self,
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, [u8; keel_core::lsk::NONCE_BYTES]), CommandError> {
+        let lsk = self.vault.lsk_copy()?;
+        keel_core::lsk::seal(&lsk, plaintext).map_err(|_| internal_error())
+    }
+
+    pub(crate) fn set_relation(
+        &self,
+        peer: &str,
+        relation: &str,
+        blocked_at: Option<u64>,
+        cooldown_until: Option<u64>,
+    ) -> Result<(), CommandError> {
+        let now = self.clock.now_ms();
+        self.db
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT(peer) DO UPDATE SET relation = excluded.relation, \
+                     blocked_at = excluded.blocked_at, cooldown_until = excluded.cooldown_until, \
+                     updated_at = excluded.updated_at",
+                    rusqlite::params![
+                        peer,
+                        relation,
+                        blocked_at.map(|value| value as i64),
+                        cooldown_until.map(|value| value as i64),
+                        now as i64
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+
+    pub(crate) fn ensure_relation_requested(&self, peer: &str) -> Result<(), CommandError> {
+        let now = self.clock.now_ms();
+        self.db
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO relations (peer, relation, updated_at) VALUES (?1, 'requested', ?2) \
+                     ON CONFLICT(peer) DO NOTHING",
+                    rusqlite::params![peer, now as i64],
+                )?;
+                Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+}

@@ -9,6 +9,8 @@
 mod network;
 mod store;
 
+pub mod messaging;
+
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,6 +31,26 @@ use zeroize::Zeroizing;
 
 pub use network::NetworkGate;
 pub use store::{FileStore, StoreError};
+
+/// An inbound envelope opened by [`VaultSession::open_envelope`].
+pub struct OpenedEnvelope {
+    pub from: String,
+    pub sent_at: u64,
+    pub kind: u8,
+    /// Decrypted inner payload; zeroized on drop and never printed.
+    pub inner: Zeroizing<Vec<u8>>,
+}
+
+impl fmt::Debug for OpenedEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenedEnvelope")
+            .field("from", &"<redacted>")
+            .field("sent_at", &self.sent_at)
+            .field("kind", &self.kind)
+            .field("inner", &"<redacted>")
+            .finish()
+    }
+}
 
 /// Platform facts the shell supplies for status responses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +79,22 @@ enum Loaded {
     Absent,
     Ready(Box<Vault>),
 }
+
+/// Why the kernel closed the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockSignal {
+    /// A normal lock: manual lock, background timeout, or app lock.
+    Locked,
+    /// A duress unlock erased the vault.
+    Wiped,
+}
+
+/// Non-blocking notification registered by the messaging layer.
+///
+/// Some paths run the hook while the kernel still holds its vault lock, so it
+/// must only signal (send on a channel, flip an atomic) and must never block
+/// or call back into [`VaultSession`].
+pub type LockHook = Arc<dyn Fn(LockSignal) + Send + Sync>;
 
 /// MWK handed to the shell between the two enable steps.
 ///
@@ -126,6 +164,9 @@ pub struct VaultSession {
     /// Default-closed P0 network gate; every lock or duress wipe closes it.
     /// Shared with the S2 network client through [`Self::network_gate`].
     network: Arc<NetworkGate>,
+    /// Told when the vault locks or is erased so the messaging layer can close
+    /// its local database and drop tokens.
+    lock_hook: Mutex<Option<LockHook>>,
     #[cfg(test)]
     biometric_capture_hook: Mutex<Option<BiometricCaptureHook>>,
 }
@@ -143,6 +184,7 @@ impl VaultSession {
             state_generation: AtomicU64::new(0),
             bio_ops: Mutex::new(()),
             network: Arc::new(NetworkGate::new()),
+            lock_hook: Mutex::new(None),
             #[cfg(test)]
             biometric_capture_hook: Mutex::new(None),
         }
@@ -199,6 +241,116 @@ impl VaultSession {
     /// registration and messaging requests share one source of truth.
     pub fn network_gate(&self) -> Arc<NetworkGate> {
         Arc::clone(&self.network)
+    }
+
+    /// Registers the single messaging lock hook, replacing any previous one.
+    ///
+    /// See [`LockHook`] for the non-blocking contract.
+    pub fn register_lock_hook(&self, hook: LockHook) {
+        *self.lock_hook_slot() = Some(hook);
+    }
+
+    fn fire_lock_hook(&self, signal: LockSignal) {
+        let hook = self.lock_hook_slot().as_ref().map(Arc::clone);
+        if let Some(hook) = hook {
+            hook(signal);
+        }
+    }
+
+    /// The communication identity's compressed public key (33 bytes).
+    pub fn comm_public_key(&self) -> Result<[u8; 33], CommandError> {
+        self.with_unlocked_vault(|vault| Ok(*vault.comm_key().map_err(map_keystore)?.public_key()))
+    }
+
+    /// The vault's canonical chat address.
+    pub fn chat_address(&self) -> Result<String, CommandError> {
+        self.with_unlocked_vault(|vault| vault.address().map_err(map_keystore))
+    }
+
+    /// A copy of the local storage key; zeroized when the caller drops it.
+    pub fn lsk_copy(&self) -> Result<Zeroizing<[u8; 32]>, CommandError> {
+        self.with_unlocked_vault(|vault| Ok(Zeroizing::new(*vault.lsk().map_err(map_keystore)?)))
+    }
+
+    /// Signs the login payload with the communication key (contract §1).
+    pub fn sign_login(&self, challenge: &[u8], iat: u64) -> Result<[u8; 64], CommandError> {
+        self.with_unlocked_vault(|vault| {
+            let key = vault.comm_key().map_err(map_keystore)?;
+            keel_core::sign::sign_login(key, challenge, iat).map_err(|_| internal())
+        })
+    }
+
+    /// Seals a message from this vault's address to `to` and returns the
+    /// canonical outer envelope bytes. `to_public_key` must be the key encoded
+    /// in `to`; callers derive both from the same address.
+    pub fn seal_envelope(
+        &self,
+        to: &str,
+        to_public_key: &[u8; 33],
+        id: [u8; 16],
+        ts: u64,
+        kind: u8,
+        inner: &[u8],
+    ) -> Result<Vec<u8>, CommandError> {
+        self.with_unlocked_vault(|vault| {
+            let from = vault.address().map_err(map_keystore)?;
+            let envelope = keel_core::envelope::seal(
+                vault.comm_key().map_err(map_keystore)?,
+                &from,
+                to,
+                to_public_key,
+                id,
+                ts,
+                kind,
+                inner,
+            )
+            .map_err(|_| internal())?;
+            Ok(keel_core::envelope::encode(&envelope))
+        })
+    }
+
+    /// Opens an inbound envelope. The header's `from` must equal `from` and its
+    /// `to` must equal this vault's address, so a relay cannot redirect or
+    /// re-label a message. Returns the sender address, send time, kind, and the
+    /// decrypted inner payload.
+    pub fn open_envelope(
+        &self,
+        from: &str,
+        from_public_key: &[u8; 33],
+        bytes: &[u8],
+    ) -> Result<OpenedEnvelope, CommandError> {
+        self.with_unlocked_vault(|vault| {
+            let own = vault.address().map_err(map_keystore)?;
+            let envelope = keel_core::envelope::decode(bytes).map_err(|_| internal())?;
+            if envelope.header.from != from || envelope.header.to != own {
+                return Err(internal());
+            }
+            let (header, plaintext) = keel_core::envelope::open(
+                vault.comm_key().map_err(map_keystore)?,
+                from_public_key,
+                &envelope,
+            )
+            .map_err(|_| internal())?;
+            Ok(OpenedEnvelope {
+                from: header.from,
+                sent_at: header.ts,
+                kind: header.kind,
+                inner: plaintext,
+            })
+        })
+    }
+
+    fn with_unlocked_vault<T>(
+        &self,
+        read: impl FnOnce(&Vault) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &*slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Ready(vault) if !vault.is_locked() => read(vault),
+            _ => Err(CommandError::new(ErrorCode::VaultLocked)),
+        }
     }
 
     pub fn status(&self) -> Result<VaultStatus, CommandError> {
@@ -363,6 +515,7 @@ impl VaultSession {
                     self.state_generation.fetch_add(1, Ordering::SeqCst);
                     removed
                 };
+                self.fire_lock_hook(LockSignal::Wiped);
                 self.consume_duress_wipe(removed_bio)?;
                 Err(CommandError::new(ErrorCode::AuthFailed))
             }
@@ -401,6 +554,14 @@ impl VaultSession {
     /// unlocked beforehand. Shells use the flag to decide whether to emit the
     /// app-locked event without racing a separate [`status`](Self::status) call.
     pub fn lock_with_transition(&self) -> Result<(VaultStatus, bool), CommandError> {
+        let result = self.lock_transition_inner();
+        // The vault lock and bootstrap mutexes are released here: the hook can
+        // close the messaging database without running under either lock.
+        self.fire_lock_hook(LockSignal::Locked);
+        result
+    }
+
+    fn lock_transition_inner(&self) -> Result<(VaultStatus, bool), CommandError> {
         // A locked app must not keep sending: close the gate before any vault
         // work so an in-flight S2 request is refused from here on.
         self.network.disable();
@@ -843,16 +1004,19 @@ impl VaultSession {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(error) => {
                 *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
-                // The restored vault is locked; the gate must follow it. A
-                // failed `from_bytes` keeps the mutated vault in memory, whose
-                // unlocked state is consistent with an open gate.
+                // The restored vault is locked; the gate and the messaging
+                // database must follow it. A failed `from_bytes` keeps the
+                // mutated vault in memory, whose unlocked state is consistent
+                // with an open gate.
                 self.network.disable();
+                self.fire_lock_hook(LockSignal::Locked);
                 return Err(map_keystore(error));
             }
         };
         if self.store.replace(&bytes).is_err() {
             *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
             self.network.disable();
+            self.fire_lock_hook(LockSignal::Locked);
             return Err(internal());
         }
         self.state_generation.fetch_add(1, Ordering::SeqCst);
@@ -939,6 +1103,13 @@ impl VaultSession {
 
     fn lock_bootstrap(&self) -> MutexGuard<'_, ()> {
         match self.bootstrap.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_hook_slot(&self) -> MutexGuard<'_, Option<LockHook>> {
+        match self.lock_hook.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -1239,6 +1410,71 @@ mod tests {
         assert!(
             !session.network_enabled(),
             "a duress wipe must stop all traffic"
+        );
+    }
+
+    #[test]
+    fn lock_hook_reports_locked_and_wiped() {
+        let dir = TestDir::new("lock-hook-signal");
+        let session = open_session(&dir);
+        import_words(&session, "hookpass1");
+        session
+            .enable_duress("hookpass1", "hookpass2")
+            .expect("enable duress");
+
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&signals);
+        session.register_lock_hook(Arc::new(move |signal| {
+            captured.lock().expect("signals").push(signal);
+        }));
+
+        session.lock().expect("lock");
+        assert_eq!(*signals.lock().expect("signals"), vec![LockSignal::Locked]);
+
+        assert_eq!(
+            session.unlock("hookpass2").unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            signals.lock().expect("signals").as_slice(),
+            &[LockSignal::Locked, LockSignal::Wiped]
+        );
+    }
+
+    #[test]
+    fn exposes_identity_material_only_while_unlocked() {
+        let dir = TestDir::new("identity-access");
+        let session = open_session(&dir);
+        let address = import_words(&session, "identitypass1").address;
+
+        let public_key = session.comm_public_key().expect("public key");
+        assert!(matches!(public_key[0], 0x02 | 0x03));
+        assert_eq!(session.chat_address().expect("address"), address);
+        assert_eq!(session.lsk_copy().expect("lsk").len(), 32);
+
+        let challenge = [0xABu8; 32];
+        let iat = 1_700_000_000_000;
+        let signature = session.sign_login(&challenge, iat).expect("sign");
+        assert!(keel_core::sign::verify_login(
+            &public_key,
+            &challenge,
+            iat,
+            &signature
+        ));
+
+        session.lock().expect("lock");
+        assert_eq!(
+            session.comm_public_key().unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            session.chat_address().unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(session.lsk_copy().unwrap_err().code, ErrorCode::VaultLocked);
+        assert_eq!(
+            session.sign_login(&challenge, iat).unwrap_err().code,
+            ErrorCode::VaultLocked
         );
     }
 

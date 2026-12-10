@@ -1,0 +1,81 @@
+//! Local incremental sync (`sync_pull`, contract §10). No network: the cursor
+//! is the local inbound `server_seq` high-water mark.
+
+use keel_contracts::error::CommandError;
+use keel_contracts::messaging::{SyncChange, SyncPullRequest, SyncPullResponse};
+
+use super::MessagingService;
+use super::db::{MESSAGE_COLUMNS, StoredMessage};
+use super::rows;
+
+impl MessagingService {
+    /// Highest inbound `server_seq`: the max of the transactional cursor in
+    /// `sync_state` and the persisted inbound rows.
+    pub(crate) fn last_inbound_seq(&self) -> Result<u64, CommandError> {
+        self.db
+            .with_connection(|connection| {
+                let max: Option<i64> = connection.query_row(
+                    "SELECT MAX(\
+                        COALESCE((SELECT last_applied_seq FROM sync_state WHERE scope = ?1), 0), \
+                        COALESCE((SELECT MAX(server_seq) FROM messages WHERE direction = ?2), 0)\
+                     )",
+                    rusqlite::params![rows::SCOPE_INBOUND, rows::DIRECTION_IN],
+                    |row| row.get(0),
+                )?;
+                Ok(u64::try_from(max.unwrap_or(0)).unwrap_or(0))
+            })
+            .map_err(CommandError::from)
+    }
+
+    pub fn sync_pull(&self, request: SyncPullRequest) -> Result<SyncPullResponse, CommandError> {
+        let limit = i64::from(request.limit.unwrap_or(100).clamp(1, 500));
+        let (cursor, resync) = match request.cursor.as_deref().map(str::parse::<u64>) {
+            Some(Ok(cursor)) => (cursor, false),
+            // A missing or unparsable cursor means local state was reset.
+            _ => (0, true),
+        };
+
+        let stored = self
+            .db
+            .with_connection(|connection| {
+                let sql = format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages \
+                     WHERE direction = ?1 AND server_seq IS NOT NULL AND server_seq > ?2 \
+                     ORDER BY server_seq ASC LIMIT ?3"
+                );
+                let mut statement = connection.prepare(&sql)?;
+                let iter = statement.query_map(
+                    rusqlite::params![
+                        rows::DIRECTION_IN,
+                        i64::try_from(cursor).unwrap_or(i64::MAX),
+                        limit
+                    ],
+                    StoredMessage::read,
+                )?;
+                let mut out = Vec::new();
+                for row in iter {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .map_err(CommandError::from)?;
+
+        let changes: Vec<SyncChange> = stored
+            .iter()
+            .map(|row| SyncChange {
+                address: row.peer.clone(),
+                server_seq: row.server_seq.unwrap_or(0),
+                id: row.id.clone(),
+            })
+            .collect();
+        let next_cursor = stored
+            .last()
+            .and_then(|row| row.server_seq)
+            .map_or_else(|| cursor.to_string(), |seq| seq.to_string());
+        Ok(SyncPullResponse {
+            changes,
+            next_cursor,
+            resync,
+        })
+    }
+}

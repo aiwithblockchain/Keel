@@ -1,0 +1,79 @@
+//! The five messaging events the kernel emits; the shell turns them into
+//! platform events. Events are wake-up signals only: correctness never depends
+//! on them (a reconnect resumes from the cursor and lists are refetched).
+
+use keel_contracts::events::{
+    MESSAGE_RECEIVED_EVENT, MessageReceivedPayload, RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT,
+    REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
+    SESSION_UPDATED_EVENT, SessionUpdatedPayload,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MessagingEvent {
+    MessageReceived(MessageReceivedPayload),
+    RequestUpdated(RequestUpdatedPayload),
+    ReceiptUpdated(ReceiptUpdatedPayload),
+    RelationUpdated(RelationUpdatedPayload),
+    SessionUpdated(SessionUpdatedPayload),
+}
+
+impl MessagingEvent {
+    /// Contract event name the shell emits.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::MessageReceived(_) => MESSAGE_RECEIVED_EVENT,
+            Self::RequestUpdated(_) => REQUEST_UPDATED_EVENT,
+            Self::ReceiptUpdated(_) => RECEIPT_UPDATED_EVENT,
+            Self::RelationUpdated(_) => RELATION_UPDATED_EVENT,
+            Self::SessionUpdated(_) => SESSION_UPDATED_EVENT,
+        }
+    }
+}
+
+pub trait MessagingEventSink: Send + Sync {
+    /// Must not block: the messaging loop calls this while it owns its state.
+    fn emit(&self, event: MessagingEvent);
+}
+
+/// Used until the shell registers its platform emitter, and in tests without
+/// event assertions.
+pub(crate) struct NoopSink;
+
+impl MessagingEventSink for NoopSink {
+    fn emit(&self, _event: MessagingEvent) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_match_the_contract_constants() {
+        assert_eq!(
+            MessagingEvent::MessageReceived(MessageReceivedPayload {
+                message_id: "id".into(),
+                server_seq: 1,
+                unread_count: None,
+            })
+            .name(),
+            "message-received"
+        );
+        assert_eq!(
+            MessagingEvent::RequestUpdated(RequestUpdatedPayload { pending_count: 0 }).name(),
+            "request-updated"
+        );
+        assert_eq!(
+            MessagingEvent::RelationUpdated(RelationUpdatedPayload { blocked_count: 0 }).name(),
+            "relation-updated"
+        );
+        assert_eq!(
+            MessagingEvent::SessionUpdated(SessionUpdatedPayload {
+                logged_in: false,
+                access_expires_at: None,
+            })
+            .name(),
+            "session-updated"
+        );
+    }
+}

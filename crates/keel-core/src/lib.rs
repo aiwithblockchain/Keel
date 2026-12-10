@@ -3,16 +3,22 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+mod cbor;
+pub mod envelope;
 pub mod error;
 pub mod keys;
 pub mod keystore;
+pub mod lsk;
 pub mod mnemonic;
+pub mod sign;
 
 pub use address::{AddressError, DecodedAddress};
+pub use envelope::{Envelope, EnvelopeError, EnvelopeHeader};
 pub use error::CoreError;
 pub use keys::{DeriveError, KeyPair};
 pub use keystore::{BiometricUnlockOutcome, KeystoreError, UnlockOutcome, Vault};
 pub use mnemonic::{Mnemonic, MnemonicError, classify_recovery_phrase};
+pub use sign::SignError;
 
 #[cfg(test)]
 mod tests {

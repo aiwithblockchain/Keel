@@ -1,0 +1,409 @@
+//! Local message database (requirements §2.6.1).
+//!
+//! One SQLite file under the app's data directory. WAL and `secure_delete` are
+//! enabled on open; the kernel's lock hook closes the connection and every
+//! command fails closed afterwards until the service is rebuilt with an
+//! unlocked vault. Inbound rows keep the raw outer envelope; outbound rows hold
+//! an LSK-encrypted inner payload, so plaintext never hits the disk. The schema
+//! stores metadata only otherwise.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use keel_contracts::error::{CommandError, ErrorCode};
+use rusqlite::Connection;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+const SCHEMA: &str = r#"
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    client_id TEXT,
+    direction INTEGER NOT NULL,
+    peer TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    received_at INTEGER,
+    created_at INTEGER NOT NULL,
+    local_seq INTEGER NOT NULL,
+    server_seq INTEGER,
+    envelope BLOB,
+    local_blob BLOB,
+    nonce BLOB,
+    unread INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX messages_peer_seq ON messages(peer, local_seq);
+CREATE INDEX messages_server_seq ON messages(server_seq);
+CREATE TABLE relations (
+    peer TEXT PRIMARY KEY NOT NULL,
+    relation TEXT NOT NULL,
+    blocked_at INTEGER,
+    cooldown_until INTEGER,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE sync_state (
+    scope TEXT PRIMARY KEY NOT NULL,
+    last_applied_seq INTEGER NOT NULL
+);
+CREATE TABLE client_id_map (
+    peer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    message_id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (peer, client_id)
+);
+"#;
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DbError {
+    Io(std::io::Error),
+    Open(rusqlite::Error),
+    Sqlite(rusqlite::Error),
+    /// The file was written by a newer build; refuse rather than guess.
+    UnsupportedSchema(u32),
+    /// The database was closed by the lock hook; the caller must reopen it.
+    Closed,
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "database directory: {error}"),
+            Self::Open(error) => write!(f, "database open: {error}"),
+            Self::Sqlite(error) => write!(f, "database: {error}"),
+            Self::UnsupportedSchema(version) => write!(f, "unsupported schema {version}"),
+            Self::Closed => f.write_str("database is closed"),
+        }
+    }
+}
+
+impl std::error::Error for DbError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Open(error) | Self::Sqlite(error) => Some(error),
+            Self::UnsupportedSchema(_) | Self::Closed => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<DbError> for CommandError {
+    fn from(_error: DbError) -> Self {
+        CommandError::new(ErrorCode::Internal)
+    }
+}
+
+/// The messaging database, closed by the kernel lock hook. Once closed it
+/// stays closed; commands fail closed until the service is rebuilt.
+pub struct MessageDb {
+    path: PathBuf,
+    connection: Mutex<Option<Connection>>,
+}
+
+impl MessageDb {
+    /// Opens or creates the database at `path` and applies the schema.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, DbError> {
+        let path = path.into();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(DbError::Io)?;
+        }
+        let mut connection = Connection::open(&path).map_err(DbError::Open)?;
+        configure(&connection)?;
+        migrate(&mut connection)?;
+        Ok(Self {
+            path,
+            connection: Mutex::new(Some(connection)),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Closes the connection; the next [`with_connection`](Self::with_connection)
+    /// fails with [`DbError::Closed`]. Idempotent.
+    pub fn close(&self) {
+        *self.lock() = None;
+    }
+
+    /// Runs `read` against the open connection.
+    pub fn with_connection<T>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let mut guard = self.lock();
+        let connection = guard.as_mut().ok_or(DbError::Closed)?;
+        read(connection)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
+        match self.connection.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+impl fmt::Debug for MessageDb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageDb")
+            .field("path", &self.path)
+            .field("open", &self.is_open())
+            .finish()
+    }
+}
+
+/// Column list matching [`StoredMessage::read`], in order.
+pub(crate) const MESSAGE_COLUMNS: &str =
+    "id, direction, peer, status, sent_at, server_seq, envelope, local_blob, nonce";
+
+/// One row of `messages` as the messaging layer reads it.
+#[derive(Clone)]
+pub(crate) struct StoredMessage {
+    pub id: String,
+    pub direction: i64,
+    pub peer: String,
+    pub status: String,
+    pub sent_at: u64,
+    pub server_seq: Option<u64>,
+    pub envelope: Option<Vec<u8>>,
+    pub local_blob: Option<Vec<u8>>,
+    pub nonce: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for StoredMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredMessage")
+            .field("id", &self.id)
+            .field("direction", &self.direction)
+            .field("peer", &self.peer)
+            .field("status", &self.status)
+            .field("sent_at", &self.sent_at)
+            .field("server_seq", &self.server_seq)
+            .field("envelope", &self.envelope.as_ref().map(Vec::len))
+            .field("local_blob", &self.local_blob.as_ref().map(Vec::len))
+            .field("nonce", &self.nonce.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+impl StoredMessage {
+    pub(crate) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let unsigned = |index: usize| -> rusqlite::Result<u64> {
+            let value: i64 = row.get(index)?;
+            Ok(u64::try_from(value).unwrap_or(0))
+        };
+        Ok(Self {
+            id: row.get(0)?,
+            direction: row.get(1)?,
+            peer: row.get(2)?,
+            status: row.get(3)?,
+            sent_at: unsigned(4)?,
+            server_seq: row
+                .get::<_, Option<i64>>(5)?
+                .and_then(|value| u64::try_from(value).ok()),
+            envelope: row.get(6)?,
+            local_blob: row.get(7)?,
+            nonce: row.get(8)?,
+        })
+    }
+}
+
+fn configure(connection: &Connection) -> Result<(), DbError> {
+    // WAL keeps readers from blocking the writer. The result row is the mode
+    // SQLite actually accepted; a `:memory:` database reports "memory".
+    connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(DbError::Sqlite)?;
+    // Zero freed pages so deleted messages and envelopes do not linger.
+    connection
+        .pragma_update(None, "secure_delete", "ON")
+        .map_err(DbError::Sqlite)?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(DbError::Sqlite)?;
+    Ok(())
+}
+
+fn migrate(connection: &mut Connection) -> Result<(), DbError> {
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(DbError::Sqlite)?;
+    match version {
+        0 => {
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            transaction.execute_batch(SCHEMA).map_err(DbError::Sqlite)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        SCHEMA_VERSION => {}
+        other => return Err(DbError::UnsupportedSchema(other)),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use keel_core::Mnemonic;
+    use keel_core::envelope;
+    use keel_core::keys::comm_key;
+
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("keel-db-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn opens_with_wal_secure_delete_and_the_full_schema() {
+        let dir = TestDir::new("open");
+        let path = dir.path().join("messages.db");
+        let db = MessageDb::open(&path).expect("open");
+        assert!(db.is_open());
+        db.with_connection(|connection| {
+            let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+            let secure_delete: i64 =
+                connection.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
+            assert_eq!(secure_delete, 1);
+
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+
+            let tables: i64 = connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('messages', 'relations', 'sync_state', 'client_id_map')",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(tables, 4);
+            Ok(())
+        })
+        .expect("schema checks");
+
+        db.close();
+        assert!(!db.is_open());
+        assert!(matches!(
+            db.with_connection(|_| Ok(())),
+            Err(DbError::Closed)
+        ));
+        drop(db);
+
+        // Reopening keeps the migrated schema instead of recreating it.
+        let reopened = MessageDb::open(&path).expect("reopen");
+        reopened
+            .with_connection(|connection| {
+                let version: u32 =
+                    connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(version, SCHEMA_VERSION);
+                Ok(())
+            })
+            .expect("version");
+    }
+
+    #[test]
+    fn refuses_a_newer_schema() {
+        let dir = TestDir::new("schema");
+        let path = dir.path().join("messages.db");
+        let db = MessageDb::open(&path).expect("open");
+        db.with_connection(|connection| {
+            connection.pragma_update(None, "user_version", 99u32)?;
+            Ok(())
+        })
+        .expect("bump");
+        drop(db);
+
+        assert!(matches!(
+            MessageDb::open(&path),
+            Err(DbError::UnsupportedSchema(99))
+        ));
+    }
+
+    #[test]
+    fn stores_and_reads_back_an_encrypted_envelope() {
+        let dir = TestDir::new("envelope");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+
+        let sender_mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("sender mnemonic");
+        let recipient_mnemonic = Mnemonic::from_entropy(&[0x11u8; 16]).expect("recipient mnemonic");
+        let sender = comm_key(&sender_mnemonic).expect("sender");
+        let recipient = comm_key(&recipient_mnemonic).expect("recipient");
+        let id = [0x42u8; envelope::MESSAGE_ID_BYTES];
+        let envelope = envelope::seal(
+            &sender,
+            "keel1sender",
+            "keel1recipient",
+            recipient.public_key(),
+            id,
+            1_700_000_000_000,
+            envelope::KIND_TEXT,
+            b"hello",
+        )
+        .expect("seal");
+        let bytes = envelope::encode(&envelope);
+
+        db.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, server_seq, envelope, unread) \
+                 VALUES (?1, 1, 'keel1sender', 1, 'received', 1, 1, 1, 7, ?2, 0)",
+                rusqlite::params![hex::encode(id), &bytes],
+            )?;
+            Ok(())
+        })
+        .expect("insert");
+
+        let stored: Vec<u8> = db
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT envelope FROM messages WHERE id = ?1",
+                        [hex::encode(id)],
+                        |row| row.get(0),
+                    )
+                    .map_err(DbError::Sqlite)
+            })
+            .expect("select");
+        let decoded = envelope::decode(&stored).expect("decode");
+        let (_, plaintext) =
+            envelope::open(&recipient, sender.public_key(), &decoded).expect("open");
+        assert_eq!(plaintext.as_slice(), b"hello");
+    }
+}

@@ -1,0 +1,806 @@
+//! Suite-1 message envelope (requirements §2.3, contract §8).
+//!
+//! Double ECDH over secp256k1 (`S1 = ECDH(eph, B)`, `S2 = ECDH(A, B)`), HKDF-
+//! SHA256 to a 32-byte XChaCha20-Poly1305 key, a 256-byte-block padded inner
+//! payload, and a canonical-CBOR outer map. The AAD is the canonical CBOR of
+//! the header fields without `ct`/`sig`, so the server cannot rewrite routing
+//! metadata without breaking the tag.
+//!
+//! The layer treats `from`/`to` as opaque UTF-8, like the fixed vectors: the
+//! address format is validated by the layer above. [`open`] therefore takes
+//! the sender's public key explicitly instead of decoding the address.
+
+use std::fmt;
+
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use ciborium::value::Value;
+use hkdf::Hkdf;
+use k256::elliptic_curve::sec1::ToEncodedPoint;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::cbor;
+use crate::keys::KeyPair;
+
+pub const PROTOCOL_VERSION: u8 = 1;
+pub const SUITE_V1: u8 = 1;
+pub const KIND_TEXT: u8 = 1;
+pub const KIND_MEDIA: u8 = 2;
+pub const KIND_CONTROL: u8 = 3;
+
+pub const MESSAGE_ID_BYTES: usize = 16;
+pub const NONCE_BYTES: usize = 24;
+pub const PUBLIC_KEY_BYTES: usize = 33;
+const PAD_BLOCK: usize = 256;
+const ECIES_SALT_LABEL: &[u8] = b"keel-ecies-v1";
+const MESSAGE_INFO_LABEL: &[u8] = b"keel/msg/v1";
+
+const HEADER_KEYS: [&str; 9] = [
+    "v", "id", "to", "ts", "eph", "from", "kind", "nonce", "suite",
+];
+
+/// Header fields of an outer envelope.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnvelopeHeader {
+    pub v: u8,
+    pub suite: u8,
+    pub kind: u8,
+    pub from: String,
+    pub to: String,
+    pub id: [u8; MESSAGE_ID_BYTES],
+    pub ts: u64,
+    pub eph: [u8; PUBLIC_KEY_BYTES],
+    pub nonce: [u8; NONCE_BYTES],
+}
+
+impl fmt::Debug for EnvelopeHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Addresses and routing metadata are not secrets, but ids and points
+        // are only useful as sizes here; the body never appears.
+        f.debug_struct("EnvelopeHeader")
+            .field("v", &self.v)
+            .field("suite", &self.suite)
+            .field("kind", &self.kind)
+            .field("from", &"<address>")
+            .field("to", &"<address>")
+            .field("id", &format_args!("<{} bytes>", self.id.len()))
+            .field("ts", &self.ts)
+            .field("eph", &format_args!("<{} bytes>", self.eph.len()))
+            .field("nonce", &format_args!("<{} bytes>", self.nonce.len()))
+            .finish()
+    }
+}
+
+/// A complete outer envelope: header plus the AEAD ciphertext.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Envelope {
+    pub header: EnvelopeHeader,
+    pub ct: Vec<u8>,
+}
+
+impl fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Envelope")
+            .field("header", &self.header)
+            .field("ct", &format_args!("<{} bytes>", self.ct.len()))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnvelopeError {
+    InvalidCbor,
+    NotAMap,
+    UnknownField,
+    SignatureNotAllowed,
+    MissingField,
+    InvalidVersion,
+    InvalidSuite,
+    InvalidKind,
+    InvalidLength,
+    InvalidPoint,
+    InvalidKey,
+    Padding,
+    Random,
+    Crypto,
+}
+
+impl fmt::Display for EnvelopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidCbor => "envelope is not valid CBOR",
+            Self::NotAMap => "envelope is not a CBOR map",
+            Self::UnknownField => "envelope has an unknown field",
+            Self::SignatureNotAllowed => "suite 1 envelopes must not carry a signature",
+            Self::MissingField => "envelope is missing a required field",
+            Self::InvalidVersion => "unsupported envelope version",
+            Self::InvalidSuite => "unsupported envelope suite",
+            Self::InvalidKind => "unsupported message kind",
+            Self::InvalidLength => "envelope field has the wrong length",
+            Self::InvalidPoint => "envelope ephemeral key is not a valid point",
+            Self::InvalidKey => "local key cannot perform ECDH",
+            Self::Padding => "padded plaintext is malformed",
+            Self::Random => "secure randomness is unavailable",
+            Self::Crypto => "envelope encryption failed",
+        })
+    }
+}
+
+impl std::error::Error for EnvelopeError {}
+
+/// Seals `inner` for `recipient_pub`, generating a fresh ephemeral key and
+/// nonce. `from`/`to` are the addresses written into the header and the KDF
+/// info; they must be the caller's canonical address and the recipient's.
+#[allow(clippy::too_many_arguments)]
+pub fn seal(
+    sender: &KeyPair,
+    from: &str,
+    to: &str,
+    recipient_pub: &[u8; PUBLIC_KEY_BYTES],
+    id: [u8; MESSAGE_ID_BYTES],
+    ts: u64,
+    kind: u8,
+    inner: &[u8],
+) -> Result<Envelope, EnvelopeError> {
+    let eph_secret = random_ephemeral()?;
+    let nonce = random_nonce()?;
+    seal_with(
+        sender,
+        from,
+        to,
+        recipient_pub,
+        id,
+        ts,
+        kind,
+        &eph_secret,
+        &nonce,
+        inner,
+    )
+}
+
+/// Deterministic sealing used by the fixed-vector tests. The ephemeral key
+/// and nonce come from the caller; production callers use [`seal`].
+#[allow(clippy::too_many_arguments)]
+fn seal_with(
+    sender: &KeyPair,
+    from: &str,
+    to: &str,
+    recipient_pub: &[u8; PUBLIC_KEY_BYTES],
+    id: [u8; MESSAGE_ID_BYTES],
+    ts: u64,
+    kind: u8,
+    eph_secret: &k256::SecretKey,
+    nonce: &[u8; NONCE_BYTES],
+    inner: &[u8],
+) -> Result<Envelope, EnvelopeError> {
+    if kind != KIND_TEXT && kind != KIND_MEDIA && kind != KIND_CONTROL {
+        return Err(EnvelopeError::InvalidKind);
+    }
+    let eph = encoded_public(eph_secret);
+    let header = EnvelopeHeader {
+        v: PROTOCOL_VERSION,
+        suite: SUITE_V1,
+        kind,
+        from: from.to_owned(),
+        to: to.to_owned(),
+        id,
+        ts,
+        eph,
+        nonce: *nonce,
+    };
+    let recipient = parse_public(recipient_pub)?;
+    let s1 = ecdh(&secret_bytes(eph_secret), &recipient)?;
+    let s2 = ecdh(sender.secret_bytes(), &recipient)?;
+    let key = derive_key(&header, recipient_pub, &s1, &s2)?;
+
+    let padded = pad(inner)?;
+    let aad = aad_bytes(&header);
+    let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| EnvelopeError::Crypto)?;
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: &padded,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| EnvelopeError::Crypto)?;
+    Ok(Envelope { header, ct })
+}
+
+/// Opens an envelope addressed to `recipient`. `sender_pub` is the public key
+/// of the address in `header.from`; the address-format check belongs to the
+/// caller. Returns the header and the inner payload (zeroized on drop).
+pub fn open(
+    recipient: &KeyPair,
+    sender_pub: &[u8; PUBLIC_KEY_BYTES],
+    envelope: &Envelope,
+) -> Result<(EnvelopeHeader, Zeroizing<Vec<u8>>), EnvelopeError> {
+    if envelope.header.v != PROTOCOL_VERSION {
+        return Err(EnvelopeError::InvalidVersion);
+    }
+    if envelope.header.suite != SUITE_V1 {
+        return Err(EnvelopeError::InvalidSuite);
+    }
+    let b_pub = recipient.public_key();
+    let eph = parse_public(&envelope.header.eph)?;
+    let sender = parse_public(sender_pub)?;
+    let s1 = ecdh(recipient.secret_bytes(), &eph)?;
+    let s2 = ecdh(recipient.secret_bytes(), &sender)?;
+    let key = derive_key(&envelope.header, b_pub, &s1, &s2)?;
+    let aad = aad_bytes(&envelope.header);
+    let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| EnvelopeError::Crypto)?;
+    let padded = cipher
+        .decrypt(
+            XNonce::from_slice(&envelope.header.nonce),
+            Payload {
+                msg: &envelope.ct,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| EnvelopeError::Crypto)?;
+    let inner = unpad(&padded)?;
+    Ok((envelope.header.clone(), inner))
+}
+
+/// Encodes the outer envelope as canonical CBOR.
+pub fn encode(envelope: &Envelope) -> Vec<u8> {
+    let header = &envelope.header;
+    cbor::canonical_map(vec![
+        ("v", Value::from(u64::from(header.v))),
+        ("id", Value::Bytes(header.id.to_vec())),
+        ("to", Value::Text(header.to.clone())),
+        ("ts", Value::from(header.ts)),
+        ("eph", Value::Bytes(header.eph.to_vec())),
+        ("from", Value::Text(header.from.clone())),
+        ("kind", Value::from(u64::from(header.kind))),
+        ("nonce", Value::Bytes(header.nonce.to_vec())),
+        ("suite", Value::from(u64::from(header.suite))),
+        ("ct", Value::Bytes(envelope.ct.clone())),
+    ])
+}
+
+/// Decodes an outer envelope, rejecting unknown fields and `sig`.
+pub fn decode(bytes: &[u8]) -> Result<Envelope, EnvelopeError> {
+    let value = cbor::decode(bytes).ok_or(EnvelopeError::InvalidCbor)?;
+    let Value::Map(entries) = value else {
+        return Err(EnvelopeError::NotAMap);
+    };
+    let mut fields: Vec<(String, Value)> = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        let Value::Text(key) = key else {
+            return Err(EnvelopeError::UnknownField);
+        };
+        if key == "sig" {
+            return Err(EnvelopeError::SignatureNotAllowed);
+        }
+        if !HEADER_KEYS.contains(&key.as_str()) && key != "ct" {
+            return Err(EnvelopeError::UnknownField);
+        }
+        if fields.iter().any(|(existing, _)| existing == &key) {
+            return Err(EnvelopeError::UnknownField);
+        }
+        fields.push((key, value));
+    }
+
+    let v = take_uint(&mut fields, "v")?;
+    let suite = take_uint(&mut fields, "suite")?;
+    let kind = take_uint(&mut fields, "kind")?;
+    if v != u64::from(PROTOCOL_VERSION) {
+        return Err(EnvelopeError::InvalidVersion);
+    }
+    if suite != u64::from(SUITE_V1) {
+        return Err(EnvelopeError::InvalidSuite);
+    }
+    if !(u64::from(KIND_TEXT)..=u64::from(KIND_CONTROL)).contains(&kind) {
+        return Err(EnvelopeError::InvalidKind);
+    }
+    let from = take_text(&mut fields, "from")?;
+    let to = take_text(&mut fields, "to")?;
+    let ts = take_uint(&mut fields, "ts")?;
+    let id = take_array::<MESSAGE_ID_BYTES>(&mut fields, "id")?;
+    let nonce = take_array::<NONCE_BYTES>(&mut fields, "nonce")?;
+    let eph = take_array::<PUBLIC_KEY_BYTES>(&mut fields, "eph")?;
+    parse_public(&eph)?;
+    let ct = take_bytes(&mut fields, "ct")?;
+    if !fields.is_empty() {
+        return Err(EnvelopeError::MissingField);
+    }
+
+    Ok(Envelope {
+        header: EnvelopeHeader {
+            v: PROTOCOL_VERSION,
+            suite: SUITE_V1,
+            kind: kind as u8,
+            from,
+            to,
+            id,
+            ts,
+            eph,
+            nonce,
+        },
+        ct,
+    })
+}
+
+/// A fresh 16-byte message id; the contract defines it as a 128-bit random.
+pub fn random_message_id() -> Result<[u8; MESSAGE_ID_BYTES], EnvelopeError> {
+    let mut id = [0u8; MESSAGE_ID_BYTES];
+    getrandom::fill(&mut id).map_err(|_| EnvelopeError::Random)?;
+    Ok(id)
+}
+
+pub const INNER_TEXT: u64 = 1;
+pub const INNER_CONTROL: u64 = 6;
+
+/// Decrypted inner payload (requirements §2.3.3).
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InnerPayload {
+    /// `{b, t:1}`; the text is never printed by `Debug`.
+    Text(String),
+    /// `{t:6, ack:[id...]}`.
+    Ack(Vec<[u8; MESSAGE_ID_BYTES]>),
+    /// A payload type this build does not handle (media, read-once, ...).
+    Unsupported(u64),
+}
+
+impl fmt::Debug for InnerPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(_) => f.write_str("InnerPayload::Text(<redacted>)"),
+            Self::Ack(ids) => f
+                .debug_tuple("InnerPayload::Ack")
+                .field(&format_args!("<{} ids>", ids.len()))
+                .finish(),
+            Self::Unsupported(kind) => f
+                .debug_tuple("InnerPayload::Unsupported")
+                .field(kind)
+                .finish(),
+        }
+    }
+}
+
+/// Canonical inner payload for a text message: `{b:"...", t:1}`.
+pub fn text_inner(text: &str) -> Vec<u8> {
+    cbor::canonical_map(vec![
+        ("b", Value::Text(text.to_owned())),
+        ("t", Value::from(INNER_TEXT)),
+    ])
+}
+
+/// Canonical inner payload for a control ack: `{t:6, ack:[id...]}`.
+pub fn ack_inner(ids: &[[u8; MESSAGE_ID_BYTES]]) -> Vec<u8> {
+    cbor::canonical_map(vec![
+        ("t", Value::from(INNER_CONTROL)),
+        (
+            "ack",
+            Value::Array(ids.iter().map(|id| Value::Bytes(id.to_vec())).collect()),
+        ),
+    ])
+}
+
+/// Parses an inner payload; unknown fields and unknown types are tolerated.
+pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
+    let value = cbor::decode(bytes).ok_or(EnvelopeError::InvalidCbor)?;
+    let Value::Map(entries) = value else {
+        return Err(EnvelopeError::NotAMap);
+    };
+    let kind = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Text(text) if text == "t"))
+        .and_then(|(_, value)| match value {
+            Value::Integer(integer) => {
+                let raw: i128 = (*integer).into();
+                u64::try_from(raw).ok()
+            }
+            _ => None,
+        })
+        .ok_or(EnvelopeError::MissingField)?;
+
+    match kind {
+        INNER_TEXT => {
+            let text = entries
+                .iter()
+                .find(|(key, _)| matches!(key, Value::Text(text) if text == "b"))
+                .and_then(|(_, value)| match value {
+                    Value::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .ok_or(EnvelopeError::MissingField)?;
+            Ok(InnerPayload::Text(text))
+        }
+        INNER_CONTROL => {
+            let mut ids = Vec::new();
+            if let Some(Value::Array(items)) = entries
+                .iter()
+                .find(|(key, _)| matches!(key, Value::Text(text) if text == "ack"))
+                .map(|(_, value)| value)
+            {
+                for item in items {
+                    let Value::Bytes(bytes) = item else {
+                        return Err(EnvelopeError::InvalidLength);
+                    };
+                    let id: [u8; MESSAGE_ID_BYTES] = bytes
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| EnvelopeError::InvalidLength)?;
+                    ids.push(id);
+                }
+            }
+            Ok(InnerPayload::Ack(ids))
+        }
+        other => Ok(InnerPayload::Unsupported(other)),
+    }
+}
+
+fn canonical_header(header: &EnvelopeHeader) -> Vec<u8> {
+    cbor::canonical_map(vec![
+        ("v", Value::from(u64::from(header.v))),
+        ("id", Value::Bytes(header.id.to_vec())),
+        ("to", Value::Text(header.to.clone())),
+        ("ts", Value::from(header.ts)),
+        ("eph", Value::Bytes(header.eph.to_vec())),
+        ("from", Value::Text(header.from.clone())),
+        ("kind", Value::from(u64::from(header.kind))),
+        ("nonce", Value::Bytes(header.nonce.to_vec())),
+        ("suite", Value::from(u64::from(header.suite))),
+    ])
+}
+
+fn aad_bytes(header: &EnvelopeHeader) -> Vec<u8> {
+    canonical_header(header)
+}
+
+fn info_bytes(header: &EnvelopeHeader, b_pub: &[u8; PUBLIC_KEY_BYTES]) -> Vec<u8> {
+    let mut info = Vec::with_capacity(
+        MESSAGE_INFO_LABEL.len()
+            + 2
+            + header.from.len()
+            + header.to.len()
+            + 2
+            + MESSAGE_ID_BYTES
+            + 8
+            + PUBLIC_KEY_BYTES
+            + PUBLIC_KEY_BYTES,
+    );
+    info.extend_from_slice(MESSAGE_INFO_LABEL);
+    info.push(0x00);
+    info.push(header.v);
+    info.push(header.suite);
+    info.extend_from_slice(header.from.as_bytes());
+    info.push(0x00);
+    info.extend_from_slice(header.to.as_bytes());
+    info.push(0x00);
+    info.extend_from_slice(&header.id);
+    info.extend_from_slice(&header.ts.to_be_bytes());
+    info.extend_from_slice(&header.eph);
+    info.extend_from_slice(b_pub);
+    info
+}
+
+fn derive_key(
+    header: &EnvelopeHeader,
+    b_pub: &[u8; PUBLIC_KEY_BYTES],
+    s1: &[u8; 32],
+    s2: &[u8; 32],
+) -> Result<[u8; 32], EnvelopeError> {
+    let salt = Sha256::digest(ECIES_SALT_LABEL);
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(s1);
+    ikm[32..].copy_from_slice(s2);
+    let info = Zeroizing::new(info_bytes(header, b_pub));
+    let hkdf = Hkdf::<Sha256>::new(Some(salt.as_slice()), ikm.as_slice());
+    let mut key = [0u8; 32];
+    hkdf.expand(info.as_slice(), &mut key)
+        .map_err(|_| EnvelopeError::Crypto)?;
+    Ok(key)
+}
+
+fn ecdh(secret: &[u8; 32], public: &k256::PublicKey) -> Result<[u8; 32], EnvelopeError> {
+    let secret = Zeroizing::new(*secret);
+    let secret_key =
+        k256::SecretKey::from_slice(secret.as_slice()).map_err(|_| EnvelopeError::InvalidKey)?;
+    let shared = k256::ecdh::diffie_hellman(secret_key.to_nonzero_scalar(), public.as_affine());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(shared.raw_secret_bytes().as_slice());
+    Ok(out)
+}
+
+fn parse_public(bytes: &[u8; PUBLIC_KEY_BYTES]) -> Result<k256::PublicKey, EnvelopeError> {
+    k256::PublicKey::from_sec1_bytes(bytes).map_err(|_| EnvelopeError::InvalidPoint)
+}
+
+fn encoded_public(secret: &k256::SecretKey) -> [u8; PUBLIC_KEY_BYTES] {
+    let point = secret.public_key().to_encoded_point(true);
+    let mut public = [0u8; PUBLIC_KEY_BYTES];
+    public.copy_from_slice(point.as_bytes());
+    public
+}
+
+fn secret_bytes(secret: &k256::SecretKey) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(secret.to_bytes().as_slice());
+    out
+}
+
+fn random_ephemeral() -> Result<k256::SecretKey, EnvelopeError> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    for _ in 0..8 {
+        getrandom::fill(bytes.as_mut_slice()).map_err(|_| EnvelopeError::Random)?;
+        if let Ok(secret) = k256::SecretKey::from_slice(bytes.as_slice()) {
+            return Ok(secret);
+        }
+    }
+    Err(EnvelopeError::Random)
+}
+
+fn random_nonce() -> Result<[u8; NONCE_BYTES], EnvelopeError> {
+    let mut nonce = [0u8; NONCE_BYTES];
+    getrandom::fill(&mut nonce).map_err(|_| EnvelopeError::Random)?;
+    Ok(nonce)
+}
+
+fn pad(inner: &[u8]) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
+    let len = u16::try_from(inner.len()).map_err(|_| EnvelopeError::InvalidLength)?;
+    let unpadded = 2 + inner.len();
+    let padded = unpadded.div_ceil(PAD_BLOCK) * PAD_BLOCK;
+    let mut out = Zeroizing::new(vec![0u8; padded]);
+    out[..2].copy_from_slice(&len.to_be_bytes());
+    out[2..unpadded].copy_from_slice(inner);
+    Ok(out)
+}
+
+fn unpad(padded: &[u8]) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
+    if padded.len() < 2 || !padded.len().is_multiple_of(PAD_BLOCK) {
+        return Err(EnvelopeError::Padding);
+    }
+    let len = usize::from(u16::from_be_bytes([padded[0], padded[1]]));
+    if 2 + len > padded.len() {
+        return Err(EnvelopeError::Padding);
+    }
+    Ok(Zeroizing::new(padded[2..2 + len].to_vec()))
+}
+
+fn take_uint(fields: &mut Vec<(String, Value)>, key: &str) -> Result<u64, EnvelopeError> {
+    let value = take(fields, key)?;
+    let Value::Integer(integer) = value else {
+        return Err(EnvelopeError::MissingField);
+    };
+    let raw: i128 = integer.into();
+    u64::try_from(raw).map_err(|_| EnvelopeError::MissingField)
+}
+
+fn take_text(fields: &mut Vec<(String, Value)>, key: &str) -> Result<String, EnvelopeError> {
+    let value = take(fields, key)?;
+    let Value::Text(text) = value else {
+        return Err(EnvelopeError::MissingField);
+    };
+    Ok(text)
+}
+
+fn take_bytes(fields: &mut Vec<(String, Value)>, key: &str) -> Result<Vec<u8>, EnvelopeError> {
+    let value = take(fields, key)?;
+    let Value::Bytes(bytes) = value else {
+        return Err(EnvelopeError::MissingField);
+    };
+    Ok(bytes)
+}
+
+fn take_array<const N: usize>(
+    fields: &mut Vec<(String, Value)>,
+    key: &str,
+) -> Result<[u8; N], EnvelopeError> {
+    let bytes = take_bytes(fields, key)?;
+    let array: [u8; N] = bytes.try_into().map_err(|_| EnvelopeError::InvalidLength)?;
+    Ok(array)
+}
+
+fn take(fields: &mut Vec<(String, Value)>, key: &str) -> Result<Value, EnvelopeError> {
+    let index = fields
+        .iter()
+        .position(|(existing, _)| existing == key)
+        .ok_or(EnvelopeError::MissingField)?;
+    Ok(fields.remove(index).1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VECTORS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/contract/vectors/suite1-envelope.json"
+    );
+
+    fn hex_field(value: &serde_json::Value, key: &str) -> Vec<u8> {
+        let text = value[key].as_str().unwrap_or_else(|| panic!("{key}"));
+        hex::decode(text).unwrap_or_else(|_| panic!("{key} hex"))
+    }
+
+    fn array<const N: usize>(bytes: Vec<u8>, key: &str) -> [u8; N] {
+        bytes
+            .try_into()
+            .unwrap_or_else(|_| panic!("{key} must be {N} bytes"))
+    }
+
+    fn vector_hex_eq(actual: &[u8], expected: &serde_json::Value, key: &str, name: &str) {
+        assert_eq!(
+            hex::encode(actual),
+            expected[key].as_str().unwrap_or_else(|| panic!("{key}")),
+            "{name}: {key}"
+        );
+    }
+
+    #[test]
+    fn matches_the_fixed_suite1_vectors() {
+        let raw = std::fs::read_to_string(VECTORS).expect("suite1 vectors");
+        let document: serde_json::Value = serde_json::from_str(&raw).expect("vectors json");
+        let vectors = document["vectors"].as_array().expect("vectors");
+        assert!(vectors.len() >= 2);
+
+        for vector in vectors {
+            let name = vector["name"].as_str().expect("name");
+            let inputs = &vector["inputs"];
+            let expected = &vector["expected"];
+
+            let sender =
+                KeyPair::from_secret_bytes(array(hex_field(inputs, "a_priv_hex"), "a_priv"))
+                    .expect("sender");
+            let recipient =
+                KeyPair::from_secret_bytes(array(hex_field(inputs, "b_priv_hex"), "b_priv"))
+                    .expect("recipient");
+            let eph_priv: [u8; 32] = array(hex_field(inputs, "eph_priv_hex"), "eph_priv");
+            let eph_secret = k256::SecretKey::from_slice(&eph_priv).expect("eph key");
+            let id: [u8; MESSAGE_ID_BYTES] = array(hex_field(inputs, "id_hex"), "id");
+            let nonce: [u8; NONCE_BYTES] = array(hex_field(inputs, "nonce_hex"), "nonce");
+            let inner = hex_field(inputs, "inner_payload_hex");
+            let from = inputs["from"].as_str().expect("from");
+            let to = inputs["to"].as_str().expect("to");
+            let ts = inputs["ts"].as_u64().expect("ts");
+            let kind = u8::try_from(inputs["kind"].as_u64().expect("kind")).expect("kind");
+
+            let a_pub: [u8; PUBLIC_KEY_BYTES] = array(hex_field(expected, "a_pub_hex"), "a_pub");
+            let b_pub: [u8; PUBLIC_KEY_BYTES] = array(hex_field(expected, "b_pub_hex"), "b_pub");
+            let eph_pub: [u8; PUBLIC_KEY_BYTES] =
+                array(hex_field(expected, "eph_pub_hex"), "eph_pub");
+
+            assert_eq!(sender.public_key(), &a_pub, "{name}: a_pub");
+            assert_eq!(recipient.public_key(), &b_pub, "{name}: b_pub");
+            assert_eq!(encoded_public(&eph_secret), eph_pub, "{name}: eph_pub");
+
+            let salt = Sha256::digest(ECIES_SALT_LABEL);
+            vector_hex_eq(salt.as_slice(), expected, "salt_hex", name);
+
+            let b_key = parse_public(&b_pub).expect("b key");
+            let s1 = ecdh(&secret_bytes(&eph_secret), &b_key).expect("s1");
+            let s2 = ecdh(sender.secret_bytes(), &b_key).expect("s2");
+            vector_hex_eq(&s1, expected, "s1_hex", name);
+            vector_hex_eq(&s2, expected, "s2_hex", name);
+
+            let header = EnvelopeHeader {
+                v: PROTOCOL_VERSION,
+                suite: SUITE_V1,
+                kind,
+                from: from.to_owned(),
+                to: to.to_owned(),
+                id,
+                ts,
+                eph: eph_pub,
+                nonce,
+            };
+            let key = derive_key(&header, &b_pub, &s1, &s2).expect("key");
+            vector_hex_eq(&key, expected, "key_hex", name);
+            vector_hex_eq(&aad_bytes(&header), expected, "aad_hex", name);
+
+            let padded = pad(&inner).expect("pad");
+            vector_hex_eq(padded.as_slice(), expected, "padded_plaintext_hex", name);
+
+            let envelope = seal_with(
+                &sender,
+                from,
+                to,
+                &b_pub,
+                id,
+                ts,
+                kind,
+                &eph_secret,
+                &nonce,
+                &inner,
+            )
+            .expect("seal");
+            vector_hex_eq(&envelope.ct, expected, "ct_hex", name);
+            assert_eq!(
+                envelope.ct.len(),
+                usize::try_from(expected["ct_len"].as_u64().expect("ct_len")).expect("len"),
+                "{name}: ct_len"
+            );
+
+            let encoded = encode(&envelope);
+            let decoded = decode(&encoded).expect("decode");
+            assert_eq!(decoded, envelope, "{name}: encode/decode");
+
+            let (opened, plaintext) = open(&recipient, &a_pub, &decoded).expect("open");
+            assert_eq!(opened, header, "{name}: header");
+            assert_eq!(plaintext.as_slice(), inner.as_slice(), "{name}: inner");
+
+            let mut tampered = decoded.clone();
+            tampered.ct[0] ^= 0x01;
+            assert_eq!(
+                open(&recipient, &a_pub, &tampered).unwrap_err(),
+                EnvelopeError::Crypto,
+                "{name}: tampered ct"
+            );
+        }
+    }
+
+    #[test]
+    fn inner_payloads_match_the_contract_shapes() {
+        // Hex strings are the inner payloads from the frozen suite-1 vectors.
+        assert_eq!(hex::encode(text_inner("hello")), "a261626568656c6c6f617401");
+        let id = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        assert_eq!(
+            hex::encode(ack_inner(&[id])),
+            "a26174066361636b8150000102030405060708090a0b0c0d0e0f"
+        );
+
+        assert_eq!(
+            parse_inner(&text_inner("hello")).expect("text"),
+            InnerPayload::Text("hello".into())
+        );
+        assert_eq!(
+            parse_inner(&ack_inner(&[id])).expect("ack"),
+            InnerPayload::Ack(vec![id])
+        );
+        let unknown = cbor::canonical_map(vec![("t", Value::from(2u64))]);
+        assert_eq!(
+            parse_inner(&unknown).expect("unsupported"),
+            InnerPayload::Unsupported(2)
+        );
+    }
+
+    #[test]
+    fn inner_text_debug_never_prints_the_text() {
+        let payload = InnerPayload::Text("secret words".into());
+        let debug = format!("{payload:?}");
+        assert!(!debug.contains("secret words"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn decode_rejects_signatures_unknown_fields_and_trailing_bytes() {
+        let signed = cbor::canonical_map(vec![
+            ("v", Value::from(1u64)),
+            ("sig", Value::Bytes(vec![0u8; 64])),
+        ]);
+        assert_eq!(decode(&signed), Err(EnvelopeError::SignatureNotAllowed));
+
+        let unknown =
+            cbor::canonical_map(vec![("v", Value::from(1u64)), ("zz", Value::from(1u64))]);
+        assert_eq!(decode(&unknown), Err(EnvelopeError::UnknownField));
+
+        let missing = cbor::canonical_map(vec![("v", Value::from(1u64))]);
+        assert_eq!(decode(&missing), Err(EnvelopeError::MissingField));
+
+        let eph = encoded_public(&k256::SecretKey::from_slice(&[0x22u8; 32]).expect("key"));
+        let envelope = Envelope {
+            header: EnvelopeHeader {
+                v: PROTOCOL_VERSION,
+                suite: SUITE_V1,
+                kind: KIND_TEXT,
+                from: "a".into(),
+                to: "b".into(),
+                id: [0u8; MESSAGE_ID_BYTES],
+                ts: 1,
+                eph,
+                nonce: [0u8; NONCE_BYTES],
+            },
+            ct: vec![0u8; 16],
+        };
+        let mut trailing = encode(&envelope);
+        trailing.push(0x00);
+        assert_eq!(decode(&trailing), Err(EnvelopeError::InvalidCbor));
+    }
+}
