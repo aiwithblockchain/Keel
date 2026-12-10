@@ -20,16 +20,22 @@ export interface NetworkGateVisibility {
   screen: "home" | "settings";
 }
 
+/** Unlock is enough to reopen the gate, whichever page is mounted. */
+export function isNetworkGateUnlocked(input: {
+  bootReady: boolean;
+  vaultState: VaultState;
+  locked: boolean;
+}): boolean {
+  return (
+    input.bootReady && input.vaultState === "unlocked" && !input.locked
+  );
+}
+
 /** Onboarding, the lock screen and boot never open the gate. */
 export function isNetworkGateHomeVisible(
   input: NetworkGateVisibility,
 ): boolean {
-  return (
-    input.bootReady &&
-    input.vaultState === "unlocked" &&
-    !input.locked &&
-    input.screen === "home"
-  );
+  return isNetworkGateUnlocked(input) && input.screen === "home";
 }
 
 export function createHomeNetworkGate(

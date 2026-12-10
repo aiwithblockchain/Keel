@@ -58,6 +58,18 @@ impl AndroidPlatform {
         bridge::read_clipboard_text()
     }
 
+    pub fn refresh_token_load() -> Result<Option<Zeroizing<String>>, PlatformError> {
+        bridge::refresh_token_load()
+    }
+
+    pub fn refresh_token_store(token: &str) -> Result<(), PlatformError> {
+        bridge::refresh_token_store(token)
+    }
+
+    pub fn refresh_token_clear() -> Result<(), PlatformError> {
+        bridge::refresh_token_clear()
+    }
+
     /// Reads OS permission state without prompting. Only notifications is
     /// exposed today; every other kind is hidden from the UI.
     pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {

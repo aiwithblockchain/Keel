@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -17,6 +18,7 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
@@ -52,6 +54,11 @@ object KeelPlatform {
     private const val MWK_BYTES = 32
     private const val TAG_BYTES = 16
     private const val TAG_BITS = 128
+
+    /** Refresh token: separate key alias, readable without user authentication. */
+    private const val REFRESH_ALIAS = "keel.refresh.v1"
+    private const val REFRESH_PREFS = "keel.messaging"
+    private const val REFRESH_ENTRY = "refresh_token"
 
     private const val RESULT_OK = 0
     private const val RESULT_USER_CANCEL = 1
@@ -267,6 +274,89 @@ object KeelPlatform {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /**
+     * Refresh-token storage. The AES-256-GCM key is generated in and never
+     * leaves AndroidKeyStore; SharedPreferences holds only IV||ciphertext.
+     * No user authentication is required so a background refresh can read it,
+     * and the kernel clears the entry only on a wipe. Any keystore or
+     * preference failure reports "2"/false so callers fail closed.
+     *
+     * Load encoding parsed by the Rust bridge:
+     *   "0" no token; "1:<token>" token present; "2" storage failure.
+     */
+    @JvmStatic
+    fun refreshTokenLoad(context: Context): String {
+        val stored = try {
+            prefs(context).getString(REFRESH_ENTRY, null)
+        } catch (_: Throwable) {
+            return "2"
+        } ?: return "0"
+        return try {
+            val payload = Base64.decode(stored, Base64.NO_WRAP)
+            if (payload.size <= IV_BYTES) {
+                return "2"
+            }
+            val iv = payload.copyOfRange(0, IV_BYTES)
+            val ciphertext = payload.copyOfRange(IV_BYTES, payload.size)
+            val key = getExistingRefreshKey() ?: return "2"
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+            "1:" + String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        } catch (_: Throwable) {
+            "2"
+        }
+    }
+
+    @JvmStatic
+    fun refreshTokenStore(context: Context, token: String): Boolean {
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateRefreshKey())
+            val ciphertext = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+            val payload = cipher.iv + ciphertext
+            prefs(context)
+                .edit()
+                .putString(REFRESH_ENTRY, Base64.encodeToString(payload, Base64.NO_WRAP))
+                .commit()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun refreshTokenClear(context: Context): Boolean {
+        return try {
+            prefs(context).edit().remove(REFRESH_ENTRY).commit()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(REFRESH_PREFS, Context.MODE_PRIVATE)
+
+    private fun getExistingRefreshKey(): SecretKey? {
+        val store = KeyStore.getInstance("AndroidKeyStore")
+        store.load(null)
+        return (store.getEntry(REFRESH_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
+    private fun getOrCreateRefreshKey(): SecretKey {
+        getExistingRefreshKey()?.let { return it }
+        val generator =
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val builder = KeyGenParameterSpec.Builder(
+            REFRESH_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(false)
+        generator.init(builder.build())
+        return generator.generateKey()
     }
 
     /**

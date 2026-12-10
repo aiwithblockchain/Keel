@@ -201,6 +201,69 @@ pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
     })
 }
 
+/// Reads the refresh token. `Ok(None)` means nothing stored; any keystore or
+/// preference failure is `Err`, so the caller fails closed instead of treating
+/// a broken store as "logged out".
+pub fn refresh_token_load() -> Result<Option<Zeroizing<String>>, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let raw = call_static_string(
+            env,
+            &class,
+            "refreshTokenLoad",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&context)],
+        )?;
+        let mut parts = raw.splitn(2, ':');
+        match (parts.next(), parts.next()) {
+            (Some("0"), _) => Ok(None),
+            (Some("1"), Some(token)) => Ok(Some(Zeroizing::new(token.to_owned()))),
+            _ => Err(jni_failure()),
+        }
+    })
+}
+
+pub fn refresh_token_store(token: &str) -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let value = env.new_string(token).map_err(|_| jni_failure())?;
+        let stored = env
+            .call_static_method(
+                &class,
+                "refreshTokenStore",
+                "(Landroid/content/Context;Ljava/lang/String;)Z",
+                &[JValue::Object(&context), JValue::Object(&value)],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())?;
+        if stored {
+            Ok(())
+        } else {
+            Err(jni_failure())
+        }
+    })
+}
+
+pub fn refresh_token_clear() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let cleared = env
+            .call_static_method(
+                &class,
+                "refreshTokenClear",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(&context)],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())?;
+        if cleared {
+            Ok(())
+        } else {
+            Err(jni_failure())
+        }
+    })
+}
+
 fn call_static_string(
     env: &mut jni::JNIEnv<'_>,
     class: &JClass<'_>,

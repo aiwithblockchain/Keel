@@ -13,7 +13,7 @@ import { useCore } from "./CoreProvider.tsx";
 import { HomeScreen } from "./HomeScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
-import { createHomeNetworkGate, isNetworkGateHomeVisible } from "./networkGate.ts";
+import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
@@ -220,6 +220,24 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       void networkGate.enterHome();
     }
   }, [homeVisible, networkGate]);
+
+  // A lock closes the gate, and unlocking can land on a chat page instead of
+  // Home, so the unlock itself must reopen it: `network_enable` is the only
+  // entry point. `explicit-unlock` and the resume status read both reduce to
+  // this state, whatever page is mounted. The Home effect above still fires on
+  // every Home visit; both share the gate's in-flight promise, so a duplicate
+  // stays one call.
+  const unlockedNow = isNetworkGateUnlocked({
+    bootReady: boot === "ready",
+    vaultState: vaultUi.vault,
+    locked: vaultUi.lock !== null,
+  });
+
+  useEffect(() => {
+    if (unlockedNow) {
+      void networkGate.enterHome();
+    }
+  }, [unlockedNow, networkGate]);
 
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window

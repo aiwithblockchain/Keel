@@ -9,9 +9,18 @@ use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
-    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, SOFT_LOCKED_EVENT,
+    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
+    RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
 };
-use keel_contracts::messaging::NetworkEnableResponse;
+use keel_contracts::messaging::{
+    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
+    ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
+    DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
+    MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
+    MessageSendResponse, NetworkEnableResponse, RequestAcceptRequest, RequestListResponse,
+    RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
+    SessionStatus, SyncPullRequest, SyncPullResponse,
+};
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
@@ -23,8 +32,18 @@ use keel_platform::{
     evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
     PlatformError, PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, SecureScreen,
 };
+use keel_session::messaging::clock::SystemClock;
+use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
+#[cfg(not(target_os = "android"))]
+use keel_session::messaging::tokens::MemoryTokenStore;
+#[cfg(target_os = "android")]
+use keel_session::messaging::tokens::TokenError;
+use keel_session::messaging::tokens::RefreshTokenStore;
+use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
+use keel_session::messaging::MessagingService;
 use keel_session::{BiometricSnapshot, BiometricTicket, FileStore, SessionEnv, VaultSession};
 use tauri::Emitter;
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
@@ -36,6 +55,7 @@ use crate::platform::{AndroidPlatform, BIO_BLOB_REF};
 pub use keel_platform::{DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS};
 
 const KEYSTORE_FILE: &str = "keystore.v1";
+const MESSAGES_DB_FILE: &str = "messages.db";
 
 /// Reason used when a failed unlock credential takes a previously unlocked
 /// session to locked. The contract's four reasons do not cover an auth
@@ -208,6 +228,78 @@ impl EventSink for TauriEventSink {
     }
 }
 
+/// Turns the five kernel messaging events into Tauri events. `emit` is a
+/// wake-up signal only and must never block the messaging loop; the WebView
+/// refetches state on receipt.
+pub struct TauriMessagingSink {
+    app: OnceLock<tauri::AppHandle>,
+}
+
+impl TauriMessagingSink {
+    fn set_app(&self, app: tauri::AppHandle) {
+        let _ = self.app.set(app);
+    }
+}
+
+impl MessagingEventSink for TauriMessagingSink {
+    fn emit(&self, event: MessagingEvent) {
+        let Some(app) = self.app.get() else {
+            return;
+        };
+        let _ = match event {
+            MessagingEvent::MessageReceived(payload) => app.emit(MESSAGE_RECEIVED_EVENT, payload),
+            MessagingEvent::RequestUpdated(payload) => app.emit(REQUEST_UPDATED_EVENT, payload),
+            MessagingEvent::ReceiptUpdated(payload) => app.emit(RECEIPT_UPDATED_EVENT, payload),
+            MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
+            MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
+            // `MessagingEvent` is non-exhaustive; unknown variants carry no
+            // contract event and are dropped rather than guessed.
+            _ => Ok(()),
+        };
+    }
+}
+
+/// The running WS supervisor for the current messaging generation.
+struct MessagingWs {
+    shutdown: watch::Sender<bool>,
+    /// Detached on stop; the task exits once it observes `shutdown == true`.
+    _task: tauri::async_runtime::JoinHandle<()>,
+}
+
+/// Android Keystore-backed refresh-token store. The kernel persists the
+/// refresh token here across locks and restarts; the access token only ever
+/// lives in core memory.
+#[cfg(target_os = "android")]
+struct AndroidRefreshTokenStore;
+
+#[cfg(target_os = "android")]
+impl RefreshTokenStore for AndroidRefreshTokenStore {
+    fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+        crate::platform::refresh_token_load().map_err(|_| TokenError::Storage)
+    }
+
+    fn store(&self, token: &str) -> Result<(), TokenError> {
+        crate::platform::refresh_token_store(token).map_err(|_| TokenError::Storage)
+    }
+
+    fn clear(&self) -> Result<(), TokenError> {
+        crate::platform::refresh_token_clear().map_err(|_| TokenError::Storage)
+    }
+}
+
+/// The product target persists the refresh token in the OS-protected store.
+/// Host builds only run the static gates and never log in, so they keep the
+/// process-local store.
+#[cfg(target_os = "android")]
+fn refresh_token_store() -> Arc<dyn RefreshTokenStore> {
+    Arc::new(AndroidRefreshTokenStore)
+}
+
+#[cfg(not(target_os = "android"))]
+fn refresh_token_store() -> Arc<dyn RefreshTokenStore> {
+    Arc::new(MemoryTokenStore::new())
+}
+
 struct CoreInner {
     platform: Arc<AndroidPlatform>,
     data_dir: Result<PathBuf, PlatformError>,
@@ -218,7 +310,17 @@ struct CoreInner {
     debug_offset_ms: AtomicI64,
     /// Command semantics shared with the other shells; built lazily because
     /// construction needs the data directory, which may be unavailable.
-    session: OnceLock<VaultSession>,
+    session: OnceLock<Arc<VaultSession>>,
+    /// Messaging service, rebuilt after every lock: the kernel lock hook closes
+    /// its database permanently, so a locked instance is only usable for reads
+    /// that already fail closed. Shell-local mutex: the kernel lock hook never
+    /// takes it, so construction may call into the vault while it is held.
+    messaging: Mutex<Option<Arc<MessagingService>>>,
+    /// WS supervisor for the current messaging generation; a rebuilt service
+    /// gets a fresh one. Stopped on lock and logout.
+    ws: Mutex<Option<MessagingWs>>,
+    /// Kernel messaging events → Tauri events.
+    messaging_events: Arc<TauriMessagingSink>,
     /// Whether a create-flow preview is live. The words exist only in the
     /// shared session and the WebView; this tracks the secure-screen reason.
     preview_active: AtomicBool,
@@ -272,7 +374,8 @@ impl CoreState {
     }
 
     pub fn attach_app(&self, app: tauri::AppHandle) {
-        self.inner.events.set_app(app);
+        self.inner.events.set_app(app.clone());
+        self.inner.messaging_events.set_app(app);
     }
 
     /// Takes the biometric-key lifecycle gate without blocking an async worker.
@@ -324,9 +427,16 @@ impl CoreState {
     /// the vault is not unlocked, so a locked caller cannot open it.
     pub async fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.network_enable())
+        let response = tauri::async_runtime::spawn_blocking(move || inner.network_enable())
             .await
-            .map_err(|_| error::internal())?
+            .map_err(|_| error::internal())??;
+        // Home is the first point where the gate is open; a supervisor started
+        // earlier would have seen a closed gate and exited at once, so the WS
+        // is (re)connected here. Idempotent per Home visit.
+        if response.enabled {
+            self.inner.resume_messaging();
+        }
+        Ok(response)
     }
 
     pub async fn status(&self) -> Result<VaultStatus, CommandError> {
@@ -336,12 +446,154 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    pub async fn session_status(&self) -> Result<SessionStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.session_status())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        let status = service.session_login(SessionLoginRequest {}).await?;
+        // Tokens are in place: start the supervisor for this generation.
+        self.inner.start_messaging_ws(service);
+        Ok(status)
+    }
+
+    pub async fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        let response = tauri::async_runtime::spawn_blocking(move || service.session_logout())
+            .await
+            .map_err(|_| error::internal())?;
+        // Local logout clears tokens; the supervisor must not reconnect.
+        self.inner.stop_messaging_ws();
+        response
+    }
+
+    pub async fn directory_lookup(
+        &self,
+        request: DirectoryLookupRequest,
+    ) -> Result<DirectoryLookupResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.directory_lookup(request).await
+    }
+
+    pub async fn message_send(
+        &self,
+        request: MessageSendRequest,
+    ) -> Result<MessageSendResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.message_send(request).await
+    }
+
+    pub async fn message_retry(
+        &self,
+        request: MessageRetryRequest,
+    ) -> Result<MessageRetryResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.message_retry(request).await
+    }
+
+    pub async fn message_ack(
+        &self,
+        request: MessageAckRequest,
+    ) -> Result<MessageAckResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.message_ack(request).await
+    }
+
+    pub async fn message_list(
+        &self,
+        request: MessageListRequest,
+    ) -> Result<MessageListResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_list())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_mark_read(
+        &self,
+        address: String,
+    ) -> Result<ConversationMarkReadResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_mark_read(&address))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn sync_pull(
+        &self,
+        request: SyncPullRequest,
+    ) -> Result<SyncPullResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.sync_pull(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn request_list(&self) -> Result<RequestListResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.request_list().await
+    }
+
+    pub async fn request_accept(
+        &self,
+        request: RequestAcceptRequest,
+    ) -> Result<ConversationSummary, CommandError> {
+        let service = self.inner.messaging()?;
+        service.request_accept(request).await
+    }
+
+    pub async fn request_reject(
+        &self,
+        request: RequestRejectRequest,
+    ) -> Result<RequestRejectResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.request_reject(request).await
+    }
+
+    pub async fn block_add(&self, request: BlockRequest) -> Result<BlockedAddress, CommandError> {
+        let service = self.inner.messaging()?;
+        service.block_add(request).await
+    }
+
+    pub async fn block_remove(
+        &self,
+        request: BlockRequest,
+    ) -> Result<BlockRemoveResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.block_remove(request).await
+    }
+
+    pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.block_list().await
+    }
+
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || inner.unlock(&password))
+        let outcome = tauri::async_runtime::spawn_blocking(move || inner.unlock(&password))
             .await
-            .map_err(|_| error::internal())?
+            .map_err(|_| error::internal())?;
+        match &outcome {
+            // The gate is still closed here; Home's `network_enable` opens it
+            // and starts the supervisor.
+            Ok(status) if matches!(status.state, VaultState::Unlocked) => {}
+            // A failed attempt, a duress wipe or an already-locked vault must
+            // leave no supervisor running.
+            _ => self.inner.stop_messaging_ws(),
+        }
+        outcome
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
@@ -563,6 +815,12 @@ impl CoreState {
                 inner.emit_bio_invalidated();
             }
         }
+        match &result {
+            // The gate is still closed here; Home's `network_enable` opens it
+            // and starts the supervisor.
+            Ok(status) if matches!(status.state, VaultState::Unlocked) => {}
+            _ => inner.stop_messaging_ws(),
+        }
         result
     }
 
@@ -596,6 +854,11 @@ impl CoreInner {
             #[cfg(debug_assertions)]
             debug_offset_ms: AtomicI64::new(0),
             session: OnceLock::new(),
+            messaging: Mutex::new(None),
+            ws: Mutex::new(None),
+            messaging_events: Arc::new(TauriMessagingSink {
+                app: OnceLock::new(),
+            }),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
             lock_ops: Mutex::new(()),
@@ -697,7 +960,7 @@ impl CoreInner {
 
     fn session(&self) -> Result<&VaultSession, CommandError> {
         if let Some(session) = self.session.get() {
-            return Ok(session);
+            return Ok(session.as_ref());
         }
         let path = self.keystore_path()?;
         let env: Arc<dyn SessionEnv> = Arc::new(AndroidSessionEnv {
@@ -705,8 +968,19 @@ impl CoreInner {
         });
         let _ = self
             .session
-            .set(VaultSession::new(FileStore::new(path), env));
-        self.session.get().ok_or_else(error::internal)
+            .set(Arc::new(VaultSession::new(FileStore::new(path), env)));
+        self.session
+            .get()
+            .map(Arc::as_ref)
+            .ok_or_else(error::internal)
+    }
+
+    fn session_arc(&self) -> Result<Arc<VaultSession>, CommandError> {
+        self.session()?;
+        self.session
+            .get()
+            .map(Arc::clone)
+            .ok_or_else(error::internal)
     }
 
     fn keystore_path(&self) -> Result<PathBuf, CommandError> {
@@ -714,6 +988,142 @@ impl CoreInner {
             .as_ref()
             .map(|dir| dir.join(KEYSTORE_FILE))
             .map_err(|_| error::internal())
+    }
+
+    /// Returns the messaging service, rebuilding it after a lock closed its
+    /// database. While the vault stays locked a cached instance is reused:
+    /// every command fails closed on the vault check without reopening the DB.
+    fn messaging(&self) -> Result<Arc<MessagingService>, CommandError> {
+        let unlocked = self.is_unlocked();
+        let mut slot = lock(&self.messaging);
+        if let Some(service) = slot.as_ref() {
+            if service.db().is_open() || !unlocked {
+                return Ok(Arc::clone(service));
+            }
+        }
+        let session = self.session_arc()?;
+        let db_path = self.messaging_db_path()?;
+        let base_url = self.messaging_base_url()?;
+        let sink: Arc<dyn MessagingEventSink> = Arc::clone(&self.messaging_events) as _;
+        // The kernel's lock hook keeps the refresh token on a lock and clears
+        // it only on a duress wipe, so a rebuilt service reads the same
+        // Keystore entry and reconnects without a fresh login; nothing to
+        // carry over in memory.
+        let http: Arc<dyn HttpTransport> = match ReqwestTransport::new() {
+            Ok(http) => Arc::new(http),
+            Err(_) => {
+                log_warn("messaging HTTP transport unavailable; messaging stays closed");
+                *slot = None;
+                return Err(error::internal());
+            }
+        };
+        let service = match MessagingService::with_stores(
+            session,
+            db_path,
+            base_url,
+            http,
+            refresh_token_store(),
+            Arc::new(SystemClock::new()),
+        ) {
+            Ok(service) => Arc::new(service.with_event_sink(sink)),
+            Err(error) => {
+                log_warn(&format!(
+                    "messaging service unavailable ({:?}); messaging stays closed",
+                    error.code
+                ));
+                *slot = None;
+                return Err(error);
+            }
+        };
+        // A rebuilt service supersedes the previous generation's supervisor.
+        self.stop_messaging_ws();
+        *slot = Some(Arc::clone(&service));
+        Ok(service)
+    }
+
+    /// Starts the WS supervisor once per messaging generation. Without a
+    /// persisted refresh token the supervisor would only spin on auth
+    /// failures, so it stays idle until login or unlock restores one.
+    fn start_messaging_ws(self: &Arc<Self>, service: Arc<MessagingService>) {
+        let logged_in = matches!(service.session_status(), Ok(status) if status.logged_in);
+        if !logged_in {
+            return;
+        }
+        let mut slot = lock(&self.ws);
+        if slot.is_some() {
+            return;
+        }
+        let (shutdown, receiver) = watch::channel(false);
+        let mine = shutdown.clone();
+        let inner = Arc::downgrade(self);
+        let task = tauri::async_runtime::spawn(async move {
+            service.run_websocket(receiver).await;
+            // Terminal close codes end the loop on their own; release the
+            // slot so the next Home visit can reconnect.
+            if let Some(inner) = inner.upgrade() {
+                let mut slot = lock(&inner.ws);
+                if slot
+                    .as_ref()
+                    .is_some_and(|ws| ws.shutdown.same_channel(&mine))
+                {
+                    *slot = None;
+                }
+            }
+        });
+        *slot = Some(MessagingWs {
+            shutdown,
+            _task: task,
+        });
+    }
+
+    /// Signals the supervisor to stop and lets it exit on its own; never blocks
+    /// the caller (the kernel's backoff sleep is interruptible by the watch).
+    fn stop_messaging_ws(&self) {
+        let handle = lock(&self.ws).take();
+        if let Some(ws) = handle {
+            let _ = ws.shutdown.send(true);
+        }
+    }
+
+    /// Rebuilds the service after an unlock and reconnects when logged in.
+    fn resume_messaging(self: &Arc<Self>) {
+        match self.messaging() {
+            Ok(service) => self.start_messaging_ws(service),
+            // messaging() already logged the cause; stay closed.
+            Err(_) => {}
+        }
+    }
+
+    fn messaging_db_path(&self) -> Result<PathBuf, CommandError> {
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        std::fs::create_dir_all(dir).map_err(|_| {
+            log_warn("messaging data directory is unavailable; messaging stays closed");
+            error::internal()
+        })?;
+        Ok(dir.join(MESSAGES_DB_FILE))
+    }
+
+    /// Debug: compile-time `KEEL_MESSAGING_BASE_URL`, loopback by default
+    /// (real devices reach it through `adb reverse`). Release: compile-time
+    /// only, https required. Plain `http://` is accepted in debug builds only
+    /// and only for a loopback host, matching the kernel WS guard, so a
+    /// misconfigured base cannot send credentials in the clear to a remote
+    /// host. A missing or invalid value fails closed with a code-only warning.
+    fn messaging_base_url(&self) -> Result<String, CommandError> {
+        let mut configured = option_env!("KEEL_MESSAGING_BASE_URL").map(str::to_owned);
+        #[cfg(debug_assertions)]
+        {
+            configured = configured.or_else(|| Some("http://127.0.0.1:8787".to_owned()));
+        }
+        let Some(url) = configured else {
+            log_warn("messaging base URL is not configured; messaging stays closed");
+            return Err(error::internal());
+        };
+        let Some(url) = validate_base_url(&url, cfg!(debug_assertions)) else {
+            log_warn("messaging base URL is invalid; messaging stays closed");
+            return Err(error::internal());
+        };
+        Ok(url)
     }
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
@@ -960,6 +1370,9 @@ impl CoreInner {
         // decided and announced. The locked reason now holds FLAG_SECURE, so
         // dropping the preview reason cannot open a window with the flag off.
         self.clear_preview();
+        // Locked or wiped: the supervisor must stop before the service's
+        // database and session state are rebuilt on the next unlock.
+        self.stop_messaging_ws();
         Ok(status)
     }
 
@@ -1246,6 +1659,69 @@ fn secure_reasons(state: VaultState) -> (bool, bool) {
         matches!(state, VaultState::Locked),
         matches!(state, VaultState::Uninitialized),
     )
+}
+
+/// Accepts `https://` for any host; accepts plain `http://` only when the
+/// build allowed it and the host is loopback (the same host set as the kernel
+/// WS guard). Scheme matching is case-sensitive, so `HTTP://` and `Https://`
+/// are refused, as are whitespace, control characters and an empty host.
+/// Returns the URL with trailing slashes trimmed.
+fn validate_base_url(url: &str, allow_loopback_http: bool) -> Option<String> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let rest = if let Some(rest) = url.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        if !(allow_loopback_http && is_loopback_authority(rest)) {
+            return None;
+        }
+        rest
+    } else {
+        return None;
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
+    }
+    Some(url.trim_end_matches('/').to_owned())
+}
+
+/// Loopback host of a URL authority: `localhost`, `127.0.0.0/8` (a parsed
+/// IPv4 loopback), `[::1]` (a parsed IPv6 loopback) or bare `::1`, optionally
+/// followed by a numeric port. Userinfo (`user@host`) is refused: the URL
+/// would connect to whatever follows `@`, not the loopback host.
+fn is_loopback_authority(authority: &str) -> bool {
+    let authority = authority.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_ok = tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+        return port_ok
+            && host
+                .parse::<std::net::Ipv6Addr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false);
+    }
+    if authority == "::1" {
+        return true;
+    }
+    if let Some(port) = authority.strip_prefix("::1:") {
+        return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    }
+    let host = authority.split(':').next().unwrap_or_default();
+    if host == "localhost" {
+        return true;
+    }
+    host.parse::<std::net::Ipv4Addr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -2414,5 +2890,67 @@ mod tests {
 
         inner.advance_debug_clock(i64::MIN);
         assert_eq!(inner.sample_clock().unwrap(), 0, "offset saturates at zero");
+    }
+
+    #[test]
+    fn base_url_accepts_https_anywhere_and_loopback_http_in_debug() {
+        for url in [
+            "https://api.example.com",
+            "https://api.example.com:8443/v1",
+            "http://localhost:8787",
+            "http://127.0.0.1:8787",
+            "http://127.1.2.3:8787",
+            "http://[::1]:8787",
+            "http://::1:8787",
+        ] {
+            assert_eq!(
+                validate_base_url(url, true).as_deref(),
+                Some(url),
+                "expected accept: {url}"
+            );
+        }
+        assert_eq!(
+            validate_base_url("https://api.example.com/", true).as_deref(),
+            Some("https://api.example.com")
+        );
+    }
+
+    #[test]
+    fn base_url_rejects_remote_http_and_malformed_input() {
+        for url in [
+            // Remote plain http would carry credentials in the clear.
+            "http://api.example.com",
+            "http://10.0.0.1:8787",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            // Userinfo would route the request to the host after `@`.
+            "http://127.0.0.1:8787@evil.com",
+            "http://user@127.0.0.1:8787",
+            "http://::1:8787@evil.com",
+            // A bracketed address must itself be a loopback.
+            "http://[::2]:8787",
+            // Scheme matching is case-sensitive.
+            "HTTP://127.0.0.1:8787",
+            "Https://api.example.com",
+            // Whitespace, control characters, empty or hostless forms.
+            " https://api.example.com",
+            "https://api.example.com ",
+            "https://api example.com",
+            "https://",
+            "https:///v1",
+            "http://",
+            "",
+            "api.example.com",
+        ] {
+            assert_eq!(validate_base_url(url, true), None, "expected reject: {url:?}");
+        }
+    }
+
+    #[test]
+    fn base_url_rejects_every_http_in_release() {
+        assert_eq!(validate_base_url("https://api.example.com", false).as_deref(), Some("https://api.example.com"));
+        for url in ["http://127.0.0.1:8787", "http://localhost:8787", "http://[::1]:8787"] {
+            assert_eq!(validate_base_url(url, false), None, "release must refuse {url}");
+        }
     }
 }

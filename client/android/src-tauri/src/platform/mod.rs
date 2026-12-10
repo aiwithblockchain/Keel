@@ -38,6 +38,22 @@ impl PermissionInfo {
 }
 
 #[cfg(target_os = "android")]
+pub fn refresh_token_load(
+) -> Result<Option<zeroize::Zeroizing<String>>, keel_platform::PlatformError> {
+    android::AndroidPlatform::refresh_token_load()
+}
+
+#[cfg(target_os = "android")]
+pub fn refresh_token_store(token: &str) -> Result<(), keel_platform::PlatformError> {
+    android::AndroidPlatform::refresh_token_store(token)
+}
+
+#[cfg(target_os = "android")]
+pub fn refresh_token_clear() -> Result<(), keel_platform::PlatformError> {
+    android::AndroidPlatform::refresh_token_clear()
+}
+
+#[cfg(target_os = "android")]
 pub use android::BIO_BLOB_REF;
 #[cfg(not(target_os = "android"))]
 pub use stub::BIO_BLOB_REF;

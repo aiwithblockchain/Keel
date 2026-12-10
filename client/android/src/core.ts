@@ -1,12 +1,42 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  BlockListResponse,
+  BlockRemoveResponse,
+  BlockRequest,
+  BlockedAddress,
+  ConversationListResponse,
+  ConversationMarkReadResponse,
+  ConversationSummary,
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
+  DirectoryLookupRequest,
+  DirectoryLookupResponse,
+  MessageAckRequest,
+  MessageAckResponse,
+  MessageListRequest,
+  MessageListResponse,
+  MessageReceivedPayload,
+  MessageRetryRequest,
+  MessageRetryResponse,
+  MessageSendRequest,
+  MessageSendResponse,
   MnemonicPreviewResponse,
   PasswordRequest,
   PushState,
+  ReceiptUpdatedPayload,
+  RelationUpdatedPayload,
+  RequestAcceptRequest,
+  RequestListResponse,
+  RequestRejectRequest,
+  RequestRejectResponse,
+  RequestUpdatedPayload,
+  SessionLogoutResponse,
+  SessionStatus,
+  SessionUpdatedPayload,
+  SyncPullRequest,
+  SyncPullResponse,
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
@@ -63,6 +93,49 @@ export interface AndroidCoreClient extends CoreClient {
    * gate closed and reports no error.
    */
   networkEnable(): Promise<void>;
+
+  sessionStatus(): Promise<SessionStatus>;
+  sessionLogin(): Promise<SessionStatus>;
+  sessionLogout(): Promise<SessionLogoutResponse>;
+  directoryLookup(
+    request: DirectoryLookupRequest,
+  ): Promise<DirectoryLookupResponse>;
+  messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
+  messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
+  messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
+  messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  conversationList(): Promise<ConversationListResponse>;
+  conversationMarkRead(
+    address: string,
+  ): Promise<ConversationMarkReadResponse>;
+  syncPull(request: SyncPullRequest): Promise<SyncPullResponse>;
+  requestList(): Promise<RequestListResponse>;
+  requestAccept(
+    request: RequestAcceptRequest,
+  ): Promise<ConversationSummary>;
+  requestReject(
+    request: RequestRejectRequest,
+  ): Promise<RequestRejectResponse>;
+  blockAdd(request: BlockRequest): Promise<BlockedAddress>;
+  blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
+  blockList(): Promise<BlockListResponse>;
+
+  /** Typed wrappers over `subscribeUiEvent`; same readiness and cancel rules. */
+  subscribeMessageReceived(
+    handler: (payload: MessageReceivedPayload) => void,
+  ): () => void;
+  subscribeRequestUpdated(
+    handler: (payload: RequestUpdatedPayload) => void,
+  ): () => void;
+  subscribeReceiptUpdated(
+    handler: (payload: ReceiptUpdatedPayload) => void,
+  ): () => void;
+  subscribeRelationUpdated(
+    handler: (payload: RelationUpdatedPayload) => void,
+  ): () => void;
+  subscribeSessionUpdated(
+    handler: (payload: SessionUpdatedPayload) => void,
+  ): () => void;
 }
 
 export function createAndroidCoreClient(): AndroidCoreClient {
@@ -70,37 +143,39 @@ export function createAndroidCoreClient(): AndroidCoreClient {
   // for these before the core replays lock events, or the replay is dropped.
   const pendingUiEventListens: Promise<unknown>[] = [];
 
+  const subscribeUiEvent = <K extends UiEventName>(
+    name: K,
+    handler: (payload: UiEventPayloads[K]) => void,
+  ): (() => void) => {
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+
+    const pending = listen<UiEventPayloads[K]>(name, (event) => {
+      if (active) {
+        handler(event.payload);
+      }
+    }).then((stop) => {
+      if (active) {
+        unlisten = stop;
+      } else {
+        stop();
+      }
+    });
+    // Keep a rejection handler attached so a failed registration cannot
+    // surface as an unhandled rejection. The original promise stays
+    // rejectable so `whenUiEventsReady` can report the failure.
+    void pending.catch(() => undefined);
+    pendingUiEventListens.push(pending);
+
+    return () => {
+      active = false;
+      unlisten?.();
+      unlisten = null;
+    };
+  };
+
   return {
-    subscribeUiEvent<K extends UiEventName>(
-      name: K,
-      handler: (payload: UiEventPayloads[K]) => void,
-    ): () => void {
-      let active = true;
-      let unlisten: UnlistenFn | null = null;
-
-      const pending = listen<UiEventPayloads[K]>(name, (event) => {
-        if (active) {
-          handler(event.payload);
-        }
-      }).then((stop) => {
-        if (active) {
-          unlisten = stop;
-        } else {
-          stop();
-        }
-      });
-      // Keep a rejection handler attached so a failed registration cannot
-      // surface as an unhandled rejection. The original promise stays
-      // rejectable so `whenUiEventsReady` can report the failure.
-      void pending.catch(() => undefined);
-      pendingUiEventListens.push(pending);
-
-      return () => {
-        active = false;
-        unlisten?.();
-        unlisten = null;
-      };
-    },
+    subscribeUiEvent,
 
     async whenUiEventsReady(): Promise<void> {
       const results = await Promise.allSettled(pendingUiEventListens);
@@ -207,6 +282,96 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     networkEnable() {
       return invoke<unknown>("network_enable").then(() => undefined);
+    },
+
+    sessionStatus() {
+      return invoke<SessionStatus>("session_status");
+    },
+
+    sessionLogin() {
+      return invoke<SessionStatus>("session_login");
+    },
+
+    sessionLogout() {
+      return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    directoryLookup(request) {
+      return invoke<DirectoryLookupResponse>("directory_lookup", { request });
+    },
+
+    messageSend(request) {
+      return invoke<MessageSendResponse>("message_send", { request });
+    },
+
+    messageRetry(request) {
+      return invoke<MessageRetryResponse>("message_retry", { request });
+    },
+
+    messageAck(request) {
+      return invoke<MessageAckResponse>("message_ack", { request });
+    },
+
+    messageList(request) {
+      return invoke<MessageListResponse>("message_list", { request });
+    },
+
+    conversationList() {
+      return invoke<ConversationListResponse>("conversation_list");
+    },
+
+    conversationMarkRead(address) {
+      return invoke<ConversationMarkReadResponse>("conversation_mark_read", {
+        address,
+      });
+    },
+
+    syncPull(request) {
+      return invoke<SyncPullResponse>("sync_pull", { request });
+    },
+
+    requestList() {
+      return invoke<RequestListResponse>("request_list");
+    },
+
+    requestAccept(request) {
+      return invoke<ConversationSummary>("request_accept", { request });
+    },
+
+    requestReject(request) {
+      return invoke<RequestRejectResponse>("request_reject", { request });
+    },
+
+    blockAdd(request) {
+      return invoke<BlockedAddress>("block_add", { request });
+    },
+
+    blockRemove(request) {
+      return invoke<BlockRemoveResponse>("block_remove", { request });
+    },
+
+    blockList() {
+      return invoke<BlockListResponse>("block_list");
+    },
+
+    subscribeMessageReceived(handler) {
+      return subscribeUiEvent("message-received", handler);
+    },
+
+    subscribeRequestUpdated(handler) {
+      return subscribeUiEvent("request-updated", handler);
+    },
+
+    subscribeReceiptUpdated(handler) {
+      return subscribeUiEvent("receipt-updated", handler);
+    },
+
+    subscribeRelationUpdated(handler) {
+      return subscribeUiEvent("relation-updated", handler);
+    },
+
+    subscribeSessionUpdated(handler) {
+      return subscribeUiEvent("session-updated", handler);
     },
   };
 }

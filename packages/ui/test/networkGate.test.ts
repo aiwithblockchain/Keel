@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createHomeNetworkGate,
   isNetworkGateHomeVisible,
+  isNetworkGateUnlocked,
 } from "../src/networkGate.ts";
 
 test("every Home visit triggers one enable", async () => {
@@ -53,6 +54,21 @@ test("the lock screen and onboarding never open the gate", () => {
   );
   assert.equal(isNetworkGateHomeVisible({ ...base, bootReady: false }), false);
   assert.equal(isNetworkGateHomeVisible({ ...base, screen: "settings" }), false);
+});
+
+test("the unlock trigger ignores the current page", () => {
+  const base = {
+    bootReady: true,
+    vaultState: "unlocked" as const,
+    locked: false,
+  };
+  assert.equal(isNetworkGateUnlocked(base), true);
+  assert.equal(isNetworkGateUnlocked({ ...base, locked: true }), false);
+  assert.equal(
+    isNetworkGateUnlocked({ ...base, vaultState: "locked" }),
+    false,
+  );
+  assert.equal(isNetworkGateUnlocked({ ...base, bootReady: false }), false);
 });
 
 test("without a wire the gate is a resolved no-op", async () => {
