@@ -1082,6 +1082,9 @@ describe("mailbox push (S1 best-effort)", () => {
       serverSeq: body.serverSeq,
       receivedAt: expect.any(Number),
       request: false,
+      sender: ADDRESS,
+      to: RECIPIENT,
+      envelope,
     });
 
     // 重复发送直接返回 202，不再推送。

@@ -563,7 +563,16 @@ export async function handleSendMessage(
   const envelopeBytes = base64UrlDecode(envelopeB64);
 
   const statements: D1PreparedStatement[] = [
-    // 过期同 id 行先删除：读时视为不存在，重试按新消息分配新 seq。
+    // id 复用（旧消息已过期/已删）：清掉旧账本行，避免新消息继承 expired/delivered。
+    // 只在同 (sender,id) 无未过期消息行时删除，避免并发胜者的回执被败者误删。
+    env.DB.prepare(
+      `DELETE FROM message_receipts
+        WHERE sender = ? AND id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM messages
+             WHERE sender = ? AND id = ? AND expire_at > ?
+          )`,
+    ).bind(auth.address, header.id, auth.address, header.id, now),
     env.DB.prepare(
       "DELETE FROM messages WHERE sender = ? AND id = ? AND expire_at <= ?",
     ).bind(auth.address, header.id, now),
@@ -588,7 +597,7 @@ export async function handleSendMessage(
        WHERE address = ? AND changes() = 1`,
     ).bind(header.to),
   ];
-  const insertIndex = 2;
+  const insertIndex = 3;
 
   if (requestPath) {
     statements.push(
@@ -689,6 +698,9 @@ export async function handleSendMessage(
       serverSeq: row.server_seq,
       receivedAt: row.received_at,
       request: requestPath,
+      sender: auth.address,
+      to: header.to,
+      envelope: envelopeB64,
     });
   }
 

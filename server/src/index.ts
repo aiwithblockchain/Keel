@@ -7,13 +7,18 @@
  * - access 路由缺少/过期/无效 token → 401 统一错误体
  * - 未知路径 → 404 统一错误体
  * - 路径存在但方法不匹配 → 405 统一错误体 + `Allow` 头
- * - WS 非 Upgrade 请求 → 426 统一错误体
+ * - WS 非 Upgrade 请求 → 426 统一错误体；升级前按 IP 限流
  * - 所有错误码限定在冻结稿 §2 码表内（无 501）
  */
 import { handleAck } from "./ack";
 import { handleChallenge, handleRefresh, handleVerify, resolveAccessToken } from "./auth";
 import type { AccessContext } from "./auth";
-import { AUTH_RECORD_RETENTION_MS } from "./config";
+import {
+  AUTH_RECORD_RETENTION_MS,
+  RATE_LIMIT_MINUTE_WINDOW_MS,
+  WS_HUB_NAME,
+  WS_IP_RATE_LIMIT,
+} from "./config";
 import type { Env } from "./config";
 import { handleDirectory } from "./directory";
 import {
@@ -23,6 +28,12 @@ import {
   upgradeRequired,
 } from "./errors";
 import { handleSendMessage } from "./messages";
+import { clientIp, enforceRateLimit } from "./ratelimit";
+import {
+  expiredMessagesReceiptsStatement,
+  expiredRequestsReceiptsStatement,
+  handleMessageStatus,
+} from "./receipts";
 import {
   handleAcceptRequest,
   handleBlock,
@@ -40,6 +51,7 @@ interface RouteContext {
   env: Env;
   ctx: ExecutionContext;
   params: Record<string, string>;
+  requestId: string;
   /** access 路由由 `resolveAccessToken` 注入。 */
   auth?: AccessContext;
 }
@@ -87,21 +99,36 @@ const routes: Route[] = [
     handler: ({ request, env, auth }) => handleSendMessage(request, env, auth!),
   },
   {
+    method: "POST",
+    pattern: /^\/v1\/messages\/status$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) => handleMessageStatus(request, env, auth!),
+  },
+  {
     method: "GET",
     pattern: /^\/v1\/ws$/,
-    requiresAccess: true,
-    handler: ({ request }) => {
+    // access token 只在客户端首帧 `auth` 出现；Worker 只做升级前 IP 限流。
+    requiresAccess: false,
+    handler: async ({ request, env, requestId }) => {
       const upgrade = request.headers.get("upgrade");
       if (upgrade?.toLowerCase() !== "websocket") {
         throw upgradeRequired();
       }
-      // 冻结稿 §1：S1 只做握手桩——可升级后不发帧，立即以 1013 关闭；
-      // 帧协议（握手、帧类型、心跳/关闭码、补发）待 S0b 冻结。
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      server.accept();
-      server.close(1013, "S0b frames pending");
-      return new Response(null, { status: 101, webSocket: client });
+      const ip = clientIp(request);
+      await enforceRateLimit(
+        env,
+        "ws_upgrade_ip",
+        ip,
+        WS_IP_RATE_LIMIT,
+        RATE_LIMIT_MINUTE_WINDOW_MS,
+      );
+
+      const headers = new Headers(request.headers);
+      headers.set("x-keel-client-ip", ip);
+      headers.set("x-keel-request-id", requestId);
+      const forwarded = new Request(request, { headers });
+      const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
+      return hub.fetch(forwarded);
     },
   },
   {
@@ -166,6 +193,7 @@ async function dispatch(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
+  requestId: string,
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const pathMatches = routes.filter((route) => route.pattern.test(pathname));
@@ -188,6 +216,7 @@ async function dispatch(
     env,
     ctx,
     params: extractParams(route, pathname),
+    requestId,
     auth,
   });
 }
@@ -197,7 +226,7 @@ export default {
     // DRAFT：requestId 用 UUID v4，仅排障用、不含用户信息；格式待架构师确认。
     const requestId = crypto.randomUUID();
     try {
-      return await dispatch(request, env, ctx);
+      return await dispatch(request, env, ctx, requestId);
     } catch (error) {
       // 统一错误体；未知错误 500 且不泄露细节。
       return errorResponse(error, requestId);
@@ -217,6 +246,27 @@ export default {
     const now = Date.now();
     await env.DB.prepare(
       "DELETE FROM refresh_rotations WHERE idem_until <= ?",
+    )
+      .bind(now)
+      .run();
+
+    // 回执先于删行：过期未处理请求/消息在删除前落 `expired` 终态（幂等，已终态不覆盖）。
+    await env.DB.batch([
+      expiredRequestsReceiptsStatement(env, now),
+      expiredMessagesReceiptsStatement(env, now),
+    ]);
+
+    // 账本保留期（≥7 天）结束后回收；仍存在消息行的 `(sender,id)` 先保留，
+    // 避免与同界的 TTL 删除同轮命中时把 delivered 删掉或翻转成 expired。
+    // 该顺序在消息删除之前执行，下一轮 Cron 再回收已无消息行的旧账本。
+    await env.DB.prepare(
+      `DELETE FROM message_receipts
+        WHERE retain_until < ?
+          AND NOT EXISTS (
+            SELECT 1 FROM messages m
+             WHERE m.sender = message_receipts.sender
+               AND m.id = message_receipts.id
+          )`,
     )
       .bind(now)
       .run();

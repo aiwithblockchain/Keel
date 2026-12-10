@@ -62,6 +62,35 @@ export const UNBLOCK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /** 首条陌生请求的密文上限：4 KiB（冻结稿 §1，requirements §2.4.4）。 */
 export const FIRST_REQUEST_MAX_CT_BYTES = 4 * 1024;
 
+/** WS 连接枢纽 DO 名称。升级时 Worker 尚不知道地址（token 只在首帧），
+ * 因此物理连接先进入单一枢纽实例；鉴权后再按地址登记并路由推送。 */
+export const WS_HUB_NAME = "ws-hub";
+
+/** WS 首帧鉴权超时：5 秒（契约 §9）。 */
+export const WS_AUTH_TIMEOUT_MS = 5_000;
+
+/** WS 空闲：90 秒未收到 ping 以 1001 关闭（契约 §9）。 */
+export const WS_IDLE_TIMEOUT_MS = 90_000;
+
+/** 升级前按 IP 限流：10 次/分钟（S1b 阶段 2）。 */
+export const WS_IP_RATE_LIMIT = 10;
+
+/** auth 成功后按账号+IP 限流：10 次/分钟。 */
+export const WS_AUTH_RATE_LIMIT = 10;
+
+/** 每地址并发连接上限：3；超出按最近 ping 关最旧（1001）。 */
+export const WS_MAX_CONNECTIONS = 3;
+
+/** resume 每批上限：200 条 / 512 KiB（契约 §10）。 */
+export const WS_RESUME_BATCH_LIMIT = 200;
+export const WS_RESUME_BATCH_BYTES = 512 * 1024;
+
+/** 每连接实时帧乱序缓冲上限；超过以 1013 关闭，客户端重连后 resume。 */
+export const WS_ORDER_BUFFER_LIMIT = 256;
+
+/** access 过期后的宽限：30 秒内仍可收帧，之后 4401（契约 §9）。 */
+export const WS_ACCESS_GRACE_MS = 30_000;
+
 /**
  * 已消费 challenge / 过期 access token 的保留期（24h，契约已定值）。
  * 只用于幂等判定与排障，不是安全依赖：记录不存在时一律拒绝。

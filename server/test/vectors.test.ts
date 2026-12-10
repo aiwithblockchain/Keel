@@ -60,14 +60,25 @@ function isHex(value: unknown, bytes?: number): value is string {
 }
 
 const vectors = parseVectors();
-const names = Object.keys(vectors).sort();
+// 目录同时存放 S0b 的 ws-frames.json（无 `vectors` 字段，已由
+// ws-frames-vectors.test.ts 覆盖）；本套件只处理信封向量文件。
+const names = Object.keys(vectors)
+  .filter((name) => {
+    const doc = vectors[name];
+    return (
+      typeof doc === "object" &&
+      doc !== null &&
+      Array.isArray((doc as { vectors?: unknown }).vectors)
+    );
+  })
+  .sort();
 const vectorSuite = names.length > 0 ? describe : describe.skip;
 
 if (names.length === 0) {
   console.warn(
-    `[contract-vectors] 未发现向量文件：${
+    `[contract-vectors] 未发现含 \`vectors\` 数组的向量文件：${
       env.CONTRACT_VECTORS_DIR ?? "docs/contract/vectors"
-    } 下没有 *.json。S0a 产出后本套件自动启用。`,
+    } 下没有可用 *.json。S0a 产出后本套件自动启用。`,
   );
 }
 

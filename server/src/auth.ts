@@ -22,6 +22,7 @@ import {
   CHALLENGE_TTL_MS,
   RATE_LIMIT_WINDOW_MS,
   REFRESH_IDEMPOTENCY_WINDOW_MS,
+  WS_HUB_NAME,
 } from "./config";
 import type { Env } from "./config";
 import { base64UrlDecode, base64UrlEncode } from "./encoding";
@@ -45,7 +46,6 @@ export interface AccessContext {
   address: string;
   tokenHash: string;
 }
-
 interface ChallengeRow {
   pk: string;
   challenge: string | null;
@@ -247,7 +247,15 @@ export async function handleVerify(
   // 首登即注册：同一 D1 batch 内建账号/更新状态、吊销旧 refresh family、写 token。
   const accessToken = randomToken(32);
   const refreshToken = randomToken(32);
-  const accessExpiresAt = now + ACCESS_TTL_MS;
+  // access 的 issued_at 严格大于该地址既有 token：顶号后旧 token 必被 WS 4409 拦下，
+  // 新 token 又不会因同毫秒相等被误判（见 Mailbox.sessionReplaced）。
+  const maxIssued = await env.DB.prepare(
+    "SELECT MAX(issued_at) AS max_issued FROM access_tokens WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ max_issued: number | null }>();
+  const accessIssuedAt = Math.max(now, (maxIssued?.max_issued ?? 0) + 1);
+  const accessExpiresAt = accessIssuedAt + ACCESS_TTL_MS;
   const refreshExpiresAt = now + REFRESH_TTL_MS;
   const accessTokenHash = await sha256Hex(accessToken);
   const refreshTokenHash = await sha256Hex(refreshToken);
@@ -276,8 +284,16 @@ export async function handleVerify(
     env.DB.prepare(
       `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
        VALUES (?, ?, ?, ?)`,
-    ).bind(accessTokenHash, address, now, accessExpiresAt),
+    ).bind(accessTokenHash, address, accessIssuedAt, accessExpiresAt),
   ]);
+
+  // 新登录替换该地址的旧 WS 连接（4409）；best-effort，失败不影响登录。
+  try {
+    const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
+    await hub.sessionReplaced(address, accessIssuedAt);
+  } catch {
+    // best-effort。
+  }
 
   return jsonResponse({
     address,
@@ -314,11 +330,18 @@ async function issueAccessToken(
   now: number,
 ): Promise<{ accessToken: string; accessExpiresAt: number }> {
   const accessToken = randomToken(32);
-  const accessExpiresAt = now + ACCESS_TTL_MS;
+  // 与该地址既有 token 严格拉开（同毫秒也不相等），避免 WS 顶号判定误伤。
+  const maxIssued = await env.DB.prepare(
+    "SELECT MAX(issued_at) AS max_issued FROM access_tokens WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ max_issued: number | null }>();
+  const issuedAt = Math.max(now, (maxIssued?.max_issued ?? 0) + 1);
+  const accessExpiresAt = issuedAt + ACCESS_TTL_MS;
   await env.DB.prepare(
     "INSERT INTO access_tokens (token_hash, address, issued_at, expires_at) VALUES (?, ?, ?, ?)",
   )
-    .bind(await sha256Hex(accessToken), address, now, accessExpiresAt)
+    .bind(await sha256Hex(accessToken), address, issuedAt, accessExpiresAt)
     .run();
   return { accessToken, accessExpiresAt };
 }
@@ -429,7 +452,13 @@ export async function handleRefresh(
   const successorHash = await sha256Hex(successor);
   const refreshExpiresAt = row.expires_at; // 30 天绝对上限：轮换不延长
   const accessToken = randomToken(32);
-  const accessExpiresAt = now + ACCESS_TTL_MS;
+  const maxAccessIssued = await env.DB.prepare(
+    "SELECT MAX(issued_at) AS max_issued FROM access_tokens WHERE address = ?",
+  )
+    .bind(row.address)
+    .first<{ max_issued: number | null }>();
+  const accessIssuedAt = Math.max(now, (maxAccessIssued?.max_issued ?? 0) + 1);
+  const accessExpiresAt = accessIssuedAt + ACCESS_TTL_MS;
   const accessHash = await sha256Hex(accessToken);
   const sealed = await sealToken(env, successor, sealAad(oldHash, row.family_id));
   const idemUntil = now + REFRESH_IDEMPOTENCY_WINDOW_MS;
@@ -483,7 +512,7 @@ export async function handleRefresh(
       `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
        SELECT ?, ?, ?, ?
        WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
-    ).bind(accessHash, row.address, now, accessExpiresAt, oldHash, rotationId),
+    ).bind(accessHash, row.address, accessIssuedAt, accessExpiresAt, oldHash, rotationId),
   ]);
 
   if ((results[1]?.meta.changes ?? 0) === 1) {
@@ -529,4 +558,36 @@ export async function resolveAccessToken(
     throw unauthorized();
   }
   return { address: row.address, tokenHash };
+}
+
+/**
+ * WS 首帧 `auth` 的 access token 校验（契约 §9）。
+ *
+ * 成功返回地址与过期时间（毫秒），供 `auth_ok { accessExpiresAt }` 使用；
+ * 任何失败返回 null，由调用方发 `error{AUTH_FAILED}` + 4401。
+ */
+export async function resolveWsAccessToken(
+  token: string,
+  env: Env,
+): Promise<{ address: string; accessExpiresAt: number; issuedAt: number } | null> {
+  if (token === "") return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT address, issued_at, expires_at, revoked_at FROM access_tokens WHERE token_hash = ?",
+  )
+    .bind(tokenHash)
+    .first<{
+      address: string;
+      issued_at: number;
+      expires_at: number;
+      revoked_at: number | null;
+    }>();
+  if (row === null || row.revoked_at !== null || row.expires_at <= Date.now()) {
+    return null;
+  }
+  return {
+    address: row.address,
+    accessExpiresAt: row.expires_at,
+    issuedAt: row.issued_at,
+  };
 }

@@ -101,7 +101,6 @@ describe("protected routes require Authorization: Bearer (S0a §1)", () => {
   const protectedRoutes: ReadonlyArray<readonly [string, string]> = [
     ["GET", "/v1/directory/keel1qexample"],
     ["POST", "/v1/messages"],
-    ["GET", "/v1/ws"],
     ["POST", "/v1/ack"],
     ["GET", "/v1/requests"],
     ["POST", "/v1/requests/keel1qpeer/accept"],
@@ -267,35 +266,25 @@ describe("GET /v1/directory/{addr} (S0a §1)", () => {
   });
 });
 
-describe("WebSocket entry (S0a §1, S0b pending)", () => {
-  it("requires access token before upgrade check", async () => {
+describe("WebSocket entry (S0b)", () => {
+  it("returns 426 without Upgrade even when no token is supplied", async () => {
     const response = await call("/v1/ws", { method: "GET" });
-    expect(response.status).toBe(401);
-  });
-
-  it("returns 426 when upgraded without Upgrade: websocket", async () => {
-    const response = await call("/v1/ws", { method: "GET", headers: BEARER });
     expect(response.status).toBe(426);
     expect((await readError(response)).error.code).toBe("upgrade_required");
   });
 
-  it("accepts the upgrade as an S1 handshake stub (101, closes 1013)", async () => {
+  it("accepts the upgrade and hands the session to the DO", async () => {
     const response = await call("/v1/ws", {
       method: "GET",
-      headers: { ...BEARER, upgrade: "websocket" },
+      headers: { upgrade: "websocket" },
     });
     expect(response.status).toBe(101);
 
     const socket = response.webSocket;
     expect(socket).not.toBeNull();
     socket!.accept();
-
-    const closeCode = await new Promise<number>((resolve) => {
-      socket!.addEventListener("close", (event) => {
-        resolve((event as CloseEvent).code);
-      });
-    });
-    expect(closeCode).toBe(1013);
+    // 不再有 S1 的立即 1013 桩；未发首帧时由 DO 的 5s 超时关闭 4408。
+    socket!.close(1000, "client done");
   });
 });
 
@@ -398,6 +387,9 @@ describe("bindings: D1 and Durable Objects", () => {
         serverSeq: 1,
         receivedAt: Date.now(),
         request: false,
+        sender: "smoke-sender",
+        to: "smoke-test-mailbox",
+        envelope: "smoke-envelope",
       }),
     ).resolves.toEqual({ accepted: true });
   });

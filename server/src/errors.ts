@@ -32,6 +32,61 @@ export const FROZEN_ERROR_CODES = [
 
 export type ServerErrorCode = (typeof FROZEN_ERROR_CODES)[number];
 
+/**
+ * WS `error` 帧允许服务端发送的 6 个 IPC 错误码（契约 §9）。
+ *
+ * 线上 `code` 类型允许全部 21 个；服务端只发这 6 个。
+ */
+export const WS_SERVER_ERROR_CODES = [
+  "AUTH_FAILED",
+  "FORBIDDEN",
+  "NETWORK",
+  "RATE_LIMITED",
+  "INTERNAL",
+  "INVALID_INPUT",
+] as const;
+
+export type WsErrorCode = (typeof WS_SERVER_ERROR_CODES)[number];
+
+/** close reason 上限：123 字节 UTF-8（契约 §9）。 */
+export const WS_CLOSE_REASON_MAX_BYTES = 123;
+
+/** 构造 `error` 帧（`v:1`、snake type、camel data）；`message` 不得含敏感信息。 */
+export function wsErrorFrame(
+  code: WsErrorCode,
+  extra: { message?: string; retryAfterMs?: number; requestId?: string } = {},
+): import("./ws-frames").WsServerFrame {
+  const data: {
+    code: WsErrorCode;
+    message?: string;
+    retryAfterMs?: number;
+    requestId?: string;
+  } = { code };
+  if (extra.message !== undefined) data.message = extra.message;
+  if (extra.retryAfterMs !== undefined) data.retryAfterMs = extra.retryAfterMs;
+  if (extra.requestId !== undefined) data.requestId = extra.requestId;
+  return { v: 1, type: "error", data };
+}
+
+/**
+ * 构造 close reason。
+ *
+ * 4429 必须把与 `error.retryAfterMs` 相同的值写入 reason（best-effort 兜底），
+ * 且不超过 123 字节；其余关闭码不带原因。
+ */
+export function wsCloseReason(
+  code: WsErrorCode,
+  retryAfterMs?: number,
+): string | undefined {
+  if (code !== "RATE_LIMITED" || retryAfterMs === undefined) {
+    return undefined;
+  }
+  const reason = JSON.stringify({ code, retryAfterMs });
+  return new TextEncoder().encode(reason).length <= WS_CLOSE_REASON_MAX_BYTES
+    ? reason
+    : code;
+}
+
 /** 冻结稿 §2 的状态码 → 错误码固定映射（405/426 已随新稿纳入冻结码表）。 */
 export const STATUS_TO_ERROR_CODE: Readonly<Record<number, ServerErrorCode>> = {
   400: "invalid_request",

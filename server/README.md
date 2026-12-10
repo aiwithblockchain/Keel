@@ -1,8 +1,8 @@
-# Keel Server（消息 MVP 服务端，S1 进行中）
+# Keel Server（消息 MVP 服务端，S1b 进行中）
 
-Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程碑 **S1**。
+Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程碑 **S1**/S1b。
 
-> **状态：S1 auth/directory/refresh/messages/requests/block 已落地**（冻结稿
+> **状态：S1 已收口；S1b 阶段 1–2 已落地**（冻结稿
 > `docs/contract/messaging-v1-draft.md`，`CONTRACT_VERSION = 4`）。已实现：
 > challenge（bech32m 地址推导、32B/5 分钟、D1、惰性清理、10 次/小时限流、
 > **服务端签发 `iat`**）、verify（`{challengeId, sig}`、原子消费、secp256k1
@@ -14,8 +14,15 @@ Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程
 > messages（外层 CBOR 校验、D1 单批去重 + 每收件人 `serverSeq`、发送/收件限流、
 > 关系门禁与首条请求、收件箱/单对配额）、requests/block（请求列表、accept/reject、
 > block/unblock/list、24h 冷却、幂等表）、ack（收件箱幂等确认、清空信封密文、>90 分批绑定）。
-> **HTTP 路由与错误码已全部收口到冻结码表，无 501/`not_implemented`**；DO
-> best-effort 唤醒已纳入 S1，补发属 S0b。
+> **HTTP 路由与错误码已全部收口到冻结码表，无 501/`not_implemented`**。
+> S1b 阶段 1–2：WS 帧编解码/校验、首帧 auth 状态机（5s/4408、auth_ok、4401）、
+> 升级前 IP 限流、鉴权后账号+IP 限流（4429）、连接枢纽（hibernation WebSocket）、
+> 每地址 3 连接上限、90s 空闲、4409 顶号（含待鉴权旧 token）、WS ack 帧、
+> message/request/relation 推送。
+> **阶段 3–4 已落地**：`resume` D1 keyset 分页回放（≤200 条 / 512 KiB、连接内
+> `serverSeq` 有序投递 + 256 帧缓冲）、`receipt` 推送、发送方回执账本
+> `message_receipts`（delivered/undelivered/expired 终态先到先定、保留 ≥7 天）、
+> `POST /v1/messages/status`。
 
 ## 登录签名契约（已冻结）
 
@@ -118,6 +125,59 @@ Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程
 - id 非 16B / 非 base64url / 非数组 → 400 `invalid_request`；无 token → 401。
 
 
+## WS 要点（S1b 阶段 1–4）
+
+- `GET /v1/ws` 不要求 Authorization：Worker 只做 Upgrade 检查与**升级前 IP 10/min**
+  限流（超限 HTTP 429 + `Retry-After`），随后交给 Mailbox 连接枢纽 DO。
+- 首帧鉴权：5 秒未到 → 4408；**首帧一到即清除 5s 计时**（D1 校验耗时不误杀）；
+  非法 JSON/二进制 → 直接 4400（不发 error）；可解析但语义非法（非 auth、`v != 1`、
+  未知 type、字段错误）→ `error{INVALID_INPUT}` 再 4400；token 失败 →
+  `error{AUTH_FAILED}` 再 4401；D1/内部异常 → `error{INTERNAL}` 再 4500；
+  成功回 `auth_ok { accessExpiresAt }`（毫秒，不回显地址/token）。
+- 鉴权后账号+IP 10/min（D1 `rate_counters`）；超限 `error{RATE_LIMITED}` + 4429，
+  同一 `retryAfterMs` 写入 close reason（≤123B UTF-8）。
+- 连接枢纽：单一 `ws-hub` 实例（升级时地址未知）；hibernation WebSocket；
+  鉴权后按地址登记，内存会话丢失时按 attachment 重建。每地址最多 3 条，超出按最近
+  ping 关最旧（1001）；90 秒无 `ping` 关 1001；新登录（verify 成功）关掉该地址旧连接
+  （4409，不发 error）；尚未鉴权、用被替换旧 token 完成 `auth` 的连接同样 4409。
+- 帧命令：`ping`→`pong`；`ack{ids}` 与 HTTP `/v1/ack` 共用逻辑（幂等、清空信封，
+  非法 id → INVALID_INPUT + 4400）。
+- **`resume{afterSeq,limit?}`**：D1 keyset 按 `(recipient, server_seq)` 升序回放，
+  只回放 `message` 帧；过滤 `acked_at IS NULL AND expire_at > now`；每批 ≤limit
+  （默认/上限 200）或 512 KiB（按实际发送帧 JSON 的 UTF-8 字节计，含字段名/引号开销，
+  超限下一行不计入）；批末 `resume_done { lastSeq: next_seq - 1, hasMore }`；
+  `afterSeq` 不小于上界 → `done { lastSeq: 上界, hasMore: false }`。客户端
+  `hasMore=true` 时以本批最后一条 `message` 的 `serverSeq` 继续翻页（`lastSeq` 是
+  已分配上界，可用于推进本地游标）。回放结束时复查 access 宽限，过期则不冲刷缓冲，
+  先 `error{AUTH_FAILED}` 再 4401。
+- **实时有序投递**：每连接按 `serverSeq` 升序发送 `message`；`seq <= 已投递` 丢弃，
+  缺口先缓冲、补齐后按序补发；缓冲超过 256 帧 → 1013（客户端重连 + resume）。
+  resume 回放期间的实时帧先缓冲，`resume_done` 后按序补发。
+- 推送：`message` 帧携带与 `POST /v1/messages` 相同的 envelope 字节串（base64url）；
+  `request{created|accepted|rejected,pendingCount}`；`relation{blocked|unblocked}`；
+  `receipt{messageId,status}`（只发消息发送方，不带 `serverSeq`，不进 resume）。
+  accept 同批写 `delivered`；reject 先写 `undelivered` 再删消息；TTL 删除前写
+  `expired`。全部 best-effort，失败不影响 HTTP 结果。
+- access 过期宽限 30 秒：超时后的已鉴权帧 → `error{AUTH_FAILED}` + 4401；
+  **向已过宽限的连接投递任何帧前先发 `error{AUTH_FAILED}` 再 4401，不投递该帧**；
+  客户端走 HTTPS refresh 后重连。
+
+## 发送方回执（S1b 阶段 4）
+
+- 表 `message_receipts(sender,id,status,updated_at,retain_until)`，PK `(sender,id)`；
+  `status ∈ delivered|undelivered|expired`，`retain_until = updated_at + 7d`。
+- 终态先到先定：`INSERT ... ON CONFLICT(sender,id) DO NOTHING`；写入点：
+  accept（同批，delivered）、reject（先于删消息，undelivered）、TTL 删除前
+  （expired，含请求先过期、block/reject 删除的待处理消息）、首次 ack（delivered，
+  HTTP 与 WS 共用；`acked_at` UPDATE 与回执 INSERT 在**同一个 D1 batch**，失败整体回滚）。
+- 已 delivered 的消息 TTL 删除后账本仍保持 delivered；Cron 回收
+  `retain_until < now` 的账本行。TTL 后同 `(sender,id)` 新消息插入时，同批删除旧
+  账本行，避免新消息继承旧的 expired/delivered 终态。
+- `POST /v1/messages/status`：`{ ids: [b64url(16B)] }`（≤200，去重保序）；只查
+  调用方作为发送方的账本，命中按请求顺序返回 `{statuses:[{id,status}]}`，
+  未命中/他人 id 忽略不回；D1 绑定额 90/批。
+- `receipt` 只投递给发送方；错过时客户端用 status 端点回取。
+
 ## S1 验收口径（messages）
 
 S1 服务端验收 = **D1 持久化 + ack 幂等 + 去重返回同一 `serverSeq`**。
@@ -189,8 +249,35 @@ npm run test:watch
 npm run typecheck # tsc --noEmit
 ```
 
+- `test/ws-frames-vectors.test.ts`：逐条断言 `ws-frames.json` 12 条向量
+  （客户端 parse 回环、服务端构造器回环）、帧类型覆盖、关闭码与 6 个 WS 错误码。
+- `test/ws-handshake.test.ts`：首帧 auth 成功/失败、5s→4408、**首帧到达即清计时
+  （D1 慢不误杀）**、非 auth/v≠1/未知 type→INVALID_INPUT+4400、非法 JSON/二进制→
+  直接 4400、4429 reason 同值、requestId 回显、**D1 异常→INTERNAL+4500**、
+  **4409 不发 error**、未知字段忽略、ping/ack/resume 分发与 limit clamp、
+  access 过期宽限→4401。
+- `test/ws-limit.test.ts`：升级前 IP 10/min→HTTP 429；账号+IP 10/min→
+  error{RATE_LIMITED}+4429（reason 带 retryAfterMs）。
+- `test/ws-4409.test.ts`：同一地址再次登录 → 旧连接 4409 且不发 error。
+- `test/ws-ack.test.ts`：WS ack 幂等、清空信封；非法 id→INVALID_INPUT+4400。
+- `test/ws-request-push.test.ts`：首条请求向接收方推 message+request{created}；
+  relation{blocked} 只发操作方，被拉黑方收不到。
+- `test/ws-pushes.test.ts`：accept/reject/unblock 推送与回执：accept 向操作方推
+  request{accepted} 并给发送方 delivered；reject 向操作方推 request{rejected}+
+  relation{blocked}、给发送方 undelivered；对端不收 request/relation；unblock 推
+  relation{unblocked}；WS ack 只向发送方推 delivered；已 delivered 不重复推送。
+- `test/ws-receipts.test.ts`：status 只返回调用方发送账本、按请求顺序、遗漏 id 不回；
+  ≤200/16B/数组校验；401/405/404；reject → undelivered；`retain_until =
+  updated_at + 7d`；消息 TTL 与请求先过期写 expired；delivered 终态不被后续
+  expired 覆盖；**回执 INSERT 失败时 acked_at 同批回滚**。
+- `test/ws-resume.test.ts`：分页升序、`lastSeq=next_seq-1`/hasMore 翻页；过滤
+  acked；afterSeq 超上界 → done；512 KiB 截断不含下一行；实时乱序缓冲后按序补发；
+  缓冲溢出 → 1013；休眠后 resume；resume 与实时帧并发冲刷不丢不重。
+- `test/ws-rules.test.ts`：每地址 3 连接关最旧（1001）；90s 空闲 1001；
+  hibernation 后按 attachment 重建会话；access 超宽限不投递（error+4401）；
+  已鉴权连接与待鉴权旧 token 均 4409。
 - `test/smoke.test.ts`：错误码表与冻结稿逐字比对、**状态码映射只含冻结码且无 501**、
-  鉴权（401 + `X-Request-Id`）、challenge 成功/失败、directory、WS 401/426/101、
+  鉴权（401 + `X-Request-Id`）、challenge 成功/失败、directory、WS 426/101、
   404/405、429、TTL 独立性、D1、DO。
 - `test/auth.test.ts`：真实密钥对走 challenge→签名→verify→directory；首登/已有账号、
   重复消费、错误签名、high-S、过期挑战、**iat 篡改（401）**、**challenge 记录被清理后
@@ -236,13 +323,17 @@ npm run typecheck # tsc --noEmit
 
 ```
 server/
-  src/index.ts       # 手写 fetch 路由（13 条，鉴权形状 + 401/404/405/426 统一错误体）
+  src/index.ts       # 手写 fetch 路由（14 条，鉴权形状 + 401/404/405/426 统一错误体）
   src/auth.ts        # challenge/verify/首登/refresh/access 校验
   src/address.ts     # bech32m 地址推导与解析
   src/cbor.ts        # 规范 CBOR 编码（登录签名对象）
   src/cbor-decode.ts # 最小 CBOR 解码（消息外层信封头部）
   src/messages.ts    # POST /v1/messages：信封校验、关系门禁、D1 去重与 serverSeq
-  src/ack.ts         # POST /v1/ack：收件箱幂等确认、清空信封密文、分批绑定
+  src/ws-frames.ts   # WS 帧编解码/校验（§9）、关闭码与 error 帧构造
+  src/ws-session.ts  # 首帧鉴权状态机、5s/4408、auth_ok、4401/4429、帧分发
+  src/ack.ts         # POST /v1/ack：收件箱幂等确认、清空信封密文、分批绑定、
+                     # 首次 ack 写发送方 delivered 回执
+  src/receipts.ts    # 发送方回执账本 + POST /v1/messages/status
   src/push.ts        # D1 提交后的 Mailbox DO best-effort 唤醒（失败不影响 202）
   src/relationships.ts # requests accept/reject、block/unblock/list、发送关系门禁
   src/tokens.ts      # access/refresh 生成与 SHA-256 hash
@@ -253,12 +344,18 @@ server/
   src/config.ts      # 消息/请求开发 TTL、challenge/限流常量、7 天口径
   src/encoding.ts    # base64url 无填充编解码
   src/http.ts        # JSON 响应 / JSON 对象解析（content-type、未知字段校验）
-  src/mailbox.ts     # Mailbox DO：实时态骨架（D1 存消息与 seq，S0b 接推送）
+  src/mailbox.ts     # Mailbox DO：WS 连接枢纽（hibernation）、限流/顶号/空闲、
+                     # resume 分页回放、连接内 serverSeq 有序投递、
+                     # message/request/relation/receipt 帧投递
   migrations/        # 0001 基础表；0002 鉴权；0003 D1 权威态；0004 access/轮换；
                      # 0005 iat + rotation_id + 独立 IV；
-                     # 0006 轮换建行重建 + seq_counters
+                     # 0006 轮换建行重建 + seq_counters；
+                     # 0008 发送方回执账本
   test/              # smoke + auth + messages + relationships + ack + directory
                      # + address + cbor + cbor-decode + seal + vectors
+                     # + ws-frames-vectors + ws-handshake + ws-limit + ws-4409
+                     # + ws-ack + ws-request-push + ws-pushes + ws-receipts
+                     # + ws-resume + ws-rules
   wrangler.jsonc     # Worker / D1 / DO 绑定
   vitest.config.ts   # @cloudflare/vitest-plugin + 注入契约向量与 D1 迁移
 ```
@@ -272,10 +369,12 @@ server/
   本地写 `.dev.vars`；生产用 `wrangler secret put REFRESH_SEAL_KEY`。缺失时 refresh
   端点失败关闭（500 `internal`）。
 - Cron trigger `*/5 * * * *`：`scheduled` handler 清理超过 30s 幂等窗的
-  `refresh_rotations` 行，按批删除 `messages.expire_at <= now` 的过期消息，删除
-  过期未处理请求（消息 + `requests` 行），并清理超过保留期（契约 24h，常量
-  `AUTH_RECORD_RETENTION_MS`）的已消费 challenge 与过期 access token；
-  读时也会做相应过滤/清理。
+  `refresh_rotations` 行；**先写 expired 回执（消息 TTL 与请求先过期两条）**；再按
+  `retain_until < now` 回收账本，但跳过仍存在消息行的 `(sender,id)`（下一轮再收，
+  避免与同界 TTL 删除同轮命中时把 delivered 删掉或翻成 expired）；最后按批删除
+  `messages.expire_at <= now` 的过期消息与过期未处理请求（消息 + `requests` 行），
+  并清理超过保留期（契约 24h，常量 `AUTH_RECORD_RETENTION_MS`）的已消费 challenge
+  与过期 access token；读时也会做相应过滤/清理。
 - 两者都只缩短、不延长 7 天上限；S5 用短值验证 TTL，不真实等待 7 天。
 - 本地覆盖：复制 `.dev.vars.example` 为 `.dev.vars`（已 gitignore）。
 - D1 binding `DB`（database_name `keel`）当前 `database_id` 是全零占位，本地 dev /
@@ -289,13 +388,27 @@ server/
   的测试/构建传递依赖；未使用 `--force`）。
 - 测试期不再覆盖 compatibility date；miniflare 5.20261207.1 直接接受 `2026-12-01`。
 
-## S1 范围说明
+## S1b 范围说明
 
-- **S1 已覆盖**：D1 提交后对收件人 Mailbox DO 的 best-effort 单条唤醒；推送失败不重试、
-  不回滚，接口仍 `202`（`src/push.ts`，DO `notify` RPC）。
-- **不在 S1（S0b）**：离线补发、重放、WS 帧协议、`sync_pull`、DO 内 WS 广播。
+- **S1b 阶段 1–4 已覆盖**：WS 帧、首帧 auth、两段式限流、连接枢纽与顶号/空闲、
+  WS ack 帧、message/request/relation 推送；`resume` 分页回放与连接内有序投递；
+  `receipt` 推送、发送方回执账本与 `POST /v1/messages/status`。
+- **不在本里程碑**：媒体（S6）、账号删除、`sync_pull` 的 IPC 侧接线。
 
-## S1 剩余缺口（需架构师/PM 答复）
+## 已知取舍 / 未决点
 
+- 升级时 Worker 尚不知道地址（token 只在首帧），因此物理 WS 连接进入单一
+  `ws-hub` DO 实例，鉴权后按地址登记并路由。单实例是 MVP 取舍；若后续需要按地址
+  分片，需引入预鉴权握手网关 + 按地址连接 DO（多一跳）。已报 PM 备案。
+- **`request` 帧接收方**：按契约 §9 只发 pending 列表所有者（accept/reject 的操作方
+  本人）；对端只通过 `receipt`（delivered/undelivered）感知，reject 不向发送方泄露
+  「被拒绝」。`relation` 仍只发操作方。
+- **resume 翻页游标**：`resume_done.lastSeq` 固定为已分配上界（`next_seq-1`）；
+  `hasMore=true` 时客户端应以本批最后一条 `message` 的 `serverSeq` 作为下一次
+  `afterSeq`，避免跳过后半批。
+- **resume 期间的实时帧缓冲**在上界以内被丢弃（已由回放覆盖或被 acked/过期过滤）；
+  上界以外的乱序帧留在缓冲，等待缺口补齐或下一次 resume。
+- 回执账本目前只写不清理（`retain_until` 仅供后续 Cron 回收）；`POST
+  /v1/messages/status` 只读账本，不依赖消息行是否存在。
 - refresh 窗内重放返回同一后继 refresh，access 重新签发（短寿命，不缓存）。
-- 账号删除、媒体（S6）、WS 帧与 `sync_pull` 补发属后续阶段。
+- 账号删除、媒体（S6）属后续阶段。

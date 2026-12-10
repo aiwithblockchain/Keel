@@ -17,6 +17,11 @@ import { UNBLOCK_COOLDOWN_MS, requestTtlSeconds } from "./config";
 import type { Env } from "./config";
 import { conflict, invalidRequest, notFound } from "./errors";
 import { jsonResponse } from "./http";
+import { pushReceiptChange, pushRelationChange, pushRequestChange } from "./push";
+import {
+  expiredPendingPairReceiptsStatement,
+  receiptStatement,
+} from "./receipts";
 
 export interface BlockRow {
   blocker: string;
@@ -64,9 +69,11 @@ async function activeBlock(
   return row ?? null;
 }
 
-/** 过期请求：删除请求行与其消息（读时惰性）。 */
+/** 过期请求：删除请求行与其消息（读时惰性），删前先写 `expired` 回执。 */
 async function expireRequest(env: Env, row: RequestRow): Promise<void> {
+  const now = Date.now();
   await env.DB.batch([
+    receiptStatement(env, row.from_address, row.message_id, "expired", now),
     env.DB.prepare("DELETE FROM messages WHERE sender = ? AND id = ?").bind(
       row.from_address,
       row.message_id,
@@ -287,13 +294,22 @@ export async function handleAcceptRequest(
     } else if (inbound.state === "accepted") {
       return jsonResponse({ acceptedAt: inbound.accepted_at ?? inbound.created_at });
     } else if (inbound.state === "requested") {
-      const updated = await env.DB.prepare(
-        `UPDATE requests SET state = 'accepted', accepted_at = ?
-          WHERE from_address = ? AND to_address = ? AND state = 'requested'`,
-      )
-        .bind(now, peer, auth.address)
-        .run();
-      if ((updated.meta.changes ?? 0) === 1) {
+      // 接受与 `delivered` 回执同批落库（契约 §9：accept 即 delivered）。
+      const results = await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE requests SET state = 'accepted', accepted_at = ?
+            WHERE from_address = ? AND to_address = ? AND state = 'requested'`,
+        ).bind(now, peer, auth.address),
+        receiptStatement(env, peer, inbound.message_id, "delivered", now),
+      ]);
+      if ((results[0]?.meta.changes ?? 0) === 1) {
+        const receiptInserted = (results[1]?.meta.changes ?? 0) === 1;
+        // 契约 §9：request 帧只发 pending 列表所有者（操作方本人）；
+        // 对端只通过 receipt（delivered）感知，不向其泄露关系变化。
+        await pushRequestChange(env, auth.address, "accepted");
+        if (receiptInserted) {
+          await pushReceiptChange(env, peer, inbound.message_id, "delivered");
+        }
         return jsonResponse({ acceptedAt: now });
       }
       const current = await env.DB.prepare(
@@ -365,7 +381,10 @@ export async function handleRejectRequest(
     throw notFound();
   }
 
-  await env.DB.batch([
+  // 拒绝 = 拉黑 + 删除本对全部待处理请求消息；回执先于删行写入（契约 §10）。
+  const results = await env.DB.batch([
+    receiptStatement(env, peer, inbound.message_id, "undelivered", now),
+    expiredPendingPairReceiptsStatement(env, auth.address, peer, now),
     env.DB.prepare(
       `INSERT INTO blocks (blocker, blocked, blocked_at)
        VALUES (?, ?, ?)
@@ -377,6 +396,15 @@ export async function handleRejectRequest(
     deletePendingRequestMessagesStatement(env, auth.address, peer),
     deleteRelationshipsStatement(env, auth.address, peer),
   ]);
+  const receiptInserted = (results[0]?.meta.changes ?? 0) === 1;
+
+  // 契约 §9：request 只发 pending 列表所有者（操作方本人），relation 只发操作方；
+  // 被拒方只收到 undelivered 回执（通用「未送达」，不暴露被拒绝）。
+  await pushRequestChange(env, auth.address, "rejected");
+  await pushRelationChange(env, auth.address, "blocked");
+  if (receiptInserted) {
+    await pushReceiptChange(env, peer, inbound.message_id, "undelivered");
+  }
 
   return jsonResponse({ blockedAt: now });
 }
@@ -398,6 +426,7 @@ export async function handleBlock(
   const blockedAt = existing?.blocked_at ?? now;
 
   await env.DB.batch([
+    expiredPendingPairReceiptsStatement(env, auth.address, peer, now),
     env.DB.prepare(
       `INSERT INTO blocks (blocker, blocked, blocked_at)
        VALUES (?, ?, ?)
@@ -409,6 +438,8 @@ export async function handleBlock(
     deletePendingRequestMessagesStatement(env, auth.address, peer),
     deleteRelationshipsStatement(env, auth.address, peer),
   ]);
+
+  await pushRelationChange(env, auth.address, "blocked");
 
   return jsonResponse({ blockedAt });
 }
@@ -446,6 +477,7 @@ export async function handleUnblock(
         ).bind(unblockedAt, cooldownUntil, auth.address, peer),
         deleteRelationshipsStatement(env, auth.address, peer),
       ]);
+      await pushRelationChange(env, auth.address, "unblocked");
       return jsonResponse({ unblockedAt, cooldownUntil });
     }
 
@@ -463,6 +495,10 @@ export async function handleUnblock(
   )
     .bind(auth.address, peer, peer, auth.address)
     .run();
+
+  if (existing !== null) {
+    await pushRelationChange(env, auth.address, "unblocked");
+  }
 
   return jsonResponse({ unblockedAt, cooldownUntil });
 }
