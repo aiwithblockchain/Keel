@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRequest, ConversationListResponse, MessageAckRequest, MessageDirection,
-    MessageKind, MessageListRequest, MessageRetryRequest, MessageSendRequest, MessageStatus,
-    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, SyncPullRequest,
+    BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus, MessageAckRequest,
+    MessageDirection, MessageKind, MessageListRequest, MessageRetryRequest, MessageSendRequest,
+    MessageStatus, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
+    SyncPullRequest,
 };
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
@@ -835,6 +836,113 @@ async fn receipts_upgrade_once_and_never_downgrade() {
         .await
         .expect("statuses");
     assert!(applied.is_empty());
+}
+
+#[tokio::test]
+async fn receipt_poll_persists_expiry_once_and_marks_the_conversation() {
+    let harness = harness("receipt-poll", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "expires"))
+        .await
+        .expect("send");
+
+    // The idle poll finds the request TTL already elapsed server-side.
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": sent.id, "status": "expired"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    assert!(harness.service.recover_missed_receipts().await);
+
+    let expired_events = |events: &[MessagingEvent]| {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    MessagingEvent::ReceiptUpdated(payload)
+                        if payload.message_id == sent.id
+                            && payload.status == DeliveryStatus::Expired
+                )
+            })
+            .count()
+    };
+    assert_eq!(expired_events(&harness.events.events()), 1);
+
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(
+        conversations[0].last_message_status,
+        Some(MessageStatus::Expired)
+    );
+    // Expiry settles the message, not the relationship.
+    assert_eq!(
+        conversations[0].relation,
+        keel_contracts::messaging::Relation::Requested
+    );
+
+    // The row is terminal now, so it is no longer polled or re-emitted.
+    assert!(harness.service.recover_missed_receipts().await);
+    assert_eq!(expired_events(&harness.events.events()), 1);
+}
+
+#[tokio::test]
+async fn receipt_poll_takes_the_oldest_pending_messages() {
+    let harness = harness("receipt-window", true);
+    login(&harness).await;
+    harness
+        .service
+        .db
+        .with_connection(|connection| {
+            for seq in 1..=205i64 {
+                connection.execute(
+                    "INSERT INTO messages \
+                     (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
+                     VALUES (?1, 2, 'peer', 1, 'sent', ?2, ?2, ?2)",
+                    rusqlite::params![format!("m-{seq}"), seq],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("seed");
+
+    // A backlog larger than the window settles from the oldest row: those are
+    // the ones closest to their TTL.
+    let ids = harness.service.pending_receipt_ids().expect("pending");
+    assert_eq!(ids.len(), 200);
+    assert_eq!(ids.first().map(String::as_str), Some("m-1"));
+    assert_eq!(ids.last().map(String::as_str), Some("m-200"));
+}
+
+#[tokio::test]
+async fn receipt_poll_stays_offline_after_lock_or_logout() {
+    let harness = harness("receipt-gate", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "pending"))
+        .await
+        .expect("send");
+    let before = harness.mock.requests().len();
+
+    harness.service.session_logout().expect("logout");
+    assert!(!harness.service.recover_missed_receipts().await);
+    assert_eq!(harness.mock.requests().len(), before);
+
+    harness.vault.lock().expect("lock");
+    assert!(!harness.service.recover_missed_receipts().await);
+    assert_eq!(harness.mock.requests().len(), before);
 }
 
 #[tokio::test]

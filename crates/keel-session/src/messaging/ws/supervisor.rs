@@ -5,6 +5,8 @@
 //! Correctness never depends on the stream: every reconnect resumes from the
 //! local high-water mark, so dropped frames are replayed by the server.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use keel_contracts::error::ErrorCode;
@@ -25,6 +27,10 @@ use crate::messaging::{MessagingService, http};
 
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Receipts are not replayed on resume, so the live loop re-polls the status
+/// endpoint while idle. Backs off when the poll itself fails.
+const RECEIPT_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const RECEIPT_POLL_MAX_INTERVAL: Duration = Duration::from_secs(300);
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +62,31 @@ impl Heartbeat {
             ),
             deadline: tokio::time::Instant::now() + SILENCE_TIMEOUT,
         }
+    }
+}
+
+/// Periodic status poll used only while the live connection is idle.
+struct ReceiptPoll {
+    deadline: tokio::time::Instant,
+    interval: Duration,
+}
+
+impl ReceiptPoll {
+    fn new() -> Self {
+        Self {
+            deadline: tokio::time::Instant::now() + RECEIPT_POLL_INTERVAL,
+            interval: RECEIPT_POLL_INTERVAL,
+        }
+    }
+
+    /// A successful poll resets the interval; a failed one backs off.
+    fn record(&mut self, ok: bool) {
+        self.interval = if ok {
+            RECEIPT_POLL_INTERVAL
+        } else {
+            (self.interval * 2).min(RECEIPT_POLL_MAX_INTERVAL)
+        };
+        self.deadline = tokio::time::Instant::now() + self.interval;
     }
 }
 
@@ -337,6 +368,10 @@ impl MessagingService {
         let watchdog = tokio::time::sleep(SILENCE_TIMEOUT);
         tokio::pin!(watchdog);
         let mut retry_after_ms = None;
+        let mut poll = ReceiptPoll::new();
+        // Kept across iterations so the status request never stalls frame
+        // reads, pings, or the silence watchdog while it is in flight.
+        let mut receipts: Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> = None;
 
         loop {
             if self.require_network().is_err() {
@@ -351,6 +386,18 @@ impl MessagingService {
                 _ = &mut watchdog => {
                     let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
                     return LiveEnd::End(SessionEnd::Retry);
+                }
+                ok = async {
+                    match receipts.as_mut() {
+                        Some(receipts) => receipts.await,
+                        None => std::future::pending::<bool>().await,
+                    }
+                } => {
+                    receipts = None;
+                    poll.record(ok);
+                }
+                _ = tokio::time::sleep_until(poll.deadline), if receipts.is_none() => {
+                    receipts = Some(Box::pin(self.recover_missed_receipts()));
                 }
                 _ = ping.tick() => {
                     let ping = WsClientFrame::Ping {
@@ -488,16 +535,19 @@ impl MessagingService {
     }
 
     /// Receipts are best-effort; the status endpoint fills the gaps after a
-    /// resume. Only terminal upgrades are applied.
-    async fn recover_missed_receipts(&self) {
-        let Ok(ids) = self.pending_receipt_ids() else {
-            return;
+    /// resume and periodically while the live connection idles. Only terminal
+    /// upgrades are applied, so repeated polls emit nothing new. Returns false
+    /// when the poll itself failed, so the caller can back off.
+    pub(crate) async fn recover_missed_receipts(&self) -> bool {
+        let ids = match self.pending_receipt_ids() {
+            Ok(ids) => ids,
+            Err(_) => return false,
         };
         if ids.is_empty() {
-            return;
+            return true;
         }
         let Ok(applied) = self.refresh_receipts(&ids).await else {
-            return;
+            return false;
         };
         for (message_id, status) in applied {
             self.emit(MessagingEvent::ReceiptUpdated(ReceiptUpdatedPayload {
@@ -505,6 +555,7 @@ impl MessagingService {
                 status,
             }));
         }
+        true
     }
 
     async fn close_policy(
@@ -1279,6 +1330,22 @@ mod tests {
                 .all(|event| matches!(event, MessagingEvent::SessionUpdated(_)))
         );
         assert_eq!(harness.http.requests().len(), 2, "no HTTP on WS retry");
+    }
+
+    #[tokio::test]
+    async fn receipt_poll_backs_off_then_resets() {
+        let mut poll = super::ReceiptPoll::new();
+        assert_eq!(poll.interval, super::RECEIPT_POLL_INTERVAL);
+        poll.record(false);
+        assert_eq!(poll.interval, super::RECEIPT_POLL_INTERVAL * 2);
+        poll.record(false);
+        assert_eq!(poll.interval, super::RECEIPT_POLL_INTERVAL * 4);
+        for _ in 0..10 {
+            poll.record(false);
+        }
+        assert_eq!(poll.interval, super::RECEIPT_POLL_MAX_INTERVAL);
+        poll.record(true);
+        assert_eq!(poll.interval, super::RECEIPT_POLL_INTERVAL);
     }
 
     #[tokio::test]

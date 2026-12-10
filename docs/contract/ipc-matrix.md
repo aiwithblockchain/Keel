@@ -80,6 +80,7 @@
 > `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。
 > `message_list` 返回的每条 `Message` 含可选 `localSeq`（本地会话内单调序号，UI 用它作为下一页 `beforeSeq`）。该字段只在 IPC 侧，服务端 wire 不变。
 > `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。
+> `ConversationSummary` 含可选 `lastMessageStatus`（该会话最新一条本地消息的状态），供会话行显示 `expired`/`failed`；IPC 侧字段，服务端 wire 与 `CONTRACT_VERSION` 不变。
 > `session_logout` 先清安全存储中的 refresh token；清除失败返回 `INTERNAL`，会话保持登录，UI 提示后可重试。4401/4409 等内部登出不因清除失败额外报错（refresh 401 仍返回 `AUTH_FAILED`）。
 
 ## 2. 页面 / 操作 → IPC

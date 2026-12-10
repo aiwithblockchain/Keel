@@ -94,15 +94,16 @@ impl MessagingService {
             })
             .map_err(CommandError::from)?;
 
-        let preview = last_id
-            .and_then(|id| self.stored_by("id", &id).ok().flatten())
-            .and_then(|row| self.decrypt_row(&row));
+        let last_row = last_id.and_then(|id| self.stored_by("id", &id).ok().flatten());
+        let preview = last_row.as_ref().and_then(|row| self.decrypt_row(row));
+        let last_status = last_row.as_ref().map(|row| rows::parse_status(&row.status));
         Ok(ConversationSummary {
             address: peer.to_owned(),
             unread: u32::try_from(unread).unwrap_or(0),
             last_message_at: last_at.and_then(|value| u64::try_from(value).ok()),
             relation: self.relation_of(peer)?,
             last_preview: preview,
+            last_message_status: last_status,
         })
     }
 

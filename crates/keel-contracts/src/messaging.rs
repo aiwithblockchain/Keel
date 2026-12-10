@@ -241,6 +241,10 @@ pub struct ConversationSummary {
     pub relation: Relation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_preview: Option<String>,
+    /// Status of the newest message in the conversation; lets the list show
+    /// `failed`/`expired` without opening the chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message_status: Option<MessageStatus>,
 }
 
 impl fmt::Debug for ConversationSummary {
@@ -254,6 +258,7 @@ impl fmt::Debug for ConversationSummary {
                 "last_preview",
                 &self.last_preview.as_ref().map(|_| "<redacted>"),
             )
+            .field("last_message_status", &self.last_message_status)
             .finish()
     }
 }
@@ -563,6 +568,7 @@ mod tests {
             last_message_at: Some(3),
             relation: Relation::Accepted,
             last_preview: Some("preview text".to_string()),
+            last_message_status: Some(MessageStatus::Expired),
         };
         let debug = format!("{conversation:?}");
         assert!(!debug.contains("preview text"));

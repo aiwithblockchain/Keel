@@ -211,7 +211,8 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。`messages` 按本地序号升序返回（旧→新）；`beforeSeq` 以该序号向前翻页，每页内部仍为升序。每条 `Message` 带可选 `localSeq`（列表结果中总有值，供 UI 构造下一页游标）；该字段只在 IPC 侧，服务端 wire 与 `CONTRACT_VERSION` 不变。
-- `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话（已接受但本地无消息的对端也返回，排在末尾）；入站未接受的请求只经 `request_list` 返回。会话列表中出现的 `requested` 均含我方 outbound，即「我方发起、等待接受」。
+- `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话（已接受但本地无消息的对端也返回，排在末尾）；入站未接受的请求只经 `request_list` 返回。会话列表中出现的 `requested` 均含我方 outbound。
+- `ConversationSummary.lastMessageStatus` 是 **IPC 侧可选字段**（`lastMessageStatus?: MessageStatus`）：取该会话最新一条本地消息（任意方向，按 `localSeq`）的状态，映射同 `Message.status`。仅用于会话行展示 `expired`/`failed`（如首条请求 7 天过期、或发送失败），不改变服务端 wire 与 `CONTRACT_VERSION`；会话无消息时省略。
 - `session_login` 无入参：core 在内部依次完成 `POST /v1/auth/challenge → 本地签名 → POST /v1/auth/verify`；challenge 与签名不跨 IPC，UI/壳 不得构造或传递 challenge id、签名或密钥。
 - `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。本地无消息或缺省时 UI 退化为只显示地址。
 
@@ -302,6 +303,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - `lastAppliedSeq` 初始化为本地已持久化 inbound 消息的最大 `serverSeq`，不得超前于持久化；消息行落库与游标推进在同一本地事务内完成。resume 做 single-flight/合并；resume 进行中收到的实时帧先缓冲，结束后按序应用。
 - `resume` 的权威查询是 D1 消息表（`recipient, server_seq` 索引），过滤 `acked_at IS NULL AND expire_at > now`；keyset 分页每批 ≤200 条或 512 KiB，批末发 `resume_done { lastSeq, hasMore }`。`lastSeq = next_seq - 1`（已分配的最大 seq，含被过滤/删除的行），客户端用它推进 `lastAppliedSeq`，确保下一条实时 `seq == next_seq` 不被丢弃。客户端循环至 `hasMore=false`。
 - **resume 只重放 `message`**，不重放 `receipt`/`request`/`relation`。错过的 receipt 只能由 `POST /v1/messages/status` 回取；错过的请求/关系变化由 `request_list`/`block_list`/`conversation_list` 全量刷新兜底。
+- **回执兜底轮询**：连接建立并完成 resume 之后、以及每个缺口 resume 之后，core 立即回取一次待定回执；长连接空闲期每 60 秒再调一次 `POST /v1/messages/status`（只带本地 `sending`/`sent` 的出站 id，≤200 条），请求失败按 120/240/300 秒退避，成功后回到 60 秒。断线、锁定、登出即停。轮询只在状态实际变化时落库并发 `receipt-updated`，同一终态不重复发事件；`expired`/`undelivered` 由该路径在 TTL 后落库。
 - `receipt` 状态为终态：`delivered`/`undelivered`/`expired` 先到先定、只升不降；本地无该消息行时忽略该 receipt，由状态端点补齐。`DeliveryStatus → MessageStatus` 固定映射：`delivered → delivered`、`undelivered → failed`（UI 只显示通用「未送达」）、`expired → expired`；本地行只按此映射更新，不倒推。
 - 幂等与去重责任：服务端对发送 `(from, id)` 幂等；客户端按 `messageId` 去重消息，按 `messageId + status` 去重 `receipt`。`clientId` 只存在于 UI→core，服务端不可见。
 - **发送方回执账本是事实来源**：`POST /v1/messages/status` 只读该账本，不依赖消息行是否存在。reject 或 TTL 到期删除消息行前，服务端必须先写 `undelivered` / `expired`（终态、幂等、保留 ≥7 天）；已 `delivered` 的消息 TTL 删除后账本仍保持 `delivered`。发送方只可见该条消息的 `deliveryStatus`，不暴露收件方其他信息。

@@ -128,6 +128,8 @@ export interface ConversationSummary {
   relation: Relation;
   /** Local decrypted snippet; never logged or persisted in plaintext. */
   lastPreview?: string;
+  /** Status of the newest message, so the row can show expired/failed. */
+  lastMessageStatus?: MessageStatus;
 }
 
 export interface ConversationListResponse {
