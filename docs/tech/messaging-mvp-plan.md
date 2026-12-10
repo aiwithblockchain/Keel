@@ -65,7 +65,7 @@
 | S5 | — | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | — | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
 
-**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a → S1（已完成）→ S0b（已完成）→ S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S1 已按 S0a 落地（`server/`，WS 仅握手桩）；S0b 已于 2026-12-09 冻结帧协议与 IPC 事件，S2 可开工，S2 完成后进 S3（S3 依赖 `keel-session` 与共享 UI，按顺序推进）。S0b 是 **S2/S3 的前置**。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
+**并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a → S1（已完成）→ S0b（已完成）→ S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S1 已按 S0a 落地（`server/`，WS 仅握手桩），S1b 补全 WS 帧协议与回执账本（进行中）；S0b 已于 2026-12-09 冻结帧协议与 IPC 事件，S2 可开工，S2 完成后进 S3（S3 依赖 `keel-session` 与共享 UI，按顺序推进）。S0b 是 **S2/S3 的前置**。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
 
 **契约命名**：以本计划下文的命令表为**起点**冻结（`v3-draft.md` 原有内容不是终稿，且与 `ipc-matrix.md` 不一致）；S0a 已在同一提交把 `ipc-matrix.md`、`v3-draft.md`、双端契约与检查脚本改成同一套；本计划不维护第三套命令名。
 
