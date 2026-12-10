@@ -375,13 +375,14 @@ impl MessagingService {
         Ok(())
     }
 
-    /// Outgoing ids still waiting for a terminal receipt.
+    /// Outgoing ids still waiting for a terminal receipt, oldest first: a
+    /// backlog above the window must not starve the rows closest to expiry.
     pub(crate) fn pending_receipt_ids(&self) -> Result<Vec<String>, CommandError> {
         self.db
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
                     "SELECT id FROM messages WHERE direction = 2 \
-                     AND status IN ('sending', 'sent') ORDER BY local_seq DESC LIMIT 200",
+                     AND status IN ('sending', 'sent') ORDER BY local_seq ASC LIMIT 200",
                 )?;
                 let iter = statement.query_map([], |row| row.get(0))?;
                 let mut out = Vec::new();
