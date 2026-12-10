@@ -145,6 +145,7 @@ export interface Strings {
     emptyTitle: string;
     emptyBody: string;
     newChat: string;
+    new: string;
     requests: string;
     requestsAria: (count: number) => string;
     review: string;
@@ -202,6 +203,42 @@ export interface Strings {
     errorRef: (code: string) => string;
   };
 
+  newChat: {
+    title: string;
+    lede: string;
+    addressLabel: string;
+    addressPlaceholder: string;
+    messageLabel: string;
+    messagePlaceholder: string;
+    paste: string;
+    pasteEmpty: string;
+    pasteFailed: string;
+    start: string;
+    checking: string;
+    sending: string;
+    invalidAddress: string;
+    notFound: string;
+    networkError: string;
+    failed: string;
+    hint: string;
+  };
+
+  blocked: {
+    loading: string;
+    emptyTitle: string;
+    emptyBody: string;
+    unblock: string;
+    unblocking: string;
+    note: string;
+    unblocked: string;
+    unblockedHours: (hours: number) => string;
+    actionFailed: string;
+    errorTitle: string;
+    errorNetwork: string;
+    errorGeneric: string;
+    errorRef: (code: string) => string;
+  };
+
   settings: {
     title: string;
     security: string;
@@ -231,6 +268,7 @@ export interface Strings {
     duressConfirmLabel: string;
     duressEnableNote: string;
     duressDisableNote: string;
+    blockedAccounts: string;
     invalidPassword: string;
     passwordMismatch: string;
     duressSameAsPassword: string;
@@ -404,6 +442,7 @@ const en: Strings = {
     emptyTitle: "No conversations yet",
     emptyBody: "Start with an address or a QR code.",
     newChat: "New chat",
+    new: "New",
     requests: "Message requests",
     requestsAria: (count) => `Message requests, ${count} waiting`,
     review: "Review ›",
@@ -458,6 +497,41 @@ const en: Strings = {
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
   },
+  newChat: {
+    title: "New chat",
+    lede: "Paste or type a Keel address.",
+    addressLabel: "Keel address",
+    addressPlaceholder: "keel1…",
+    messageLabel: "First message",
+    messagePlaceholder: "Say hello…",
+    paste: "Paste",
+    pasteEmpty: "The clipboard is empty.",
+    pasteFailed: "Couldn’t read the clipboard. Type the address instead.",
+    start: "Start chat",
+    checking: "Checking address…",
+    sending: "Sending…",
+    invalidAddress: "That doesn’t look like a Keel address.",
+    notFound: "No Keel account at this address.",
+    networkError: "Network error. Try again.",
+    failed: "Couldn’t send. Try again.",
+    hint: "The app never guesses or auto-corrects an address.",
+  },
+  blocked: {
+    loading: "Loading blocked accounts…",
+    emptyTitle: "No blocked accounts",
+    emptyBody: "Blocked addresses appear here.",
+    unblock: "Unblock",
+    unblocking: "Unblocking…",
+    note: "After unblocking, a new request is possible after 24 hours.",
+    unblocked: "Unblocked. They can send a new request after 24 hours.",
+    unblockedHours: (hours) =>
+      `Unblocked. They can send a new request after ${hours} ${hours === 1 ? "hour" : "hours"}.`,
+    actionFailed: "Couldn’t unblock. Try again.",
+    errorTitle: "Couldn’t load blocked accounts",
+    errorNetwork: "Network error. Nothing was changed.",
+    errorGeneric: "Something went wrong. Try again.",
+    errorRef: (code) => `Error ref · ${code}`,
+  },
   settings: {
     title: "Settings",
     security: "Security & Privacy",
@@ -489,6 +563,7 @@ const en: Strings = {
     duressEnableNote:
       "Entering the duress password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
     duressDisableNote: "Once disabled, the duress password stops working.",
+    blockedAccounts: "Blocked accounts",
     invalidPassword: "The password doesn’t meet the requirements.",
     passwordMismatch: "The passwords don’t match.",
     duressSameAsPassword:
@@ -660,6 +735,7 @@ const zhHans: Strings = {
     emptyTitle: "还没有会话",
     emptyBody: "从一个地址或二维码开始。",
     newChat: "新建聊天",
+    new: "新建",
     requests: "消息请求",
     requestsAria: (count) => `消息请求，${count} 条待处理`,
     review: "查看 ›",
@@ -714,6 +790,40 @@ const zhHans: Strings = {
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
   },
+  newChat: {
+    title: "新建聊天",
+    lede: "粘贴或输入 Keel 地址。",
+    addressLabel: "Keel 地址",
+    addressPlaceholder: "keel1…",
+    messageLabel: "第一条消息",
+    messagePlaceholder: "打个招呼…",
+    paste: "粘贴",
+    pasteEmpty: "剪贴板为空。",
+    pasteFailed: "无法读取剪贴板，请手动输入地址。",
+    start: "开始聊天",
+    checking: "正在校验地址…",
+    sending: "正在发送…",
+    invalidAddress: "这不像一个有效的 Keel 地址。",
+    notFound: "此地址没有 Keel 账号。",
+    networkError: "网络错误，请重试。",
+    failed: "发送失败，请重试。",
+    hint: "应用不会猜测或自动更正地址。",
+  },
+  blocked: {
+    loading: "正在加载黑名单…",
+    emptyTitle: "没有已拉黑的账号",
+    emptyBody: "拉黑的地址会出现在这里。",
+    unblock: "解除拉黑",
+    unblocking: "正在解除…",
+    note: "解除后 24 小时内对方才能重新发送请求。",
+    unblocked: "已解除拉黑。对方可在 24 小时后重新发送请求。",
+    unblockedHours: (hours) => `已解除拉黑。对方可在 ${hours} 小时后重新发送请求。`,
+    actionFailed: "解除失败，请重试。",
+    errorTitle: "黑名单加载失败",
+    errorNetwork: "网络错误，未做任何更改。",
+    errorGeneric: "出了点问题，请重试。",
+    errorRef: (code) => `错误编号 · ${code}`,
+  },
   settings: {
     title: "设置",
     security: "安全与隐私",
@@ -745,6 +855,7 @@ const zhHans: Strings = {
     duressEnableNote:
       "在解锁界面输入 duress 密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
     duressDisableNote: "关闭后，duress 密码不再生效。",
+    blockedAccounts: "黑名单",
     invalidPassword: "密码不符合要求。",
     passwordMismatch: "两次输入的密码不一致。",
     duressSameAsPassword: "duress 密码必须与正常密码不同。",

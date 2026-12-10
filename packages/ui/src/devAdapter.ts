@@ -172,5 +172,17 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
         }
       }
     },
+    async readClipboardText() {
+      const clipboard = navigator.clipboard;
+      if (clipboard && typeof clipboard.readText === "function") {
+        try {
+          return await clipboard.readText();
+        } catch {
+          // Browsers may require a permission or a trusted gesture.
+          return null;
+        }
+      }
+      return null;
+    },
   };
 }

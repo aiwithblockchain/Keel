@@ -8,6 +8,7 @@ import type {
 } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   PERMISSION_ROWS,
@@ -397,6 +398,8 @@ export function SettingsScreen({
         return t.settings.changePassword;
       case "duress":
         return t.settings.duressPassword;
+      case "blocked":
+        return t.settings.blockedAccounts;
     }
   }
 
@@ -529,6 +532,18 @@ export function SettingsScreen({
               className="settings-row"
               type="button"
               onClick={() => {
+                setError("");
+                setNotice("");
+                setPage("blocked");
+              }}
+            >
+              <span>{t.settings.blockedAccounts}</span>
+              <span className="settings-value">›</span>
+            </button>
+            <button
+              className="settings-row"
+              type="button"
+              onClick={() => {
                 setPermissionError("");
                 setPage("permissions");
               }}
@@ -613,6 +628,10 @@ export function SettingsScreen({
               <p className="lock-error">{permissionError}</p>
             ) : null}
           </div>
+        ) : null}
+
+        {page === "blocked" ? (
+          <BlockedAccounts core={core} t={t} onSignedOut={onBack} />
         ) : null}
 
         {page === "password" ? (

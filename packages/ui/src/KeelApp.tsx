@@ -15,6 +15,7 @@ import { ChatsScreen } from "./ChatsScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
+import { NewChatScreen } from "./NewChatScreen.tsx";
 import { RequestsScreen } from "./RequestsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -97,9 +98,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-  const [screen, setScreen] = useState<"home" | "settings" | "chat" | "requests">(
-    "home",
-  );
+  const [screen, setScreen] = useState<
+    "home" | "settings" | "chat" | "requests" | "new"
+  >("home");
   const [chat, setChat] = useState<{
     address: string;
     relation: Relation;
@@ -404,6 +405,16 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
             setScreen("chat");
           }}
         />
+      ) : screen === "new" ? (
+        <NewChatScreen
+          core={core}
+          t={t}
+          onBack={() => setScreen("home")}
+          onOpenConversation={(address, relation) => {
+            setChat({ address, relation });
+            setScreen("chat");
+          }}
+        />
       ) : screen === "chat" && chat ? (
         <ChatScreen
           core={core}
@@ -427,6 +438,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
             setScreen("chat");
           }}
           onOpenRequests={() => setScreen("requests")}
+          onNewChat={() => setScreen("new")}
           onLocked={(reason, failed) => {
             setScreen("home");
             setChat(null);

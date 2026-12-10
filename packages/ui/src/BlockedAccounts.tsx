@@ -1,0 +1,223 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { BlockedAddress, CommandError } from "@keel/contracts";
+
+import { shortAddress } from "./chats.ts";
+import type { Strings } from "./i18n.ts";
+import type { VaultCoreClient } from "./types.ts";
+
+type Phase = "loading" | "ready" | "empty" | "error";
+
+/**
+ * ST-05 blocked accounts, hosted by the Settings Security & Privacy page.
+ * Unblocking takes no confirmation (the action is reversible); the toast
+ * reports the server's 24-hour cooldown instead.
+ */
+export function BlockedAccounts({
+  core,
+  t,
+  onSignedOut,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  /** Leaves Settings for CH-00, which owns the sign-in entry. */
+  onSignedOut?: () => void;
+}) {
+  const [blocks, setBlocks] = useState<BlockedAddress[]>([]);
+  const [phase, setPhase] = useState<Phase>("loading");
+  const [errorCode, setErrorCode] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [toast, setToast] = useState("");
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const onSignedOutRef = useRef(onSignedOut);
+  useEffect(() => {
+    onSignedOutRef.current = onSignedOut;
+  }, [onSignedOut]);
+
+  const refresh = useCallback(async (): Promise<void> => {
+    try {
+      const list = await core.blockList();
+      if (!mounted.current) {
+        return;
+      }
+      setBlocks(list.blocks);
+      setErrorCode("");
+      setPhase(list.blocks.length > 0 ? "ready" : "empty");
+    } catch (failure) {
+      if (!mounted.current) {
+        return;
+      }
+      const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+      // An expired session has no retry that can pass; hand the user back to
+      // CH-00, the one place with a sign-in action.
+      if (code === "AUTH_FAILED") {
+        onSignedOutRef.current?.();
+        return;
+      }
+      setErrorCode(code);
+      setPhase("error");
+    }
+  }, [core]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // `relation-updated` only carries a count, so refetch; a short debounce
+  // folds the burst a request decision can produce.
+  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const stop = core.subscribeUiEvent("relation-updated", () => {
+      if (debounce.current !== null) {
+        clearTimeout(debounce.current);
+      }
+      debounce.current = setTimeout(() => {
+        debounce.current = null;
+        void refresh();
+      }, 300);
+    });
+    return () => {
+      stop();
+      if (debounce.current !== null) {
+        clearTimeout(debounce.current);
+        debounce.current = null;
+      }
+    };
+  }, [core, refresh]);
+
+  useEffect(() => {
+    if (!toast) {
+      return;
+    }
+    const timer = setTimeout(() => setToast(""), 4500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  async function unblock(address: string) {
+    if (busy !== null) {
+      return;
+    }
+    setBusy(address);
+    setActionError("");
+    try {
+      const response = await core.blockRemove({ address });
+      if (!mounted.current) {
+        return;
+      }
+      const next = blocks.filter((row) => row.address !== address);
+      setBlocks(next);
+      setPhase(next.length > 0 ? "ready" : "empty");
+      // The server owns the cooldown; fall back to the 24-hour copy when it
+      // does not report one.
+      const until = response.cooldownUntil;
+      const now = Date.now();
+      if (typeof until === "number" && Number.isFinite(until) && until > now) {
+        const hours = Math.max(1, Math.ceil((until - now) / 3_600_000));
+        setToast(t.blocked.unblockedHours(hours));
+      } else {
+        setToast(t.blocked.unblocked);
+      }
+    } catch {
+      if (mounted.current) {
+        setActionError(t.blocked.actionFailed);
+      }
+    } finally {
+      if (mounted.current) {
+        setBusy(null);
+      }
+    }
+  }
+
+  return (
+    <div className="blocked">
+      {phase === "loading" ? (
+        <div className="chats-loading" aria-busy="true">
+          {[0, 1].map((index) => (
+            <div className="skeleton" key={index} />
+          ))}
+          <p className="hint" role="status">
+            {t.blocked.loading}
+          </p>
+        </div>
+      ) : null}
+
+      {phase === "error" ? (
+        <div className="chats-error" role="alert">
+          <strong>{t.blocked.errorTitle}</strong>
+          <p className="hint">
+            {errorCode === "NETWORK"
+              ? t.blocked.errorNetwork
+              : t.blocked.errorGeneric}
+          </p>
+          <div className="chats-error-ref mono">
+            {t.blocked.errorRef(errorCode || "INTERNAL")}
+          </div>
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => void refresh()}
+          >
+            {t.retry}
+          </button>
+        </div>
+      ) : null}
+
+      {phase === "empty" ? (
+        <div className="chats-empty">
+          <strong>{t.blocked.emptyTitle}</strong>
+          <p className="hint">{t.blocked.emptyBody}</p>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <p className="lock-error" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+
+      {phase === "ready" ? (
+        <div className="blocked-list">
+          {blocks.map((row) => (
+            <div className="req-card" key={row.address}>
+              <div className="req-top">
+                <span className="avatar" aria-hidden="true">
+                  {shortAddress(row.address).slice(0, 1).toUpperCase()}
+                </span>
+                <div className="req-main">
+                  <div className="req-name">{shortAddress(row.address)}</div>
+                  <div className="req-addr mono">{row.address}</div>
+                </div>
+                <button
+                  className="secondary blocked-unblock"
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void unblock(row.address)}
+                >
+                  {busy === row.address
+                    ? t.blocked.unblocking
+                    : t.blocked.unblock}
+                </button>
+              </div>
+              <div className="tiny">{t.blocked.note}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      ) : null}
+    </div>
+  );
+}

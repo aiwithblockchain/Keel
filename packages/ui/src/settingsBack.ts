@@ -10,7 +10,8 @@ export type SettingsPage =
   | "security"
   | "permissions"
   | "password"
-  | "duress";
+  | "duress"
+  | "blocked";
 
 export type SettingsBackAction =
   | { type: "home" }
@@ -25,6 +26,7 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
     case "permissions":
     case "password":
     case "duress":
+    case "blocked":
       return { type: "page", page: "security" };
   }
 }

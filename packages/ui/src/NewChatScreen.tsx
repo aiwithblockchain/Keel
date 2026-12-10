@@ -1,0 +1,243 @@
+import { useEffect, useRef, useState } from "react";
+
+import type { CommandError, Relation } from "@keel/contracts";
+
+import { newClientId } from "./chats.ts";
+import type { Strings } from "./i18n.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import type { VaultCoreClient } from "./types.ts";
+
+/**
+ * CH-03 new chat. The address is checked with an exact `directory_lookup` (no
+ * suggestions); the first message then goes out with `message_send` and the
+ * new conversation opens in the `requested` state, where CH-02 locks further
+ * sends until the peer accepts. Client ids are reused across retries of the
+ * same address + text so a resend cannot duplicate the request.
+ */
+export function NewChatScreen({
+  core,
+  t,
+  onBack,
+  onOpenConversation,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  onBack: () => void;
+  onOpenConversation: (address: string, relation: Relation) => void;
+}) {
+  const [address, setAddress] = useState("");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
+  const [error, setError] = useState("");
+
+  const platform = usePlatform();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const onBackRef = useRef(onBack);
+  useEffect(() => {
+    onBackRef.current = onBack;
+  }, [onBack]);
+  useEffect(
+    () =>
+      platform.subscribeBackButton(() => {
+        onBackRef.current();
+        return true;
+      }),
+    [platform],
+  );
+
+  const ticket = useRef<{ address: string; text: string; id: string } | null>(
+    null,
+  );
+
+  const canPaste = typeof platform.readClipboardText === "function";
+  const ready = address.trim().length > 0 && text.trim().length > 0;
+
+  async function paste() {
+    try {
+      const clipboard = await platform.readClipboardText?.();
+      const value = clipboard?.trim();
+      if (value) {
+        setAddress(value);
+        setError("");
+      } else {
+        setError(t.newChat.pasteEmpty);
+      }
+    } catch {
+      setError(t.newChat.pasteFailed);
+    }
+  }
+
+  function describe(failure: unknown): string {
+    switch ((failure as CommandError | null)?.code) {
+      case "INVALID_INPUT":
+        return t.newChat.invalidAddress;
+      case "NETWORK":
+        return t.newChat.networkError;
+      default:
+        return t.newChat.failed;
+    }
+  }
+
+  async function start() {
+    if (busy || !ready) {
+      return;
+    }
+    const to = address.trim();
+    const body = text;
+    setBusy("checking");
+    setError("");
+    try {
+      const lookup = await core.directoryLookup({ address: to });
+      if (!lookup.exists) {
+        if (mounted.current) {
+          setError(t.newChat.notFound);
+          setBusy(null);
+        }
+        return;
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(describe(failure));
+        setBusy(null);
+      }
+      return;
+    }
+
+    // The user can leave while the lookup is in flight; a page that is gone
+    // must not send the first message.
+    if (!mounted.current) {
+      return;
+    }
+
+    let clientId: string;
+    const pending = ticket.current;
+    if (pending && pending.address === to && pending.text === body) {
+      clientId = pending.id;
+    } else {
+      const generated = newClientId();
+      if (!generated) {
+        if (mounted.current) {
+          setError(t.newChat.failed);
+          setBusy(null);
+        }
+        return;
+      }
+      clientId = generated;
+      ticket.current = { address: to, text: body, id: clientId };
+    }
+
+    if (mounted.current) {
+      setBusy("sending");
+    }
+    try {
+      await core.messageSend({ to, clientId, kind: "text", text: body });
+      ticket.current = null;
+      if (mounted.current) {
+        onOpenConversation(to, "requested");
+      }
+    } catch {
+      // A row that made it to disk is retried from CH-02; otherwise keep the
+      // text and the same client id so the next tap is not a duplicate.
+      const persisted = await core
+        .messageList({ address: to, limit: 1 })
+        .then((page) =>
+          page.messages.some(
+            (message) => message.direction === "out" && message.text === body,
+          ),
+        )
+        .catch(() => false);
+      if (persisted) {
+        ticket.current = null;
+        if (mounted.current) {
+          onOpenConversation(to, "requested");
+        }
+        return;
+      }
+      if (mounted.current) {
+        setError(t.newChat.failed);
+        setBusy(null);
+      }
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="content new-chat">
+        <div className="chats-head">
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label={t.back}
+            onClick={onBack}
+          >
+            ←
+          </button>
+          <h1>{t.newChat.title}</h1>
+        </div>
+
+        <p className="hint">{t.newChat.lede}</p>
+
+        <div className="field">
+          <label htmlFor="keel-new-address">{t.newChat.addressLabel}</label>
+          <input
+            id="keel-new-address"
+            value={address}
+            placeholder={t.newChat.addressPlaceholder}
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            onChange={(event) => setAddress(event.target.value)}
+          />
+        </div>
+
+        {canPaste ? (
+          <button className="secondary" type="button" onClick={() => void paste()}>
+            {t.newChat.paste}
+          </button>
+        ) : null}
+
+        <div className="field">
+          <label htmlFor="keel-first-message">{t.newChat.messageLabel}</label>
+          <input
+            id="keel-first-message"
+            value={text}
+            placeholder={t.newChat.messagePlaceholder}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                void start();
+              }
+            }}
+          />
+        </div>
+
+        {error ? (
+          <p className="lock-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+
+        <button
+          className={`primary${busy || !ready ? " disabled" : ""}`}
+          type="button"
+          disabled={busy !== null || !ready}
+          onClick={() => void start()}
+        >
+          {busy === "checking"
+            ? t.newChat.checking
+            : busy === "sending"
+              ? t.newChat.sending
+              : t.newChat.start}
+        </button>
+        <p className="hint">{t.newChat.hint}</p>
+      </div>
+    </div>
+  );
+}

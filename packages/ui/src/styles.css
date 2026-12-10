@@ -1406,3 +1406,32 @@ p {
 .req-actions button:disabled {
   opacity: 0.55;
 }
+
+/* CH-03 new chat. Address check and the first message share one page; the
+   explicit Paste button is the only clipboard read. */
+.new-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ST-05 blocked accounts inside Settings. Unblock sits on the row and skips
+   the confirmation; the toast explains the 24-hour cooldown. */
+.blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.blocked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blocked-unblock {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 8px 12px;
+  font-size: 12px;
+}

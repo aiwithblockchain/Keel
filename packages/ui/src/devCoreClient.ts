@@ -1,11 +1,17 @@
 import {
   CONTRACT_VERSION,
   UI_EVENTS,
+  type BlockedAddress,
+  type BlockListResponse,
+  type BlockRemoveResponse,
+  type BlockRequest,
   type CommandError,
   type ConversationListResponse,
   type ConversationMarkReadResponse,
   type ConversationSummary,
   type CoreInitResponse,
+  type DirectoryLookupRequest,
+  type DirectoryLookupResponse,
   type Message,
   type MessageAckRequest,
   type MessageAckResponse,
@@ -61,6 +67,9 @@ const FAKE_WORDS = [
 
 const FAKE_ADDRESS = "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
 
+/** Directory-only dev peer for the CH-03 success path (no fixtures yet). */
+const DEV_NEW_PEER = "keel1qdev0erin9t2v4x6z8b1d3f5h7j9k2m4n6p";
+
 /** Fake rows so the dev shell can render CH-00 without a core. */
 function devConversations(): ConversationSummary[] {
   const now = Date.now();
@@ -107,6 +116,16 @@ function devRequests(): MessageRequest[] {
       peer: "keel1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
       receivedAt: now - 32 * 60_000,
       preview: "WIN a $500 gift card now — claim today",
+    },
+  ];
+}
+
+/** One blocked address so ST-05 has a row and an empty state after unblock. */
+function devBlocked(): BlockedAddress[] {
+  return [
+    {
+      address: "keel1qdev0blocked8m2p4r6t8v1x3z5b7d9f2h4j6k",
+      blockedAt: Date.now() - 2 * 86_400_000,
     },
   ];
 }
@@ -169,6 +188,7 @@ export function createDevCoreClient(): DevCoreClient {
   let signedIn = false;
   const conversations = devConversations();
   const requests = devRequests();
+  const blocked = devBlocked();
   let devNextId = 1;
   const devClientIds = new Map<string, string>();
 
@@ -558,6 +578,49 @@ export function createDevCoreClient(): DevCoreClient {
       return { blockedAt: Date.now() };
     },
 
+    async directoryLookup(
+      request: DirectoryLookupRequest,
+    ): Promise<DirectoryLookupResponse> {
+      const address = request.address.trim();
+      if (!/^keel1[a-z0-9]{10,}$/i.test(address)) {
+        throw invalidInput();
+      }
+      const exists =
+        address === FAKE_ADDRESS ||
+        address === DEV_NEW_PEER ||
+        conversations.some((conversation) => conversation.address === address) ||
+        requests.some((request) => request.peer === address);
+      return { address, exists, suites: exists ? [1] : [] };
+    },
+
+    async blockList(): Promise<BlockListResponse> {
+      return { blocks: blocked.map((row) => ({ ...row })) };
+    },
+
+    async blockRemove(request: BlockRequest): Promise<BlockRemoveResponse> {
+      const index = blocked.findIndex((row) => row.address === request.address);
+      if (index < 0) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      blocked.splice(index, 1);
+      const now = Date.now();
+      // Mirrors the server: a fresh cooldown runs for 24 hours.
+      return { unblockedAt: now, cooldownUntil: now + 24 * 3_600_000 };
+    },
+
+    async blockAdd(request: BlockRequest): Promise<BlockedAddress> {
+      const existing = blocked.find((row) => row.address === request.address);
+      if (existing) {
+        return { ...existing };
+      }
+      const row: BlockedAddress = {
+        address: request.address,
+        blockedAt: Date.now(),
+      };
+      blocked.push(row);
+      return { ...row };
+    },
+
     async messageList(request: MessageListRequest): Promise<MessageListResponse> {
       if (!unlocked) {
         throw { code: "VAULT_LOCKED" } satisfies CommandError;
@@ -602,6 +665,23 @@ export function createDevCoreClient(): DevCoreClient {
         text: request.text,
       });
       messageStore.set(request.to, list);
+      // Mirror the kernel: a first message to a new peer creates the
+      // conversation in the `requested` state (Pending), existing rows move up.
+      const conversation = conversations.find(
+        (row) => row.address === request.to,
+      );
+      if (conversation) {
+        conversation.lastMessageAt = sentAt;
+        conversation.lastPreview = request.text;
+      } else {
+        conversations.unshift({
+          address: request.to,
+          unread: 0,
+          lastMessageAt: sentAt,
+          relation: "requested",
+          lastPreview: request.text,
+        });
+      }
       if (shouldFail) {
         throw { code: "NETWORK" } satisfies CommandError;
       }

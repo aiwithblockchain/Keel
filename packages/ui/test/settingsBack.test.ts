@@ -9,7 +9,7 @@ import {
 } from "../src/settingsBack.ts";
 
 test("subpages go back to Security; Security goes to root", () => {
-  for (const page of ["permissions", "password", "duress"] as const) {
+  for (const page of ["permissions", "password", "duress", "blocked"] as const) {
     assert.deepEqual(settingsBackAction(page), {
       type: "page",
       page: "security",

@@ -1,10 +1,16 @@
 import type {
+  BlockListResponse,
+  BlockRemoveResponse,
+  BlockRequest,
+  BlockedAddress,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
+  DirectoryLookupRequest,
+  DirectoryLookupResponse,
   MessageAckRequest,
   MessageAckResponse,
   MessageListRequest,
@@ -93,6 +99,16 @@ export interface VaultCoreClient extends CoreClient {
   requestAccept(request: RequestAcceptRequest): Promise<ConversationSummary>;
   /** Reject also blocks server-side; the UI adds only the confirmation. */
   requestReject(request: RequestRejectRequest): Promise<RequestRejectResponse>;
+
+  /** CH-03 exact address check; no fuzzy matches or suggestions. */
+  directoryLookup(
+    request: DirectoryLookupRequest,
+  ): Promise<DirectoryLookupResponse>;
+
+  /** ST-05 blocked accounts; `blockAdd` has no UI entry yet. */
+  blockList(): Promise<BlockListResponse>;
+  blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
+  blockAdd?(request: BlockRequest): Promise<BlockedAddress>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

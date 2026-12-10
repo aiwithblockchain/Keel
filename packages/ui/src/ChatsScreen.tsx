@@ -272,6 +272,9 @@ export function ChatsScreen({
       <div className="content chats">
         <div className="chats-head">
           <h1>{t.chats.title}</h1>
+          <button className="ghost" type="button" onClick={() => onNewChat?.()}>
+            {t.chats.new}
+          </button>
           <button
             className="ghost"
             type="button"
