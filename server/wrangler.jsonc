@@ -5,6 +5,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  // 绑 Custom Domain 前先用 workers.dev 冒烟。
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "keel-api.dessage.org", "custom_domain": true }
+  ],
   "observability": {
     "enabled": true
   },
@@ -18,8 +23,8 @@
     {
       "binding": "DB",
       "database_name": "keel",
-      // TODO(S1 deploy): 替换为真实 D1 database_id；本地 dev / vitest 不需要真实 id。
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // 生产 D1（2026-12-10 用户创建）。
+      "database_id": "9231685b-d12b-4f57-a198-9d62e58b0032",
       "migrations_dir": "migrations"
     }
   ],
@@ -40,5 +45,44 @@
   // Cron 兜底：清理过期 refresh 轮换记录（读时也会清理）。
   "triggers": {
     "crons": ["*/5 * * * *"]
+  },
+  "env": {
+    "staging": {
+      "name": "keel-server-staging",
+      "workers_dev": false,
+      "routes": [
+        { "pattern": "keel-dev-api.dessage.org", "custom_domain": true }
+      ],
+      "vars": {
+        "DEV_MESSAGE_TTL_SECONDS": "604800",
+        "DEV_REQUEST_TTL_SECONDS": "604800"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "keel-staging",
+          // 预发 D1（2026-12-10 用户创建）。
+          "database_id": "c0cdafff-86a7-483d-8ef2-5c9ec94d7dd4",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "MAILBOX",
+            "class_name": "Mailbox"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["Mailbox"]
+        }
+      ],
+      "triggers": {
+        "crons": ["*/5 * * * *"]
+      }
+    }
   }
 }
