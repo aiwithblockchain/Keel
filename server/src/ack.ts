@@ -50,6 +50,12 @@ function receiptKey(sender: string, id: string): string {
  *
  * `acked_at` UPDATE 与首次 ack 的 delivered 回执 INSERT 在**同一个 D1 batch**
  * 内执行：任一失败整体回滚，不会出现「已确认但无回执」或反之。
+ *
+ * 契约 §9：首条请求消息的 `delivered` 只能由对方 accept 时写（与 accept 同批），
+ * 不能由收件方 ack 触发；因此仍挂在 `requests.state='requested'` 上的消息照常
+ * 置 `acked_at` 并清空 envelope（收件方确实收到了），但不写 delivered 回执。
+ * 已 accepted/rejected 的历史 requests 行不参与该排除（只看 state='requested'）。
+ *
  * `receipts` 只包含本次调用前尚无账本行的条目，供调用方决定是否推送
  * （accept 已写 delivered 的不会重复推送）。
  */
@@ -87,15 +93,29 @@ export async function ackMessageIds(
     const ownedIds = new Set<string>();
     for (const batch of chunk(ids, ACK_BATCH_SIZE)) {
       const placeholders = batch.map(() => "?").join(", ");
+      // pending_request：该消息仍是未处理的首条请求（sender+id 关联，收件人一致）。
       const owned = await env.DB.prepare(
-        `SELECT id, sender, acked_at FROM messages
+        `SELECT id, sender, acked_at,
+                EXISTS (
+                  SELECT 1 FROM requests r
+                   WHERE r.from_address = messages.sender
+                     AND r.to_address = ?
+                     AND r.message_id = messages.id
+                     AND r.state = 'requested'
+                ) AS pending_request
+           FROM messages
           WHERE recipient = ? AND expire_at > ? AND id IN (${placeholders})`,
       )
-        .bind(address, now, ...batch)
-        .all<{ id: string; sender: string; acked_at: number | null }>();
+        .bind(address, address, now, ...batch)
+        .all<{
+          id: string;
+          sender: string;
+          acked_at: number | null;
+          pending_request: number;
+        }>();
       for (const row of owned.results) {
         ownedIds.add(row.id);
-        if (row.acked_at === null) {
+        if (row.acked_at === null && row.pending_request === 0) {
           firstAcks.push({ sender: row.sender, id: row.id });
         }
       }
