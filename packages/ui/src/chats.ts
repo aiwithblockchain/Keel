@@ -21,24 +21,6 @@ export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
 
-/**
- * Drops inbound, not-yet-accepted conversations from the main list. Both an
- * incoming request and the sender's own Pending conversation have
- * `relation: "requested"`, so the peer set from `request_list` is the only
- * discriminator: a requested conversation whose peer is listed there is an
- * incoming request and lives only behind the Message requests entry. Addresses
- * compare exactly; no case folding.
- */
-export function excludeInboundRequests(
-  conversations: readonly ConversationSummary[],
-  requestPeers: Iterable<string>,
-): ConversationSummary[] {
-  const inbound = new Set(requestPeers);
-  return conversations.filter(
-    (conversation) => !inbound.has(conversation.address),
-  );
-}
-
 /** Most recent activity first; rows without a usable timestamp sink to the bottom. */
 export function sortConversations(
   conversations: readonly ConversationSummary[],

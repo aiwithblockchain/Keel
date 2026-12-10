@@ -6,7 +6,6 @@ import type { ConversationSummary, Message } from "@keel/contracts";
 import {
   conversationPreview,
   displayAddress,
-  excludeInboundRequests,
   formatConversationTime,
   formatMessageTime,
   mergeMessages,
@@ -51,29 +50,6 @@ test("the address fallback keeps the KL prefix and shortens long addresses", () 
   assert.equal(
     shortAddress("keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u"),
     "KL1qdev0alic…r1y4u",
-  );
-});
-
-test("inbound requests leave the main list; sender pending and accepted stay", () => {
-  const list = [
-    row("keel1inbound", 1, { relation: "requested" }),
-    row("keel1pending", 2, { relation: "requested" }),
-    row("keel1accepted", 3),
-  ];
-  const visible = excludeInboundRequests(list, ["keel1inbound"]);
-  assert.deepEqual(
-    visible.map((conversation) => conversation.address),
-    ["keel1pending", "keel1accepted"],
-  );
-});
-
-test("an empty request list changes nothing and addresses compare exactly", () => {
-  const list = [row("keel1a", 1, { relation: "requested" }), row("keel1b", 2)];
-  assert.deepEqual(excludeInboundRequests(list, []), list);
-  // No case folding: a differently-cased peer is a different address.
-  assert.deepEqual(
-    excludeInboundRequests(list, ["KEEL1A"]).map((conversation) => conversation.address),
-    ["keel1a", "keel1b"],
   );
 });
 

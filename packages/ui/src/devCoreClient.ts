@@ -530,14 +530,6 @@ export function createDevCoreClient(): DevCoreClient {
       if (!unlocked) {
         throw { code: "VAULT_LOCKED" } satisfies CommandError;
       }
-      // Dev-only fault injection for the CH-00 fail-open path.
-      if (
-        typeof window !== "undefined" &&
-        (window as unknown as { __keelTestFailRequests?: boolean })
-          .__keelTestFailRequests
-      ) {
-        throw { code: "NETWORK" } satisfies CommandError;
-      }
       return { requests: requests.map((request) => ({ ...request })) };
     },
 
