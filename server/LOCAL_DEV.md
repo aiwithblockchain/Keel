@@ -10,9 +10,9 @@
 - 首次：`npm ci`。
 - 复制开发变量：`cp .dev.vars.example .dev.vars`（`.dev.vars` 已在 .gitignore）。
 
-## 1. 本地 D1 初始化（首次或新增迁移后）
+## 1. 本地 D1 初始化（一般不需要手动做）
 
-`wrangler dev` **不会**自动应用迁移，必须先跑：
+`npm run dev` 会先通过 `predev` 自动执行迁移（见第 2 步）；需要单独补迁移时：
 
 ```bash
 cd server
@@ -20,22 +20,30 @@ npm run db:migrate:local
 # 等价于 npx wrangler d1 migrations apply keel --local
 ```
 
-- 本地不需要 `wrangler d1 create`，也不需要真实 `database_id`（占位全零即可）。
+- 本地不需要 `wrangler d1 create`。`wrangler.jsonc` 里的 `database_id` 是生产库 id，
+  只用于本地状态目录命名，`wrangler dev` 不会连线上资源。
 - 迁移按文件名顺序执行，记录在 `d1_migrations`，重复执行只跑未应用的，天然幂等。
-- 本地库文件在 `server/.wrangler/state/v3/d1/`。
+- **本地 D1 文件按 `database_id` 的 sha256 隔离**：
+  `server/.wrangler/state/v3/d1/miniflare-D1DatabaseObject/<sha256(database_id)>.sqlite`。
+  因此改 `wrangler.jsonc` 里的生产 `database_id` 等于换了一个**新的空本地库**，旧库文件
+  还在目录里但不再被使用。
+- 本地数据随 id 变化重置属预期。需要保留联调数据时，先 `wrangler d1 export keel --local
+  --output=<file>` 导出，或用旧 `.sqlite` 文件手工迁移到新文件，**不要改回生产 id**。
+- 不建议用「本地临时改回旧 id」的方式保留数据：改动会被提交覆盖，且与生产配置不一致。
 
 ## 2. 启动服务端
 
 ```bash
 cd server
-npx wrangler dev --port 8787
+npm run dev -- --port 8787
 # 默认绑定 127.0.0.1，正是 adb reverse 需要的；不要加 --ip 0.0.0.0
+# `npm run dev` 会先跑 predev（本地迁移）；直接 `npx wrangler dev` 会跳过它
 ```
 
 - 首次启动会创建本地 DO 状态目录 `server/.wrangler/state/v3/do/`（SQLite）。
 - **数据持久化**：本地的 D1 与 DO 状态默认落盘，重启 `wrangler dev` 后账号、
   消息、连接记录（`ws-hub` DO）都会保留；要重置就停服务后删除
-  `server/.wrangler/state/`，再按第 1 步重新迁移。
+  `server/.wrangler/state/`，再 `npm run dev`（迁移会自动重跑）。
 - 健康检查：
 
 ```bash
@@ -102,7 +110,8 @@ REFRESH_SEAL_KEY=<32B base64url>
 |---|---|
 | `EADDRINUSE :8787` | 端口被占：`lsof -i :8787`，或 `--port 8788` 并同步改 adb reverse 与客户端 base |
 | 设备连不上 127.0.0.1 | 忘了 adb reverse、设备重启过、或 adb 多设备未指定 `-s` |
-| `no such table` | 没跑 `npm run db:migrate:local`，或删除 `.wrangler/state` 后没重跑 |
+| `no such table` | 用 `npm run dev` 时 predev 会自动迁移；若绕过它（直接 `npx wrangler dev`）或删过 `.wrangler/state`，先跑 `npm run db:migrate:local` |
+| 换过 `database_id` 后数据全没了 | 本地 D1 文件按 id 的 sha256 隔离，属预期（见第 1 步）；旧 `.sqlite` 仍在原目录，可导出/手工迁移 |
 | refresh 500 | `.dev.vars` 缺 `REFRESH_SEAL_KEY` 或长度不是 32 字节 |
 | 改 `.dev.vars` 不生效 | `wrangler dev` 需重启 |
 | 想清空所有本地数据 | 停服务，删 `server/.wrangler/state/`，重跑迁移 |

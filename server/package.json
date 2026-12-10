@@ -9,6 +9,7 @@
     "npm": ">=11.20.0 <12"
   },
   "scripts": {
+    "predev": "wrangler d1 migrations apply keel --local",
     "dev": "wrangler dev",
     "test": "vitest run",
     "test:watch": "vitest",

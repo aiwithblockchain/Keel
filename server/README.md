@@ -214,12 +214,19 @@ S1 服务端验收 = **D1 持久化 + ack 幂等 + 去重返回同一 `serverSeq
 cd server
 npm install
 
-# 应用 D1 初始迁移到本地（wrangler 本地 SQLite）
-npm run db:migrate:local
-
 # 启动 Worker（默认 http://127.0.0.1:8787）
+# predev 会先自动执行 `wrangler d1 migrations apply keel --local`，
+# 本地库不存在或缺少新迁移时都会补齐，不需要手动迁移
 npm run dev
 ```
+
+> **本地 D1 状态按 `database_id` 隔离**：`wrangler dev` 的本地 D1 文件按 `wrangler.jsonc`
+> 里 `database_id` 的 sha256 存放（`.wrangler/state/v3/d1/miniflare-D1DatabaseObject/<sha256(id)>.sqlite`）。
+> 因此修改生产 `database_id` 等于换了一个新的空本地库；`npm run dev` 现在通过 `predev`
+> 自动应用本地迁移，空库不会再导致 500。本地联调数据随 id 变化重置属预期：需要保留时
+> 先用 `wrangler d1 export` 导出或用旧文件手工迁移，不要改回生产 id；也不建议用「本地
+> 临时改回旧 id」的方式保数据——改动会被提交覆盖，且与生产配置不一致。
+> 需要单跑迁移时仍是 `npm run db:migrate:local`。
 
 冒烟（另开终端）：
 
@@ -378,8 +385,8 @@ server/
   与过期 access token；读时也会做相应过滤/清理。
 - 两者都只缩短、不延长 7 天上限；S5 用短值验证 TTL，不真实等待 7 天。
 - 本地覆盖：复制 `.dev.vars.example` 为 `.dev.vars`（已 gitignore）。
-- D1 binding `DB`（database_name `keel`）当前 `database_id` 是全零占位，本地 dev /
-  测试不需要真实 id；部署前替换（见 `wrangler.jsonc` 的 TODO）。
+- D1 binding `DB`（database_name `keel`）的 `database_id` 已是生产库 id，本地 dev /
+  测试不需要真实 id，但本地 D1 文件按该 id 的 sha256 隔离（见「本地启动」）。
 
 ## 测试工具链说明
 
