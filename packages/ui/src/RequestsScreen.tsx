@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CommandError, MessageRequest, Relation } from "@keel/contracts";
 
-import { formatConversationTime, shortAddress } from "./chats.ts";
+import { formatConversationTime, requestCardBody, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { isPossibleSpam } from "./spamFilter.ts";
@@ -268,7 +268,6 @@ export function RequestsScreen({
           <div className="req-list">
             {sorted.map((request) => {
               const title = shortAddress(request.peer);
-              const preview = request.preview?.trim();
               const folded =
                 !revealed.has(request.id) && isPossibleSpam(request);
               const time = formatConversationTime(
@@ -299,13 +298,15 @@ export function RequestsScreen({
                     )}
                   </div>
 
-                  {folded ? (
-                    <div className="req-quote filtered">
-                      {t.requests.filteredNotice}
-                    </div>
-                  ) : preview ? (
-                    <div className="req-quote">{preview}</div>
-                  ) : null}
+                  <div className={`req-quote${folded ? " filtered" : ""}`}>
+                    {requestCardBody(
+                      {
+                        newRequest: t.requests.newRequest,
+                        filtered: t.requests.filteredNotice,
+                      },
+                      folded,
+                    )}
+                  </div>
 
                   <div className="req-actions">
                     {folded ? (

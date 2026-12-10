@@ -21,6 +21,48 @@ export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
 
+/**
+ * Main-list second line under the encrypted-chat rule: an unread row shows
+ * the fixed "New message" label, a read row shows nothing at all. Message
+ * content and snippets never reach the list.
+ */
+export function conversationSubtitle(
+  unread: number,
+  newMessageLabel: string,
+): string {
+  return unread > 0 ? newMessageLabel : "";
+}
+
+/**
+ * A requested conversation whose last message expired shows the expired
+ * request badge instead of Pending. Only this list-level state is derived;
+ * delivery status never appears on conversation rows.
+ */
+export function isRequestExpired(
+  conversation: Pick<ConversationSummary, "relation" | "lastMessageStatus">,
+): boolean {
+  return (
+    conversation.relation === "requested" &&
+    conversation.lastMessageStatus === "expired"
+  );
+}
+
+export interface RequestCardLabels {
+  newRequest: string;
+  filtered: string;
+}
+
+/**
+ * Fixed request-card body. The decrypted preview is deliberately excluded
+ * from the request list, so no message text is accepted here.
+ */
+export function requestCardBody(
+  labels: RequestCardLabels,
+  filtered: boolean,
+): string {
+  return filtered ? labels.filtered : labels.newRequest;
+}
+
 /** Most recent activity first; rows without a usable timestamp sink to the bottom. */
 export function sortConversations(
   conversations: readonly ConversationSummary[],
@@ -31,14 +73,6 @@ export function sortConversations(
 function activityOf(conversation: ConversationSummary): number {
   const value = conversation.lastMessageAt;
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-export function conversationPreview(
-  conversation: ConversationSummary,
-  emptyLabel: string,
-): string {
-  const preview = conversation.lastPreview?.trim();
-  return preview ? preview : emptyLabel;
 }
 
 /**

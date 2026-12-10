@@ -1069,6 +1069,14 @@ p {
   background: var(--brass-dim);
 }
 
+/* Same weight as Pending, but muted: the request is gone, not actionable. */
+.badge.expired {
+  margin-left: 6px;
+  color: var(--muted);
+  border-color: var(--line-strong);
+  background: var(--card-2);
+}
+
 .chats-list {
   display: flex;
   flex-direction: column;

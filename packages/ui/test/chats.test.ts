@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import type { ConversationSummary, Message } from "@keel/contracts";
+import { deliveryStatusToMessageStatus } from "@keel/contracts";
 
 import {
-  conversationPreview,
+  conversationSubtitle,
   displayAddress,
   formatConversationTime,
   formatMessageTime,
+  isRequestExpired,
   mergeMessages,
   mergeOlderMessages,
   newClientId,
+  requestCardBody,
   shortAddress,
   sortConversations,
   unreadLabel,
@@ -53,12 +58,57 @@ test("the address fallback keeps the KL prefix and shortens long addresses", () 
   );
 });
 
-test("the preview falls back when the core has no plaintext", () => {
-  assert.equal(conversationPreview(row("keel1a"), "No messages yet"), "No messages yet");
+test("conversation rows show a fixed label only when unread, never content", () => {
+  assert.equal(conversationSubtitle(0, "New message"), "");
+  assert.equal(conversationSubtitle(3, "New message"), "New message");
+  // A row with a decrypted snippet still contributes no preview text.
+  const withContent = row("keel1a", 1, {
+    unread: 0,
+    relation: "accepted",
+    lastPreview: "secret text",
+  });
+  assert.equal(conversationSubtitle(withContent.unread, "New message"), "");
+});
+
+test("the expired request badge applies only to requested + expired", () => {
   assert.equal(
-    conversationPreview(row("keel1a", 1, { lastPreview: "  hi  " }), "No messages yet"),
-    "hi",
+    isRequestExpired({ relation: "requested", lastMessageStatus: "expired" }),
+    true,
   );
+  assert.equal(
+    isRequestExpired({ relation: "requested", lastMessageStatus: "delivered" }),
+    false,
+  );
+  assert.equal(
+    isRequestExpired({ relation: "accepted", lastMessageStatus: "expired" }),
+    false,
+  );
+  assert.equal(isRequestExpired({ relation: "requested" }), false);
+});
+
+test("request cards use fixed copy and never the preview", () => {
+  const labels = { newRequest: "New message request", filtered: "Filtered" };
+  assert.equal(requestCardBody(labels, false), "New message request");
+  assert.equal(requestCardBody(labels, true), "Filtered");
+});
+
+test("delivery receipts map to chat bubble statuses", () => {
+  assert.equal(deliveryStatusToMessageStatus("delivered"), "delivered");
+  assert.equal(deliveryStatusToMessageStatus("undelivered"), "failed");
+  assert.equal(deliveryStatusToMessageStatus("expired"), "expired");
+});
+
+// The encrypted-chat rule — the conversation list and request cards never
+// display message content — is upheld in the rendering code itself. This
+// source guard keeps a future edit from reintroducing a preview field there.
+const srcDir = fileURLToPath(new URL("../src/", import.meta.url));
+
+test("conversation list and request cards never reference message previews", () => {
+  for (const file of ["ChatsScreen.tsx", "RequestsScreen.tsx"]) {
+    const source = readFileSync(`${srcDir}${file}`, "utf8");
+    assert.ok(!source.includes("lastPreview"), `${file} reads lastPreview`);
+    assert.ok(!/\.\s*preview\b/.test(source), `${file} accesses a preview field`);
+  }
 });
 
 test("time renders nothing without a timestamp and dates for older rows", () => {

@@ -151,6 +151,8 @@ export interface Strings {
     review: string;
     pending: string;
     noMessages: string;
+    newMessage: string;
+    requestExpired: string;
     unreadAria: (count: number) => string;
     errorTitle: string;
     errorNetwork: string;
@@ -195,6 +197,7 @@ export interface Strings {
     show: string;
     filtered: string;
     filteredNotice: string;
+    newRequest: string;
     rejectTitle: string;
     rejectBody: string;
     rejectConfirm: string;
@@ -456,6 +459,8 @@ const en: Strings = {
     review: "Review ›",
     pending: "Pending",
     noMessages: "No messages yet",
+    newMessage: "New message",
+    requestExpired: "Request expired",
     unreadAria: (count) => `${count} unread`,
     errorTitle: "Couldn’t load conversations",
     errorNetwork: "Network error. Nothing was marked as read.",
@@ -498,6 +503,7 @@ const en: Strings = {
     show: "Show",
     filtered: "Filtered",
     filteredNotice: "Possible spam or harassment. Content hidden by the local filter.",
+    newRequest: "New message request",
     rejectTitle: "Reject and block?",
     rejectBody: "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.",
     rejectConfirm: "Reject and block",
@@ -758,6 +764,8 @@ const zhHans: Strings = {
     review: "查看 ›",
     pending: "待接受",
     noMessages: "还没有消息",
+    newMessage: "新消息",
+    requestExpired: "请求已过期",
     unreadAria: (count) => `${count} 条未读`,
     errorTitle: "会话加载失败",
     errorNetwork: "网络错误，未标记任何已读。",
@@ -800,6 +808,7 @@ const zhHans: Strings = {
     show: "显示",
     filtered: "已过滤",
     filteredNotice: "可能是垃圾信息或骚扰。内容已被本地过滤隐藏。",
+    newRequest: "新消息请求",
     rejectTitle: "拒绝并拉黑？",
     rejectBody: "对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。",
     rejectConfirm: "拒绝并拉黑",

@@ -8,8 +8,9 @@ import type {
 } from "@keel/contracts";
 
 import {
-  conversationPreview,
+  conversationSubtitle,
   formatConversationTime,
+  isRequestExpired,
   shortAddress,
   sortConversations,
   unreadLabel,
@@ -397,22 +398,27 @@ export function ChatsScreen({
           <div className="chats-list">
             {sortConversations(conversations).map((conversation) => {
               const title = shortAddress(conversation.address);
-              const preview = conversationPreview(
-                conversation,
-                t.chats.noMessages,
-              );
               const time = formatConversationTime(
                 Date.now(),
                 conversation.lastMessageAt,
                 locale,
               );
+              const expired = isRequestExpired(conversation);
               const pending = conversation.relation === "requested";
               const unread = conversation.unread;
+              // Encrypted chat: the list never renders message content, only a
+              // fixed label on unread rows; delivery status stays in the chat.
+              const subtitle = conversationSubtitle(unread, t.chats.newMessage);
+              const requestState = expired
+                ? t.chats.requestExpired
+                : pending
+                  ? t.chats.pending
+                  : "";
               const label = [
                 title,
-                pending ? t.chats.pending : "",
+                requestState,
                 unread > 0 ? t.chats.unreadAria(unread) : "",
-                preview,
+                subtitle,
                 time,
               ]
                 .filter(Boolean)
@@ -434,11 +440,17 @@ export function ChatsScreen({
                   <span className="convo-main">
                     <span className="convo-name">
                       <span className="convo-name-text">{title}</span>
-                      {pending ? (
+                      {expired ? (
+                        <span className="badge expired">
+                          {t.chats.requestExpired}
+                        </span>
+                      ) : pending ? (
                         <span className="badge pending">{t.chats.pending}</span>
                       ) : null}
                     </span>
-                    <span className="convo-preview">{preview}</span>
+                    {subtitle ? (
+                      <span className="convo-preview">{subtitle}</span>
+                    ) : null}
                   </span>
                   <span className="convo-meta">
                     <span className="tiny">{time}</span>

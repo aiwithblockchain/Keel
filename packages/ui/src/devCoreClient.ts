@@ -96,6 +96,14 @@ function devConversations(): ConversationSummary[] {
       lastMessageAt: now - 26 * 3600_000,
       relation: "requested",
       lastPreview: "Hi, is this Keel?",
+      lastMessageStatus: "expired",
+    },
+    {
+      address: "keel1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
+      unread: 0,
+      lastMessageAt: now - 2 * 3600_000,
+      relation: "requested",
+      lastPreview: "Hey — is this the right address?",
     },
   ];
 }
@@ -155,6 +163,11 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
       return typeof payload.code === "string";
     case "session-updated":
       return typeof payload.loggedIn === "boolean";
+    case "receipt-updated":
+      return (
+        typeof payload.messageId === "string" &&
+        typeof payload.status === "string"
+      );
     case "push-wake":
     case "soft-locked":
     case "media-upload-progress":
