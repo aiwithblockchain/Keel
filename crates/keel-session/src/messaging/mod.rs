@@ -41,6 +41,8 @@ pub mod ws;
 #[cfg(test)]
 mod stage_tests;
 
+pub use ws::frame::{FrameError, http_base_url, validate_base_url};
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 

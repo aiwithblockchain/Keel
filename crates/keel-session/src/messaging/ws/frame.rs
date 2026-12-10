@@ -6,8 +6,10 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use keel_contracts::ws::{WS_PROTOCOL_VERSION, WsClientFrame, WsServerFrame};
+use tokio_tungstenite::tungstenite::http::Uri;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FrameError {
     /// Malformed JSON, unknown frame type, or a missing field.
     Invalid,
@@ -41,13 +43,13 @@ pub fn parse_server(bytes: &[u8]) -> Result<WsServerFrame, FrameError> {
 
 /// Validates a server base URL. `https://` and `wss://` are always accepted;
 /// plaintext `http://` only for a loopback dev host when `allow_loopback_http`
-/// is set. Any other scheme fails closed (contract §9). The base must be an
-/// origin: no query or fragment. Returns the base with trailing slashes
-/// removed.
-pub(crate) fn validate_base_url(
-    base_url: &str,
-    allow_loopback_http: bool,
-) -> Result<&str, FrameError> {
+/// is set. Any other scheme fails closed (contract §9). The base may carry a
+/// path prefix but no query or fragment. Returns the base with trailing
+/// slashes removed.
+///
+/// Public so platform shells can reuse the same check instead of keeping a
+/// divergent copy of it.
+pub fn validate_base_url(base_url: &str, allow_loopback_http: bool) -> Result<&str, FrameError> {
     let base = base_url.trim_end_matches('/');
     if base.contains('?') || base.contains('#') {
         return Err(FrameError::InsecureBase);
@@ -71,21 +73,21 @@ pub(crate) fn validate_base_url(
 
 /// The HTTP form of a validated base: a `wss://` base becomes `https://` so a
 /// single base serves both transports. Also requires a URL-shaped authority,
-/// since a bare IPv6 literal cannot be fetched over HTTP.
-pub(crate) fn http_base_url(
-    base_url: &str,
-    allow_loopback_http: bool,
-) -> Result<String, FrameError> {
+/// since a bare IPv6 literal cannot be fetched over HTTP. Public so platform
+/// shells can validate and normalize with the same rules.
+pub fn http_base_url(base_url: &str, allow_loopback_http: bool) -> Result<String, FrameError> {
     let base = validate_base_url(base_url, allow_loopback_http)?;
     let (scheme, rest) = base.split_once("://").ok_or(FrameError::InsecureBase)?;
     if !validate_authority(split_authority(rest).0) {
         return Err(FrameError::InsecureBase);
     }
-    Ok(if scheme.eq_ignore_ascii_case("wss") {
+    let out = if scheme.eq_ignore_ascii_case("wss") {
         format!("https://{rest}")
     } else {
         base.to_owned()
-    })
+    };
+    out.parse::<Uri>().map_err(|_| FrameError::InsecureBase)?;
+    Ok(out)
 }
 
 /// `https://host` → `wss://host/v1/ws`; `wss://` bases pass through; plaintext
@@ -108,7 +110,11 @@ pub(crate) fn websocket_url(base_url: &str) -> Result<String, FrameError> {
     } else {
         format!("/{path}")
     };
-    Ok(format!("{scheme}://{authority}{path}/v1/ws"))
+    let out = format!("{scheme}://{authority}{path}/v1/ws");
+    // The connector parses this URL itself; an address it rejects would be
+    // retried forever, so refuse it here instead.
+    out.parse::<Uri>().map_err(|_| FrameError::InsecureBase)?;
+    Ok(out)
 }
 
 fn split_authority(rest: &str) -> (&str, &str) {
@@ -143,8 +149,8 @@ fn validate_authority(authority: &str) -> bool {
         Some((host, port)) => (host, Some(port)),
         None => (authority, None),
     };
-    // A second colon means an unbracketed IPv6 literal, which is not a host.
-    if host.is_empty() || host.contains(':') {
+    // Split at the first colon, so a bare IPv6 literal leaves an empty host.
+    if host.is_empty() {
         return false;
     }
     port.is_none_or(is_port)
@@ -196,7 +202,7 @@ fn loopback_authority(authority: &str) -> Option<String> {
 fn is_port(port: &str) -> bool {
     !port.is_empty()
         && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>().is_ok()
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
 }
 
 #[cfg(test)]
@@ -268,9 +274,9 @@ mod tests {
     /// Every accepted URL must survive the parse the WS connector performs,
     /// or the supervisor would retry an unusable address forever.
     fn ok(url: &str) -> String {
-        let out = websocket_url(url).unwrap_or_else(|error| panic!("{url}: {error:?}"));
         use tokio_tungstenite::tungstenite::client::uri_mode;
-        use tokio_tungstenite::tungstenite::http::Uri;
+
+        let out = websocket_url(url).unwrap_or_else(|error| panic!("{url}: {error:?}"));
         let uri: Uri = out
             .parse()
             .unwrap_or_else(|error| panic!("unparseable {out}: {error}"));
@@ -297,6 +303,22 @@ mod tests {
             websocket_url("http://api.test"),
             Err(FrameError::InsecureBase)
         );
+    }
+
+    #[test]
+    fn websocket_url_keeps_the_path_and_picks_transport_by_scheme() {
+        use tokio_tungstenite::tungstenite::client::uri_mode;
+        use tokio_tungstenite::tungstenite::stream::Mode;
+
+        let tls = ok("https://api.test:8443/base");
+        assert_eq!(tls, "wss://api.test:8443/base/v1/ws");
+        let uri: Uri = tls.parse().expect("tls uri");
+        assert!(matches!(uri_mode(&uri), Ok(Mode::Tls)));
+
+        let plain = ok("http://127.0.0.1:8787");
+        assert_eq!(plain, "ws://127.0.0.1:8787/v1/ws");
+        let uri: Uri = plain.parse().expect("plain uri");
+        assert!(matches!(uri_mode(&uri), Ok(Mode::Plain)));
     }
 
     #[test]
@@ -370,6 +392,10 @@ mod tests {
             Err(FrameError::InsecureBase)
         );
         assert_eq!(
+            websocket_url("http://localhost:0"),
+            Err(FrameError::InsecureBase)
+        );
+        assert_eq!(
             websocket_url("http://[::1]:65536"),
             Err(FrameError::InsecureBase)
         );
@@ -403,6 +429,7 @@ mod tests {
             "https://user@api.test",
             "https://::1",
             "https://api.test:99999",
+            "https://api.test:0",
             "https://api.test ",
             "https://api.test?x=1",
             "https://api.test#frag",
