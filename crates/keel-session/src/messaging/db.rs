@@ -168,7 +168,7 @@ impl fmt::Debug for MessageDb {
 
 /// Column list matching [`StoredMessage::read`], in order.
 pub(crate) const MESSAGE_COLUMNS: &str =
-    "id, direction, peer, status, sent_at, server_seq, envelope, local_blob, nonce";
+    "id, direction, peer, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -182,6 +182,7 @@ pub(crate) struct StoredMessage {
     pub envelope: Option<Vec<u8>>,
     pub local_blob: Option<Vec<u8>>,
     pub nonce: Option<Vec<u8>>,
+    pub local_seq: u64,
 }
 
 impl fmt::Debug for StoredMessage {
@@ -196,6 +197,7 @@ impl fmt::Debug for StoredMessage {
             .field("envelope", &self.envelope.as_ref().map(Vec::len))
             .field("local_blob", &self.local_blob.as_ref().map(Vec::len))
             .field("nonce", &self.nonce.as_ref().map(Vec::len))
+            .field("local_seq", &self.local_seq)
             .finish()
     }
 }
@@ -218,6 +220,7 @@ impl StoredMessage {
             envelope: row.get(6)?,
             local_blob: row.get(7)?,
             nonce: row.get(8)?,
+            local_seq: unsigned(9)?,
         })
     }
 }

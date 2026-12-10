@@ -238,6 +238,7 @@ impl MessagingService {
                 status: rows::parse_status(&row.status),
                 sent_at: row.sent_at,
                 server_seq: row.server_seq,
+                local_seq: Some(row.local_seq),
                 text: self.decrypt_row(row),
             })
             .collect();

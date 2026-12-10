@@ -201,6 +201,10 @@ pub struct Message {
     pub sent_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_seq: Option<u64>,
+    /// Conversation-local monotonic sequence; the `beforeSeq` page cursor.
+    /// IPC only — never part of the server wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -214,6 +218,7 @@ impl fmt::Debug for Message {
             .field("status", &self.status)
             .field("sent_at", &self.sent_at)
             .field("server_seq", &self.server_seq)
+            .field("local_seq", &self.local_seq)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -501,6 +506,42 @@ mod tests {
     }
 
     #[test]
+    fn message_local_seq_is_an_optional_ipc_cursor() {
+        let without: Message = serde_json::from_value(json!({
+            "id": "m1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "sentAt": 1,
+            "serverSeq": 2,
+        }))
+        .expect("decode without cursor");
+        assert!(without.local_seq.is_none());
+        // Unset means absent, so the field never leaks onto the server wire.
+        assert!(
+            serde_json::to_value(&without)
+                .expect("encode")
+                .get("localSeq")
+                .is_none()
+        );
+
+        let with_cursor: Message = serde_json::from_value(json!({
+            "id": "m1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "sentAt": 1,
+            "localSeq": 7,
+        }))
+        .expect("decode with cursor");
+        assert_eq!(with_cursor.local_seq, Some(7));
+        assert_eq!(
+            serde_json::to_value(&with_cursor).expect("encode")["localSeq"],
+            json!(7)
+        );
+    }
+
+    #[test]
     fn message_and_conversation_redact_plaintext() {
         let message = Message {
             id: "m1".to_string(),
@@ -509,6 +550,7 @@ mod tests {
             status: MessageStatus::Delivered,
             sent_at: 1,
             server_seq: Some(2),
+            local_seq: Some(3),
             text: Some("secret text".to_string()),
         };
         let debug = format!("{message:?}");

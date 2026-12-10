@@ -107,6 +107,11 @@ export interface Message {
   status: MessageStatus;
   sentAt: number;
   serverSeq?: number;
+  /**
+   * Conversation-local monotonic sequence; the `beforeSeq` page cursor.
+   * IPC only; absent on the server wire.
+   */
+  localSeq?: number | null;
   /** Local decrypted text; never logged or persisted in plaintext. */
   text?: string;
 }

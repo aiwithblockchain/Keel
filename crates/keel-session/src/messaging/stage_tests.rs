@@ -489,6 +489,61 @@ async fn message_list_pages_newest_first_with_a_has_more_flag() {
 }
 
 #[tokio::test]
+async fn message_list_before_seq_pages_backward_by_local_seq() {
+    let harness = harness("paging-cursor", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    for (index, seq) in [21u64, 22, 23].into_iter().enumerate() {
+        let id = [u8::try_from(index).expect("small") + 1; 16];
+        let sealed = envelope::seal(
+            &peer_key,
+            &peer_address,
+            &own,
+            &own_public,
+            id,
+            1_700_000_000_000 + seq,
+            envelope::KIND_TEXT,
+            &envelope::text_inner(&format!("m{seq}")),
+        )
+        .expect("seal");
+        harness
+            .service
+            .apply_inbound(&envelope::encode(&sealed), seq)
+            .expect("apply");
+    }
+
+    let first = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 2,
+        })
+        .expect("first page");
+    assert_eq!(first.messages.len(), 2);
+    assert!(first.has_more);
+    // The UI pages with the cursor carried by the listed rows themselves.
+    let cursor = first.messages[0].local_seq.expect("cursor on first row");
+    assert!(
+        first.messages[1].local_seq.expect("cursor on second row") > cursor,
+        "pages are ascending by local seq"
+    );
+
+    let older = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: Some(cursor),
+            limit: 2,
+        })
+        .expect("older page");
+    assert_eq!(older.messages.len(), 1);
+    assert!(!older.has_more);
+    assert_eq!(older.messages[0].text.as_deref(), Some("m21"));
+}
+
+#[tokio::test]
 async fn requests_and_blocks_update_the_relation_state() {
     let harness = harness("relations", true);
     login(&harness).await;
