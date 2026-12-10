@@ -1,11 +1,36 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  BlockListResponse,
+  BlockRemoveResponse,
+  BlockRequest,
+  BlockedAddress,
+  ConversationListResponse,
+  ConversationMarkReadResponse,
+  ConversationSummary,
   CoreInitRequest,
   CoreInitResponse,
+  DirectoryLookupRequest,
+  DirectoryLookupResponse,
+  MessageAckRequest,
+  MessageAckResponse,
+  MessageListRequest,
+  MessageListResponse,
+  MessageRetryRequest,
+  MessageRetryResponse,
+  MessageSendRequest,
+  MessageSendResponse,
   MnemonicPreviewResponse,
   NetworkEnableResponse,
   PasswordRequest,
+  RequestAcceptRequest,
+  RequestListResponse,
+  RequestRejectRequest,
+  RequestRejectResponse,
+  SessionLogoutResponse,
+  SessionStatus,
+  SyncPullRequest,
+  SyncPullResponse,
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
@@ -37,6 +62,31 @@ export interface IosCoreClient extends VaultCoreClient {
    * nothing before that (init, onboarding, locked) may reach the network.
    */
   networkEnable(): Promise<void>;
+  sessionStatus(): Promise<SessionStatus>;
+  sessionLogin(): Promise<SessionStatus>;
+  sessionLogout(): Promise<SessionLogoutResponse>;
+  directoryLookup(
+    request: DirectoryLookupRequest,
+  ): Promise<DirectoryLookupResponse>;
+  messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
+  messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
+  messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
+  messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  conversationList(): Promise<ConversationListResponse>;
+  conversationMarkRead(
+    address: string,
+  ): Promise<ConversationMarkReadResponse>;
+  syncPull(request: SyncPullRequest): Promise<SyncPullResponse>;
+  requestList(): Promise<RequestListResponse>;
+  requestAccept(
+    request: RequestAcceptRequest,
+  ): Promise<ConversationSummary>;
+  requestReject(
+    request: RequestRejectRequest,
+  ): Promise<RequestRejectResponse>;
+  blockAdd(request: BlockRequest): Promise<BlockedAddress>;
+  blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
+  blockList(): Promise<BlockListResponse>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
@@ -136,6 +186,76 @@ export function createIosCoreClient(): IosCoreClient {
 
     async networkEnable(): Promise<void> {
       await invoke<NetworkEnableResponse>("network_enable");
+    },
+
+    sessionStatus() {
+      return invoke<SessionStatus>("session_status");
+    },
+
+    sessionLogin() {
+      return invoke<SessionStatus>("session_login");
+    },
+
+    sessionLogout() {
+      return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    directoryLookup(request) {
+      return invoke<DirectoryLookupResponse>("directory_lookup", { request });
+    },
+
+    messageSend(request) {
+      return invoke<MessageSendResponse>("message_send", { request });
+    },
+
+    messageRetry(request) {
+      return invoke<MessageRetryResponse>("message_retry", { request });
+    },
+
+    messageAck(request) {
+      return invoke<MessageAckResponse>("message_ack", { request });
+    },
+
+    messageList(request) {
+      return invoke<MessageListResponse>("message_list", { request });
+    },
+
+    conversationList() {
+      return invoke<ConversationListResponse>("conversation_list");
+    },
+
+    conversationMarkRead(address) {
+      return invoke<ConversationMarkReadResponse>("conversation_mark_read", {
+        address,
+      });
+    },
+
+    syncPull(request) {
+      return invoke<SyncPullResponse>("sync_pull", { request });
+    },
+
+    requestList() {
+      return invoke<RequestListResponse>("request_list");
+    },
+
+    requestAccept(request) {
+      return invoke<ConversationSummary>("request_accept", { request });
+    },
+
+    requestReject(request) {
+      return invoke<RequestRejectResponse>("request_reject", { request });
+    },
+
+    blockAdd(request) {
+      return invoke<BlockedAddress>("block_add", { request });
+    },
+
+    blockRemove(request) {
+      return invoke<BlockRemoveResponse>("block_remove", { request });
+    },
+
+    blockList() {
+      return invoke<BlockListResponse>("block_list");
     },
 
     vaultPreviewMnemonic() {

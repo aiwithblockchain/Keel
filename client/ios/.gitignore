@@ -2,6 +2,7 @@ node_modules/
 dist/
 screenshots/
 src-tauri/target/
+src-tauri/Info.ios.plist
 src-tauri/gen/apple/build/
 src-tauri/gen/apple/.tauri/
 src-tauri/gen/schemas/

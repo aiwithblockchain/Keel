@@ -1,6 +1,14 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
-use keel_contracts::messaging::NetworkEnableResponse;
+use keel_contracts::messaging::{
+    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
+    ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
+    DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
+    MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
+    MessageSendResponse, NetworkEnableResponse, RequestAcceptRequest, RequestListResponse,
+    RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse, SessionStatus,
+    SyncPullRequest, SyncPullResponse,
+};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -27,10 +35,131 @@ pub async fn network_enable(
 ) -> Result<NetworkEnableResponse, CommandError> {
     // The gate check takes the vault lock (keystore load on a cold call), so
     // keep it off the async runtime like the other blocking commands.
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.network_enable())
-        .await
-        .map_err(|_| crate::error::internal())?
+    state.network_enable().await
+}
+
+#[tauri::command]
+pub async fn session_status(state: State<'_, CoreState>) -> Result<SessionStatus, CommandError> {
+    state.session_status().await
+}
+
+#[tauri::command]
+pub async fn session_login(state: State<'_, CoreState>) -> Result<SessionStatus, CommandError> {
+    state.session_login().await
+}
+
+#[tauri::command]
+pub async fn session_logout(
+    state: State<'_, CoreState>,
+) -> Result<SessionLogoutResponse, CommandError> {
+    state.session_logout().await
+}
+
+#[tauri::command]
+pub async fn directory_lookup(
+    state: State<'_, CoreState>,
+    request: DirectoryLookupRequest,
+) -> Result<DirectoryLookupResponse, CommandError> {
+    state.directory_lookup(request).await
+}
+
+#[tauri::command]
+pub async fn message_send(
+    state: State<'_, CoreState>,
+    request: MessageSendRequest,
+) -> Result<MessageSendResponse, CommandError> {
+    state.message_send(request).await
+}
+
+#[tauri::command]
+pub async fn message_retry(
+    state: State<'_, CoreState>,
+    request: MessageRetryRequest,
+) -> Result<MessageRetryResponse, CommandError> {
+    state.message_retry(request).await
+}
+
+#[tauri::command]
+pub async fn message_ack(
+    state: State<'_, CoreState>,
+    request: MessageAckRequest,
+) -> Result<MessageAckResponse, CommandError> {
+    state.message_ack(request).await
+}
+
+#[tauri::command]
+pub async fn message_list(
+    state: State<'_, CoreState>,
+    request: MessageListRequest,
+) -> Result<MessageListResponse, CommandError> {
+    state.message_list(request).await
+}
+
+#[tauri::command]
+pub async fn conversation_list(
+    state: State<'_, CoreState>,
+) -> Result<ConversationListResponse, CommandError> {
+    state.conversation_list().await
+}
+
+#[tauri::command]
+pub async fn conversation_mark_read(
+    state: State<'_, CoreState>,
+    address: String,
+) -> Result<ConversationMarkReadResponse, CommandError> {
+    state.conversation_mark_read(address).await
+}
+
+#[tauri::command]
+pub async fn sync_pull(
+    state: State<'_, CoreState>,
+    request: SyncPullRequest,
+) -> Result<SyncPullResponse, CommandError> {
+    state.sync_pull(request).await
+}
+
+#[tauri::command]
+pub async fn request_list(
+    state: State<'_, CoreState>,
+) -> Result<RequestListResponse, CommandError> {
+    state.request_list().await
+}
+
+#[tauri::command]
+pub async fn request_accept(
+    state: State<'_, CoreState>,
+    request: RequestAcceptRequest,
+) -> Result<ConversationSummary, CommandError> {
+    state.request_accept(request).await
+}
+
+#[tauri::command]
+pub async fn request_reject(
+    state: State<'_, CoreState>,
+    request: RequestRejectRequest,
+) -> Result<RequestRejectResponse, CommandError> {
+    state.request_reject(request).await
+}
+
+#[tauri::command]
+pub async fn block_add(
+    state: State<'_, CoreState>,
+    request: BlockRequest,
+) -> Result<BlockedAddress, CommandError> {
+    state.block_add(request).await
+}
+
+#[tauri::command]
+pub async fn block_remove(
+    state: State<'_, CoreState>,
+    request: BlockRequest,
+) -> Result<BlockRemoveResponse, CommandError> {
+    state.block_remove(request).await
+}
+
+#[tauri::command]
+pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
+    state.block_list().await
 }
 
 #[tauri::command]
@@ -192,6 +321,15 @@ pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandEr
     tauri::async_runtime::spawn_blocking(move || permissions::open_settings(target.as_deref()))
         .await
         .map_err(|_| crate::error::internal())
+}
+
+/// Debug-only: shifts the lifecycle clock used for resume decisions so a
+/// 1-hour background can be simulated. Never registered in release builds.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn debug_advance_clock(state: State<'_, CoreState>, ms: i64) -> Result<(), CommandError> {
+    state.advance_debug_clock(ms);
+    Ok(())
 }
 
 /// Reads the system clipboard for the import screen's Paste button. The UI

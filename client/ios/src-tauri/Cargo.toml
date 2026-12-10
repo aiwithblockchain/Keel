@@ -18,13 +18,20 @@ keel-contracts = { path = "../../../crates/keel-contracts" }
 keel-platform = { path = "../../../crates/keel-platform" }
 keel-platform-ios = { path = "../../../crates/keel-platform-ios" }
 keel-session = { path = "../../../crates/keel-session" }
+tokio = { version = "1", features = ["sync", "time", "rt"] }
 zeroize = "1"
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+core-foundation = "0.10.1"
+security-framework = "3.7.0"
+security-framework-sys = "2.17"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
+    "NSBundle",
     "NSEnumerator",
     "NSObject",
     "NSString",

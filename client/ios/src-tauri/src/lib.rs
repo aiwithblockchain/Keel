@@ -3,6 +3,8 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+mod keychain;
+mod messaging;
 mod permissions;
 mod safe_area;
 mod screen_guard;
@@ -64,31 +66,96 @@ pub fn run() {
                     safe_area::apply(&webview);
                 }
             }
-        })
-        .invoke_handler(tauri::generate_handler![
-            commands::core_init,
-            commands::network_enable,
-            commands::vault_preview_mnemonic,
-            commands::vault_cancel_preview,
-            commands::vault_validate_mnemonic,
-            commands::vault_commit,
-            commands::vault_import,
-            commands::vault_status,
-            commands::vault_unlock,
-            commands::vault_lock,
-            commands::vault_change_password,
-            commands::vault_enable_duress,
-            commands::vault_disable_duress,
-            commands::vault_export_mnemonic,
-            commands::vault_export_wallet_key,
-            commands::vault_enable_biometric,
-            commands::vault_disable_biometric,
-            commands::vault_unlock_biometric,
-            commands::permission_get,
-            commands::permission_request,
-            commands::open_app_settings,
-            commands::clipboard_read_text,
-        ]);
+        });
+
+    // Release builds must not carry the debug clock command at all, so the
+    // command list is chosen at compile time rather than filtered by cfg
+    // inside `generate_handler!`.
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::core_init,
+        commands::network_enable,
+        commands::session_status,
+        commands::session_login,
+        commands::session_logout,
+        commands::directory_lookup,
+        commands::message_send,
+        commands::message_retry,
+        commands::message_ack,
+        commands::message_list,
+        commands::conversation_list,
+        commands::conversation_mark_read,
+        commands::sync_pull,
+        commands::request_list,
+        commands::request_accept,
+        commands::request_reject,
+        commands::block_add,
+        commands::block_remove,
+        commands::block_list,
+        commands::debug_advance_clock,
+        commands::vault_preview_mnemonic,
+        commands::vault_cancel_preview,
+        commands::vault_validate_mnemonic,
+        commands::vault_commit,
+        commands::vault_import,
+        commands::vault_status,
+        commands::vault_unlock,
+        commands::vault_lock,
+        commands::vault_change_password,
+        commands::vault_enable_duress,
+        commands::vault_disable_duress,
+        commands::vault_export_mnemonic,
+        commands::vault_export_wallet_key,
+        commands::vault_enable_biometric,
+        commands::vault_disable_biometric,
+        commands::vault_unlock_biometric,
+        commands::permission_get,
+        commands::permission_request,
+        commands::open_app_settings,
+        commands::clipboard_read_text,
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::core_init,
+        commands::network_enable,
+        commands::session_status,
+        commands::session_login,
+        commands::session_logout,
+        commands::directory_lookup,
+        commands::message_send,
+        commands::message_retry,
+        commands::message_ack,
+        commands::message_list,
+        commands::conversation_list,
+        commands::conversation_mark_read,
+        commands::sync_pull,
+        commands::request_list,
+        commands::request_accept,
+        commands::request_reject,
+        commands::block_add,
+        commands::block_remove,
+        commands::block_list,
+        commands::vault_preview_mnemonic,
+        commands::vault_cancel_preview,
+        commands::vault_validate_mnemonic,
+        commands::vault_commit,
+        commands::vault_import,
+        commands::vault_status,
+        commands::vault_unlock,
+        commands::vault_lock,
+        commands::vault_change_password,
+        commands::vault_enable_duress,
+        commands::vault_disable_duress,
+        commands::vault_export_mnemonic,
+        commands::vault_export_wallet_key,
+        commands::vault_enable_biometric,
+        commands::vault_disable_biometric,
+        commands::vault_unlock_biometric,
+        commands::permission_get,
+        commands::permission_request,
+        commands::open_app_settings,
+        commands::clipboard_read_text,
+    ]);
 
     builder
         .build(tauri::generate_context!())
