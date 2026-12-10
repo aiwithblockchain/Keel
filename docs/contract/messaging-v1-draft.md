@@ -202,6 +202,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
+- `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。
 
 ### 6.1 `clientId` 与消息 `id`
 
@@ -293,7 +294,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - `receipt` 状态为终态：`delivered`/`undelivered`/`expired` 先到先定、只升不降；本地无该消息行时忽略该 receipt，由状态端点补齐。`DeliveryStatus → MessageStatus` 固定映射：`delivered → delivered`、`undelivered → failed`（UI 只显示通用「未送达」）、`expired → expired`；本地行只按此映射更新，不倒推。
 - 幂等与去重责任：服务端对发送 `(from, id)` 幂等；客户端按 `messageId` 去重消息，按 `messageId + status` 去重 `receipt`。`clientId` 只存在于 UI→core，服务端不可见。
 - **发送方回执账本是事实来源**：`POST /v1/messages/status` 只读该账本，不依赖消息行是否存在。reject 或 TTL 到期删除消息行前，服务端必须先写 `undelivered` / `expired`（终态、幂等、保留 ≥7 天）；已 `delivered` 的消息 TTL 删除后账本仍保持 `delivered`。发送方只可见该条消息的 `deliveryStatus`，不暴露收件方其他信息。
-- `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求/关系/会话用列表命令全量刷新。`resync: true` 只由 core 在本地 cursor 无法映射（如本地库重置）时设置；服务端不产生该信号，`resume_done` 不加字段。
+- `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求/关系/会话用列表命令全量刷新。**`sync_pull` 由 core 读本地 inbound 增量实现，无 HTTP 端点**；`resync: true` 只在本地游标缺失或重置时为 true，服务端不产生该信号，`resume_done` 不加字段。
 
 ## 11. IPC 事件增量（S0b 冻结，6 → 11）
 
