@@ -112,6 +112,10 @@ impl MessagingService {
     /// Full constructor: transports, refresh-token store and clock are
     /// injected. Platform shells pass an OS-backed [`RefreshTokenStore`]
     /// (Keystore / Keychain); tests pass the in-memory one.
+    ///
+    /// The base URL is validated once here so neither HTTP nor WS can carry a
+    /// bearer token to a plaintext remote host: `https`/`wss` always, plain
+    /// `http` only for a loopback host in debug builds.
     pub fn with_stores(
         vault: Arc<VaultSession>,
         db_path: impl Into<PathBuf>,
@@ -120,6 +124,10 @@ impl MessagingService {
         tokens: Arc<dyn RefreshTokenStore>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, CommandError> {
+        let base_url = base_url.into();
+        let base_url = ws::frame::validate_base_url(&base_url, cfg!(debug_assertions))
+            .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?
+            .to_owned();
         let db = Arc::new(MessageDb::open(db_path)?);
         let session = Arc::new(Mutex::new(SessionState::default()));
 
@@ -156,7 +164,7 @@ impl MessagingService {
             http,
             ws: Arc::new(TungsteniteConnector::new()),
             events: Arc::new(NoopSink),
-            base_url: base_url.into(),
+            base_url,
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
         })
@@ -357,6 +365,25 @@ mod tests {
                 .map(String::as_str),
             Some("refresh-injected")
         );
+    }
+
+    #[test]
+    fn an_insecure_base_url_is_rejected_before_the_database_opens() {
+        let dir = TestDir::new("insecure-base");
+        let session = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let error = match MessagingService::new(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "http://api.example.test",
+        ) {
+            Ok(_) => panic!("plaintext remote base must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(!dir.path().join("messages.db").exists());
     }
 
     #[test]
