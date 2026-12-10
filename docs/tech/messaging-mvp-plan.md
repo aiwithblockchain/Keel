@@ -166,6 +166,14 @@
 - **排期**：S0a 1.5–2 天要完成命令表、双端契约落码、向量文件与文档同步，偏紧；S1 4 天、S3 5 天同样偏紧。按实际进度调整并登记风险。
 - **昵称头像**：会话行在 MVP 回退为地址展示，后续接入时再改。
 
+## 部署接入决策（2026-12-10）
+
+> 本次只决策接入路径，尚未部署；具体部署方案由 Cloudflare PM 另出。
+
+选定 **域名 NS 迁到 Cloudflare + Worker Custom Domain 单跳**，不经 Pages 转发。原因：Workers Custom Domain 要求域名的 zone 在 Cloudflare（官方明确 Workers 不支持 NS 不在 Cloudflare 的域名）；外部 DNS 只能把子域 CNAME 到 `*.pages.dev`、apex 必须迁 zone；Pages 转发虽然现行 Standard 价下 service binding 不二次计费，但多一跳、多一套项目，且 Pages Functions 能否处理 WebSocket 升级（101）官方文档没有承诺，聊天主链路依赖 WS，不能押未文档化行为。
+
+回退条件：若将来必须保留外部 DNS，才回退「Pages 子域 CNAME → Functions（service binding）→ Worker」，且 WS 必须先做 PoC，或另开 Cloudflare zone 的子域直连 Worker。大陆合规另案：Cloudflare China Network 的官方支持清单未列 D1、Durable Objects 与 Pages（仅列 Workers、service bindings、WebSockets 等），现架构不能直接套用，需与 account team 确认后另立方案。
+
 ## 完成定义
 
 P0 权限中心与引导期不联网完成、S5 矩阵全绿、各阶段测试随阶段落地、S0a 的 debug 日志与脱敏规范经评审核对、S0b 的 WS/IPC 事件契约无阻断、alice/bob/david 与两端评审无阻断、用户 checkpoint 通过后，本计划文档归档；媒体与会员另立计划。Phase 4 的 `kernel-integration-plan.md` 作为内核接入记录保留（两端壳已依赖 `keel-session`），不再驱动排期，后续计划以本文件为准。
