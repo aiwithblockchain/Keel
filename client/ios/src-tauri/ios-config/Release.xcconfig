@@ -1,0 +1,3 @@
+// Production messaging API. "//" starts a comment in xcconfig, so the scheme
+// separator is written as $().
+KEEL_MESSAGING_BASE_URL = https:/$()/keel-api.dessage.org

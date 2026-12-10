@@ -1,9 +1,10 @@
 //! Messaging wiring for the iOS shell.
 //!
-//! The base URL is stamped into `Info.ios.plist` at build time (see
-//! `scripts/stamp-info-plist.mjs`) and read back from the app bundle. Debug
-//! builds fall back to the simulator's host loopback when nothing is stamped;
-//! release builds fail closed without a stamped value.
+//! The committed `Info.ios.plist` carries `KeelMessagingBaseURL` as the
+//! `$(KEEL_MESSAGING_BASE_URL)` placeholder; Xcode expands it from the
+//! `.xcconfig` selected by the build configuration, and the shell reads the
+//! value back from the app bundle. Debug builds fall back to the simulator's
+//! host loopback; release builds fail closed without an https value.
 
 use keel_contracts::error::CommandError;
 use keel_session::messaging::http_base_url;

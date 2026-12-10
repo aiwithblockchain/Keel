@@ -6,7 +6,17 @@ options:
 fileGroups: [../../src]
 configs:
   debug: debug
+  staging: release
   release: release
+# Base URLs live in committed files under src-tauri/ios-config/. The Xcode
+# build expands $(KEEL_MESSAGING_BASE_URL) in the merged Info.plist. Debug
+# writes the loopback URL explicitly: an empty assignment disappears from the
+# resolved build settings and would leave the literal $(KEEL_MESSAGING_BASE_URL)
+# in Info.plist.
+configFiles:
+  debug: ../../ios-config/Debug.xcconfig
+  staging: ../../ios-config/Staging.xcconfig
+  release: ../../ios-config/Release.xcconfig
 settingGroups:
   app:
     base:
@@ -64,6 +74,8 @@ targets:
         CFBundleVersion: "0.1.0"
     entitlements:
       path: keel-ios_iOS/keel-ios_iOS.entitlements
+      properties:
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -89,6 +101,21 @@ targets:
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:
+      - script: |
+          case "${CONFIGURATION:-}" in
+            [Dd]ebug) ;;
+            *)
+              case "${KEEL_MESSAGING_BASE_URL:-}" in
+                https://*) ;;
+                *)
+                  echo "error: ${CONFIGURATION} build requires an https KEEL_MESSAGING_BASE_URL (see src-tauri/ios-config)"
+                  exit 1
+                  ;;
+              esac
+              ;;
+          esac
+        name: Assert Messaging Base URL
+        basedOnDependencyAnalysis: false
       - script: |
           npm run -- tauri ios xcode-script -v --platform "${PLATFORM_DISPLAY_NAME:?}" --sdk-root "${SDKROOT:?}" --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration "${CONFIGURATION:?}" ${FORCE_COLOR} ${ARCHS:?}
         name: Build Rust Code
