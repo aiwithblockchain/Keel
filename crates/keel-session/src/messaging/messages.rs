@@ -1,16 +1,17 @@
 //! Message commands: send, retry, ack, list, inbound apply, and receipt sync.
 
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_contracts::events::MessageReceivedPayload;
+use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
 use keel_contracts::messaging::{
     DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageDirection,
     MessageListRequest, MessageListResponse, MessageRetryRequest, MessageRetryResponse,
-    MessageSendRequest, MessageSendResponse, MessageStatus,
+    MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use super::db::{MESSAGE_COLUMNS, StoredMessage};
+use super::events::MessagingEvent;
 use super::http;
 use super::rows;
 use super::transport::HttpMethod;
@@ -91,6 +92,7 @@ impl MessagingService {
         match self.deliver(&peer, &peer_key, &id_bytes, now, &inner).await {
             Ok((server_seq, received_at)) => {
                 self.mark_sent(&id, server_seq, received_at)?;
+                self.mark_request_if_new(&peer)?;
                 Ok(MessageSendResponse {
                     id,
                     status: MessageStatus::Sent,
@@ -139,6 +141,7 @@ impl MessagingService {
         match self.deliver(&peer, &peer_key, &id_bytes, now, &inner).await {
             Ok((server_seq, received_at)) => {
                 self.mark_sent(&row.id, server_seq, received_at)?;
+                self.mark_request_if_new(&peer)?;
                 Ok(MessageRetryResponse {
                     id: row.id,
                     status: MessageStatus::Sent,
@@ -149,6 +152,17 @@ impl MessagingService {
                 Err(error)
             }
         }
+    }
+
+    /// The first outbound message to a peer starts a request; record that
+    /// locally so the sender's UI shows it as pending. Accepted or blocked
+    /// relations are left alone. A later `delivered` receipt promotes a stale
+    /// `requested` to `accepted`.
+    fn mark_request_if_new(&self, peer: &str) -> Result<(), CommandError> {
+        if self.relation_of(peer)? == Relation::None {
+            self.set_relation(peer, "requested", None, None)?;
+        }
+        Ok(())
     }
 
     pub async fn message_ack(
@@ -312,7 +326,8 @@ impl MessagingService {
         status: DeliveryStatus,
     ) -> Result<bool, CommandError> {
         let target = rows::status_name(status.to_message_status());
-        self.db
+        let changed = self
+            .db
             .with_connection(|connection| {
                 Ok(connection.execute(
                     "UPDATE messages SET status = ?2 WHERE id = ?1 \
@@ -320,7 +335,43 @@ impl MessagingService {
                     rusqlite::params![id, target],
                 )? > 0)
             })
-            .map_err(CommandError::from)
+            .map_err(CommandError::from)?;
+        if changed && status == DeliveryStatus::Delivered {
+            self.promote_request_accepted(id)?;
+        }
+        Ok(changed)
+    }
+
+    /// The server answers the first message with `delivered` once the peer
+    /// accepts the request (contract §9); mirror that in the local relation so
+    /// the sender's UI stops showing a pending request. Rejections never move
+    /// the relation, so they stay invisible.
+    fn promote_request_accepted(&self, id: &str) -> Result<(), CommandError> {
+        use rusqlite::OptionalExtension;
+
+        let peer: Option<String> = self
+            .db
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2",
+                        rusqlite::params![id, rows::DIRECTION_OUT],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .map_err(CommandError::from)?;
+        let Some(peer) = peer else {
+            return Ok(());
+        };
+        if self.relation_of(&peer)? != Relation::Requested {
+            return Ok(());
+        }
+        self.set_relation(&peer, "accepted", None, None)?;
+        self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
+            blocked_count: self.blocked_count()?,
+        }));
+        Ok(())
     }
 
     /// Outgoing ids still waiting for a terminal receipt.

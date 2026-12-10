@@ -139,6 +139,20 @@ impl MessagingService {
             .map_err(CommandError::from)
     }
 
+    /// Number of locally blocked peers, for `relation-updated` payloads.
+    pub(crate) fn blocked_count(&self) -> Result<u32, CommandError> {
+        self.db
+            .with_connection(|connection| {
+                let count: i64 = connection.query_row(
+                    "SELECT COUNT(*) FROM relations WHERE relation = 'blocked'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(u32::try_from(count).unwrap_or(0))
+            })
+            .map_err(CommandError::from)
+    }
+
     pub(crate) fn ensure_relation_requested(&self, peer: &str) -> Result<(), CommandError> {
         let now = self.clock.now_ms();
         self.db

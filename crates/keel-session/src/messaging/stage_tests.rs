@@ -642,6 +642,76 @@ async fn receipts_upgrade_once_and_never_downgrade() {
 }
 
 #[tokio::test]
+async fn delivered_promotes_a_pending_request_but_undelivered_does_not() {
+    let harness = harness("receipt-accept", true);
+    login(&harness).await;
+
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+    // The send path itself must record the pending request.
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": sent.id, "status": "delivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&sent.id))
+        .await
+        .expect("receipts");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Accepted
+    );
+
+    // A rejection stays invisible: the relation must not move. `peer()` is
+    // deterministic, so a second distinct address needs its own entropy.
+    let (_, other) = peer_with([0x42; 16]);
+    harness.mock.push_fn(accepted(6));
+    let rejected = harness
+        .service
+        .message_send(send_request(&other, "client-2", "hello again"))
+        .await
+        .expect("send");
+    assert_eq!(
+        harness.service.relation_of(&other).expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": rejected.id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&rejected.id))
+        .await
+        .expect("receipts");
+    assert_eq!(
+        harness.service.relation_of(&other).expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+}
+
+#[tokio::test]
 async fn ack_sends_base64url_ids() {
     let harness = harness("ack", true);
     login(&harness).await;

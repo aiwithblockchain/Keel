@@ -81,8 +81,8 @@ pub struct MessagingService {
 
 impl MessagingService {
     /// Opens (or creates) the local database at `db_path` and registers the
-    /// lock hook: any kernel lock or duress wipe closes the database, drops the
-    /// refresh token, and forgets the login state.
+    /// lock hook: any kernel lock closes the database and forgets the in-memory
+    /// login state; only a duress wipe also clears the refresh token.
     pub fn new(
         vault: Arc<VaultSession>,
         db_path: impl Into<PathBuf>,
@@ -99,16 +99,42 @@ impl MessagingService {
         base_url: impl Into<String>,
         http: Arc<dyn HttpTransport>,
     ) -> Result<Self, CommandError> {
+        Self::with_stores(
+            vault,
+            db_path,
+            base_url,
+            http,
+            Arc::new(MemoryTokenStore::new()),
+            Arc::new(SystemClock::new()),
+        )
+    }
+
+    /// Full constructor: transports, refresh-token store and clock are
+    /// injected. Platform shells pass an OS-backed [`RefreshTokenStore`]
+    /// (Keystore / Keychain); tests pass the in-memory one.
+    pub fn with_stores(
+        vault: Arc<VaultSession>,
+        db_path: impl Into<PathBuf>,
+        base_url: impl Into<String>,
+        http: Arc<dyn HttpTransport>,
+        tokens: Arc<dyn RefreshTokenStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, CommandError> {
         let db = Arc::new(MessageDb::open(db_path)?);
-        let tokens: Arc<dyn RefreshTokenStore> = Arc::new(MemoryTokenStore::new());
         let session = Arc::new(Mutex::new(SessionState::default()));
 
         let hook_db = Arc::clone(&db);
         let hook_tokens = Arc::clone(&tokens);
         let hook_session = Arc::clone(&session);
-        vault.register_lock_hook(Arc::new(move |_signal: LockSignal| {
+        // `Locked` closes the database and drops the in-memory session but
+        // keeps the refresh token: it lives in the platform's protected store
+        // and the network gate is closed while locked. Only a duress wipe
+        // clears it.
+        vault.register_lock_hook(Arc::new(move |signal: LockSignal| {
             hook_db.close();
-            let _ = hook_tokens.clear();
+            if matches!(signal, LockSignal::Wiped) {
+                let _ = hook_tokens.clear();
+            }
             *hook_session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionState::default();
@@ -124,7 +150,7 @@ impl MessagingService {
         Ok(Self {
             vault,
             db,
-            clock: Arc::new(SystemClock::new()),
+            clock,
             tokens,
             network,
             http,
@@ -248,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn locking_the_vault_closes_the_database_and_drops_tokens() {
+    fn locking_the_vault_closes_the_database_but_keeps_the_refresh_token() {
         let dir = TestDir::new("lock-hook");
         let session = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
@@ -280,7 +306,57 @@ mod tests {
 
         session.lock().expect("lock");
         assert!(!service.db().is_open());
-        assert!(service.tokens().load().expect("load").is_none());
+        // The refresh token lives in the platform's protected store; a plain
+        // lock keeps it so the account stays signed in. Only a duress wipe
+        // clears it.
+        assert!(service.tokens().load().expect("load").is_some());
+        let status = service.session_status().expect("status");
+        assert!(status.logged_in);
+        assert!(status.access_expires_at.is_none());
+        assert!(status.address.is_none());
+    }
+
+    #[test]
+    fn with_stores_uses_the_injected_refresh_store() {
+        let dir = TestDir::new("stores");
+        let session = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        session
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+
+        let store = Arc::new(MemoryTokenStore::new());
+        let service = MessagingService::with_stores(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "https://api.test",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+            Arc::new(clock::SystemClock::new()),
+        )
+        .expect("service");
+        store.store("refresh-injected").expect("store");
+        assert_eq!(
+            service
+                .tokens()
+                .load()
+                .expect("load")
+                .as_deref()
+                .map(String::as_str),
+            Some("refresh-injected")
+        );
     }
 
     #[test]

@@ -118,6 +118,7 @@ impl MessageDb {
         let mut connection = Connection::open(&path).map_err(DbError::Open)?;
         configure(&connection)?;
         migrate(&mut connection)?;
+        reconcile(&connection)?;
         Ok(Self {
             path,
             connection: Mutex::new(Some(connection)),
@@ -239,6 +240,18 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
+/// A process that died mid-send leaves outbound rows in `sending`; they can
+/// never complete on their own, so surface them as retryable failures.
+fn reconcile(connection: &Connection) -> Result<(), DbError> {
+    connection
+        .execute(
+            "UPDATE messages SET status = 'failed' WHERE direction = 2 AND status = 'sending'",
+            [],
+        )
+        .map_err(DbError::Sqlite)?;
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> Result<(), DbError> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -336,6 +349,46 @@ mod tests {
                 Ok(())
             })
             .expect("version");
+    }
+
+    #[test]
+    fn reopening_marks_stale_sending_rows_failed() {
+        let dir = TestDir::new("reconcile");
+        let path = dir.path().join("messages.db");
+        let db = MessageDb::open(&path).expect("open");
+        db.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
+                 VALUES ('m-sending', 2, 'peer', 1, 'sending', 1, 1, 1), \
+                        ('m-inbound', 1, 'peer', 1, 'sending', 1, 1, 2)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("insert");
+        drop(db);
+
+        let db = MessageDb::open(&path).expect("reopen");
+        let statuses: (String, String) = db
+            .with_connection(|connection| {
+                Ok((
+                    connection.query_row(
+                        "SELECT status FROM messages WHERE id = 'm-sending'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    connection.query_row(
+                        "SELECT status FROM messages WHERE id = 'm-inbound'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                ))
+            })
+            .expect("read");
+        assert_eq!(statuses.0, "failed");
+        // Inbound rows are never left sending, so only outbound is reconciled.
+        assert_eq!(statuses.1, "sending");
     }
 
     #[test]

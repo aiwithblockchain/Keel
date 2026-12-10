@@ -943,17 +943,23 @@ mod tests {
             events[0],
             MessagingEvent::MessageReceived(ref payload) if payload.server_seq == 8
         ));
+        // The delivered receipt also promotes the pending request, so the
+        // acceptance relation update lands before the receipt event itself.
         assert!(matches!(
             events[1],
+            MessagingEvent::RelationUpdated(ref payload) if payload.blocked_count == 0
+        ));
+        assert!(matches!(
+            events[2],
             MessagingEvent::ReceiptUpdated(ref payload)
                 if payload.message_id == sent.id && payload.status == keel_contracts::messaging::DeliveryStatus::Delivered
         ));
         assert!(matches!(
-            events[2],
+            events[3],
             MessagingEvent::RequestUpdated(ref payload) if payload.pending_count == 2
         ));
         assert!(matches!(
-            events[3],
+            events[4],
             MessagingEvent::RelationUpdated(ref payload) if payload.blocked_count == 1
         ));
 

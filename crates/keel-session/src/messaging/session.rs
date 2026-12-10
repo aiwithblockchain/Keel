@@ -59,9 +59,14 @@ struct CredentialsResponse {
 impl MessagingService {
     pub fn session_status(&self) -> Result<SessionStatus, CommandError> {
         let logged_in = self.tokens.load().map_err(|_| internal_error())?.is_some();
+        // Taken before the session lock: `chat_address` takes the vault lock,
+        // and command code must never take that while holding a messaging lock.
+        let vault_address = self.vault.chat_address().ok();
         let state = self.state();
         Ok(SessionStatus {
-            address: state.address.clone(),
+            // After a restart the in-memory session is empty; while the vault
+            // is unlocked it still knows the account address.
+            address: state.address.clone().or(vault_address),
             logged_in,
             access_expires_at: state.access.as_ref().map(AccessToken::expires_at_ms),
             refresh_expires_at: state.refresh_expires_at,
@@ -613,7 +618,11 @@ mod tests {
         assert!(harness.service.tokens().load().expect("load").is_none());
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
-        assert!(status.address.is_none());
+        // Signed out, but the unlocked vault still reports the account address.
+        assert_eq!(
+            status.address.as_deref(),
+            Some(harness.vault.chat_address().expect("address").as_str())
+        );
     }
 
     #[tokio::test]
@@ -633,7 +642,11 @@ mod tests {
         assert!(harness.service.tokens().load().expect("load").is_none());
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
-        assert!(status.address.is_none());
+        // The unlocked vault still knows the account address after logout.
+        assert_eq!(
+            status.address.as_deref(),
+            Some(harness.vault.chat_address().expect("address").as_str())
+        );
         assert!(status.access_expires_at.is_none());
     }
 
@@ -660,7 +673,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
         let status = harness.service.session_status().expect("status");
-        assert!(!status.logged_in);
+        // A lock clears in-memory tokens and session state but keeps the
+        // refresh token, so the account is still signed in.
+        assert!(status.logged_in);
+        assert!(status.access_expires_at.is_none());
         assert!(status.address.is_none());
     }
 

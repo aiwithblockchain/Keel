@@ -148,6 +148,13 @@
 
 - `DEV_MESSAGE_TTL_SECONDS` 只缩短消息过期；请求过期另设 `DEV_REQUEST_TTL_SECONDS`，两者可独立设置，生产默认均为 7 天。
 
+### 3.6 客户端锁、重启与启动对账（S2 冻结）
+
+- **锁语义**：`Locked`（手动锁、超时锁、息屏锁）只关闭本地库、清 access 与内存会话状态，**保留 refresh token**——它静态存放于系统安全存储（Keystore/Keychain），且锁定时网络门已关闭；`Wiped`（duress 擦除）才清除 refresh token 并保持失败关闭。
+- **`session_status` 地址回退**：重启后内存会话为空；解锁态下 `address` 回退为 `vault.chat_address()`，`loggedIn` 仍以 refresh store 是否有值为准。不设独立 restore 命令，首次 WS 连接经 `access_token_for_ws()` 自动 refresh。
+- **启动对账**：打开本地库后，`direction=out` 且 `status='sending'` 的行一律置 `failed`（可 `message_retry`），避免进程重启后悬挂发送态。
+- **发送方关系标记**：`message_send`/`message_retry` 投递成功且该 peer 关系为 `none` 时，本地置 `requested`（已 `accepted`/`blocked` 不变），供会话列表显示「等待接受」；随后到达的 `delivered` 回执再把它提升为 `accepted`（§9）。
+
 ## 4. Token 轮换与吊销
 
 - access 10–15 分钟，仅存 core 内存；refresh 30 天绝对上限，存系统钥匙串（Android Keystore/EncryptedSharedPreferences、iOS Keychain）。
@@ -275,7 +282,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `pong` | `{}` | 心跳应答 |
 
 - `receipt`、`request`、`relation` 都不带 `serverSeq`；它们不进 resume 重放（见 §10）。
-- 请求方的结果通过 `receipt` 传达：首条请求被 accept 即视为 `delivered`（与请求接受同批写回执账本，不依赖收件方 ack）；reject → `undelivered`（UI 只显示通用「未送达」，不暴露拒绝）。后续消息的 `delivered` 仍以收件方 ack 为准。
+- 请求方的结果通过 `receipt` 传达：首条请求被 accept 即视为 `delivered`（与请求接受同批写回执账本，不依赖收件方 ack）；reject → `undelivered`（UI 只显示通用「未送达」，不暴露拒绝）。后续消息的 `delivered` 仍以收件方 ack 为准。发送方本地关系为 `requested` 时收到该条 `delivered` 终态回执，core 把关系置 `accepted` 并发 `relation-updated`（UI 重取 `conversation_list`）；`undelivered`/`expired` 不改关系。
 - `message.envelope` 与 `POST /v1/messages` 的 `envelope` 是**同一字节串**（整段外层 CBOR，base64url），内含 `from/ts/nonce/eph`；`messageId` 必须等于信封内 `id`。WS 传输允许，日志/事件/崩溃报告禁止。
 
 心跳与关闭码：
