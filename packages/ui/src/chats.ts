@@ -1,4 +1,4 @@
-import type { ConversationSummary, Message } from "@keel/contracts";
+import type { ConversationSummary, Message, Relation } from "@keel/contracts";
 
 /** Brand-facing display form of a chat address (`keel1…` → `KL1…`). */
 export function displayAddress(address: string): string {
@@ -50,6 +50,55 @@ export function isRequestExpired(
 export interface RequestCardLabels {
   newRequest: string;
   filtered: string;
+}
+
+/**
+ * Whether the pending request has expired: only our newest outgoing message
+ * decides, so a later inbound message cannot mask the expiry. Expiry unlocks
+ * the composer and turns the next send into a fresh request.
+ */
+export function outgoingRequestExpired(
+  relation: Relation,
+  messages: readonly Pick<Message, "direction" | "status">[],
+): boolean {
+  if (relation !== "requested") {
+    return false;
+  }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].direction === "out") {
+      return messages[index].status === "expired";
+    }
+  }
+  return false;
+}
+
+/** The composer locks until acceptance, or permanently once rejected/blocked. */
+export function composerLocked(
+  relation: Relation,
+  requestExpired: boolean,
+): boolean {
+  if (relation === "blocked" || relation === "rejected") {
+    return true;
+  }
+  return relation === "requested" && !requestExpired;
+}
+
+export type ChatNotice = "none" | "pending" | "expired" | "rejected" | "blocked";
+
+/** Top-of-chat banner state; rejected gets its own neutral copy. */
+export function chatNoticeState(
+  relation: Relation,
+  requestExpired: boolean,
+): ChatNotice {
+  switch (relation) {
+    case "requested":
+      return requestExpired ? "expired" : "pending";
+    case "rejected":
+    case "blocked":
+      return relation;
+    default:
+      return "none";
+  }
 }
 
 /**

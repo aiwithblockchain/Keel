@@ -7,6 +7,8 @@ import type { ConversationSummary, Message } from "@keel/contracts";
 import { deliveryStatusToMessageStatus } from "@keel/contracts";
 
 import {
+  chatNoticeState,
+  composerLocked,
   conversationSubtitle,
   displayAddress,
   formatConversationTime,
@@ -15,11 +17,13 @@ import {
   mergeMessages,
   mergeOlderMessages,
   newClientId,
+  outgoingRequestExpired,
   requestCardBody,
   shortAddress,
   sortConversations,
   unreadLabel,
 } from "../src/chats.ts";
+import { STRINGS } from "../src/i18n.ts";
 
 function row(
   address: string,
@@ -84,6 +88,45 @@ test("the expired request badge applies only to requested + expired", () => {
     false,
   );
   assert.equal(isRequestExpired({ relation: "requested" }), false);
+});
+
+test("an expired outgoing request unlocks the composer", () => {
+  const out = (status: Message["status"]) => ({
+    direction: "out" as const,
+    status,
+  });
+  const inbound = { direction: "in" as const, status: "delivered" as const };
+  // The newest outgoing row decides; a later inbound message cannot mask it.
+  assert.equal(outgoingRequestExpired("requested", [out("expired"), inbound]), true);
+  assert.equal(outgoingRequestExpired("requested", [out("delivered")]), false);
+  assert.equal(outgoingRequestExpired("accepted", [out("expired")]), false);
+  assert.equal(outgoingRequestExpired("requested", []), false);
+  assert.equal(composerLocked("requested", false), true);
+  assert.equal(composerLocked("requested", true), false);
+  assert.equal(chatNoticeState("requested", true), "expired");
+  assert.equal(chatNoticeState("requested", false), "pending");
+});
+
+test("a rejected request keeps the composer locked with neutral copy", () => {
+  assert.equal(composerLocked("rejected", false), true);
+  assert.equal(chatNoticeState("rejected", false), "rejected");
+  assert.equal(STRINGS.en.chat.notDeliveredNotice, "Not delivered");
+  assert.equal(STRINGS["zh-Hans"].chat.notDeliveredNotice, "消息未送达");
+  // Neutral copy: no wording that names a block or a refusal.
+  for (const strings of Object.values(STRINGS)) {
+    assert.doesNotMatch(
+      strings.chat.notDeliveredNotice,
+      /block|reject|refus|拒绝|拉黑|屏蔽/i,
+    );
+  }
+  assert.equal(
+    STRINGS.en.chat.expiredRequestNotice,
+    "Request expired. You can send again.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].chat.expiredRequestNotice,
+    "请求已过期，可重新发送",
+  );
 });
 
 test("request cards use fixed copy and never the preview", () => {

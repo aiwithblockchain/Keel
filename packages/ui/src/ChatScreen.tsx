@@ -9,10 +9,13 @@ import {
 } from "@keel/contracts";
 
 import {
+  chatNoticeState,
+  composerLocked,
   formatMessageTime,
   mergeMessages,
   mergeOlderMessages,
   newClientId,
+  outgoingRequestExpired,
   shortAddress,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
@@ -335,13 +338,12 @@ export function ChatScreen({
     };
   }, [address, core, refreshMessages]);
 
-  const composerLocked =
-    relation === "requested" ||
-    relation === "blocked" ||
-    relation === "rejected";
+  const requestExpired = outgoingRequestExpired(relation, messages);
+  const notice = chatNoticeState(relation, requestExpired);
+  const locked = composerLocked(relation, requestExpired);
 
   async function send() {
-    if (sending || composerLocked) {
+    if (sending || locked) {
       return;
     }
     const text = draft;
@@ -456,14 +458,24 @@ export function ChatScreen({
           </div>
         </div>
 
-        {relation === "requested" ? (
+        {notice === "pending" ? (
           <div className="notice pending" role="status">
             {t.chat.pendingNotice}
           </div>
         ) : null}
-        {relation === "blocked" || relation === "rejected" ? (
+        {notice === "expired" ? (
+          <div className="notice pending" role="status">
+            {t.chat.expiredRequestNotice}
+          </div>
+        ) : null}
+        {notice === "blocked" ? (
           <div className="notice blocked" role="status">
             {t.chat.blockedNotice}
+          </div>
+        ) : null}
+        {notice === "rejected" ? (
+          <div className="notice blocked" role="status">
+            {t.chat.notDeliveredNotice}
           </div>
         ) : null}
 
@@ -553,13 +565,13 @@ export function ChatScreen({
           <input
             value={draft}
             placeholder={
-              relation === "requested"
+              notice === "pending"
                 ? t.chat.pendingPlaceholder
-                : composerLocked
+                : locked
                   ? t.chat.blockedPlaceholder
                   : t.chat.inputPlaceholder
             }
-            disabled={composerLocked || sending}
+            disabled={locked || sending}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               // IME composition (pinyin candidates) must not send on Enter.
@@ -569,10 +581,10 @@ export function ChatScreen({
             }}
           />
           <button
-            className={`send${!draft.trim() || composerLocked || sending ? " disabled" : ""}`}
+            className={`send${!draft.trim() || locked || sending ? " disabled" : ""}`}
             type="button"
             aria-label={t.chat.send}
-            disabled={!draft.trim() || composerLocked || sending}
+            disabled={!draft.trim() || locked || sending}
             onClick={() => void send()}
           >
             ↑

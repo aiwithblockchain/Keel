@@ -172,6 +172,8 @@ export interface Strings {
     pendingNotice: string;
     pendingPlaceholder: string;
     blockedNotice: string;
+    expiredRequestNotice: string;
+    notDeliveredNotice: string;
     blockedPlaceholder: string;
     sendFailed: string;
     sending: string;
@@ -479,6 +481,8 @@ const en: Strings = {
     pendingNotice: "Request sent — waiting for acceptance.",
     pendingPlaceholder: "Waiting for acceptance…",
     blockedNotice: "You can’t send messages in this conversation.",
+    expiredRequestNotice: "Request expired. You can send again.",
+    notDeliveredNotice: "Not delivered",
     blockedPlaceholder: "Sending unavailable",
     sendFailed: "Couldn’t send. Try again.",
     sending: "Sending…",
@@ -784,6 +788,8 @@ const zhHans: Strings = {
     pendingNotice: "请求已发送，等待对方接受。",
     pendingPlaceholder: "等待对方接受…",
     blockedNotice: "此会话无法发送消息。",
+    expiredRequestNotice: "请求已过期，可重新发送",
+    notDeliveredNotice: "消息未送达",
     blockedPlaceholder: "无法发送",
     sendFailed: "发送失败，请重试。",
     sending: "发送中…",

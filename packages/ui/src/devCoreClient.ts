@@ -267,7 +267,7 @@ export function createDevCoreClient(): DevCoreClient {
           id: "dev-carol-1",
           address: carol.address,
           direction: "out",
-          status: "delivered",
+          status: "expired",
           sentAt: now - 26 * 3600_000,
           text: "Hi, is this Keel?",
         },
@@ -600,6 +600,15 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "NOT_FOUND" } satisfies CommandError;
       }
       requests.splice(index, 1);
+      // Dev-only: exercises the CH-02 rejected branch. Rejecting-and-blocking
+      // a request yields `blocked` in production; a neutral `rejected` only
+      // arises on the side whose own request the peer declined.
+      const conversation = conversations.find(
+        (row) => row.address === request.peer,
+      );
+      if (conversation) {
+        conversation.relation = "rejected";
+      }
       return { blockedAt: Date.now() };
     },
 
