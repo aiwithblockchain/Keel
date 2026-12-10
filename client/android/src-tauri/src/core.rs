@@ -40,7 +40,7 @@ use keel_session::messaging::tokens::MemoryTokenStore;
 use keel_session::messaging::tokens::TokenError;
 use keel_session::messaging::tokens::RefreshTokenStore;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
-use keel_session::messaging::MessagingService;
+use keel_session::messaging::{http_base_url, MessagingService};
 use keel_session::{BiometricSnapshot, BiometricTicket, FileStore, SessionEnv, VaultSession};
 use tauri::Emitter;
 use tokio::sync::watch;
@@ -1119,11 +1119,16 @@ impl CoreInner {
             log_warn("messaging base URL is not configured; messaging stays closed");
             return Err(error::internal());
         };
-        let Some(url) = validate_base_url(&url, cfg!(debug_assertions)) else {
-            log_warn("messaging base URL is invalid; messaging stays closed");
-            return Err(error::internal());
-        };
-        Ok(url)
+        // The kernel owns the URL rules (https/wss, debug loopback http, port
+        // and userinfo checks); the shell only picks the value and fails
+        // closed on rejection.
+        match http_base_url(&url, cfg!(debug_assertions)) {
+            Ok(url) => Ok(url),
+            Err(_) => {
+                log_warn("messaging base URL is invalid; messaging stays closed");
+                Err(error::internal())
+            }
+        }
     }
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
@@ -1659,82 +1664,6 @@ fn secure_reasons(state: VaultState) -> (bool, bool) {
         matches!(state, VaultState::Locked),
         matches!(state, VaultState::Uninitialized),
     )
-}
-
-/// Accepts `https://` for any host; accepts plain `http://` only when the
-/// build allowed it and the host is loopback (the same host set as the kernel
-/// WS guard). Scheme matching is case-sensitive, so `HTTP://` and `Https://`
-/// are refused, as are whitespace, control characters and an empty host.
-/// Returns the URL with trailing slashes trimmed.
-fn validate_base_url(url: &str, allow_loopback_http: bool) -> Option<String> {
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    let rest = if let Some(rest) = url.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        if !(allow_loopback_http && is_loopback_authority(rest)) {
-            return None;
-        }
-        rest
-    } else {
-        return None;
-    };
-    if rest.is_empty() || rest.starts_with('/') {
-        return None;
-    }
-    Some(url.trim_end_matches('/').to_owned())
-}
-
-/// Loopback host of a URL authority: `localhost`, `127.0.0.0/8` (a parsed
-/// IPv4 loopback), `[::1]` (a parsed IPv6 loopback) or bare `::1`, optionally
-/// followed by a port. Userinfo (`user@host`) is refused: the URL would
-/// connect to whatever follows `@`, not the loopback host. Ports must be
-/// non-empty ASCII digits within `u16`, matching the kernel.
-fn is_loopback_authority(authority: &str) -> bool {
-    let authority = authority.split('/').next().unwrap_or_default();
-    if authority.contains('@') {
-        return false;
-    }
-    if let Some(rest) = authority.strip_prefix('[') {
-        let Some((host, tail)) = rest.split_once(']') else {
-            return false;
-        };
-        if !tail.is_empty() && !tail.strip_prefix(':').is_some_and(is_port) {
-            return false;
-        }
-        return host
-            .parse::<std::net::Ipv6Addr>()
-            .map(|ip| ip.is_loopback())
-            .unwrap_or(false);
-    }
-    if authority == "::1" {
-        return true;
-    }
-    if let Some(port) = authority.strip_prefix("::1:") {
-        return is_port(port);
-    }
-    let (host, port) = match authority.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
-    };
-    if let Some(port) = port {
-        if !is_port(port) {
-            return false;
-        }
-    }
-    if host == "localhost" {
-        return true;
-    }
-    host.parse::<std::net::Ipv4Addr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
-fn is_port(port: &str) -> bool {
-    !port.is_empty()
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>().is_ok()
 }
 
 #[cfg(test)]
@@ -2906,69 +2835,22 @@ mod tests {
     }
 
     #[test]
-    fn base_url_accepts_https_anywhere_and_loopback_http_in_debug() {
-        for url in [
-            "https://api.example.com",
-            "https://api.example.com:8443/v1",
-            "http://localhost:8787",
-            "http://127.0.0.1:8787",
-            "http://127.1.2.3:8787",
-            "http://[::1]:8787",
-            "http://[::1]",
-            "http://::1:8787",
-        ] {
-            assert_eq!(
-                validate_base_url(url, true).as_deref(),
-                Some(url),
-                "expected accept: {url}"
-            );
-        }
-        assert_eq!(
-            validate_base_url("https://api.example.com/", true).as_deref(),
-            Some("https://api.example.com")
+    fn the_debug_default_base_url_survives_kernel_validation() {
+        // Keep the literal built into `messaging_base_url` fetchable under the
+        // kernel's own rules; the host set itself is covered by kernel tests.
+        let url = http_base_url("http://127.0.0.1:8787", true);
+        assert!(
+            url.is_ok(),
+            "debug default must pass kernel validation: {url:?}"
         );
     }
 
     #[test]
-    fn base_url_rejects_remote_http_and_malformed_input() {
-        for url in [
-            // Remote plain http would carry credentials in the clear.
-            "http://api.example.com",
-            "http://10.0.0.1:8787",
-            "http://localhost.evil.com",
-            "http://127.0.0.1.evil.com",
-            // Userinfo would route the request to the host after `@`.
-            "http://127.0.0.1:8787@evil.com",
-            "http://user@127.0.0.1:8787",
-            "http://::1:8787@evil.com",
-            // A bracketed address must itself be a loopback.
-            "http://[::2]:8787",
-            // Ports must be non-empty ASCII digits within u16.
-            "http://127.0.0.1:87x87",
-            "http://127.0.0.1:65536",
-            "http://localhost:",
-            // Scheme matching is case-sensitive.
-            "HTTP://127.0.0.1:8787",
-            "Https://api.example.com",
-            // Whitespace, control characters, empty or hostless forms.
-            " https://api.example.com",
-            "https://api.example.com ",
-            "https://api example.com",
-            "https://",
-            "https:///v1",
-            "http://",
-            "",
-            "api.example.com",
-        ] {
-            assert_eq!(validate_base_url(url, true), None, "expected reject: {url:?}");
-        }
-    }
-
-    #[test]
-    fn base_url_rejects_every_http_in_release() {
-        assert_eq!(validate_base_url("https://api.example.com", false).as_deref(), Some("https://api.example.com"));
-        for url in ["http://127.0.0.1:8787", "http://localhost:8787", "http://[::1]:8787"] {
-            assert_eq!(validate_base_url(url, false), None, "release must refuse {url}");
-        }
+    fn the_shell_opens_plain_http_only_in_debug() {
+        // messaging_base_url passes cfg!(debug_assertions) as the allowance.
+        assert_eq!(
+            http_base_url("http://127.0.0.1:8787", cfg!(debug_assertions)).is_ok(),
+            cfg!(debug_assertions)
+        );
     }
 }
