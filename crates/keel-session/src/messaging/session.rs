@@ -124,8 +124,12 @@ impl MessagingService {
 
     /// Local-only logout: the contract has no logout endpoint; the server
     /// revokes the family on the next login or password change.
+    ///
+    /// The refresh token must leave the platform store before the session is
+    /// reported as logged out; a store failure surfaces as an error and leaves
+    /// the session intact so the user can retry.
     pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
-        self.clear_session();
+        self.clear_session()?;
         Ok(SessionLogoutResponse { logged_out: true })
     }
 
@@ -149,9 +153,12 @@ impl MessagingService {
         self.refresh_inner(true).await.map(|_| ())
     }
 
-    /// Drops the login state without touching local message data.
+    /// Drops the login state without touching local message data. Best effort:
+    /// used where the credential is already dead (4401, 401) or the vault
+    /// locked mid-flight, so a storage failure cannot be surfaced to anyone.
     pub(crate) fn end_session(&self) {
-        self.clear_session();
+        let _ = self.tokens.clear();
+        self.forget_session();
     }
 
     /// Sends an authenticated request, refreshing once on a 401 and replaying.
@@ -228,7 +235,7 @@ impl MessagingService {
         {
             Ok(bytes) => bytes,
             Err(TransportError::Server { status: 401, .. }) => {
-                self.clear_session();
+                self.end_session();
                 return Err(auth_failed());
             }
             Err(error) => return Err(error.into()),
@@ -237,7 +244,7 @@ impl MessagingService {
             http::decode_json(&bytes).map_err(CommandError::from)?;
         // A refresh that completed after a lock must not resurrect the session.
         if let Err(error) = self.require_network() {
-            self.clear_session();
+            self.end_session();
             return Err(error);
         }
         self.apply_credentials(credentials)?;
@@ -264,8 +271,15 @@ impl MessagingService {
         Ok(())
     }
 
-    fn clear_session(&self) {
-        let _ = self.tokens.clear();
+    /// Clears the refresh token, then the in-memory session; a store failure
+    /// leaves the login state untouched and fails closed.
+    fn clear_session(&self) -> Result<(), CommandError> {
+        self.tokens.clear().map_err(|_| internal_error())?;
+        self.forget_session();
+        Ok(())
+    }
+
+    fn forget_session(&self) {
         *self.state() = SessionState::default();
         self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
             logged_in: false,
@@ -302,6 +316,7 @@ impl MessagingService {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use keel_contracts::error::ErrorCode;
     use keel_contracts::messaging::DirectoryLookupRequest;
@@ -311,6 +326,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::messaging::clock::SystemClock;
+    use crate::messaging::tokens::{MemoryTokenStore, RefreshTokenStore, TokenError};
     use crate::messaging::transport::{HttpRequest, MockHttp};
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
@@ -648,6 +665,95 @@ mod tests {
             Some(harness.vault.chat_address().expect("address").as_str())
         );
         assert!(status.access_expires_at.is_none());
+    }
+
+    /// Store whose `clear` fails until the test flips the flag.
+    struct FlakyClearStore {
+        inner: MemoryTokenStore,
+        fail_clear: AtomicBool,
+    }
+
+    impl FlakyClearStore {
+        fn new() -> Self {
+            Self {
+                inner: MemoryTokenStore::new(),
+                fail_clear: AtomicBool::new(true),
+            }
+        }
+    }
+
+    impl RefreshTokenStore for FlakyClearStore {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            self.inner.load()
+        }
+
+        fn store(&self, token: &str) -> Result<(), TokenError> {
+            self.inner.store(token)
+        }
+
+        fn clear(&self) -> Result<(), TokenError> {
+            if self.fail_clear.load(Ordering::SeqCst) {
+                return Err(TokenError::Storage);
+            }
+            self.inner.clear()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_token_clear_keeps_the_session_and_reports_the_error() {
+        let dir = TestDir::new("logout-storage");
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+
+        let mock = Arc::new(MockHttp::new());
+        let store = Arc::new(FlakyClearStore::new());
+        let service = MessagingService::with_stores(
+            Arc::clone(&vault),
+            dir.path().join("messages.db"),
+            "https://api.test",
+            Arc::clone(&mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+        )
+        .expect("service");
+
+        mock.push(200, challenge_body());
+        mock.push(200, credentials_body("access-1", "refresh-1"));
+        service.session_login(login_request()).await.expect("login");
+
+        let error = match service.session_logout() {
+            Ok(_) => panic!("logout must fail when the token store refuses"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::Internal);
+        // The session stays usable: the refresh token never left the store, so
+        // reporting a successful logout would be a lie.
+        let status = service.session_status().expect("status");
+        assert!(status.logged_in);
+        assert!(status.access_expires_at.is_some());
+        assert!(service.tokens().load().expect("load").is_some());
+
+        // Once the store recovers, the same call completes the logout.
+        store.fail_clear.store(false, Ordering::SeqCst);
+        assert!(service.session_logout().expect("logout").logged_out);
+        assert!(service.tokens().load().expect("load").is_none());
+        assert!(!service.session_status().expect("status").logged_in);
     }
 
     #[tokio::test]

@@ -165,6 +165,7 @@
 - **契约漂移**：S1 与 S2 并行，固定测试向量是唯一对齐锚点；S0a 不接受口头约定，向量文件是唯一事实源。
 - **排期**：S0a 1.5–2 天要完成命令表、双端契约落码、向量文件与文档同步，偏紧；S1 4 天、S3 5 天同样偏紧。按实际进度调整并登记风险。
 - **昵称头像**：会话行在 MVP 回退为地址展示，后续接入时再改。
+- **logout 与在途 refresh 的竞态（S4/S5 前必做）**：`session_logout` 未取 `refresh_guard`，与在途 refresh 并发时 `apply_credentials` 可能在登出成功后写回新 refresh token，内存会话先 `logged_out` 再 `logged_in`（david 2026-12-10 复核发现，非当批引入；iOS Keychain 落地后风险更真实）。修法二选一：logout 改异步并先取 `refresh_guard`，或 `apply_credentials` 加会话代际校验、丢弃登出后的写入。
 
 ## 部署接入决策（2026-12-10）
 

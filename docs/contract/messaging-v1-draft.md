@@ -165,6 +165,7 @@
 - `new_token_ct` 为后继 token 的 AES-GCM 密文（**「只存 hash」的有意例外**，仅存 30 秒）：`new_token_iv` 为 12B 随机 IV，AAD 绑定 `UTF8("keel/refresh/v1") || old_hash || family_id`；同一 Worker secret 下不得复用 IV。窗内解密返回同一后继；超窗或 family 已吊销 → 吊销 family 并 401。family 吊销时按 `family_id` 清理；`idem_until < now` 的记录由 Cron 与读时惰性删除，不等 family 吊销。`new_token_ct`/`new_token_iv` 不写日志、不导出。
 - 长期 token 表仍只存 hash；30 秒密文记录与 token 原文不进入日志、事件或 UI。
 - 吊销触发：登出、改密码、duress 擦除、账号删除、新设备登录（MVP 单设备：新登录吊销旧 refresh family）。生物识别失效不吊销。
+- `session_logout` 先清除平台安全存储中的 refresh token 再清会话；清除失败返回 `INTERNAL` 且会话保持登录（本地登出未完成，UI 提示后可重试），不得在 token 仍可用时报 `loggedOut: true`。4401/4409 等内部触发的登出不因 token 清除失败额外报错（refresh 401 仍返回 `AUTH_FAILED`），清除按 best-effort。
 - WS 过期重连给短暂宽限；401 后 core 只尝试一次 refresh，失败则登出并返回 `AUTH_FAILED`。
 - token 原文不得进入日志、事件或 UI。
 
