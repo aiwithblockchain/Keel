@@ -1,12 +1,17 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
-> **状态：方案稿，未部署。** 本文只描述做法与验证顺序；任何 `wrangler deploy`、
+> **状态：已部署（2026-12-10）。** 生产 Worker `keel-server` 当前版本
+> `05f9f4b8-8d40-4849-a54e-5f635cba56c2`，预发 `keel-server-staging` 当前版本
+> `e1177d94-3ca9-46e5-b024-6897b75a623e`；两条 Custom Domain 已验证，`workers.dev`
+> 已关闭（返回 1042）。
+> 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
 > 目录执行。域名 `dessage.org`；生产 `keel-api.dessage.org`，预发
 > `keel-dev-api.dessage.org`（均一级子域，免费证书覆盖）。
 >
-> 与现状对齐：Worker `keel-server`，D1 绑定 `DB`（database_name `keel`，
-> `database_id` 仍是全零占位），DO 绑定 `MAILBOX`（class `Mailbox`，
+> 与现状对齐：生产 Worker `keel-server`、预发 `keel-server-staging`；D1 绑定 `DB`
+> （生产 `keel` = `9231685b-d12b-4f57-a198-9d62e58b0032`，预发 `keel-staging` =
+> `c0cdafff-86a7-483d-8ef2-5c9ec94d7dd4`），DO 绑定 `MAILBOX`（class `Mailbox`，
 > `migrations: [{ tag: "v1", new_sqlite_classes: ["Mailbox"] }]`），Cron
 > `*/5 * * * *`，secret `REFRESH_SEAL_KEY`，vars `DEV_MESSAGE_TTL_SECONDS` /
 > `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006 与 0008（0007 是空号，不要补建）。
@@ -32,7 +37,7 @@
 
 ## 2. Worker Custom Domain
 
-在 `wrangler.jsonc` 顶层加入（现在没有 `routes`/`workers_dev`）：
+在 `wrangler.jsonc` 顶层配置（已落库，见下）：
 
 ```jsonc
 "workers_dev": false,
@@ -46,7 +51,7 @@
 - 与 route 的区别：route 需要已存在的 proxied DNS 记录 + `pattern` 匹配；
   Custom Domain 是一对一绑定主机名，自动处理 DNS/证书，语义更干净。
 - zone 必须与 Worker 在同一个 Cloudflare 账号下。
-- **验证顺序**：先保留 `workers_dev: true` 并部署，确认
+- **验证顺序**（本次已按此执行完成）：先保留 `workers_dev: true` 并部署，确认
   `https://keel-server.<account>.workers.dev/v1/...` 可用 → 再启用 Custom Domain，
   确认 `https://keel-api.dessage.org/...` 与 WS 握手都正常 → 最后改 `workers_dev: false`
   再部署。回退只需改回 `true` 重新部署。
@@ -68,7 +73,7 @@ npx wrangler d1 create keel
 npx wrangler d1 create keel-staging
 ```
 
-把真实 `database_id` 填进 `wrangler.jsonc`（替换全零占位），并新增 staging 环境。
+真实 `database_id` 已填入 `wrangler.jsonc`，并已新增 staging 环境。
 注意：命名环境不会自动继承全部顶层配置（`name`、`routes`、`vars`、`triggers`
 等尤其不保证继承，绑定也建议显式声明），以当期 Wrangler 文档为准；按下面写法把
 环境整段写全最稳妥：
