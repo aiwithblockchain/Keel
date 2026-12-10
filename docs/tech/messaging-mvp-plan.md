@@ -54,6 +54,7 @@
 > 进度（2026-12-09）：S0a + S0b 契约已冻结（`CONTRACT_VERSION = 4`，43 命令 / 11 事件 / 21 错误码，新增 WS 帧类型与 `ws-frames.json`）；S1 服务端最小闭环已落地 `server/`（服务端测试 160/160、typecheck、`wrangler dev` 冒烟通过）。均仅本地提交，未推送。
 > 进度（2026-12-10）：S1b 已完成（WS 帧、连接枢纽、发送方回执账本、`/v1/messages/status`；服务端测试 225/225、typecheck 通过；提交 `4194cef`），仅本地提交，未推送。
 > 进度（2026-12-10）：S2 已完成（`keel-core`/`keel-session`；用户本机 `cargo test -p keel-core -p keel-session` 95 + 130 全过；提交 `b439cfb`），仅本地提交，未推送。
+> 进度（2026-12-10）：S3 进行中——D1 壳接线与 Keystore refresh（`4696d72`）、D2 会话列表（`6a3b06e`）、D3 聊天详情（`7777d06`）已提交；基址校验收口与 `Message.localSeq` 分页游标随内核提交（`b6a6ce5`/`adf194d`/`9722923`/`0800b69`）。D4 请求页、D5 New+黑名单、D6 增量同步待做；均仅本地提交，未推送。
 
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
@@ -62,7 +63,7 @@
 | S1 | 已完成 2026-12-09 | 服务端最小闭环 | Cloudflare PM | `server/` | Worker + D1 + Mailbox DO；auth、directory、messages、WS、ack、requests/block；429/`Retry-After` 与通用错误体；开发环境短 TTL 配置；固定向量契约测试全绿；本地 `wrangler dev` 可跑 | 约 4 天 |
 | S1b | 已完成 2026-12-10 | 服务端 WS 与回执账本 | Cloudflare PM | `server/` | WS 帧与连接登记、WS 限流、发送方回执账本（accept→delivered、reject/TTL→undelivered/expired，保留 ≥7 天）、`/v1/messages/status`、首帧 auth、`error` 帧与关闭码；3.5–4.5 天；S0b 冻结后开工 | 3.5–4.5 天 |
 | S2 | 已完成 2026-12-10 | 内核信封与本地库 | iOS PM | `crates/`（**不含 `crates/keel-contracts`**，契约缺口回总架构师） | `keel-core` 信封加解密；`keel-session` 收发/ack 编排、HTTP/WS 客户端、IPC 事件消费、本地 SQLite 消息与关系表（内容密文落盘、锁定关库）、token 抽象、去重与重试；与 S0a 向量逐条对齐；**只发 5 个消息事件**（`message-received`/`request-updated`/`receipt-updated`/`relation-updated`/`session-updated`），其余 6 个事件由壳或 S6 发；david 评审 | 约 4 天 |
-| S3 | — | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
+| S3 | 进行中 2026-12-10（D1–D3 已提交） | Android 文本聊天 | Android PM | `client/android`、`packages/ui` | 壳命令接线、New/会话列表/聊天页/请求页；地址校验走 `directory_lookup`；refresh 存 Android Keystore/EncryptedSharedPreferences，access 只留 core 内存；连本地服务端，**Android 真机（身份 A）↔ Android 模拟器（身份 B）**完成请求→接受→发送→ack；bob 评审 | 约 5 天 |
 | S4 | — | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
 | S5 | — | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | — | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
