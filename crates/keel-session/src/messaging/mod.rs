@@ -114,7 +114,8 @@ impl MessagingService {
     /// (Keystore / Keychain); tests pass the in-memory one.
     ///
     /// The base URL is validated once here so neither HTTP nor WS can carry a
-    /// bearer token to a plaintext remote host: `https`/`wss` always, plain
+    /// bearer token to a plaintext remote host: `https`/`wss` always (a `wss`
+    /// base is stored as `https` so one base serves both transports), plain
     /// `http` only for a loopback host in debug builds.
     pub fn with_stores(
         vault: Arc<VaultSession>,
@@ -124,10 +125,9 @@ impl MessagingService {
         tokens: Arc<dyn RefreshTokenStore>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, CommandError> {
-        let base_url = base_url.into();
-        let base_url = ws::frame::validate_base_url(&base_url, cfg!(debug_assertions))
-            .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?
-            .to_owned();
+        let base_url: String = base_url.into();
+        let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
+            .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
         let db = Arc::new(MessageDb::open(db_path)?);
         let session = Arc::new(Mutex::new(SessionState::default()));
 
@@ -305,7 +305,7 @@ mod tests {
         let service = MessagingService::new(
             Arc::clone(&session),
             dir.path().join("messages.db"),
-            "http://127.0.0.1:1",
+            "https://127.0.0.1:1",
         )
         .expect("db");
         service.tokens().store("refresh-token").expect("store");
@@ -365,6 +365,22 @@ mod tests {
                 .map(String::as_str),
             Some("refresh-injected")
         );
+    }
+
+    #[test]
+    fn a_wss_base_is_stored_as_https_for_the_http_side() {
+        let dir = TestDir::new("wss-base");
+        let session = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let service = MessagingService::new(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "wss://api.test/",
+        )
+        .expect("service");
+        assert_eq!(service.base_url(), "https://api.test");
     }
 
     #[test]

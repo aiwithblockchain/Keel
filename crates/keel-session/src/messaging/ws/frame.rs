@@ -41,19 +41,23 @@ pub fn parse_server(bytes: &[u8]) -> Result<WsServerFrame, FrameError> {
 
 /// Validates a server base URL. `https://` and `wss://` are always accepted;
 /// plaintext `http://` only for a loopback dev host when `allow_loopback_http`
-/// is set. Any other scheme fails closed (contract §9). Returns the base with
-/// trailing slashes removed.
+/// is set. Any other scheme fails closed (contract §9). The base must be an
+/// origin: no query or fragment. Returns the base with trailing slashes
+/// removed.
 pub(crate) fn validate_base_url(
     base_url: &str,
     allow_loopback_http: bool,
 ) -> Result<&str, FrameError> {
     let base = base_url.trim_end_matches('/');
-    let (scheme, rest) = base.split_once("://").ok_or(FrameError::InsecureBase)?;
-    let (authority, _) = split_authority(rest);
-    if authority.is_empty() {
+    if base.contains('?') || base.contains('#') {
         return Err(FrameError::InsecureBase);
     }
+    let (scheme, rest) = base.split_once("://").ok_or(FrameError::InsecureBase)?;
+    let (authority, _) = split_authority(rest);
     if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+        if !validate_authority(authority) {
+            return Err(FrameError::InsecureBase);
+        }
         return Ok(base);
     }
     if scheme.eq_ignore_ascii_case("http")
@@ -65,10 +69,29 @@ pub(crate) fn validate_base_url(
     Err(FrameError::InsecureBase)
 }
 
+/// The HTTP form of a validated base: a `wss://` base becomes `https://` so a
+/// single base serves both transports. Also requires a URL-shaped authority,
+/// since a bare IPv6 literal cannot be fetched over HTTP.
+pub(crate) fn http_base_url(
+    base_url: &str,
+    allow_loopback_http: bool,
+) -> Result<String, FrameError> {
+    let base = validate_base_url(base_url, allow_loopback_http)?;
+    let (scheme, rest) = base.split_once("://").ok_or(FrameError::InsecureBase)?;
+    if !validate_authority(split_authority(rest).0) {
+        return Err(FrameError::InsecureBase);
+    }
+    Ok(if scheme.eq_ignore_ascii_case("wss") {
+        format!("https://{rest}")
+    } else {
+        base.to_owned()
+    })
+}
+
 /// `https://host` → `wss://host/v1/ws`; `wss://` bases pass through; plaintext
 /// `http://` is only allowed for loopback dev hosts. A bare `::1` host is
 /// rewritten to `[::1]`, because the unbracketed form is not a valid URL.
-pub fn websocket_url(base_url: &str) -> Result<String, FrameError> {
+pub(crate) fn websocket_url(base_url: &str) -> Result<String, FrameError> {
     let base = validate_base_url(base_url, true)?;
     let (scheme, rest) = base.split_once("://").ok_or(FrameError::InsecureBase)?;
     let (authority, path) = split_authority(rest);
@@ -93,6 +116,38 @@ fn split_authority(rest: &str) -> (&str, &str) {
         Some((authority, path)) => (authority, path),
         None => (rest, ""),
     }
+}
+
+/// Structural check for a `host[:port]` or `[v6][:port]` authority used on the
+/// TLS paths: no userinfo, no whitespace or control bytes, no bare IPv6, and a
+/// port that fits `u16`.
+fn validate_authority(authority: &str) -> bool {
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+        || authority.contains('@')
+    {
+        return false;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        return tail.is_empty() || tail.strip_prefix(':').is_some_and(is_port);
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    // A second colon means an unbracketed IPv6 literal, which is not a host.
+    if host.is_empty() || host.contains(':') {
+        return false;
+    }
+    port.is_none_or(is_port)
 }
 
 /// Returns the authority in URL form when it is a loopback dev host, rewriting
@@ -210,46 +265,37 @@ mod tests {
         assert_eq!(parse_server(b"not json"), Err(FrameError::Invalid));
     }
 
+    /// Every accepted URL must survive the parse the WS connector performs,
+    /// or the supervisor would retry an unusable address forever.
+    fn ok(url: &str) -> String {
+        let out = websocket_url(url).unwrap_or_else(|error| panic!("{url}: {error:?}"));
+        use tokio_tungstenite::tungstenite::client::uri_mode;
+        use tokio_tungstenite::tungstenite::http::Uri;
+        let uri: Uri = out
+            .parse()
+            .unwrap_or_else(|error| panic!("unparseable {out}: {error}"));
+        assert!(uri.host().is_some(), "missing host in {out}");
+        assert!(uri_mode(&uri).is_ok(), "not a ws URL: {out}");
+        out
+    }
+
     #[test]
     fn websocket_url_switches_scheme_and_rejects_plaintext_remote_hosts() {
-        assert_eq!(
-            websocket_url("https://api.test"),
-            Ok("wss://api.test/v1/ws".into())
-        );
-        assert_eq!(
-            websocket_url("https://api.test/"),
-            Ok("wss://api.test/v1/ws".into())
-        );
-        assert_eq!(
-            websocket_url("http://127.0.0.1:8787"),
-            Ok("ws://127.0.0.1:8787/v1/ws".into())
-        );
-        assert_eq!(
-            websocket_url("http://localhost:8787"),
-            Ok("ws://localhost:8787/v1/ws".into())
-        );
-        assert_eq!(
-            websocket_url("http://[::1]:8787"),
-            Ok("ws://[::1]:8787/v1/ws".into())
-        );
-        assert_eq!(websocket_url("http://[::1]"), Ok("ws://[::1]/v1/ws".into()));
+        assert_eq!(ok("https://api.test"), "wss://api.test/v1/ws");
+        assert_eq!(ok("https://api.test/"), "wss://api.test/v1/ws");
+        assert_eq!(ok("http://127.0.0.1:8787"), "ws://127.0.0.1:8787/v1/ws");
+        assert_eq!(ok("Http://127.0.0.1:8787"), "ws://127.0.0.1:8787/v1/ws");
+        assert_eq!(ok("http://localhost:8787"), "ws://localhost:8787/v1/ws");
+        assert_eq!(ok("http://[::1]:8787"), "ws://[::1]:8787/v1/ws");
+        assert_eq!(ok("http://[::1]"), "ws://[::1]/v1/ws");
         // A bare IPv6 loopback must come out bracketed or the URL is invalid.
-        assert_eq!(
-            websocket_url("http://::1:8787"),
-            Ok("ws://[::1]:8787/v1/ws".into())
-        );
-        assert_eq!(websocket_url("http://::1"), Ok("ws://[::1]/v1/ws".into()));
+        assert_eq!(ok("http://::1:8787"), "ws://[::1]:8787/v1/ws");
+        assert_eq!(ok("http://::1"), "ws://[::1]/v1/ws");
+        assert_eq!(ok("wss://edge.test"), "wss://edge.test/v1/ws");
+        assert_eq!(ok("HTTPS://api.test"), "wss://api.test/v1/ws");
         assert_eq!(
             websocket_url("http://api.test"),
             Err(FrameError::InsecureBase)
-        );
-        assert_eq!(
-            websocket_url("wss://edge.test"),
-            Ok("wss://edge.test/v1/ws".into())
-        );
-        assert_eq!(
-            websocket_url("HTTPS://api.test"),
-            Ok("wss://api.test/v1/ws".into())
         );
     }
 
@@ -354,9 +400,52 @@ mod tests {
             "ws://127.0.0.1:8787",
             "127.0.0.1:8787",
             "http://127.0.0.1:8787@evil.com",
+            "https://user@api.test",
+            "https://::1",
+            "https://api.test:99999",
+            "https://api.test ",
+            "https://api.test?x=1",
+            "https://api.test#frag",
         ] {
             assert_eq!(
                 validate_base_url(base, true),
+                Err(FrameError::InsecureBase),
+                "expected reject: {base:?}"
+            );
+        }
+        assert_eq!(
+            validate_base_url("https://[::1]:8787", true),
+            Ok("https://[::1]:8787")
+        );
+        // The plaintext path still accepts a bare IPv6 literal for the WS
+        // side, which rewrites it; the HTTP form refuses it below.
+        assert_eq!(
+            validate_base_url("http://::1:8787", true),
+            Ok("http://::1:8787")
+        );
+    }
+
+    #[test]
+    fn http_base_url_normalizes_wss_and_requires_a_fetchable_authority() {
+        assert_eq!(
+            http_base_url("wss://api.test/", true),
+            Ok("https://api.test".to_owned())
+        );
+        assert_eq!(
+            http_base_url("https://api.test", true),
+            Ok("https://api.test".to_owned())
+        );
+        assert_eq!(
+            http_base_url("http://127.0.0.1:8787", true),
+            Ok("http://127.0.0.1:8787".to_owned())
+        );
+        assert_eq!(
+            http_base_url("http://[::1]:8787", true),
+            Ok("http://[::1]:8787".to_owned())
+        );
+        for base in ["http://::1:8787", "wss://::1", "http://api.test"] {
+            assert_eq!(
+                http_base_url(base, true),
                 Err(FrameError::InsecureBase),
                 "expected reject: {base:?}"
             );
