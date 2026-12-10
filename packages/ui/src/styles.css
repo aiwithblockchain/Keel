@@ -926,3 +926,246 @@ p {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+
+/* CH-00 conversation list. Rows are read-only except click-to-open; unread is
+   shown as a number badge, never color alone. */
+.chats {
+  gap: 12px;
+}
+
+.chats-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.chats-head h1 {
+  flex: 1;
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.chats-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skeleton {
+  height: 58px;
+  border-radius: 14px;
+  background: linear-gradient(
+    100deg,
+    var(--card) 30%,
+    var(--card-2) 50%,
+    var(--card) 70%
+  );
+  background-size: 240% 100%;
+  animation: skeleton-wave 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-wave {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.chats-session,
+.chats-empty,
+.chats-error {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 2px;
+}
+
+.chats-session strong,
+.chats-empty strong,
+.chats-error strong {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.chats-session .primary,
+.chats-empty .primary {
+  margin-top: 6px;
+}
+
+.chats-error-ref {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.refresh-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.refresh-strip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.request-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.request-banner strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.request-grow {
+  flex: 1;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.badge.signal {
+  border-color: var(--signal-dim);
+  background: var(--signal-dim);
+  color: var(--signal);
+}
+
+.badge.pending {
+  margin-left: 6px;
+  color: var(--brass);
+  border-color: var(--brass-dim);
+  background: var(--brass-dim);
+}
+
+.chats-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.convo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.convo:first-child {
+  border-top: 1px solid var(--line);
+}
+
+.avatar {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  color: var(--ice);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.convo-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.convo-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.convo-name-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.convo-preview {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.convo-meta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.convo-meta .tiny {
+  font-variant-numeric: tabular-nums;
+}
+
+.unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--signal);
+  color: var(--navy);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.convo.unread .convo-name-text {
+  font-weight: 700;
+}

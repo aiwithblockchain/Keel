@@ -1688,8 +1688,9 @@ fn validate_base_url(url: &str, allow_loopback_http: bool) -> Option<String> {
 
 /// Loopback host of a URL authority: `localhost`, `127.0.0.0/8` (a parsed
 /// IPv4 loopback), `[::1]` (a parsed IPv6 loopback) or bare `::1`, optionally
-/// followed by a numeric port. Userinfo (`user@host`) is refused: the URL
-/// would connect to whatever follows `@`, not the loopback host.
+/// followed by a port. Userinfo (`user@host`) is refused: the URL would
+/// connect to whatever follows `@`, not the loopback host. Ports must be
+/// non-empty ASCII digits within `u16`, matching the kernel.
 fn is_loopback_authority(authority: &str) -> bool {
     let authority = authority.split('/').next().unwrap_or_default();
     if authority.contains('@') {
@@ -1699,29 +1700,41 @@ fn is_loopback_authority(authority: &str) -> bool {
         let Some((host, tail)) = rest.split_once(']') else {
             return false;
         };
-        let port_ok = tail.is_empty()
-            || tail
-                .strip_prefix(':')
-                .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
-        return port_ok
-            && host
-                .parse::<std::net::Ipv6Addr>()
-                .map(|ip| ip.is_loopback())
-                .unwrap_or(false);
+        if !tail.is_empty() && !tail.strip_prefix(':').is_some_and(is_port) {
+            return false;
+        }
+        return host
+            .parse::<std::net::Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
     }
     if authority == "::1" {
         return true;
     }
     if let Some(port) = authority.strip_prefix("::1:") {
-        return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        return is_port(port);
     }
-    let host = authority.split(':').next().unwrap_or_default();
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if let Some(port) = port {
+        if !is_port(port) {
+            return false;
+        }
+    }
     if host == "localhost" {
         return true;
     }
     host.parse::<std::net::Ipv4Addr>()
         .map(|ip| ip.is_loopback())
         .unwrap_or(false)
+}
+
+fn is_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
 }
 
 #[cfg(test)]
@@ -2901,6 +2914,7 @@ mod tests {
             "http://127.0.0.1:8787",
             "http://127.1.2.3:8787",
             "http://[::1]:8787",
+            "http://[::1]",
             "http://::1:8787",
         ] {
             assert_eq!(
@@ -2929,6 +2943,10 @@ mod tests {
             "http://::1:8787@evil.com",
             // A bracketed address must itself be a loopback.
             "http://[::2]:8787",
+            // Ports must be non-empty ASCII digits within u16.
+            "http://127.0.0.1:87x87",
+            "http://127.0.0.1:65536",
+            "http://localhost:",
             // Scheme matching is case-sensitive.
             "HTTP://127.0.0.1:8787",
             "Https://api.example.com",

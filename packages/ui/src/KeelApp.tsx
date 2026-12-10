@@ -10,7 +10,7 @@ import {
 import type { VaultStatus } from "@keel/contracts";
 
 import { useCore } from "./CoreProvider.tsx";
-import { HomeScreen } from "./HomeScreen.tsx";
+import { ChatsScreen } from "./ChatsScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
@@ -384,9 +384,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           onBack={() => setScreen("home")}
         />
       ) : (
-        <HomeScreen
+        <ChatsScreen
           core={core}
           t={t}
+          locale={resolvedLocale}
           onOpenSettings={() => setScreen("settings")}
           onLocked={(reason, failed) => {
             setScreen("home");

@@ -134,9 +134,32 @@ export interface Strings {
   };
 
   home: {
-    unlocked: string;
     lockNow: string;
     settings: string;
+  };
+
+  chats: {
+    title: string;
+    loading: string;
+    checking: string;
+    emptyTitle: string;
+    emptyBody: string;
+    newChat: string;
+    requests: string;
+    requestsAria: (count: number) => string;
+    review: string;
+    pending: string;
+    noMessages: string;
+    unreadAria: (count: number) => string;
+    errorTitle: string;
+    errorNetwork: string;
+    errorGeneric: string;
+    errorRef: (code: string) => string;
+    signInTitle: string;
+    signInBody: string;
+    signIn: string;
+    signingIn: string;
+    signInFailed: string;
   };
 
   settings: {
@@ -331,9 +354,31 @@ const en: Strings = {
       "Your vault may still be unlocked. Try again before leaving the app.",
   },
   home: {
-    unlocked: "Unlocked",
     lockNow: "Lock now",
     settings: "Settings",
+  },
+  chats: {
+    title: "Chats",
+    loading: "Loading conversations…",
+    checking: "Checking for messages…",
+    emptyTitle: "No conversations yet",
+    emptyBody: "Start with an address or a QR code.",
+    newChat: "New chat",
+    requests: "Message requests",
+    requestsAria: (count) => `Message requests, ${count} waiting`,
+    review: "Review ›",
+    pending: "Pending",
+    noMessages: "No messages yet",
+    unreadAria: (count) => `${count} unread`,
+    errorTitle: "Couldn’t load conversations",
+    errorNetwork: "Network error. Nothing was marked as read.",
+    errorGeneric: "Something went wrong. Try again.",
+    errorRef: (code) => `Error ref · ${code}`,
+    signInTitle: "Sign in",
+    signInBody: "Sign in to send and receive messages.",
+    signIn: "Sign in",
+    signingIn: "Signing in…",
+    signInFailed: "Couldn’t sign in. Try again.",
   },
   settings: {
     title: "Settings",
@@ -527,9 +572,31 @@ const zhHans: Strings = {
     lockFailedLede: "保险库可能仍处于解锁状态。请在离开应用前重试。",
   },
   home: {
-    unlocked: "已解锁",
     lockNow: "立即锁定",
     settings: "设置",
+  },
+  chats: {
+    title: "聊天",
+    loading: "正在加载会话…",
+    checking: "正在检查新消息…",
+    emptyTitle: "还没有会话",
+    emptyBody: "从一个地址或二维码开始。",
+    newChat: "新建聊天",
+    requests: "消息请求",
+    requestsAria: (count) => `消息请求，${count} 条待处理`,
+    review: "查看 ›",
+    pending: "待接受",
+    noMessages: "还没有消息",
+    unreadAria: (count) => `${count} 条未读`,
+    errorTitle: "会话加载失败",
+    errorNetwork: "网络错误，未标记任何已读。",
+    errorGeneric: "出了点问题，请重试。",
+    errorRef: (code) => `错误编号 · ${code}`,
+    signInTitle: "登录",
+    signInBody: "登录后即可收发消息。",
+    signIn: "登录",
+    signingIn: "正在登录…",
+    signInFailed: "登录失败，请重试。",
   },
   settings: {
     title: "设置",

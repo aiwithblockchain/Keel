@@ -2,10 +2,15 @@ import {
   CONTRACT_VERSION,
   UI_EVENTS,
   type CommandError,
+  type ConversationListResponse,
+  type ConversationMarkReadResponse,
+  type ConversationSummary,
   type CoreInitResponse,
   type MnemonicPreviewResponse,
   type PasswordRequest,
   type PushState,
+  type SessionLogoutResponse,
+  type SessionStatus,
   type UiEventName,
   type VaultAddressResponse,
   type VaultChangePasswordRequest,
@@ -41,6 +46,34 @@ const FAKE_WORDS = [
 ];
 
 const FAKE_ADDRESS = "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
+
+/** Fake rows so the dev shell can render CH-00 without a core. */
+function devConversations(): ConversationSummary[] {
+  const now = Date.now();
+  return [
+    {
+      address: "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u",
+      unread: 2,
+      lastMessageAt: now - 4 * 60_000,
+      relation: "accepted",
+      lastPreview: "See you at six?",
+    },
+    {
+      address: "keel1qdev0bob2x8m3n5p7r9s1t3v5w7y9z2a4b6",
+      unread: 0,
+      lastMessageAt: now - 3 * 3600_000,
+      relation: "accepted",
+      lastPreview: "Sent the address.",
+    },
+    {
+      address: "keel1qdev0carol3y9n4p6r8s2t5v7w9x2z4a6b8c0d2",
+      unread: 0,
+      lastMessageAt: now - 26 * 3600_000,
+      relation: "requested",
+      lastPreview: "Hi, is this Keel?",
+    },
+  ];
+}
 
 function invalidInput(): CommandError {
   return { code: "INVALID_INPUT" };
@@ -95,6 +128,8 @@ export function createDevCoreClient(): DevCoreClient {
   let preview: string[] | null = null;
   let vaultPassword = "";
   let duressPassword: string | null = null;
+  let signedIn = false;
+  const conversations = devConversations();
 
   const onDevEvent = (event: Event) => {
     const detail = (
@@ -318,6 +353,50 @@ export function createDevCoreClient(): DevCoreClient {
     // The dev shell has no network layer; the gate is a no-op.
     async networkEnable() {
       return undefined;
+    },
+
+    async sessionStatus(): Promise<SessionStatus> {
+      return {
+        loggedIn: initialized && signedIn,
+        address: initialized ? FAKE_ADDRESS : undefined,
+      };
+    },
+
+    async sessionLogin(): Promise<SessionStatus> {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      signedIn = true;
+      return { loggedIn: true, address: FAKE_ADDRESS };
+    },
+
+    async sessionLogout(): Promise<SessionLogoutResponse> {
+      signedIn = false;
+      return { loggedOut: true };
+    },
+
+    async conversationList(): Promise<ConversationListResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      return { conversations: conversations.map((row) => ({ ...row })) };
+    },
+
+    async conversationMarkRead(
+      address: string,
+    ): Promise<ConversationMarkReadResponse> {
+      const row = conversations.find((candidate) => candidate.address === address);
+      if (row) {
+        row.unread = 0;
+      }
+      return { address, unread: 0 };
+    },
+
+    async requestList() {
+      return { requests: [] };
     },
 
     dispose() {

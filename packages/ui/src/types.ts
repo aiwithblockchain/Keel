@@ -1,9 +1,14 @@
 import type {
+  ConversationListResponse,
+  ConversationMarkReadResponse,
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
   MnemonicPreviewResponse,
   PasswordRequest,
+  RequestListResponse,
+  SessionLogoutResponse,
+  SessionStatus,
   VaultAddressResponse,
   VaultChangePasswordRequest,
   VaultCommitRequest,
@@ -60,4 +65,16 @@ export interface VaultCoreClient extends CoreClient {
    * Optional until a shell wires the command.
    */
   networkEnable?(): Promise<void>;
+
+  /**
+   * Messaging session and conversation reads (CH-00). The core owns the
+   * challenge-signing login flow; the UI never sees tokens or signatures.
+   */
+  sessionStatus(): Promise<SessionStatus>;
+  sessionLogin(): Promise<SessionStatus>;
+  sessionLogout(): Promise<SessionLogoutResponse>;
+  conversationList(): Promise<ConversationListResponse>;
+  conversationMarkRead(address: string): Promise<ConversationMarkReadResponse>;
+  /** Pending incoming requests; only the count feeds the CH-00 entry (D4). */
+  requestList(): Promise<RequestListResponse>;
 }
