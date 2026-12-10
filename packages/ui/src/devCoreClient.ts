@@ -15,9 +15,14 @@ import {
   type MessageRetryResponse,
   type MessageSendRequest,
   type MessageSendResponse,
+  type MessageRequest,
   type MnemonicPreviewResponse,
   type PasswordRequest,
   type PushState,
+  type RequestAcceptRequest,
+  type RequestListResponse,
+  type RequestRejectRequest,
+  type RequestRejectResponse,
   type SessionLogoutResponse,
   type SessionStatus,
   type UiEventName,
@@ -84,6 +89,28 @@ function devConversations(): ConversationSummary[] {
   ];
 }
 
+/**
+ * Fake pending requests so the dev shell can render CH-01. The second preview
+ * hits the local spam table ("gift card") so the folded state is exercisable.
+ */
+function devRequests(): MessageRequest[] {
+  const now = Date.now();
+  return [
+    {
+      id: "dev-req-unknown",
+      peer: "keel1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
+      receivedAt: now - 20 * 60_000,
+      preview: "Hey — is this the right address?",
+    },
+    {
+      id: "dev-req-spam",
+      peer: "keel1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
+      receivedAt: now - 32 * 60_000,
+      preview: "WIN a $500 gift card now — claim today",
+    },
+  ];
+}
+
 function invalidInput(): CommandError {
   return { code: "INVALID_INPUT" };
 }
@@ -105,6 +132,8 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
       return typeof payload.reason === "string";
     case "bio-invalidated":
       return typeof payload.code === "string";
+    case "session-updated":
+      return typeof payload.loggedIn === "boolean";
     case "push-wake":
     case "soft-locked":
     case "media-upload-progress":
@@ -139,6 +168,7 @@ export function createDevCoreClient(): DevCoreClient {
   let duressPassword: string | null = null;
   let signedIn = false;
   const conversations = devConversations();
+  const requests = devRequests();
   let devNextId = 1;
   const devClientIds = new Map<string, string>();
 
@@ -464,8 +494,68 @@ export function createDevCoreClient(): DevCoreClient {
       return { address, unread: 0 };
     },
 
-    async requestList() {
-      return { requests: [] };
+    async requestList(): Promise<RequestListResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      return { requests: requests.map((request) => ({ ...request })) };
+    },
+
+    async requestAccept(
+      request: RequestAcceptRequest,
+    ): Promise<ConversationSummary> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const index = requests.findIndex((row) => row.peer === request.peer);
+      if (index < 0) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      const [row] = requests.splice(index, 1);
+      const summary: ConversationSummary = {
+        address: row.peer,
+        unread: 0,
+        lastMessageAt: row.receivedAt,
+        relation: "accepted",
+        lastPreview: row.preview ?? undefined,
+      };
+      conversations.unshift(summary);
+      const text = row.preview?.trim();
+      if (text) {
+        messageStore.set(row.peer, [
+          {
+            id: `dev-msg-${devNextId++}`,
+            address: row.peer,
+            direction: "in",
+            status: "delivered",
+            sentAt: row.receivedAt,
+            text,
+          },
+        ]);
+      }
+      return { ...summary };
+    },
+
+    async requestReject(
+      request: RequestRejectRequest,
+    ): Promise<RequestRejectResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      // Dev-only fault injection for the CH-01 confirmation error path.
+      if (
+        typeof window !== "undefined" &&
+        (window as unknown as { __keelTestFailReject?: boolean })
+          .__keelTestFailReject
+      ) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      const index = requests.findIndex((row) => row.peer === request.peer);
+      if (index < 0) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      requests.splice(index, 1);
+      return { blockedAt: Date.now() };
     },
 
     async messageList(request: MessageListRequest): Promise<MessageListResponse> {

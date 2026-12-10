@@ -1,6 +1,7 @@
 import type {
   ConversationListResponse,
   ConversationMarkReadResponse,
+  ConversationSummary,
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
@@ -14,7 +15,10 @@ import type {
   MessageSendResponse,
   MnemonicPreviewResponse,
   PasswordRequest,
+  RequestAcceptRequest,
   RequestListResponse,
+  RequestRejectRequest,
+  RequestRejectResponse,
   SessionLogoutResponse,
   SessionStatus,
   VaultAddressResponse,
@@ -83,8 +87,12 @@ export interface VaultCoreClient extends CoreClient {
   sessionLogout(): Promise<SessionLogoutResponse>;
   conversationList(): Promise<ConversationListResponse>;
   conversationMarkRead(address: string): Promise<ConversationMarkReadResponse>;
-  /** Pending incoming requests; only the count feeds the CH-00 entry (D4). */
+  /** Pending incoming requests; the count feeds CH-00, CH-01 lists them. */
   requestList(): Promise<RequestListResponse>;
+  /** Accepting returns the new conversation so CH-01 can open CH-02. */
+  requestAccept(request: RequestAcceptRequest): Promise<ConversationSummary>;
+  /** Reject also blocks server-side; the UI adds only the confirmation. */
+  requestReject(request: RequestRejectRequest): Promise<RequestRejectResponse>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

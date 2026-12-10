@@ -57,6 +57,10 @@ pub use keel_platform::{DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS};
 const KEYSTORE_FILE: &str = "keystore.v1";
 const MESSAGES_DB_FILE: &str = "messages.db";
 
+/// Debug build default for `KEEL_MESSAGING_BASE_URL`; real devices reach it
+/// through `adb reverse`. Shared with the tests that pin the kernel rules.
+const DEBUG_MESSAGING_BASE_URL: &str = "http://127.0.0.1:8787";
+
 /// Reason used when a failed unlock credential takes a previously unlocked
 /// session to locked. The contract's four reasons do not cover an auth
 /// failure; this reuses an existing value (it never adds a variant) and is
@@ -1113,7 +1117,7 @@ impl CoreInner {
         let mut configured = option_env!("KEEL_MESSAGING_BASE_URL").map(str::to_owned);
         #[cfg(debug_assertions)]
         {
-            configured = configured.or_else(|| Some("http://127.0.0.1:8787".to_owned()));
+            configured = configured.or_else(|| Some(DEBUG_MESSAGING_BASE_URL.to_owned()));
         }
         let Some(url) = configured else {
             log_warn("messaging base URL is not configured; messaging stays closed");
@@ -2838,7 +2842,7 @@ mod tests {
     fn the_debug_default_base_url_survives_kernel_validation() {
         // Keep the literal built into `messaging_base_url` fetchable under the
         // kernel's own rules; the host set itself is covered by kernel tests.
-        let url = http_base_url("http://127.0.0.1:8787", true);
+        let url = http_base_url(DEBUG_MESSAGING_BASE_URL, true);
         assert!(
             url.is_ok(),
             "debug default must pass kernel validation: {url:?}"
@@ -2849,8 +2853,11 @@ mod tests {
     fn the_shell_opens_plain_http_only_in_debug() {
         // messaging_base_url passes cfg!(debug_assertions) as the allowance.
         assert_eq!(
-            http_base_url("http://127.0.0.1:8787", cfg!(debug_assertions)).is_ok(),
+            http_base_url(DEBUG_MESSAGING_BASE_URL, cfg!(debug_assertions)).is_ok(),
             cfg!(debug_assertions)
         );
+        // Release builds refuse the same plaintext base; this is the rule the
+        // config flag above is meant to exercise.
+        assert!(http_base_url(DEBUG_MESSAGING_BASE_URL, false).is_err());
     }
 }

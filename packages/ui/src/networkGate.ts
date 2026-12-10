@@ -17,7 +17,7 @@ export interface NetworkGateVisibility {
   bootReady: boolean;
   vaultState: VaultState;
   locked: boolean;
-  screen: "home" | "settings" | "chat";
+  screen: "home" | "settings" | "chat" | "requests";
 }
 
 /** Unlock is enough to reopen the gate, whichever page is mounted. */

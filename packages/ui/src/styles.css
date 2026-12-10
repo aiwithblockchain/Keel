@@ -1328,3 +1328,81 @@ p {
   margin: 0 16px 2px;
   font-size: 12px;
 }
+
+/* CH-01 message requests. Filtered cards fold the preview behind Show / Block;
+   every removal goes through the reject-and-block confirmation. */
+.requests {
+  gap: 12px;
+}
+
+.req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.req-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.req-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.req-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.req-name {
+  font-size: 14px;
+  font-weight: 650;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.req-addr {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.req-quote {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ice);
+  background: var(--card-2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+
+.req-quote.filtered {
+  color: var(--brass);
+}
+
+.req-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.req-actions button {
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.req-actions button:disabled {
+  opacity: 0.55;
+}

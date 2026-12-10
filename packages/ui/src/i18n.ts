@@ -179,6 +179,29 @@ export interface Strings {
     loadFailed: string;
   };
 
+  requests: {
+    title: string;
+    loading: string;
+    emptyTitle: string;
+    emptyBody: string;
+    accept: string;
+    acceptBusy: string;
+    reject: string;
+    block: string;
+    show: string;
+    filtered: string;
+    filteredNotice: string;
+    rejectTitle: string;
+    rejectBody: string;
+    rejectConfirm: string;
+    cancel: string;
+    actionFailed: string;
+    errorTitle: string;
+    errorNetwork: string;
+    errorGeneric: string;
+    errorRef: (code: string) => string;
+  };
+
   settings: {
     title: string;
     security: string;
@@ -413,6 +436,28 @@ const en: Strings = {
     expired: "Expired",
     loadFailed: "Couldn’t load messages.",
   },
+  requests: {
+    title: "Message requests",
+    loading: "Loading message requests…",
+    emptyTitle: "No message requests",
+    emptyBody: "New requests will appear here.",
+    accept: "Accept",
+    acceptBusy: "Accepting…",
+    reject: "Reject",
+    block: "Block",
+    show: "Show",
+    filtered: "Filtered",
+    filteredNotice: "Possible spam or harassment. Content hidden by the local filter.",
+    rejectTitle: "Reject and block?",
+    rejectBody: "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.",
+    rejectConfirm: "Reject and block",
+    cancel: "Cancel",
+    actionFailed: "Something went wrong. Try again.",
+    errorTitle: "Couldn’t load message requests",
+    errorNetwork: "Network error. Nothing was changed.",
+    errorGeneric: "Something went wrong. Try again.",
+    errorRef: (code) => `Error ref · ${code}`,
+  },
   settings: {
     title: "Settings",
     security: "Security & Privacy",
@@ -646,6 +691,28 @@ const zhHans: Strings = {
     failed: "未送达",
     expired: "已过期",
     loadFailed: "消息加载失败。",
+  },
+  requests: {
+    title: "消息请求",
+    loading: "正在加载消息请求…",
+    emptyTitle: "没有消息请求",
+    emptyBody: "新的请求会出现在这里。",
+    accept: "接受",
+    acceptBusy: "正在接受…",
+    reject: "拒绝",
+    block: "拉黑",
+    show: "显示",
+    filtered: "已过滤",
+    filteredNotice: "可能是垃圾信息或骚扰。内容已被本地过滤隐藏。",
+    rejectTitle: "拒绝并拉黑？",
+    rejectBody: "对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。",
+    rejectConfirm: "拒绝并拉黑",
+    cancel: "取消",
+    actionFailed: "操作失败，请重试。",
+    errorTitle: "消息请求加载失败",
+    errorNetwork: "网络错误，未做任何更改。",
+    errorGeneric: "出了点问题，请重试。",
+    errorRef: (code) => `错误编号 · ${code}`,
   },
   settings: {
     title: "设置",
