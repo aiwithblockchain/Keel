@@ -150,9 +150,19 @@
   .card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px}
   .account-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px;margin-bottom:14px}
   .addr{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--muted);word-break:break-all;line-height:1.5}
-  .avatar{width:40px;height:40px;border-radius:12px;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--signal);flex:0 0 auto}
+  .avatar{width:40px;height:40px;border-radius:12px;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--ice);flex:0 0 auto}
   .avatar-lg{width:56px;height:56px;border-radius:16px;font-size:20px}
-  .avatar-photo{background:var(--signal);color:var(--navy);border-color:var(--signal)}
+  .avatar-sm{width:32px;height:32px;border-radius:10px;font-size:13px}
+  .avatar svg{width:46%;height:46%}
+  .avatar-empty{color:var(--ice);opacity:.92}
+  .av-0{background:#0F766E;border-color:#0F766E}
+  .av-1{background:#115E59;border-color:#115E59}
+  .av-2{background:#134E4A;border-color:#134E4A}
+  .av-3{background:#155E75;border-color:#155E75}
+  .av-4{background:#1E3A8A;border-color:#1E3A8A}
+  .av-5{background:#312E81;border-color:#312E81}
+  .av-6{background:#164E63;border-color:#164E63}
+  .av-7{background:#1E40AF;border-color:#1E40AF}
   .identity-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;color:inherit}
   .identity-row .grow{flex:1;min-width:0}
   .identity-line{display:flex;align-items:center;gap:8px;min-width:0}
@@ -170,7 +180,7 @@
   .convo .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px;min-width:0}
   .convo .name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .convo .name .badge{flex:0 0 auto}
-  .convo .preview{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+  .convo .preview{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;display:block;min-height:17px}
   .convo .meta{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 auto}
   .convo.unread-row .name{font-weight:700}
   .convo.unread-row .preview{color:var(--ice)}
@@ -359,6 +369,7 @@
       <button class="ctrl" data-action="ctrl-accept"><span>Simulate: request accepted</span><span class="k">✓</span></button>
       <button class="ctrl" data-action="ctrl-purchase-fail"><span>Simulate: purchase failed</span><span class="k">×</span></button>
       <button class="ctrl" data-action="ctrl-restore-none"><span>Simulate: nothing to restore</span><span class="k">∅</span></button>
+      <button class="ctrl" data-action="ctrl-logout-fail"><span>Simulate: logout failure</span><span class="k">×</span></button>
     </div>
 
     <div class="ctrl-group">
@@ -578,6 +589,8 @@
       purchaseError: "",
       restoreError: "",
       restoreBusy: false,
+      logoutError: "",
+      logoutFail: false,
       settings: { push: true, preview: false, sound: true, expiry: "Off" },
       duress: false,
       lastEvent: "none",
@@ -678,7 +691,72 @@
     const a = displayAddr(addr);
     return a.length > 22 ? a.slice(0, 12) + "…" + a.slice(-5) : a;
   }
-  function initials(name){ return esc((name || "?").slice(0,1).toUpperCase()); }
+  function firstGrapheme(s){
+    const str = s || "";
+    try{
+      if(window.Intl && Intl.Segmenter){
+        const seg = new Intl.Segmenter(undefined, {granularity:"grapheme"});
+        for(const it of seg.segment(str)) return it.segment;
+      }
+    }catch(e){}
+    return Array.from(str)[0] || "";
+  }
+  function sha256Hex(input){
+    const K = [1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+    const H = [1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];
+    const bytes = new TextEncoder().encode(input || "");
+    const l = bytes.length;
+    const padded = new Uint8Array((((l + 8) >> 6) + 1) << 6);
+    padded.set(bytes); padded[l] = 0x80;
+    const dv = new DataView(padded.buffer);
+    const bitLen = l * 8;
+    dv.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000));
+    dv.setUint32(padded.length - 4, bitLen >>> 0);
+    const w = new Uint32Array(64);
+    const rotr = function(x, n){ return (x >>> n) | (x << (32 - n)); };
+    for(let i = 0; i < padded.length; i += 64){
+      for(let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4);
+      for(let t = 16; t < 64; t++){
+        const s0 = rotr(w[t-15],7) ^ rotr(w[t-15],18) ^ (w[t-15] >>> 3);
+        const s1 = rotr(w[t-2],17) ^ rotr(w[t-2],19) ^ (w[t-2] >>> 10);
+        w[t] = (w[t-16] + s0 + w[t-7] + s1) >>> 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for(let t = 0; t < 64; t++){
+        const S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[t] + w[t]) >>> 0;
+        const S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    return H.map(function(x){ return x.toString(16).padStart(8, "0"); }).join("");
+  }
+  function avatarClassFor(addr){
+    const canonical = String(addr || "").trim().toLowerCase();
+    const hex = sha256Hex(canonical);
+    const b0 = parseInt(hex.slice(0, 2), 16);
+    const b1 = parseInt(hex.slice(2, 4), 16);
+    return "av-" + (((b0 << 8) | b1) % 8);
+  }
+  const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5 19.5c1-3.5 3.7-5.3 7-5.3s6 1.8 7 5.3"/></svg>';
+  function displayNameFor(name, addr){
+    const nm = (name || "").trim();
+    return nm || shortAddr(addr);
+  }
+  function avatarHTML(name, addr, sizeClass){
+    const nm = (name || "").trim();
+    const cls = "avatar " + (sizeClass || "") + " " + avatarClassFor(addr || nm);
+    if(!nm) return '<span class="' + cls + ' avatar-empty" aria-hidden="true">' + PERSON_SVG + '</span>';
+    const ch = firstGrapheme(nm);
+    const letter = /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
+    return '<span class="' + cls + '">' + esc(letter) + '</span>';
+  }
   function capCount(n){
     return n > 99 ? "99+" : String(n);
   }
@@ -689,22 +767,10 @@
     if(S.chatsState === "empty") return 0;
     return unreadTotal() + S.requests.length;
   }
-  function previewFor(c){
-    const msgs = c.messages || [];
-    const last = msgs[msgs.length - 1];
-    if(!last) return c.preview || "No messages yet";
-    const prefix = last.from === "me" ? "You: " : "";
-    if(last.media === "image") return prefix + "Photo";
-    if(last.media === "voice") return prefix + "Voice message";
-    return prefix + (last.text || c.preview || "");
-  }
   function sortedConversations(){
     return S.conversations.slice().sort(function(a, b){
       return (b.lastAt || 0) - (a.lastAt || 0);
     });
-  }
-  function avatarHTML(){
-    return '<span class="avatar avatar-lg ' + (S.avatar ? "avatar-photo" : "") + '">' + initials(S.nickname || "You") + '</span>';
   }
   function formatDur(sec){
     const n = Math.max(0, Math.round(sec || 0));
@@ -1078,16 +1144,18 @@
     } else {
       body = sortedConversations().map(function(c){
         const count = c.unread || 0;
-        const preview = previewFor(c);
-        const label = c.name +
+        const summary = count ? "New message" : "";
+        const name = displayNameFor(c.name, c.addr);
+        const label = name +
           (c.pending ? ", request pending" : "") +
           (count ? ", " + count + " unread" : "") +
-          ", " + preview + ", " + c.time;
+          (summary ? ", " + summary : "") +
+          ", " + c.time;
         return '<button class="convo' + (count ? " unread-row" : "") + '" data-action="open-chat" data-id="' + c.id + '" aria-label="' + esc(label) + '">' +
-          '<span class="avatar">' + initials(c.name) + '</span>' +
-          '<span class="grow"><span class="name"><span class="name-text">' + esc(c.name) + '</span>' +
+          avatarHTML(c.name, c.addr) +
+          '<span class="grow"><span class="name"><span class="name-text">' + esc(name) + '</span>' +
             (c.pending ? '<span class="badge pending">Pending</span>' : '') +
-          '</span><span class="preview">' + esc(preview) + '</span></span>' +
+          '</span><span class="preview">' + esc(summary) + '</span></span>' +
           '<span class="meta"><span class="tiny">' + esc(c.time) + '</span>' +
             (count ? '<span class="unread">' + capCount(count) + '</span>' : '') +
           '</span></button>';
@@ -1113,8 +1181,8 @@
     } else {
       list = S.requests.map(function(r){
         if(r.filtered){
-          return '<div class="req-card"><div class="top"><span class="avatar">' + initials(r.name) + '</span>' +
-            '<div class="grow"><div class="name">' + esc(r.name) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
+          return '<div class="req-card"><div class="top">' + avatarHTML(r.name, r.addr) +
+            '<div class="grow"><div class="name">' + esc(displayNameFor(r.name, r.addr)) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
             '<span class="badge">Filtered</span></div>' +
             '<div class="quote">Possible spam or harassment. Content hidden by the local filter.</div>' +
             '<div class="req-actions">' +
@@ -1123,10 +1191,10 @@
               '<button class="btn-sm primary-sm" data-action="request-reject-open" data-id="' + r.id + '">Block</button>' +
             '</div></div>';
         }
-        return '<div class="req-card"><div class="top"><span class="avatar">' + initials(r.name) + '</span>' +
-          '<div class="grow"><div class="name">' + esc(r.name) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
+        return '<div class="req-card"><div class="top">' + avatarHTML(r.name, r.addr) +
+          '<div class="grow"><div class="name">' + esc(displayNameFor(r.name, r.addr)) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
           '<span class="tiny">' + esc(r.time) + '</span></div>' +
-          '<div class="quote">' + esc(r.text) + '</div>' +
+          '<div class="quote">New message request</div>' +
           '<div class="req-actions">' +
             '<button class="btn-sm primary-sm" data-action="request-accept" data-id="' + r.id + '">Accept</button>' +
             '<button class="btn-sm" data-action="request-reject-open" data-id="' + r.id + '">Reject</button>' +
@@ -1227,7 +1295,10 @@
 
     return '<div class="page chat-page"><div class="appbar">' +
       '<button class="icon-btn" data-action="back" aria-label="Back">←</button>' +
-      '<div class="grow"><h1 style="font-size:15px">' + esc(c.name) + '</h1><div class="sub mono">' + shortAddr(c.addr) + '</div></div>' +
+      '<div class="grow" style="display:flex;align-items:center;gap:10px;min-width:0">' +
+        avatarHTML(c.name, c.addr, "avatar-sm") +
+        '<div style="min-width:0"><h1 style="font-size:15px">' + esc(displayNameFor(c.name, c.addr)) + '</h1><div class="sub mono">' + shortAddr(c.addr) + '</div></div>' +
+      '</div>' +
       '<button class="icon-btn" data-action="chat-menu" aria-label="Conversation menu">⋯</button>' +
       '</div>' + notice + notifNudge + '<div class="messages">' + msgs + '</div>' + composer + '</div>';
   }
@@ -1267,8 +1338,8 @@
     return '<div class="page"><div class="appbar"><h1>Settings</h1><span class="badge signal">DEMO</span></div>' +
       '<div class="content">' +
         '<button class="account-card identity-row" data-action="settings-account">' +
-          avatarHTML() +
-          '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(S.nickname || "Unnamed") + '</span>' +
+          avatarHTML(S.nickname, ADDR.alice, "avatar-lg") +
+          '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span>' +
             '<span class="badge' + (S.membership.active ? " brass" : "") + '">' + (S.membership.active ? "PLUS" : "FREE") + '</span></span></span>' +
           '<span class="tiny">›</span>' +
         '</button>' +
@@ -1283,6 +1354,7 @@
 
         '<div class="group">' +
           row("Security & Privacy", "Lock, unlock, blocked accounts", "settings-security") +
+          row("Log out", "", "logout-open") +
         '</div>' +
 
         group("Notifications", [notificationRowsHTML()]) +
@@ -1332,7 +1404,7 @@
   function accountHTML(){
     const nameBlock = S.nicknameEditing
       ? '<div class="grow">' +
-          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name" autocomplete="nickname" />' +
+          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name (optional)" autocomplete="nickname" />' +
           '<div class="nickname-actions">' +
             '<button class="btn-sm primary-sm" data-action="nickname-save">Save</button>' +
             '<button class="btn-sm" data-action="nickname-cancel">Cancel</button>' +
@@ -1340,21 +1412,18 @@
         '</div>'
       : '<div class="grow">' +
           '<button class="nickname-btn" data-action="edit-nickname" aria-label="Edit display name">' +
-            '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "Unnamed") + '</span><span class="tiny">›</span></span>' +
+            '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span><span class="tiny">›</span></span>' +
           '</button>' +
           '<div class="identity-actions">' +
             '<span class="tiny">Name and photo are shared with your contacts.</span>' +
-            '<button class="ghost identity-photo" data-action="avatar-menu"' + (S.avatarBusy ? " disabled" : "") + '>' + (S.avatar ? "Change photo" : "Add photo") + '</button>' +
           '</div>' +
         '</div>';
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Account</h1></div>' +
       '<div class="content">' +
         '<div class="account-card identity-row">' +
-          '<button class="avatar-btn" data-action="avatar-menu" aria-label="' + (S.avatar ? "Change photo" : "Add photo") + '"' + (S.avatarBusy ? " disabled" : "") + '>' + avatarHTML() + '</button>' +
+          avatarHTML(S.nickname, ADDR.alice, "avatar-lg") +
           nameBlock +
         '</div>' +
-        (S.avatarBusy ? '<p class="hint" style="margin:-6px 4px 10px">Uploading photo…</p>' : "") +
-        (S.avatarError ? '<div class="notice pending" style="margin:-6px 0 12px">' + esc(S.avatarError) + ' <button class="btn-sm" data-action="avatar-menu" style="margin-left:8px">Retry</button></div>' : "") +
         '<div class="group-title">Address</div>' +
         '<div class="account-card">' +
           '<div class="addr" style="font-size:13px;color:var(--ice)">' + esc(displayAddr(ADDR.alice)) + '</div>' +
@@ -1478,8 +1547,8 @@
   function blockedHTML(){
     const list = S.blocked.length
       ? S.blocked.map(function(b){
-          return '<div class="req-card"><div class="top"><span class="avatar">' + initials(b.name) + '</span>' +
-            '<div class="grow"><div class="name">' + esc(b.name) + '</div><div class="tiny mono">' + shortAddr(b.addr) + '</div></div>' +
+          return '<div class="req-card"><div class="top">' + avatarHTML(b.name, b.addr) +
+            '<div class="grow"><div class="name">' + esc(displayNameFor(b.name, b.addr)) + '</div><div class="tiny mono">' + shortAddr(b.addr) + '</div></div>' +
             '<button class="btn-sm" data-action="unblock" data-addr="' + esc(b.addr) + '">Unblock</button></div>' +
             '<div class="tiny">Blocked ' + esc(b.at) + '. After unblocking, a new request is possible after 24 hours.</div></div>';
         }).join("")
@@ -1648,6 +1717,11 @@
       showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full keel1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "change-password"){
       showDialog('<div class="dialog"><h2>Change password</h2><p>You would verify your current password, then set a new one. The new password must differ from the duress password.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
+    } else if(S.modal === "logout"){
+      showDialog('<div class="dialog"><h2>Log out?</h2><p>Your refresh token is removed from this device. Chats stored here stay; you can sign in again later.</p>' +
+        (S.logoutError ? '<p class="lock-error" role="alert">' + esc(S.logoutError) + '</p>' : "") +
+        '<div class="dialog-actions"><button class="primary" data-action="logout-confirm">Log out</button>' +
+        '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "avatar"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Profile photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         (!S.online ? '<p class="hint">Offline — photo changes are disabled.</p>' : "") +
@@ -1659,7 +1733,7 @@
         '<p class="hint" style="margin-top:12px">Demo only — no camera or photo library opens. Photos upload to Keel’s server so your contacts can see them.</p></div>');
     } else if(S.modal === "avatar-preview"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-        '<div style="display:flex;justify-content:center;margin:8px 0 14px"><span class="avatar avatar-photo" style="width:96px;height:96px;font-size:34px;border-radius:24px">' + initials(S.nickname || "You") + '</span></div>' +
+        '<div style="display:flex;justify-content:center;margin:8px 0 14px">' + avatarHTML(S.nickname, ADDR.alice, "avatar-lg") + '</div>' +
         '<button class="primary" data-action="avatar-save">Use photo</button>' +
         '<div style="height:8px"></div>' +
         '<button class="ghost" data-action="avatar-fail">Simulate upload failure</button>' +
@@ -2473,6 +2547,12 @@
         render();
         closeSidebar();
         break;
+      case "ctrl-logout-fail":
+        S.logoutFail = !S.logoutFail;
+        toast(S.logoutFail ? "Logout will fail" : "Logout will succeed");
+        render();
+        closeSidebar();
+        break;
       case "ctrl-hard": if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; } S.lockBusy = false; S.lock = "hard"; S.lockReason = "manual"; S.lockPassword = ""; S.lockError = ""; S.modal = null; render(); closeSidebar(); break;
       case "ctrl-soft":
         if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; }
@@ -2913,7 +2993,7 @@
         var ne = $('#acct-nickname'); if(ne) ne.focus();
         break;
       case "nickname-save":
-        S.nickname = (S.nicknameDraft || "").trim() || "alice";
+        S.nickname = (S.nicknameDraft || "").trim();
         S.nicknameEditing = false; S.nicknameDraft = "";
         render();
         toast("Name saved (demo)");
@@ -2921,6 +3001,11 @@
       case "nickname-cancel":
         S.nicknameEditing = false; S.nicknameDraft = "";
         render();
+        break;
+      case "logout-open": S.modal = "logout"; S.logoutError = ""; render(); break;
+      case "logout-confirm":
+        if(S.logoutFail){ S.logoutError = "Couldn’t log out. Try again."; render(); return; }
+        S.modal = null; S.logoutError = ""; render(); toast("Logged out (demo)");
         break;
       case "avatar-menu": S.modal = "avatar"; S.avatarError = ""; render(); break;
       case "avatar-pick":

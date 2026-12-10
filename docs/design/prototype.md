@@ -62,14 +62,14 @@
 | offline | 网络断开 | 顶部 Offline 条 | 阅读缓存、设置、锁定、删除本设备 | 发送、删除服务端账号、举报提交 |
 | hard lock | 到期/锁屏/手动/进程死亡 | 全屏 LK-01 | 密码/生物识别解锁 | 查看消息、进入设置 |
 | unlocking | 点 Unlock 且解锁请求进行中 | 主按钮文案切为 “Unlocking…”（zh-Hans “解锁中…”），按钮保持禁用；无遮罩、无转圈、不改布局 | 等待 | 重复提交、切换入口 |
-| soft lock | 后台 ≥2 分钟且已启用生物识别 | 生物识别遮罩 LK-02 | 生物识别、Use password | 查看摘要、切 tab |
+| soft lock | 后台 ≥2 分钟且已启用生物识别 | 生物识别遮罩 LK-02 | 生物识别、Use password | 查看会话列表内容、切 tab |
 | request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
 | non-member | 无有效会员 | 附件/语音入口可见但禁用，点击只提示 “Members only” | 读、发文字、接收媒体 | 发媒体、打开升级页/选择器、开始录音 |
 | media uploading | 已选图片并点 Send | 图片气泡内进度 + Cancel | 取消 | 重复发送、伪装已发送 |
 | media upload failed | 上传失败 | “Upload failed” + Retry | Retry、取消 | 伪装成功 |
-| avatar uploading | 点 Save 上传头像 | 头像区 “Uploading…” + 按钮禁用 | 等待 | 重复提交、伪装已保存 |
-| avatar upload failed | 头像上传失败 | 错误说明 + Retry | Retry、取消 | 伪装成功 |
+| avatar uploading（上传批次） | 点 Save 上传头像 | 头像区 “Uploading…” + 按钮禁用 | 等待 | 重复提交、伪装已保存 |
+| avatar upload failed（上传批次） | 头像上传失败 | 错误说明 + Retry | Retry、取消 | 伪装成功 |
 | media downloading | 收到图片/语音，尚未下载 | 占位 + “Downloading…” / “Loading voice…” | 等待 | 查看/播放 |
 | media download failed | 下载或解码失败 | 失败说明 + Retry | Retry | 伪装成功 |
 | voice recording | 按住麦克风 | 录音条：时长、Release to send、Slide up to cancel；最长 1:00 | 松手发送、上滑取消 | 同时输入文字 |
@@ -85,7 +85,7 @@
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| ready | 已解锁，`conversations_list` 返回列表或缓存 | 会话按最近活动倒序；行 = 头像 + 昵称 + 最后消息摘要 + 时间 + 未读数；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
+| ready | 已解锁，`conversations_list` 返回列表或缓存 | 会话按最近活动倒序；行 = 头像 + 昵称 + 时间 + 未读数；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
 | loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定 | 打开行、重复拉取、发送 |
 | checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话 | 把检查提示当成新消息、展示推送内容 |
 | empty | 无会话行且无待处理请求 | “No conversations yet” + 唯一主操作 New chat | 新建、切 tab、锁定 | 显示假会话、隐藏的第二个主操作 |
@@ -93,7 +93,7 @@
 | error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡 + Retry + 错误编号；不把旧数据当成最新；离线时 Retry 禁用 | Retry（在线）、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
 | offline | 网络断开 | 顶部 Offline 条；保留已加载的缓存列表与请求计数 | 读缓存、打开会话、设置、锁定 | 发送、举报提交、删除服务端账号 |
 | unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标 | 打开会话、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
-| outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标；摘要仍显示已发文字 | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
+| outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标；不显示已发文字或投递/已读状态（Pending 保留） | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
 | incoming request | 收到陌生首条消息 | 不进入主列表；只在顶部 Message requests 入口与 Chats tab 计数中出现 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话 |
 
 > 原型中 Empty 控制展示纯空态（隐藏请求入口）；ready 下无会话行但有请求时，显示请求入口 + 空态。数字徽标封顶 99+ 与 tab 计数口径已确认（2026-12-08），见 7.1。
@@ -249,6 +249,8 @@ flowchart TD
 
 ### 4.7 头像与昵称
 
+> 2026-12-10 起，本期原型不出现上传、Change photo / Add photo、恢复默认；以下上传流程为上传批次回归时启用，本期只显示头像与昵称。
+
 ```mermaid
 flowchart TD
   S[ST-00 Settings] --> A[ST-01 Account]
@@ -260,13 +262,13 @@ flowchart TD
   A -->|Tap name → Save| N[保存；中继同步给联系人]
 ```
 
-- Account 身份卡：头像 + 昵称并排；头像是默认首字母或服务端图片，点头像或小号 Change photo / Add photo 进入修改；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
+- Account 身份卡：头像 + 昵称并排；本期只显示头像与昵称，不提供修改入口；上传批次回归后再提供 Change photo / Add photo；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
 - 地址独立成块：KL 前缀 + Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
-- 默认头像用昵称首字母；未设置不阻塞任何功能。
-- 修改头像 4 次点击 + 预览确认（Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
+- 默认头像用昵称首字素 + 地址确定性 8 色；无昵称用通用人形剪影；未设置不阻塞任何功能。
+- 修改头像 4 次点击 + 预览确认（上传批次：Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
 - 昵称与头像由中继明文存储（**2026-12-07 已确认**）：WS/HTTPS 传输加密，不做 E2E 与逐次签名；已接受联系人与消息请求方可见，联系人打开会话时拉取；账号页文案为 “Name and photo are shared with your contacts.”。
-- 头像由服务端存储（Cloudflare R2）：JPEG / PNG / WebP、≤2 MB、客户端上传前缩到 512×512；服务端可读，可下架违规内容。离线时昵称可编辑、联网后同步，头像上传禁用。
-- 头像走自有服务端，不引用外部图片 URL；原型用色块 + 首字母模拟上传结果。
+- 头像由服务端存储（Cloudflare R2）：JPEG / PNG / WebP、≤2 MB、客户端上传前缩到 512×512；服务端可读，可下架违规内容。离线时昵称可编辑、联网后同步，头像上传禁用（上传批次）。
+- 头像走自有服务端，不引用外部图片 URL；原型只显示确定性色块/剪影，不模拟上传结果。
 
 ### 4.8 审核演示模式
 
@@ -357,13 +359,13 @@ flowchart TD
 
 - 入口：首启完成后进入；解锁后回到锁定前的页面；底部 Chats tab；再次点击 Chats tab 回到本页。
 - 排序：已接受会话与发送方待接受会话按最近活动（最后消息或请求发送时间）倒序；收到或发出新消息后置顶。未接受的陌生请求不进入本列表。
-- 行构成：头像（服务端图片或昵称首字母色块）、昵称、最后消息摘要、时间、未读数；昵称旁可带 `Pending` 徽标。发送方最后一条文字摘要以 “You: ” 开头；媒体摘要为 “Photo” / “Voice message”；无消息为 “No messages yet”。
+- 行构成：头像（服务端图片或默认头像；无昵称用通用人形剪影）、昵称（无昵称用短地址）、时间、未读数；昵称旁可带 `Pending` 徽标。**不显示任何消息内容、片段或投递/已读状态**（`Pending` 请求徽标保留）：有未读时第二行固定 “New message”，无未读只显示时间（2026-12-10 确认）。
 - 未读：只出现在行内数字与 Chats tab 数字；打开会话清零；应用图标不显示数字角标。数字封顶 99+（**2026-12-08 已确认**）。
 - 消息请求入口：固定在列表上方，仅当待处理请求数 > 0 时显示；显示数量并进入 CH-01；过滤折叠的请求仍计入入口数量（**2026-12-08 已确认**）。
 - 待接受请求：发送方行显示 `Pending`，不提供取消；首条只允许文字；附件入口在会话内禁用。
 - 交互：行只点击进入；不做滑动、长按、行内更多菜单；不做下拉刷新（2026-12-10 Q7 例外：下拉仅重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架；本轮原型未实现该手势）、搜索、悬浮按钮；错误只提供 Retry。
 - 错误：`NETWORK` 可重试；`INTERNAL` 显示错误编号/引用；离线时 Retry 禁用，保留缓存。原型以 `NETWORK` 展示错误卡，`INTERNAL` 共用同一布局并显示编号。
-- 数据来源：`conversations_list` 提供未读数、最后消息摘要与 pending 状态；`requests_list` 提供请求计数（或由 `conversations_list` 一并返回，待契约确认）；`conversation_mark_read` 清零未读；`profile_get` 取昵称与头像。
+- 数据来源：`conversations_list` 提供未读数、最后活动时间与 pending 状态（列表不再需要内容摘要）；`requests_list` 提供请求计数（或由 `conversations_list` 一并返回，待契约确认）；`conversation_mark_read` 清零未读；`profile_get` 取昵称与头像。契约待决：`ConversationSummary` 的最后消息摘要字段与 `MessageRequest.preview` 是否保留，只记录、不改冻结契约。
 - 7 天过期：未处理请求 7 天后消失，入口计数减少；发送方可重新发起（受全局限流，CH-01/协议负责，CH-00 不展示过期行）。
 - 桌面端：同一列表单列，左侧栏导航；不改变行操作与层级。
 
@@ -390,7 +392,7 @@ flowchart TD
 | 拉黑 | 会话 | 4 点击 | |
 | 解除拉黑 | Chats | 4 点击 | 设置路径 |
 | 删除账号 | Chats | 6 点击 + 密码 | 默认只清本地；在线可选删服务端（+1） |
-| 修改头像 | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
+| 修改头像（暂缓，随上传批次） | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
 | 升级会员 | Settings | 3 点击 | 购买中/失败；iOS/Android/Web 分支 |
 | 恢复购买 | Chats | 3 点击 | iOS StoreKit / Android Play Billing / Web |
 | 管理订阅 | Chats | 3 点击 | 对应商店订阅页 / 网页 |
@@ -422,17 +424,17 @@ flowchart TD
 | P10 | 本地过滤范围 | 只过滤消息请求 |
 | P13 | 媒体契约 | v3 已冻结并已进契约：4 命令 + 2 事件；core/服务端未实现 |
 
-### 7.1 CH-00 已确认（2026-12-08）
+### 7.1 CH-00 已确认（2026-12-08；C1 于 2026-12-10 改定）
 
 | 编号 | 问题 | 结论（已确认） | 被否备选 / 说明 |
 |---|---|---|---|
-| C1 | 会话行是否显示最后一条消息的文本/媒体摘要？ | 显示；自己的消息加 “You: ” 前缀 | 统一改为 “New message” 等中性占位（未采用：避免为列表解密全部会话的隐私/性能取舍） |
+| C1 | 会话行是否显示最后一条消息的文本/媒体摘要？ | **不显示任何内容**：有未读固定 “New message”，无未读只显示时间（2026-12-10 改定） | 原「显示摘要」口径已废止：加密聊天不在列表暴露内容/片段 |
 | C2 | Chats tab 数字是否包含待处理消息请求？ | 包含未读会话 + 待处理请求；不含发送方 Pending | 只显示未读会话（未采用：请求只在入口内计数，可能降低可发现性） |
 | C3 | 待处理请求为 0 时是否仍显示 Message requests 入口？ | 隐藏 | 始终显示并给出空态（未采用：增加一个无内容入口） |
 | C4 | 本地过滤折叠的请求是否计入入口与 tab 数字？ | 计入 | 只计未折叠请求（未采用：会低估待处理请求） |
 | C5 | 未读数字封顶规则？ | 99+ | 点状未读或 9+（未采用：需与 iOS/Android 系统角标规范一致） |
 
-- 以上 5 项已定稿，原型行为保持与默认一致；不改变“未接受请求不进入主列表”“首条请求不可取消”“打开会话即清零未读”等已确认约束。
+- 以上 5 项已定稿（C1 于 2026-12-10 改为不显示任何消息内容），原型行为与默认一致；不改变“未接受请求不进入主列表”“首条请求不可取消”“打开会话即清零未读”等已确认约束。
 
 **其他产品口径**
 
