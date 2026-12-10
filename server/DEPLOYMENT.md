@@ -2,7 +2,8 @@
 
 > **状态：方案稿，未部署。** 本文只描述做法与验证顺序；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
-> 目录执行。域名在文中写作 `<domain>`、主机名写作 `api.<domain>`。
+> 目录执行。域名 `dessage.org`；生产 `keel-api.dessage.org`，预发
+> `keel-dev-api.dessage.org`（均一级子域，免费证书覆盖）。
 >
 > 与现状对齐：Worker `keel-server`，D1 绑定 `DB`（database_name `keel`，
 > `database_id` 仍是全零占位），DO 绑定 `MAILBOX`（class `Mailbox`，
@@ -12,21 +13,22 @@
 
 ## 1. 域名与 zone
 
-1. Cloudflare Dashboard → Add a site → 输入 `<domain>` → 选 Free 起步 → 记下分配的两条 NS。
+1. Cloudflare Dashboard → Add a site → 输入 `dessage.org` → 选 Free 起步 → 记下分配的两条 NS。
 2. 到域名注册商把 NS 改成这两条（删除原 NS；保留注册商默认 DNSSEC 状态，先不开 DNSSEC，
    避免迁移期 DS 不匹配）。
 3. **改 NS 之前**，先在 Cloudflare 里把现有 DNS 记录抄全（A/AAAA/CNAME/MX/TXT，
    尤其邮件 MX/SPF/DKIM）；NS 一切换，原 DNS 商即不再权威。
 4. 等待 zone 变为 Active（通常几分钟到 24h，注册商 NS TTL 最长 48h），
-   `dig NS <domain> +short` 应只剩 Cloudflare 的两条。
+   `dig NS dessage.org +short` 应只剩 Cloudflare 的两条。
 5. 子域规划：
-   - `api.<domain>` → Worker Custom Domain（消息服务端，HTTP + WSS）。
-   - `<domain>`（apex）→ 留给后续页面/落地页，本拍不接。
+   - `keel-api.dessage.org` → Worker Custom Domain（消息服务端，HTTP + WSS）。
+   - `dessage.org`（apex）→ 留给后续页面/落地页，本拍不接。
    - 不用 apex 接 Worker：apex 后续可能同时承载页面、邮件 MX 与跳转，绑定 Worker 后
-     冲突面大；`api` 子域可独立删除/迁移。
+     冲突面大；`keel-api` 子域可独立删除/迁移。
 
-> Universal SSL 覆盖 `<domain>` 与 `*.<domain>`（仅一级子域）。预发请用
-> `staging-api.<domain>`，**不要**用 `api.staging.<domain>`（二级子域不在免费证书内）。
+> Universal SSL 覆盖 `dessage.org` 与 `*.dessage.org`（仅一级子域）。预发请用
+> `keel-dev-api.dessage.org`，**不要**用 `api.keel.dessage.org` 这类二级子域
+> （不在免费证书内）。
 
 ## 2. Worker Custom Domain
 
@@ -35,7 +37,7 @@
 ```jsonc
 "workers_dev": false,
 "routes": [
-  { "pattern": "api.<domain>", "custom_domain": true }
+  { "pattern": "keel-api.dessage.org", "custom_domain": true }
 ]
 ```
 
@@ -46,7 +48,7 @@
 - zone 必须与 Worker 在同一个 Cloudflare 账号下。
 - **验证顺序**：先保留 `workers_dev: true` 并部署，确认
   `https://keel-server.<account>.workers.dev/v1/...` 可用 → 再启用 Custom Domain，
-  确认 `https://api.<domain>/...` 与 WS 握手都正常 → 最后改 `workers_dev: false`
+  确认 `https://keel-api.dessage.org/...` 与 WS 握手都正常 → 最后改 `workers_dev: false`
   再部署。回退只需改回 `true` 重新部署。
 
 ```bash
@@ -76,7 +78,7 @@ npx wrangler d1 create keel-staging
   "staging": {
     "name": "keel-server-staging",
     "routes": [
-      { "pattern": "staging-api.<domain>", "custom_domain": true }
+      { "pattern": "keel-dev-api.dessage.org", "custom_domain": true }
     ],
     "vars": {
       "DEV_MESSAGE_TTL_SECONDS": "604800",
@@ -131,11 +133,11 @@ npx wrangler deploy --env staging
   HSTS 从 `max-age=300` 起步，稳定 1–2 周后再提到 6 个月；`includeSubDomains` 与
   `preload` 暂不开（apex 与其他子域未定）。
 - 不要在这层加 CSP；若未来接 Web 客户端，CSP 的 `connect-src` 必须含
-  `https://api.<domain> wss://api.<domain>`，否则 WS 会被浏览器拦。
+  `https://keel-api.dessage.org wss://keel-api.dessage.org`，否则 WS 会被浏览器拦。
 
 ## 5. WebSocket
 
-- 客户端连 `wss://api.<domain>/v1/ws`，与 HTTP 同一 Custom Domain，**没有 Pages 中转**。
+- 客户端连 `wss://keel-api.dessage.org/v1/ws`，与 HTTP 同一 Custom Domain，**没有 Pages 中转**。
 - 握手只要求 `Upgrade: websocket`；**不带 Authorization**，token 在首帧 `auth` 帧里
   （Worker 只做升级前 IP 10/min 限流，超限 429 + `Retry-After`）。
 - DO binding 与 `new_sqlite_classes` 已就绪，hibernation WebSocket 不需要额外配置；
@@ -150,40 +152,47 @@ npx wrangler deploy --env staging
 
 ## 6. 客户端 base URL（构建期注入，不写死）
 
-统一只配 HTTP base（`https://api.<domain>`），WS 地址由 `https` → `wss` 推导，
+统一只配 HTTP base（`https://keel-api.dessage.org`），WS 地址由 `https` → `wss` 推导，
 不单独配置 `wss` 值。release 必须是 `https`；内核已强制远程只允许 https。
+两端变量名统一为 `KEEL_MESSAGING_BASE_URL`（构建期注入，不写死）。
 
-Android（`gradle.properties` 或 CI 注入，不在源码写死）：
+Android（`build-android.sh --profile` → Rust `option_env!` → `build.rs` 断言）：
 
-```properties
-KEEL_API_BASE_URL_DEBUG=http://127.0.0.1:8787
-KEEL_API_BASE_URL_STAGING=https://staging-api.<domain>
-KEEL_API_BASE_URL_RELEASE=https://api.<domain>
+- 构建入口 `client/android/scripts/build-android.sh --profile <debug|staging|release>`：
+  debug 不注入（Rust 回退 `http://127.0.0.1:8787`），staging 注入
+  `https://keel-dev-api.dessage.org`，release 注入 `https://keel-api.dessage.org`；
+  脚本对非 debug profile 断言必须 `https://`。
+- `client/android/src-tauri/src/core.rs` 用 `option_env!("KEEL_MESSAGING_BASE_URL")`
+  编译期读取；`client/android/src-tauri/build.rs` 在 release 构建再次断言 `https://`，
+  不满足直接编译失败；运行时缺失/非法则 messaging 失败关闭。
+
+```bash
+bash client/android/scripts/build-android.sh --profile staging --target aarch64
+bash client/android/scripts/build-android.sh --profile release --target aarch64
 ```
 
-本地联调统一用 `adb reverse tcp:8787 tcp:8787`，真机与模拟器相同，客户端访问
-`http://127.0.0.1:8787`。不要用 `10.0.2.2`：内核的 `http_base_url` 只放行回环
-（localhost/127.*/[::1]），`10.0.2.2` 会被拒绝。
+本地 debug 联调统一 `adb reverse tcp:8787 tcp:8787`，真机与模拟器相同，不设变量
+即走默认 `http://127.0.0.1:8787`。不要用 `10.0.2.2`：内核 `http_base_url` 只放行
+回环（localhost/127.*/[::1]），`10.0.2.2` 会被拒绝。
 
-`build.gradle.kts` 里按 flavor 读取 property 并生成
-`buildConfigField("String", "KEEL_API_BASE_URL", "\"…\"")`；release 构建加断言：
-URL 必须以 `https://` 开头且主机为 `api.<domain>`。
+iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 Bundle 读取）：
 
-iOS（三个 `.xcconfig`：Debug / Staging / Release）：
-
-```
-// xcconfig 里 // 是注释，用 $() 拆开
-KEEL_API_BASE_URL = https:/$()/api.<domain>
-```
-
-`Info.plist` 增加 `KEELAPIBaseURL = $(KEEL_API_BASE_URL)`，代码从 Bundle 读取；
-Release 配置在构建脚本里断言 scheme 为 `https`。ATS 不放开任意明文，仅保留
-`https` 远程。
+- 基址来自入库的 `client/ios/src-tauri/ios-config/{Debug,Staging,Release}.xcconfig`：
+  Debug 显式 `http://127.0.0.1:8787`（空赋值会在 xcodebuild 解析中消失，必须显式写），
+  Staging `https://keel-dev-api.dessage.org`，Release `https://keel-api.dessage.org`。
+- `client/ios/src-tauri/Info.ios.plist` 入库，含
+  `KeelMessagingBaseURL = $(KEEL_MESSAGING_BASE_URL)`；壳
+  `client/ios/src-tauri/src/messaging.rs` 从 Bundle 读该 key。
+- Xcode pre-build phase「Assert Messaging Base URL」在 Rust 编译前断言：非 Debug
+  配置必须 `https://`，否则构建失败。
+- Debug 本地仍走回环（模拟器共享宿主回环），配合服务端默认 8787 即可联调。
+- 不要再引入 stamp 脚本或手改 `Info.plist` 写死地址；ATS 不放开任意明文，仅保留
+  `https` 远程。
 
 ## 7. 风险与回滚
 
 - **NS 迁移前 24–48h**：把现有 A/CNAME/MX 的 TTL 降到 300s；抄全记录到 CF。
-- **迁移窗口**：选低峰；NS 切换后先只验证 `api.<domain>`，apex 保持原样或先不加记录。
+- **迁移窗口**：选低峰；NS 切换后先只验证 `keel-api.dessage.org`，apex 保持原样或先不加记录。
 - **zone active 前**：CF 不权威，Custom Domain 可能签不出证书；等 Active 再部署绑定。
 - **回滚 NS**：在注册商改回原 NS 即回滚，但注册商侧 NS 生效通常 24–48h，不是即时；
   期间解析可能抖动，因此迁移前不要删旧 DNS 商的记录配置。
@@ -200,8 +209,9 @@ Release 配置在构建脚本里断言 scheme 为 `https`。ATS 不放开任意�
 
 1. 域名与注册商（在哪注册、当前 NS 是否已在 Cloudflare）。
 2. Cloudflare 账号登录方式与套餐（Free / Workers Paid），以及是否接受正式放量前升级 Paid。
-3. `api` 子域是否最终名；apex 是否本拍不接。
-4. 是否现在就要 staging（`staging-api.<domain>` + 独立 D1/Worker）。
+3. 主机名已定案：生产 `keel-api.dessage.org`、预发 `keel-dev-api.dessage.org`，
+   apex `dessage.org` 本拍不接。
+4. 是否现在就要 staging（`keel-dev-api.dessage.org` + 独立 D1/Worker）。
 5. 是否开启 HSTS（建议从 300s 起步）与是否现在开 `includeSubDomains`（建议暂不）。
 6. `REFRESH_SEAL_KEY` 的生产/预发生成与保管方式（建议 `openssl rand -base64 32`，
    只进 `wrangler secret`，不入库不入仓）。
@@ -213,8 +223,8 @@ Release 配置在构建脚本里断言 scheme 为 `https`。ATS 不放开任意�
 2. `wrangler d1 create` ×2，`database_id` 已替换，`migrations apply` 成功。
 3. `wrangler secret put REFRESH_SEAL_KEY`（两环境）。
 4. `wrangler deploy`（先带 workers.dev）→ workers.dev 冒烟。
-5. 启用 Custom Domain → `https://api.<domain>/v1/unknown` 返回 404 统一错误体，
+5. 启用 Custom Domain → `https://keel-api.dessage.org/v1/unknown` 返回 404 统一错误体，
    `X-Request-Id` 存在；WS 握手 101 后 5s 4408（未发 auth 时）。
-6. `curl` 检查 HSTS/安全头；证书链正常（`openssl s_client -connect api.<domain>:443`）。
+6. `curl` 检查 HSTS/安全头；证书链正常（`openssl s_client -connect keel-api.dessage.org:443`）。
 7. 关 `workers_dev` 再部署；复测 5。
 8. 客户端 staging/release 构建指向对应 base，跑一次真实登录 + 收发 + resume。
