@@ -188,6 +188,7 @@
   .badge.signal{border-color:var(--signal);color:var(--signal)}
   .badge.brass{border-color:var(--brass);color:var(--brass);background:var(--brass-dim)}
   .badge.pending{border-color:var(--muted-2);color:var(--muted)}
+  .badge.expired{border-color:var(--line-strong);color:var(--muted);background:var(--card-2)}
   .unread{min-width:18px;height:18px;border-radius:999px;background:var(--signal);color:var(--navy);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px}
   .request-banner{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--signal-dim)}
   .request-banner:hover{filter:brightness(1.05)}
@@ -219,6 +220,10 @@
   .msg.me{align-self:flex-end;background:var(--signal-dim);border:1px solid var(--line);border-bottom-right-radius:5px}
   .msg .body{white-space:pre-wrap;word-break:break-word}
   .msg .foot{display:flex;align-items:center;gap:6px;justify-content:flex-end;margin-top:4px;font-size:9px;color:var(--muted)}
+  .msg .foot .msg-status{color:var(--muted)}
+  .msg .foot .msg-status.failed{color:#f4a3a3}
+  .msg .foot .msg-status.expired{color:var(--muted)}
+  .msg-retry{display:block;margin:5px 0 0 auto;font-size:11px;color:var(--signal)}
   .composer{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--navy)}
   .composer input{flex:1;padding:11px 13px;border-radius:999px}
   .composer .send{width:38px;height:38px;border-radius:999px;background:var(--signal);color:var(--navy);font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
@@ -379,6 +384,8 @@
         <button class="ctrl" data-action="ctrl-chats-empty"><span>Empty</span></button>
         <button class="ctrl" data-action="ctrl-chats-loading"><span>Loading</span></button>
         <button class="ctrl" data-action="ctrl-chats-error"><span>Error</span></button>
+        <button class="ctrl" data-action="ctrl-request-expired"><span>Request expired</span></button>
+        <button class="ctrl" data-action="ctrl-message-statuses"><span>Message statuses</span></button>
       </div>
     </div>
 
@@ -748,6 +755,27 @@
   function displayNameFor(name, addr){
     const nm = (name || "").trim();
     return nm || shortAddr(addr);
+  }
+  function lastMessageStatus(c){
+    const msgs = c.messages || [];
+    const last = msgs[msgs.length - 1];
+    return last ? last.status : "";
+  }
+  function isRequestExpired(c){
+    return c.relation === "requested" && lastMessageStatus(c) === "expired";
+  }
+  function statusLabel(status){
+    switch(status){
+      case "sending": return "Sending…";
+      case "sent": return "Sent";
+      case "delivered": return "Delivered";
+      case "failed": return "Not delivered";
+      case "expired": return "Expired";
+      default: return status || "";
+    }
+  }
+  function deliveryStatusLabel(status){
+    return (status === "sent" || status === "delivered" || status === "expired") ? statusLabel(status) : "";
   }
   function avatarHTML(name, addr, sizeClass){
     const nm = (name || "").trim();
@@ -1146,15 +1174,18 @@
         const count = c.unread || 0;
         const summary = count ? "New message" : "";
         const name = displayNameFor(c.name, c.addr);
+        const expired = isRequestExpired(c);
+        const pending = c.relation === "requested";
+        const requestState = expired ? "Request expired" : (pending ? "Pending" : "");
         const label = name +
-          (c.pending ? ", request pending" : "") +
+          (requestState ? ", " + requestState : "") +
           (count ? ", " + count + " unread" : "") +
           (summary ? ", " + summary : "") +
           ", " + c.time;
         return '<button class="convo' + (count ? " unread-row" : "") + '" data-action="open-chat" data-id="' + c.id + '" aria-label="' + esc(label) + '">' +
           avatarHTML(c.name, c.addr) +
           '<span class="grow"><span class="name"><span class="name-text">' + esc(name) + '</span>' +
-            (c.pending ? '<span class="badge pending">Pending</span>' : '') +
+            (expired ? '<span class="badge expired">Request expired</span>' : (pending ? '<span class="badge pending">Pending</span>' : '')) +
           '</span><span class="preview">' + esc(summary) + '</span></span>' +
           '<span class="meta"><span class="tiny">' + esc(c.time) + '</span>' +
             (count ? '<span class="unread">' + capCount(count) + '</span>' : '') +
@@ -1222,7 +1253,7 @@
     return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
       '<div class="photo-thumb' + (m.status === "loading" ? " loading" : "") + '"' + (openable ? ' data-action="open-image" data-id="' + m.id + '"' : "") + '>' +
         photoHTML() + overlay + '</div>' +
-      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine ? '<span>' + esc(m.status) + '</span>' : '') + '</div></div>';
+      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine && deliveryStatusLabel(m.status) ? '<span class="msg-status' + (m.status === "expired" ? " expired" : "") + '">' + esc(deliveryStatusLabel(m.status)) + '</span>' : '') + '</div></div>';
   }
 
   function voiceBubble(m, mine){
@@ -1249,7 +1280,7 @@
       '</div>' +
       '<div class="voice-track"><i style="width:' + pct + '%"></i></div>' +
       (status ? '<div class="voice-status">' + status + '</div>' : '') +
-      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine ? '<span>' + esc(m.status) + '</span>' : '') + '</div></div>';
+      '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine && deliveryStatusLabel(m.status) ? '<span class="msg-status' + (m.status === "expired" ? " expired" : "") + '">' + esc(deliveryStatusLabel(m.status)) + '</span>' : '') + '</div></div>';
   }
 
   function chatHTML(){
@@ -1260,11 +1291,16 @@
       const mine = m.from === "me";
       if(m.media === "image") return imageBubble(m, mine);
       if(m.media === "voice") return voiceBubble(m, mine);
+      const st = m.status || "";
+      const statusCls = st === "failed" ? " failed" : st === "expired" ? " expired" : "";
+      const retry = mine && st === "failed"
+        ? '<button class="ghost msg-retry" data-action="msg-retry" data-id="' + m.id + '">Retry</button>'
+        : "";
       return '<div class="msg ' + (mine ? "me" : "them") + '" data-msg-id="' + m.id + '">' +
         '<div class="body">' + esc(m.text) + '</div>' +
         '<div class="foot"><span>' + esc(m.time) + '</span>' +
-          (mine ? '<span>' + esc(m.status) + '</span>' : '') +
-        '</div></div>';
+          (mine ? '<span class="msg-status' + statusCls + '">' + esc(statusLabel(st)) + '</span>' : '') +
+        '</div>' + retry + '</div>';
     }).join("");
 
     const notice = pending
@@ -2438,6 +2474,32 @@
       case "ctrl-chats-error":
         if(checkTimer){ clearTimeout(checkTimer); checkTimer = null; }
         S.chatsChecking = false; S.chatsState = "error"; S.view = "chats"; render(); closeSidebar(); break;
+      case "ctrl-request-expired": {
+        const bob = S.conversations.find(function(c){ return c.id === "c-bob"; });
+        if(bob){
+          const last = bob.messages[bob.messages.length - 1];
+          if(last) last.status = last.status === "expired" ? "sent" : "expired";
+        }
+        S.view = "chats"; S.chatsState = "ready"; S.activeId = null; render(); closeSidebar();
+        break;
+      }
+      case "ctrl-message-statuses": {
+        const alice = S.conversations.find(function(c){ return c.id === "c-alice"; });
+        if(alice){
+          const t = nowTime();
+          ["sending","sent","delivered","failed","expired"].forEach(function(st){
+            alice.messages.push({
+              id: "m-demo-" + st + "-" + Date.now(),
+              from: "me", text: "Status demo: " + statusLabel(st), time: t, status: st
+            });
+          });
+          alice.lastAt = ++activitySeq; alice.time = t;
+          S.activeId = alice.id;
+          S.view = "chat";
+        }
+        render(); closeSidebar();
+        break;
+      }
       case "chats-retry":
         if(!S.online){ toast("Offline — reconnect to retry"); break; }
         S.chatsState = "loading";
@@ -2795,6 +2857,17 @@
         break;
       }
       case "image-retry": retryImage(el.getAttribute("data-id")); break;
+      case "msg-retry": {
+        const id = el.getAttribute("data-id");
+        const mm = findMessage(id);
+        if(!mm || mm.status !== "failed") return;
+        mm.status = "sending"; render();
+        setTimeout(function(){
+          const again = findMessage(id);
+          if(again && again.status === "sending"){ again.status = "sent"; render(); }
+        }, 900);
+        break;
+      }
       case "open-image":
         S.imageView = el.getAttribute("data-id");
         S.modal = "image-view";
