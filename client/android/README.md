@@ -7,6 +7,20 @@
 - 校验：`npm run check`（targetSdk、minSdk、release cleartext、备份开关、16 KB ELF 对齐、zipalign）
 - 静态校验：`bash scripts/check-android.sh --static`（不依赖 APK，CI 使用；APK 对齐与 zipalign 会显式跳过）
 
+## 构建 profile（messaging 基址）
+
+生产与预发地址在编译期注入 Rust（`option_env!("KEEL_MESSAGING_BASE_URL")`）。Tauri 先编 Rust 再打包，gradle flavor 无法向 `option_env!` 提供值，因此由脚本设置环境变量后调用构建：
+
+| profile | 命令 | messaging 基址 | 用途 |
+| --- | --- | --- | --- |
+| debug | `bash scripts/build-android.sh --profile debug` | 不注入；Rust 回退 `http://127.0.0.1:8787` | 本地联调，真机先 `adb reverse tcp:8787 tcp:8787` |
+| staging | `bash scripts/build-android.sh --profile staging` | `https://keel-dev-api.dessage.org` | 预发，release 构建 |
+| release | `bash scripts/build-android.sh --profile release` | `https://keel-api.dessage.org` | 生产，release 构建 |
+
+- 其余参数原样透传给 `tauri android build`：`bash scripts/build-android.sh --profile release --target aarch64`。
+- staging/release 只接受 `https://` 基址：脚本先拒绝 `http://`，`src-tauri/build.rs` 在 release profile 下再断言一次。
+- 域名常量只在脚本里维护，Rust 不写死地址。
+
 ## 支持面
 
 - Android 11（API 30）及以上、GMS 设备；minSdk 30。Android 8–10（API 26–29）不再支持，新包无法安装。
