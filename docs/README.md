@@ -6,7 +6,7 @@
 
 | 目录 | 负责内容 | 文档 |
 |---|---|---|
-| [`product/`](product/) | 产品定位、需求、边界、讨论纪要 | [需求](product/requirements.md)、[讨论纪要](product/discussion.md)、[头像显示与默认头像](product/avatar-and-profile.md) |
+| [`product/`](product/) | 产品定位、需求、边界、讨论纪要 | [需求](product/requirements.md)、[讨论纪要](product/discussion.md)、[头像显示与默认头像（2026-12-10 已确认）](product/avatar-and-profile.md) |
 | [`tech/`](tech/) | 工程架构、协议、实现计划与专题设计 | [架构](tech/architecture.md)、[技术要求](tech/requirements.md)、[协议评审备忘](tech/protocol-review.md)、[消息 MVP 计划](tech/messaging-mvp-plan.md)、[B1 生物识别内核](tech/b1-biometric-kernel.md)、[权限中心提案](tech/permission-center-proposal.md)、[Phase 4 验收矩阵](tech/phase4-matrix.md)、[内核接入计划](tech/kernel-integration-plan.md)、[密钥存储方案](tech/key-storage-options.md) |
 | [`contract/`](contract/) | IPC 契约、HTTP/消息契约与测试向量 | [消息 MVP 契约（S0a + S0b 冻结，2026-12-09）](contract/messaging-v1-draft.md)、[IPC 矩阵](contract/ipc-matrix.md)、[媒体契约 v3（已冻结）](contract/media-v3-draft.md)、[契约命令表（原 v3 草案，已随 S0a 对齐 v4，2026-12-09）](contract/v3-draft.md)、[测试向量](contract/vectors/) |
 | [`design/`](design/) | 交互基线、操作原型、品牌 | [交互设计](design/ui.md)、[操作原型](design/prototype.md)、[品牌](design/brand.md) |
