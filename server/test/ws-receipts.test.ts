@@ -17,11 +17,15 @@ import {
 import worker from "../src/index";
 import {
   BASE,
+  authenticate,
   b64url,
+  connectWs,
   login,
   post,
   sendMessage,
+  sleep,
   type Account,
+  type WsClient,
 } from "./ws-helpers";
 
 beforeAll(async () => {
@@ -299,5 +303,244 @@ describe("TTL receipts", () => {
 
     const { body } = await status(a.accessToken, [second.id]);
     expect(body.statuses).toEqual([{ id: second.id, status: "delivered" }]);
+  });
+});
+
+function receiptFrames(client: WsClient, messageId: string) {
+  return client.messages.filter(
+    (frame) => frame.type === "receipt" && frame.data.messageId === messageId,
+  );
+}
+
+async function waitForReceipt(
+  client: WsClient,
+  messageId: string,
+  timeoutMs = 2_000,
+): Promise<WsClient["messages"][number]> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const found = receiptFrames(client, messageId);
+    if (found.length > 0) return found[0];
+    await sleep(10);
+  }
+  throw new Error(
+    `timed out waiting for receipt ${messageId}; got ${client.messages
+      .map((frame) => frame.type)
+      .join(",")}`,
+  );
+}
+
+async function runScheduled(): Promise<void> {
+  await worker.scheduled!({} as ScheduledController, env, {} as ExecutionContext);
+}
+
+describe("expired receipt push", () => {
+  it("pushes expired to the sender from scheduled(), exactly once", async () => {
+    const { a, b } = await acceptedPair(0x83, 0x84);
+    const message = await sendMessage(a, b.address);
+    await env.DB.prepare(
+      "UPDATE messages SET expire_at = ? WHERE sender = ? AND id = ?",
+    )
+      .bind(Date.now() - 1_000, a.address, message.id)
+      .run();
+
+    const client = await connectWs("203.0.113.230");
+    try {
+      await authenticate(client, a.accessToken);
+
+      await runScheduled();
+      const frame = await waitForReceipt(client, message.id);
+      expect(frame.data).toEqual({
+        messageId: message.id,
+        status: "expired",
+      });
+      await sleep(100);
+      expect(receiptFrames(client, message.id)).toHaveLength(1);
+
+      // 第二轮 Cron：消息行已删、账本已是终态，不重复推。
+      await runScheduled();
+      await sleep(150);
+      expect(receiptFrames(client, message.id)).toHaveLength(1);
+
+      const { body } = await status(a.accessToken, [message.id]);
+      expect(body.statuses).toEqual([
+        { id: message.id, status: "expired" },
+      ]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("pushes expired for a pending request swept by scheduled()", async () => {
+    const a = await login(0x85);
+    const b = await login(0x86);
+    const pending = await sendMessage(a, b.address);
+    // 消息 TTL 仍是 7 天，只有请求过期——覆盖 expiredRequestsReceiptsStatement 的 Cron 路径。
+    await env.DB.prepare(
+      "UPDATE requests SET expires_at = ? WHERE from_address = ? AND to_address = ?",
+    )
+      .bind(Date.now() - 1_000, a.address, b.address)
+      .run();
+
+    const client = await connectWs("203.0.113.235");
+    try {
+      await authenticate(client, a.accessToken);
+
+      await runScheduled();
+      const frame = await waitForReceipt(client, pending.id);
+      expect(frame.data).toEqual({
+        messageId: pending.id,
+        status: "expired",
+      });
+      await sleep(100);
+      expect(receiptFrames(client, pending.id)).toHaveLength(1);
+
+      const { body } = await status(a.accessToken, [pending.id]);
+      expect(body.statuses).toEqual([
+        { id: pending.id, status: "expired" },
+      ]);
+
+      // 请求行与消息行已在同轮删除；第二轮不重复推。
+      await runScheduled();
+      await sleep(150);
+      expect(receiptFrames(client, pending.id)).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("pushes expired when a pending request expires lazily", async () => {
+    const a = await login(0x88);
+    const b = await login(0x89);
+    const pending = await sendMessage(a, b.address);
+    await env.DB.prepare(
+      "UPDATE requests SET expires_at = ? WHERE from_address = ? AND to_address = ?",
+    )
+      .bind(Date.now() - 1_000, a.address, b.address)
+      .run();
+
+    const client = await connectWs("203.0.113.231");
+    try {
+      await authenticate(client, a.accessToken);
+
+      // reject 读到已过期请求 → expireRequest 后 404。
+      const rejected = await post(
+        `/v1/requests/${a.address}/reject`,
+        {},
+        b.accessToken,
+      );
+      expect(rejected.status).toBe(404);
+
+      const frame = await waitForReceipt(client, pending.id);
+      expect(frame.data).toEqual({
+        messageId: pending.id,
+        status: "expired",
+      });
+
+      const { body } = await status(a.accessToken, [pending.id]);
+      expect(body.statuses).toEqual([
+        { id: pending.id, status: "expired" },
+      ]);
+
+      const gone = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM messages WHERE sender = ? AND id = ?",
+      )
+        .bind(a.address, pending.id)
+        .first<{ count: number }>();
+      expect(gone?.count).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("groups expired pushes by sender, one frame per message", async () => {
+    const a = await login(0x8c);
+    const b = await login(0x8d);
+    const c = await login(0x8e);
+
+    const aFirst = await sendMessage(a, b.address);
+    expect(
+      (await post(`/v1/requests/${a.address}/accept`, {}, b.accessToken)).status,
+    ).toBe(200);
+    const cFirst = await sendMessage(c, b.address);
+    expect(
+      (await post(`/v1/requests/${c.address}/accept`, {}, b.accessToken)).status,
+    ).toBe(200);
+    // 首条消息 accept 时已写 delivered 终态：过期也只删行，不推 expired。
+    const aSecond = await sendMessage(a, b.address);
+    const cSecond = await sendMessage(c, b.address);
+
+    const now = Date.now();
+    const expired: Array<[Account, { id: string }]> = [
+      [a, aFirst],
+      [a, aSecond],
+      [c, cFirst],
+      [c, cSecond],
+    ];
+    await env.DB.batch(
+      expired.map(([account, message]) =>
+        env.DB.prepare(
+          "UPDATE messages SET expire_at = ? WHERE sender = ? AND id = ?",
+        ).bind(now - 1_000, account.address, message.id),
+      ),
+    );
+
+    const aClient = await connectWs("203.0.113.232");
+    const cClient = await connectWs("203.0.113.233");
+    try {
+      await authenticate(aClient, a.accessToken);
+      await authenticate(cClient, c.accessToken);
+
+      await runScheduled();
+      await waitForReceipt(aClient, aSecond.id);
+      await waitForReceipt(cClient, cSecond.id);
+      await sleep(100);
+
+      // 每个发送方只收到自己的消息，条数一一对应（首条已 delivered，不推）。
+      expect(
+        aClient.messages
+          .filter((frame) => frame.type === "receipt")
+          .map((frame) => frame.data.messageId),
+      ).toEqual([aSecond.id]);
+      expect(
+        cClient.messages
+          .filter((frame) => frame.type === "receipt")
+          .map((frame) => frame.data.messageId),
+      ).toEqual([cSecond.id]);
+    } finally {
+      aClient.close();
+      cClient.close();
+    }
+  });
+
+  it("does not push or overwrite expired when a terminal status exists", async () => {
+    const { a, b } = await acceptedPair(0x8f, 0x90);
+    const second = await sendMessage(a, b.address);
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+         VALUES (?, ?, 'delivered', ?, ?)`,
+      ).bind(a.address, second.id, now, now + RECEIPT_RETAIN_MS),
+      env.DB.prepare(
+        "UPDATE messages SET expire_at = ? WHERE sender = ? AND id = ?",
+      ).bind(now - 1_000, a.address, second.id),
+    ]);
+
+    const client = await connectWs("203.0.113.234");
+    try {
+      await authenticate(client, a.accessToken);
+
+      await runScheduled();
+      await sleep(200);
+      expect(receiptFrames(client, second.id)).toHaveLength(0);
+
+      const { body } = await status(a.accessToken, [second.id]);
+      expect(body.statuses).toEqual([
+        { id: second.id, status: "delivered" },
+      ]);
+    } finally {
+      client.close();
+    }
   });
 });

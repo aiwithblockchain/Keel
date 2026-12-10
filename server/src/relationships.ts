@@ -20,6 +20,7 @@ import { jsonResponse } from "./http";
 import { pushReceiptChange, pushRelationChange, pushRequestChange } from "./push";
 import {
   expiredPendingPairReceiptsStatement,
+  expiredReceiptStatement,
   receiptStatement,
 } from "./receipts";
 
@@ -69,11 +70,11 @@ async function activeBlock(
   return row ?? null;
 }
 
-/** 过期请求：删除请求行与其消息（读时惰性），删前先写 `expired` 回执。 */
+/** 过期请求：删除请求行与其消息（读时惰性），删前先写 `expired` 回执并推给发送方。 */
 async function expireRequest(env: Env, row: RequestRow): Promise<void> {
   const now = Date.now();
-  await env.DB.batch([
-    receiptStatement(env, row.from_address, row.message_id, "expired", now),
+  const results = await env.DB.batch([
+    expiredReceiptStatement(env, row.from_address, row.message_id, now),
     env.DB.prepare("DELETE FROM messages WHERE sender = ? AND id = ?").bind(
       row.from_address,
       row.message_id,
@@ -82,6 +83,10 @@ async function expireRequest(env: Env, row: RequestRow): Promise<void> {
       "DELETE FROM requests WHERE from_address = ? AND to_address = ?",
     ).bind(row.from_address, row.to_address),
   ]);
+  // 只有本次真正写入 expired（此前无终态）才推；已 delivered/undelivered 不覆盖也不推。
+  if ((results[0]?.results.length ?? 0) > 0) {
+    await pushReceiptChange(env, row.from_address, row.message_id, "expired");
+  }
 }
 
 export interface SendGate {

@@ -101,4 +101,36 @@ export async function pushReceiptChange(
   }
 }
 
+/**
+ * 批量发送方回执：按 sender 分组，每个地址一次 RPC（best-effort）。
+ * 逐条投递、到达顺序不保证；客户端按 messageId 幂等。
+ */
+export async function pushReceiptBatch(
+  env: Env,
+  entries: ReadonlyArray<{ sender: string; id: string; status: DeliveryStatus }>,
+): Promise<void> {
+  const bySender = new Map<
+    string,
+    Array<{ id: string; status: DeliveryStatus }>
+  >();
+  for (const entry of entries) {
+    const list = bySender.get(entry.sender);
+    if (list === undefined) {
+      bySender.set(entry.sender, [{ id: entry.id, status: entry.status }]);
+    } else {
+      list.push({ id: entry.id, status: entry.status });
+    }
+  }
+  await Promise.all(
+    [...bySender].map(async ([sender, receipts]) => {
+      try {
+        const stub = env.MAILBOX.get(env.MAILBOX.idFromName(sender));
+        await stub.pushReceipts(sender, receipts);
+      } catch {
+        // best-effort：单地址失败不影响其他地址与后续删除。
+      }
+    }),
+  );
+}
+
 export type MailboxNamespace = DurableObjectNamespace<Mailbox>;

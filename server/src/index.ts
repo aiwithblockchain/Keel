@@ -28,6 +28,7 @@ import {
   upgradeRequired,
 } from "./errors";
 import { handleSendMessage } from "./messages";
+import { pushReceiptBatch } from "./push";
 import { clientIp, enforceRateLimit } from "./ratelimit";
 import {
   expiredMessagesReceiptsStatement,
@@ -251,10 +252,24 @@ export default {
       .run();
 
     // 回执先于删行：过期未处理请求/消息在删除前落 `expired` 终态（幂等，已终态不覆盖）。
-    await env.DB.batch([
+    // RETURNING 只回本次真正插入的行，据此向发送方 best-effort 推 `receipt{expired}`。
+    const receiptResults = await env.DB.batch([
       expiredRequestsReceiptsStatement(env, now),
       expiredMessagesReceiptsStatement(env, now),
     ]);
+    const expiredEntries: Array<{ sender: string; id: string }> = [];
+    for (const result of receiptResults) {
+      for (const row of result.results) {
+        const { sender, id } = row as { sender?: unknown; id?: unknown };
+        if (typeof sender === "string" && typeof id === "string") {
+          expiredEntries.push({ sender, id });
+        }
+      }
+    }
+    await pushReceiptBatch(
+      env,
+      expiredEntries.map((entry) => ({ ...entry, status: "expired" as const })),
+    );
 
     // 账本保留期（≥7 天）结束后回收；仍存在消息行的 `(sender,id)` 先保留，
     // 避免与同界的 TTL 删除同轮命中时把 delivered 删掉或翻转成 expired。

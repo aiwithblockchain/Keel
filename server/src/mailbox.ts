@@ -199,6 +199,32 @@ export class Mailbox extends DurableObject<Env> {
   }
 
   /**
+   * 发送方回执批量（同一地址一次 RPC；逐条投递，到达顺序不保证，客户端按
+   * messageId 幂等）。单条失败不影响其余。
+   */
+  async pushReceipts(
+    address: string,
+    receipts: ReadonlyArray<{
+      id: string;
+      status: "delivered" | "undelivered" | "expired";
+    }>,
+  ): Promise<void> {
+    let hub: DurableObjectStub<Mailbox>;
+    try {
+      hub = this.hubStub();
+    } catch {
+      return;
+    }
+    for (const receipt of receipts) {
+      try {
+        await hub.deliverReceipt(address, receipt.id, receipt.status);
+      } catch {
+        // best-effort。
+      }
+    }
+  }
+
+  /**
    * 新登录：记下「该时刻之前签发的 access token 已失效」，并关闭该地址全部
    * 已鉴权连接（4409，不发 error 帧）。
    *

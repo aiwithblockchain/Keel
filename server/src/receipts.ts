@@ -67,7 +67,26 @@ export function deliveredReceiptsStatement(
 }
 
 /**
+ * 单条 `expired` 回执（惰性过期路径），带 `RETURNING`：只有本次真正插入
+ * （此前无任何终态）时才返回行，调用方据此决定是否向发送方推 `receipt`。
+ */
+export function expiredReceiptStatement(
+  env: Env,
+  sender: string,
+  id: string,
+  now: number,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+     VALUES (?, ?, 'expired', ?, ?)
+     ON CONFLICT(sender, id) DO NOTHING
+     RETURNING sender, id`,
+  ).bind(sender, id, now, now + RECEIPT_RETAIN_MS);
+}
+
+/**
  * TTL：删除过期消息前，把未终态的消息写成 expired（同批/紧邻执行，DO NOTHING 保序）。
+ * `RETURNING` 只回本次真正插入的行，供 Cron 批量推送 `expired` 用。
  */
 export function expiredMessagesReceiptsStatement(
   env: Env,
@@ -77,11 +96,12 @@ export function expiredMessagesReceiptsStatement(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
      SELECT sender, id, 'expired', ?, ?
        FROM messages WHERE expire_at <= ?
-     ON CONFLICT(sender, id) DO NOTHING`,
+     ON CONFLICT(sender, id) DO NOTHING
+     RETURNING sender, id`,
   ).bind(now, now + RECEIPT_RETAIN_MS, now);
 }
 
-/** 过期未处理请求：删消息前同样写 expired。 */
+/** 过期未处理请求：删消息前同样写 expired（`RETURNING` 同前）。 */
 export function expiredRequestsReceiptsStatement(
   env: Env,
   now: number,
@@ -95,7 +115,8 @@ export function expiredRequestsReceiptsStatement(
         AND r.to_address = m.recipient
         AND r.message_id = m.id
       WHERE r.state = 'requested' AND r.expires_at <= ?
-     ON CONFLICT(sender, id) DO NOTHING`,
+     ON CONFLICT(sender, id) DO NOTHING
+     RETURNING sender, id`,
   ).bind(now, now + RECEIPT_RETAIN_MS, now);
 }
 
