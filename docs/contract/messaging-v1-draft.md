@@ -183,7 +183,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 |---|---|---|
 | `network_enable` | `{}` | `{ enabled: boolean }`（未解锁/引导态返回 `enabled:false` 且门保持关闭；keystore 读取/解析或存储故障返回 `INTERNAL`，文件超限返回 `INVALID_INPUT`） |
 | `session_status` | `{}` | `SessionStatus`（含地址、登录态、token 过期时间，不含 token） |
-| `session_login` | `{ challengeId, signature }` | `SessionStatus` |
+| `session_login` | `{}` | `SessionStatus` |
 | `session_logout` | `{}` | `{ loggedOut: boolean }` |
 | `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` |
 | `message_list` | `{ address, beforeSeq?, limit }` | `{ messages: Message[], hasMore }` |
@@ -203,6 +203,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。
+- `session_login` 无入参：core 在内部依次完成 `POST /v1/auth/challenge → 本地签名 → POST /v1/auth/verify`；challenge 与签名不跨 IPC，UI/壳 不得构造或传递 challenge id、签名或密钥。
 
 ### 6.1 `clientId` 与消息 `id`
 

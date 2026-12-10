@@ -52,10 +52,8 @@ export interface SessionStatus {
   refreshExpiresAt?: number;
 }
 
-export interface SessionLoginRequest {
-  challengeId: string;
-  signature: string;
-}
+/** `session_login` takes no IPC parameters: core requests the challenge and signs it locally, so challenge id and signature never cross the IPC boundary. */
+export type SessionLoginRequest = Record<string, never>;
 
 export interface SessionLogoutResponse {
   loggedOut: boolean;

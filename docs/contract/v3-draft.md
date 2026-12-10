@@ -374,7 +374,7 @@ interface PlatformAdapter {
 | 命令 | 入参 | 备注 |
 |---|---|---|
 | `network_enable` | `{}` | P0 网络门；返回 `{ enabled }`（未解锁/引导态返回 `false` 且门保持关闭；keystore 读取/解析或存储故障返回 `INTERNAL`，文件超限返回 `INVALID_INPUT`） |
-| `session_status` / `session_login` / `session_logout` | `{}` / `{ challengeId, signature }` / `{}` | 登录态；token 不进 UI |
+| `session_status` / `session_login` / `session_logout` | `{}` / `{}` / `{}` | 登录态；token 不进 UI；`session_login` 无入参，challenge 与签名只在 core 内完成 |
 | `conversation_list` | `{}` | 含未读、最后消息摘要、关系状态 |
 | `message_list` | `{ address, beforeSeq?, limit }` | 按地址分页 |
 | `message_send` | `{ to, clientId, kind:"text", text }` | 首条请求同命令；重试复用 id |

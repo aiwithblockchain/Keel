@@ -59,7 +59,7 @@
 |---|---|---|---|---|
 | 1 | `network_enable` | `{}` | `{ enabled }` | 内核 + iOS 壳已落地 2026-12-09；Android 已接线并经真机验收 2026-12-09（A–H） |
 | 2 | `session_status` | `{}` | `SessionStatus` | 已冻结 |
-| 3 | `session_login` | `{ challengeId, signature }` | `SessionStatus` | 已冻结 |
+| 3 | `session_login` | `{}` | `SessionStatus` | 已冻结 |
 | 4 | `session_logout` | `{}` | `{ loggedOut }` | 已冻结 |
 | 5 | `conversation_list` | `{}` | `{ conversations }` | 已冻结 |
 | 6 | `message_list` | `{ address, beforeSeq?, limit }` | `{ messages, hasMore }` | 已冻结 |
@@ -76,7 +76,7 @@
 | 17 | `block_list` | `{}` | `{ blocks }` | 已冻结 |
 | 18 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` | 已冻结 |
 
-> `/v1/auth/challenge` 由 HTTP 直接下发，响应含 `iat`（Unix 秒整数）；客户端把它原样签入 `{act:"login", pk, ch, iat}`，`session_login` 只传 `{challengeId, signature}`。
+> `session_login` 无入参：challenge 与签名不跨 IPC。core 在内部依次完成 `POST /v1/auth/challenge`（响应含 `iat`，Unix 秒整数）、本地签名（原样签入 `{act:"login", pk, ch, iat}`）与 `POST /v1/auth/verify`；签名密钥与 challenge 只在 core。
 
 ## 2. 页面 / 操作 → IPC
 

@@ -105,21 +105,10 @@ impl fmt::Debug for SessionStatus {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLoginRequest {
-    pub challenge_id: String,
-    pub signature: String,
-}
-
-impl fmt::Debug for SessionLoginRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionLoginRequest")
-            .field("challenge_id", &self.challenge_id)
-            .field("signature", &"<redacted>")
-            .finish()
-    }
-}
+/// `session_login` takes no IPC parameters: core requests the challenge and
+/// signs it locally, so challenge id and signature never cross the IPC boundary.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLoginRequest {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -649,13 +638,8 @@ mod tests {
             assert!(debug.contains("<redacted>"), "{debug}");
         }
 
-        let login = SessionLoginRequest {
-            challenge_id: "c1".into(),
-            signature: "sig-secret".into(),
-        };
-        let debug = format!("{login:?}");
-        assert!(!debug.contains("sig-secret"));
-        assert!(debug.contains("<redacted>"));
+        let login = SessionLoginRequest {};
+        assert_eq!(serde_json::to_value(&login).unwrap(), serde_json::json!({}));
     }
 
     #[test]
