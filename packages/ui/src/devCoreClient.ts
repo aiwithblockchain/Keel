@@ -6,6 +6,15 @@ import {
   type ConversationMarkReadResponse,
   type ConversationSummary,
   type CoreInitResponse,
+  type Message,
+  type MessageAckRequest,
+  type MessageAckResponse,
+  type MessageListRequest,
+  type MessageListResponse,
+  type MessageRetryRequest,
+  type MessageRetryResponse,
+  type MessageSendRequest,
+  type MessageSendResponse,
   type MnemonicPreviewResponse,
   type PasswordRequest,
   type PushState,
@@ -130,6 +139,66 @@ export function createDevCoreClient(): DevCoreClient {
   let duressPassword: string | null = null;
   let signedIn = false;
   const conversations = devConversations();
+  let devNextId = 1;
+  const devClientIds = new Map<string, string>();
+
+  const messageStore = new Map<string, Message[]>();
+  {
+    const [alice, bob, carol] = conversations;
+    const now = Date.now();
+    if (alice) {
+      messageStore.set(alice.address, [
+        {
+          id: "dev-alice-1",
+          address: alice.address,
+          direction: "in",
+          status: "delivered",
+          sentAt: now - 7 * 60_000,
+          text: "Hey — are we still on for 6?",
+        },
+        {
+          id: "dev-alice-2",
+          address: alice.address,
+          direction: "out",
+          status: "delivered",
+          sentAt: now - 6 * 60_000,
+          text: "Yes. I’ll bring the notes.",
+        },
+        {
+          id: "dev-alice-3",
+          address: alice.address,
+          direction: "in",
+          status: "delivered",
+          sentAt: now - 4 * 60_000,
+          text: "See you at six?",
+        },
+      ]);
+    }
+    if (bob) {
+      messageStore.set(bob.address, [
+        {
+          id: "dev-bob-1",
+          address: bob.address,
+          direction: "out",
+          status: "sent",
+          sentAt: now - 3 * 3600_000,
+          text: "Sent the address.",
+        },
+      ]);
+    }
+    if (carol) {
+      messageStore.set(carol.address, [
+        {
+          id: "dev-carol-1",
+          address: carol.address,
+          direction: "out",
+          status: "delivered",
+          sentAt: now - 26 * 3600_000,
+          text: "Hi, is this Keel?",
+        },
+      ]);
+    }
+  }
 
   const onDevEvent = (event: Event) => {
     const detail = (
@@ -397,6 +466,73 @@ export function createDevCoreClient(): DevCoreClient {
 
     async requestList() {
       return { requests: [] };
+    },
+
+    async messageList(request: MessageListRequest): Promise<MessageListResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const limit = Math.max(1, Math.min(request.limit, 200));
+      const all = messageStore.get(request.address) ?? [];
+      const messages = all.slice(-limit);
+      return {
+        messages: messages.map((message) => ({ ...message })),
+        hasMore: all.length > messages.length,
+      };
+    },
+
+    async messageSend(request: MessageSendRequest): Promise<MessageSendResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const key = `${request.to}:${request.clientId}`;
+      const existingId = devClientIds.get(key);
+      const list = messageStore.get(request.to) ?? [];
+      if (existingId) {
+        const row = list.find((message) => message.id === existingId);
+        if (row) {
+          return { id: row.id, status: row.status, sentAt: row.sentAt };
+        }
+      }
+      // Dev-only fault injection, mirroring __keelTestFailLock.
+      const shouldFail =
+        typeof window !== "undefined" &&
+        (window as unknown as { __keelTestFailSend?: boolean })
+          .__keelTestFailSend;
+      const id = `dev-msg-${devNextId++}`;
+      const sentAt = Date.now();
+      const status = shouldFail ? "failed" : "sent";
+      devClientIds.set(key, id);
+      list.push({
+        id,
+        address: request.to,
+        direction: "out",
+        status,
+        sentAt,
+        text: request.text,
+      });
+      messageStore.set(request.to, list);
+      if (shouldFail) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      return { id, status, sentAt };
+    },
+
+    async messageRetry(
+      request: MessageRetryRequest,
+    ): Promise<MessageRetryResponse> {
+      for (const list of messageStore.values()) {
+        const row = list.find((message) => message.id === request.id);
+        if (row) {
+          row.status = "sent";
+          return { id: row.id, status: row.status };
+        }
+      }
+      throw { code: "NOT_FOUND" } satisfies CommandError;
+    },
+
+    async messageAck(request: MessageAckRequest): Promise<MessageAckResponse> {
+      return { acked: [...request.ids] };
     },
 
     dispose() {

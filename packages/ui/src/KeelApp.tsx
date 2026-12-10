@@ -7,8 +7,9 @@ import {
   useState,
 } from "react";
 
-import type { VaultStatus } from "@keel/contracts";
+import type { Relation, VaultStatus } from "@keel/contracts";
 
+import { ChatScreen } from "./ChatScreen.tsx";
 import { useCore } from "./CoreProvider.tsx";
 import { ChatsScreen } from "./ChatsScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
@@ -95,7 +96,11 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-  const [screen, setScreen] = useState<"home" | "settings">("home");
+  const [screen, setScreen] = useState<"home" | "settings" | "chat">("home");
+  const [chat, setChat] = useState<{
+    address: string;
+    relation: Relation;
+  } | null>(null);
 
   // The gate opens on every Home visit; the core closes it on lock, so the UI
   // never disables it. Onboarding, the lock screen and core_init never call.
@@ -163,11 +168,13 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // Lock now so the UI cannot flash unlocked, then reconcile with the
         // authoritative status (which may carry a different reason/timeout).
         setScreen("home");
+        setChat(null);
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
         setScreen("home");
+        setChat(null);
         dispatch({ type: "soft-locked" });
         void reconcile();
       }),
@@ -383,14 +390,31 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           onStatus={applyVaultStatus}
           onBack={() => setScreen("home")}
         />
+      ) : screen === "chat" && chat ? (
+        <ChatScreen
+          core={core}
+          t={t}
+          locale={resolvedLocale}
+          address={chat.address}
+          initialRelation={chat.relation}
+          onBack={() => {
+            setChat(null);
+            setScreen("home");
+          }}
+        />
       ) : (
         <ChatsScreen
           core={core}
           t={t}
           locale={resolvedLocale}
           onOpenSettings={() => setScreen("settings")}
+          onOpenConversation={(address, relation) => {
+            setChat({ address, relation });
+            setScreen("chat");
+          }}
           onLocked={(reason, failed) => {
             setScreen("home");
+            setChat(null);
             dispatch({ type: "lock-self", reason, failed });
           }}
         />

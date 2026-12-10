@@ -162,6 +162,23 @@ export interface Strings {
     signInFailed: string;
   };
 
+  chat: {
+    loading: string;
+    inputPlaceholder: string;
+    send: string;
+    pendingNotice: string;
+    pendingPlaceholder: string;
+    blockedNotice: string;
+    blockedPlaceholder: string;
+    sendFailed: string;
+    sending: string;
+    sent: string;
+    delivered: string;
+    failed: string;
+    expired: string;
+    loadFailed: string;
+  };
+
   settings: {
     title: string;
     security: string;
@@ -380,6 +397,22 @@ const en: Strings = {
     signingIn: "Signing in…",
     signInFailed: "Couldn’t sign in. Try again.",
   },
+  chat: {
+    loading: "Loading messages…",
+    inputPlaceholder: "Message",
+    send: "Send",
+    pendingNotice: "Request sent — waiting for acceptance.",
+    pendingPlaceholder: "Waiting for acceptance…",
+    blockedNotice: "You can’t send messages in this conversation.",
+    blockedPlaceholder: "Sending unavailable",
+    sendFailed: "Couldn’t send. Try again.",
+    sending: "Sending…",
+    sent: "Sent",
+    delivered: "Delivered",
+    failed: "Not delivered",
+    expired: "Expired",
+    loadFailed: "Couldn’t load messages.",
+  },
   settings: {
     title: "Settings",
     security: "Security & Privacy",
@@ -597,6 +630,22 @@ const zhHans: Strings = {
     signIn: "登录",
     signingIn: "正在登录…",
     signInFailed: "登录失败，请重试。",
+  },
+  chat: {
+    loading: "正在加载消息…",
+    inputPlaceholder: "消息",
+    send: "发送",
+    pendingNotice: "请求已发送，等待对方接受。",
+    pendingPlaceholder: "等待对方接受…",
+    blockedNotice: "此会话无法发送消息。",
+    blockedPlaceholder: "无法发送",
+    sendFailed: "发送失败，请重试。",
+    sending: "发送中…",
+    sent: "已发送",
+    delivered: "已送达",
+    failed: "未送达",
+    expired: "已过期",
+    loadFailed: "消息加载失败。",
   },
   settings: {
     title: "设置",

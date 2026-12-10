@@ -1,4 +1,4 @@
-import type { ConversationSummary } from "@keel/contracts";
+import type { ConversationSummary, Message } from "@keel/contracts";
 
 /** Brand-facing display form of a chat address (`keel1…` → `KL1…`). */
 export function displayAddress(address: string): string {
@@ -21,13 +21,16 @@ export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
 
-/** Most recent activity first; rows without a timestamp sink to the bottom. */
+/** Most recent activity first; rows without a usable timestamp sink to the bottom. */
 export function sortConversations(
   conversations: readonly ConversationSummary[],
 ): ConversationSummary[] {
-  return [...conversations].sort(
-    (a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0),
-  );
+  return [...conversations].sort((a, b) => activityOf(b) - activityOf(a));
+}
+
+function activityOf(conversation: ConversationSummary): number {
+  const value = conversation.lastMessageAt;
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 export function conversationPreview(
@@ -76,4 +79,52 @@ export function formatConversationTime(
     month: "short",
     day: "numeric",
   }).format(at);
+}
+
+/**
+ * Merges a freshly fetched newest page into the loaded history: rows present
+ * in both take the page's values, rows only in the page are appended in page
+ * order (ascending), and older loaded rows are kept.
+ */
+export function mergeMessages(current: Message[], page: Message[]): Message[] {
+  const latest = new Map(page.map((message) => [message.id, message]));
+  const merged = current.map((message) => latest.get(message.id) ?? message);
+  const known = new Set(merged.map((message) => message.id));
+  for (const message of page) {
+    if (!known.has(message.id)) {
+      merged.push(message);
+    }
+  }
+  return merged;
+}
+
+/** Clock time for a message bubble; empty when the timestamp is unusable. */
+export function formatMessageTime(atMs: number, locale: string): string {
+  if (!Number.isFinite(atMs) || atMs <= 0) {
+    return "";
+  }
+  return new Intl.DateTimeFormat(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(atMs));
+}
+
+/**
+ * UUID v4 idempotency key for `message_send`. Returns null when the runtime
+ * has no crypto: minting a guessable key would defeat server-side dedupe, so
+ * the caller must fail the attempt instead.
+ */
+export function newClientId(): string | null {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+  if (typeof cryptoApi?.getRandomValues === "function") {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return null;
 }

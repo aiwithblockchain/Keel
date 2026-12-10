@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ConversationSummary } from "@keel/contracts";
+import type { ConversationSummary, Message } from "@keel/contracts";
 
 import {
   conversationPreview,
   displayAddress,
   formatConversationTime,
+  formatMessageTime,
+  mergeMessages,
+  newClientId,
   shortAddress,
   sortConversations,
   unreadLabel,
@@ -74,4 +77,55 @@ test("time renders nothing without a timestamp and dates for older rows", () => 
     "en-US",
   );
   assert.match(clock, /8:05|08:05/);
+});
+
+test("rows with a NaN timestamp sort last", () => {
+  const sorted = sortConversations([
+    row("keel1nan", Number.NaN),
+    row("keel1recent", 5),
+  ]);
+  assert.deepEqual(
+    sorted.map((conversation) => conversation.address),
+    ["keel1recent", "keel1nan"],
+  );
+});
+
+test("merging the newest page keeps history and takes fresh statuses", () => {
+  const message = (
+    id: string,
+    status: Message["status"],
+    sentAt = 1,
+  ): Message => ({
+    id,
+    address: "keel1peer",
+    direction: "out",
+    status,
+    sentAt,
+  });
+  const merged = mergeMessages(
+    [message("m1", "delivered"), message("m2", "sent")],
+    [message("m2", "failed"), message("m3", "sent")],
+  );
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["m1", "m2", "m3"],
+  );
+  assert.equal(merged[1].status, "failed");
+});
+
+test("message times render a clock time and nothing for bad input", () => {
+  assert.equal(formatMessageTime(Number.NaN, "en-US"), "");
+  assert.equal(formatMessageTime(0, "en-US"), "");
+  const at = new Date(2026, 11, 10, 18, 42).getTime();
+  assert.match(formatMessageTime(at, "en-US"), /6:42|18:42/);
+});
+
+test("client ids are UUID v4 or unavailable", () => {
+  const id = newClientId();
+  assert.ok(
+    id === null ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        id,
+      ),
+  );
 });

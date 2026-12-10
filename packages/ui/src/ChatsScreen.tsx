@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CommandError,
   ConversationSummary,
+  Relation,
   VaultLockReason,
 } from "@keel/contracts";
 
@@ -38,7 +39,7 @@ export function ChatsScreen({
   locale: string;
   onOpenSettings: () => void;
   onLocked: (reason: VaultLockReason, failed: boolean) => void;
-  onOpenConversation?: (address: string) => void;
+  onOpenConversation?: (address: string, relation: Relation) => void;
   onNewChat?: () => void;
   onOpenRequests?: () => void;
 }) {
@@ -59,8 +60,9 @@ export function ChatsScreen({
     };
   }, []);
 
-  const inFlight = useRef<Promise<void> | null>(null);
+  const drain = useRef<Promise<void> | null>(null);
   const rerun = useRef(false);
+  const signedIn = useRef(false);
   const gateOpened = useRef(false);
 
   // conversation_list fails closed on the network gate; make sure the gate is
@@ -78,53 +80,67 @@ export function ChatsScreen({
     }
   }, [core]);
 
-  const refreshList = useCallback((): Promise<void> => {
-    if (inFlight.current) {
-      rerun.current = true;
-      return inFlight.current;
+  const runOnce = useCallback(async () => {
+    // A signed-out session must never be pulled back to the list by a stray
+    // event.
+    if (!signedIn.current) {
+      return;
     }
-    const run = (async () => {
-      if (mounted.current) {
-        setPhase((current) => (current === "ready" ? "ready" : "loading"));
+    if (mounted.current) {
+      setPhase((current) => (current === "ready" ? "ready" : "loading"));
+    }
+    try {
+      await openGate();
+      const [list, requests] = await Promise.all([
+        core.conversationList(),
+        // A request-count failure keeps the previous banner instead of
+        // clearing it.
+        core.requestList().catch(() => null),
+      ]);
+      if (!mounted.current || !signedIn.current) {
+        return;
       }
-      try {
-        await openGate();
-        const [list, requests] = await Promise.all([
-          core.conversationList(),
-          core.requestList().catch(() => null),
-        ]);
-        if (!mounted.current) {
-          return;
-        }
-        setConversations(list.conversations);
-        setRequestCount(requests?.requests.length ?? 0);
-        setErrorCode("");
-        setPhase(list.conversations.length > 0 ? "ready" : "empty");
-      } catch (failure) {
-        if (!mounted.current) {
-          return;
-        }
-        const code = (failure as CommandError | null)?.code;
-        if (code === "AUTH_FAILED") {
-          setConversations([]);
-          setRequestCount(0);
-          setPhase("signedOut");
-          return;
-        }
-        setErrorCode(code ?? "INTERNAL");
-        setPhase("error");
+      setConversations(list.conversations);
+      if (requests) {
+        setRequestCount(requests.requests.length);
       }
-    })();
-    inFlight.current = run;
-    void run.finally(() => {
-      inFlight.current = null;
-      if (rerun.current) {
-        rerun.current = false;
-        void refreshList();
+      setErrorCode("");
+      setPhase(list.conversations.length > 0 ? "ready" : "empty");
+    } catch (failure) {
+      if (!mounted.current || !signedIn.current) {
+        return;
       }
-    });
-    return run;
+      const code = (failure as CommandError | null)?.code;
+      if (code === "AUTH_FAILED") {
+        signedIn.current = false;
+        setConversations([]);
+        setRequestCount(0);
+        setPhase("signedOut");
+        return;
+      }
+      setErrorCode(code ?? "INTERNAL");
+      setPhase("error");
+    }
   }, [core, openGate, mounted]);
+
+  // Returns a promise that settles after every queued rerun has finished, so
+  // callers (the push-wake checking strip in particular) can wait for the data
+  // that actually reflects the event.
+  const refreshList = useCallback((): Promise<void> => {
+    if (drain.current) {
+      rerun.current = true;
+      return drain.current;
+    }
+    const cycle = (async () => {
+      do {
+        rerun.current = false;
+        await runOnce();
+      } while (rerun.current);
+      drain.current = null;
+    })();
+    drain.current = cycle;
+    return cycle;
+  }, [runOnce]);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -133,9 +149,11 @@ export function ChatsScreen({
         return;
       }
       if (!status.loggedIn) {
+        signedIn.current = false;
         setPhase("signedOut");
         return;
       }
+      signedIn.current = true;
       await refreshList();
     } catch (failure) {
       if (!mounted.current) {
@@ -173,11 +191,13 @@ export function ChatsScreen({
       }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
+          signedIn.current = false;
           setConversations([]);
           setRequestCount(0);
           setPhase("signedOut");
           return;
         }
+        signedIn.current = true;
         void refreshList();
       }),
       core.subscribeUiEvent("push-wake", () => {
@@ -211,6 +231,7 @@ export function ChatsScreen({
         setSignInError(t.chats.signInFailed);
         return;
       }
+      signedIn.current = true;
       await refreshList();
     } catch (failure) {
       const code = (failure as CommandError | null)?.code;
@@ -381,7 +402,9 @@ export function ChatsScreen({
                   type="button"
                   aria-label={label}
                   title={conversation.address}
-                  onClick={() => onOpenConversation?.(conversation.address)}
+                  onClick={() =>
+                    onOpenConversation?.(conversation.address, conversation.relation)
+                  }
                 >
                   <span className="avatar" aria-hidden="true">
                     {title.slice(0, 1).toUpperCase()}

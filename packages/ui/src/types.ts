@@ -4,6 +4,14 @@ import type {
   CoreClient,
   CoreInitRequest,
   CoreInitResponse,
+  MessageAckRequest,
+  MessageAckResponse,
+  MessageListRequest,
+  MessageListResponse,
+  MessageRetryRequest,
+  MessageRetryResponse,
+  MessageSendRequest,
+  MessageSendResponse,
   MnemonicPreviewResponse,
   PasswordRequest,
   RequestListResponse,
@@ -77,4 +85,10 @@ export interface VaultCoreClient extends CoreClient {
   conversationMarkRead(address: string): Promise<ConversationMarkReadResponse>;
   /** Pending incoming requests; only the count feeds the CH-00 entry (D4). */
   requestList(): Promise<RequestListResponse>;
+
+  /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
+  messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
+  messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
+  messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
 }
