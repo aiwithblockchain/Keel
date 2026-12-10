@@ -372,7 +372,7 @@ flowchart TD
 
 ### 4.12 出站消息状态（聊天页）
 
-| 状态 | 文案（en / zh-Hans） | 表现 | 操作 |
+| 状态 | 正式文案（en / zh-Hans） | 表现 | 操作 |
 |---|---|---|---|
 | 发送中 | Sending… / 发送中… | 常规状态文字 | 等待 |
 | 已发送 | Sent / 已发送 | 常规 | — |
@@ -381,7 +381,7 @@ flowchart TD
 | 已过期 | Expired / 已过期 | 克制灰色，无图标、无强调 | 无 Retry；不可重发原消息（可经 New 新发请求） |
 
 - 五态只出现在聊天页出站消息行；会话列表只显示请求状态（`Pending` / `Request expired`），不显示消息投递状态。
-- 原型侧栏 “Message statuses” 会把五态注入 alice 会话；文案随系统语言 en / zh-Hans。
+- 原型侧栏 “Message statuses” 会把五态注入 alice 会话。原型为英文稿，只呈现 en 文案；正式文案随系统语言 en / zh-Hans（见 i18n 词条，如 `chat.sending` / `chat.expired`）。
 
 ## 5. 点击预算汇总
 
