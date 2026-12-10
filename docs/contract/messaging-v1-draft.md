@@ -123,6 +123,8 @@
 | WS 连接尝试 | 账号 + IP | 10 次/分钟（S1 起） |
 
 - 计数权威在 D1 `rate_counters`（`key`、`window_start`、`count`），用原子 UPSERT 递增；账号 DO 的 `rate_windows` 仅作热缓存，驱逐后从 D1 重建。**全局发件人维度必须查 D1**，不得只看收件人 DO，否则换收件人即可绕过。收件箱与单对状态仍在收件人 DO，计数同样回写 D1。
+- **WS 连接尝试两段式 key（S1b 实现注记）**：账号在首帧 `auth` 后才可知，故在升级前按 IP 单维 10 次/分钟计数，超限直接 HTTP 429 + `Retry-After`、不建连；首帧 `auth` 通过后再按 账号 + IP 10 次/分钟计数，超限先发 `error{RATE_LIMITED}` 再 4429，`retryAfterMs` 同写 close reason。配额本身仍是 10 次/分钟，两段只解决「账号尚不可知」的可见性。
+- **每账号并发连接 ≤3（S1b 实现注记）**：属资源保护而非配额；超限以 1001 关闭最旧连接，不拒绝新连接。
 - **配额分级**：严格类——窗口配额（5 条/天、20 条/周等）由 D1 `rate_counters` 原子 UPSERT；未接受单对 1 条由插入批内的「无待处理请求」守卫严格保证：未接受且未被拉黑时 pending 命中 → 429，与 block 同时命中按 403（不泄露，分类见 §3.3）。库存类——每对 ≤100（已接受）、单收件人待处理 ≤20、收件箱 ≤10,000 条/256 MiB——MVP 采用先读后插，允许并发小超限，记录为残余风险，**不作为安全边界**。
 
 ### 3.3 存储分层与发信顺序
@@ -242,10 +244,10 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 ## 9. WS 帧协议（S0b 冻结）
 
 - 仅 WSS；本地 `wrangler dev` 允许 `ws://` 例外。`GET /v1/ws` Upgrade。access token **只放客户端首帧 `auth`**，不得放 URL、请求头或日志。
-- 服务端接受连接后等待首帧：5 秒未到 → 4408；首帧是合法 JSON 但不是 `auth` → 4400；非法 JSON → 4400；`v != 1` → 4400 且客户端不自动重连。校验失败 → 4401。成功后回 `auth_ok { accessExpiresAt }`，不回显地址或 token。
+- 服务端接受连接后等待首帧：5 秒未到 → 4408；非法 JSON → 4400（不发 `error`）；首帧是合法 JSON 但不是 `auth` → 先 `error{INVALID_INPUT}` 再 4400；`v != 1` → 先 `error{INVALID_INPUT}` 再 4400，且客户端不自动重连。首帧 `auth` 校验失败 → 4401。成功后回 `auth_ok { accessExpiresAt }`，不回显地址或 token。
 - 不做帧内 re-auth：access 过期宽限 30 秒（过期连接不得继续收消息）后关闭 4401；客户端走 HTTPS refresh（只尝试一次），再重连并重新 `auth` + `resume`。
-- 帧为文本 JSON：`{ v: 1, type, data }`。`type` 为 snake_case，`data` 字段为 camelCase；二进制帧拒绝（4400）。
-- 关闭前先发 `error` 帧：4401/4403/4429/4500；4429 必带 `retryAfterMs`，并把同一值写入 close reason（≤123B UTF-8）作 best-effort 兜底；未知 `type` 先发 `error{INVALID_INPUT}` 再 4400；4400 若帧不可解析可直接关闭。
+- 帧为文本 JSON：`{ v: 1, type, data }`。`type` 为 snake_case，`data` 字段为 camelCase；二进制帧不可解析，直接 4400（不发 `error`）。
+- 关闭前先发 `error` 帧：4401/4403/4429/4500；4429 必带 `retryAfterMs`，并把同一值写入 close reason（≤123B UTF-8）作 best-effort 兜底。**口径统一**：可解析但语义非法的帧一律先发 `error{INVALID_INPUT}` 再 4400——覆盖首帧非 `auth`、`v != 1`、未知 `type`；不可解析的 JSON 或二进制帧直接 4400，不发 `error`。
 
 客户端 → 服务端：
 
@@ -275,7 +277,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 
 心跳与关闭码：
 
-- 客户端每 25 秒发 `ping`；60 秒内未收到任何帧即重连；服务端 90 秒未收到 `ping` 关闭。
+- 客户端每 25 秒发 `ping`；60 秒内未收到任何帧即重连；服务端 90 秒未收到 `ping` 以 **1001** 关闭（服务端 idle/下线语义：客户端按正常重连退避处理，不登出）。
 - 关闭码：1000 正常；1001 服务端重启/下线；1013 过载稍后重试；4400 协议错误；4401 鉴权失败/过期；4403 账号不可用；4408 首帧鉴权超时；4409 `session-replaced`；4429 限流（附 `retryAfterMs`）；4500 内部错误。
 - 客户端关闭行为：4400 不自动重连；4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
 - 关闭码不属于 21 个 IPC 错误码；`check-contracts` 的 `errorCodes` 仍为 21。
