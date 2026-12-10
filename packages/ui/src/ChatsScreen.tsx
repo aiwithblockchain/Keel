@@ -33,6 +33,7 @@ export function ChatsScreen({
   onOpenConversation,
   onNewChat,
   onOpenRequests,
+  syncTick,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -42,6 +43,8 @@ export function ChatsScreen({
   onOpenConversation?: (address: string, relation: Relation) => void;
   onNewChat?: () => void;
   onOpenRequests?: () => void;
+  /** Advances when `sync_pull` found increments; refetch through the list. */
+  syncTick?: number;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -218,6 +221,19 @@ export function ChatsScreen({
       }
     };
   }, [core, refreshList, mounted]);
+
+  // A sync pull that found increments (or asked for a resync) refetches the
+  // authoritative list once; the drain collapses any overlapping event work.
+  const lastSync = useRef(syncTick);
+  useEffect(() => {
+    if (syncTick === undefined || syncTick === lastSync.current) {
+      return;
+    }
+    lastSync.current = syncTick;
+    if (signedIn.current) {
+      void refreshList();
+    }
+  }, [syncTick, refreshList]);
 
   async function signIn() {
     if (signingIn) {

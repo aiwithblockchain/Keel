@@ -98,6 +98,17 @@ export function mergeMessages(current: Message[], page: Message[]): Message[] {
   return merged;
 }
 
+/**
+ * Prepends an older page (ascending, already oldest-first) to the loaded
+ * history, dropping rows the list already holds. Rows keep their loaded
+ * values; the older page only contributes ids that are new.
+ */
+export function mergeOlderMessages(current: Message[], page: Message[]): Message[] {
+  const known = new Set(current.map((message) => message.id));
+  const older = page.filter((message) => !known.has(message.id));
+  return older.length > 0 ? [...older, ...current] : current;
+}
+
 /** Clock time for a message bubble; empty when the timestamp is unusable. */
 export function formatMessageTime(atMs: number, locale: string): string {
   if (!Number.isFinite(atMs) || atMs <= 0) {

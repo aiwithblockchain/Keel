@@ -11,6 +11,7 @@ import {
 import {
   formatMessageTime,
   mergeMessages,
+  mergeOlderMessages,
   newClientId,
   shortAddress,
 } from "./chats.ts";
@@ -34,6 +35,7 @@ export function ChatScreen({
   address,
   initialRelation,
   onBack,
+  syncTick,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -41,6 +43,8 @@ export function ChatScreen({
   address: string;
   initialRelation: Relation;
   onBack: () => void;
+  /** Advances when `sync_pull` found increments; refetch the open thread. */
+  syncTick?: number;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [relation, setRelation] = useState<Relation>(initialRelation);
@@ -50,6 +54,9 @@ export function ChatScreen({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierError, setEarlierError] = useState("");
 
   const platform = usePlatform();
   const mounted = useRef(true);
@@ -58,6 +65,12 @@ export function ChatScreen({
   const ticket = useRef<{ text: string; id: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
+  // Set before prepending older rows so the effect below can hold the reader's
+  // position instead of snapping to the new top or back to the bottom.
+  const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
+  // Once an older page reports no more history, a newest-page refresh must not
+  // resurrect the Load earlier control.
+  const historyComplete = useRef(false);
   const appActive = useRef(true);
 
   // A chat page always consumes the system back press and returns to the
@@ -99,7 +112,17 @@ export function ChatScreen({
 
   useEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottom.current) {
+    if (!element) {
+      return;
+    }
+    const anchor = scrollAnchor.current;
+    if (anchor) {
+      scrollAnchor.current = null;
+      element.scrollTop =
+        anchor.top + (element.scrollHeight - anchor.height);
+      return;
+    }
+    if (stickToBottom.current) {
       element.scrollTop = element.scrollHeight;
     }
   }, [messages.length, phase]);
@@ -146,6 +169,9 @@ export function ChatScreen({
         messagesRef.current = next;
         setMessages(next);
         setErrorCode("");
+        if (!historyComplete.current) {
+          setHasMore(page.hasMore);
+        }
         // Order matters: persist/display first, then ack, then mark read. A
         // backgrounded chat must not clear unread for messages nobody saw.
         ackInbound(page.messages);
@@ -178,6 +204,65 @@ export function ChatScreen({
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  // Older history pages back from the first loaded row's local sequence; the
+  // page arrives ascending and is deduped by message id.
+  async function loadEarlier() {
+    if (loadingEarlier) {
+      return;
+    }
+    const beforeSeq = messagesRef.current[0]?.localSeq;
+    if (typeof beforeSeq !== "number") {
+      return;
+    }
+    setLoadingEarlier(true);
+    setEarlierError("");
+    try {
+      const page = await core.messageList({
+        address,
+        limit: MESSAGE_PAGE_SIZE,
+        beforeSeq,
+      });
+      if (!mounted.current) {
+        return;
+      }
+      const next = mergeOlderMessages(messagesRef.current, page.messages);
+      // Only a page that actually added rows changes the scroll height; a
+      // duplicate-only or empty page must not leave a stale anchor behind.
+      if (next !== messagesRef.current) {
+        const element = scrollRef.current;
+        if (element) {
+          scrollAnchor.current = {
+            height: element.scrollHeight,
+            top: element.scrollTop,
+          };
+        }
+      } else {
+        scrollAnchor.current = null;
+      }
+      messagesRef.current = next;
+      setMessages(next);
+      historyComplete.current = !page.hasMore;
+      setHasMore(page.hasMore);
+    } catch {
+      if (mounted.current) {
+        setEarlierError(t.chat.retryEarlier);
+      }
+    } finally {
+      if (mounted.current) {
+        setLoadingEarlier(false);
+      }
+    }
+  }
+
+  const lastSync = useRef(syncTick);
+  useEffect(() => {
+    if (syncTick === undefined || syncTick === lastSync.current) {
+      return;
+    }
+    lastSync.current = syncTick;
+    void refreshMessages();
+  }, [syncTick, refreshMessages]);
 
   // The list's relation snapshot can be stale; re-read it on open so a
   // blocked/rejected peer locks the composer immediately.
@@ -400,6 +485,23 @@ export function ChatScreen({
           </div>
         ) : (
           <div className="messages" ref={scrollRef} onScroll={onMessagesScroll}>
+            {typeof messages[0]?.localSeq === "number" && hasMore ? (
+              <div className="load-earlier">
+                {loadingEarlier ? (
+                  <span className="hint" role="status">
+                    {t.chat.loadingEarlier}
+                  </span>
+                ) : (
+                  <button
+                    className="secondary"
+                    type="button"
+                    onClick={() => void loadEarlier()}
+                  >
+                    {earlierError ? t.chat.retryEarlier : t.chat.loadEarlier}
+                  </button>
+                )}
+              </div>
+            ) : null}
             {phase === "loading" ? (
               <p className="hint" role="status">
                 {t.chat.loading}

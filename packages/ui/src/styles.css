@@ -1435,3 +1435,17 @@ p {
   padding: 8px 12px;
   font-size: 12px;
 }
+
+/* CH-02 older-history paging. The control sits at the top of the thread; the
+   reader's scroll position is held when a page is prepended. */
+.load-earlier {
+  display: flex;
+  justify-content: center;
+  padding: 8px 16px 14px;
+}
+
+.load-earlier .secondary {
+  width: auto;
+  padding: 8px 14px;
+  font-size: 12px;
+}

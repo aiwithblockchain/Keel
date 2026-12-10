@@ -9,6 +9,7 @@ import {
   formatConversationTime,
   formatMessageTime,
   mergeMessages,
+  mergeOlderMessages,
   newClientId,
   shortAddress,
   sortConversations,
@@ -111,6 +112,28 @@ test("merging the newest page keeps history and takes fresh statuses", () => {
     ["m1", "m2", "m3"],
   );
   assert.equal(merged[1].status, "failed");
+});
+
+test("older pages prepend and never replace loaded rows", () => {
+  const message = (id: string, text: string, localSeq: number): Message => ({
+    id,
+    address: "keel1peer",
+    direction: "in",
+    status: "delivered",
+    sentAt: localSeq,
+    localSeq,
+    text,
+  });
+  const current = [message("c", "current c", 3), message("d", "current d", 4)];
+  const page = [message("a", "older a", 1), message("b", "older b", 2), message("c", "stale c", 3)];
+  const merged = mergeOlderMessages(current, page);
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["a", "b", "c", "d"],
+  );
+  assert.equal(merged.find((entry) => entry.id === "c")?.text, "current c");
+  // Nothing new means the same array is kept untouched.
+  assert.equal(mergeOlderMessages(merged, page), merged);
 });
 
 test("message times render a clock time and nothing for bad input", () => {

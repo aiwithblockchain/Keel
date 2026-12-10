@@ -27,6 +27,8 @@ import type {
   RequestRejectResponse,
   SessionLogoutResponse,
   SessionStatus,
+  SyncPullRequest,
+  SyncPullResponse,
   VaultAddressResponse,
   VaultChangePasswordRequest,
   VaultCommitRequest,
@@ -99,6 +101,9 @@ export interface VaultCoreClient extends CoreClient {
   requestAccept(request: RequestAcceptRequest): Promise<ConversationSummary>;
   /** Reject also blocks server-side; the UI adds only the confirmation. */
   requestReject(request: RequestRejectRequest): Promise<RequestRejectResponse>;
+
+  /** Local inbound increments since the cursor; lists refetch the rest. */
+  syncPull(request: SyncPullRequest): Promise<SyncPullResponse>;
 
   /** CH-03 exact address check; no fuzzy matches or suggestions. */
   directoryLookup(

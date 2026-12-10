@@ -23,12 +23,15 @@ export function RequestsScreen({
   locale,
   onBack,
   onOpenConversation,
+  syncTick,
 }: {
   core: VaultCoreClient;
   t: Strings;
   locale: string;
   onBack: () => void;
   onOpenConversation: (address: string, relation: Relation) => void;
+  /** Advances when `sync_pull` found increments; refetch through the list. */
+  syncTick?: number;
 }) {
   const [requests, setRequests] = useState<MessageRequest[]>([]);
   const [phase, setPhase] = useState<Phase>("loading");
@@ -86,6 +89,15 @@ export function RequestsScreen({
   useEffect(() => {
     void refresh(true);
   }, [refresh]);
+
+  const lastSync = useRef(syncTick);
+  useEffect(() => {
+    if (syncTick === undefined || syncTick === lastSync.current) {
+      return;
+    }
+    lastSync.current = syncTick;
+    void refresh();
+  }, [syncTick, refresh]);
 
   useEffect(
     () =>

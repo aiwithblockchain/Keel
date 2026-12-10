@@ -31,6 +31,8 @@ import {
   type RequestRejectResponse,
   type SessionLogoutResponse,
   type SessionStatus,
+  type SyncPullRequest,
+  type SyncPullResponse,
   type UiEventName,
   type VaultAddressResponse,
   type VaultChangePasswordRequest,
@@ -197,7 +199,17 @@ export function createDevCoreClient(): DevCoreClient {
     const [alice, bob, carol] = conversations;
     const now = Date.now();
     if (alice) {
+      // Enough history that CH-02 needs several "Load earlier" pages.
+      const history: Message[] = Array.from({ length: 117 }, (_, index) => ({
+        id: `dev-alice-hist-${index + 1}`,
+        address: alice.address,
+        direction: index % 2 === 0 ? "in" : "out",
+        status: "delivered",
+        sentAt: now - (7 * 60_000) - (117 - index) * 60_000,
+        text: `Earlier message ${index + 1}`,
+      }));
       messageStore.set(alice.address, [
+        ...history,
         {
           id: "dev-alice-1",
           address: alice.address,
@@ -627,10 +639,29 @@ export function createDevCoreClient(): DevCoreClient {
       }
       const limit = Math.max(1, Math.min(request.limit, 200));
       const all = messageStore.get(request.address) ?? [];
-      const messages = all.slice(-limit);
+      // localSeq mirrors the kernel: position in this conversation, 1-based.
+      const indexed = all.map((message, index) => ({
+        ...message,
+        localSeq: index + 1,
+      }));
+      const before = request.beforeSeq;
+      // Dev-only fault injection for the CH-02 older-page retry state.
+      if (
+        typeof before === "number" &&
+        typeof window !== "undefined" &&
+        (window as unknown as { __keelTestFailEarlier?: boolean })
+          .__keelTestFailEarlier
+      ) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      const eligible =
+        typeof before === "number"
+          ? indexed.filter((message) => message.localSeq < before)
+          : indexed;
+      const page = eligible.slice(-limit);
       return {
-        messages: messages.map((message) => ({ ...message })),
-        hasMore: all.length > messages.length,
+        messages: page,
+        hasMore: eligible.length > page.length,
       };
     },
 
@@ -703,6 +734,14 @@ export function createDevCoreClient(): DevCoreClient {
 
     async messageAck(request: MessageAckRequest): Promise<MessageAckResponse> {
       return { acked: [...request.ids] };
+    },
+
+    async syncPull(request: SyncPullRequest): Promise<SyncPullResponse> {
+      // The dev shell has no inbound rows beyond the seams, so a pull only
+      // reports whether it needed a resync.
+      const cursor = request.cursor;
+      const resync = !cursor || !/^\d+$/.test(cursor);
+      return { changes: [], nextCursor: cursor ?? "0", resync };
     },
 
     dispose() {

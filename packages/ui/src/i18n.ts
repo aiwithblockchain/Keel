@@ -178,6 +178,9 @@ export interface Strings {
     failed: string;
     expired: string;
     loadFailed: string;
+    loadEarlier: string;
+    loadingEarlier: string;
+    retryEarlier: string;
   };
 
   requests: {
@@ -474,6 +477,9 @@ const en: Strings = {
     failed: "Not delivered",
     expired: "Expired",
     loadFailed: "Couldn’t load messages.",
+    loadEarlier: "Load earlier messages",
+    loadingEarlier: "Loading earlier messages…",
+    retryEarlier: "Couldn’t load earlier messages. Try again.",
   },
   requests: {
     title: "Message requests",
@@ -767,6 +773,9 @@ const zhHans: Strings = {
     failed: "未送达",
     expired: "已过期",
     loadFailed: "消息加载失败。",
+    loadEarlier: "加载更早的消息",
+    loadingEarlier: "正在加载更早的消息…",
+    retryEarlier: "更早的消息加载失败，请重试。",
   },
   requests: {
     title: "消息请求",

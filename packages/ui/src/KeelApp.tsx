@@ -20,7 +20,9 @@ import { RequestsScreen } from "./RequestsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
+import { syncCursor } from "./syncState.ts";
 import type { VaultCoreClient } from "./types.ts";
+import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
 import "./styles.css";
 
@@ -173,12 +175,14 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // authoritative status (which may carry a different reason/timeout).
         setScreen("home");
         setChat(null);
+        syncCursor.clear();
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
         setScreen("home");
         setChat(null);
+        syncCursor.clear();
         dispatch({ type: "soft-locked" });
         void reconcile();
       }),
@@ -243,6 +247,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     vaultState: vaultUi.vault,
     locked: vaultUi.lock !== null,
   });
+
+  // Incremental inbound sync runs whenever the vault is unlocked; screens
+  // refetch through the list commands when the returned tick advances.
+  const syncTick = useIncrementalSync(core, platform, unlockedNow);
 
   useEffect(() => {
     if (unlockedNow) {
@@ -399,6 +407,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           core={core}
           t={t}
           locale={resolvedLocale}
+          syncTick={syncTick}
           onBack={() => setScreen("home")}
           onOpenConversation={(address, relation) => {
             setChat({ address, relation });
@@ -422,6 +431,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           locale={resolvedLocale}
           address={chat.address}
           initialRelation={chat.relation}
+          syncTick={syncTick}
           onBack={() => {
             setChat(null);
             setScreen("home");
@@ -432,6 +442,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           core={core}
           t={t}
           locale={resolvedLocale}
+          syncTick={syncTick}
           onOpenSettings={() => setScreen("settings")}
           onOpenConversation={(address, relation) => {
             setChat({ address, relation });
