@@ -317,6 +317,10 @@ pub struct MessageRequest {
     pub id: String,
     pub peer: String,
     pub received_at: u64,
+    /// Locally decrypted preview of the peer's latest inbound text; filled by
+    /// core in memory, never persisted and never part of the server wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 impl fmt::Debug for MessageRequest {
@@ -325,6 +329,7 @@ impl fmt::Debug for MessageRequest {
             .field("id", &self.id)
             .field("peer", &"<redacted>")
             .field("received_at", &self.received_at)
+            .field("preview", &self.preview.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -581,6 +586,7 @@ mod tests {
                     id: "m1".into(),
                     peer: secret.into(),
                     received_at: 1,
+                    preview: Some(secret.into()),
                 }
             ),
             format!(
@@ -640,6 +646,28 @@ mod tests {
 
         let login = SessionLoginRequest {};
         assert_eq!(serde_json::to_value(&login).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn message_request_preview_is_optional() {
+        let plain = MessageRequest {
+            id: "m1".into(),
+            peer: "p".into(),
+            received_at: 1,
+            preview: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({ "id": "m1", "peer": "p", "receivedAt": 1 })
+        );
+        let with_preview = MessageRequest {
+            preview: Some("hi".into()),
+            ..plain
+        };
+        assert_eq!(
+            serde_json::to_value(&with_preview).unwrap(),
+            json!({ "id": "m1", "peer": "p", "receivedAt": 1, "preview": "hi" })
+        );
     }
 
     #[test]

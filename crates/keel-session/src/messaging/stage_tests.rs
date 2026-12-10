@@ -503,6 +503,7 @@ async fn requests_and_blocks_update_the_relation_state() {
     );
     let listed: RequestListResponse = harness.service.request_list().await.expect("requests");
     assert_eq!(listed.requests.len(), 1);
+    assert!(listed.requests[0].preview.is_none());
     assert_eq!(
         harness
             .service

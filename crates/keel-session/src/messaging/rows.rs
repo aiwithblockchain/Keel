@@ -4,7 +4,7 @@
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::MessageStatus;
 
-use super::db::StoredMessage;
+use super::db::{MESSAGE_COLUMNS, StoredMessage};
 use super::http;
 use super::{MessagingService, internal_error};
 
@@ -75,6 +75,30 @@ impl MessagingService {
             keel_core::envelope::InnerPayload::Text(text) => Some(text),
             _ => None,
         }
+    }
+
+    /// Decrypted text of the peer's latest locally stored inbound text message.
+    pub(crate) fn latest_inbound_text(&self, peer: &str) -> Option<String> {
+        let row = self
+            .db
+            .with_connection(|connection| {
+                let sql = format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages \
+                     WHERE peer = ?1 AND direction = ?2 AND kind = ?3 \
+                     ORDER BY local_seq DESC LIMIT 1"
+                );
+                let mut statement = connection.prepare(&sql)?;
+                let mut iter = statement.query_map(
+                    rusqlite::params![peer, DIRECTION_IN, KIND_TEXT],
+                    StoredMessage::read,
+                )?;
+                match iter.next() {
+                    Some(row) => Ok(Some(row?)),
+                    None => Ok(None),
+                }
+            })
+            .ok()?;
+        row.and_then(|row| self.decrypt_row(&row))
     }
 
     /// Encrypts local plaintext with the vault's LSK.

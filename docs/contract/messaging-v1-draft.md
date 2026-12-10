@@ -204,6 +204,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。`messages` 按本地序号升序返回（旧→新）；`beforeSeq` 以该序号向前翻页，每页内部仍为升序。
 - `session_login` 无入参：core 在内部依次完成 `POST /v1/auth/challenge → 本地签名 → POST /v1/auth/verify`；challenge 与签名不跨 IPC，UI/壳 不得构造或传递 challenge id、签名或密钥。
+- `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。本地无消息或缺省时 UI 退化为只显示地址。
 
 ### 6.1 `clientId` 与消息 `id`
 

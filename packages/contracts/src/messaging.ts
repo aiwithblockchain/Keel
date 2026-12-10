@@ -156,6 +156,8 @@ export interface MessageRequest {
   id: string;
   peer: string;
   receivedAt: number;
+  /** Locally decrypted preview of the peer's latest inbound text; filled by core in memory, never persisted and never part of the server wire. Absent when the device holds no such message. */
+  preview?: string | null;
 }
 
 export interface RequestListResponse {

@@ -32,11 +32,12 @@ impl MessagingService {
         let bytes = self
             .authorized_json(HttpMethod::Get, "/v1/requests", None)
             .await?;
-        let response: RequestListResponse =
+        let mut response: RequestListResponse =
             http::decode_json(&bytes).map_err(CommandError::from)?;
-        for request in &response.requests {
+        for request in &mut response.requests {
             let (_, peer) = rows::peer_key(&request.peer)?;
             self.ensure_relation_requested(&peer)?;
+            request.preview = self.latest_inbound_text(&peer);
         }
         Ok(response)
     }
