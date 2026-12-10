@@ -9,6 +9,7 @@ import type {
 
 import {
   conversationPreview,
+  excludeInboundRequests,
   formatConversationTime,
   shortAddress,
   sortConversations,
@@ -103,12 +104,24 @@ export function ChatsScreen({
       if (!mounted.current || !signedIn.current) {
         return;
       }
-      setConversations(list.conversations);
+      // Inbound unaccepted requests share `relation: "requested"` with the
+      // sender's own Pending conversations; only the request list tells them
+      // apart. When it failed (null) nothing is filtered, so a transient
+      // request-list error never hides real conversations.
+      const peers = requests
+        ? new Set(requests.requests.map((request) => request.peer))
+        : null;
+      const visible = peers
+        ? excludeInboundRequests(list.conversations, peers)
+        : list.conversations;
+      setConversations(visible);
       if (requests) {
         setRequestCount(requests.requests.length);
       }
       setErrorCode("");
-      setPhase(list.conversations.length > 0 ? "ready" : "empty");
+      // An all-filtered list with pending requests is the empty-with-requests
+      // state: the entry stays visible above the empty message.
+      setPhase(visible.length > 0 ? "ready" : "empty");
     } catch (failure) {
       if (!mounted.current || !signedIn.current) {
         return;
