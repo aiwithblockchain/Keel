@@ -44,5 +44,7 @@
 	</array>
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>
+	<key>KeelMessagingBaseURL</key>
+	<string>$(KEEL_MESSAGING_BASE_URL)</string>
 </dict>
 </plist>
