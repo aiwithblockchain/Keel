@@ -70,7 +70,40 @@ export function SettingsScreen({
   );
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [permissionError, setPermissionError] = useState("");
+  const [confirmingLogout, setConfirmingLogout] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const [loggedIn, setLoggedIn] = useState(false);
+  const confirmingLogoutRef = useRef(false);
+  useEffect(() => {
+    confirmingLogoutRef.current = confirmingLogout;
+  }, [confirmingLogout]);
   const permissionReading = useRef(false);
+
+  // The logout row exists only while a session is active. Keep it in step with
+  // token expiry/logout events while this page stays open.
+  useEffect(() => {
+    let alive = true;
+    void core
+      .sessionStatus()
+      .then((session) => {
+        if (alive) {
+          setLoggedIn(session.loggedIn);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setLoggedIn(false);
+        }
+      });
+    const stop = core.subscribeUiEvent("session-updated", (payload) => {
+      setLoggedIn(payload.loggedIn);
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [core]);
 
   // Reading status never prompts; only an explicit row tap does.
   const refreshPermissions = useCallback(async () => {
@@ -110,7 +143,17 @@ export function SettingsScreen({
   // (and its WebView) from a page that only meant to go up one level.
   useEffect(() => {
     return subscribeSettingsBack(
-      (handler) => platform.subscribeBackButton(handler),
+      (handler) =>
+        platform.subscribeBackButton(() => {
+          // With the logout confirmation open, back closes the dialog instead
+          // of leaving the page (same rule as the requests confirmation).
+          if (confirmingLogoutRef.current) {
+            setConfirmingLogout(false);
+            setLogoutError("");
+            return true;
+          }
+          return handler();
+        }),
       () => pageRef.current,
       (action) =>
         applySettingsBack(action, {
@@ -386,6 +429,30 @@ export function SettingsScreen({
     }
   }
 
+  // Logging out must not fake a signed-out state: a failed token clear keeps
+  // the session (kernel returns INTERNAL), so the dialog stays open with a
+  // retry hint and nothing navigates.
+  const logout = useCallback(async () => {
+    if (logoutBusy) {
+      return;
+    }
+    setLogoutBusy(true);
+    setLogoutError("");
+    try {
+      const result = await core.sessionLogout();
+      if (!result.loggedOut) {
+        setLogoutError(t.settings.logoutFailed);
+        return;
+      }
+      setConfirmingLogout(false);
+      onBack();
+    } catch {
+      setLogoutError(t.settings.logoutFailed);
+    } finally {
+      setLogoutBusy(false);
+    }
+  }, [core, logoutBusy, onBack, t]);
+
   function title(): string {
     switch (page) {
       case "root":
@@ -439,6 +506,19 @@ export function SettingsScreen({
               <span>{t.settings.security}</span>
               <span className="settings-value">›</span>
             </button>
+            {loggedIn ? (
+              <button
+                className="settings-row"
+                type="button"
+                onClick={() => {
+                  setLogoutError("");
+                  setConfirmingLogout(true);
+                }}
+              >
+                <span>{t.settings.logout}</span>
+                <span className="settings-value">›</span>
+              </button>
+            ) : null}
             <button className="ghost settings-back" type="button" onClick={onBack}>
               {t.back}
             </button>
@@ -801,6 +881,43 @@ export function SettingsScreen({
           </div>
         ) : null}
       </div>
+
+      {confirmingLogout ? (
+        <div
+          className="dialog-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.settings.logoutConfirmTitle}
+        >
+          <div className="dialog">
+            <h2>{t.settings.logoutConfirmTitle}</h2>
+            <p>{t.settings.logoutConfirmBody}</p>
+            {logoutError ? (
+              <p className="lock-error" role="alert">
+                {logoutError}
+              </p>
+            ) : null}
+            <div className="dialog-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={logoutBusy}
+                onClick={() => void logout()}
+              >
+                {t.settings.logoutConfirm}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                disabled={logoutBusy}
+                onClick={() => setConfirmingLogout(false)}
+              >
+                {t.settings.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

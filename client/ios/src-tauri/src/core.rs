@@ -278,6 +278,22 @@ pub struct CoreState {
     inner: Arc<CoreInner>,
 }
 
+/// Applies a logout outcome. Only a successful kernel logout stops the WS
+/// supervisor; a failed token clear keeps the session (the kernel returns
+/// INTERNAL) so a retry must find messaging still running.
+fn finish_session_logout(
+    result: Result<SessionLogoutResponse, CommandError>,
+    stop_ws: impl FnOnce(),
+) -> Result<SessionLogoutResponse, CommandError> {
+    match result {
+        Ok(response) => {
+            stop_ws();
+            Ok(response)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl CoreState {
     pub fn new(data_dir: Result<PathBuf, PlatformError>) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new());
@@ -463,12 +479,11 @@ impl CoreState {
 
     pub async fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         let service = self.inner.messaging()?;
-        let response = tauri::async_runtime::spawn_blocking(move || service.session_logout())
+        let outcome = tauri::async_runtime::spawn_blocking(move || service.session_logout())
             .await
-            .map_err(|_| error::internal())?;
-        // Local logout clears tokens; the supervisor must not reconnect.
-        self.inner.stop_messaging_ws();
-        response
+            .map_err(|_| error::internal())
+            .and_then(|result| result);
+        finish_session_logout(outcome, || self.inner.stop_messaging_ws())
     }
 
     pub async fn directory_lookup(
@@ -1412,6 +1427,21 @@ mod tests {
     use keel_platform::PlatformErrorCode;
 
     use crate::clock::TestClock;
+
+    #[test]
+    fn a_failed_logout_keeps_the_messaging_supervisor_running() {
+        let mut stops = 0;
+        let failed = finish_session_logout(Err(error::internal()), || stops += 1);
+        assert!(failed.is_err());
+        assert_eq!(stops, 0, "a failed logout must not stop the WS supervisor");
+
+        let done = finish_session_logout(Ok(SessionLogoutResponse { logged_out: true }), || {
+            stops += 1
+        })
+        .expect("logout");
+        assert!(done.logged_out);
+        assert_eq!(stops, 1, "a successful logout stops it once");
+    }
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const PASSWORD: &str = "eight8888";

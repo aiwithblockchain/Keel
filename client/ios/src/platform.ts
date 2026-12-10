@@ -168,15 +168,12 @@ export function createIosPlatform(): PlatformAdapter {
       return () => undefined;
     },
     async clearClipboard() {
-      // The iOS shell registers no clipboard command; the WebView clipboard
-      // path matches the previous dev adapter and is best effort.
-      const clipboard = navigator.clipboard;
-      if (clipboard && typeof clipboard.writeText === "function") {
-        try {
-          await clipboard.writeText("");
-        } catch {
-          // Best effort: WebKit may refuse scripted clipboard writes.
-        }
+      // Same native command as Android. WebKit refuses scripted clipboard
+      // writes, so the shell clears the pasteboard through UIPasteboard.
+      try {
+        await invoke("clipboard_clear");
+      } catch {
+        // Best effort: clearing must never break the mnemonic flow.
       }
     },
   };

@@ -272,6 +272,11 @@ export interface Strings {
     duressEnableNote: string;
     duressDisableNote: string;
     blockedAccounts: string;
+    logout: string;
+    logoutConfirmTitle: string;
+    logoutConfirmBody: string;
+    logoutConfirm: string;
+    logoutFailed: string;
     invalidPassword: string;
     passwordMismatch: string;
     duressSameAsPassword: string;
@@ -570,6 +575,12 @@ const en: Strings = {
       "Entering the duress password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
     duressDisableNote: "Once disabled, the duress password stops working.",
     blockedAccounts: "Blocked accounts",
+    logout: "Log out",
+    logoutConfirmTitle: "Log out?",
+    logoutConfirmBody:
+      "Your refresh token is removed from this device. Chats stored here stay; you can sign in again later.",
+    logoutConfirm: "Log out",
+    logoutFailed: "Couldn’t log out. Try again.",
     invalidPassword: "The password doesn’t meet the requirements.",
     passwordMismatch: "The passwords don’t match.",
     duressSameAsPassword:
@@ -865,6 +876,12 @@ const zhHans: Strings = {
       "在解锁界面输入 duress 密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
     duressDisableNote: "关闭后，duress 密码不再生效。",
     blockedAccounts: "黑名单",
+    logout: "退出登录",
+    logoutConfirmTitle: "退出登录？",
+    logoutConfirmBody:
+      "将从本机删除刷新令牌；本机聊天记录保留，之后可重新登录。",
+    logoutConfirm: "退出登录",
+    logoutFailed: "退出登录失败，请重试。",
     invalidPassword: "密码不符合要求。",
     passwordMismatch: "两次输入的密码不一致。",
     duressSameAsPassword: "duress 密码必须与正常密码不同。",

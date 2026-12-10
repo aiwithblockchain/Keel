@@ -332,6 +332,15 @@ pub fn debug_advance_clock(state: State<'_, CoreState>, ms: i64) -> Result<(), C
     Ok(())
 }
 
+/// Clears the system clipboard after the shared mnemonic copy timer. Best
+/// effort: the native side may refuse and the UI has nothing to act on.
+#[tauri::command]
+pub async fn clipboard_clear() -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::clipboard::clear_clipboard)
+        .await
+        .map_err(|_| crate::error::internal())
+}
+
 /// Reads the system clipboard for the import screen's Paste button. The UI
 /// calls this only on an explicit click; null means "nothing usable".
 #[tauri::command]

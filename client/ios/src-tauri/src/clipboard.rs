@@ -10,6 +10,12 @@ pub fn read_clipboard_text() -> Option<String> {
     imp::read_clipboard_text()
 }
 
+/// Clears the pasteboard after the shared mnemonic copy timer. Best effort:
+/// failures are silent because the UI cannot act on them.
+pub fn clear_clipboard() {
+    imp::clear_clipboard()
+}
+
 #[cfg(target_os = "ios")]
 mod imp {
     use std::sync::mpsc;
@@ -22,6 +28,9 @@ mod imp {
     /// The "Allow Paste" prompt waits for the user, so the read may take a
     /// while; the command runs on a blocking worker, never the UI thread.
     const READ_TIMEOUT: Duration = Duration::from_secs(60);
+    /// A clear never prompts; the cap only keeps a stuck UI thread from
+    /// pinning the worker.
+    const CLEAR_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub(super) fn read_clipboard_text() -> Option<String> {
         let (tx, rx) = mpsc::channel();
@@ -36,6 +45,20 @@ mod imp {
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
         rx.recv_timeout(READ_TIMEOUT).ok().flatten()
     }
+
+    pub(super) fn clear_clipboard() {
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(move || {
+            // SAFETY: the pasteboard is a process-wide singleton; a `None`
+            // string clears the general pasteboard.
+            unsafe { UIPasteboard::generalPasteboard().setString(None) };
+            let _ = tx.send(());
+        });
+        // SAFETY: pasteboard access, like the read path, must start on the
+        // main thread. The block owns its channel sender.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+        let _ = rx.recv_timeout(CLEAR_TIMEOUT);
+    }
 }
 
 /// Host builds run the shell's unit tests only; there is no pasteboard.
@@ -44,4 +67,6 @@ mod imp {
     pub(super) fn read_clipboard_text() -> Option<String> {
         None
     }
+
+    pub(super) fn clear_clipboard() {}
 }

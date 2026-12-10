@@ -112,6 +112,7 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::open_app_settings,
+        commands::clipboard_clear,
         commands::clipboard_read_text,
     ]);
     #[cfg(not(debug_assertions))]
@@ -154,6 +155,7 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::open_app_settings,
+        commands::clipboard_clear,
         commands::clipboard_read_text,
     ]);
 
