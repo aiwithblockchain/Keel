@@ -11,14 +11,28 @@ use super::rows;
 impl MessagingService {
     pub fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
         self.vault.chat_address()?;
+        // A conversation belongs in the main list when the user initiated it
+        // (an outbound message exists) or when it is accepted. An inbound-only
+        // pending request stays in `request_list`; accepted peers without any
+        // local message still show up and sort last.
         let peers: Vec<String> = self
             .db
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                    "SELECT peer FROM messages WHERE kind = ?1 \
-                     GROUP BY peer ORDER BY MAX(sent_at) DESC",
+                    "SELECT peer, MAX(last_at) AS last_at FROM ( \
+                       SELECT peer, MAX(sent_at) AS last_at FROM messages WHERE kind = ?1 \
+                       GROUP BY peer \
+                       HAVING SUM(CASE WHEN direction = ?2 THEN 1 ELSE 0 END) > 0 \
+                       UNION ALL \
+                       SELECT r.peer, (SELECT MAX(m.sent_at) FROM messages m \
+                                       WHERE m.peer = r.peer AND m.kind = ?1) \
+                       FROM relations r WHERE r.relation = 'accepted' \
+                     ) GROUP BY peer ORDER BY last_at DESC",
                 )?;
-                let iter = statement.query_map([rows::KIND_TEXT], |row| row.get(0))?;
+                let iter = statement.query_map(
+                    rusqlite::params![rows::KIND_TEXT, rows::DIRECTION_OUT],
+                    |row| row.get(0),
+                )?;
                 let mut out = Vec::new();
                 for row in iter {
                     out.push(row?);

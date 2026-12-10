@@ -409,6 +409,15 @@ async fn inbound_messages_dedupe_increment_unread_and_advance_sync() {
     assert_eq!(listed.messages[0].text.as_deref(), Some("hi"));
     assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
 
+    // An inbound request is not a conversation until it is accepted.
+    let conversations: ConversationListResponse =
+        harness.service.conversation_list().expect("conversations");
+    assert!(conversations.conversations.is_empty());
+
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept locally");
     let conversations: ConversationListResponse =
         harness.service.conversation_list().expect("conversations");
     assert_eq!(conversations.conversations.len(), 1);
@@ -447,6 +456,138 @@ async fn inbound_messages_dedupe_increment_unread_and_advance_sync() {
     assert!(!second.resync);
     assert!(second.changes.is_empty());
     assert_eq!(second.next_cursor, "7");
+}
+
+#[tokio::test]
+async fn an_outgoing_pending_request_is_listed_with_requested_relation() {
+    let harness = harness("conv-outgoing", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(31));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+
+    let conversations = harness.service.conversation_list().expect("conversations");
+    assert_eq!(conversations.conversations.len(), 1);
+    assert_eq!(conversations.conversations[0].address, peer_address);
+    // In this list `requested` can only mean "I started, waiting for them".
+    assert_eq!(
+        conversations.conversations[0].relation,
+        keel_contracts::messaging::Relation::Requested
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_peer_with_history_is_listed_once() {
+    let harness = harness("conv-dedupe", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(32));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    let conversations = harness.service.conversation_list().expect("conversations");
+    assert_eq!(
+        conversations.conversations.len(),
+        1,
+        "the messages arm and the accepted arm must collapse to one row"
+    );
+    assert_eq!(conversations.conversations[0].address, peer_address);
+    assert_eq!(
+        conversations.conversations[0].relation,
+        keel_contracts::messaging::Relation::Accepted
+    );
+}
+
+#[tokio::test]
+async fn an_unaccepted_inbound_request_stays_out_of_the_conversation_list() {
+    let harness = harness("conv-inbound-hidden", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x55u8; 16],
+        1_700_000_222_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("let me in"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 11)
+        .expect("apply");
+    // The inbound row already marks the peer as requested locally.
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("conversations")
+            .conversations
+            .is_empty(),
+        "pending inbound requests belong to the request list only"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_peer_without_messages_is_listed_last() {
+    let harness = harness("conv-accepted-empty", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let (_, quiet_peer) = peer_with([0x44; 16]);
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x56u8; 16],
+        1_700_000_333_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("older history"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 12)
+        .expect("apply");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept chatting peer");
+    harness
+        .service
+        .set_relation(&quiet_peer, "accepted", None, None)
+        .expect("accept quiet peer");
+
+    let conversations = harness.service.conversation_list().expect("conversations");
+    assert_eq!(conversations.conversations.len(), 2);
+    assert_eq!(conversations.conversations[0].address, peer_address);
+    let quiet = &conversations.conversations[1];
+    assert_eq!(quiet.address, quiet_peer);
+    assert_eq!(quiet.unread, 0);
+    assert!(quiet.last_message_at.is_none());
+    assert!(quiet.last_preview.is_none());
 }
 
 #[tokio::test]
