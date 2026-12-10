@@ -237,7 +237,8 @@ curl -i http://127.0.0.1:8787/v1/block
 # 预期：HTTP/1.1 401，body: {"error":{"code":"unauthorized","requestId":"..."}}
 ```
 
-Android 真机联调时用 `npx wrangler dev --ip 0.0.0.0`（默认只绑 localhost），
+Android 真机 / 模拟器联调统一用 `adb reverse tcp:8787 tcp:8787` + 默认 localhost
+绑定（不需要 `--ip 0.0.0.0`），完整启动口径见 `server/LOCAL_DEV.md`。
 客户端 base URL 见 `docs/tech/messaging-mvp-plan.md`「本地联调」。
 
 ## 测试与类型检查
