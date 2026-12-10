@@ -1,0 +1,13 @@
+{
+  "$schema": "../server/node_modules/wrangler/config-schema.json",
+  "name": "dessage-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "dessage.org", "custom_domain": true },
+    { "pattern": "www.dessage.org", "custom_domain": true }
+  ]
+}
