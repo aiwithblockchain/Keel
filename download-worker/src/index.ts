@@ -32,11 +32,13 @@ function error(status: number, body: string, extra?: HeadersInit): Response {
 }
 
 function bypassCache(request: Request): boolean {
+  const cacheControl = request.headers.get("cache-control") ?? "";
   return (
     request.method !== "GET" ||
     request.headers.has("range") ||
     request.headers.has("if-none-match") ||
-    request.headers.has("if-modified-since")
+    request.headers.has("if-modified-since") ||
+    /\b(?:no-cache|no-store)\b/i.test(cacheControl)
   );
 }
 
@@ -59,7 +61,7 @@ export default {
     // 只有完整 200 的普通 GET 才读写缓存；Range、条件请求与 HEAD 全部绕过。
     const cacheable = !bypassCache(request);
     const cache = caches.default;
-    const cacheKey = new Request(hit.url, { method: "GET" });
+    const cacheKey = new Request(`https://keel-download-cache.internal${pathname}`);
 
     if (cacheable) {
       const cached = await cache.match(cacheKey);
@@ -81,8 +83,10 @@ export default {
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
     } catch (cause) {
-      const name = cause instanceof Error ? cause.name : "";
-      const timedOut = name === "TimeoutError" || name === "AbortError";
+      const causeName =
+        (cause as { name?: string } | null)?.name ??
+        (cause instanceof Error ? cause.name : "");
+      const timedOut = causeName === "TimeoutError" || causeName === "AbortError";
       return timedOut
         ? error(504, "upstream_timeout")
         : error(502, "upstream_unreachable");
