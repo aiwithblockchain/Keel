@@ -1,6 +1,7 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
 > 状态：**已冻结并已进契约（2026-12-07）**。命令、DTO 与 2 个进度事件已落在 `crates/keel-contracts` 与 `packages/contracts`；core 与服务端未实现，文档冻结不等于已实现。
+> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
@@ -35,7 +36,7 @@
 
 | 命令 | 方向 | 入参 | 出参 | 错误码 | 幂等 / 重试 |
 |---|---|---|---|---|---|
-| `media_upload` | 发送方 → core → 服务端 | `MediaUploadRequest` | `MediaUploadResponse` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED`、`INTERNAL` | 以 `uploadId` 为幂等键；网络失败可重试；重试必须复用同一密文；内容不一致返回 `CONFLICT` |
+| `media_upload` | 发送方 → core → 服务端 | `MediaUploadRequest` | `MediaUploadResponse` | `MEMBERSHIP_REQUIRED`、`MEDIA_TOO_LARGE`、`MEDIA_FORMAT_UNSUPPORTED`、`INVALID_INPUT`、`AUTH_FAILED`、`CONFLICT`、`RATE_LIMITED`、`NETWORK`、`VAULT_LOCKED`、`INTERNAL` | 以 `(owner, uploadId)` 为幂等键；网络失败可重试；重试必须复用同一密文；内容或 `to` 不一致返回 `CONFLICT` |
 | `media_download` | 接收方 → core → 服务端 | `MediaDownloadRequest` | `MediaDownloadResponse` | `NOT_FOUND`、`MEDIA_EXPIRED`、`INVALID_INPUT`、`AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`INTERNAL` | 只读、幂等；网络失败可重试；已 ack/过期不重试 |
 | `media_ack` | 接收方 → core → 服务端 | `MediaAckRequest` | `MediaAckResponse` | `NOT_FOUND`、`INVALID_INPUT`、`AUTH_FAILED`、`NETWORK`、`INTERNAL` | 幂等；重复 ack 返回 `alreadyAcked: true`；已过期也按成功处理；网络失败可重试 |
 | `media_cancel` | UI → core | `MediaCancelRequest` | `MediaCancelResponse` | `INVALID_INPUT`、`INTERNAL` | 按 `taskId` 取消；幂等；已结束/未知任务返回 `cancelled: false`；见第 3 节 |
@@ -52,6 +53,7 @@ interface MediaUploadRequest {
   uploadId: string;          // 每个上传对象唯一；跨重试稳定的幂等键（主媒体/预览图各一个）
   messageId: string;         // 消息关联；不要求唯一（多附件共享）
   attachmentId: string;      // 附件关联；主媒体与预览图共享同一个 attachmentId
+  to: string;                // 收件人地址（必填）；上传时作为 X-Keel-To 发送
   variant: "media" | "preview"; // 主媒体或预览图；各自独立密文与 uploadId
   kind: "image" | "voice";   // 首期仅这两种；core 本地校验，不发给服务端
   mime: string;              // 首期图片：image/jpeg | image/png | image/webp；语音：audio/mp4（M4A/AAC）
@@ -72,7 +74,7 @@ type MediaPlaintextSource =
 语义：
 
 - **密钥边界**：`plaintext` 只是本地明文句柄/字节；core 生成每个附件独立的随机 32 字节内容密钥，完成 secretstream 加密后上传密文。UI/JS 不接触内容密钥；内容密钥留在 core，按 `uploadId`/`mediaId` 保存，供消息发送时写入加密内层 payload。
-- `uploadId` 是幂等键：同一对象（主媒体或预览图）跨重试保持不变；同一 `uploadId` 重试必须复用同一密文；若 core 重新加密，使用新的 `uploadId`，旧对象按 TTL 清理。
+- `(owner, uploadId)` 是幂等键：同一上传者名下的同一对象（主媒体或预览图）跨重试保持不变；同一 `(owner, uploadId)` 重试必须复用同一密文；若 core 重新加密，使用新的 `uploadId`，旧对象按 TTL 清理。不同 owner 使用相同 `uploadId` 互不影响。
 - `messageId`、`attachmentId`、`variant` 只做关联；多附件各自独立 `uploadId`，预览图也有独立 `uploadId`，不会因同一条消息产生幂等冲突。
 - `kind` 首期只接受 `image` / `voice`；`video` / `file` 为阶段二扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。
 - 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（按明文计量；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定；视频另按产品上限，首期不实现）。
@@ -103,8 +105,22 @@ interface MediaUploadResponse {
 - `MEMBERSHIP_REQUIRED`：不重试，直到会员生效。
 - `AUTH_FAILED`：重新登录/刷新 token 后重试。
 - `VAULT_LOCKED`：解锁后重试。
-- `CONFLICT`：同一 `uploadId` 的密文 SHA-256 与已上传记录不一致；不得自动覆盖；重新加密时必须换新 `uploadId`。
+- `CONFLICT`：同一 `(owner, uploadId)` 已存在记录，但 `to` 或密文 SHA-256 与本次不一致；不得自动覆盖；重新加密或更换收件人时必须换新 `uploadId`。不同 owner 的同名 `uploadId` 相互独立，不构成冲突；详见 §1.2.1。
 - 取消：见第 3 节；取消后服务端半成品必须不可下载并由 abort 或 7 天 TTL 清理；消息保持未发送/失败，可在 7 天内用本地保留的密文与密钥重试。
+
+### 1.2.1 上传传输（HTTP，2026-12-11 定稿）
+
+- 端点：`POST /v1/media`（HTTPS）。请求体为**原始密文字节**，`Content-Type: application/octet-stream`，`Content-Length` 即密文字节数；不使用 multipart，不使用 base64。
+- 请求头：
+  - `X-Keel-Upload-Id`：`uploadId`，幂等键。
+  - `X-Keel-Ciphertext-Sha256`：密文 SHA-256，小写 hex。
+  - `X-Keel-To`：收件人聊天地址（与请求 DTO 的 `to` 一致）。
+- 服务端校验：access token（与其它 `/v1/*` 相同）；`uploadId` 与 `to` 合法；密文字节数 ≤ 10 MiB + 128 KiB（10,616,832），超限返回 `MEDIA_TOO_LARGE`；`X-Keel-Ciphertext-Sha256` 必须与实际字节一致，不一致返回 `INVALID_INPUT`。
+- 幂等：以 `(owner, uploadId)` 为作用域。同 `(owner, uploadId)` + 同 `to` + 同密文 SHA-256 → 返回既有 `mediaId`，不重复写入；同 `(owner, uploadId)` 但 `to` 或 SHA-256 不一致 → 409 `CONFLICT`，不覆盖旧对象；不同 owner 使用相同 `uploadId` 相互独立，不判冲突。
+- 鉴权：服务端 `media_objects` 记录 owner（上传者）与 recipient（`X-Keel-To`）。下载、ack 以及服务端内部的 sign 只允许 owner 或 recipient；其他主体一律按 404 处理（或静默无结果），不得返回 403 或暴露对象是否存在。
+- 消息关联：上传请求不携带也不认证 `messageId`；对象与消息的关联在 `POST /v1/messages` 受理时由不透明 `mediaIds` 建立（§2.5），未列出的对象保留孤儿 TTL。
+- 下载侧 `sign` 不属于客户端契约：core 在 `media_download` 内换取短期下载 URL 并拉取密文，UI 只见受保护临时文件 handle。
+- 响应：JSON，至少含 `mediaId`、`acceptedAt`、`expiresAt`、`ciphertextSize`、`ciphertextSha256`；客户端 DTO 的 `taskId`/`uploadId`/`attachmentId`/`variant` 由请求侧回填。
 
 ### 1.3 `media_download`
 
@@ -148,7 +164,7 @@ type MediaPayload =
 语义：
 
 - 服务端只返回密文；core 负责校验密文大小与 `ciphertextSha256`、解密、校验 `plaintextSha256`（若内层 `sha` 提供），再返回明文。
-- **大文件只返回 handle**：不建议把 10 MB 明文经 Tauri IPC 塞进 JS 堆；`bytes` 仅用于小文件（建议 ≤256 KiB），JS 堆不可清零，用完即弃。
+- **大文件只返回 handle**：不建议把 10 MB 明文经 Tauri IPC 塞进 JS 堆；`bytes` 仅用于小文件（建议 ≤256 KiB），JS 堆不可清零，用完即弃。handle 的路径、生命周期、壳读取方式与清理责任见 §2.4。
 - `meta` 来自加密的媒体头/内层 payload，服务端不可见；内层 `t` 区分 image/voice。
 - `media_download` 只读、幂等；同一 `mediaId` 可重复下载直到 ack 或 TTL 过期。
 - 下载中按第 3 节发送 `media-download-progress`。
@@ -243,6 +259,34 @@ interface MediaAckResponse {
 | 临时文件句柄 | `kind: "handle"`, `handle` | 默认；大文件必须走此形态 |
 | 内联字节 | `kind: "bytes"`, `bytes` | 仅小文件（建议 ≤256 KiB）；JS 堆不可清零 |
 
+### 2.4 `media_download` 的受保护临时文件 handle（2026-12-11 定稿）
+
+`payload.kind:"handle"` 的 `handle` 是 core 在**本机**创建的受保护临时文件的绝对路径；明文留在 core 管理的目录里，不复制到 JS 堆。
+
+| 项 | 约定 |
+|---|---|
+| 位置 | 各端应用私有临时目录：iOS `NSTemporaryDirectory()`（FileProtection `NSFileProtectionComplete`）；Android `context.cacheDir`（应用私有，`0600`）；桌面为应用缓存目录下 core 专用子目录（属主可读写）。路径不出设备。 |
+| 内容 | 仅该次下载对象的解密明文（主媒体或预览图，由 `meta.kind` 区分）；不含密钥、密文或其它消息内容。 |
+| 命名 | core 生成随机文件名，并按 `meta.mime` 在本地追加扩展名（仅便于本机播放器；UI 以 `meta.mime` 为准）。扩展名不来自服务端。 |
+| 权限 | 仅应用自身可读；不导出、不共享、不被其它应用直接访问。 |
+| 生命周期 | 自命令成功起，到以下最早者结束：vault 锁定（手动/自动/软锁）、登出、删除账号、应用退出、`media_cancel`、同一 `mediaId` 再次下载被 core 替换。 |
+| 清理责任 | **core 是唯一创建者与删除者**：锁定/登出/删号时主动删除；进程退出由系统清理临时目录，core 在下次启动扫描并删除上次残留；取消时删除半成品。壳与 UI 不删除文件，也不需要释放命令。 |
+| 壳如何读取 | 壳用平台的本地资源/文件桥读取该路径（Tauri 本地资源协议，作用域限定在 core 媒体临时目录），用于渲染图片或播放语音；不得 `fetch`、上传，或把路径写入任何网络请求。 |
+| UI 约束 | 把 `handle` 当不透明字符串：不拼接、不解析、不持久化（不写设置、localStorage、消息行或日志）；失效后重新 `media_download`。 |
+| 事件/日志 | handle、路径与文件名不得出现在进度事件、错误体或日志/崩溃报告中；`Debug` 按 `<redacted>` 处理。 |
+
+- 小文件可用 `payload.kind:"bytes"` 直接返回（建议 ≤256 KiB）；是否走 handle 由 core 按大小决定，UI 必须同时支持两种形态。
+- 同一 `mediaId` 重复下载可返回同一路径或新路径，以最近一次响应为准；旧路径由 core 清理。
+- iOS 在设备锁定时文件因 FileProtection 不可读，与 vault 锁定清理叠加；Android 依赖应用私有目录加 vault 锁定清理。
+
+### 2.5 上传对象与消息的关联（2026-12-11 定稿）
+
+- 上传阶段 `POST /v1/media` 只记录 `{ owner, recipient, uploadId, sha256, size, expiresAt }`，不接收 `messageId`、`variant`、`kind`、`mime`；服务端不知道对象属于哪条消息。
+- 发送媒体消息时，`POST /v1/messages` 在 `kind=media` 下携带 `{ envelope, mediaIds }`：`mediaIds` 为该消息使用的已上传对象（主媒体与预览图都列出），至少 1 项。字段与校验见 [消息 MVP 契约](messaging-v1-draft.md) §6.2.3。
+- 服务端只接受 `owner=from`、`recipient=to`、仍在 live 且未被其它消息认领的对象；受理后把这些对象的 `expiresAt` 重锚为消息 `receivedAt + 7d`，未列出的对象保持上传时间 + 7d 的孤儿 TTL。已被其它消息认领返回 409 `CONFLICT`，其余非法项返回 400（不区分原因），见 [消息 MVP 契约](messaging-v1-draft.md) §6.2.3。
+- 关联表只暴露附件数量与分组，不暴露 image/voice、mime、尺寸或时长；但附件数为 2 时可推断该消息含预览图（主媒体 + 预览），为 1 时无预览——对外不承诺对媒体内容的零推断，只承诺不读取类型、mime、尺寸与时长。
+- 重试复用同一消息 `id` 与同一组 `mediaIds`；`(from,id)` 去重命中时不重复认领或重锚。
+
 ## 3. 进度事件与取消
 
 事件是 core → UI 的 UI 事件，不新增命令。事件名沿用 `kebab-case`。
@@ -324,13 +368,13 @@ interface MediaCancelResponse {
 
 - **密钥边界**：UI 只传明文 handle/bytes；core 生成每个附件独立的随机 32 字节内容密钥并加密。内容密钥不返回 UI；消息发送时写入加密的内层 payload。
 - **纯 E2E**：服务端只存密文，不做转码、缩略图、格式转换或内容分析；不依赖 Cloudflare Stream / Images 等需要明文的服务。
-- **外层类型**：外层信封只 `kind=media`；内层 payload 用 `t` 区分 image/voice。服务端看不到 `image`/`voice`、`mime`、时长、尺寸或缩略图，只看到 `kind=media` 与密文大小。上传 API 只接收 `uploadId`、密文与密文大小等不透明字段，不接收 `kind`/`mime`/`variant`/`extraMeta`。
+- **外层类型**：外层信封只 `kind=media`；内层 payload 用 `t` 区分 image/voice。服务端看不到 `image`/`voice`、`mime`、时长、尺寸或缩略图，只看到 `kind=media` 与密文大小。上传 API 只接收 `uploadId`、密文与密文大小等不透明字段，不接收 `kind`/`mime`/`variant`/`extraMeta`；消息受理时额外携带不透明 `mediaIds`，只暴露附件数量与分组（附件数为 2 可推断含预览图），仍不暴露媒体类型（§2.5）。
 - **对象名**：服务端对象 key 为 256 位随机串，不含地址、时间、类型；key 不出现在日志/错误上报。
-- **TTL 锚点**：媒体对象上传后先按“上传时间 + 7 天”作为孤儿 TTL；`/v1/messages` 受理消息后，媒体 TTL 改为“消息服务端接收时间 + 7 天”。客户端展示以消息 TTL/`expiresAt` 为准；未发送的孤儿对象按上传时间 + 7 天清理。
+- **TTL 锚点**：媒体对象上传后先按“上传时间 + 7 天”作为孤儿 TTL；`/v1/messages` 受理消息后，被该消息列出的对象改为“消息服务端接收时间 + 7 天”（只延长，不缩短）。客户端展示以消息 TTL/`expiresAt` 为准；未发送或被遗漏的孤儿对象按上传时间 + 7 天清理。
 - **ack 即删与 tombstone**：`media_ack` 后立即删除对象；`media_tombstones` 只保留 `{mediaId, state, ackedAt?, expiresAt}`，`acked` 至原 TTL、`expired` 再保留 7 天（最长 14 天），不含内容，用于区分 acked/expired/unknown；隐私政策需披露该保留期，不存内容密钥、密文或地址。
-- **明文边界**：core 解密后的明文只在内存或受保护临时文件；大文件只返回 handle；锁屏、登录过期、退出应用时清除。
+- **明文边界**：core 解密后的明文只在内存或受保护临时文件；大文件只返回 handle，路径、生命周期与清理责任见 §2.4；锁屏、登录过期、退出应用时清除。
 - **取消无半成品**：上传取消不得留下可下载对象；有 abort API 时删除，无 abort API 时按 TTL 清理；下载取消删除半成品临时文件。
-- **消息侧关联**：`mediaId`、`attachmentId`、`variant` 与每个附件的内容密钥必须放在加密的内层消息 payload；`message_send` 的媒体扩展不在本增量冻结范围，另由 v3 消息契约处理。
+- **消息侧关联**：`mediaId`、`attachmentId`、`variant` 与每个附件的内容密钥必须放在加密的内层消息 payload；`message_send` 的 `kind:"media"`、`Message.attachments` 与内层 `atts` 的映射见 [消息 MVP 契约](messaging-v1-draft.md) §6.2，外层 `mediaIds` 关联见 §2.5。
 - **接收方不受会员限制**：会员限制只作用于发送；接收方可以下载非会员发来的媒体。
 
 ## 6. 明确不写入契约的部分
@@ -382,7 +426,7 @@ interface MediaCancelResponse {
 本轮已确认：
 
 - 首期语音格式：**M4A / AAC**（`audio/mp4`）。
-- **10 MB 按明文计量**：客户端加密前校验；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待实现阶段定。
+- **10 MB 按明文计量**：客户端加密前校验；服务端按密文上限 **10 MiB + 128 KiB（10,616,832 字节）** 兜底（2026-12-11 定稿）。
 - **Q2 取消信令**：新增 `media_cancel` 控制命令，按 `taskId` 取消；不使用绑定层自定义取消协议。
 - **Q4 元数据可见性**：中继只暴露 `kind=media` 与密文大小；mime、时长、尺寸全部放在加密内层，由内层 `t` 区分 image/voice。
 - **Q5 tombstone 与错误码粒度**：采用本文方案——`acked` 保留至原 TTL，`expired` 再保留 7 天（最长 14 天）；acked/unknown 返回 `NOT_FOUND`，expired（tombstone 仍在）返回 `MEDIA_EXPIRED`；重复 ack 幂等成功。
@@ -393,8 +437,8 @@ interface MediaCancelResponse {
 
 | 产出 | 状态 |
 |---|---|
-| 本文档（媒体契约增量） | 已冻结并已进契约（2026-12-07；4 命令 + 2 事件） |
-| `crates/keel-contracts` 修改 | 已完成（命令、DTO、事件、错误码） |
-| `packages/contracts` 修改 | 已完成（命令、DTO、事件、错误码） |
-| `CONTRACT_VERSION` | 已为 3（D11 图案命令删除已合并）；媒体加入不再另升 |
-| 命令/事件实现（core/服务端） | 未实现 |
+| 本文档（媒体契约增量） | 已冻结并已进契约（2026-12-07；4 命令 + 2 事件）；2026-12-11 增补 `to`、原始字节传输与鉴权/幂等规则、handle 语义（§2.4）、对象与消息关联（§2.5） |
+| `crates/keel-contracts` 修改 | 已完成（命令、DTO、事件、错误码；2026-12-11 增加 `MediaUploadRequest.to` 与消息侧 `MessageAttachment`/`MessageKind::Media`/`MessageSendRequest.attachments`） |
+| `packages/contracts` 修改 | 已完成（同上） |
+| `CONTRACT_VERSION` | 保持 4（媒体增补不另升） |
+| 命令/事件实现（core/服务端） | 未实现；S6 第二步做 core，服务端由 Cloudflare PM 并行 |

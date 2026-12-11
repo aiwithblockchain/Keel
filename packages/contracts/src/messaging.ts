@@ -7,7 +7,27 @@ export type MessageDirection = "in" | "out";
 
 export type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
-export type MessageKind = "text";
+export type MessageKind = "text" | "media";
+
+/**
+ * One media attachment. The same shape is used by `message_send` (references
+ * to already-uploaded objects) and on `Message` (bubble metadata). Content
+ * keys, secretstream headers, ciphertext hashes and plaintext never appear
+ * here. `mediaId` / `previewMediaId` are the `media_upload` responses.
+ */
+export interface MessageAttachment {
+  attachmentId: string;
+  kind: "image" | "voice";
+  mime: string;
+  plaintextSize: number;
+  /** Main object's mediaId; also the inner envelope `obj`. */
+  mediaId: string;
+  /** Preview object's mediaId (image only). */
+  previewMediaId?: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
 
 /** Server-authoritative delivery state; WS receipt and `messages/status` use it. */
 export const DELIVERY_STATUSES = ["delivered", "undelivered", "expired"] as const;
@@ -59,17 +79,27 @@ export interface SessionLogoutResponse {
   loggedOut: boolean;
 }
 
-export interface MessageSendRequest {
-  to: string;
-  /**
-   * Caller-generated idempotency key (UUID v4), persisted by core with the
-   * message. Re-sending with the same `clientId` returns the existing message
-   * instead of enqueueing another one.
-   */
-  clientId: string;
-  kind: MessageKind;
-  text: string;
-}
+export type MessageSendRequest =
+  | {
+      to: string;
+      /**
+       * Caller-generated idempotency key (UUID v4), persisted by core with the
+       * message. Re-sending with the same `clientId` returns the existing
+       * message instead of enqueueing another one.
+       */
+      clientId: string;
+      kind: "text";
+      text: string;
+    }
+  | {
+      to: string;
+      clientId: string;
+      kind: "media";
+      /** Optional caption (same byte cap as text). */
+      text?: string;
+      /** Non-empty, in display order; media only after the peer accepted. */
+      attachments: MessageAttachment[];
+    };
 
 export interface MessageSendResponse {
   id: string;
@@ -105,6 +135,12 @@ export interface Message {
   address: string;
   direction: MessageDirection;
   status: MessageStatus;
+  /**
+   * Core always sends this. Optional in the type so existing text-only mocks
+   * and stored fixtures without media remain valid; treat a missing value as
+   * `"text"`.
+   */
+  kind?: MessageKind;
   sentAt: number;
   serverSeq?: number;
   /**
@@ -112,8 +148,10 @@ export interface Message {
    * IPC only; absent on the server wire.
    */
   localSeq?: number | null;
-  /** Local decrypted text; never logged or persisted in plaintext. */
+  /** Text body; for media messages this is the optional caption. */
   text?: string;
+  /** Ordered attachment metadata for media messages; no keys or ciphertext. */
+  attachments?: MessageAttachment[];
 }
 
 export interface MessageListResponse {

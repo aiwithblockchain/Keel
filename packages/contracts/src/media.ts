@@ -18,6 +18,8 @@ export interface MediaUploadRequest {
   uploadId: string;
   messageId: string;
   attachmentId: string;
+  /** Recipient address; sent as the X-Keel-To header. */
+  to: string;
   variant: MediaVariant;
   kind: MediaKind;
   mime: string;

@@ -63,7 +63,7 @@
 | 4 | `session_logout` | `{}` | `{ loggedOut }` | 已冻结 |
 | 5 | `conversation_list` | `{}` | `{ conversations }` | 已冻结 |
 | 6 | `message_list` | `{ address, beforeSeq?, limit }` | `{ messages, hasMore }` | 已冻结 |
-| 7 | `message_send` | `{ to, clientId, kind:"text", text }` | `{ id, status, sentAt? }` | 已冻结 |
+| 7 | `message_send` | `{ to, clientId, kind:"text", text }` 或 `{ to, clientId, kind:"media", text?, attachments }` | `{ id, status, sentAt? }` | 已冻结（媒体变体 2026-12-11 补，见消息契约 §6.2） |
 | 8 | `message_retry` | `{ id }` | `{ id, status }` | 已冻结 |
 | 9 | `message_ack` | `{ ids }` | `{ acked }` | 已冻结 |
 | 10 | `conversation_mark_read` | `{ address }` | `{ address, unread }` | 已冻结 |
@@ -114,6 +114,7 @@
 | CH-01 举报请求 | `report_submit` | 缺失 | 见 3.4 | 与消息举报共用命令，target 为 `peer` |
 | CH-02 打开会话 | `conversation_get` + `messages_list` | 缺失 | `{ address }` → `ConversationDetail`；`{ address, before?, limit }` → `{ messages }` | 也可只保留 `messages_list`，由列表项带摘要 |
 | CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, status, sentAt? }` | 首条请求也走同一命令，由服务端判定 |
+| CH-02 发送媒体（会员） | `message_send` (`kind:"media"`) | 缺失 | `{ to, clientId, kind: "media", text?, attachments }` → `{ id, status, sentAt? }` | 仅在 accepted 会话；附件引用 `media_upload` 的 `mediaId`/`previewMediaId`；见消息契约 §6.2 |
 | CH-02 收到消息 | `messages_list` / `push-wake` | 缺失 | 见事件映射 | 不把内容放进推送 |
 | CH-02 确认持久化 | `messages_ack` | 缺失 | `{ ids }` → `{ acked }` | 收到并写入本地后再 ack |
 | CH-02 自动解密关闭（已取消） | 无 | 不采用 | — | 始终自动解密，不再有关闭态；`message_decrypt` 不再需要（待评审） |
@@ -183,7 +184,7 @@
 | `conversation_get` | `{ address }` | `ConversationDetail` | 待确认 | 若列表已带详情可省略 |
 | `conversation_mark_read` | `{ address }` | `{ unread: 0 }` | 缺失 | 与 `messages_ack` 区分 |
 | `messages_list` | `{ address, before?, limit }` | `{ messages: Message[], hasMore }` | 缺失 | 按 `serverSeq` 排序 |
-| `message_send` | `{ to, clientId, kind: "text", text }` | `{ id, status, sentAt? }` | 缺失 | 首条请求同命令；重试复用 `id` |
+| `message_send` | `{ to, clientId, kind: "text", text }` / `{ to, clientId, kind: "media", text?, attachments }` | `{ id, status, sentAt? }` | 缺失 | 首条请求同命令；重试复用 `id`；媒体见消息契约 §6.2 |
 | `message_retry` | `{ id }` | `{ status }` | 缺失 | 不自动重发 |
 | `messages_ack` | `{ ids }` | `{ acked }` | 缺失 | 持久化后 ack |
 | `message_decrypt` | `{ id }` | `{ text }` | 不采用 | 仅服务于原“关闭态”；始终自动解密后不再需要，从契约移除（待评审） |
@@ -233,8 +234,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `media_pick` | `{ kind: "image" \| "voice" \| "video" \| "file" }` | `{ handle }` | 待确认 | 系统选择器属于平台层，可能不进 CoreClient |
-| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, variant, kind, mime, plaintextSize, plaintext, extraMeta? }` | 见增量 1.2 | 已进契约·待实现 | 取代原 `media_send`；非会员返回 `MEMBERSHIP_REQUIRED` |
-| `media_download` | 见增量 1.3 | 见增量 1.3 | 已进契约·待实现 | 进度事件与取消见增量第 3 节 |
+| `media_upload` | `{ taskId, uploadId, messageId, attachmentId, to, variant, kind, mime, plaintextSize, plaintext, extraMeta? }` | 见增量 1.2 | 已进契约·待实现 | 取代原 `media_send`；`to` 必填；wire 为 `POST /v1/media` 原始密文 + `X-Keel-Upload-Id`/`X-Keel-Ciphertext-Sha256`/`X-Keel-To`；非会员返回 `MEMBERSHIP_REQUIRED` |
+| `media_download` | 见增量 1.3 | 见增量 1.3 | 已进契约·待实现 | 进度事件与取消见增量第 3 节；handle 语义见增量 §2.4 |
 | `media_ack` | 见增量 1.4 | 见增量 1.4 | 已进契约·待实现 | 幂等；下载并持久化后 ack，服务端立即删除 |
 | `media_cancel` | `{ taskId }` | `{ taskId, cancelled }` | 已进契约·待实现 | 按 `taskId` 取消；未知/已结束任务返回 `cancelled: false`；见增量第 3 节 |
 
@@ -396,7 +397,7 @@ interface PlatformAdapter {
 | I6 | 媒体下载进度用事件还是 channel | 已定：两个进度事件；取消新增 `media_cancel`（2026-12-07） |
 | I7 | 通知预览/声音是否扩展 `settings_update` | 避免命令膨胀；语言不在此列，走 `core_init.locale` |
 | I8 | 举报状态是否可查询 | 影响 `report_status` |
-| I9 | `message_send` 是否统一承载文字与媒体 | 影响 DTO 复杂度 |
+| I9 | `message_send` 是否统一承载文字与媒体 | 已定（2026-12-11）：统一承载，`kind:"text"\|"media"`；媒体变体见消息契约 §6.2 |
 | I10 | ack 与已读是否合并 | 影响未读数与隐私 |
 | I11 | 昵称是否同步给联系人 | 已定（2026-12-07）：同步；中继明文存储、按地址下发，不做 E2E 与逐次签名 |
 | I12 | 昵称/头像的分发方式与头像格式/大小 | 已定（2026-12-07）：统一进服务端 account；头像 R2 明文存储，JPEG/PNG/WebP、≤2 MB、客户端缩到 512×512；客户端经 core，token 不进 WebView |

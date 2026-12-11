@@ -4,6 +4,7 @@
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
 > 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；版本仍为 4，关闭码不属于 21 个 IPC 错误码。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
+> 2026-12-11 媒体消息增补（S6，`CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
 > 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。均在同一 `CONTRACT_VERSION = 4` 内。
 
@@ -20,7 +21,7 @@
 | POST | `/v1/auth/verify` | 挑战签名 | `{ challengeId, sig }`（64B `r‖s`，低 S） | `{ address, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt, isNewAccount }` |
 | POST | `/v1/auth/refresh` | refresh | `{ refreshToken }` | 同 verify 的 token 字段（不含 `isNewAccount`） |
 | GET | `/v1/directory/{addr}` | access | — | `{ address, exists, suites }`；未知地址 `exists:false`、`suites:[]`，恒 200 |
-| POST | `/v1/messages` | access | `{ envelope }`（CBOR 信封的 base64url） | `202 { id, serverSeq, receivedAt }` |
+| POST | `/v1/messages` | access | `{ envelope, mediaIds? }`（CBOR 信封的 base64url；`mediaIds` 仅 `kind=media`，见 §6.2.3） | `202 { id, serverSeq, receivedAt }` |
 | POST | `/v1/messages/status` | access | `{ ids: [b64url(16)] }`（≤200 条） | `{ statuses: [{ id, status }] }`；`status ∈ delivered\|undelivered\|expired`，仅返回调用方自己发出的消息，其余 id 忽略不回 |
 | GET | `/v1/ws` | access（仅首帧 `auth`） | —（升级 WebSocket） | 101；禁止 query/头传 token |
 | POST | `/v1/ack` | access | `{ ids: [b64url(16)] }` | `{ acked: [id] }`；幂等 |
@@ -33,9 +34,9 @@
 
 约束：
 
-- 发信校验顺序：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致 → 直接 202 原 `serverSeq`，不再走后续校验）；`envelope.to == 目标收件箱地址`（等值）；尺寸/版本/`kind`；`kind=media` 先判会员（非会员任何场景 403 `membership_required`，先于目录/拉黑/关系）；关系与策略（目录存在/账号可用/拉黑 → 通用 403；未接受先判每对 1 条 → 429，再判 text-only）；限流与配额；全部通过才写库。任何不满足都不得泄露「对方是否拉黑/是否存在」。
+- 发信校验顺序：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致 → 直接 202 原 `serverSeq`，不再走后续校验）；`envelope.to == 目标收件箱地址`（等值）；尺寸/版本/`kind`；`kind=media` 先判会员（非会员任何场景 403 `membership_required`，先于目录/拉黑/关系），再校验 `mediaIds`（§6.2.3）；关系与策略（目录存在/账号可用/拉黑 → 通用 403；未接受先判每对 1 条 → 429，再判 text-only）；限流与配额；全部通过才写库。任何不满足都不得泄露「对方是否拉黑/是否存在」。
 - `POST /v1/messages` 的 `202` 表示 D1 已持久化（消息行 + `serverSeq`），不代表对方已收；DO 推送失败不回滚。送达回执走 WS（§9），为 best-effort 提示。
-- 媒体接口不在本批（S6）。
+- 媒体上传接口不在本批（S6 由媒体契约定义）；本批只定义媒体消息的信封、`mediaIds` 关联与 `message_send` 形状。
 - 首条陌生请求（通过 16/64 KiB 检查后）：先做 media 会员判断——非会员发 media 一律 403 `membership_required`；会员才继续。随后判该对是否已有待处理请求，有 → 429；无待处理时仅 `kind=text`：会员发 media → 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 403（策略上限，不是 413）。已接受 + media 才允许（会员）。
 - `/v1/ws` 只接受 Upgrade；普通 GET 返回 426，映射 `NETWORK`。S1 仅握手桩；S1b 起按 §9 实现完整帧协议（首帧 auth、帧类型、resume、回执、关闭码）。
 
@@ -195,7 +196,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `session_logout` | `{}` | `{ loggedOut: boolean }` |
 | `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` |
 | `message_list` | `{ address, beforeSeq?, limit }` | `{ messages: Message[], hasMore }` |
-| `message_send` | `{ to, clientId, kind:"text", text }` | `{ id, status, sentAt? }` |
+| `message_send` | `{ to, clientId, kind:"text", text }` / `{ to, clientId, kind:"media", text?, attachments }` | `{ id, status, sentAt? }` |
 | `message_retry` | `{ id }` | `{ id, status }` |
 | `message_ack` | `{ ids }` | `{ acked: string[] }` |
 | `conversation_mark_read` | `{ address }` | `VaultStatus` 之外的 `{ address, unread: 0 }` |
@@ -230,6 +231,85 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - `clientId`：调用方（UI）生成的幂等键，UUID v4；core 在本地库持久化 `clientId` 与消息行的映射，作用域为 `(from, to)`。重复 `message_send` 传入同一 `clientId` 时返回已存在的消息（同一 `id` 与状态），不重复入队、不重复加密。
 - `id`：core 生成的 128 位随机数，首次发送时确定，重试不变；服务端按 `(from, id)` 去重，并校验同一 `(from, id)` 的 `to` 不变，不匹配返回 409 `conflict`。
 - `message_retry` 只收本地 `id`；core 先用 `clientId→id` 映射定位，再按原 `id` 重发。
+
+### 6.2 媒体消息（`kind:"media"`，2026-12-11 补，S6）
+
+媒体消息只允许在关系为 `accepted` 的会话中发送；对方接受前只能发送 1 条文字，媒体不能作为首条请求（服务端同样拒绝）。发送媒体需要会员；接收方不受会员限制。字段级细节见 [媒体契约增量](media-v3-draft.md)。
+
+#### 6.2.1 `message_send` 请求
+
+```ts
+type MessageSendRequest =
+  | { to: string; clientId: string; kind: "text"; text: string }
+  | { to: string; clientId: string; kind: "media"; text?: string; attachments: MessageAttachment[] };
+```
+
+- `kind:"text"` 与冻结时相同：`text` 必填，1..=16 KiB 明文上限（core 的 `MAX_TEXT_BYTES`）；带 `attachments` 的 text 请求一律 `INVALID_INPUT`。
+- `kind:"media"`：`text` 为可选 caption（同一字节上限；空串按无 caption 处理）；`attachments` 至少 1 项，顺序即气泡展示顺序。MVP 客户端每条消息发送 1 个附件；契约形状允许 N 个，上限只由 64 KiB 信封与上传配额约束，不另设数值。
+- 附件只引用**已上传对象**：`mediaId` / `previewMediaId` 取 `media_upload` 响应的 `mediaId`（对应 `variant` 为 `media` / `preview`）；`uploadId` 只是传输幂等键，不进入 `message_send`。
+- 附件元数据（`kind`、`mime`、`plaintextSize`、`durationMs`、`width`/`height`）随请求带上，core 必须与本地 `media_upload` 记录逐项核对：缺少记录、`to` 不一致、variant 不对应、元数据不一致、`attachmentId`/`mediaId` 重复 → `INVALID_INPUT`，不得静默纠正。
+- 关系非 `accepted`、非会员、附件校验失败都在本地失败关闭（`INVALID_INPUT` / `MEMBERSHIP_REQUIRED`），不发 HTTP；服务端仍按 §1 与 §6.2.3 重复校验。
+- 幂等：`clientId` 语义不变；重复 `clientId` 返回已有消息，不重复加密。媒体对象本身以 `(owner, uploadId)` 幂等（不同 owner 互不影响）。
+- 顺序：先完成 `media_upload`（拿到 `mediaId`）再调用 `message_send`；上传完成但消息未发出时，孤儿对象按上传时间 + 7 天清理，本地密文与内容密钥保留 7 天供重试。
+- `message_retry` 不变：同一 `id`、同一份密文与内层 payload 重发；内容密钥与密文在本地保留 7 天，过期返回 `expired`。
+
+#### 6.2.2 `Message` DTO 与内层映射
+
+```ts
+interface Message {
+  id: string;
+  address: string;
+  direction: "in" | "out";
+  status: MessageStatus;
+  kind?: "text" | "media";       // core 总是发送；TS 类型暂为可选，缺省按 text 解码
+  sentAt: number;
+  serverSeq?: number;
+  localSeq?: number;
+  text?: string;                 // 文字正文；媒体消息为可选 caption
+  attachments?: MessageAttachment[];
+}
+
+interface MessageAttachment {
+  attachmentId: string;
+  kind: "image" | "voice";
+  mime: string;
+  plaintextSize: number;
+  mediaId: string;               // 主媒体对象；= 内层 obj
+  previewMediaId?: string;       // 预览图对象（图片）
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+```
+
+- 附件 DTO 只是气泡元数据，**不含**内容密钥、secretstream header、密文 SHA-256、密文或明文 bytes；`mediaId` 供 UI 调 `media_download`。
+- 内层 `atts` 与 DTO 的映射（发送时反向，接收时正向）：
+
+  | DTO | 内层 `atts` |
+  |---|---|
+  | `attachmentId` | `aid` |
+  | `kind`（image/voice） | 内层 `t`（2=image，3=voice），覆盖外层 `MediaKind`；外层 `kind=media` 不区分类型 |
+  | `mediaId` | 主对象 `obj`（`v=0`） |
+  | `previewMediaId` | 预览对象 `obj`（`v=1`） |
+  | `mime`、`width`、`height`、`durationMs` | `mime`、`w`、`h`、`dur` |
+  | `plaintextSize` | 主对象明文大小（= 上传时的 `plaintextSize`） |
+  | `text` | `b`（文字正文或 caption） |
+
+- 每个附件的 `k`/`hdr`/`sz`/`sha`/`chunk`/`chunks` 只留在 core 本地（LSK 加密存储），用于下载、校验与重试，不出 IPC、不进 UI 状态。预览对象自身的 `mime`/`sz`/`sha` 同样只在内层与本地记录中；DTO 只给 `previewMediaId`，其 `meta` 由该对象的 `media_download` 返回。
+- `message_list`：媒体与文字共用同一条命令、同一分页；媒体行同样带 `localSeq`。返回前 core 解密内层并组装 `attachments`，**不触发下载**；UI 在气泡可见时再调 `media_download`。
+- 入站门禁不变：只有 `relation == accepted` 才返回入站媒体；未接受请求里不可能有媒体（服务端拒绝）。
+- 消息 ack 与媒体 ack 分离：消息行持久化后按既有规则 `message_ack`；每个媒体对象在下载并持久化明文后单独 `media_ack`。未下载的媒体随 7 天 TTL 过期，不可恢复。
+- `ConversationSummary.lastMessageStatus` 对媒体消息同样取最新一条的状态；caption 可参与 `lastPreview` 的本地摘要（与文字同一隐私规则），但会话列表 UI 仍不渲染内容；请求页 `MessageRequest.preview` 不变（媒体不能成为首条请求）。
+
+#### 6.2.3 `POST /v1/messages` 的媒体外层
+
+- 请求为 `{ envelope, mediaIds? }`。`mediaIds` 只在 `envelope.kind=2`（media）时出现，至少 1 项，值为上传响应里的 `mediaId` 字符串，顺序不要求；text 请求携带 `mediaIds` → 400。
+- 外层信封仍只暴露 `kind=2` 与密文大小；不含 image/voice、mime、尺寸、时长或 caption，服务端也不解析 `ct`。`mediaIds` 只暴露附件数量与分组，不暴露媒体类型——这是 TTL 重锚的必要取舍，已记入媒体契约 §5。附件数为 2 时服务端可推断该消息含一张预览图（主媒体 + 预览），为 1 时无预览；**不承诺对媒体内容的零推断**，只保证不读取 image/voice、mime、尺寸与时长。
+- 服务端校验顺序（在既有顺序中插入）：`(from,id)` 去重 → token/地址 → 尺寸/版本/kind → `kind=media` 会员 → **`mediaIds` 校验** → 关系与策略 → 限流。`mediaIds` 每项必须：对象存在、`owner=from`、`recipient=to`、未过期/未 ack，且未被其它消息认领。
+- 对象不存在、不属于该 owner/收件人、已过期/已 ack 或列表内重复 → 400 `invalid_request`，不得区分具体原因，避免探测；对象已被其它消息认领 → 409 `CONFLICT`，不得静默改认领。
+- 受理成功后，在写入消息的同一批内把这些对象标记为已认领，并将 `expiresAt` 重锚为 `receivedAt + 7d`（只能延长，不缩短）；未列出的对象保持“上传时间 + 7d”的孤儿 TTL。
+- 客户端 core 保证 `mediaIds` 恰为内层 `atts` 的全部 `obj`（主媒体与预览图）；服务端不解析密文，无法校验一一对应，只按关联表重锚 TTL。
+- 重试命中 `(from,id)` 去重时直接返回 202 与原 `serverSeq`，不重复校验或重锚 `mediaIds`；重试必须复用同一 `id` 与同一组 `mediaIds`。
 
 ## 7. Debug 日志字段与脱敏（S0a 冻结）
 

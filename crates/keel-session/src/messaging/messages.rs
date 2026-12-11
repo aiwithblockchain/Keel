@@ -3,7 +3,7 @@
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
 use keel_contracts::messaging::{
-    DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageDirection,
+    DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageDirection, MessageKind,
     MessageListRequest, MessageListResponse, MessageRetryRequest, MessageRetryResponse,
     MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
 };
@@ -61,7 +61,13 @@ impl MessagingService {
         request: MessageSendRequest,
     ) -> Result<MessageSendResponse, CommandError> {
         self.require_network()?;
-        if request.text.is_empty() || request.text.len() > MAX_TEXT_BYTES {
+        if !matches!(request.kind, MessageKind::Text) || request.attachments.is_some() {
+            // Media send lands in the S6 kernel step; fail closed until then so
+            // a media request can never degrade into a caption-only text row.
+            return Err(invalid());
+        }
+        let text = request.text.as_deref().unwrap_or_default();
+        if text.is_empty() || text.len() > MAX_TEXT_BYTES {
             return Err(invalid());
         }
         if request.client_id.is_empty() || request.client_id.len() > MAX_CLIENT_ID_BYTES {
@@ -85,7 +91,7 @@ impl MessagingService {
         let now = self.clock.now_ms();
         let id_bytes = keel_core::envelope::random_message_id().map_err(|_| internal_error())?;
         let id = rows::message_id_text(&id_bytes);
-        let inner = keel_core::envelope::text_inner(&request.text);
+        let inner = keel_core::envelope::text_inner(text);
         let (local_blob, nonce) = self.lsk_seal(&inner)?;
         self.insert_outgoing(&id, &request.client_id, &peer, now, &local_blob, &nonce)?;
 
@@ -253,10 +259,18 @@ impl MessagingService {
                     MessageDirection::Out
                 },
                 status: rows::parse_status(&row.status),
+                kind: if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+                    MessageKind::Media
+                } else {
+                    MessageKind::Text
+                },
                 sent_at: row.sent_at,
                 server_seq: row.server_seq,
                 local_seq: Some(row.local_seq),
                 text: self.decrypt_row(row),
+                // Attachment metadata for media rows is filled in the S6 kernel
+                // step; text rows never carry attachments.
+                attachments: None,
             })
             .collect();
         Ok(MessageListResponse { messages, has_more })

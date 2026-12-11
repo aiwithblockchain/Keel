@@ -915,7 +915,8 @@ mod tests {
                 to: peer().1,
                 client_id: "client-1".into(),
                 kind: MessageKind::Text,
-                text: "hello".into(),
+                text: Some("hello".into()),
+                attachments: None,
             })
             .await
             .expect("send");

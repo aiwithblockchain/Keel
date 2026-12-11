@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::media::MediaKind;
+
 /// Relationship between this account and a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,11 +45,15 @@ pub enum MessageStatus {
 }
 
 /// Message kind accepted by `message_send` in this phase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum MessageKind {
+    #[default]
     Text,
+    /// Outer envelope `kind=2`; image/voice is only visible in the encrypted
+    /// inner payload.
+    Media,
 }
 
 /// Server-authoritative delivery state for outgoing messages.
@@ -116,6 +122,50 @@ pub struct SessionLogoutResponse {
     pub logged_out: bool,
 }
 
+/// One media attachment of a message. The same shape is used when sending
+/// (`message_send` references already-uploaded objects) and on the `Message`
+/// DTO for bubble rendering. Content keys, secretstream headers, ciphertext
+/// hashes and plaintext never appear here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    pub attachment_id: String,
+    pub kind: MediaKind,
+    pub mime: String,
+    pub plaintext_size: u64,
+    /// Main object's `mediaId` from `media_upload`; also the inner `obj`.
+    pub media_id: String,
+    /// Preview object's `mediaId` (image only), from a `variant:"preview"`
+    /// upload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl fmt::Debug for MessageAttachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageAttachment")
+            .field("attachment_id", &self.attachment_id)
+            .field("kind", &self.kind)
+            .field("mime", &"<redacted>")
+            .field("plaintext_size", &self.plaintext_size)
+            .field("media_id", &self.media_id)
+            .field(
+                "preview_media_id",
+                &self.preview_media_id.as_ref().map(|_| "<set>"),
+            )
+            .field("duration_ms", &self.duration_ms)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageSendRequest {
@@ -123,7 +173,14 @@ pub struct MessageSendRequest {
     pub client_id: String,
     #[zeroize(skip)]
     pub kind: MessageKind,
-    pub text: String,
+    /// Text body for `kind:"text"` (required, 1..=MAX_TEXT_BYTES); caption for
+    /// `kind:"media"` (optional, same byte cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Required and non-empty for `kind:"media"`; absent for `kind:"text"`.
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
 }
 
 impl fmt::Debug for MessageSendRequest {
@@ -132,7 +189,8 @@ impl fmt::Debug for MessageSendRequest {
             .field("to", &"<redacted>")
             .field("client_id", &self.client_id)
             .field("kind", &self.kind)
-            .field("text", &"<redacted>")
+            .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .field("attachments", &self.attachments.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -198,6 +256,8 @@ pub struct Message {
     #[serde(rename = "direction")]
     pub direction: MessageDirection,
     pub status: MessageStatus,
+    #[serde(default)]
+    pub kind: MessageKind,
     pub sent_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_seq: Option<u64>,
@@ -205,8 +265,13 @@ pub struct Message {
     /// IPC only — never part of the server wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_seq: Option<u64>,
+    /// Text body; for media messages this is the optional caption.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Ordered attachment metadata for media messages; never contains keys,
+    /// headers or ciphertext.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
 }
 
 impl fmt::Debug for Message {
@@ -216,10 +281,12 @@ impl fmt::Debug for Message {
             .field("address", &"<redacted>")
             .field("direction", &self.direction)
             .field("status", &self.status)
+            .field("kind", &self.kind)
             .field("sent_at", &self.sent_at)
             .field("server_seq", &self.server_seq)
             .field("local_seq", &self.local_seq)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .field("attachments", &self.attachments.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -498,7 +565,8 @@ mod tests {
             to: "keel1peer".to_string(),
             client_id: "c1".to_string(),
             kind: MessageKind::Text,
-            text: "hello".to_string(),
+            text: Some("hello".to_string()),
+            attachments: None,
         };
         let value = serde_json::to_value(&request).expect("serialize");
         assert_eq!(
@@ -508,6 +576,47 @@ mod tests {
         let debug = format!("{request:?}");
         assert!(!debug.contains("hello"));
         assert!(!debug.contains("keel1peer"));
+    }
+
+    #[test]
+    fn media_message_send_carries_attachment_refs_without_keys() {
+        let request = MessageSendRequest {
+            to: "keel1peer".to_string(),
+            client_id: "c1".to_string(),
+            kind: MessageKind::Media,
+            text: Some("caption".to_string()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".to_string(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".to_string(),
+                plaintext_size: 12,
+                media_id: "media-1".to_string(),
+                preview_media_id: Some("media-2".to_string()),
+                duration_ms: None,
+                width: Some(640),
+                height: Some(480),
+            }]),
+        };
+        let value = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(value["kind"], json!("media"));
+        assert_eq!(value["text"], json!("caption"));
+        assert_eq!(value["attachments"][0]["attachmentId"], json!("att-1"));
+        assert_eq!(value["attachments"][0]["kind"], json!("image"));
+        assert_eq!(value["attachments"][0]["mediaId"], json!("media-1"));
+        assert_eq!(value["attachments"][0]["previewMediaId"], json!("media-2"));
+        assert_eq!(value["attachments"][0]["plaintextSize"], json!(12));
+        // Keys, headers, hashes and plaintext are never part of this DTO.
+        let object = value["attachments"][0]
+            .as_object()
+            .expect("attachment object");
+        for field in ["k", "hdr", "sha", "bytes"] {
+            assert!(!object.contains_key(field));
+        }
+
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("caption"));
+        assert!(!debug.contains("image/jpeg"));
+        assert!(debug.contains("att-1"));
     }
 
     #[test]
@@ -553,10 +662,12 @@ mod tests {
             address: "keel1peer".to_string(),
             direction: MessageDirection::In,
             status: MessageStatus::Delivered,
+            kind: MessageKind::Text,
             sent_at: 1,
             server_seq: Some(2),
             local_seq: Some(3),
             text: Some("secret text".to_string()),
+            attachments: None,
         };
         let debug = format!("{message:?}");
         assert!(!debug.contains("secret text"));
@@ -595,10 +706,11 @@ mod tests {
             to: "keel1peer".to_string(),
             client_id: "c1".to_string(),
             kind: MessageKind::Text,
-            text: "leave no trace".to_string(),
+            text: Some("leave no trace".to_string()),
+            attachments: None,
         };
         request.zeroize();
-        assert!(request.text.is_empty());
+        assert!(request.text.as_deref().is_none_or(str::is_empty));
     }
 
     #[test]

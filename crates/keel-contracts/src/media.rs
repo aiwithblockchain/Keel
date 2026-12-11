@@ -72,6 +72,8 @@ pub struct MediaUploadRequest {
     pub upload_id: String,
     pub message_id: String,
     pub attachment_id: String,
+    /// Recipient address; travels to the server as `X-Keel-To`.
+    pub to: String,
     #[zeroize(skip)]
     pub variant: MediaVariant,
     #[zeroize(skip)]
@@ -92,6 +94,7 @@ impl fmt::Debug for MediaUploadRequest {
             .field("upload_id", &self.upload_id)
             .field("message_id", &self.message_id)
             .field("attachment_id", &self.attachment_id)
+            .field("to", &"<redacted>")
             .field("variant", &self.variant)
             .field("kind", &self.kind)
             .field("mime", &self.mime)
@@ -260,6 +263,7 @@ mod tests {
             upload_id: "upload-1".into(),
             message_id: "msg-1".into(),
             attachment_id: "att-1".into(),
+            to: "keel1recipient".into(),
             variant: MediaVariant::Media,
             kind: MediaKind::Image,
             mime: "image/jpeg".into(),
@@ -277,6 +281,7 @@ mod tests {
 
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(value["taskId"], json!("task-1"));
+        assert_eq!(value["to"], json!("keel1recipient"));
         assert_eq!(value["variant"], json!("media"));
         assert_eq!(value["kind"], json!("image"));
         assert_eq!(value["plaintext"]["kind"], json!("handle"));
@@ -284,12 +289,14 @@ mod tests {
         let debug = format!("{request:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("/tmp/secret"));
+        assert!(!debug.contains("keel1recipient"));
 
         let without_meta = MediaUploadRequest {
             task_id: "task-1".into(),
             upload_id: "upload-1".into(),
             message_id: "msg-1".into(),
             attachment_id: "att-1".into(),
+            to: "keel1recipient".into(),
             variant: MediaVariant::Media,
             kind: MediaKind::Image,
             mime: "image/jpeg".into(),

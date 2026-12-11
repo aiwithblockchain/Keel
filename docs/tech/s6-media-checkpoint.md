@@ -26,11 +26,17 @@
 | 共享 UI | Android PM（bob 评审） | 图片选择/拍照、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；先 Android 验收再同步 iOS |
 | 平台壳 | 两端 PM | iOS PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略；Android 权限、MediaStore、录音；锁屏与退出清理 |
 
+内核第二步必须一并处理（2026-12-11 david 复查）：
+
+- `message_list`（`messages.rs` 的 `kind = KIND_TEXT` 过滤）与 `conversation_list`（`conversations.rs` 同）改为 `TEXT | MEDIA`。
+- 会话行最新一条是媒体时的口径：`preview` 为空或固定文案（不渲染内容）；`lastMessageStatus` 照旧取该消息状态。
+- 补内核测试：media send 在第二步落地前 fail-closed 返回 `INVALID_INPUT`（当前实现），落地后删除该断言并换成正常媒体发送用例。
+
 ## 3. 验收矩阵（S6 出口）
 
 - 双端互发：相册图片、拍照图片、语音（按住/上滑取消/到时长上限）。
 - 边界：10 MB 明文上限（恰好与超出）、不支持的格式、首条请求禁止媒体、非会员按拍板口径表现。
-- 网络：上传中断重试幂等（同 `uploadId`、同密文）、取消后孤儿清理、下载失败重试。
+- 网络：上传中断重试幂等（同 `(owner, uploadId)`、同密文）、取消后孤儿清理、下载失败重试。
 - 生命周期：接收方 `media_ack` 后 R2 对象删除；7 天过期后不可下载；离线重开可重拉已缓存。
 - 安全：锁定/登出后清临时文件；日志与截图无明文、密钥、内容；WebView 不直连服务端（handle 经 core）。
 - 设备：Android 真机 + iOS 模拟器为主，证据按 run id 归档，报告按设备分列。

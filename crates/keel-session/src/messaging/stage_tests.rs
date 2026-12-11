@@ -213,7 +213,8 @@ fn send_request(peer_address: &str, client_id: &str, text: &str) -> MessageSendR
         to: peer_address.to_owned(),
         client_id: client_id.to_owned(),
         kind: MessageKind::Text,
-        text: text.to_owned(),
+        text: Some(text.to_owned()),
+        attachments: None,
     }
 }
 

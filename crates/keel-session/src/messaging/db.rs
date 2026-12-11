@@ -167,8 +167,7 @@ impl fmt::Debug for MessageDb {
 }
 
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str =
-    "id, direction, peer, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -176,6 +175,7 @@ pub(crate) struct StoredMessage {
     pub id: String,
     pub direction: i64,
     pub peer: String,
+    pub kind: i64,
     pub status: String,
     pub sent_at: u64,
     pub server_seq: Option<u64>,
@@ -191,6 +191,7 @@ impl fmt::Debug for StoredMessage {
             .field("id", &self.id)
             .field("direction", &self.direction)
             .field("peer", &self.peer)
+            .field("kind", &self.kind)
             .field("status", &self.status)
             .field("sent_at", &self.sent_at)
             .field("server_seq", &self.server_seq)
@@ -212,15 +213,16 @@ impl StoredMessage {
             id: row.get(0)?,
             direction: row.get(1)?,
             peer: row.get(2)?,
-            status: row.get(3)?,
-            sent_at: unsigned(4)?,
+            kind: row.get(3)?,
+            status: row.get(4)?,
+            sent_at: unsigned(5)?,
             server_seq: row
-                .get::<_, Option<i64>>(5)?
+                .get::<_, Option<i64>>(6)?
                 .and_then(|value| u64::try_from(value).ok()),
-            envelope: row.get(6)?,
-            local_blob: row.get(7)?,
-            nonce: row.get(8)?,
-            local_seq: unsigned(9)?,
+            envelope: row.get(7)?,
+            local_blob: row.get(8)?,
+            nonce: row.get(9)?,
+            local_seq: unsigned(10)?,
         })
     }
 }

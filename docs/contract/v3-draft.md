@@ -89,7 +89,7 @@ interface AccountProfile {
 | `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` | `VAULT_LOCKED`、`NETWORK` | 缺失 |
 | `message_list` | `{ conversationId, beforeSeq?, limit }` | `{ messages: Message[], hasMore }` | `NOT_FOUND`、`NETWORK` | 缺失 |
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync: boolean }` | `NETWORK`、`INTERNAL` | 缺失·待确认。cursor 失效时 `resync: true` 触发全量刷新；是否与 `message_list` 合并待定 |
-| `message_send` | `{ to, clientId, kind: "text", text }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、新增错误码待确认（被拉黑/限流） | 缺失。首条消息请求走同一命令；重试复用 `clientId` |
+| `message_send` | `{ to, clientId, kind: "text", text }` / `{ to, clientId, kind: "media", text?, attachments }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、新增错误码待确认（被拉黑/限流） | 缺失。首条消息请求走同一命令；重试复用 `clientId` |
 | `message_ack` | `{ ids: string[] }` | `{ acked: string[] }` | `INVALID_INPUT`、`NETWORK` | 缺失。本地持久化后再 ack |
 | `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 不采用·待评审。仅服务于已取消的“关闭态”；始终自动解密后不再需要，从契约移除 |
 
@@ -377,7 +377,7 @@ interface PlatformAdapter {
 | `session_status` / `session_login` / `session_logout` | `{}` / `{}` / `{}` | 登录态；token 不进 UI；`session_login` 无入参，challenge 与签名只在 core 内完成 |
 | `conversation_list` | `{}` | 含未读、最后消息摘要、关系状态 |
 | `message_list` | `{ address, beforeSeq?, limit }` | 按地址分页 |
-| `message_send` | `{ to, clientId, kind:"text", text }` | 首条请求同命令；重试复用 id |
+| `message_send` | `{ to, clientId, kind:"text", text }` / 媒体变体 | 首条请求同命令；重试复用 id；媒体见消息 MVP 契约 §6.2 |
 | `message_retry` | `{ id }` | 不自动重发 |
 | `message_ack` | `{ ids }` | 本地持久化后再 ack |
 | `conversation_mark_read` | `{ address }` | 与 ack 区分 |
