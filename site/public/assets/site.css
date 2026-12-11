@@ -5,6 +5,7 @@
   --muted: #5a6270;
   --line: rgba(11, 18, 32, 0.12);
   --line-strong: rgba(11, 18, 32, 0.22);
+  --focus: #0d9488;
   --radius: 18px;
   --max: 1120px;
 }
@@ -56,9 +57,14 @@ svg {
 }
 
 :focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--focus);
   outline-offset: 3px;
   border-radius: 4px;
+}
+
+.hero :focus-visible,
+.site-footer :focus-visible {
+  outline-color: #5eead4;
 }
 
 .container {
@@ -160,35 +166,72 @@ svg {
 /* Hero */
 
 .hero {
-  padding: clamp(72px, 12vw, 128px) 0 clamp(56px, 8vw, 88px);
-  background:
-    radial-gradient(900px 420px at 15% -10%, rgba(11, 18, 32, 0.06), transparent 70%),
-    radial-gradient(700px 380px at 95% 10%, rgba(11, 18, 32, 0.04), transparent 70%);
+  padding: clamp(64px, 9vw, 112px) 0 clamp(56px, 8vw, 96px);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: clamp(32px, 5vw, 64px);
+  align-items: center;
 }
 
 .eyebrow {
   margin: 0 0 20px;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: rgba(245, 245, 242, 0.6);
 }
 
 .hero h1 {
   margin: 0;
-  max-width: 15ch;
-  font-size: clamp(2.5rem, 6.2vw, 4.4rem);
-  line-height: 1.04;
+  max-width: 16ch;
+  font-size: clamp(2.25rem, 5vw, 3.75rem);
+  line-height: 1.06;
   letter-spacing: -0.035em;
   font-weight: 650;
 }
 
 .hero-sub {
-  margin: 28px 0 36px;
-  max-width: 620px;
+  margin: 24px 0 32px;
+  max-width: 560px;
   font-size: clamp(1rem, 1.4vw, 1.125rem);
-  color: var(--muted);
+  color: rgba(245, 245, 242, 0.68);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.hero-brand {
+  justify-self: end;
+  width: 100%;
+}
+
+.hero-lockup {
+  width: min(100%, 460px);
+  height: auto;
+  margin-left: auto;
+}
+
+.hero .btn-primary {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.btn-ghost {
+  border-color: rgba(245, 245, 242, 0.32);
+  color: var(--paper);
+}
+
+.btn-ghost:hover {
+  border-color: var(--paper);
 }
 
 .btn {
@@ -332,12 +375,53 @@ a.pill:hover {
   border-color: var(--line);
 }
 
+/* How we build */
+
+.pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px;
+}
+
+.pillar {
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+}
+
+.pillar-num {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.pillar h3 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
+}
+
+.pillar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
 /* About */
 
 .about-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
   gap: 40px;
+}
+
+.about-mark {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 22px;
+  color: var(--ink);
 }
 
 .about-grid h2 {
@@ -442,9 +526,18 @@ a.pill:hover {
 }
 
 .footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   color: var(--paper);
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+
+.footer-mark {
+  width: 24px;
+  height: 24px;
+  color: var(--paper);
 }
 
 .footer-links {
@@ -466,7 +559,7 @@ a.pill:hover {
 .copyright {
   margin: 0;
   flex-basis: 100%;
-  color: rgba(245, 245, 242, 0.45);
+  color: rgba(245, 245, 242, 0.62);
   font-size: 13px;
 }
 
@@ -494,8 +587,26 @@ a.pill:hover {
 /* Responsive */
 
 @media (max-width: 900px) {
+  .hero-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .hero-brand {
+    justify-self: start;
+  }
+
+  .hero-lockup {
+    width: min(100%, 380px);
+    margin-left: 0;
+  }
+
   .cards {
     grid-template-columns: 1fr;
+  }
+
+  .pillars {
+    grid-template-columns: 1fr;
+    gap: 24px;
   }
 
   .about-grid {
@@ -511,16 +622,28 @@ a.pill:hover {
   }
 
   .header-inner {
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 8px 14px;
     min-height: 62px;
+    padding: 8px 0;
   }
 
   .site-nav {
-    display: none;
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    font-size: 13px;
   }
 
   .lang-switch {
     margin-left: auto;
+  }
+
+  .lang-switch button {
+    min-height: 44px;
+    padding: 10px 14px;
   }
 
   .brand svg {

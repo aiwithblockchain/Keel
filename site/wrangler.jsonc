@@ -2,6 +2,7 @@
   "$schema": "../server/node_modules/wrangler/config-schema.json",
   "name": "dessage-site",
   "compatibility_date": "2026-12-01",
+  "workers_dev": false,
   "assets": {
     "directory": "./public",
     "not_found_handling": "404-page"
