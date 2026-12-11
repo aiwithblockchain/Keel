@@ -6,25 +6,32 @@
 
 - **契约已冻结**：`media_upload` / `media_download` / `media_ack` / `media_cancel` 四命令、`media-upload-progress` / `media-download-progress` 两事件已进 `CONTRACT_VERSION = 4`，DTO 在 `crates/keel-contracts` 与 `packages/contracts`。
 - **实现为零**：core 未实现媒体命令；`server/` 没有 R2 绑定与媒体路由；共享 UI 无媒体界面；相机/相册/麦克风权限未接入（按 P0 口径随功能请求）。
-- **会员仅有契约语义**：`kind=media` 非会员一律 403 `membership_required`；会员购买/权益本身未实现，S6 前必须定临时口径（见 1.1）。
+- **会员仅有契约语义**：`kind=media` 非会员一律 403 `membership_required`；会员购买/权益本身未实现，S6 前必须定临时口径（见 1）。
 
 ## 1. 拍板结果（2026-12-11）
 
-1. **会员临时口径**：debug/预发**开发开关**（编译期 feature 把测试账号视为会员，release 不编入并由静态检查断言）。正式会员另立计划。
+1. **会员临时口径**：服务端环境变量 `MEDIA_MEMBERSHIP_ENFORCED`——生产开、本地/预发关；不再用编译期 feature 开关。正式会员/IAP 另立计划。
 2. **范围**：S6 = 图片 + 语音，一对一、已接受会话内；首条请求仍仅文字；视频/文件不做。
 3. **语音时长上限**：60 s，到时长自动发送并截断。
 4. **图片处理**：统一转 JPEG（质量 80，透明通道填白）；长边 ≤1600 px、预览长边 320 px（实现阶段可按实测微调）。
 5. **下载策略**：图片进入会话自动下载预览/原图，语音点播；移动数据提示随权限中心。
 6. **R2 部署**：bucket 名称/区域/生命周期由 Cloudflare PM 出方案，创建前向用户确认；`media_ack` 即删 + 消息 TTL 7 天清理；tombstone 保留按契约（expired 最长 14 天）。
+7. **上传格式（R2）**：`media_upload` 请求体用**原始字节**（`application/octet-stream`），`uploadId`、`sha256` 放请求头，不用 base64 包一层。
+8. **收件人绑定（R2）**：上传请求新增 `to` 字段；媒体对象记录 owner + recipient；sign / ack 只允许会话双方操作。
+9. **上限口径（R2）**：10 MB 按明文计量；服务端密文上限 10 MiB + 128 KiB（覆盖加密与分块开销）。
+10. **R2 删除兜底**：R2 删除失败不阻断 ack/cancel 主流程，只靠 cron 兜底清理。
 
 ## 2. 工作拆分（预计 4–5 人天）
 
 | 块 | 负责人 | 内容 |
 |---|---|---|
-| 服务端 | Cloudflare PM | R2 绑定；上传/下载/ack/cancel 路由；密文上限与限流；`media_tombstones`；cron 清理；固定向量与 R2 集成测试（miniflare 本地 R2） |
-| 内核 | 总架构师（david 评审） | media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
-| 共享 UI | Android PM（bob 评审） | 图片选择/拍照、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；先 Android 验收再同步 iOS |
-| 平台壳 | 两端 PM | iOS PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略；Android 权限、MediaStore、录音；锁屏与退出清理 |
+| 契约 + 内核 | 总架构师（david 评审） | 契约补齐 `media_upload` 的 `to`、上传头部名与错误码（`CONTRACT_VERSION` 保持 4）；media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
+| 服务端 / R2 | Cloudflare PM（elon 评审） | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB 与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
+| 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
+| iOS 壳 | iOS PM（clark 评审） | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
+| 设备操作 | Merria / kavin | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |
+| 文档原型 | frank | 本 checkpoint、`ui.md` §2.10 与原型媒体状态对齐 |
+| 主 PM | keel项目经理 | 协调、评审、提交与对外口径 |
 
 内核第二步必须一并处理（2026-12-11 david 复查）：
 
@@ -35,6 +42,10 @@
 ## 3. 验收矩阵（S6 出口）
 
 - 双端互发：相册图片、拍照图片、语音（按住/上滑取消/到时长上限）。
+- 语音到限：录满 60 s 自动停止并发送，截断长度正确，气泡时长显示 1:00。
+- 图片转码：透明 PNG 填白后保存为 JPEG，EXIF（含 GPS）被去除；长边 ≤1600 px、预览长边 ≤320 px，质量 80。
+- 接收策略：图片进入会话自动下载预览/原图；语音点播——到达时不下载，点按才下载并播放。
+- 会员开关：`MEDIA_MEMBERSHIP_ENFORCED` 本地/预发关闭时放行，生产开启时非会员返回 403 `membership_required`；客户端不依赖本地开关，release 包无后门。
 - 边界：10 MB 明文上限（恰好与超出）、不支持的格式、首条请求禁止媒体、非会员按拍板口径表现。
 - 网络：上传中断重试幂等（同 `(owner, uploadId)`、同密文）、取消后孤儿清理、下载失败重试。
 - 生命周期：接收方 `media_ack` 后 R2 对象删除；7 天过期后不可下载；离线重开可重拉已缓存。
@@ -46,10 +57,11 @@
 - **R2 用量**：10 MB/条 × 7 天窗口；免费额度 10 GB，群发场景需估算，超出需成本确认。
 - **后台传输**：iOS 后台上传时长受限、Android 需前台服务；失败重试与进度在锁屏后的表现要专门验。
 - **大文件不经 IPC**：handle 方案的落盘位置、清理时机、崩溃残留；解密后临时文件必须受保护并及时删除。
-- **会员开关泄漏**：开发开关必须是编译期 feature，并由静态检查断言 release 不含该路径。
+- **会员开关误配**：`MEDIA_MEMBERSHIP_ENFORCED` 是服务端环境变量，生产必须为 on；本地/预发关闭要在部署清单中标注，避免配置被带到生产；客户端不放任何开关。
 - **权限按需**：P0 口径不变——进入页面不预取权限，选图/录音时才弹。
 
 ## 5. 排期与出口
 
 - 服务端 1.5–2 天、内核 1.5 天、共享 UI 1 天、双端壳 0.5–1 天、验收 0.5–1 天；共享 UI 先 Android 验收再交 iOS。
+- **开工顺序**：契约补齐（`media_upload` 增 `to` 字段、上传头部名、错误码；`CONTRACT_VERSION` 保持 4）→ 服务端与内核并行 → 共享 UI（Android 先实现验收）→ iOS 同步 → 验收。
 - 用户已对第 1 节拍板（2026-12-11）；R2 方案给出并经用户确认后即可开工。S6 收口后本计划归档，会员/IAP、推送联调、多设备另立计划。
