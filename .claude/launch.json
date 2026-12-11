@@ -12,6 +12,18 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "4173", "--directory", "prototype"],
       "port": 4173
+    },
+    {
+      "name": "keel-site",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4174", "--directory", "site-keel"],
+      "port": 4174
+    },
+    {
+      "name": "omnivin-site",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4178", "--directory", "site/public"],
+      "port": 4178
     }
   ]
 }

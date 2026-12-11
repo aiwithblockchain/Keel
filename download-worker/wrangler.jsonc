@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "keel-download-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // 路由按 zone 在面板/API 绑定：keel.<zone>/dl/*，这里不写 routes，
+  // 避免 staging 或本地部署误绑生产域名。
+  "observability": {
+    "enabled": true
+  }
+}
