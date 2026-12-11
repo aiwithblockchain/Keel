@@ -72,6 +72,9 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
+        # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
+        # placeholder that messaging.rs expands at build time.
+        KeelMessagingBaseURL: "$(KEEL_MESSAGING_BASE_URL)"
     entitlements:
       path: keel-ios_iOS/keel-ios_iOS.entitlements
       properties:
@@ -93,6 +96,11 @@ targets:
     dependencies:
       - framework: libapp.a
         embed: false
+      # The Rust media module references AVFoundation/AVFAudio symbols
+      # (AVMediaTypeVideo, AVAudioSession, recorder settings keys); libapp.a
+      # is linked into the app here, so the frameworks must be listed here too.
+      - sdk: AVFoundation.framework
+      - sdk: AVFAudio.framework
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework

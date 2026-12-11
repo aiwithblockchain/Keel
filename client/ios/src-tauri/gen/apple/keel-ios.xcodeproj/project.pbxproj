@@ -15,7 +15,9 @@
 		4BA2176E83B5594C41A4738D /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C050812D099E10B0CC487DF5 /* QuartzCore.framework */; };
 		6D7E5596C10A1C0E9C524046 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1FBABE3B7CBA5CAE5124A1F5 /* WebKit.framework */; };
 		6DAB35FE567C35B15DC137DD /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FA93C041740F6C92A8F86D62 /* CoreGraphics.framework */; };
+		744E98F1FE049DD4D5F4BFA2 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FFD3F86BF2417836E9EADAF /* AVFoundation.framework */; };
 		ACA34687D04719255402C2D0 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 740385BB0DAB8A476561D2A4 /* assets */; };
+		C73BB6B35EA27F80733FB6D2 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F2195B501FF1A50C3F8123B1 /* AVFAudio.framework */; };
 		E0DB338DDDF620CE75F981E0 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 42031666AB48B2F9697E81C6 /* Metal.framework */; };
 		EFFAA1FB5A48C99F21910742 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C5B9A5B09F5994E2630DADD9 /* Assets.xcassets */; };
 		FBF9EDC27B42D9F24E6A7EFC /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4EF90A2226E7E86EA2EDFE18 /* Security.framework */; };
@@ -25,6 +27,7 @@
 		02C179C2EF00F32140419932 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		0EDE5698CA80110AFCA7E2EB /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		0FAAB51E457245D2C4E5A2B1 /* error.rs */ = {isa = PBXFileReference; path = error.rs; sourceTree = "<group>"; };
+		0FFD3F86BF2417836E9EADAF /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		1FBABE3B7CBA5CAE5124A1F5 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
 		22CA11FF7961A45DB654EEF1 /* keel-ios_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "keel-ios_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		28AFD0A91979937F879C667C /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
@@ -35,6 +38,7 @@
 		4DD65EDC43079571A502C100 /* storage.rs */ = {isa = PBXFileReference; path = storage.rs; sourceTree = "<group>"; };
 		4EF90A2226E7E86EA2EDFE18 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		59D292FC0F628F0CD2230A78 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		65A120A43BCC1287DC443687 /* phpicker.rs */ = {isa = PBXFileReference; path = phpicker.rs; sourceTree = "<group>"; };
 		6948170B572590F66C35DEE2 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		6B65BC2A3C249E548E85F6D4 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		6DCE16E553FB80FA2CE55087 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -43,15 +47,19 @@
 		7805039CB390EE63C4CE644E /* clock.rs */ = {isa = PBXFileReference; path = clock.rs; sourceTree = "<group>"; };
 		7F4C990EC30BF87457698870 /* commands.rs */ = {isa = PBXFileReference; path = commands.rs; sourceTree = "<group>"; };
 		9598BEEA53D6C2248C76003A /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		96E14F1210E6E330534EB55A /* ios.rs */ = {isa = PBXFileReference; path = ios.rs; sourceTree = "<group>"; };
 		98706FC61F076FF779B7D03F /* permissions.rs */ = {isa = PBXFileReference; path = permissions.rs; sourceTree = "<group>"; };
 		9C2CC3E3D618CFD24967365D /* keel-ios_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "keel-ios_iOS.entitlements"; sourceTree = "<group>"; };
 		A45A4C97FD3D12F648F61B77 /* keychain.rs */ = {isa = PBXFileReference; path = keychain.rs; sourceTree = "<group>"; };
+		A45FD75816E96A3FEBB02108 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		A4B11D892996AF0E5840B3EF /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		AD0E50C5BF0EC40BF86FAEA1 /* clipboard.rs */ = {isa = PBXFileReference; path = clipboard.rs; sourceTree = "<group>"; };
+		AF9EA9DDF483EBB2DAE88023 /* stub.rs */ = {isa = PBXFileReference; path = stub.rs; sourceTree = "<group>"; };
 		C050812D099E10B0CC487DF5 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		C5B9A5B09F5994E2630DADD9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D075101F5EF8FEE64BC75971 /* safe_area.rs */ = {isa = PBXFileReference; path = safe_area.rs; sourceTree = "<group>"; };
 		D1376674D85AD1BD6D255584 /* messaging.rs */ = {isa = PBXFileReference; path = messaging.rs; sourceTree = "<group>"; };
+		F2195B501FF1A50C3F8123B1 /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
 		F97C329CC3AD7DBF2BD4172E /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
 		F99ADF0E7BCECA964F497C69 /* core.rs */ = {isa = PBXFileReference; path = core.rs; sourceTree = "<group>"; };
 		FA93C041740F6C92A8F86D62 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
@@ -63,6 +71,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				04E5A9AD9AFEF66CBF240B9B /* libapp.a in Frameworks */,
+				744E98F1FE049DD4D5F4BFA2 /* AVFoundation.framework in Frameworks */,
+				C73BB6B35EA27F80733FB6D2 /* AVFAudio.framework in Frameworks */,
 				6DAB35FE567C35B15DC137DD /* CoreGraphics.framework in Frameworks */,
 				E0DB338DDDF620CE75F981E0 /* Metal.framework in Frameworks */,
 				154E1A2D25A77EC075318A8E /* MetalKit.framework in Frameworks */,
@@ -76,6 +86,17 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		06485F87D930AB614BB268A4 /* media */ = {
+			isa = PBXGroup;
+			children = (
+				96E14F1210E6E330534EB55A /* ios.rs */,
+				A45FD75816E96A3FEBB02108 /* mod.rs */,
+				65A120A43BCC1287DC443687 /* phpicker.rs */,
+				AF9EA9DDF483EBB2DAE88023 /* stub.rs */,
+			);
+			path = media;
+			sourceTree = "<group>";
+		};
 		0885AC474229458305E41231 /* Externals */ = {
 			isa = PBXGroup;
 			children = (
@@ -86,6 +107,8 @@
 		3274247CC810FC7F13E6E916 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				F2195B501FF1A50C3F8123B1 /* AVFAudio.framework */,
+				0FFD3F86BF2417836E9EADAF /* AVFoundation.framework */,
 				FA93C041740F6C92A8F86D62 /* CoreGraphics.framework */,
 				F97C329CC3AD7DBF2BD4172E /* libapp.a */,
 				42031666AB48B2F9697E81C6 /* Metal.framework */,
@@ -147,6 +170,7 @@
 				4104A4DF2CA4AA9DAAFD8C79 /* screen_guard.rs */,
 				397A515EFFA9B0233DB9A835 /* session_env.rs */,
 				4DD65EDC43079571A502C100 /* storage.rs */,
+				06485F87D930AB614BB268A4 /* media */,
 			);
 			name = src;
 			path = ../../src;
@@ -189,18 +213,18 @@
 			path = "keel-ios";
 			sourceTree = "<group>";
 		};
-		"TEMP_59B2AB76-4CA4-4A54-AD35-86DD74DD0F93" /* x86_64 */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = x86_64;
-			sourceTree = "<group>";
-		};
-		"TEMP_96552FA1-F367-41F2-BA53-824121D1C968" /* arm64 */ = {
+		"TEMP_28BEE8B8-E280-4AD0-BD8F-3213E8649A7B" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
+			sourceTree = "<group>";
+		};
+		"TEMP_FDAEC2A7-7F8C-4E2A-9F74-BD17A989A9B9" /* x86_64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = x86_64;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
