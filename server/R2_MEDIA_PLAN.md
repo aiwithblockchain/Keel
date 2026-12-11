@@ -78,6 +78,8 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
   同 uploadId 不同 `to` → 409）→ 流式读体（超上限 413）→ 校验 sha256 → R2 `put` →
   D1 插入 → 返回 `{mediaId, ciphertextSize, ciphertextSha256, expiresAt}`。
 - 不接收 kind/mime/variant；不解析密文。
+- 幂等查询不按 `state` 过滤：`media_objects` 行被 ack/过期删除后，同 `uploadId` 重放会
+  创建新对象（新 `mediaId`）。这是可接受语义——客户端按消息状态决定是否重传。
 - 限流：按地址，初始 30 次/分钟、300 次/天（待校准），计数进现有 `rate_counters`。
 
 ### 4.5 会员开关

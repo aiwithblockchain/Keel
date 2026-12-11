@@ -86,6 +86,20 @@ DEV_REQUEST_TTL_SECONDS=120
 - 过期清理由 Cron `*/5` 与读时过滤共同完成，短 TTL 下最多约 5 分钟落库延迟，
   但读接口会立即按 `expire_at` 过滤。
 
+## 4.1 媒体会员校验开关（S6）
+
+`wrangler dev` 读顶层 vars，生产口径为强制（`MEDIA_MEMBERSHIP_ENFORCED=true`）。
+本地/预发关闭，便于不建会员记录直接联调上传：
+
+```ini
+MEDIA_MEMBERSHIP_ENFORCED=false
+```
+
+- 写进 `server/.dev.vars` 后**重启** `wrangler dev` 生效。
+- 只影响媒体上传/签名/ack 三处入口的会员判定；开关关闭时跳过会员查询，
+  生产环境强制开启。
+- 未设置时按默认**开启**；只有显式 `false` 才关闭。
+
 ## 5. 本地 secret
 
 `REFRESH_SEAL_KEY` 只在 refresh 轮换时使用；缺失时登录可用但 refresh 会失败关闭

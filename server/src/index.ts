@@ -27,6 +27,7 @@ import {
   notFound,
   upgradeRequired,
 } from "./errors";
+import { handleMediaUpload } from "./media";
 import { handleSendMessage } from "./messages";
 import { pushReceiptBatch } from "./push";
 import { clientIp, enforceRateLimit } from "./ratelimit";
@@ -104,6 +105,12 @@ const routes: Route[] = [
     pattern: /^\/v1\/messages\/status$/,
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleMessageStatus(request, env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/media$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) => handleMediaUpload(request, env, auth!),
   },
   {
     method: "GET",

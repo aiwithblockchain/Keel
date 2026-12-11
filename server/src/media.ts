@@ -1,0 +1,306 @@
+/**
+ * S6 媒体上传：`POST /v1/media`（media-v3 契约，R2_MEDIA_PLAN.md §4.1）。
+ *
+ * 请求体是**原始密文字节**（`Content-Type: application/octet-stream`），元数据全在头部
+ * （`media-headers.ts`）。服务端不解析 mime/尺寸/明文，只把不透明字节写进 R2。
+ *
+ * 校验顺序（失败关闭）：
+ * 1. 会员开关（`MEDIA_MEMBERSHIP_ENFORCED`，默认开）→ 403 `membership_required`；
+ * 2. `Content-Type`、`X-Keel-*` 头部、`to` canonical 化（非法 400，不查目录存在性）；
+ * 3. 限流（30/min、300/day，原子计数，读体前）：每次带合法头的上传尝试都计数，
+ *    含 sha/长度不符、409、幂等重放，超限 429（不能用失败请求绕过配额）；
+ * 4. `Content-Length` 必须存在且不超过密文上限；流式读体并硬上限 10,616,832 字节，超限 413；
+ * 5. 服务端计算 sha256，与头部（小写 hex）不一致 → 400；
+ * 6. 幂等 `(owner, upload_id)`：同 `to` + 同 `sha` → 返回既有结果（不重写 R2）；
+ *    不同 → 409 `conflict`；
+ * 7. R2 `put("m/"+mediaId)` → D1 insert（state=active）。
+ *
+ * 响应：`{mediaId, ciphertextSize, ciphertextSha256, acceptedAt, expiresAt}`，
+ * `acceptedAt` 即 D1 `created_at`（契约 media-v3 必填字段）。
+ *
+ * 并发：同 `uploadId` 撞 `(owner, upload_id)` 唯一索引时，先写出的 R2 对象视为孤儿
+ * 并 best-effort 删除，再重读胜者行按同规则返回既有结果或 409。
+ *
+ * 状态码：新建与幂等重放都返回 200（与 `/v1/messages` 的幂等重放口径一致）。
+ */
+import { parseAddress } from "./address";
+import type { AccessContext } from "./auth";
+import {
+  MEDIA_MAX_CIPHERTEXT_BYTES,
+  MEDIA_TTL_MS,
+  MEDIA_UPLOAD_DAILY_RATE_LIMIT,
+  MEDIA_UPLOAD_RATE_LIMIT,
+  RATE_LIMIT_DAY_WINDOW_MS,
+  RATE_LIMIT_MINUTE_WINDOW_MS,
+  mediaMembershipEnforced,
+} from "./config";
+import type { Env } from "./config";
+import { base64UrlEncode } from "./encoding";
+import {
+  conflict,
+  invalidRequest,
+  membershipRequired,
+  payloadTooLarge,
+} from "./errors";
+import { jsonResponse } from "./http";
+import {
+  MEDIA_CONTENT_TYPE,
+  isSameMediaUpload,
+  readMediaUploadHeaders,
+  type MediaUploadHeaders,
+} from "./media-headers";
+import { enforceRateLimit } from "./ratelimit";
+
+/** mediaId = 32B 随机，base64url 无填充（客户端不可猜）。 */
+const MEDIA_ID_BYTES = 32;
+
+/** R2 对象 key 前缀（R2_MEDIA_PLAN.md §2）。 */
+const MEDIA_KEY_PREFIX = "m/";
+
+interface MediaObjectRow {
+  media_id: string;
+  ciphertext_size: number;
+  ciphertext_sha256: string;
+  created_at: number;
+  expires_at: number;
+  recipient: string;
+}
+
+const MEDIA_SELECT = `SELECT media_id, ciphertext_size, ciphertext_sha256, created_at, expires_at, recipient
+   FROM media_objects WHERE owner = ? AND upload_id = ?`;
+
+async function findByIdempotency(
+  env: Env,
+  owner: string,
+  uploadId: string,
+): Promise<MediaObjectRow | null> {
+  return await env.DB.prepare(MEDIA_SELECT)
+    .bind(owner, uploadId)
+    .first<MediaObjectRow>();
+}
+
+/** 会员强制开关开启时要求 `memberships.until > now`，否则 403。 */
+async function requireMembership(
+  env: Env,
+  address: string,
+  now: number,
+): Promise<void> {
+  if (!mediaMembershipEnforced(env)) return;
+  const row = await env.DB.prepare(
+    "SELECT until FROM memberships WHERE address = ? AND until > ?",
+  )
+    .bind(address, now)
+    .first<{ until: number }>();
+  if (row === null) {
+    throw membershipRequired();
+  }
+}
+
+/**
+ * 流式读取密文：`Content-Length` 必填；超过上限在读取前/读取中立即 413；
+ * 实际字节数与 `Content-Length` 不一致 → 400。
+ */
+async function readCiphertext(request: Request): Promise<Uint8Array> {
+  const raw = request.headers.get("content-length");
+  if (raw === null || !/^\d+$/.test(raw.trim())) {
+    throw invalidRequest("Content-Length is required");
+  }
+  const declared = Number(raw.trim());
+  if (!Number.isSafeInteger(declared)) {
+    throw invalidRequest("Invalid Content-Length");
+  }
+  if (declared > MEDIA_MAX_CIPHERTEXT_BYTES) {
+    throw payloadTooLarge();
+  }
+
+  const body = request.body;
+  if (body === null) {
+    if (declared !== 0) {
+      throw invalidRequest("Content-Length does not match body size");
+    }
+    return new Uint8Array(0);
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MEDIA_MAX_CIPHERTEXT_BYTES) {
+      await reader.cancel();
+      throw payloadTooLarge();
+    }
+    chunks.push(value);
+  }
+  if (total !== declared) {
+    throw invalidRequest("Content-Length does not match body size");
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  let hex = "";
+  for (const byte of new Uint8Array(digest)) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function uploadResponse(row: MediaObjectRow): Response {
+  return jsonResponse({
+    mediaId: row.media_id,
+    ciphertextSize: row.ciphertext_size,
+    ciphertextSha256: row.ciphertext_sha256,
+    acceptedAt: row.created_at,
+    expiresAt: row.expires_at,
+  });
+}
+
+/** 幂等比较用：`to` 已 canonical，sha 已服务端复算。 */
+function idempotentInput(
+  headers: MediaUploadHeaders,
+  recipient: string,
+): MediaUploadHeaders {
+  return { ...headers, to: recipient };
+}
+
+/** 既有行 → `isSameMediaUpload` 的入参形状（camelCase）。 */
+function comparableRow(row: MediaObjectRow): {
+  recipient: string;
+  ciphertextSha256: string;
+} {
+  return {
+    recipient: row.recipient,
+    ciphertextSha256: row.ciphertext_sha256,
+  };
+}
+
+async function deleteObjectQuietly(env: Env, key: string): Promise<void> {
+  try {
+    await env.MEDIA.delete(key);
+  } catch {
+    // best-effort：孤儿对象由 cron/生命周期兜底（阶段 D）。
+  }
+}
+
+export async function handleMediaUpload(
+  request: Request,
+  env: Env,
+  auth: AccessContext,
+): Promise<Response> {
+  const now = Date.now();
+  await requireMembership(env, auth.address, now);
+
+  const contentType = request.headers
+    .get("content-type")
+    ?.split(";")[0]
+    ?.trim()
+    .toLowerCase();
+  if (contentType !== MEDIA_CONTENT_TYPE) {
+    throw invalidRequest("Content-Type must be application/octet-stream");
+  }
+
+  const headers = readMediaUploadHeaders(request);
+  const parsedTo = parseAddress(headers.to);
+  if (parsedTo === null) {
+    throw invalidRequest("Invalid recipient address");
+  }
+  const recipient = parsedTo.address;
+
+  // 限流在读体前原子计数：每次带合法头的上传尝试都计数（含 sha/长度不符、409、
+  // 幂等重放），超限 429，避免通过失败请求绕过配额。
+  await enforceRateLimit(
+    env,
+    "media_upload_sender",
+    auth.address,
+    MEDIA_UPLOAD_RATE_LIMIT,
+    RATE_LIMIT_MINUTE_WINDOW_MS,
+  );
+  await enforceRateLimit(
+    env,
+    "media_upload_sender_day",
+    auth.address,
+    MEDIA_UPLOAD_DAILY_RATE_LIMIT,
+    RATE_LIMIT_DAY_WINDOW_MS,
+  );
+
+  const body = await readCiphertext(request);
+  const sha256 = await sha256Hex(body);
+  if (sha256 !== headers.ciphertextSha256) {
+    throw invalidRequest("Ciphertext sha256 mismatch");
+  }
+
+  const existing = await findByIdempotency(env, auth.address, headers.uploadId);
+  if (existing !== null) {
+    if (!isSameMediaUpload(comparableRow(existing), idempotentInput(headers, recipient))) {
+      throw conflict("Upload id already used for different content");
+    }
+    return uploadResponse(existing);
+  }
+
+  const mediaId = base64UrlEncode(
+    crypto.getRandomValues(new Uint8Array(MEDIA_ID_BYTES)),
+  );
+  const key = `${MEDIA_KEY_PREFIX}${mediaId}`;
+  const expiresAt = now + MEDIA_TTL_MS;
+
+  await env.MEDIA.put(key, body);
+
+  let created = false;
+  try {
+    const result = await env.DB.prepare(
+      `INSERT INTO media_objects
+         (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
+          created_at, expires_at, message_id, recipient, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'active')
+       ON CONFLICT(owner, upload_id) DO NOTHING`,
+    )
+      .bind(
+        mediaId,
+        auth.address,
+        headers.uploadId,
+        body.byteLength,
+        sha256,
+        now,
+        expiresAt,
+        recipient,
+      )
+      .run();
+    created = (result.meta.changes ?? 0) === 1;
+  } catch (error) {
+    await deleteObjectQuietly(env, key);
+    throw error;
+  }
+
+  if (!created) {
+    // 并发同 uploadId：本次写的对象是孤儿，以先提交的行为准。
+    const winner = await findByIdempotency(env, auth.address, headers.uploadId);
+    await deleteObjectQuietly(env, key);
+    if (winner === null) {
+      throw new Error("media insert produced no row");
+    }
+    if (!isSameMediaUpload(comparableRow(winner), idempotentInput(headers, recipient))) {
+      throw conflict("Upload id already used for different content");
+    }
+    return uploadResponse(winner);
+  }
+
+  return uploadResponse({
+    media_id: mediaId,
+    ciphertext_size: body.byteLength,
+    ciphertext_sha256: sha256,
+    created_at: now,
+    expires_at: expiresAt,
+    recipient,
+  });
+}
