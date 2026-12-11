@@ -1240,6 +1240,35 @@ p {
   color: var(--brass);
 }
 
+.messages-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.messages-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.new-messages {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-2);
+  color: var(--signal);
+  font-size: 12.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
 .messages {
   flex: 1;
   min-height: 0;

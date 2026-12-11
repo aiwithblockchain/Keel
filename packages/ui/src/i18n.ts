@@ -171,6 +171,7 @@ export interface Strings {
     inputPlaceholder: string;
     send: string;
     pendingNotice: string;
+    newMessages: string;
     pendingPlaceholder: string;
     blockedNotice: string;
     expiredRequestNotice: string;
@@ -513,6 +514,7 @@ const en: Strings = {
     inputPlaceholder: "Message",
     send: "Send",
     pendingNotice: "Request sent — waiting for acceptance.",
+    newMessages: "New messages",
     pendingPlaceholder: "Waiting for acceptance…",
     blockedNotice: "You can’t send messages in this conversation.",
     expiredRequestNotice: "Request expired. You can send again.",
@@ -853,6 +855,7 @@ const zhHans: Strings = {
     inputPlaceholder: "消息",
     send: "发送",
     pendingNotice: "请求已发送，等待对方接受。",
+    newMessages: "新消息",
     pendingPlaceholder: "等待对方接受…",
     blockedNotice: "此会话无法发送消息。",
     expiredRequestNotice: "请求已过期，可重新发送",

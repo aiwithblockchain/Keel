@@ -16,6 +16,12 @@ import {
 } from "@keel/contracts";
 
 import {
+  arrivalDecision,
+  followHeightChange,
+  isFollowingBottom,
+  newMessagesAfterScroll,
+} from "./chatScroll.ts";
+import {
   chatNoticeState,
   composerLocked,
   formatMessageTime,
@@ -110,7 +116,10 @@ export function ChatScreen({
   const acked = useRef(new Set<string>());
   const ticket = useRef<{ text: string; id: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
+  const lastMessageId = useRef("");
+  const [newMessages, setNewMessages] = useState(false);
   // Set before prepending older rows so the effect below can hold the reader's
   // position instead of snapping to the new top or back to the bottom.
   const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
@@ -592,8 +601,19 @@ export function ChatScreen({
     if (!element) {
       return;
     }
-    stickToBottom.current =
-      element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    const following = isFollowingBottom(element);
+    stickToBottom.current = following;
+    setNewMessages((current) => newMessagesAfterScroll(following, current));
+  }
+
+  /** Jumps to the newest row and resumes following it. */
+  function scrollToLatest() {
+    const element = scrollRef.current;
+    stickToBottom.current = true;
+    setNewMessages(false);
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+    }
   }
 
   useEffect(() => {
@@ -604,6 +624,9 @@ export function ChatScreen({
     const anchor = scrollAnchor.current;
     if (anchor) {
       scrollAnchor.current = null;
+      // Restoring older rows leaves the reader in history; a stale "following"
+      // flag here would let a height change yank them back to the bottom.
+      stickToBottom.current = false;
       element.scrollTop =
         anchor.top + (element.scrollHeight - anchor.height);
       return;
@@ -612,6 +635,52 @@ export function ChatScreen({
       element.scrollTop = element.scrollHeight;
     }
   }, [messages.length, localBubbles.length, phase]);
+
+  // A row appended at the newest end either follows the bottom or raises the
+  // jump pill; the first load and older-page prepends leave the newest id
+  // alone. An own send sets the following flag before its refresh lands.
+  useEffect(() => {
+    const newest =
+      messages.length > 0 ? (messages[messages.length - 1]?.id ?? "") : "";
+    const decision = arrivalDecision({
+      previousNewestId: lastMessageId.current,
+      nextNewestId: newest,
+      following: stickToBottom.current,
+    });
+    lastMessageId.current = newest;
+    if (decision === "follow") {
+      setNewMessages(false);
+      const element = scrollRef.current;
+      if (element) {
+        element.scrollTop = element.scrollHeight;
+      }
+    } else if (decision === "prompt") {
+      setNewMessages(true);
+    }
+  }, [messages]);
+
+  // Media rows settle their height after their bytes land (image onLoad,
+  // voice metadata). Follow that growth only while the reader is at the
+  // bottom; never while they are reading history.
+  useEffect(() => {
+    const element = scrollRef.current;
+    const content = contentRef.current;
+    if (!element || !content || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (
+        followHeightChange({
+          following: stickToBottom.current,
+          restoringOlderPage: scrollAnchor.current !== null,
+        })
+      ) {
+        element.scrollTop = element.scrollHeight;
+      }
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [phase]);
 
   // Inbound envelopes are already persisted and auto-acked by the WS
   // supervisor; acking again after we show them is idempotent and covers rows
@@ -1053,7 +1122,13 @@ export function ChatScreen({
             </div>
           </div>
         ) : (
-          <div className="messages" ref={scrollRef} onScroll={onMessagesScroll}>
+          <div className="messages-wrap">
+            <div
+              className="messages"
+              ref={scrollRef}
+              onScroll={onMessagesScroll}
+            >
+              <div className="messages-inner" ref={contentRef}>
             {typeof messages[0]?.localSeq === "number" && hasMore ? (
               <div className="load-earlier">
                 {loadingEarlier ? (
@@ -1228,6 +1303,17 @@ export function ChatScreen({
                   </div>
                 </div>
               ))}
+              </div>
+            </div>
+            {newMessages ? (
+              <button
+                className="new-messages"
+                type="button"
+                onClick={scrollToLatest}
+              >
+                {t.chat.newMessages}
+              </button>
+            ) : null}
           </div>
         )}
 
