@@ -140,8 +140,80 @@ test("a retry that succeeds stops the schedule and reports ready", async () => {
   assert.equal(calls, 2);
   assert.deepEqual(waits, [2_000]);
   assert.deepEqual(failures, []);
-  assert.deepEqual(statuses, ["pending", "ready"]);
+  assert.deepEqual(statuses, ["pending", "failed", "ready"]);
 });
+
+test("the manual entry appears on the first failure while the backoff continues", async () => {
+  let releaseWait: () => void = () => undefined;
+  const statuses: string[] = [];
+  const gate = createHomeNetworkGate(
+    async () => {
+      throw new Error("offline");
+    },
+    () => undefined,
+    (status) => statuses.push(status),
+    {
+      retryDelaysMs: [10_000],
+      wait: () =>
+        new Promise<void>((resolve) => {
+          releaseWait = resolve;
+        }),
+    },
+  );
+  const cycle = gate.enterHome();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(statuses, ["pending", "failed"]);
+  releaseWait();
+  await cycle;
+  assert.deepEqual(statuses, ["pending", "failed"]);
+});
+
+test("a manual click during the backoff joins the running cycle", async () => {
+  let calls = 0;
+  let releaseWait: () => void = () => undefined;
+  const statuses: string[] = [];
+  const gate = createHomeNetworkGate(
+    async () => {
+      calls += 1;
+      throw new Error("offline");
+    },
+    () => undefined,
+    (status) => statuses.push(status),
+    {
+      retryDelaysMs: [10_000],
+      wait: () =>
+        new Promise<void>((resolve) => {
+          releaseWait = resolve;
+        }),
+    },
+  );
+  const cycle = gate.enterHome();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const manual = gate.retry();
+  assert.equal(calls, 1);
+  releaseWait();
+  await Promise.all([cycle, manual]);
+  assert.deepEqual(statuses, ["pending", "failed"]);
+});
+
+test("a background retry that succeeds clears the entry", async () => {
+  let calls = 0;
+  const statuses: string[] = [];
+  const gate = createHomeNetworkGate(
+    async () => {
+      calls += 1;
+      if (calls < 3) {
+        throw new Error("offline");
+      }
+    },
+    () => undefined,
+    (status) => statuses.push(status),
+    { retryDelaysMs: [0, 0], wait: async () => undefined },
+  );
+  await gate.enterHome();
+  assert.deepEqual(statuses, ["pending", "failed", "ready"]);
+});
+
 
 test("after the schedule is exhausted a manual retry starts a new cycle", async () => {
   let calls = 0;

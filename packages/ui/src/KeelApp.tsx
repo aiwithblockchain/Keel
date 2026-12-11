@@ -121,7 +121,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           failure,
         );
       },
-      (status) => setNetworkFailed(status === "failed"),
+      (status) =>
+        setNetworkFailed((visible) =>
+          status === "ready" ? false : status === "failed" ? true : visible,
+        ),
     );
   }, [core]);
 

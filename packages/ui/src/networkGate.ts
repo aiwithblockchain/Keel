@@ -83,6 +83,11 @@ export function createHomeNetworkGate(
           return;
         } catch (failure) {
           lastFailure = failure;
+          // Surface the manual entry on the first failure; the backoff below
+          // keeps retrying in the background without hiding it again.
+          if (index === 0) {
+            onStatus("failed");
+          }
         }
         if (index >= delays.length) {
           break;
@@ -90,7 +95,6 @@ export function createHomeNetworkGate(
         await wait(delays[index]);
       }
       onError(lastFailure);
-      onStatus("failed");
     })();
     inFlight = attempt;
     void attempt.finally(() => {
