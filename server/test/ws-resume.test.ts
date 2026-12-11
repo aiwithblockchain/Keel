@@ -277,6 +277,115 @@ describe("live ordering", () => {
     }
   });
 
+  it("fails closed on a send error: 1013, buffer cleared, sentSeq not advanced", async () => {
+    const attachment: Record<string, unknown> = {
+      connId: "conn-send-fail",
+      ip: "203.0.113.157",
+      connectedAt: Date.now(),
+      lastPing: Date.now(),
+      pendingAuth: false,
+      address: "keel1qsendfail",
+      accessExpiresAt: Date.now() + 60_000,
+      issuedAt: Date.now(),
+    };
+    const closes: number[] = [];
+    const ws = {
+      send(): void {
+        throw new Error("send failed");
+      },
+      serializeAttachment(): void {},
+      deserializeAttachment(): unknown {
+        return attachment;
+      },
+      close(code: number): void {
+        closes.push(code);
+      },
+    };
+
+    await runInDurableObject(hubStub(), async (instance) => {
+      const hub = instance as unknown as {
+        sendOrdered(
+          socket: object,
+          attachment: Record<string, unknown>,
+          seq: number,
+          text: string,
+        ): void;
+        runtimeFor(socket: object): { buffer: Map<number, string> };
+      };
+
+      // 首帧（sentSeq 未定）发送失败：关闭且不推进 sentSeq。
+      hub.sendOrdered(ws, attachment, 1, "t1");
+      expect(closes).toEqual([1013]);
+      expect(attachment.sentSeq).toBeUndefined();
+
+      // drainBuffer 发送失败：seq=2 直发成功，缓冲中的 seq=3 失败后同样关闭。
+      const runtime = hub.runtimeFor(ws);
+      runtime.buffer.set(3, "t3");
+      let sent = false;
+      ws.send = () => {
+        if (!sent) {
+          sent = true;
+          return;
+        }
+        throw new Error("send failed");
+      };
+      hub.sendOrdered(ws, attachment, 2, "t2");
+      expect(closes).toEqual([1013, 1013]);
+      expect(attachment.sentSeq).toBe(2);
+      expect(runtime.buffer.size).toBe(0);
+    });
+  });
+
+  it("closes a real connection whose live send throws, and resume recovers the frame", async () => {
+    const { a, b } = await acceptedPair(0x8b, 0x8c);
+    // 断线期间已有的两帧（seq 1、2）；seq 2 的实时推送在下面被强制发送失败。
+    await sendMessage(a, b.address);
+
+    const client = await connectWs("203.0.113.159");
+    try {
+      await authenticate(client, b.accessToken);
+      let patched = false;
+      await runInDurableObject(hubStub(), async (instance, state) => {
+        for (const ws of state.getWebSockets()) {
+          const attachment = ws.deserializeAttachment() as {
+            address?: string;
+          } | null;
+          if (attachment?.address !== b.address) continue;
+          const failing = (): never => {
+            throw new Error("send failed");
+          };
+          try {
+            ws.send = failing;
+          } catch {
+            Object.defineProperty(ws, "send", { value: failing });
+          }
+          patched = true;
+        }
+        // 同一 DO 调用内触发实时投递，确保用的就是被替换过 send 的连接对象。
+        await (instance as unknown as {
+          deliverMessage(address: string, event: unknown): Promise<void>;
+        }).deliverMessage(b.address, event(b.address, 2));
+      });
+      expect(patched).toBe(true);
+
+      const closed = await waitForClose(client);
+      expect(closed.code).toBe(1013);
+    } finally {
+      client.close();
+    }
+
+    // 断线重连后靠 resume 幂等补齐，不产生静默缺口。
+    const resumed = await connectWs("203.0.113.158");
+    try {
+      await authenticate(resumed, b.accessToken);
+      resumed.send({ v: 1, type: "resume", data: { afterSeq: 0 } });
+      await waitForFrames(resumed, "resume_done", 1);
+      expect(seqs(resumed)).toEqual([1, 2]);
+    } finally {
+      resumed.close();
+    }
+  });
+
   it("flushes live frames delivered during resume without loss or duplicates", async () => {
     const { a, b } = await acceptedPair(0x8b, 0x8c);
     await sendMessage(a, b.address);

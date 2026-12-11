@@ -820,6 +820,12 @@ export class Mailbox extends DurableObject<Env> {
       try {
         ws.send(text);
       } catch {
+        // 发送失败即失败关闭：不推进 sentSeq，清缓冲并让客户端重连后 resume 补齐，
+        // 避免静默缺口永久卡住（连接保持打开时后续帧只会进缓冲）。
+        runtime.buffer.clear();
+        sessions.delete(ws);
+        runtimes.delete(ws);
+        this.closeSocket(ws, WS_CLOSE.tryAgainLater);
         return;
       }
       attachment.sentSeq = seq;
@@ -855,6 +861,11 @@ export class Mailbox extends DurableObject<Env> {
       try {
         ws.send(text);
       } catch {
+        // 与 sendOrdered 同一语义：发送失败即失败关闭，不推进 sentSeq。
+        runtime.buffer.clear();
+        sessions.delete(ws);
+        runtimes.delete(ws);
+        this.closeSocket(ws, WS_CLOSE.tryAgainLater);
         return;
       }
       attachment.sentSeq = next;
