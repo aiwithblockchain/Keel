@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 keel-contracts = { path = "../../../crates/keel-contracts" }
 keel-platform = { path = "../../../crates/keel-platform" }
 keel-platform-ios = { path = "../../../crates/keel-platform-ios" }
@@ -63,14 +63,21 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIResponder",
     "UIScene",
     "UIScreen",
+    "UIGraphics",
+    "UIGraphicsRenderer",
     "UIPasteboard",
     "UIView",
     "UIViewController",
     "UIWindow",
     "UIWindowScene",
+    "block2",
+    "objc2-core-foundation",
 ] }
 block2 = "0.6"
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioRecorder", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionDeprecated", "AVAudioPlayer", "AVMediaFormat", "AVCaptureDevice"] }
-objc2-photos-ui = { version = "0.3.2", default-features = false, features = ["std", "PHPicker"] }
+objc2-core-foundation = "0.3.2"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVMediaFormat", "AVCaptureDevice"] }
+# AVFoundation splits the AVFAudio framework into its own crate; the classes
+# that 0.3.2 exposes under objc2-av-foundation for audio are empty stubs.
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVAudioRecorder", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionDeprecated", "AVAudioSettings"] }
 
 [workspace]

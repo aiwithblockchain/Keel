@@ -4,6 +4,8 @@ mod commands;
 mod core;
 mod error;
 mod keychain;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod media;
 mod messaging;
 mod permissions;
 mod safe_area;
@@ -30,6 +32,11 @@ pub fn run() {
                     storage::ensure_secure_dir(&dir)?;
                     Ok(dir)
                 });
+            // A previous process may have been killed with drafts or display
+            // copies on disk; start from a clean shell media tree.
+            if let Ok(dir) = &data_dir {
+                crate::media::cleanup_all_best_effort(dir);
+            }
             let state = crate::core::CoreState::new(data_dir);
             state.attach_app(app.handle().clone());
             // Snapshot shield plus capture blocking while the recovery phrase
@@ -114,6 +121,16 @@ pub fn run() {
         commands::open_app_settings,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::media_pick_image,
+        commands::media_image_to_jpeg,
+        commands::media_record_start,
+        commands::media_record_stop,
+        commands::media_record_cancel,
+        commands::media_cleanup_temp,
+        commands::media_upload,
+        commands::media_download,
+        commands::media_ack,
+        commands::media_cancel,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -157,6 +174,16 @@ pub fn run() {
         commands::open_app_settings,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::media_pick_image,
+        commands::media_image_to_jpeg,
+        commands::media_record_start,
+        commands::media_record_stop,
+        commands::media_record_cancel,
+        commands::media_cleanup_temp,
+        commands::media_upload,
+        commands::media_download,
+        commands::media_ack,
+        commands::media_cancel,
     ]);
 
     builder
@@ -177,6 +204,13 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     use keel_contracts::vault::VaultLockReason;
     use tauri::{Manager, RunEvent, WindowEvent};
 
+    if let RunEvent::Exit = &event {
+        if let Ok(dir) = app.state::<crate::core::CoreState>().media_data_dir() {
+            crate::media::cleanup_all_best_effort(&dir);
+        }
+        return;
+    }
+
     let backgrounded = match event {
         RunEvent::WindowEvent {
             event: WindowEvent::Suspended,
@@ -192,6 +226,11 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         return;
     };
     let state = app.state::<crate::core::CoreState>();
+    if backgrounded {
+        // No background audio mode: a running recording ends with the
+        // background, and a partial draft must not survive.
+        let _ = crate::media::record_cancel();
+    }
     match state.sample_clock() {
         Some(clock) => {
             let lifecycle = if backgrounded {

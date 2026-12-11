@@ -5,9 +5,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { CoreProvider, KeelApp, PlatformProvider } from "@keel/ui";
+import { CoreProvider, KeelApp, MediaProvider, PlatformProvider } from "@keel/ui";
 
 import { createIosCoreClient } from "./core";
+import { createIosMedia } from "./media";
 import { createIosPlatform } from "./platform";
 
 const container = document.getElementById("app");
@@ -16,6 +17,7 @@ if (!container) {
 }
 
 const core = createIosCoreClient();
+const media = createIosMedia();
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => core.dispose());
@@ -24,9 +26,11 @@ if (import.meta.hot) {
 createRoot(container).render(
   <StrictMode>
     <PlatformProvider adapter={createIosPlatform()}>
-      <CoreProvider client={core}>
-        <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
-      </CoreProvider>
+      <MediaProvider adapter={media}>
+        <CoreProvider client={core}>
+          <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
+        </CoreProvider>
+      </MediaProvider>
     </PlatformProvider>
   </StrictMode>,
 );

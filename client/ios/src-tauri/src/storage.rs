@@ -22,6 +22,14 @@ pub fn ensure_secure_dir(data_dir: &Path) -> Result<(), PlatformError> {
     imp::ensure_dir(&data_dir.join(SECURE_DIR), true)
 }
 
+/// Tags one file with `NSFileProtectionComplete`. Directory attributes apply
+/// only to files created after they are set, so every media file a shell
+/// command creates is tagged explicitly.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn set_file_protection_complete(path: &Path) -> Result<(), PlatformError> {
+    imp::protect_file(path)
+}
+
 /// Host builds (unit tests) only create the directory; the iOS-specific
 /// attributes are compiled out.
 #[cfg(not(target_os = "ios"))]
@@ -34,6 +42,11 @@ mod imp {
 
     pub(super) fn ensure_dir(dir: &Path, _protect: bool) -> Result<(), PlatformError> {
         std::fs::create_dir_all(dir).map_err(|_| internal())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn protect_file(_path: &Path) -> Result<(), PlatformError> {
+        Ok(())
     }
 }
 
@@ -101,6 +114,18 @@ mod imp {
         let value: &AnyObject = unsafe { NSFileProtectionComplete };
         let key: &NSFileAttributeKey = unsafe { NSFileProtectionKey };
         NSDictionary::from_slices(&[key], &[value])
+    }
+
+    pub(super) fn protect_file(path: &Path) -> Result<(), PlatformError> {
+        let text = NSString::from_str(&path.to_string_lossy());
+        let attributes = protection_attributes();
+        // SAFETY: the path names a file the shell just created and the
+        // attributes are the same framework constants used for directories.
+        unsafe {
+            NSFileManager::defaultManager()
+                .setAttributes_ofItemAtPath_error(&attributes, &text)
+                .map_err(|_| internal())
+        }
     }
 
     fn exclude_from_backup(path: &NSString) -> Result<(), PlatformError> {

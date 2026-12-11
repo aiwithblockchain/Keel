@@ -8,8 +8,14 @@ use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
-    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
+    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+};
+use keel_contracts::media::{
+    MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaPayload, MediaPlaintextSource,
+    MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
@@ -57,6 +63,34 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 /// The contract has no persistence-failure variant; this reuses the same
 /// fallback the Android shell uses for unexpected locks.
 const WRITE_FAILURE_LOCK_REASON: VaultLockReason = VaultLockReason::Manual;
+
+/// Deterministic receive-cache name: repeated views of one object overwrite
+/// the same file instead of accumulating copies. The kernel validates media
+/// ids as ASCII alphanumeric/`-`/`_`; anything else is replaced defensively.
+fn received_file_name(media_id: &str, mime: &str) -> String {
+    let safe: String = media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("received-{safe}.{}", mime_extension(mime))
+}
+
+fn mime_extension(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        _ => "bin",
+    }
+}
 
 /// Mirrors the Android shell: argument errors must win over a missing data
 /// directory, so this runs before `session()`.
@@ -206,6 +240,12 @@ impl MessagingEventSink for TauriMessagingSink {
             MessagingEvent::ReceiptUpdated(payload) => app.emit(RECEIPT_UPDATED_EVENT, payload),
             MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
             MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
+            MessagingEvent::MediaUploadProgress(payload) => {
+                app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
+            }
+            MessagingEvent::MediaDownloadProgress(payload) => {
+                app.emit(MEDIA_DOWNLOAD_PROGRESS_EVENT, payload)
+            }
             // `MessagingEvent` is non-exhaustive; unknown variants carry no
             // contract event and are dropped rather than guessed.
             _ => Ok(()),
@@ -331,6 +371,134 @@ impl CoreState {
     pub fn attach_app(&self, app: tauri::AppHandle) {
         self.inner.events.set_app(app.clone());
         self.inner.messaging_events.set_app(app);
+    }
+
+    /// Data directory for the shell media commands. A setup failure stays a
+    /// failure here so every media command fails closed with `INTERNAL`.
+    pub fn media_data_dir(&self) -> Result<PathBuf, CommandError> {
+        match &self.inner.data_dir {
+            Ok(dir) => Ok(dir.clone()),
+            Err(_) => Err(error::internal()),
+        }
+    }
+
+    pub fn vault_unlocked(&self) -> bool {
+        self.inner.is_unlocked()
+    }
+
+    /// Fails closed after a media command that finished while the vault
+    /// locked: wipe the shell's drafts and received copies again and report
+    /// VAULT_LOCKED. The kernel temp dir is cleared by the kernel lock hook.
+    pub fn guard_unlocked<T>(&self, result: Result<T, CommandError>) -> Result<T, CommandError> {
+        self.ensure_unlocked()?;
+        result
+    }
+
+    /// Pre-check for commands that open a system sheet or start the recorder:
+    /// a locked vault must not allow either before the command runs.
+    pub fn ensure_unlocked(&self) -> Result<(), CommandError> {
+        if self.vault_unlocked() {
+            Ok(())
+        } else {
+            if let Ok(dir) = self.media_data_dir() {
+                crate::media::cleanup_all_best_effort(&dir);
+            }
+            Err(CommandError::new(ErrorCode::VaultLocked))
+        }
+    }
+
+    /// A plaintext upload source must be a draft the shell itself staged in
+    /// `drafts/`; `received/` holds display copies of decrypted downloads and
+    /// must never be re-uploaded.
+    fn check_media_handle(&self, source: &MediaPlaintextSource) -> Result<(), CommandError> {
+        let MediaPlaintextSource::Handle { handle, .. } = source else {
+            return Ok(());
+        };
+        let dir = crate::media::drafts_dir(&self.media_data_dir()?);
+        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
+        let base = std::fs::canonicalize(&dir).map_err(|_| error::internal())?;
+        let path = std::fs::canonicalize(handle).map_err(|_| error::invalid_input())?;
+        // `Path::starts_with` compares whole components, so a sibling such as
+        // `media-tmp-other` cannot pass.
+        if path != base && path.starts_with(&base) {
+            Ok(())
+        } else {
+            Err(error::invalid_input())
+        }
+    }
+
+    pub async fn media_upload(
+        &self,
+        request: MediaUploadRequest,
+    ) -> Result<MediaUploadResponse, CommandError> {
+        let result = async {
+            // Build the service first: it creates the kernel media dirs, so a
+            // first command cannot be rejected for a missing base directory.
+            let service = self.inner.messaging()?;
+            self.check_media_handle(&request.plaintext)?;
+            service.media_upload(request).await
+        }
+        .await;
+        self.guard_unlocked(result)
+    }
+
+    pub async fn media_download(
+        &self,
+        request: MediaDownloadRequest,
+    ) -> Result<MediaDownloadResponse, CommandError> {
+        let result = async {
+            let service = self.inner.messaging()?;
+            let mut response = service.media_download(request).await?;
+            self.adopt_downloaded(&mut response)?;
+            Ok(response)
+        }
+        .await;
+        self.guard_unlocked(result)
+    }
+
+    /// Moves a decrypted download out of the kernel's handle map into the
+    /// shell subtree. `media_ack` deletes the kernel's copy, so the bubble
+    /// must display the shell-owned file; those files fall to the shell's
+    /// lock/exit cleanup like every other draft.
+    fn adopt_downloaded(&self, response: &mut MediaDownloadResponse) -> Result<(), CommandError> {
+        let MediaPayload::Handle { handle } = &response.payload else {
+            return Ok(());
+        };
+        let source = PathBuf::from(handle);
+        let dir = crate::media::received_dir(&self.media_data_dir()?);
+        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
+        let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
+        // Overwrite the previous view of this object (rename replaces it).
+        if std::fs::rename(&source, &target).is_err() {
+            std::fs::copy(&source, &target).map_err(|_| error::internal())?;
+            let _ = std::fs::remove_file(&source);
+        }
+        // A received copy that cannot be protected must not reach the WebView:
+        // delete it and fail closed rather than serving an unprotected file.
+        if crate::storage::set_file_protection_complete(&target).is_err() {
+            let _ = std::fs::remove_file(&target);
+            return Err(error::internal());
+        }
+        response.payload = MediaPayload::Handle {
+            handle: target.to_string_lossy().into_owned(),
+        };
+        Ok(())
+    }
+
+    pub async fn media_ack(
+        &self,
+        request: MediaAckRequest,
+    ) -> Result<MediaAckResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.media_ack(request).await
+    }
+
+    pub fn media_cancel(
+        &self,
+        request: MediaCancelRequest,
+    ) -> Result<MediaCancelResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.media_cancel(request)
     }
 
     /// Takes the biometric-key lifecycle gate without blocking an async worker.
@@ -483,7 +651,14 @@ impl CoreState {
             .await
             .map_err(|_| error::internal())
             .and_then(|result| result);
-        finish_session_logout(outcome, || self.inner.stop_messaging_ws())
+        let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
+        if result.is_ok() {
+            // Signing out ends the unlocked session just like a lock does.
+            if let Ok(dir) = self.media_data_dir() {
+                crate::media::cleanup_all_best_effort(&dir);
+            }
+        }
+        result
     }
 
     pub async fn directory_lookup(
@@ -1210,6 +1385,11 @@ impl CoreInner {
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
+        // Locking ends every shell-side media use: drafts and display copies
+        // are unreadable under `NSFileProtectionComplete` anyway.
+        if let Ok(dir) = &self.data_dir {
+            crate::media::cleanup_all_best_effort(dir);
+        }
         self.events.emit_app_locked(AppLockedPayload { reason });
     }
 
@@ -2186,5 +2366,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::VaultUninitialized);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn received_names_are_deterministic_and_sanitized() {
+        assert_eq!(
+            received_file_name("ab/cd", "image/jpeg"),
+            "received-ab_cd.jpg"
+        );
+        assert_eq!(received_file_name("m_1", "audio/mp4"), "received-m_1.m4a");
+        assert_eq!(received_file_name("x", "application/pdf"), "received-x.bin");
     }
 }

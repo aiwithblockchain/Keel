@@ -9,6 +9,24 @@ pub fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
 }
 
+/// The user (or the system) denied a camera/microphone request, or the app
+/// lacks the entitlement. The UI points at the system settings.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn forbidden() -> CommandError {
+    CommandError::new(ErrorCode::Forbidden)
+}
+
+/// The picked file is not one of the three supported image containers.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn media_format_unsupported() -> CommandError {
+    CommandError::new(ErrorCode::MediaFormatUnsupported)
+}
+
+/// The produced plaintext exceeds the shared 10 MiB media limit.
+pub fn media_too_large() -> CommandError {
+    CommandError::new(ErrorCode::MediaTooLarge)
+}
+
 /// Maps a platform biometric failure to the command contract.
 ///
 /// iOS never produces `Lockout` (`LAError.BiometryLockout` is reported as
@@ -45,6 +63,19 @@ mod tests {
         assert_eq!(invalid_input().code, ErrorCode::InvalidInput);
         assert!(internal().message.is_none());
         assert!(invalid_input().retry_after_ms.is_none());
+    }
+
+    #[test]
+    fn maps_media_failures() {
+        assert_eq!(forbidden().code, ErrorCode::Forbidden);
+        assert_eq!(
+            media_format_unsupported().code,
+            ErrorCode::MediaFormatUnsupported
+        );
+        assert_eq!(media_too_large().code, ErrorCode::MediaTooLarge);
+        assert!(forbidden().message.is_none());
+        assert!(media_format_unsupported().retry_after_ms.is_none());
+        assert!(media_too_large().retry_after_ms.is_none());
     }
 
     #[test]

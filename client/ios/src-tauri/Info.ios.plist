@@ -4,5 +4,9 @@
 <dict>
 	<key>KeelMessagingBaseURL</key>
 	<string>$(KEEL_MESSAGING_BASE_URL)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Keel uses the camera only when you choose to take a photo to send in a message.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Keel uses the microphone only while you record a voice message.</string>
 </dict>
 </plist>

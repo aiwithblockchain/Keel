@@ -1,5 +1,9 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
+use keel_contracts::media::{
+    MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
+};
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
@@ -19,6 +23,10 @@ use tauri::State;
 
 use crate::core::CoreState;
 use crate::permissions;
+
+/// Bridge payload for `media_pick_image`: path, preview path, mime, width,
+/// height.
+type PickedImageTuple = (String, String, String, u32, u32);
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn core_init(
@@ -348,4 +356,113 @@ pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
     tauri::async_runtime::spawn_blocking(crate::clipboard::read_clipboard_text)
         .await
         .map_err(|_| crate::error::internal())
+}
+
+/// (path, preview_path, mime, width, height); null means the user cancelled.
+#[tauri::command]
+pub async fn media_pick_image(
+    state: State<'_, CoreState>,
+    source: String,
+) -> Result<Option<PickedImageTuple>, CommandError> {
+    // Never open the system picker/camera over a locked app.
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::pick_image(&data_dir, &source).map(|picked| picked.map(|p| p.into_tuple()))
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// (path, mime, width, height, size_bytes) of the outgoing JPEG.
+#[tauri::command]
+pub async fn media_image_to_jpeg(
+    state: State<'_, CoreState>,
+    path: String,
+) -> Result<(String, String, u32, u32, u64), CommandError> {
+    let data_dir = state.media_data_dir()?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::image_to_jpeg(&data_dir, &path).map(|file| file.into_tuple())
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+#[tauri::command]
+pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    // A locked app must not start the microphone or show its prompt.
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let result =
+        tauri::async_runtime::spawn_blocking(move || crate::media::record_start(&data_dir))
+            .await
+            .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// (path, mime, duration_ms, size_bytes).
+#[tauri::command]
+pub async fn media_record_stop(
+    state: State<'_, CoreState>,
+) -> Result<(String, String, u64, u64), CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(|| {
+        crate::media::record_stop().map(|r| r.into_tuple())
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+#[tauri::command]
+pub async fn media_record_cancel() -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::media::record_cancel)
+        .await
+        .map_err(|_| crate::error::internal())?
+}
+
+/// Removes unfinished drafts and returns how many files were deleted.
+#[tauri::command]
+pub async fn media_cleanup_temp(state: State<'_, CoreState>) -> Result<u32, CommandError> {
+    let data_dir = state.media_data_dir()?;
+    tauri::async_runtime::spawn_blocking(move || crate::media::cleanup_temp(&data_dir))
+        .await
+        .map_err(|_| crate::error::internal())?
+}
+
+/// Encrypts and uploads one object (main or preview). The plaintext rides as
+/// an opaque handle to a shell temp file; the core seals the content key.
+#[tauri::command]
+pub async fn media_upload(
+    state: State<'_, CoreState>,
+    request: MediaUploadRequest,
+) -> Result<MediaUploadResponse, CommandError> {
+    state.media_upload(request).await
+}
+
+/// Downloads, verifies and decrypts into a core-owned temp file, then moves
+/// the plaintext into the shell's `received/` subtree.
+#[tauri::command]
+pub async fn media_download(
+    state: State<'_, CoreState>,
+    request: MediaDownloadRequest,
+) -> Result<MediaDownloadResponse, CommandError> {
+    state.media_download(request).await
+}
+
+#[tauri::command]
+pub async fn media_ack(
+    state: State<'_, CoreState>,
+    request: MediaAckRequest,
+) -> Result<MediaAckResponse, CommandError> {
+    state.media_ack(request).await
+}
+
+#[tauri::command]
+pub fn media_cancel(
+    state: State<'_, CoreState>,
+    request: MediaCancelRequest,
+) -> Result<MediaCancelResponse, CommandError> {
+    state.media_cancel(request)
 }
