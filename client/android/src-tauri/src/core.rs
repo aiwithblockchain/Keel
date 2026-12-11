@@ -15,8 +15,8 @@ use keel_contracts::events::{
 };
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
-    MediaDownloadRequest, MediaDownloadResponse, MediaPlaintextSource, MediaUploadRequest,
-    MediaUploadResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaPayload, MediaPlaintextSource,
+    MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
@@ -68,6 +68,49 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 /// (`MEDIA_ROOT`/`SHELL_DIR`), which check-android.sh asserts.
 const MEDIA_ROOT_DIR: &str = "media-tmp";
 const MEDIA_SHELL_DIR: &str = "shell";
+/// Decrypted receive-side files handed to the UI. The shell's draft cleanup
+/// (`media_cleanup_temp`) never touches this subtree; only lock/logout/exit do.
+const MEDIA_RECEIVED_DIR: &str = "received";
+
+/// Deterministic receive-cache name: repeated views of one object overwrite
+/// the same file instead of accumulating copies. The kernel validates media
+/// ids as ASCII alphanumeric/`-`/`_`; anything else is replaced defensively.
+fn received_file_name(media_id: &str, mime: &str) -> String {
+    let safe: String = media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("received-{safe}.{}", mime_extension(mime))
+}
+
+fn mime_extension(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        _ => "bin",
+    }
+}
+
+/// App-private files are unreadable by other apps; 0600 also keeps them
+/// owner-only inside the sandbox, matching the kernel's temp files.
+fn set_private_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
 
 /// Debug build default for `KEEL_MESSAGING_BASE_URL`; real devices reach it
 /// through `adb reverse`. Shared with the tests that pin the kernel rules.
@@ -223,8 +266,9 @@ pub struct TauriEventSink {
 impl EventSink for TauriEventSink {
     fn emit_app_locked(&self, payload: AppLockedPayload) {
         // Every hard lock (manual, timeout, duress, background) funnels through
-        // here; an unfinished media draft must not outlive the unlocked state.
-        crate::media::cleanup_temp_best_effort();
+        // here; unfinished drafts and received display copies must not outlive
+        // the unlocked state.
+        crate::media::cleanup_all_best_effort();
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
@@ -519,7 +563,7 @@ impl CoreState {
         let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
         if result.is_ok() {
             // Signing out ends the unlocked session just like a lock does.
-            crate::media::cleanup_temp_best_effort();
+            crate::media::cleanup_all_best_effort();
         }
         result
     }
@@ -541,8 +585,8 @@ impl CoreState {
     }
 
     /// Fails closed after a media command that finished while the vault
-    /// locked: wipe the shell's drafts again and report VAULT_LOCKED. The
-    /// kernel temp dir (downloads, ciphertext copies) is cleared by the
+    /// locked: wipe the shell's drafts and received copies again and report
+    /// VAULT_LOCKED. The kernel temp dir (ciphertext copies) is cleared by the
     /// kernel's own lock hook.
     fn guard_unlocked<T>(
         &self,
@@ -551,14 +595,15 @@ impl CoreState {
         if self.vault_unlocked() {
             result
         } else {
-            crate::media::cleanup_temp_best_effort();
+            crate::media::cleanup_all_best_effort();
             Err(CommandError::new(ErrorCode::VaultLocked))
         }
     }
 
-    /// The shell's draft dir, matching Kotlin: `getDataDir()/media-tmp/shell`.
+    /// The shell's base dir, matching Kotlin: `getDataDir()/media-tmp/shell`.
     /// The core owns the shared root and keeps `media-tmp/kernel` to itself;
-    /// the shell never touches that subtree.
+    /// the shell owns `drafts` (upload inputs, cleared by the UI) and
+    /// `received` (display copies, cleared on lock/logout/exit) under it.
     fn shell_media_dir(&self) -> Result<PathBuf, CommandError> {
         #[cfg(target_os = "android")]
         {
@@ -576,8 +621,8 @@ impl CoreState {
     }
 
     /// A plaintext upload source must be a file the shell itself staged under
-    /// the app-private media temp dir; the kernel only ever sees the handle.
-    /// The handle is never created here — only its directory is ensured.
+    /// the shell media subtree (drafts or received); the kernel only ever sees
+    /// the handle. The base is never created here beyond its dir.
     fn check_media_handle(
         &self,
         source: &MediaPlaintextSource,
@@ -619,10 +664,39 @@ impl CoreState {
     ) -> Result<MediaDownloadResponse, CommandError> {
         let result = async {
             let service = self.inner.messaging()?;
-            service.media_download(request).await
+            let mut response = service.media_download(request).await?;
+            self.adopt_downloaded(&mut response)?;
+            Ok(response)
         }
         .await;
         self.guard_unlocked(result)
+    }
+
+    /// Moves a decrypted download out of the kernel's handle map into the
+    /// shell subtree. `media_ack` deletes the kernel's copy, so the bubble
+    /// must display the shell-owned file; those files fall to the shell's
+    /// lock/exit cleanup like every other draft.
+    fn adopt_downloaded(
+        &self,
+        response: &mut MediaDownloadResponse,
+    ) -> Result<(), CommandError> {
+        let MediaPayload::Handle { handle } = &response.payload else {
+            return Ok(());
+        };
+        let source = PathBuf::from(handle);
+        let dir = self.shell_media_dir()?.join(MEDIA_RECEIVED_DIR);
+        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
+        let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
+        // Overwrite the previous view of this object (rename replaces it).
+        if std::fs::rename(&source, &target).is_err() {
+            std::fs::copy(&source, &target).map_err(|_| error::internal())?;
+            let _ = std::fs::remove_file(&source);
+        }
+        set_private_file(&target);
+        response.payload = MediaPayload::Handle {
+            handle: target.to_string_lossy().into_owned(),
+        };
+        Ok(())
     }
 
     pub async fn media_ack(
@@ -1842,6 +1916,18 @@ mod tests {
 
     fn elapsed_after(minutes: u64) -> u64 {
         minutes * 60 * 1000
+    }
+
+    #[test]
+    fn received_file_name_is_deterministic_and_path_safe() {
+        assert_eq!(
+            received_file_name("abc-12_3", "image/jpeg"),
+            "received-abc-12_3.jpg"
+        );
+        assert_eq!(
+            received_file_name("../x y", "audio/mp4"),
+            "received-___x_y.m4a"
+        );
     }
 
     #[test]

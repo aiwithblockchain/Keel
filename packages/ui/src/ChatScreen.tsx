@@ -4,6 +4,7 @@ import {
   deliveryStatusToMessageStatus,
   type CommandError,
   type Message,
+  type MessageAttachment,
   type MessageStatus,
   type Relation,
 } from "@keel/contracts";
@@ -23,9 +24,13 @@ import { useMedia } from "./MediaProvider.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
 import {
   MediaSession,
+  cleanupDraftsSerialized,
+  downloadAndAck,
   formatVoiceDuration,
+  isMediaGone,
   isVoiceAtLimit,
   isVoiceCancelGesture,
+  mediaErrorCode,
   voiceElapsedMs,
   type LocalImageBubble,
   type LocalVoiceBubble,
@@ -37,10 +42,24 @@ import type { VaultCoreClient } from "./types.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
 const MESSAGE_PAGE_SIZE = 50;
+/** Thumbnail downloads in flight at once; the rest wait in order. */
+const MAX_PARALLEL_DOWNLOADS = 2;
 
 type LocalBubble =
   | ({ id: string; kind: "image" } & LocalImageBubble)
   | ({ id: string; kind: "voice" } & LocalVoiceBubble);
+
+type MediaDownloadState =
+  | { phase: "downloading"; progress: number | null }
+  | {
+      phase: "ready";
+      url: string;
+      mime: string;
+      durationMs?: number;
+      width?: number;
+      height?: number;
+    }
+  | { phase: "failed"; code: string };
 
 interface RecordingState {
   startedAt: number;
@@ -106,11 +125,25 @@ export function ChatScreen({
     "microphone" | "photos" | null
   >(null);
   const [localBubbles, setLocalBubbles] = useState<LocalBubble[]>([]);
-  const [viewer, setViewer] = useState<{ url: string; alt: string } | null>(
-    null,
-  );
+  const [viewer, setViewer] = useState<{
+    mediaId: string;
+    url: string;
+    alt: string;
+  } | null>(null);
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
+  const [sendProgress, setSendProgress] = useState<number | null>(null);
+  const [membersOnly, setMembersOnly] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const [downloads, setDownloads] = useState<
+    Record<string, MediaDownloadState>
+  >({});
+  const startedDownloads = useRef(new Set<string>());
+  const downloadQueue = useRef<string[]>([]);
+  const activeDownloads = useRef(0);
+  const refreshMessagesRef = useRef<() => void>(() => undefined);
+  const confirmedClears = useRef(new Set<string>());
+  const clearingRef = useRef(false);
   const sessionRef = useRef<MediaSession | null>(null);
   const localSequence = useRef(1);
   const recordingRef = useRef<RecordingState | null>(null);
@@ -157,6 +190,9 @@ export function ChatScreen({
           ...current,
           { id: `local-${localSequence.current++}`, kind: "image", ...bubble },
         ]);
+        // The draft files go away after a successful send; pull the persisted
+        // row so the local bubble is replaced by it.
+        refreshMessagesRef.current();
       },
       onVoiceSent: (bubble: LocalVoiceBubble) => {
         if (!mounted.current) {
@@ -167,6 +203,7 @@ export function ChatScreen({
           ...current,
           { id: `local-${localSequence.current++}`, kind: "voice", ...bubble },
         ]);
+        refreshMessagesRef.current();
       },
       onPermissionDenied: (kind) => {
         if (mounted.current) {
@@ -183,6 +220,26 @@ export function ChatScreen({
           setSendError(t.chat.attachFailed);
         }
       },
+      onImageFailed: () => {
+        if (mounted.current) {
+          setSendError(t.chat.mediaSendFailed);
+        }
+      },
+      onMembershipRequired: () => {
+        if (mounted.current) {
+          setMembersOnly(true);
+        }
+      },
+      onSendProgress: (fraction) => {
+        if (mounted.current) {
+          setSendProgress(fraction);
+        }
+      },
+      onVoiceFailed: () => {
+        if (mounted.current) {
+          setVoiceError(t.chat.voiceSendFailed);
+        }
+      },
     });
     sessionRef.current = session;
     return () => {
@@ -190,6 +247,16 @@ export function ChatScreen({
       void session.dispose();
     };
   }, [media, t]);
+
+  // Orphans from an earlier visit (drafts only; received copies live beside
+  // them and survive) are never referenced again. Serialized with a previous
+  // session's dispose so the two cleanups cannot interleave.
+  useEffect(() => {
+    if (!media) {
+      return;
+    }
+    void cleanupDraftsSerialized(media);
+  }, [media]);
 
   // Ticks the recording banner and auto-sends at the 60 s limit, where the
   // shell has already stopped the recorder.
@@ -265,7 +332,7 @@ export function ChatScreen({
       await session.cancelRecording();
       return;
     }
-    await session.stopRecording();
+    await session.stopRecording({ to: address });
   }
 
   function chooseSource(source: MediaSource) {
@@ -273,6 +340,173 @@ export function ChatScreen({
     setPermissionDenied(null);
     void sessionRef.current?.pick(source);
   }
+
+  /** Downloads one media object; at most two run at once, the rest queue. */
+  function startDownload(mediaId: string) {
+    if (!media || startedDownloads.current.has(mediaId)) {
+      return;
+    }
+    startedDownloads.current.add(mediaId);
+    setDownloads((current) => ({
+      ...current,
+      [mediaId]: { phase: "downloading", progress: null },
+    }));
+    if (activeDownloads.current >= MAX_PARALLEL_DOWNLOADS) {
+      downloadQueue.current.push(mediaId);
+      return;
+    }
+    runDownload(mediaId);
+  }
+
+  function runDownload(mediaId: string) {
+    if (!media) {
+      return;
+    }
+    activeDownloads.current += 1;
+    void downloadAndAck(media, mediaId, (fraction) => {
+      if (!mounted.current) {
+        return;
+      }
+      setDownloads((current) =>
+        current[mediaId]?.phase === "downloading"
+          ? { ...current, [mediaId]: { phase: "downloading", progress: fraction } }
+          : current,
+      );
+    })
+      .then((result) => {
+        if (!mounted.current) {
+          return;
+        }
+        setDownloads((current) => ({
+          ...current,
+          [mediaId]: {
+            phase: "ready",
+            url: media.displayUrl(result.path),
+            mime: result.mime,
+            durationMs: result.durationMs,
+            width: result.width,
+            height: result.height,
+          },
+        }));
+      })
+      .catch((failure) => {
+        startedDownloads.current.delete(mediaId);
+        if (!mounted.current) {
+          return;
+        }
+        setDownloads((current) => ({
+          ...current,
+          [mediaId]: { phase: "failed", code: mediaErrorCode(failure) },
+        }));
+      })
+      .finally(() => {
+        activeDownloads.current -= 1;
+        const next = downloadQueue.current.shift();
+        if (next) {
+          runDownload(next);
+        }
+      });
+  }
+
+  function retryDownload(mediaId: string) {
+    startedDownloads.current.delete(mediaId);
+    setDownloads((current) => {
+      const next = { ...current };
+      delete next[mediaId];
+      return next;
+    });
+    startDownload(mediaId);
+  }
+
+  /** Opens the full-screen viewer, fetching the original when needed. */
+  function openImage(attachment: MessageAttachment, previewUrl: string) {
+    const downloaded = downloads[attachment.mediaId];
+    setViewer({
+      mediaId: attachment.mediaId,
+      url: downloaded?.phase === "ready" ? downloaded.url : previewUrl,
+      alt: t.chat.photo,
+    });
+    if (downloaded?.phase !== "ready") {
+      startDownload(attachment.mediaId);
+    }
+  }
+
+  function retryVoiceSend() {
+    setVoiceError("");
+    void sessionRef.current?.retryVoice({ to: address });
+  }
+
+  // Draft files (including the JPEG/clip a local bubble shows) are cleared
+  // only once every sent row is on screen; a failed refresh must not leave a
+  // bubble pointing at a deleted file.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || localBubbles.length === 0 || clearingRef.current) {
+      return;
+    }
+    const onScreen = new Set(messages.map((message) => message.id));
+    if (
+      localBubbles.some(
+        (bubble) => !bubble.messageId || !onScreen.has(bubble.messageId),
+      )
+    ) {
+      return;
+    }
+    const pending = localBubbles.filter(
+      (bubble) =>
+        bubble.messageId && !confirmedClears.current.has(bubble.messageId),
+    );
+    if (pending.length === 0) {
+      return;
+    }
+    if (mediaFlow.phase !== "idle" || recordingRef.current) {
+      // A new draft is in progress; clear after it settles.
+      return;
+    }
+    clearingRef.current = true;
+    void session.clearDrafts().then((cleared) => {
+      clearingRef.current = false;
+      if (!cleared) {
+        return;
+      }
+      for (const bubble of pending) {
+        if (bubble.messageId) {
+          confirmedClears.current.add(bubble.messageId);
+        }
+      }
+    });
+  }, [localBubbles, messages, mediaFlow.phase]);
+
+  // Thumbnails load as soon as the thread shows them; the full-size object
+  // is fetched only when the reader opens the viewer.
+  useEffect(() => {
+    if (!media || phase !== "ready") {
+      return;
+    }
+    for (const message of messages) {
+      if (message.direction !== "in" || message.kind !== "media") {
+        continue;
+      }
+      const attachment = message.attachments?.[0];
+      if (!attachment || attachment.kind !== "image") {
+        continue;
+      }
+      startDownload(attachment.previewMediaId ?? attachment.mediaId);
+    }
+    // startDownload reads the in-flight set; messages/phase drive the scan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, phase, media]);
+
+  // Upgrade an open viewer to the original once its download lands.
+  useEffect(() => {
+    if (!viewer) {
+      return;
+    }
+    const state = downloads[viewer.mediaId];
+    if (state?.phase === "ready" && state.url !== viewer.url) {
+      setViewer({ ...viewer, url: state.url });
+    }
+  }, [downloads, viewer]);
 
   // A chat page always consumes the system back press and returns to the
   // list; falling through to the dispatcher would finish the Activity.
@@ -402,6 +636,11 @@ export function ChatScreen({
     },
     [address, ackInbound, core],
   );
+  // The session effect above runs before this callback during render, so the
+  // callbacks reach the latest refresh through this ref.
+  refreshMessagesRef.current = () => {
+    void refreshMessages();
+  };
 
   const loadInitial = useCallback(async () => {
     setPhase("loading");
@@ -718,6 +957,43 @@ export function ChatScreen({
           </div>
         ) : null}
 
+        {membersOnly ? (
+          <div className="notice blocked media-members" role="alert">
+            <strong>{t.chat.membersOnlyTitle}</strong>
+            <p className="hint">{t.chat.membersOnlyBody}</p>
+            <div className="dialog-actions">
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setMembersOnly(false)}
+              >
+                {t.close}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {voiceError ? (
+          <div className="notice blocked" role="alert">
+            <span>{voiceError}</span>
+            <div className="dialog-actions">
+              <button
+                className="secondary"
+                type="button"
+                onClick={retryVoiceSend}
+              >
+                {t.retry}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setVoiceError("")}
+              >
+                {t.close}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {phase === "error" ? (
           <div className="chat-error">
             <div className="chats-error" role="alert">
@@ -766,12 +1042,63 @@ export function ChatScreen({
             {messages.map((message) => {
               const mine = message.direction === "out";
               const failed = mine && message.status === "failed";
+              const attachment =
+                message.kind === "media" ? message.attachments?.[0] : undefined;
+              const caption = message.text ?? "";
               return (
                 <div
                   className={`msg ${mine ? "me" : "them"}`}
                   key={message.id}
                 >
-                  <div className="body">{message.text ?? ""}</div>
+                  <div className="body">
+                    {attachment ? (
+                      attachment.kind === "image" ? (
+                        mine ? (
+                          <div className="msg-media-chip hint">
+                            {t.chat.photo}
+                          </div>
+                        ) : (
+                          <IncomingImage
+                            state={
+                              downloads[
+                                attachment.previewMediaId ?? attachment.mediaId
+                              ]
+                            }
+                            t={t}
+                            onDownload={() =>
+                              startDownload(
+                                attachment.previewMediaId ?? attachment.mediaId,
+                              )
+                            }
+                            onRetry={() =>
+                              retryDownload(
+                                attachment.previewMediaId ?? attachment.mediaId,
+                              )
+                            }
+                            onOpen={(url) => openImage(attachment, url)}
+                          />
+                        )
+                      ) : mine ? (
+                        <SentVoiceBubble
+                          durationMs={attachment.durationMs ?? 0}
+                          t={t}
+                        />
+                      ) : (
+                        <IncomingVoice
+                          attachment={attachment}
+                          state={downloads[attachment.mediaId]}
+                          t={t}
+                          onDownload={() => startDownload(attachment.mediaId)}
+                          onRetry={() => retryDownload(attachment.mediaId)}
+                        />
+                      )
+                    ) : caption ? (
+                      caption
+                    ) : null}
+                  </div>
+                  {attachment && caption ? (
+                    <div className="body msg-caption">{caption}</div>
+                  ) : null}
                   <div className="foot">
                     <span>{formatMessageTime(message.sentAt, locale)}</span>
                     {mine ? (
@@ -793,31 +1120,51 @@ export function ChatScreen({
                 </div>
               );
             })}
-            {localBubbles.map((bubble) => (
-              <div className="msg me" key={bubble.id}>
-                {bubble.kind === "image" ? (
-                  <MediaImageBubble
-                    bubble={bubble}
-                    t={t}
-                    onOpen={() =>
-                      setViewer({ url: bubble.url, alt: t.chat.photo })
-                    }
-                  />
-                ) : (
-                  <MediaVoiceBubble bubble={bubble} t={t} />
-                )}
-                <div className="foot">
-                  <span>{formatMessageTime(bubble.sentAt, locale)}</span>
-                  <span className="msg-status">{t.chat.sent}</span>
+            {localBubbles
+              .filter(
+                (bubble) =>
+                  !bubble.messageId ||
+                  !messages.some((message) => message.id === bubble.messageId),
+              )
+              .map((bubble) => (
+                <div className="msg me" key={bubble.id}>
+                  {bubble.kind === "image" ? (
+                    <MediaImageBubble
+                      bubble={bubble}
+                      t={t}
+                      onOpen={() =>
+                        setViewer({
+                          mediaId: "",
+                          url: bubble.url,
+                          alt: t.chat.photo,
+                        })
+                      }
+                    />
+                  ) : (
+                    <VoicePlayer
+                      url={bubble.url}
+                      durationMs={bubble.durationMs}
+                      t={t}
+                    />
+                  )}
+                  <div className="foot">
+                    <span>{formatMessageTime(bubble.sentAt, locale)}</span>
+                    <span className="msg-status">{t.chat.sent}</span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
           </div>
         )}
 
         {sendError ? (
           <p className="lock-error chat-send-error" role="alert">
             {sendError}
+          </p>
+        ) : null}
+
+        {sendProgress !== null && mediaFlow.phase === "idle" ? (
+          <p className="hint chat-send-progress" role="status">
+            {`${t.chat.sending} ${Math.round(sendProgress * 100)}%`}
           </p>
         ) : null}
 
@@ -845,13 +1192,19 @@ export function ChatScreen({
                 <button
                   className="primary"
                   type="button"
-                  onClick={() => void sessionRef.current?.sendImage()}
+                  onClick={() =>
+                    void sessionRef.current?.sendImage({ to: address })
+                  }
                 >
                   {t.chat.send}
                 </button>
               ) : null}
               {mediaFlow.phase === "sending" ? (
-                <span className="hint">{t.chat.sendingPhoto}</span>
+                <span className="hint" role="status">
+                  {sendProgress !== null
+                    ? `${t.chat.sendingPhoto} ${Math.round(sendProgress * 100)}%`
+                    : t.chat.sendingPhoto}
+                </span>
               ) : null}
               {mediaFlow.phase === "failed" ? (
                 <button
@@ -876,7 +1229,7 @@ export function ChatScreen({
           </div>
         ) : null}
 
-        {attachMenu && media && !locked ? (
+        {attachMenu && media && !locked && !membersOnly ? (
           <div className="attach-menu" role="menu" aria-label={t.chat.attach}>
             <button
               type="button"
@@ -932,7 +1285,8 @@ export function ChatScreen({
                 sending ||
                 recordStarting ||
                 recording !== null ||
-                mediaFlow.phase !== "idle"
+                mediaFlow.phase !== "idle" ||
+                membersOnly
               }
               onClick={() => setAttachMenu((open) => !open)}
             >
@@ -962,7 +1316,9 @@ export function ChatScreen({
               className={`composer-icon mic${recording ? " active" : ""}`}
               type="button"
               aria-label={t.chat.recordVoice}
-              disabled={sending || mediaFlow.phase !== "idle" || attachMenu}
+              disabled={
+                sending || mediaFlow.phase !== "idle" || attachMenu || membersOnly
+              }
               onPointerDown={(event) => {
                 if (
                   !media ||
@@ -1037,6 +1393,26 @@ export function ChatScreen({
           onClose={() => setViewer(null)}
         />
       ) : null}
+      {viewer && viewer.mediaId
+        ? (() => {
+            const original = downloads[viewer.mediaId];
+            if (original?.phase !== "failed" || isMediaGone(original.code)) {
+              return null;
+            }
+            return (
+              <div className="viewer-notice" role="alert">
+                <span>{t.chat.mediaLoadFailed}</span>
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => retryDownload(viewer.mediaId)}
+                >
+                  {t.retry}
+                </button>
+              </div>
+            );
+          })()
+        : null}
     </div>
   );
 }
@@ -1114,15 +1490,152 @@ function MediaImageBubble({
   );
 }
 
-/** Local voice bubble: duration plus the playback placeholder. */
-function MediaVoiceBubble({
-  bubble,
+/** Incoming image: download progress, retry, tap to open fullscreen. */
+function IncomingImage({
+  state,
+  t,
+  onDownload,
+  onRetry,
+  onOpen,
+}: {
+  state: MediaDownloadState | undefined;
+  t: Strings;
+  onDownload: () => void;
+  onRetry: () => void;
+  onOpen: (url: string) => void;
+}) {
+  if (!state || state.phase === "downloading") {
+    const percent =
+      state?.phase === "downloading" && state.progress !== null
+        ? `${Math.round(state.progress * 100)}%`
+        : null;
+    return (
+      <button
+        className="msg-media msg-media-pending"
+        type="button"
+        onClick={onDownload}
+        aria-busy="true"
+      >
+        <span className="msg-media-skeleton" />
+        <span className="hint">
+          {percent ? t.chat.downloadProgress(percent) : t.chat.photo}
+        </span>
+      </button>
+    );
+  }
+  if (state.phase === "failed") {
+    const gone = isMediaGone(state.code);
+    return (
+      <div className="msg-media-failed">
+        <span className="hint">
+          {gone ? t.chat.mediaUnavailable : t.chat.mediaLoadFailed}
+        </span>
+        {gone ? null : (
+          <button className="ghost" type="button" onClick={onRetry}>
+            {t.retry}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="msg-media">
+      <img
+        className="media-bubble-image"
+        src={state.url}
+        alt={t.chat.photo}
+        style={{
+          aspectRatio:
+            state.width && state.height
+              ? `${state.width} / ${state.height}`
+              : undefined,
+        }}
+        onClick={() => onOpen(state.url)}
+      />
+    </div>
+  );
+}
+
+/** Incoming voice: tap downloads; playback starts when the bytes land. */
+function IncomingVoice({
+  attachment,
+  state,
+  t,
+  onDownload,
+  onRetry,
+}: {
+  attachment: MessageAttachment;
+  state: MediaDownloadState | undefined;
+  t: Strings;
+  onDownload: () => void;
+  onRetry: () => void;
+}) {
+  const wantPlay = useRef(false);
+  const durationMs = attachment.durationMs ?? 0;
+  if (!state || state.phase === "downloading") {
+    const percent =
+      state?.phase === "downloading" && state.progress !== null
+        ? `${Math.round(state.progress * 100)}%`
+        : null;
+    return (
+      <button
+        className="msg-voice"
+        type="button"
+        onClick={() => {
+          wantPlay.current = true;
+          onDownload();
+        }}
+        aria-busy="true"
+      >
+        <span className="msg-voice-play" aria-hidden="true">
+          ▶
+        </span>
+        <span className="msg-voice-time mono">
+          {formatVoiceDuration(durationMs)}
+        </span>
+        <span className="hint">
+          {percent ? t.chat.downloadProgress(percent) : t.chat.voiceMessage}
+        </span>
+      </button>
+    );
+  }
+  if (state.phase === "failed") {
+    const gone = isMediaGone(state.code);
+    return (
+      <div className="msg-voice">
+        <span className="msg-voice-time mono">
+          {formatVoiceDuration(durationMs)}
+        </span>
+        <span className="hint">
+          {gone ? t.chat.mediaUnavailable : t.chat.voiceLoadFailed}
+        </span>
+        {gone ? null : (
+          <button className="ghost" type="button" onClick={onRetry}>
+            {t.retry}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <VoicePlayer
+      url={state.url}
+      durationMs={state.durationMs ?? durationMs}
+      t={t}
+      autoPlay={wantPlay.current}
+    />
+  );
+}
+
+/** Outgoing voice kept in the list after a reload: duration, no playback. */
+function SentVoiceBubble({
+  durationMs,
   t,
 }: {
-  bubble: { durationMs: number };
+  durationMs: number;
   t: Strings;
 }) {
-  const duration = formatVoiceDuration(bubble.durationMs);
+  const duration = formatVoiceDuration(durationMs);
   return (
     <div className="msg-voice" aria-label={t.chat.voiceAria(duration)}>
       <span className="msg-voice-play" aria-hidden="true">
@@ -1130,7 +1643,100 @@ function MediaVoiceBubble({
       </span>
       <span className="msg-voice-bar" aria-hidden="true" />
       <span className="msg-voice-time mono">{duration}</span>
-      <span className="msg-voice-soon hint">{t.chat.playbackComingSoon}</span>
+    </div>
+  );
+}
+
+/** Plays one local voice file with progress, pause and replay. */
+function VoicePlayer({
+  url,
+  durationMs,
+  t,
+  autoPlay = false,
+}: {
+  url: string;
+  durationMs: number;
+  t: Strings;
+  autoPlay?: boolean;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const attempted = useRef(false);
+  const [playing, setPlaying] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const total = durationMs > 0 ? durationMs : 1;
+  const fraction = Math.min(1, elapsed / total);
+
+  useEffect(() => {
+    if (!autoPlay) {
+      return;
+    }
+    const audio = audioRef.current;
+    if (!audio) {
+      return;
+    }
+    attempted.current = true;
+    void audio.play().catch(() => setFailed(true));
+  }, [autoPlay]);
+
+  function toggle() {
+    const audio = audioRef.current;
+    if (!audio) {
+      return;
+    }
+    attempted.current = true;
+    setFailed(false);
+    if (playing) {
+      audio.pause();
+      return;
+    }
+    if (audio.ended || elapsed >= total) {
+      audio.currentTime = 0;
+      setElapsed(0);
+    }
+    void audio.play().catch(() => setFailed(true));
+  }
+
+  return (
+    <div className={`msg-voice${playing ? " playing" : ""}`}>
+      <audio
+        ref={audioRef}
+        src={url}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setElapsed(0);
+        }}
+        onError={() => {
+          setPlaying(false);
+          // A bad source also errors on preload; only a real attempt counts.
+          if (attempted.current) {
+            setFailed(true);
+          }
+        }}
+        onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime * 1000)}
+      />
+      <button
+        className="msg-voice-play"
+        type="button"
+        aria-label={playing ? t.chat.pause : t.chat.play}
+        onClick={toggle}
+      >
+        {playing ? "❚❚" : "▶"}
+      </button>
+      <span className="msg-voice-bar" aria-hidden="true">
+        <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+      </span>
+      <span className="msg-voice-time mono">
+        {playing || elapsed > 0
+          ? formatVoiceDuration(elapsed)
+          : formatVoiceDuration(durationMs)}
+      </span>
+      {failed ? (
+        <span className="hint">{t.chat.voicePlaybackFailed}</span>
+      ) : null}
     </div>
   );
 }

@@ -32,12 +32,12 @@
 | `media_record_start` | 无需参数；麦克风按需请求，被拒返回 `FORBIDDEN` |
 | `media_record_stop` | `(path, "audio/mp4", durationMs, size)`；`<1s` 由 UI 判定取消 |
 | `media_record_cancel` | 停止并删除未完成录音 |
-| `media_cleanup_temp` | 删除全部未完成临时文件，返回删除数量 |
+| `media_cleanup_temp` | 删除全部未完成草稿（`shell/drafts/`），返回删除数量；`received/` 不动 |
 
-- 临时目录：单一媒体根 `<dataDir>/media-tmp`（内核独占，0700/0600），其下分 `kernel/` 与 `shell/`。内核的清理只删根下**文件**，天然跳过 `shell/`；`shell/` 归壳（拍摄/选图副本/录音/转码草稿 + 壳的锁定/登出/退出/冷启动清理，只清该子树）。相机只能写 FileProvider 映射目录，故占位文件先落 `filesDir/camera-staging/`，拍完立即移入 `shell/` 并删除占位。
+- 临时目录：单一媒体根 `<dataDir>/media-tmp`（内核独占，0700/0600），其下分 `kernel/` 与 `shell/`。内核的清理只删根下**文件**，天然跳过 `shell/`；`shell/` 归壳并再分 `drafts/`（拍摄/选图副本/录音/转码草稿）与 `received/`（解密后的接收文件）。壳的 UI 清理（取消/dispose/发送后）只清 `drafts/`；`received/` 只随锁屏/登出/退出清理。相机只能写 FileProvider 映射目录，故占位文件先落 `filesDir/camera-staging/`，拍完立即移入 `shell/drafts/` 并删除占位。
 - 选择结果保留原图 + 320 px 预览图；发送前用 `media_image_to_jpeg` 另存 JPEG，原图不动。
 - 录音为 AAC/M4A，`setMaxDuration(60s)` 到限自动停，Stop 仍返回文件。
-- 清理时机：硬锁（全部 `app-locked` 路径）、登出成功、应用退出/真正销毁、下次冷启动扫描残留；壳清理只落在 `media-tmp/shell/`。冷启动另一次性清 `filesDir/media-tmp`（旧版遗留）与 `camera-staging` 占位。内核锁/登出只清 `media-tmp` 根下文件，不会碰 `shell/`。
+- 清理时机：硬锁/登出/退出清 `drafts/` + `received/`；UI 取消、离开会话、发送成功后只清 `drafts/`；下次冷启动扫描残留并清两者。冷启动另一次性清 `filesDir/media-tmp`（旧版遗留）与 `camera-staging` 占位。内核锁/登出只清 `media-tmp` 根下文件，不会碰 `shell/`。
 - `check-android.sh` 的 FileProvider 白名单必须与 `file_paths.xml` 同步维护。
 
 ## 媒体上传/下载（S6 2a）
@@ -47,15 +47,19 @@
 | 命令 | 说明 |
 | --- | --- |
 | `media_upload { request }` | 加密并上传一个对象（`variant: media\|preview`）；`plaintext` 以 `handle` 指向壳的 `media-tmp/shell/` 子树内文件 |
-| `media_download { request }` | 下载、校验并解密到 core 临时文件；返回 `payload.handle`（路径） |
-| `media_ack { request }` | 回执并删除已收到的本地副本 |
+| `media_download { request }` | 下载（或从内核已持久化的密文本地物化）、校验并解密到临时查看文件；壳随后把它移入 `media-tmp/shell/received/` 并改写 `payload.handle`（仅作查看缓存） |
+| `media_ack { request }` | 「已持久保存」回执：成功后服务端删对象、内核保留密文供离线物化，只删临时查看文件 |
 | `media_cancel { request }` | 按 taskId 取消在途上传/下载 |
 
 - 事件：`media-upload-progress` / `media-download-progress`，载荷同 contracts；`src/media.ts` 的 `onUploadProgress`/`onDownloadProgress` 负责订阅。
 - `src/media.ts` 的 `createAndroidMedia()` 实现共享 `MediaAdapter` 并在 `product.tsx` 注入 `MediaProvider`；`displayUrl` 用 `convertFileSrc`，asset 协议只放行单一 `$APPLOCALDATA/media-tmp/**`（覆盖 kernel/ 与 shell/ 两个子树）。
-- `sendMediaMessage()`：先 `media_upload` 主对象，再以 `message_send` 的 media 变体引用 mediaId，返回 `{ uploadId, mediaId, response }`；重试时复用返回的 `uploadId`，内核会沿用已加密密文。本批不上传 preview（契约上传请求无 preview 字段），气泡用本地文件/首帧。
-- 上传前壳侧按 Kotlin `getDataDir()/media-tmp/shell`（壳自己的子树）校验 handle（canonicalize + 组件级前缀比较），避免内核读取任意路径；upload/download 返回后复查 vault，锁定则清 shell 草稿并回 `VAULT_LOCKED`。
-- 会员只由服务端判定（`MEDIA_MEMBERSHIP_ENFORCED`），客户端不放开关；服务端 403 由内核映射为 `MEMBERSHIP_REQUIRED` 透传给 UI（2b 显示 Members only）。
+- `sendMediaMessage()`：先 `media_upload` 主对象，再以 `message_send` 的 media 变体引用 mediaId，返回 `{ uploadId, mediaId, response }`；重试时复用返回的 `uploadId` 与消息 clientId，内核会沿用已加密密文。本批不上传 preview（契约上传请求无 preview 字段），气泡用本地文件/首帧。
+- 上传前壳侧按 Kotlin `getDataDir()/media-tmp/shell`（壳自己的子树，含 `drafts/` 与 `received/`）校验 handle（canonicalize + 组件级前缀比较），避免内核读取任意路径。
+- 接收侧：每次展示都直接调 `media_download`（重进会话同样重新下载+adopt，壳侧不建持久索引）。内核检查到已持久化密文时本地物化、离线可用；否则 sign+GET，校验后先持久化再返回。图片进入会话即拉取 preview（并发上限 2，其余排队），点开全屏时再拉原图；语音点击后下载。`media_ack` 只在 download 成功返回后发送（内核保证未持久化不会成功，重复 ack 幂等）。壳把明文移入 `media-tmp/shell/received/` 仅作查看缓存；缓存被锁屏/登出/退出清掉后，再次查看会由内核本地密文重新物化，不丢数据。收到 `NOT_FOUND`/`MEDIA_EXPIRED` 时显示「已不可用」且不提供重试；网络类失败才给重试。
+- 上传成功后壳清 `drafts/`（发送输入不再需要）；失败重试复用同一 converted 文件与 uploadId，不重复转码/加密。离开会话只清 `drafts/`，`received/` 随锁屏/登出/退出清理，随后由内核本地密文重新物化。
+- 登出（含强制结束）会删除内核已持久化的接收媒体密文；重新登录后这些已查看过的媒体显示「已不可用」（消息与未下载的元数据行保留）。锁屏只清临时查看文件，不影响持久密文。
+- 会员只由服务端判定（`MEDIA_MEMBERSHIP_ENFORCED`），客户端不放开关；服务端 403 由内核映射为 `MEMBERSHIP_REQUIRED` 透传给 UI，聊天页显示会员提示并停用附件入口。
+- 未做（下批）：preview 对象上传——本批气泡缩略图直接拉原图，发送后本地气泡按发送结果展示；预览上传与缩略图区分留待后续批次，不在本批扩展范围。
 
 ## 支持面
 

@@ -203,6 +203,17 @@ export interface Strings {
     photosDeniedBody: string;
     openSettings: string;
     mediaLoadFailed: string;
+    mediaUnavailable: string;
+    voiceLoadFailed: string;
+    voicePlaybackFailed: string;
+    voiceSendFailed: string;
+    mediaSendFailed: string;
+    downloadProgress: (percent: string) => string;
+    membersOnlyTitle: string;
+    membersOnlyBody: string;
+    play: string;
+    pause: string;
+    voiceMessage: string;
     zoomHint: string;
     voiceAria: (duration: string) => string;
     playbackComingSoon: string;
@@ -533,6 +544,17 @@ const en: Strings = {
     photosDeniedBody: "Allow photo access in Settings to attach images.",
     openSettings: "Open Settings",
     mediaLoadFailed: "Couldn’t load this photo.",
+    mediaUnavailable: "This media is no longer available.",
+    voiceLoadFailed: "Couldn’t load this voice message.",
+    voicePlaybackFailed: "Couldn’t play this voice message.",
+    voiceSendFailed: "Couldn’t send the voice message. Try again.",
+    mediaSendFailed: "Couldn’t send the photo. Try again.",
+    downloadProgress: (percent) => `Downloading ${percent}…`,
+    membersOnlyTitle: "Media is for members",
+    membersOnlyBody: "This build can’t send photos or voice messages for this account. Text messages still work.",
+    play: "Play",
+    pause: "Pause",
+    voiceMessage: "Voice message",
     zoomHint: "Pinch to zoom",
     voiceAria: (duration) => `Voice message, ${duration}`,
     playbackComingSoon: "Playback coming soon",
@@ -861,6 +883,17 @@ const zhHans: Strings = {
     photosDeniedBody: "请在系统设置中允许照片权限，以添加图片。",
     openSettings: "打开设置",
     mediaLoadFailed: "图片加载失败。",
+    mediaUnavailable: "该媒体已不可用。",
+    voiceLoadFailed: "语音加载失败。",
+    voicePlaybackFailed: "语音播放失败。",
+    voiceSendFailed: "语音发送失败，请重试。",
+    mediaSendFailed: "图片发送失败，请重试。",
+    downloadProgress: (percent) => `正在下载 ${percent}…`,
+    membersOnlyTitle: "媒体功能仅限会员",
+    membersOnlyBody: "当前账号暂时无法发送图片或语音，文字消息不受影响。",
+    play: "播放",
+    pause: "暂停",
+    voiceMessage: "语音消息",
     zoomHint: "双指缩放",
     voiceAria: (duration) => `语音消息，${duration}`,
     playbackComingSoon: "播放即将支持",

@@ -134,6 +134,16 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
     parse_cleanup(&raw)
 }
 
+/// Drafts plus received display copies; lock/logout/exit only.
+pub fn cleanup_all() -> Result<u32, CommandError> {
+    let raw = call_string(
+        "mediaCleanupAll",
+        "(Landroid/content/Context;)Ljava/lang/String;",
+        None,
+    )?;
+    parse_cleanup(&raw)
+}
+
 /// Kotlin `Context.getDataDir()` — the package data root the kernel creates
 /// `media-tmp` under; never the literal `files`.
 pub fn data_dir() -> Result<PathBuf, PlatformError> {

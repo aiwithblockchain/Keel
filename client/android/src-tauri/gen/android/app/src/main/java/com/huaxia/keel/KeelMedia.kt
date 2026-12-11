@@ -32,17 +32,22 @@ import kotlin.math.roundToInt
  * conversion. Every entry point answers a `\u001f`-separated status string so
  * the Rust side can decode it without a shared serde model.
  *
- * Files live under `dataDir/media-tmp/shell` (app-private). The shared root is
- * split: the core owns `media-tmp/kernel` and the shell never reads or clears
- * it; this class only ever touches its own `shell` subtree. The camera app
+ * Files live under `dataDir/media-tmp/shell` (app-private), split into
+ * `drafts/` (picker/camera/recorder/transcode inputs, cleared by the UI) and
+ * `received/` (decrypted receive-side files handed to the UI, cleared only on
+ * lock/logout/exit). The shared root is split: the core owns
+ * `media-tmp/kernel` and the shell never reads or clears it; this class only
+ * ever touches its own `shell` subtree. The camera app
  * writes to `filesDir/camera-staging` through FileProvider, and the capture is
- * moved into `shell` right after it returns. Nothing here uploads or sends;
- * the messaging flow wires in later.
+ * moved into `shell/drafts` right after it returns. Nothing here uploads or
+ * sends; the messaging flow wires in later.
  */
 object KeelMedia {
     private const val SEP = "\u001f"
     private const val MEDIA_ROOT = "media-tmp"
     private const val SHELL_DIR = "shell"
+    private const val DRAFTS_DIR = "drafts"
+    private const val RECEIVED_DIR = "received"
     private const val PICK_TIMEOUT_MS = 180_000L
     private const val PERMISSION_TIMEOUT_S = 120L
     private const val MAX_RECORD_MS = 60_000
@@ -92,9 +97,16 @@ object KeelMedia {
 
     // The kernel owns the media root (`<dataDir>/media-tmp`); the shell owns
     // only its `shell/` subtree so kernel prepare/clear scopes never meet
-    // shell drafts. getDataDir() is the package data root, not filesDir.
-    private fun tempDir(context: Context): File =
+    // shell files. `drafts` holds upload inputs; `received` holds files the
+    // shell adopted from a kernel download for display.
+    private fun shellDir(context: Context): File =
         File(File(context.getDataDir(), MEDIA_ROOT), SHELL_DIR).apply { mkdirs() }
+
+    private fun tempDir(context: Context): File =
+        File(shellDir(context), DRAFTS_DIR).apply { mkdirs() }
+
+    private fun receivedDir(context: Context): File =
+        File(shellDir(context), RECEIVED_DIR).apply { mkdirs() }
 
     private fun join(vararg fields: String): String = fields.joinToString(SEP.toString())
 
@@ -621,23 +633,45 @@ object KeelMedia {
 
     // ---- cleanup ---------------------------------------------------------
 
-    /** Stops any recording and deletes every unfinished temp file. */
+    /** Stops any recording and deletes every unfinished draft. */
     @JvmStatic
     fun mediaCleanup(context: Context): String {
         mediaRecordCancel()
-        val dir = tempDir(context)
+        return join("OK", removeFiles(tempDir(context)).toString())
+    }
+
+    /** Lock/logout/exit: drafts plus received display copies. */
+    @JvmStatic
+    fun mediaCleanupAll(context: Context): String {
+        mediaRecordCancel()
+        val removed =
+            removeFiles(tempDir(context)) + removeFiles(receivedDir(context))
+        return join("OK", removed.toString())
+    }
+
+    private fun removeFiles(dir: File): Int {
         var removed = 0
         dir.listFiles()?.forEach { entry ->
             if (entry.isFile && entry.delete()) removed += 1
         }
-        return join("OK", removed.toString())
+        return removed
     }
 
     /** Startup sweep: a killed process leaves drafts nobody will ever send. */
     @JvmStatic
     fun cleanupStale(context: Context) {
         try {
-            mediaCleanup(context)
+            mediaCleanupAll(context)
+        } catch (_: Throwable) {
+        }
+        // Builds before the drafts/received split adopted downloads at the
+        // shell root; sweep only those legacy files (never subdirectories).
+        try {
+            shellDir(context).listFiles()?.forEach { entry ->
+                if (entry.isFile && entry.name.startsWith("received-")) {
+                    entry.delete()
+                }
+            }
         } catch (_: Throwable) {
         }
         // Drafts written by builds before the temp dir moved to the kernel

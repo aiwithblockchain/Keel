@@ -101,7 +101,8 @@ pub fn open_app_settings(
 }
 
 /// A media command that completes after the vault locked must not leave a
-/// draft behind: wipe the temp dir again and fail closed.
+/// draft or received copy behind: wipe the shell media dirs again and fail
+/// closed.
 fn guard_unlocked<T>(
     state: &CoreState,
     result: Result<T, CommandError>,
@@ -109,7 +110,7 @@ fn guard_unlocked<T>(
     if state.vault_unlocked() {
         result
     } else {
-        crate::media::cleanup_temp_best_effort();
+        crate::media::cleanup_all_best_effort();
         Err(CommandError::new(ErrorCode::VaultLocked))
     }
 }

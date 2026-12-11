@@ -139,11 +139,24 @@ pub fn image_to_jpeg(path: &str) -> Result<ImageFile, CommandError> {
     }
 }
 
-/// Deletes every unfinished temp file; returns how many were removed.
+/// Deletes every unfinished draft; returns how many files were removed.
+/// Received display copies are untouched.
 pub fn cleanup_temp() -> Result<u32, CommandError> {
     #[cfg(target_os = "android")]
     {
         android::cleanup_temp()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        stub::unsupported()
+    }
+}
+
+/// Deletes drafts and received display copies; lock/logout/exit only.
+pub fn cleanup_all() -> Result<u32, CommandError> {
+    #[cfg(target_os = "android")]
+    {
+        android::cleanup_all()
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -167,8 +180,8 @@ pub fn data_dir() -> Result<std::path::PathBuf, CommandError> {
 
 /// Best-effort cleanup for lock/logout/exit paths where an error has nowhere
 /// to go.
-pub fn cleanup_temp_best_effort() {
-    let _ = cleanup_temp();
+pub fn cleanup_all_best_effort() {
+    let _ = cleanup_all();
 }
 
 /// Splits one `\u{1f}`-separated bridge reply.

@@ -1,4 +1,10 @@
-import type { CommandError } from "@keel/contracts";
+import type {
+  CommandError,
+  MediaDownloadProgressPayload,
+  MediaUploadProgressPayload,
+  MessageSendResponse,
+} from "@keel/contracts";
+import { newClientId } from "./chats.ts";
 
 /**
  * Media basics adapter contract for the shared UI.
@@ -49,6 +55,77 @@ export interface MediaAdapter {
   cleanupTemp(): Promise<number>;
   /** URL usable by `<img>`/`<audio>` in this runtime (asset URL or data URL). */
   displayUrl(path: string): string;
+  /** Encrypt, upload and send one media message (shell pipeline). */
+  sendMedia(options: MediaSendOptions): Promise<SentMedia>;
+  /** Downloads and decrypts one media object into the local temp dir. */
+  download(
+    mediaId: string,
+    onProgress?: (fraction: number | null) => void,
+  ): Promise<DownloadedMedia>;
+  /** "Persisted locally" receipt: the relay drops its copy, the kernel keeps
+   * the encrypted object for offline materialization. Idempotent. */
+  ack(mediaId: string): Promise<void>;
+  /** Cancels an in-flight upload/download task. */
+  cancelTask(taskId: string): Promise<void>;
+  /** Shell upload progress; resolves to an unsubscribe function. */
+  onUploadProgress(
+    handler: (payload: MediaUploadProgressPayload) => void,
+  ): Promise<() => void>;
+  /** Shell download progress; resolves to an unsubscribe function. */
+  onDownloadProgress(
+    handler: (payload: MediaDownloadProgressPayload) => void,
+  ): Promise<() => void>;
+}
+
+/** A local file staged in the shell's media temp dir, ready for upload. */
+export interface MediaFileSource {
+  path: string;
+  sizeBytes: number;
+  mime: string;
+  kind: "image" | "voice";
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface MediaSendIds {
+  /** Local message id used by `message_send` for idempotency. */
+  messageId: string;
+  /** One id shared by the main and preview objects of this attachment. */
+  attachmentId: string;
+  /** Reuse on retry so the kernel keeps the already-encrypted ciphertext. */
+  uploadId?: string;
+}
+
+export interface MediaSendOptions {
+  to: string;
+  clientId: string;
+  ids: MediaSendIds;
+  main: MediaFileSource;
+  text?: string;
+  /** Called with the shell task id so the UI can cancel the transfer. */
+  onTask?: (taskId: string) => void;
+}
+
+/** Result of one media send; keep `uploadId` for a retry. */
+export interface SentMedia {
+  uploadId: string;
+  mediaId: string;
+  response: MessageSendResponse;
+}
+
+export interface DownloadedMedia {
+  mediaId: string;
+  path: string;
+  mime: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
+/** Recipient for one outgoing media message; ids are minted per draft. */
+export interface MediaSendContext {
+  to: string;
 }
 
 export const VOICE_MIN_MS = 1_000;
@@ -90,9 +167,16 @@ export function mediaFlowReduce(
         ? { phase: "preview", source: state.source, image: event.image }
         : state;
     case "send":
-      return state.phase === "preview"
-        ? { phase: "sending", source: state.source, image: state.image }
-        : state;
+      if (state.phase === "sending") {
+        return state;
+      }
+      if (state.phase === "preview") {
+        return { phase: "sending", source: state.source, image: state.image };
+      }
+      if (state.phase === "failed" && state.image) {
+        return { phase: "sending", source: state.source, image: state.image };
+      }
+      return state;
     case "sent":
       return { phase: "idle" };
     case "cancelled":
@@ -151,7 +235,37 @@ export function mediaErrorCode(failure: unknown): string {
   return typeof code === "string" && code.length > 0 ? code : "INTERNAL";
 }
 
+/**
+ * True when a download can never succeed again (relay copy acked/expired);
+ * Retry must be hidden instead of looping.
+ */
+export function isMediaGone(code: string): boolean {
+  return code === "NOT_FOUND" || code === "MEDIA_EXPIRED";
+}
+
+/**
+ * Downloads one received object and acknowledges a successful download. The
+ * kernel keeps the encrypted copy locally, so each later view re-downloads
+ * and materializes offline without the relay; a repeated ack is idempotent.
+ * A failed download is never acked.
+ */
+export async function downloadAndAck(
+  adapter: MediaAdapter,
+  mediaId: string,
+  onProgress?: (fraction: number | null) => void,
+): Promise<DownloadedMedia> {
+  const downloaded = await adapter.download(mediaId, onProgress);
+  try {
+    await adapter.ack(mediaId);
+  } catch {
+    // The relay copy expires with its TTL.
+  }
+  return downloaded;
+}
+
 export interface LocalImageBubble {
+  /** Server/kernel message id, so the refresh can drop the local copy. */
+  messageId?: string;
   url: string;
   width: number;
   height: number;
@@ -159,6 +273,8 @@ export interface LocalImageBubble {
 }
 
 export interface LocalVoiceBubble {
+  /** Server/kernel message id, so the refresh can drop the local copy. */
+  messageId?: string;
   url: string;
   durationMs: number;
   sentAt: number;
@@ -166,13 +282,22 @@ export interface LocalVoiceBubble {
 
 export interface MediaSessionCallbacks {
   onChange?: (flow: MediaFlow) => void;
-  /** Placeholder send finished: the bubble carries a displayable URL. */
+  /** Send finished: the local bubble carries a displayable URL for now. */
   onImageSent?: (bubble: LocalImageBubble) => void;
   onVoiceSent?: (bubble: LocalVoiceBubble) => void;
   onPermissionDenied?: (kind: "microphone" | "photos") => void;
   /** Recorder occupied or already stopped (`BUSY` / `INVALID_INPUT`). */
   onRecordingBusy?: (code: string) => void;
+  /** Picking or conversion failed. */
   onError?: (code: string) => void;
+  /** The upload/message send failed after the image was prepared. */
+  onImageFailed?: (code: string) => void;
+  /** The server refused media for this account (`MEMBERSHIP_REQUIRED`). */
+  onMembershipRequired?: () => void;
+  /** Upload progress of the current send, 0..1; null clears the bar. */
+  onSendProgress?: (fraction: number | null) => void;
+  /** A recorded clip failed to send; Retry can resend the same clip. */
+  onVoiceFailed?: (code: string) => void;
 }
 
 async function quiet(operation: () => Promise<unknown>): Promise<void> {
@@ -184,13 +309,30 @@ async function quiet(operation: () => Promise<unknown>): Promise<void> {
 }
 
 /**
+ * Serializes draft cleanup across sessions: an unmounting chat's `dispose`
+ * must not run its wipe after the next session already started picking.
+ */
+let cleanupChain: Promise<void> = Promise.resolve();
+
+export function cleanupDraftsSerialized(
+  adapter: MediaAdapter,
+): Promise<void> {
+  cleanupChain = cleanupChain.then(() => quiet(() => adapter.cleanupTemp()));
+  return cleanupChain;
+}
+
+/**
  * Framework-free attachment/recording workflow. ChatScreen mirrors {@link flow}
  * into React state and receives sent bubbles through the callbacks; the
  * session owns every temp-file side effect so it can be unit-tested with a
  * fake adapter.
  *
- * The placeholder "send" converts the image locally and then clears temp files;
- * nothing is persisted or uploaded in this batch.
+ * Sending is the real pipeline: convert → `adapter.sendMedia` (encrypt, upload,
+ * message_send). The first attempt mints the message/attachment/upload ids and
+ * later retries reuse them, so the kernel can keep the already-encrypted
+ * ciphertext and the already-converted JPEG. Drafts (`shell/drafts`) are
+ * cleared after a successful send, on cancel and on dispose; adopted
+ * downloads live in `shell/received` and are never touched by that cleanup.
  */
 export class MediaSession {
   readonly adapter: MediaAdapter;
@@ -199,6 +341,27 @@ export class MediaSession {
   private flowState: MediaFlow = { phase: "idle" };
   private recording: { startedAt: number } | null = null;
   private disposed = false;
+  /** Context (peer) of the current image draft. */
+  private sendContext: MediaSendContext | null = null;
+  /** Ids for the in-flight/sent image; retry reuses them. */
+  private imageIds: MediaSendIds | null = null;
+  /** First successful conversion; retries reuse it instead of transcoding. */
+  private imageConverted: ConvertedImage | null = null;
+  /** A recorded clip waiting for a successful send (retry target). */
+  private voice: {
+    context: MediaSendContext;
+    source: MediaFileSource;
+    ids: MediaSendIds;
+  } | null = null;
+  /** Task id of the in-flight shell transfer, for cancel. */
+  private activeTaskId: string | null = null;
+  /** Upload id used by the progress filter. */
+  private activeUploadId: string | null = null;
+  /** True while draft files may exist in `shell/drafts`. */
+  private draftsDirty = false;
+  /** Set while a cleanup is running so a new pick waits for it. */
+  private cleanupInFlight: Promise<void> | null = null;
+  private progressUnlisten: (() => void) | null = null;
 
   constructor(
     adapter: MediaAdapter,
@@ -210,6 +373,34 @@ export class MediaSession {
     this.adapter = adapter;
     this.callbacks = callbacks;
     this.now = now;
+    void this.watchProgress();
+  }
+
+  private async watchProgress(): Promise<void> {
+    try {
+      const unlisten = await this.adapter.onUploadProgress((payload) => {
+        if (this.disposed || payload.uploadId !== this.activeUploadId) {
+          return;
+        }
+        if (payload.phase === "running") {
+          const total = payload.totalBytes;
+          this.callbacks.onSendProgress?.(
+            total && total > 0 ? payload.uploadedBytes / total : null,
+          );
+        } else if (payload.phase === "completed") {
+          this.callbacks.onSendProgress?.(1);
+        } else if (payload.phase === "cancelled") {
+          this.callbacks.onSendProgress?.(null);
+        }
+      });
+      if (this.disposed) {
+        unlisten();
+      } else {
+        this.progressUnlisten = unlisten;
+      }
+    } catch {
+      // Progress is cosmetic; sending works without it.
+    }
   }
 
   get flow(): MediaFlow {
@@ -222,11 +413,20 @@ export class MediaSession {
   }
 
   async pick(source: MediaSource): Promise<void> {
+    // A cleanup still running (e.g. after the previous send) must finish
+    // first, or it would delete the file this pick is about to create.
+    await this.cleanupInFlight;
+    this.imageIds = null;
+    this.imageConverted = null;
+    this.sendContext = null;
     this.set(mediaFlowReduce(this.flowState, { type: "pick", source }));
     try {
       const image = await this.adapter.pickImage(source);
       if (this.disposed) {
         return;
+      }
+      if (image) {
+        this.draftsDirty = true;
       }
       this.set(
         mediaFlowReduce(
@@ -261,10 +461,23 @@ export class MediaSession {
     }
   }
 
-  /** Placeholder send: convert locally, emit the bubble, then clear temp files. */
-  async sendImage(): Promise<void> {
-    // Batch 2: persist the message first and clear temp files only after the
-    // send succeeds; the placeholder send clears them immediately.
+  /** Mints the ids for one send; null when the runtime has no UUID source. */
+  private newSendIds(): (MediaSendIds & { uploadId: string }) | null {
+    const messageId = newClientId();
+    const attachmentId = newClientId();
+    const uploadId = newClientId();
+    if (!messageId || !attachmentId || !uploadId) {
+      return null;
+    }
+    return { messageId, attachmentId, uploadId };
+  }
+
+  /**
+   * Converts and sends the image through the shell pipeline. The first call
+   * stores the peer context; retries reuse it plus the same ids and the first
+   * conversion, so neither the kernel nor the shell re-encodes anything.
+   */
+  async sendImage(context?: MediaSendContext): Promise<void> {
     const flow = this.flowState;
     let image: PickedImage;
     if (flow.phase === "preview") {
@@ -274,38 +487,147 @@ export class MediaSession {
     } else {
       return;
     }
+    if (context) {
+      this.sendContext = context;
+    }
+    const ctx = this.sendContext;
+    if (!ctx) {
+      return;
+    }
+    this.imageIds ??= this.newSendIds();
+    if (!this.imageIds) {
+      this.callbacks.onError?.("INTERNAL");
+      this.set(mediaFlowReduce(this.flowState, { type: "failed", code: "INTERNAL" }));
+      return;
+    }
+    const ids = this.imageIds;
+    this.activeUploadId = ids.uploadId ?? null;
+    this.callbacks.onSendProgress?.(0);
     this.set(mediaFlowReduce(this.flowState, { type: "send" }));
-    try {
-      const converted = await this.adapter.imageToJpeg(image.path);
+    let converted = this.imageConverted;
+    if (!converted) {
+      try {
+        converted = await this.adapter.imageToJpeg(image.path);
+      } catch (failure) {
+        if (this.disposed) {
+          return;
+        }
+        this.callbacks.onSendProgress?.(null);
+        this.activeUploadId = null;
+        const code = mediaErrorCode(failure);
+        this.callbacks.onError?.(code);
+        this.set(mediaFlowReduce(this.flowState, { type: "failed", code }));
+        return;
+      }
       if (this.disposed) {
         return;
       }
+      this.imageConverted = converted;
+      this.draftsDirty = true;
+    }
+    try {
+      const sent = await this.adapter.sendMedia({
+        to: ctx.to,
+        clientId: ids.messageId,
+        ids: {
+          messageId: ids.messageId,
+          attachmentId: ids.attachmentId,
+          uploadId: ids.uploadId,
+        },
+        main: {
+          path: converted.path,
+          sizeBytes: converted.sizeBytes,
+          mime: converted.mime,
+          kind: "image",
+          width: converted.width,
+          height: converted.height,
+        },
+        onTask: (taskId) => {
+          this.activeTaskId = taskId;
+        },
+      });
+      if (this.disposed) {
+        return;
+      }
+      ids.uploadId = sent.uploadId;
+      this.callbacks.onSendProgress?.(null);
       this.callbacks.onImageSent?.({
+        messageId: sent.response.id,
         url: this.adapter.displayUrl(converted.path),
         width: converted.width,
         height: converted.height,
         sentAt: this.now(),
       });
       this.set(mediaFlowReduce(this.flowState, { type: "sent" }));
-      await quiet(() => this.adapter.cleanupTemp());
+      // Drafts stay until the UI confirms the persisted row landed, so the
+      // local bubble keeps a valid file if the refresh fails.
     } catch (failure) {
       if (this.disposed) {
         return;
       }
+      this.callbacks.onSendProgress?.(null);
       const code = mediaErrorCode(failure);
-      this.callbacks.onError?.(code);
+      if (code === "MEMBERSHIP_REQUIRED") {
+        this.callbacks.onMembershipRequired?.();
+      } else {
+        this.callbacks.onImageFailed?.(code);
+      }
       this.set(mediaFlowReduce(this.flowState, { type: "failed", code }));
+    } finally {
+      this.activeTaskId = null;
+      this.activeUploadId = null;
+    }
+  }
+
+  /**
+   * Deletes `shell/drafts` when this session may have written to it. The chat
+   * calls this once every sent row is on screen; received display copies live
+   * in a sibling directory and are never touched here. Returns false (and
+   * clears nothing) while a clip waits for retry, whose file Retry needs.
+   */
+  async clearDrafts(): Promise<boolean> {
+    if (this.voice) {
+      return false;
+    }
+    await this.cleanupDrafts();
+    return true;
+  }
+
+  private async cleanupDrafts(): Promise<void> {
+    if (!this.draftsDirty) {
+      return;
+    }
+    this.draftsDirty = false;
+    const run = cleanupDraftsSerialized(this.adapter);
+    this.cleanupInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.cleanupInFlight === run) {
+        this.cleanupInFlight = null;
+      }
     }
   }
 
   /** Discards the current image draft and every temp file. */
   async cancel(): Promise<void> {
+    const taskId = this.activeTaskId;
+    this.activeTaskId = null;
+    if (taskId) {
+      await quiet(() => this.adapter.cancelTask(taskId));
+    }
+    this.imageIds = null;
+    this.imageConverted = null;
+    this.sendContext = null;
+    this.activeUploadId = null;
+    this.callbacks.onSendProgress?.(null);
     this.set(mediaFlowReduce(this.flowState, { type: "cancelled" }));
-    await quiet(() => this.adapter.cleanupTemp());
+    await this.cleanupDrafts();
   }
 
   /** False means the microphone was refused or the recorder failed. */
   async startRecording(): Promise<boolean> {
+    await this.cleanupInFlight;
     try {
       await this.adapter.recordStart();
       if (this.disposed) {
@@ -313,6 +635,7 @@ export class MediaSession {
         return false;
       }
       this.recording = { startedAt: this.now() };
+      this.draftsDirty = true;
       return true;
     } catch (failure) {
       const code = mediaErrorCode(failure);
@@ -329,51 +652,136 @@ export class MediaSession {
 
   /**
    * Finishes the held recording. Clips shorter than {@link VOICE_MIN_MS} are
-   * discarded; longer ones emit a voice bubble. Temp files are always cleared.
+   * discarded; longer ones are uploaded and sent. Without a send context the
+   * clip is thrown away (the caller cannot address a peer).
    */
-  async stopRecording(): Promise<void> {
+  async stopRecording(context?: MediaSendContext): Promise<void> {
     if (!this.recording) {
       return;
     }
     this.recording = null;
-    // Batch 2: persist the clip first and clear temp files only after the
-    // send succeeds; the placeholder clears them immediately.
     try {
       const clip = await this.adapter.recordStop();
       if (this.disposed) {
         return;
       }
-      if (!isVoiceTooShort(clip.durationMs)) {
-        this.callbacks.onVoiceSent?.({
-          url: this.adapter.displayUrl(clip.path),
-          durationMs: clip.durationMs,
-          sentAt: this.now(),
-        });
+      this.draftsDirty = true;
+      if (isVoiceTooShort(clip.durationMs) || !context) {
+        await this.cleanupDrafts();
+        return;
       }
-      await quiet(() => this.adapter.cleanupTemp());
+      const ids = this.newSendIds();
+      if (!ids) {
+        this.callbacks.onError?.("INTERNAL");
+        await this.cleanupDrafts();
+        return;
+      }
+      this.voice = {
+        context,
+        source: {
+          path: clip.path,
+          sizeBytes: clip.sizeBytes,
+          mime: clip.mime,
+          kind: "voice",
+          durationMs: clip.durationMs,
+        },
+        ids,
+      };
+      await this.sendVoice();
     } catch (failure) {
       // A stop that throws means no usable file (too short or encoder error);
       // report through the shared failure copy.
       this.callbacks.onError?.(mediaErrorCode(failure));
       await quiet(() => this.adapter.recordCancel());
-      await quiet(() => this.adapter.cleanupTemp());
+      await this.cleanupDrafts();
     }
+  }
+
+  private async sendVoice(): Promise<void> {
+    const pending = this.voice;
+    if (!pending) {
+      return;
+    }
+    this.activeUploadId = pending.ids.uploadId ?? null;
+    this.callbacks.onSendProgress?.(0);
+    try {
+      const sent = await this.adapter.sendMedia({
+        to: pending.context.to,
+        clientId: pending.ids.messageId,
+        ids: pending.ids,
+        main: pending.source,
+        onTask: (taskId) => {
+          this.activeTaskId = taskId;
+        },
+      });
+      if (this.disposed) {
+        return;
+      }
+      pending.ids.uploadId = sent.uploadId;
+      this.voice = null;
+      this.callbacks.onSendProgress?.(null);
+      this.callbacks.onVoiceSent?.({
+        messageId: sent.response.id,
+        url: this.adapter.displayUrl(pending.source.path),
+        durationMs: pending.source.durationMs ?? 0,
+        sentAt: this.now(),
+      });
+      // Same as images: keep the clip until the persisted row is on screen.
+    } catch (failure) {
+      if (this.disposed) {
+        return;
+      }
+      this.callbacks.onSendProgress?.(null);
+      const code = mediaErrorCode(failure);
+      if (code === "MEMBERSHIP_REQUIRED") {
+        // Retrying cannot help a membership refusal; drop the clip.
+        this.voice = null;
+        await this.cleanupDrafts();
+        this.callbacks.onMembershipRequired?.();
+      } else {
+        this.callbacks.onVoiceFailed?.(code);
+      }
+    } finally {
+      this.activeTaskId = null;
+      this.activeUploadId = null;
+    }
+  }
+
+  /** Resends the clip kept after a failed voice send (same upload id). */
+  async retryVoice(context?: MediaSendContext): Promise<void> {
+    if (!this.voice) {
+      return;
+    }
+    if (context) {
+      this.voice.context = context;
+    }
+    await this.sendVoice();
   }
 
   /** Slide-up cancel: delete the clip without emitting a bubble. */
   async cancelRecording(): Promise<void> {
     this.recording = null;
     await quiet(() => this.adapter.recordCancel());
-    await quiet(() => this.adapter.cleanupTemp());
+    await this.cleanupDrafts();
   }
 
-  /** Leaving the chat: stop any recorder and drop every draft file. */
+  /**
+   * Leaving the chat: stop any recorder and drop unfinished drafts. Received
+   * display copies are kept; they fall to the shell's lock/logout/exit sweep.
+   */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.progressUnlisten?.();
+    this.progressUnlisten = null;
+    const taskId = this.activeTaskId;
+    this.activeTaskId = null;
+    if (taskId) {
+      await quiet(() => this.adapter.cancelTask(taskId));
+    }
     if (this.recording) {
       this.recording = null;
       await quiet(() => this.adapter.recordCancel());
     }
-    await quiet(() => this.adapter.cleanupTemp());
+    await this.cleanupDrafts();
   }
 }

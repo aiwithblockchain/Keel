@@ -1,4 +1,14 @@
-import type { MediaAdapter, MediaSource } from "./media.ts";
+import type {
+  MediaDownloadProgressPayload,
+  MediaUploadProgressPayload,
+} from "@keel/contracts";
+import type {
+  DownloadedMedia,
+  MediaAdapter,
+  MediaSendOptions,
+  MediaSource,
+  SentMedia,
+} from "./media.ts";
 
 export interface DevMediaAdapter extends MediaAdapter {
   dispose(): void;
@@ -17,6 +27,9 @@ const DEV_DIR = "dev-media";
  * - `__keelTestMediaCameraDenied` — camera rejects with FORBIDDEN
  * - `__keelTestMediaConvertFail` — JPEG conversion rejects with INTERNAL
  * - `__keelTestMediaMicDenied` — recording start rejects with FORBIDDEN
+ * - `__keelTestMediaSendFail` — upload rejects with NETWORK after half
+ * - `__keelTestMediaMembership` — upload rejects with MEMBERSHIP_REQUIRED
+ * - `__keelTestMediaDownloadFail` — download rejects with NETWORK
  */
 function flag(name: string): boolean {
   if (typeof window === "undefined") {
@@ -51,11 +64,79 @@ function devPhotoUrl(label: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+function writeAscii(bytes: Uint8Array, offset: number, text: string): void {
+  for (let index = 0; index < text.length; index += 1) {
+    bytes[offset + index] = text.charCodeAt(index);
+  }
+}
+
+/**
+ * A short silent WAV (8 kHz, 8-bit mono) so the dev voice bubble actually
+ * plays; 8-bit PCM silence is the 128 midpoint.
+ */
+function devAudioUrl(): string {
+  const sampleRate = 8_000;
+  const dataBytes = sampleRate * 8;
+  const buffer = new Uint8Array(44 + dataBytes);
+  const view = new DataView(buffer.buffer);
+  writeAscii(buffer, 0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(buffer, 8, "WAVE");
+  writeAscii(buffer, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  writeAscii(buffer, 36, "data");
+  view.setUint32(40, dataBytes, true);
+  buffer.fill(128, 44);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let index = 0; index < buffer.length; index += chunk) {
+    binary += String.fromCharCode(...buffer.subarray(index, index + chunk));
+  }
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}
+
+interface DevMediaObject {
+  path: string;
+  mime: string;
+  kind: "image" | "voice";
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
 export function createDevMediaAdapter(): DevMediaAdapter {
   let nextId = 1;
   let recordStartedAt: number | null = null;
   let recordPath: string | null = null;
+  let voiceUrl: string | null = null;
   const tempFiles = new Set<string>();
+  const objects = new Map<string, DevMediaObject>();
+  const uploadHandlers = new Set<(payload: MediaUploadProgressPayload) => void>();
+  const downloadHandlers = new Set<
+    (payload: MediaDownloadProgressPayload) => void
+  >();
+
+  function emitUpload(
+    payload: MediaUploadProgressPayload,
+  ): void {
+    for (const handler of uploadHandlers) {
+      handler(payload);
+    }
+  }
+
+  function emitDownload(
+    payload: MediaDownloadProgressPayload,
+  ): void {
+    for (const handler of downloadHandlers) {
+      handler(payload);
+    }
+  }
 
   return {
     async pickImage(source: MediaSource) {
@@ -144,13 +225,120 @@ export function createDevMediaAdapter(): DevMediaAdapter {
     },
 
     displayUrl(path: string) {
+      if (path.endsWith(".m4a") || path.endsWith(".aac")) {
+        voiceUrl ??= devAudioUrl();
+        return voiceUrl;
+      }
       return devPhotoUrl(path);
+    },
+
+    async sendMedia(options: MediaSendOptions): Promise<SentMedia> {
+      const taskId = `dev-task-${nextId++}`;
+      options.onTask?.(taskId);
+      const uploadId = options.ids.uploadId ?? `dev-upload-${nextId++}`;
+      const total = Math.max(1, options.main.sizeBytes);
+      const progress = (uploaded: number, phase: "running" | "completed" | "failed") =>
+        emitUpload({
+          taskId,
+          uploadId,
+          messageId: options.ids.messageId,
+          phase,
+          uploadedBytes: uploaded,
+          totalBytes: total,
+        });
+      progress(0, "running");
+      await delay(180);
+      progress(Math.round(total / 2), "running");
+      await delay(180);
+      if (flag("__keelTestMediaMembership")) {
+        progress(0, "failed");
+        fail("MEMBERSHIP_REQUIRED");
+      }
+      if (flag("__keelTestMediaSendFail")) {
+        progress(0, "failed");
+        fail("NETWORK");
+      }
+      const mediaId = `dev-media-${nextId++}`;
+      objects.set(mediaId, {
+        path: options.main.path,
+        mime: options.main.mime,
+        kind: options.main.kind,
+        durationMs: options.main.durationMs,
+        width: options.main.width,
+        height: options.main.height,
+      });
+      progress(total, "completed");
+      return {
+        uploadId,
+        mediaId,
+        response: { id: options.ids.messageId, status: "sent", sentAt: Date.now() },
+      };
+    },
+
+    async download(
+      mediaId: string,
+      onProgress?: (fraction: number | null) => void,
+    ): Promise<DownloadedMedia> {
+      const object = objects.get(mediaId);
+      const taskId = `dev-download-${nextId++}`;
+      const emit = (downloadedBytes: number, phase: "running" | "completed" | "failed") =>
+        emitDownload({
+          taskId,
+          mediaId,
+          phase,
+          downloadedBytes,
+          totalBytes: object ? Math.max(1, object.path.length * 1024) : null,
+        });
+      emit(0, "running");
+      onProgress?.(0);
+      await delay(200);
+      onProgress?.(0.5);
+      emit(50, "running");
+      await delay(200);
+      if (!object || flag("__keelTestMediaDownloadFail")) {
+        emit(0, "failed");
+        onProgress?.(null);
+        fail("NETWORK");
+      }
+      emit(100, "completed");
+      onProgress?.(1);
+      return {
+        mediaId,
+        path: object.path,
+        mime: object.mime,
+        durationMs: object.durationMs,
+        width: object.width,
+        height: object.height,
+      };
+    },
+
+    async ack(_mediaId: string) {
+      await delay(20);
+    },
+
+    async cancelTask(_taskId: string) {
+      await delay(20);
+    },
+
+    onUploadProgress(handler) {
+      uploadHandlers.add(handler);
+      return Promise.resolve(() => {
+        uploadHandlers.delete(handler);
+      });
+    },
+
+    onDownloadProgress(handler) {
+      downloadHandlers.add(handler);
+      return Promise.resolve(() => {
+        downloadHandlers.delete(handler);
+      });
     },
 
     dispose() {
       recordStartedAt = null;
       recordPath = null;
       tempFiles.clear();
+      objects.clear();
     },
-  };
+  } satisfies DevMediaAdapter;
 }

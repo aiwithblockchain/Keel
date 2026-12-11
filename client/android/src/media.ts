@@ -8,7 +8,6 @@ import type {
   MediaDownloadProgressPayload,
   MediaDownloadRequest,
   MediaDownloadResponse,
-  MediaKind,
   MediaUploadProgressPayload,
   MediaUploadRequest,
   MediaUploadResponse,
@@ -18,10 +17,13 @@ import type {
 } from "@keel/contracts";
 import type {
   ConvertedImage,
+  DownloadedMedia,
   MediaAdapter,
+  MediaSendOptions,
   MediaSource,
   PickedImage,
   Recording,
+  SentMedia,
 } from "@keel/ui";
 
 /**
@@ -98,7 +100,8 @@ export function downloadMedia(
   return invoke<MediaDownloadResponse>("media_download", { request });
 }
 
-/** Confirms receipt so the relay can drop its copy of an incoming object. */
+/** "Persisted locally" receipt so the relay can drop its copy of an incoming
+ * object; the kernel keeps the encrypted object for offline materialization. */
 export function ackMedia(request: MediaAckRequest): Promise<MediaAckResponse> {
   return invoke<MediaAckResponse>("media_ack", { request });
 }
@@ -127,33 +130,6 @@ export function onDownloadProgress(
 }
 
 /** A local file staged in the app-private temp dir, ready for upload. */
-export interface MediaFileSource {
-  path: string;
-  sizeBytes: number;
-  mime: string;
-  kind: MediaKind;
-  durationMs?: number;
-  width?: number;
-  height?: number;
-}
-
-export interface MediaSendIds {
-  /** Local message id used by `message_send` for idempotency. */
-  messageId: string;
-  /** One id shared by the main and preview objects of this attachment. */
-  attachmentId: string;
-  /** Reuse on retry so the kernel keeps the already-encrypted ciphertext. */
-  uploadId?: string;
-}
-
-export interface SendMediaOptions {
-  to: string;
-  clientId: string;
-  ids: MediaSendIds;
-  main: MediaFileSource;
-  text?: string;
-}
-
 let idSequence = 0;
 
 function newId(prefix: string): string {
@@ -162,12 +138,13 @@ function newId(prefix: string): string {
 }
 
 async function uploadObject(
-  options: SendMediaOptions,
-  source: MediaFileSource,
+  options: MediaSendOptions,
   uploadId: string,
+  taskId: string,
 ): Promise<MediaUploadResponse> {
+  const source = options.main;
   return uploadMedia({
-    taskId: newId("task"),
+    taskId,
     uploadId,
     messageId: options.ids.messageId,
     attachmentId: options.ids.attachmentId,
@@ -189,13 +166,6 @@ async function uploadObject(
   });
 }
 
-/** Result of one media send; keep `uploadId` for a retry. */
-export interface SentMedia {
-  uploadId: string;
-  mediaId: string;
-  response: MessageSendResponse;
-}
-
 /**
  * Uploads the main object and sends one media message. Previews are not
  * uploaded in this batch (the contract's upload request has no preview
@@ -205,10 +175,12 @@ export interface SentMedia {
  * already-encrypted ciphertext instead of encrypting again.
  */
 export async function sendMediaMessage(
-  options: SendMediaOptions,
+  options: MediaSendOptions,
 ): Promise<SentMedia> {
   const uploadId = options.ids.uploadId ?? newId("upload");
-  const main = await uploadObject(options, options.main, uploadId);
+  const taskId = newId("task");
+  options.onTask?.(taskId);
+  const main = await uploadObject(options, uploadId, taskId);
   const attachment: MessageAttachment = {
     attachmentId: options.ids.attachmentId,
     kind: options.main.kind,
@@ -232,6 +204,66 @@ export async function sendMediaMessage(
 }
 
 /**
+ * Downloads and decrypts one object. The shell moves the decrypted file into
+ * its own subtree before returning, so the path stays valid after `ack`
+ * deletes the kernel's copy.
+ */
+export async function downloadWithProgress(
+  mediaId: string,
+  onProgress?: (fraction: number | null) => void,
+): Promise<DownloadedMedia> {
+  const taskId = newId("download");
+  let unlisten: UnlistenFn | null = null;
+  try {
+    unlisten = await listen<MediaDownloadProgressPayload>(
+      "media-download-progress",
+      (event) => {
+        const payload = event.payload;
+        if (payload.taskId !== taskId) {
+          return;
+        }
+        if (payload.phase === "running") {
+          const total = payload.totalBytes;
+          onProgress?.(
+            total && total > 0 ? payload.downloadedBytes / total : null,
+          );
+        } else if (payload.phase === "completed") {
+          onProgress?.(1);
+        } else {
+          onProgress?.(null);
+        }
+      },
+    );
+    const response = await downloadMedia({ taskId, mediaId });
+    if (response.payload.kind !== "handle") {
+      // The shell always decodes to a file; bytes payloads are for small
+      // objects only and have no display path.
+      throw { code: "INTERNAL" };
+    }
+    return {
+      mediaId: response.mediaId,
+      path: response.payload.handle,
+      mime: response.meta.mime,
+      durationMs: response.meta.durationMs,
+      width: response.meta.width,
+      height: response.meta.height,
+    };
+  } finally {
+    unlisten?.();
+  }
+}
+
+/** Persisted-locally receipt; repeated calls are idempotent server- and kernel-side. */
+export async function ackMediaObject(mediaId: string): Promise<void> {
+  await ackMedia({ mediaId });
+}
+
+/** Cancels an in-flight upload/download by task id. */
+export async function cancelMediaTask(taskId: string): Promise<void> {
+  await cancelMedia({ taskId });
+}
+
+/**
  * Adapter injected through `MediaProvider`. `displayUrl` maps app-private
  * temp paths to the asset protocol so `<img>`/`<audio>` can load them without
  * reading file contents through IPC.
@@ -245,5 +277,11 @@ export function createAndroidMedia(): MediaAdapter {
     recordCancel,
     cleanupTemp,
     displayUrl: (path) => convertFileSrc(path),
+    sendMedia: sendMediaMessage,
+    download: downloadWithProgress,
+    ack: ackMediaObject,
+    cancelTask: cancelMediaTask,
+    onUploadProgress,
+    onDownloadProgress,
   };
 }

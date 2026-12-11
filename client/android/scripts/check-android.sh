@@ -433,7 +433,7 @@ import xml.etree.ElementTree as ET
 
 # FileProvider 允许暴露的目录白名单。新增分享/拍照目录时必须同时改这里。
 # 相机只能写 FileProvider 映射目录：占位文件放 filesDir/camera-staging，
-# 拍完立即移入 dataDir/media-tmp/shell（内核根无 FileProvider 可映射类型）。
+# 拍完立即移入 dataDir/media-tmp/shell/drafts（内核根无 FileProvider 可映射类型）。
 ALLOWED = {("external-files-path", "Pictures/"), ("files-path", "camera-staging/")}
 
 
@@ -489,21 +489,33 @@ PY
 ok "FileProvider paths restricted to allowlist"
 
 # 单根分子目录：内核独占 media-tmp/kernel，壳只允许操作 media-tmp/shell；
-# 壳代码不得引用 kernel 子目录（清理/校验都只落在 shell 子树）。
+# shell 下再分 drafts（UI 取消/dispose/发送后清理）与 received（锁/登出/退出
+# 清理，UI 清理绝不碰）。壳代码不得引用 kernel 子目录。
 KEEL_MEDIA="$APP/src/main/java/com/huaxia/keel/KeelMedia.kt"
 [[ -f "$KEEL_MEDIA" ]] || fail "missing $KEEL_MEDIA"
 grep -Fq 'MEDIA_ROOT = "media-tmp"' "$KEEL_MEDIA" \
   || fail "KeelMedia.kt must declare MEDIA_ROOT = \"media-tmp\""
 grep -Fq 'SHELL_DIR = "shell"' "$KEEL_MEDIA" \
   || fail "KeelMedia.kt must declare SHELL_DIR = \"shell\""
+grep -Fq 'DRAFTS_DIR = "drafts"' "$KEEL_MEDIA" \
+  || fail "KeelMedia.kt must declare DRAFTS_DIR = \"drafts\""
+grep -Fq 'RECEIVED_DIR = "received"' "$KEEL_MEDIA" \
+  || fail "KeelMedia.kt must declare RECEIVED_DIR = \"received\""
 grep -Fq 'SHELL_DIR).apply { mkdirs() }' "$KEEL_MEDIA" \
-  || fail "KeelMedia.kt shell temp dir must end at SHELL_DIR (cleanup only clears shell/)"
-grep -A1 -F 'private fun tempDir' "$KEEL_MEDIA" | grep -Fq 'SHELL_DIR' \
-  || fail "tempDir() must derive from SHELL_DIR, not the media root"
+  || fail "KeelMedia.kt shell base dir must end at SHELL_DIR"
+grep -A1 -F 'private fun tempDir' "$KEEL_MEDIA" | grep -Fq 'DRAFTS_DIR' \
+  || fail "tempDir() must derive from SHELL_DIR/DRAFTS_DIR"
+awk '/fun mediaCleanup\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'tempDir(context)' \
+  || fail "mediaCleanup must delete through tempDir (drafts only)"
+if awk '/fun mediaCleanup\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedDir'; then
+  fail "mediaCleanup must never touch received/"
+fi
+awk '/fun mediaCleanupAll\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedDir(context)' \
+  || fail "mediaCleanupAll must clear received/ (lock/logout/exit)"
+grep -Fq 'startsWith("received-")' "$KEEL_MEDIA" \
+  || fail "cleanupStale must sweep legacy received-* files at the shell root"
 grep -Fq 'File(context.filesDir, "camera-staging")' "$KEEL_MEDIA" \
   || fail "camera staging must be filesDir/camera-staging (matches the FileProvider files-path)"
-awk '/fun mediaCleanup/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'tempDir(context)' \
-  || fail "mediaCleanup must delete through tempDir (the shell/ subtree) only"
 if grep -Eq '"media-tmp/kernel"|"kernel"' "$KEEL_MEDIA"; then
   fail "KeelMedia.kt must not address the kernel media subtree"
 fi
@@ -511,8 +523,14 @@ grep -Fq 'MEDIA_ROOT_DIR: &str = "media-tmp"' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs must declare MEDIA_ROOT_DIR = \"media-tmp\""
 grep -Fq 'MEDIA_SHELL_DIR: &str = "shell"' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs must declare MEDIA_SHELL_DIR = \"shell\""
+grep -Fq 'MEDIA_RECEIVED_DIR: &str = "received"' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must declare MEDIA_RECEIVED_DIR = \"received\""
 grep -Fq '.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR)' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs shell media base must be derived from the shared consts"
+grep -Fq '.join(MEDIA_RECEIVED_DIR)' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs adopted downloads must land in shell/received"
+grep -Fq 'received-{safe}' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs adopted downloads must use deterministic received-<mediaId> names"
 ok "media temp dirs split (shell subtree only)"
 
 # WebView 版本启动守卫：index.html 必须内联 ES5 守卫，阈值与 vite build.target 同步为 108。

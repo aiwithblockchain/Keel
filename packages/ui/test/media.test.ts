@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type {
+  MediaDownloadProgressPayload,
+  MediaUploadProgressPayload,
+} from "@keel/contracts";
+
 import {
   MediaSession,
   VOICE_CANCEL_DISTANCE,
   VOICE_MAX_MS,
+  downloadAndAck,
   formatVoiceDuration,
   isVoiceAtLimit,
   isVoiceCancelGesture,
   isVoiceTooShort,
+  isMediaGone,
   mediaErrorCode,
   mediaFlowReduce,
   voiceElapsedMs,
@@ -17,6 +24,7 @@ import {
   type LocalVoiceBubble,
   type MediaAdapter,
   type MediaFlow,
+  type MediaSendOptions,
   type PickedImage,
   type Recording,
 } from "../src/media.ts";
@@ -44,10 +52,24 @@ interface FakeState {
   startError: string;
   stopError: boolean;
   stopDuration: number;
+  sendError: string;
+  holdSend: boolean;
+  downloadError: string;
 }
 
 function fakeMedia() {
-  const calls = { pick: 0, convert: 0, start: 0, stop: 0, cancel: 0, cleanup: 0 };
+  const calls = {
+    pick: 0,
+    convert: 0,
+    start: 0,
+    stop: 0,
+    cancel: 0,
+    cleanup: 0,
+    send: 0,
+    download: 0,
+    ack: 0,
+    cancelTask: 0,
+  };
   const state: FakeState = {
     pickResult: PICKED,
     pickError: "",
@@ -55,7 +77,39 @@ function fakeMedia() {
     startError: "",
     stopError: false,
     stopDuration: 4_200,
+    sendError: "",
+    holdSend: false,
+    downloadError: "",
   };
+  const sent: MediaSendOptions[] = [];
+  const order: string[] = [];
+  const acked: string[] = [];
+  const cancelledTasks: string[] = [];
+  const uploadHandlers = new Set<
+    (payload: MediaUploadProgressPayload) => void
+  >();
+  const downloadHandlers = new Set<
+    (payload: MediaDownloadProgressPayload) => void
+  >();
+  let releaseSend: (() => void) | null = null;
+
+  function emitUpload(payload: MediaUploadProgressPayload): void {
+    for (const handler of uploadHandlers) {
+      handler(payload);
+    }
+  }
+
+  function emitDownload(payload: MediaDownloadProgressPayload): void {
+    for (const handler of downloadHandlers) {
+      handler(payload);
+    }
+  }
+
+  function release(): void {
+    releaseSend?.();
+    releaseSend = null;
+  }
+
   const adapter: MediaAdapter = {
     async pickImage() {
       calls.pick += 1;
@@ -99,8 +153,79 @@ function fakeMedia() {
     displayUrl(path: string) {
       return `dev://${path}`;
     },
+    async sendMedia(options) {
+      calls.send += 1;
+      sent.push(options);
+      options.onTask?.(`task-${calls.send}`);
+      if (state.sendError) {
+        throw { code: state.sendError };
+      }
+      if (state.holdSend) {
+        await new Promise<void>((resolve) => {
+          releaseSend = resolve;
+        });
+        if (state.sendError) {
+          throw { code: state.sendError };
+        }
+      }
+      return {
+        uploadId: options.ids.uploadId ?? `upload-${calls.send}`,
+        mediaId: `media-${calls.send}`,
+        response: {
+          id: options.clientId,
+          status: "sent",
+          sentAt: 1,
+        },
+      };
+    },
+    async download(mediaId) {
+      calls.download += 1;
+      order.push("download");
+      if (state.downloadError) {
+        throw { code: state.downloadError };
+      }
+      return {
+        mediaId,
+        path: `received-${mediaId}.jpg`,
+        mime: "image/jpeg",
+        width: 640,
+        height: 480,
+      };
+    },
+    async ack(mediaId) {
+      calls.ack += 1;
+      order.push("ack");
+      acked.push(mediaId);
+    },
+    async cancelTask(taskId) {
+      calls.cancelTask += 1;
+      cancelledTasks.push(taskId);
+    },
+    onUploadProgress(handler) {
+      uploadHandlers.add(handler);
+      return Promise.resolve(() => {
+        uploadHandlers.delete(handler);
+      });
+    },
+    onDownloadProgress(handler) {
+      downloadHandlers.add(handler);
+      return Promise.resolve(() => {
+        downloadHandlers.delete(handler);
+      });
+    },
   };
-  return { adapter, calls, state };
+  return {
+    adapter,
+    calls,
+    state,
+    sent,
+    order,
+    acked,
+    cancelledTasks,
+    emitUpload,
+    emitDownload,
+    release,
+  };
 }
 
 test("the image flow reaches preview, sending and back to idle", () => {
@@ -171,6 +296,13 @@ test("error codes fall back to INTERNAL", () => {
   assert.equal(mediaErrorCode(null), "INTERNAL");
 });
 
+test("only gone media codes are terminal", () => {
+  assert.equal(isMediaGone("NOT_FOUND"), true);
+  assert.equal(isMediaGone("MEDIA_EXPIRED"), true);
+  assert.equal(isMediaGone("NETWORK"), false);
+  assert.equal(isMediaGone("INTERNAL"), false);
+});
+
 test("a dismissed picker returns the flow to idle", async () => {
   const { adapter, calls, state } = fakeMedia();
   state.pickResult = null;
@@ -214,8 +346,8 @@ test("a forbidden picker asks for the photo permission", async () => {
   assert.deepEqual(denied, ["photos"]);
 });
 
-test("the placeholder send converts, emits a bubble and clears temp files", async () => {
-  const { adapter, calls } = fakeMedia();
+test("a confirmed send converts, uploads and emits a bubble", async () => {
+  const { adapter, calls, sent } = fakeMedia();
   const bubbles: LocalImageBubble[] = [];
   const session = new MediaSession(
     adapter,
@@ -223,13 +355,22 @@ test("the placeholder send converts, emits a bubble and clears temp files", asyn
     () => 42,
   );
   await session.pick("camera");
-  await session.sendImage();
+  await session.sendImage({ to: "alice" });
   assert.equal(calls.convert, 1);
+  assert.equal(calls.send, 1);
+  assert.equal(sent[0].clientId, sent[0].ids.messageId);
   assert.deepEqual(bubbles, [
-    { url: "dev://send.jpg", width: 1600, height: 1200, sentAt: 42 },
+    {
+      messageId: sent[0].clientId,
+      url: "dev://send.jpg",
+      width: 1600,
+      height: 1200,
+      sentAt: 42,
+    },
   ]);
   assert.deepEqual(session.flow, { phase: "idle" });
-  assert.equal(calls.cleanup, 1);
+  // Drafts stay until the UI sees the persisted row; cleanUp is explicit.
+  assert.equal(calls.cleanup, 0);
 });
 
 test("a failed conversion keeps the image for retry", async () => {
@@ -237,7 +378,7 @@ test("a failed conversion keeps the image for retry", async () => {
   state.convertError = true;
   const session = new MediaSession(adapter);
   await session.pick("library");
-  await session.sendImage();
+  await session.sendImage({ to: "alice" });
   assert.equal(session.flow.phase, "failed");
   assert.ok(session.flow.phase === "failed" && session.flow.image === PICKED);
   state.convertError = false;
@@ -271,8 +412,8 @@ test("a clip under one second is discarded without a bubble", async () => {
   assert.equal(calls.cleanup, 1);
 });
 
-test("a held recording becomes a local voice bubble", async () => {
-  const { adapter, calls } = fakeMedia();
+test("a held recording becomes a sent voice bubble", async () => {
+  const { adapter, calls, sent } = fakeMedia();
   const bubbles: LocalVoiceBubble[] = [];
   const session = new MediaSession(
     adapter,
@@ -280,11 +421,17 @@ test("a held recording becomes a local voice bubble", async () => {
     () => 99,
   );
   await session.startRecording();
-  await session.stopRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(calls.send, 1);
   assert.deepEqual(bubbles, [
-    { url: "dev://voice.m4a", durationMs: 4_200, sentAt: 99 },
+    {
+      messageId: sent[0].clientId,
+      url: "dev://voice.m4a",
+      durationMs: 4_200,
+      sentAt: 99,
+    },
   ]);
-  assert.equal(calls.cleanup, 1);
+  assert.equal(calls.cleanup, 0);
 });
 
 test("the 60 s auto-stop clip still sends", async () => {
@@ -295,7 +442,7 @@ test("the 60 s auto-stop clip still sends", async () => {
     onVoiceSent: (bubble) => bubbles.push(bubble),
   });
   await session.startRecording();
-  await session.stopRecording();
+  await session.stopRecording({ to: "alice" });
   assert.equal(bubbles.length, 1);
   assert.equal(bubbles[0].durationMs, VOICE_MAX_MS);
 });
@@ -368,4 +515,207 @@ test("leaving the chat disposes the recorder and temp files", async () => {
   await session.dispose();
   assert.equal(calls.cancel, 1);
   assert.equal(calls.cleanup, 1);
+});
+
+test("retrying a failed upload reuses its ids", async () => {
+  const { adapter, calls, state, sent } = fakeMedia();
+  state.sendError = "NETWORK";
+  const errors: string[] = [];
+  const pickErrors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onImageFailed: (code) => errors.push(code),
+    onError: (code) => pickErrors.push(code),
+  });
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.deepEqual(errors, ["NETWORK"]);
+  assert.deepEqual(pickErrors, []);
+  assert.equal(session.flow.phase, "failed");
+  state.sendError = "";
+  await session.retry();
+  assert.equal(calls.send, 2);
+  assert.equal(calls.convert, 1);
+  assert.equal(sent[1].clientId, sent[0].clientId);
+  assert.equal(sent[1].ids.messageId, sent[0].ids.messageId);
+  assert.equal(sent[1].ids.attachmentId, sent[0].ids.attachmentId);
+  assert.equal(sent[1].ids.uploadId, sent[0].ids.uploadId);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("a membership refusal routes to its own callback", async () => {
+  const { adapter, state } = fakeMedia();
+  state.sendError = "MEMBERSHIP_REQUIRED";
+  let members = 0;
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onMembershipRequired: () => {
+      members += 1;
+    },
+    onError: (code) => errors.push(code),
+  });
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal(members, 1);
+  assert.deepEqual(errors, []);
+  assert.equal(session.flow.phase, "failed");
+});
+
+test("a failed voice upload keeps the clip for a retry with the same id", async () => {
+  const { adapter, calls, state, sent } = fakeMedia();
+  state.sendError = "NETWORK";
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onVoiceFailed: (code) => failures.push(code),
+  });
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.deepEqual(failures, ["NETWORK"]);
+  state.sendError = "";
+  await session.retryVoice();
+  assert.equal(calls.send, 2);
+  assert.equal(sent[1].ids.uploadId, sent[0].ids.uploadId);
+  assert.equal(sent[1].clientId, sent[0].clientId);
+});
+
+test("upload progress reaches the send bar only for the current upload", async () => {
+  const { adapter, calls, state, sent, emitUpload, release } = fakeMedia();
+  state.holdSend = true;
+  const progress: (number | null)[] = [];
+  const session = new MediaSession(adapter, {
+    onSendProgress: (fraction) => progress.push(fraction),
+  });
+  await session.pick("library");
+  const pending = session.sendImage({ to: "alice" });
+  // Let imageToJpeg and the progress subscription settle.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const uploadId = sent[0].ids.uploadId ?? "";
+  emitUpload({
+    taskId: "task-1",
+    uploadId,
+    phase: "running",
+    uploadedBytes: 50,
+    totalBytes: 100,
+  });
+  emitUpload({
+    taskId: "task-other",
+    uploadId: "someone-else",
+    phase: "running",
+    uploadedBytes: 90,
+    totalBytes: 100,
+  });
+  assert.equal(calls.send, 1);
+  release();
+  await pending;
+  assert.deepEqual(progress, [0, 0.5, null]);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("cancelling an in-flight send cancels its shell task", async () => {
+  const { adapter, state, cancelledTasks, release } = fakeMedia();
+  state.holdSend = true;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  const pending = session.sendImage({ to: "alice" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(cancelledTasks, []);
+  state.sendError = "CANCELLED";
+  await session.cancel();
+  assert.deepEqual(cancelledTasks, ["task-1"]);
+  release();
+  await pending;
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("drafts clear only after the sent row is confirmed", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal(calls.cleanup, 0);
+  assert.equal(await session.clearDrafts(), true);
+  assert.equal(calls.cleanup, 1);
+  await session.dispose();
+  assert.equal(calls.cleanup, 1);
+});
+
+test("a confirmed send does not clear a clip waiting for retry", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  const session = new MediaSession(adapter);
+  state.sendError = "NETWORK";
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(calls.cleanup, 0);
+  assert.equal(await session.clearDrafts(), false);
+  assert.equal(calls.cleanup, 0);
+  await session.dispose();
+  assert.equal(calls.cleanup, 1);
+});
+
+test("a membership refusal during a voice send drops the clip", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.sendError = "MEMBERSHIP_REQUIRED";
+  let members = 0;
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onMembershipRequired: () => {
+      members += 1;
+    },
+    onVoiceFailed: (code) => failures.push(code),
+  });
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(members, 1);
+  assert.deepEqual(failures, []);
+  assert.equal(calls.cleanup, 1);
+  // The clip is gone; a retry has nothing to resend.
+  state.sendError = "";
+  await session.retryVoice();
+  assert.equal(calls.send, 1);
+});
+
+test("disposing mid-upload cancels the shell task", async () => {
+  const { adapter, state, cancelledTasks, release } = fakeMedia();
+  state.holdSend = true;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  const pending = session.sendImage({ to: "alice" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  state.sendError = "CANCELLED";
+  await session.dispose();
+  assert.deepEqual(cancelledTasks, ["task-1"]);
+  release();
+  await pending;
+});
+
+test("a download is acknowledged once after the bytes land", async () => {
+  const { adapter, calls, order, acked } = fakeMedia();
+  const media = await downloadAndAck(adapter, "media-1");
+  assert.deepEqual(media, {
+    mediaId: "media-1",
+    path: "received-media-1.jpg",
+    mime: "image/jpeg",
+    width: 640,
+    height: 480,
+  });
+  assert.deepEqual(order, ["download", "ack"]);
+  assert.deepEqual(acked, ["media-1"]);
+  assert.equal(calls.download, 1);
+  assert.equal(calls.ack, 1);
+});
+
+test("a failed download is never acknowledged", async () => {
+  const { adapter, state, acked, order } = fakeMedia();
+  state.downloadError = "NETWORK";
+  await assert.rejects(() => downloadAndAck(adapter, "media-2"));
+  assert.deepEqual(order, ["download"]);
+  assert.deepEqual(acked, []);
+});
+
+test("re-viewing re-downloads and acks again (kernel keeps the ciphertext)", async () => {
+  const { adapter, calls, acked } = fakeMedia();
+  await downloadAndAck(adapter, "media-3");
+  await downloadAndAck(adapter, "media-3");
+  assert.equal(calls.download, 2);
+  assert.equal(calls.ack, 2);
+  assert.deepEqual(acked, ["media-3", "media-3"]);
 });

@@ -5,12 +5,18 @@ export type { KeelAppProps } from "./KeelApp.tsx";
 export { MediaProvider, useMedia } from "./MediaProvider.tsx";
 export type {
   ConvertedImage,
+  DownloadedMedia,
   LocalImageBubble,
   LocalVoiceBubble,
   MediaAdapter,
+  MediaFileSource,
+  MediaSendContext,
+  MediaSendIds,
+  MediaSendOptions,
   MediaSource,
   PickedImage,
   Recording,
+  SentMedia,
 } from "./media.ts";
 export { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 export type { VaultCoreClient } from "./types.ts";
