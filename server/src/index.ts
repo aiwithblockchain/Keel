@@ -17,7 +17,7 @@ import {
   AUTH_RECORD_RETENTION_MS,
   RATE_LIMIT_MINUTE_WINDOW_MS,
   WS_HUB_NAME,
-  WS_IP_RATE_LIMIT,
+  wsIpRateLimit,
 } from "./config";
 import type { Env } from "./config";
 import { handleDirectory } from "./directory";
@@ -151,7 +151,7 @@ const routes: Route[] = [
         env,
         "ws_upgrade_ip",
         ip,
-        WS_IP_RATE_LIMIT,
+        wsIpRateLimit(env),
         RATE_LIMIT_MINUTE_WINDOW_MS,
       );
 

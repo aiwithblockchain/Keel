@@ -137,6 +137,11 @@ export interface Env {
   /** 开发用请求 TTL 覆盖（秒）；独立于消息 TTL（冻结稿 §3.5）。 */
   DEV_REQUEST_TTL_SECONDS?: string;
   /**
+   * WS 升级前按 IP 限流的覆盖值（正整数，字符串来自 wrangler vars / .dev.vars）。
+   * 未设置/非法时回退 `WS_IP_RATE_LIMIT`（10）。
+   */
+  WS_IP_RATE_LIMIT?: string;
+  /**
    * refresh 后继 token 加密 key（32B base64url）。
    *
    * 仅 `refresh_rotations.new_token_ct` 的 AES-GCM 加解密使用；本地 `.dev.vars`、
@@ -199,6 +204,24 @@ export function mediaMembershipEnforced(
     return MEDIA_MEMBERSHIP_DEFAULT;
   }
   return raw !== "false";
+}
+
+/**
+ * WS 升级前按 IP 限流次数：`WS_IP_RATE_LIMIT` 环境变量为正整数时覆盖默认 10；
+ * 未设置/空/非数字/≤0/非整数一律回退默认（失败关闭到默认，不抛错）。
+ */
+export function wsIpRateLimit(
+  env: Pick<Env, "WS_IP_RATE_LIMIT">,
+): number {
+  const raw = env.WS_IP_RATE_LIMIT?.trim();
+  if (raw === undefined || raw === "" || !/^\d+$/.test(raw)) {
+    return WS_IP_RATE_LIMIT;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return WS_IP_RATE_LIMIT;
+  }
+  return parsed;
 }
 
 /**

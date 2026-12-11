@@ -6,6 +6,9 @@ DEV_MESSAGE_TTL_SECONDS=604800
 DEV_REQUEST_TTL_SECONDS=604800
 # 媒体会员校验开关：本地/预发关闭（false），生产强制（顶层 vars 为 true）。
 MEDIA_MEMBERSHIP_ENFORCED=false
+# WS 升级前按 IP 限流（次/分钟，默认 10）。本地双设备经 adb reverse 共用
+# 127.0.0.1，需要同时联调时可放开下一行调大；非正整数会回退默认 10。
+# WS_IP_RATE_LIMIT=60
 # 媒体下载 URL 签名 key：32B base64url（占位示例；本地写在 .dev.vars，生产用 secret）。
 MEDIA_URL_SIGNING_KEY=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
 # 轮换用下一把（可空；双 key 重叠 ≥1h，kid 区分两把）。

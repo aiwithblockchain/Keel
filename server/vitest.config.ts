@@ -57,6 +57,8 @@ export default defineConfig({
           MEDIA_MEMBERSHIP_ENFORCED: "true",
           DEV_MESSAGE_TTL_SECONDS: "604800",
           DEV_REQUEST_TTL_SECONDS: "604800",
+          // 本地 .dev.vars 若放开 WS_IP_RATE_LIMIT（双设备联调），不得影响测试。
+          WS_IP_RATE_LIMIT: "10",
         },
       },
     })),
