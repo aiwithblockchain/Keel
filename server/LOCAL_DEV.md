@@ -35,8 +35,11 @@ npm run db:migrate:local
 
 ```bash
 cd server
-npm run dev -- --port 8787
+npm run dev -- --port 8787 --infer-origin-from-routes=false
 # 默认绑定 127.0.0.1，正是 adb reverse 需要的；不要加 --ip 0.0.0.0
+# --infer-origin-from-routes=false：wrangler.jsonc 含 Custom Domain 路由，默认会把
+# request.url/Host 改写成 keel-api.dessage.org，媒体 sign 返回的下载 URL 会指向线上域名；
+# 关闭后 origin 保持 http://127.0.0.1:8787。仅本地媒体联调需要此参数。
 # `npm run dev` 会先跑 predev（本地迁移）；直接 `npx wrangler dev` 会跳过它
 ```
 
