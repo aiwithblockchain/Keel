@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Strings } from "./i18n.ts";
+import { shouldCloseOnStageTap, type StageGesture } from "./viewerGestures.ts";
 
 /**
  * Full-screen local image viewer (batch 1b: local files only, no download).
  * Pinch or wheel zooms, one finger pans while zoomed, double-click toggles,
- * Escape/close button or a click on the backdrop dismisses.
+ * Escape/close button or a single tap on the backdrop dismisses.
  */
 export function MediaViewer({
   url,
@@ -26,6 +27,10 @@ export function MediaViewer({
   const panStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(
     null,
   );
+  // Gesture history for the stage's synthesized click: the backdrop tap must
+  // be told apart from image taps, pans and pinches.
+  const gesture = useRef<StageGesture | null>(null);
+  const gestureStart = useRef<{ x: number; y: number } | null>(null);
 
   const clampScale = (value: number) => Math.min(4, Math.max(1, value));
 
@@ -104,11 +109,27 @@ export function MediaViewer({
           }
         }}
         onPointerDown={(event) => {
+          if (pointers.current.size === 0) {
+            gestureStart.current = { x: event.clientX, y: event.clientY };
+            gesture.current = {
+              // Pointer capture retargets later events to the stage, so the
+              // backdrop decision must remember the real down target.
+              targetIsStage: event.target === event.currentTarget,
+              movedPx: 0,
+              maxPointers: 1,
+            };
+          }
           event.currentTarget.setPointerCapture?.(event.pointerId);
           pointers.current.set(event.pointerId, {
             x: event.clientX,
             y: event.clientY,
           });
+          if (gesture.current) {
+            gesture.current.maxPointers = Math.max(
+              gesture.current.maxPointers,
+              pointers.current.size,
+            );
+          }
           if (pointers.current.size === 2) {
             pinch.current = { distance: pointersDistance(), scale };
             panStart.current = null;
@@ -129,6 +150,19 @@ export function MediaViewer({
             x: event.clientX,
             y: event.clientY,
           });
+          if (gesture.current && gestureStart.current) {
+            gesture.current.movedPx = Math.max(
+              gesture.current.movedPx,
+              Math.hypot(
+                event.clientX - gestureStart.current.x,
+                event.clientY - gestureStart.current.y,
+              ),
+            );
+            gesture.current.maxPointers = Math.max(
+              gesture.current.maxPointers,
+              pointers.current.size,
+            );
+          }
           if (pointers.current.size >= 2 && pinch.current) {
             const distance = pointersDistance();
             if (pinch.current.distance > 0) {
@@ -160,6 +194,28 @@ export function MediaViewer({
           pointers.current.delete(event.pointerId);
           pinch.current = null;
           panStart.current = null;
+          gesture.current = null;
+          gestureStart.current = null;
+        }}
+        onClick={(event) => {
+          const history = gesture.current;
+          gesture.current = null;
+          gestureStart.current = null;
+          const backdropTap = shouldCloseOnStageTap({
+            targetIsStage: history
+              ? history.targetIsStage
+              : event.target === event.currentTarget,
+            movedPx: history?.movedPx ?? 0,
+            maxPointers: history?.maxPointers ?? 1,
+          });
+          if (!backdropTap) {
+            return;
+          }
+          // Keep the dismissing tap out of the chat underneath; a leaked
+          // click there would immediately reopen the viewer.
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
         }}
       >
         <img
