@@ -38,9 +38,12 @@ import {
   isVoiceAtLimit,
   isVoiceCancelGesture,
   mediaErrorCode,
+  viewWithLocalCopy,
   voiceElapsedMs,
   type LocalImageBubble,
+  type LocalMediaSeed,
   type LocalVoiceBubble,
+  type MediaDownloadState,
   type MediaFlow,
   type MediaSource,
 } from "./media.ts";
@@ -55,18 +58,6 @@ const MAX_PARALLEL_DOWNLOADS = 2;
 type LocalBubble =
   | ({ id: string; kind: "image" } & LocalImageBubble)
   | ({ id: string; kind: "voice" } & LocalVoiceBubble);
-
-type MediaDownloadState =
-  | { phase: "downloading"; progress: number | null }
-  | {
-      phase: "ready";
-      url: string;
-      mime: string;
-      durationMs?: number;
-      width?: number;
-      height?: number;
-    }
-  | { phase: "failed"; code: string };
 
 /** `ack` is the recipient's receipt; the sender only materializes a view. */
 type DownloadMode = "ack" | "view";
@@ -152,6 +143,10 @@ export function ChatScreen({
   >({});
   const startedDownloads = useRef(new Set<string>());
   const downloadModes = useRef(new Map<string, DownloadMode>());
+  // Local files just sent, by persisted message id: they fill the first frame
+  // while the server copy downloads, so no skeleton flashes.
+  const localMedia = useRef(new Map<string, LocalMediaSeed>());
+  const [staleSeeds, setStaleSeeds] = useState<ReadonlySet<string>>(new Set());
   const downloadQueue = useRef<string[]>([]);
   const activeDownloads = useRef(0);
   const refreshMessagesRef = useRef<() => void>(() => undefined);
@@ -203,6 +198,14 @@ export function ChatScreen({
           ...current,
           { id: `local-${localSequence.current++}`, kind: "image", ...bubble },
         ]);
+        if (bubble.messageId) {
+          localMedia.current.set(bubble.messageId, {
+            url: bubble.url,
+            mime: "image/jpeg",
+            width: bubble.width,
+            height: bubble.height,
+          });
+        }
         // The draft files go away after a successful send; pull the persisted
         // row so the local bubble is replaced by it.
         refreshMessagesRef.current();
@@ -216,6 +219,13 @@ export function ChatScreen({
           ...current,
           { id: `local-${localSequence.current++}`, kind: "voice", ...bubble },
         ]);
+        if (bubble.messageId) {
+          localMedia.current.set(bubble.messageId, {
+            url: bubble.url,
+            mime: "audio/mp4",
+            durationMs: bubble.durationMs,
+          });
+        }
         refreshMessagesRef.current();
       },
       onPermissionDenied: (kind) => {
@@ -1077,6 +1087,15 @@ export function ChatScreen({
               const attachment =
                 message.kind === "media" ? message.attachments?.[0] : undefined;
               const caption = message.text ?? "";
+              const previewId =
+                attachment?.kind === "image"
+                  ? attachment.previewMediaId ?? attachment.mediaId
+                  : "";
+              // Sender rows start from the file the bubble was sent with; the
+              // receiver has no seed and keeps its download state.
+              const seed = staleSeeds.has(message.id)
+                ? undefined
+                : localMedia.current.get(message.id);
               return (
                 <div
                   className={`msg ${mine ? "me" : "them"}`}
@@ -1087,47 +1106,32 @@ export function ChatScreen({
                       attachment.kind === "image" ? (
                         mine ? (
                           <VisibleMedia
-                            onVisible={() =>
-                              startDownload(
-                                attachment.previewMediaId ?? attachment.mediaId,
-                                "view",
-                              )
-                            }
+                            onVisible={() => startDownload(previewId, "view")}
                           >
                             <IncomingImage
-                              state={
-                                downloads[
-                                  attachment.previewMediaId ?? attachment.mediaId
-                                ]
-                              }
+                              state={viewWithLocalCopy(
+                                downloads[previewId],
+                                seed,
+                              )}
                               t={t}
-                              onDownload={() =>
-                                startDownload(
-                                  attachment.previewMediaId ?? attachment.mediaId,
-                                  "view",
-                                )
-                              }
+                              onDownload={() => startDownload(previewId, "view")}
+                              onLoadError={() => {
+                                // The draft file may already be swept; fall
+                                // back to the server copy (still no Retry).
+                                setStaleSeeds((current) =>
+                                  new Set(current).add(message.id),
+                                );
+                                startDownload(previewId, "view");
+                              }}
                               onOpen={(url) => openImage(attachment, url, "view")}
                             />
                           </VisibleMedia>
                         ) : (
                           <IncomingImage
-                            state={
-                              downloads[
-                                attachment.previewMediaId ?? attachment.mediaId
-                              ]
-                            }
+                            state={downloads[previewId]}
                             t={t}
-                            onDownload={() =>
-                              startDownload(
-                                attachment.previewMediaId ?? attachment.mediaId,
-                              )
-                            }
-                            onRetry={() =>
-                              retryDownload(
-                                attachment.previewMediaId ?? attachment.mediaId,
-                              )
-                            }
+                            onDownload={() => startDownload(previewId)}
+                            onRetry={() => retryDownload(previewId)}
                             onOpen={(url) => openImage(attachment, url, "ack")}
                           />
                         )
@@ -1137,11 +1141,20 @@ export function ChatScreen({
                         >
                           <IncomingVoice
                             attachment={attachment}
-                            state={downloads[attachment.mediaId]}
+                            state={viewWithLocalCopy(
+                              downloads[attachment.mediaId],
+                              seed,
+                            )}
                             t={t}
                             onDownload={() =>
                               startDownload(attachment.mediaId, "view")
                             }
+                            onLoadError={() => {
+                              setStaleSeeds((current) =>
+                                new Set(current).add(message.id),
+                              );
+                              startDownload(attachment.mediaId, "view");
+                            }}
                           />
                         </VisibleMedia>
                       ) : (
@@ -1599,6 +1612,7 @@ function IncomingImage({
   t,
   onDownload,
   onRetry,
+  onLoadError,
   onOpen,
 }: {
   state: MediaDownloadState | undefined;
@@ -1606,6 +1620,8 @@ function IncomingImage({
   onDownload: () => void;
   /** Absent for the sender's view-only copy: a failure is final there. */
   onRetry?: () => void;
+  /** The shown file is gone (sender draft swept): fetch the server copy. */
+  onLoadError?: () => void;
   onOpen: (url: string) => void;
 }) {
   if (!state || state.phase === "downloading") {
@@ -1654,6 +1670,7 @@ function IncomingImage({
               ? `${state.width} / ${state.height}`
               : undefined,
         }}
+        onError={() => onLoadError?.()}
         onClick={() => onOpen(state.url)}
       />
     </div>
@@ -1667,6 +1684,7 @@ function IncomingVoice({
   t,
   onDownload,
   onRetry,
+  onLoadError,
 }: {
   attachment: MessageAttachment;
   state: MediaDownloadState | undefined;
@@ -1674,6 +1692,8 @@ function IncomingVoice({
   onDownload: () => void;
   /** Absent for the sender's view-only copy: a failure is final there. */
   onRetry?: () => void;
+  /** The shown file is gone (sender draft swept): fetch the server copy. */
+  onLoadError?: () => void;
 }) {
   const wantPlay = useRef(false);
   const durationMs = attachment.durationMs ?? 0;
@@ -1728,6 +1748,7 @@ function IncomingVoice({
       durationMs={state.durationMs ?? durationMs}
       t={t}
       autoPlay={wantPlay.current}
+      onLoadError={onLoadError}
     />
   );
 }
@@ -1738,11 +1759,13 @@ function VoicePlayer({
   durationMs,
   t,
   autoPlay = false,
+  onLoadError,
 }: {
   url: string;
   durationMs: number;
   t: Strings;
   autoPlay?: boolean;
+  onLoadError?: () => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const attempted = useRef(false);
@@ -1799,6 +1822,7 @@ function VoicePlayer({
           // A bad source also errors on preload; only a real attempt counts.
           if (attempted.current) {
             setFailed(true);
+            onLoadError?.();
           }
         }}
         onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime * 1000)}

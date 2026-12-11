@@ -19,6 +19,7 @@ import {
   isMediaGone,
   mediaErrorCode,
   mediaFlowReduce,
+  viewWithLocalCopy,
   voiceElapsedMs,
   type ConvertedImage,
   type LocalImageBubble,
@@ -740,4 +741,52 @@ test("the sender's view-only download never acks", async () => {
   assert.deepEqual(order, ["download"]);
   assert.deepEqual(acked, []);
   assert.deepEqual(progress, [0, 1]);
+});
+
+test("a sender's local copy fills the first frame instead of a skeleton", () => {
+  const local = {
+    url: "asset://local/sent.jpg",
+    mime: "image/jpeg",
+    width: 1280,
+    height: 960,
+  };
+  // No download state yet: the local file is shown at once.
+  assert.deepEqual(viewWithLocalCopy(undefined, local), {
+    phase: "ready",
+    url: local.url,
+    mime: local.mime,
+    durationMs: undefined,
+    width: 1280,
+    height: 960,
+  });
+  // A download in flight must not replace the local frame with a skeleton.
+  assert.deepEqual(viewWithLocalCopy({ phase: "downloading", progress: 0.4 }, local), {
+    phase: "ready",
+    url: local.url,
+    mime: local.mime,
+    durationMs: undefined,
+    width: 1280,
+    height: 960,
+  });
+});
+
+test("a ready server copy wins over the local seed", () => {
+  const server = {
+    phase: "ready" as const,
+    url: "asset://received/sent.jpg",
+    mime: "image/jpeg",
+  };
+  assert.deepEqual(
+    viewWithLocalCopy(server, {
+      url: "asset://local/sent.jpg",
+      mime: "image/jpeg",
+    }),
+    server,
+  );
+});
+
+test("the receiver has no seed and keeps its download state", () => {
+  const failed = { phase: "failed" as const, code: "NETWORK" };
+  assert.deepEqual(viewWithLocalCopy(failed, undefined), failed);
+  assert.equal(viewWithLocalCopy(undefined, undefined), undefined);
 });

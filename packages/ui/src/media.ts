@@ -123,6 +123,54 @@ export interface DownloadedMedia {
   height?: number;
 }
 
+/** UI state of one media object's bytes. */
+export type MediaDownloadState =
+  | { phase: "downloading"; progress: number | null }
+  | {
+      phase: "ready";
+      url: string;
+      mime: string;
+      durationMs?: number;
+      width?: number;
+      height?: number;
+    }
+  | { phase: "failed"; code: string };
+
+/** A local copy the sender already holds, keyed by the persisted message id. */
+export interface LocalMediaSeed {
+  url: string;
+  mime: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * First frame for the sender's own row: while a server copy is not ready, the
+ * local file the bubble was sent from wins, so no skeleton flashes between the
+ * local bubble and the persisted row. The receiver never has a seed and keeps
+ * its download state unchanged.
+ */
+export function viewWithLocalCopy(
+  downloaded: MediaDownloadState | undefined,
+  local: LocalMediaSeed | undefined,
+): MediaDownloadState | undefined {
+  if (!local) {
+    return downloaded;
+  }
+  if (downloaded?.phase === "ready") {
+    return downloaded;
+  }
+  return {
+    phase: "ready",
+    url: local.url,
+    mime: local.mime,
+    durationMs: local.durationMs,
+    width: local.width,
+    height: local.height,
+  };
+}
+
 /** Recipient for one outgoing media message; ids are minted per draft. */
 export interface MediaSendContext {
   to: string;
