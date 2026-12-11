@@ -2,6 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <!-- 仅供 wry 相机拍摄临时文件：getExternalFilesDir(DIRECTORY_PICTURES) -->
   <external-files-path name="camera_capture" path="Pictures/" />
-  <!-- 媒体草稿（拍照输出与图片选择副本）：filesDir/media-tmp -->
-  <files-path name="media_tmp" path="media-tmp/" />
+  <!-- 相机占位文件：filesDir/camera-staging；拍完立即移入 media-tmp/shell 并删除占位。
+       内核 media-tmp 根没有 FileProvider 可映射的类型，故只有相机这一步走 filesDir。 -->
+  <files-path name="camera_staging" path="camera-staging/" />
 </paths>

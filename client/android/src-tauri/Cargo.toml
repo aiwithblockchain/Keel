@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 keel-contracts = { path = "../../../crates/keel-contracts" }
 keel-core = { path = "../../../crates/keel-core" }
 keel-platform = { path = "../../../crates/keel-platform" }

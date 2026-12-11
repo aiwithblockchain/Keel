@@ -1,38 +1,36 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  MediaAckRequest,
+  MediaAckResponse,
+  MediaCancelRequest,
+  MediaCancelResponse,
+  MediaDownloadProgressPayload,
+  MediaDownloadRequest,
+  MediaDownloadResponse,
+  MediaKind,
+  MediaUploadProgressPayload,
+  MediaUploadRequest,
+  MediaUploadResponse,
+  MessageAttachment,
+  MessageSendRequest,
+  MessageSendResponse,
+} from "@keel/contracts";
+import type {
+  ConvertedImage,
+  MediaAdapter,
+  MediaSource,
+  PickedImage,
+  Recording,
+} from "@keel/ui";
 
 /**
- * Android media basics adapter.
+ * Android media adapter over the shell's Tauri commands.
  *
- * The shell returns flat tuples because the Rust crate has no serde
- * dependency; this module rebuilds the object shapes the UI uses. Nothing here
- * sends messages — batch 1b wires the send flow on top.
+ * Batch 1 commands copy picker/camera/recorder output into the app-private
+ * temp dir; batch 2 encrypts and ships it through the kernel. The WebView only
+ * ever handles opaque handles (temp paths) — content keys stay in the core.
  */
-export type MediaSource = "library" | "camera";
-
-export interface PickedImage {
-  /** App-private original; kept until the preview is confirmed. */
-  path: string;
-  /** JPEG preview, long edge ≤ 320. */
-  previewPath: string;
-  mime: string;
-  width: number;
-  height: number;
-}
-
-export interface Recording {
-  path: string;
-  mime: "audio/mp4";
-  durationMs: number;
-  sizeBytes: number;
-}
-
-export interface ConvertedImage {
-  path: string;
-  mime: "image/jpeg";
-  width: number;
-  height: number;
-  sizeBytes: number;
-}
 
 /** Opens the system picker or camera; `null` means the user cancelled. */
 export async function pickImage(
@@ -84,4 +82,168 @@ export async function imageToJpeg(path: string): Promise<ConvertedImage> {
 /** Deletes unfinished drafts; returns how many files were removed. */
 export async function cleanupTemp(): Promise<number> {
   return invoke<number>("media_cleanup_temp");
+}
+
+/** Encrypts and uploads one object; the response carries its server mediaId. */
+export function uploadMedia(
+  request: MediaUploadRequest,
+): Promise<MediaUploadResponse> {
+  return invoke<MediaUploadResponse>("media_upload", { request });
+}
+
+/** Downloads and decrypts into a core temp file; `payload.handle` is a path. */
+export function downloadMedia(
+  request: MediaDownloadRequest,
+): Promise<MediaDownloadResponse> {
+  return invoke<MediaDownloadResponse>("media_download", { request });
+}
+
+/** Confirms receipt so the relay can drop its copy of an incoming object. */
+export function ackMedia(request: MediaAckRequest): Promise<MediaAckResponse> {
+  return invoke<MediaAckResponse>("media_ack", { request });
+}
+
+/** Cancels an in-flight upload/download by task id. */
+export function cancelMedia(
+  request: MediaCancelRequest,
+): Promise<MediaCancelResponse> {
+  return invoke<MediaCancelResponse>("media_cancel", { request });
+}
+
+export function onUploadProgress(
+  handler: (payload: MediaUploadProgressPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MediaUploadProgressPayload>("media-upload-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+export function onDownloadProgress(
+  handler: (payload: MediaDownloadProgressPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MediaDownloadProgressPayload>("media-download-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** A local file staged in the app-private temp dir, ready for upload. */
+export interface MediaFileSource {
+  path: string;
+  sizeBytes: number;
+  mime: string;
+  kind: MediaKind;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface MediaSendIds {
+  /** Local message id used by `message_send` for idempotency. */
+  messageId: string;
+  /** One id shared by the main and preview objects of this attachment. */
+  attachmentId: string;
+  /** Reuse on retry so the kernel keeps the already-encrypted ciphertext. */
+  uploadId?: string;
+}
+
+export interface SendMediaOptions {
+  to: string;
+  clientId: string;
+  ids: MediaSendIds;
+  main: MediaFileSource;
+  text?: string;
+}
+
+let idSequence = 0;
+
+function newId(prefix: string): string {
+  idSequence += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idSequence.toString(36)}`;
+}
+
+async function uploadObject(
+  options: SendMediaOptions,
+  source: MediaFileSource,
+  uploadId: string,
+): Promise<MediaUploadResponse> {
+  return uploadMedia({
+    taskId: newId("task"),
+    uploadId,
+    messageId: options.ids.messageId,
+    attachmentId: options.ids.attachmentId,
+    to: options.to,
+    variant: "media",
+    kind: source.kind,
+    mime: source.mime,
+    plaintextSize: source.sizeBytes,
+    plaintext: {
+      kind: "handle",
+      handle: source.path,
+      size: source.sizeBytes,
+    },
+    extraMeta: {
+      durationMs: source.durationMs,
+      width: source.width,
+      height: source.height,
+    },
+  });
+}
+
+/** Result of one media send; keep `uploadId` for a retry. */
+export interface SentMedia {
+  uploadId: string;
+  mediaId: string;
+  response: MessageSendResponse;
+}
+
+/**
+ * Uploads the main object and sends one media message. Previews are not
+ * uploaded in this batch (the contract's upload request has no preview
+ * field); the bubble falls back to the local file / first frame.
+ *
+ * The returned ids let a retry reuse `ids.uploadId` so the kernel keeps the
+ * already-encrypted ciphertext instead of encrypting again.
+ */
+export async function sendMediaMessage(
+  options: SendMediaOptions,
+): Promise<SentMedia> {
+  const uploadId = options.ids.uploadId ?? newId("upload");
+  const main = await uploadObject(options, options.main, uploadId);
+  const attachment: MessageAttachment = {
+    attachmentId: options.ids.attachmentId,
+    kind: options.main.kind,
+    mime: options.main.mime,
+    plaintextSize: options.main.sizeBytes,
+    mediaId: main.mediaId,
+    durationMs: options.main.durationMs,
+    width: options.main.width,
+    height: options.main.height,
+  };
+  const response = await invoke<MessageSendResponse>("message_send", {
+    request: {
+      to: options.to,
+      clientId: options.clientId,
+      kind: "media",
+      text: options.text,
+      attachments: [attachment],
+    } satisfies MessageSendRequest,
+  });
+  return { uploadId, mediaId: main.mediaId, response };
+}
+
+/**
+ * Adapter injected through `MediaProvider`. `displayUrl` maps app-private
+ * temp paths to the asset protocol so `<img>`/`<audio>` can load them without
+ * reading file contents through IPC.
+ */
+export function createAndroidMedia(): MediaAdapter {
+  return {
+    pickImage,
+    imageToJpeg,
+    recordStart,
+    recordStop,
+    recordCancel,
+    cleanupTemp,
+    displayUrl: (path) => convertFileSrc(path),
+  };
 }

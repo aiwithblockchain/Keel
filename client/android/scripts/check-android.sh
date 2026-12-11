@@ -432,7 +432,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 # FileProvider 允许暴露的目录白名单。新增分享/拍照目录时必须同时改这里。
-ALLOWED = {("external-files-path", "Pictures/"), ("files-path", "media-tmp/")}
+# 相机只能写 FileProvider 映射目录：占位文件放 filesDir/camera-staging，
+# 拍完立即移入 dataDir/media-tmp/shell（内核根无 FileProvider 可映射类型）。
+ALLOWED = {("external-files-path", "Pictures/"), ("files-path", "camera-staging/")}
 
 
 def local(tag):
@@ -485,6 +487,33 @@ if bad:
 print(f"OK: FileProvider paths match allowlist ({found} resource)")
 PY
 ok "FileProvider paths restricted to allowlist"
+
+# 单根分子目录：内核独占 media-tmp/kernel，壳只允许操作 media-tmp/shell；
+# 壳代码不得引用 kernel 子目录（清理/校验都只落在 shell 子树）。
+KEEL_MEDIA="$APP/src/main/java/com/huaxia/keel/KeelMedia.kt"
+[[ -f "$KEEL_MEDIA" ]] || fail "missing $KEEL_MEDIA"
+grep -Fq 'MEDIA_ROOT = "media-tmp"' "$KEEL_MEDIA" \
+  || fail "KeelMedia.kt must declare MEDIA_ROOT = \"media-tmp\""
+grep -Fq 'SHELL_DIR = "shell"' "$KEEL_MEDIA" \
+  || fail "KeelMedia.kt must declare SHELL_DIR = \"shell\""
+grep -Fq 'SHELL_DIR).apply { mkdirs() }' "$KEEL_MEDIA" \
+  || fail "KeelMedia.kt shell temp dir must end at SHELL_DIR (cleanup only clears shell/)"
+grep -A1 -F 'private fun tempDir' "$KEEL_MEDIA" | grep -Fq 'SHELL_DIR' \
+  || fail "tempDir() must derive from SHELL_DIR, not the media root"
+grep -Fq 'File(context.filesDir, "camera-staging")' "$KEEL_MEDIA" \
+  || fail "camera staging must be filesDir/camera-staging (matches the FileProvider files-path)"
+awk '/fun mediaCleanup/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'tempDir(context)' \
+  || fail "mediaCleanup must delete through tempDir (the shell/ subtree) only"
+if grep -Eq '"media-tmp/kernel"|"kernel"' "$KEEL_MEDIA"; then
+  fail "KeelMedia.kt must not address the kernel media subtree"
+fi
+grep -Fq 'MEDIA_ROOT_DIR: &str = "media-tmp"' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must declare MEDIA_ROOT_DIR = \"media-tmp\""
+grep -Fq 'MEDIA_SHELL_DIR: &str = "shell"' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must declare MEDIA_SHELL_DIR = \"shell\""
+grep -Fq '.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR)' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs shell media base must be derived from the shared consts"
+ok "media temp dirs split (shell subtree only)"
 
 # WebView 版本启动守卫：index.html 必须内联 ES5 守卫，阈值与 vite build.target 同步为 108。
 # es2021 本身只需 Chrome/WebView 85+，但 viewport 的 interactive-widget 需 108+，
@@ -750,6 +779,44 @@ TSC="$REPO_ROOT/node_modules/.bin/tsc"
 [[ -x "$TSC" ]] || fail "missing tsc at $TSC (run npm install at repo root)"
 "$TSC" --noEmit -p "$ROOT/tsconfig.json" || fail "client/android/src failed TypeScript checks"
 ok "client/android/src TypeScript checks"
+
+# 媒体预览依赖 asset 协议：scope 必须恰好覆盖内核下载目录与壳草稿目录，
+# CSP 必须允许 asset 主机，否则图片/语音在 WebView 里加载失败。
+TAURI_CONF="$ROOT/src-tauri/tauri.conf.json"
+[[ -f "$TAURI_CONF" ]] || fail "missing $TAURI_CONF"
+python3 -I - "$TAURI_CONF" <<'PY'
+import json
+import sys
+
+security = json.load(open(sys.argv[1], encoding="utf-8")).get("app", {}).get("security", {})
+asset = security.get("assetProtocol") or {}
+if asset.get("enable") is not True:
+    print("FAIL: app.security.assetProtocol.enable must be true", file=sys.stderr)
+    sys.exit(1)
+scope = asset.get("scope") or []
+expected = {"$APPLOCALDATA/media-tmp/**"}
+if len(scope) != 1 or set(scope) != expected:
+    print(
+        "FAIL: assetProtocol scope must be exactly "
+        f"{sorted(expected)}, found {scope}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+directives = {}
+for part in (security.get("csp") or "").split(";"):
+    tokens = part.strip().split()
+    if tokens:
+        directives[tokens[0]] = set(tokens[1:])
+for directive in ("img-src", "media-src"):
+    if "http://asset.localhost" not in directives.get(directive, set()):
+        print(
+            f"FAIL: CSP {directive} must allow http://asset.localhost",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+print("OK: asset protocol scope and CSP wired for media")
+PY
+ok "asset protocol scope and CSP for media"
 
 if [[ "$STATIC" -eq 1 ]]; then
   ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"

@@ -3,6 +3,7 @@
 
 use jni::objects::{JString, JValue};
 use jni::JNIEnv;
+use std::path::PathBuf;
 
 use keel_contracts::error::CommandError;
 use keel_platform::PlatformError;
@@ -131,4 +132,24 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
         None,
     )?;
     parse_cleanup(&raw)
+}
+
+/// Kotlin `Context.getDataDir()` — the package data root the kernel creates
+/// `media-tmp` under; never the literal `files`.
+pub fn data_dir() -> Result<PathBuf, PlatformError> {
+    with_env(|env, context| {
+        let file = env
+            .call_method(&context, "getDataDir", "()Ljava/io/File;", &[])
+            .and_then(|value| value.l())
+            .map_err(|_| jni_failure())?;
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .and_then(|value| value.l())
+            .map_err(|_| jni_failure())?;
+        let path: String = env
+            .get_string(&JString::from(path))
+            .map_err(|_| jni_failure())?
+            .into();
+        Ok(PathBuf::from(path))
+    })
 }

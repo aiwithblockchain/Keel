@@ -5,9 +5,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { CoreProvider, KeelApp, PlatformProvider } from "@keel/ui";
+import { CoreProvider, KeelApp, MediaProvider, PlatformProvider } from "@keel/ui";
 
 import { createAndroidCoreClient } from "./core";
+import { createAndroidMedia } from "./media";
 import { createAndroidPlatform } from "./platform";
 
 const container = document.getElementById("app");
@@ -15,12 +16,16 @@ if (!container) {
   throw new Error("missing #app");
 }
 
+const media = createAndroidMedia();
+
 createRoot(container).render(
   <StrictMode>
     <PlatformProvider adapter={createAndroidPlatform()}>
-      <CoreProvider client={createAndroidCoreClient()}>
-        <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
-      </CoreProvider>
+      <MediaProvider adapter={media}>
+        <CoreProvider client={createAndroidCoreClient()}>
+          <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
+        </CoreProvider>
+      </MediaProvider>
     </PlatformProvider>
   </StrictMode>,
 );

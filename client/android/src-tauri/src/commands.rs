@@ -1,5 +1,9 @@
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::media::{
+    MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
+};
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
@@ -170,6 +174,42 @@ pub async fn media_cleanup_temp() -> Result<u32, CommandError> {
     tauri::async_runtime::spawn_blocking(crate::media::cleanup_temp)
         .await
         .map_err(|_| crate::error::internal())?
+}
+
+/// Encrypts and uploads one object (main or preview). The plaintext rides as
+/// an opaque handle to a shell temp file; the core seals the content key.
+#[tauri::command]
+pub async fn media_upload(
+    state: State<'_, CoreState>,
+    request: MediaUploadRequest,
+) -> Result<MediaUploadResponse, CommandError> {
+    state.media_upload(request).await
+}
+
+/// Downloads, verifies and decrypts into a core-owned temp file. The response
+/// carries the opaque handle; content keys never reach the WebView.
+#[tauri::command]
+pub async fn media_download(
+    state: State<'_, CoreState>,
+    request: MediaDownloadRequest,
+) -> Result<MediaDownloadResponse, CommandError> {
+    state.media_download(request).await
+}
+
+#[tauri::command]
+pub async fn media_ack(
+    state: State<'_, CoreState>,
+    request: MediaAckRequest,
+) -> Result<MediaAckResponse, CommandError> {
+    state.media_ack(request).await
+}
+
+#[tauri::command]
+pub fn media_cancel(
+    state: State<'_, CoreState>,
+    request: MediaCancelRequest,
+) -> Result<MediaCancelResponse, CommandError> {
+    state.media_cancel(request)
 }
 
 #[tauri::command]

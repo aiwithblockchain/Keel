@@ -151,6 +151,20 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
     }
 }
 
+/// App-private data root (Kotlin `Context.getDataDir()`). The kernel owns
+/// `dataDir/media-tmp`; the shell writes its drafts into the same directory.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn data_dir() -> Result<std::path::PathBuf, CommandError> {
+    #[cfg(target_os = "android")]
+    {
+        android::data_dir().map_err(|_| error::internal())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        stub::unsupported()
+    }
+}
+
 /// Best-effort cleanup for lock/logout/exit paths where an error has nowhere
 /// to go.
 pub fn cleanup_temp_best_effort() {

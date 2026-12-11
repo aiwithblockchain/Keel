@@ -32,12 +32,17 @@ import kotlin.math.roundToInt
  * conversion. Every entry point answers a `\u001f`-separated status string so
  * the Rust side can decode it without a shared serde model.
  *
- * Files live under `filesDir/media-tmp` (app-private) and are exposed to the
- * camera app only through the existing FileProvider. Nothing here uploads or
- * sends; the messaging flow wires in later.
+ * Files live under `dataDir/media-tmp/shell` (app-private). The shared root is
+ * split: the core owns `media-tmp/kernel` and the shell never reads or clears
+ * it; this class only ever touches its own `shell` subtree. The camera app
+ * writes to `filesDir/camera-staging` through FileProvider, and the capture is
+ * moved into `shell` right after it returns. Nothing here uploads or sends;
+ * the messaging flow wires in later.
  */
 object KeelMedia {
     private const val SEP = "\u001f"
+    private const val MEDIA_ROOT = "media-tmp"
+    private const val SHELL_DIR = "shell"
     private const val PICK_TIMEOUT_MS = 180_000L
     private const val PERMISSION_TIMEOUT_S = 120L
     private const val MAX_RECORD_MS = 60_000
@@ -85,8 +90,11 @@ object KeelMedia {
         object TimedOut : LaunchResult()
     }
 
+    // The kernel owns the media root (`<dataDir>/media-tmp`); the shell owns
+    // only its `shell/` subtree so kernel prepare/clear scopes never meet
+    // shell drafts. getDataDir() is the package data root, not filesDir.
     private fun tempDir(context: Context): File =
-        File(context.filesDir, "media-tmp").apply { mkdirs() }
+        File(File(context.getDataDir(), MEDIA_ROOT), SHELL_DIR).apply { mkdirs() }
 
     private fun join(vararg fields: String): String = fields.joinToString(SEP.toString())
 
@@ -140,13 +148,20 @@ object KeelMedia {
         return "ERROR"
     }
 
+    // The camera writes through FileProvider only; `filesDir/camera-staging`
+    // is that mapped placeholder dir. The capture then moves into the shell
+    // subtree of the shared media root, so only this one step stages under
+    // filesDir.
+    private fun cameraStagingDir(context: Context): File =
+        File(context.filesDir, "camera-staging").apply { mkdirs() }
+
     private fun captureImage(context: Context, activity: Activity): String {
         val dir = tempDir(context)
-        val file = File(dir, "capture-${UUID.randomUUID()}.jpg")
+        val staged = File(cameraStagingDir(context), "capture-${UUID.randomUUID()}.jpg")
         val uri = try {
-            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", staged)
         } catch (_: Throwable) {
-            file.delete()
+            staged.delete()
             return "ERROR"
         }
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
@@ -157,25 +172,41 @@ object KeelMedia {
         }
         val outcome = launch(activity, intent)
         if (outcome !is LaunchResult.Settled) {
-            file.delete()
+            staged.delete()
             return "ERROR"
         }
         if (outcome.outcome.resultCode != Activity.RESULT_OK) {
-            file.delete()
+            staged.delete()
             return "CANCEL"
         }
-        if (file.length() > 0L) {
-            val format = sniff(file)
+        if (staged.length() > 0L) {
+            val format = sniff(staged)
             if (format == null) {
-                file.delete()
+                staged.delete()
                 return "FORMAT"
             }
-            val renamed = if (file.extension == format.extension) file else rename(file, format)
-            return describeImage(renamed, format.mime)
+            val moved = File(dir, "capture-${UUID.randomUUID()}.${format.extension}")
+            if (!staged.renameTo(moved)) {
+                // A cross-volume rename falls back to a byte copy.
+                val copied = try {
+                    staged.inputStream().use { input ->
+                        moved.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                staged.delete()
+                if (!copied) {
+                    moved.delete()
+                    return "ERROR"
+                }
+            }
+            return describeImage(moved, format.mime)
         }
         // A camera app ignored EXTRA_OUTPUT and returned a thumbnail instead.
         val thumb = outcome.outcome.data?.extras?.get("data") as? Bitmap
-        file.delete()
+        staged.delete()
         if (thumb == null) return "ERROR"
         val saved = File(dir, "capture-${UUID.randomUUID()}.jpg")
         val written = FileOutputStream(saved).use { out ->
@@ -607,6 +638,17 @@ object KeelMedia {
     fun cleanupStale(context: Context) {
         try {
             mediaCleanup(context)
+        } catch (_: Throwable) {
+        }
+        // Drafts written by builds before the temp dir moved to the kernel
+        // root would otherwise linger forever.
+        try {
+            File(context.filesDir, "media-tmp").listFiles()?.forEach { it.delete() }
+        } catch (_: Throwable) {
+        }
+        // A process killed mid-camera leaves the staging file behind.
+        try {
+            cameraStagingDir(context).listFiles()?.forEach { it.delete() }
         } catch (_: Throwable) {
         }
     }

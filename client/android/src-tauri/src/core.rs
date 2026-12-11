@@ -9,8 +9,14 @@ use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
-    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
+    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+};
+use keel_contracts::media::{
+    MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaPlaintextSource, MediaUploadRequest,
+    MediaUploadResponse,
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
@@ -56,6 +62,12 @@ pub use keel_platform::{DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS};
 
 const KEYSTORE_FILE: &str = "keystore.v1";
 const MESSAGES_DB_FILE: &str = "messages.db";
+/// Shared media root under the app data dir. Single point for the shell's
+/// base path: `media-tmp/shell`. The kernel owns the root's files; the shell
+/// owns only the `shell` subtree. Must stay in sync with KeelMedia.kt
+/// (`MEDIA_ROOT`/`SHELL_DIR`), which check-android.sh asserts.
+const MEDIA_ROOT_DIR: &str = "media-tmp";
+const MEDIA_SHELL_DIR: &str = "shell";
 
 /// Debug build default for `KEEL_MESSAGING_BASE_URL`; real devices reach it
 /// through `adb reverse`. Shared with the tests that pin the kernel rules.
@@ -259,6 +271,12 @@ impl MessagingEventSink for TauriMessagingSink {
             MessagingEvent::ReceiptUpdated(payload) => app.emit(RECEIPT_UPDATED_EVENT, payload),
             MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
             MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
+            MessagingEvent::MediaUploadProgress(payload) => {
+                app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
+            }
+            MessagingEvent::MediaDownloadProgress(payload) => {
+                app.emit(MEDIA_DOWNLOAD_PROGRESS_EVENT, payload)
+            }
             // `MessagingEvent` is non-exhaustive; unknown variants carry no
             // contract event and are dropped rather than guessed.
             _ => Ok(()),
@@ -520,6 +538,107 @@ impl CoreState {
     ) -> Result<MessageSendResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.message_send(request).await
+    }
+
+    /// Fails closed after a media command that finished while the vault
+    /// locked: wipe the shell's drafts again and report VAULT_LOCKED. The
+    /// kernel temp dir (downloads, ciphertext copies) is cleared by the
+    /// kernel's own lock hook.
+    fn guard_unlocked<T>(
+        &self,
+        result: Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        if self.vault_unlocked() {
+            result
+        } else {
+            crate::media::cleanup_temp_best_effort();
+            Err(CommandError::new(ErrorCode::VaultLocked))
+        }
+    }
+
+    /// The shell's draft dir, matching Kotlin: `getDataDir()/media-tmp/shell`.
+    /// The core owns the shared root and keeps `media-tmp/kernel` to itself;
+    /// the shell never touches that subtree.
+    fn shell_media_dir(&self) -> Result<PathBuf, CommandError> {
+        #[cfg(target_os = "android")]
+        {
+            crate::media::data_dir()
+                .map(|dir| dir.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.inner
+                .data_dir
+                .as_ref()
+                .map(|dir| dir.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR))
+                .map_err(|_| error::internal())
+        }
+    }
+
+    /// A plaintext upload source must be a file the shell itself staged under
+    /// the app-private media temp dir; the kernel only ever sees the handle.
+    /// The handle is never created here — only its directory is ensured.
+    fn check_media_handle(
+        &self,
+        source: &MediaPlaintextSource,
+    ) -> Result<(), CommandError> {
+        let MediaPlaintextSource::Handle { handle, .. } = source else {
+            return Ok(());
+        };
+        let dir = self.shell_media_dir()?;
+        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
+        let base = std::fs::canonicalize(&dir).map_err(|_| error::internal())?;
+        let path = std::fs::canonicalize(handle).map_err(|_| error::invalid_input())?;
+        // `Path::starts_with` compares whole components, so a sibling such as
+        // `media-tmp-other` cannot pass.
+        if path != base && path.starts_with(&base) {
+            Ok(())
+        } else {
+            Err(error::invalid_input())
+        }
+    }
+
+    pub async fn media_upload(
+        &self,
+        request: MediaUploadRequest,
+    ) -> Result<MediaUploadResponse, CommandError> {
+        let result = async {
+            // Build the service first: it creates the kernel media dirs, so a
+            // first command cannot be rejected for a missing base directory.
+            let service = self.inner.messaging()?;
+            self.check_media_handle(&request.plaintext)?;
+            service.media_upload(request).await
+        }
+        .await;
+        self.guard_unlocked(result)
+    }
+
+    pub async fn media_download(
+        &self,
+        request: MediaDownloadRequest,
+    ) -> Result<MediaDownloadResponse, CommandError> {
+        let result = async {
+            let service = self.inner.messaging()?;
+            service.media_download(request).await
+        }
+        .await;
+        self.guard_unlocked(result)
+    }
+
+    pub async fn media_ack(
+        &self,
+        request: MediaAckRequest,
+    ) -> Result<MediaAckResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.media_ack(request).await
+    }
+
+    pub fn media_cancel(
+        &self,
+        request: MediaCancelRequest,
+    ) -> Result<MediaCancelResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.media_cancel(request)
     }
 
     pub async fn message_retry(
