@@ -69,6 +69,7 @@
 | S4 | 已完成 2026-12-11（共享 UI 已同步并在模拟器验收） | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
 | S5 | 已完成 2026-12-11（双端复验三项全过） | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | — | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
+| S6.5 | 待排（2026-12-11 立项） | 消息前向兼容·未知类型展示 | iOS PM（契约/内核）+ Android PM（共享 UI） | `crates/keel-contracts`、`crates/keel-session`、`packages/ui` | 旧客户端收到新内层类型时显示「请升级」而非空气泡；见下文「消息前向兼容」 | 0.5–1 天 |
 
 **并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a → S1（已完成）→ S0b（已完成）→ S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S1 已按 S0a 落地（`server/`，WS 仅握手桩），S1b 已补全 WS 帧协议与回执账本（2026-12-10 完成）；S0b 已于 2026-12-09 冻结帧协议与 IPC 事件，S2 已完成（2026-12-10），进入 S3（S3 依赖 `keel-session` 与共享 UI，按顺序推进）。S0b 是 **S2/S3 的前置**。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
 
@@ -174,7 +175,25 @@
   - **请求页超长预览**：未做 line-clamp，超长首条会撑高请求卡，行数上限待设计定。
   - **源码守卫盲点**：共享 UI 的「列表不渲染 preview」源码守卫是启发式，解构式读取不会被捕获；后续可改为字段级封装或删除列表侧字段访问。
 
-## 部署接入决策（2026-12-10）
+## 消息前向兼容：未知类型展示（S6.5，2026-12-11 立项）
+
+**背景**：新增消息类型后，未升级的客户端会收到它。2026-12-11 用户要求把「未知类型的消息展示 + 请升级客户端」固化为设计并排期。
+
+**现状**（核实于 2026-12-11）：
+- 外层信封 `kind` 服务端只接受 1（文字）/2（媒体）；新增外层类型要求服务端先升级，否则 400。滚动升级约束：**外层 kind 只能先服务端后客户端**。
+- 内层（加密）类型由 `keel-core envelope::parse_inner` 解析，未知内层 kind 落到 `InnerPayload::Unsupported(kind)`（不报错）；`keel-session` 会正常落库、ack 语义不变，但 DTO 只有 `Text`/`Media` 两值，UI 对未知类型渲染为**空文本气泡**，无任何提示。
+- 无预留的 unknown 状态位、文案或 UI 分支。
+
+**设计**：
+1. 契约（`crates/keel-contracts` + TS）：`MessageKind` 增加 `Unknown` 变体（携带原始内层 kind 数值，仅客户端使用，不经服务端）；旧 DTO 字段不变，新增值为前向兼容。
+2. 内核（`keel-session`）：`open_row_inner`/list 组装时把 `Unsupported(kind)` 映射为 `MessageKind::Unknown(kind)`；保留原始信封与行，不解析内容、不触发下载；ack/过期语义与文字一致；升级后同一行按新解析逻辑重新展示（无需重新下载）。
+3. 共享 UI（`packages/ui`）：`Unknown` 渲染为一条灰色系统行，本地化文案：en `This message was sent by a newer version of Keel. Update the app to view it.` / zh-Hans `此消息来自更新版本的 Keel，请升级后查看。`；不可点、不显示发送状态以外的操作；会话列表 `lastPreview` 用同一文案的短形式（或沿用既有折叠规则）。
+4. 服务端：不需要改动；未来外层新 kind 的兼容属于服务端先行升级的独立决策，不在本项。
+
+**排期**：排在正在进行的 UI 批次（发送方回放 + WebView 关闭缩放 + networkGate 重试，批次 3）**之后**、媒体跨端互通轮之前；不打断当前 S6 媒体验收与消息可靠性修复。估 0.5–1 天（契约 + 内核映射 + UI + 测试）。
+**验收**：构造 `Unsupported(99)` 内层消息 → 双端显示升级文案（en/zh-Hans 各一）、不崩溃、不下载、不误报失败；按 id 幂等重放后不重复；升级解析后同一行可正常展示（以解析映射单测覆盖）。
+
+
 
 > 本次只决策接入路径，尚未部署；具体部署方案由 Cloudflare PM 另出。
 
