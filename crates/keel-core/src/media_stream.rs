@@ -116,6 +116,13 @@ fn cipher_for(key: &[u8; KEY_BYTES]) -> Result<XChaCha20Poly1305, MediaStreamErr
     XChaCha20Poly1305::new_from_slice(key).map_err(|_| MediaStreamError::Crypto)
 }
 
+/// SHA-256 of a ciphertext buffer, as stored in the inner payload's `sha`.
+pub fn ciphertext_sha256(ciphertext: &[u8]) -> [u8; 32] {
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&Sha256::digest(ciphertext));
+    digest
+}
+
 /// Encrypts plaintext into a header plus chunked ciphertext. `progress`
 /// receives (plaintext bytes processed, total plaintext bytes).
 pub fn encrypt(

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE messages (
@@ -84,10 +84,45 @@ CREATE TABLE IF NOT EXISTS media_objects (
     direction INTEGER NOT NULL,
     accepted_at INTEGER,
     expires_at INTEGER,
+    acked_at INTEGER,
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS media_objects_attachment ON media_objects(peer, attachment_id, variant);
 CREATE INDEX IF NOT EXISTS media_objects_message ON media_objects(message_id);
+"#;
+
+/// The v2 shape without `acked_at`, used to test the 2→3 migration.
+#[cfg(test)]
+const MEDIA_SCHEMA_V2: &str = r#"
+CREATE TABLE media_objects (
+    upload_id TEXT PRIMARY KEY NOT NULL,
+    media_id TEXT UNIQUE,
+    message_id TEXT NOT NULL DEFAULT '',
+    peer TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    plaintext_size INTEGER NOT NULL,
+    duration_ms INTEGER,
+    width INTEGER,
+    height INTEGER,
+    key_sealed BLOB NOT NULL,
+    key_nonce BLOB NOT NULL,
+    header BLOB NOT NULL,
+    ciphertext BLOB,
+    ciphertext_sha256 TEXT,
+    ciphertext_size INTEGER NOT NULL,
+    plaintext_sha256 TEXT,
+    chunk_bytes INTEGER NOT NULL,
+    chunks INTEGER NOT NULL,
+    direction INTEGER NOT NULL,
+    accepted_at INTEGER,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX media_objects_attachment ON media_objects(peer, attachment_id, variant);
+CREATE INDEX media_objects_message ON media_objects(message_id);
 "#;
 
 #[derive(Debug)]
@@ -318,6 +353,18 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .map_err(DbError::Sqlite)?;
             transaction.commit().map_err(DbError::Sqlite)?;
         }
+        2 => {
+            // v3 adds the local ack marker; inbound rows keep their persisted
+            // ciphertext and simply start with `acked_at` NULL.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            transaction
+                .execute_batch("ALTER TABLE media_objects ADD COLUMN acked_at INTEGER")
+                .map_err(DbError::Sqlite)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
         SCHEMA_VERSION => {}
         other => return Err(DbError::UnsupportedSchema(other)),
     }
@@ -490,6 +537,49 @@ mod tests {
                 |row| row.get(0),
             )?;
             assert_eq!(media, 1);
+            Ok(())
+        })
+        .expect("checks");
+    }
+
+    #[test]
+    fn upgrades_a_v2_library_and_keeps_inbound_rows() {
+        let dir = TestDir::new("v2-upgrade");
+        let path = dir.path().join("messages.db");
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection.execute_batch(SCHEMA).expect("v1 schema");
+            connection
+                .execute_batch(MEDIA_SCHEMA_V2)
+                .expect("v2 media schema");
+            connection
+                .execute(
+                    "INSERT INTO media_objects \
+                     (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+                      plaintext_size, key_sealed, key_nonce, header, ciphertext_size, chunk_bytes, \
+                      chunks, direction, created_at) \
+                     VALUES ('legacy', 'media-old', 'm1', 'keel1peer', 'att-1', 'media', 'image', \
+                      'image/jpeg', 3, x'00', x'00', x'00', 43, 1048576, 1, 1, 1)",
+                    [],
+                )
+                .expect("legacy row");
+            connection
+                .pragma_update(None, "user_version", 2u32)
+                .expect("version");
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            let (acked_at, ciphertext): (Option<i64>, Option<Vec<u8>>) = connection.query_row(
+                "SELECT acked_at, ciphertext FROM media_objects WHERE upload_id = 'legacy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(acked_at, None);
+            assert_eq!(ciphertext, None);
             Ok(())
         })
         .expect("checks");

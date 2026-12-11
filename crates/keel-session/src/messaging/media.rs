@@ -63,7 +63,7 @@ struct AckAccepted {
 const MEDIA_COLUMNS: &str = "upload_id, media_id, message_id, peer, attachment_id, variant, kind, \
      mime, plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, ciphertext, \
      ciphertext_sha256, ciphertext_size, plaintext_sha256, chunk_bytes, chunks, direction, \
-     accepted_at, expires_at, created_at";
+     accepted_at, expires_at, acked_at, created_at";
 
 pub(crate) struct StoredMedia {
     #[allow(dead_code)]
@@ -92,6 +92,9 @@ pub(crate) struct StoredMedia {
     pub direction: i64,
     pub accepted_at: Option<u64>,
     pub expires_at: Option<u64>,
+    /// Set once the server acknowledged the inbound object; the persisted
+    /// ciphertext stays for offline history.
+    pub acked_at: Option<u64>,
     #[allow(dead_code)]
     pub created_at: u64,
 }
@@ -137,7 +140,10 @@ impl StoredMedia {
             expires_at: row
                 .get::<_, Option<i64>>(23)?
                 .and_then(|value| u64::try_from(value).ok()),
-            created_at: unsigned(24)?,
+            acked_at: row
+                .get::<_, Option<i64>>(24)?
+                .and_then(|value| u64::try_from(value).ok()),
+            created_at: unsigned(25)?,
         })
     }
 }
@@ -865,7 +871,6 @@ impl MessagingService {
         request: &MediaDownloadRequest,
         flag: &AtomicBool,
     ) -> Result<MediaDownloadResponse, CommandError> {
-        self.require_network()?;
         validate_id(&request.media_id)?;
         if !request
             .media_id
@@ -880,41 +885,60 @@ impl MessagingService {
             .ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
         let key = self.lsk_open(&stored.key_nonce, &stored.key_sealed)?;
         let key: [u8; 32] = key.as_slice().try_into().map_err(|_| internal_error())?;
-
-        let sign_bytes = self
-            .authorized_json(
-                HttpMethod::Post,
-                &format!("/v1/media/{}/sign", request.media_id),
-                None,
-            )
-            .await?;
-        let url: DownloadUrl = http::decode_json(&sign_bytes).map_err(CommandError::from)?;
-        let secure = url.url.starts_with("https://")
-            || (cfg!(debug_assertions) && url.url.starts_with("http://127.0.0.1"));
-        if !secure {
-            return Err(internal_error());
-        }
-        let ciphertext = http::request_raw(
-            self.transport().as_ref(),
-            HttpMethod::Get,
-            url.url,
-            None,
-            None,
-            Vec::new(),
-            None,
-        )
-        .await
-        .map_err(CommandError::from)?;
-        self.require_network()?;
-        if Self::task_cancelled(flag) {
-            return Err(cancelled_error());
-        }
-
         let expected_sha = stored
             .plaintext_sha256
             .as_deref()
             .and_then(hex_decode)
             .and_then(|bytes| bytes.try_into().ok());
+
+        let (ciphertext, fetched) = if let Some(ciphertext) = stored.ciphertext.clone() {
+            // Persisted copy: materialize locally. Offline history must not
+            // depend on the network or on the server object still existing.
+            (ciphertext, false)
+        } else if stored.acked_at.is_some() {
+            // Acknowledged and no local copy: the server object is gone.
+            return Err(CommandError::new(ErrorCode::MediaExpired));
+        } else {
+            self.require_network()?;
+            let sign_bytes = self
+                .authorized_json(
+                    HttpMethod::Post,
+                    &format!("/v1/media/{}/sign", request.media_id),
+                    None,
+                )
+                .await?;
+            let url: DownloadUrl = http::decode_json(&sign_bytes).map_err(CommandError::from)?;
+            let secure = url.url.starts_with("https://")
+                || (cfg!(debug_assertions) && url.url.starts_with("http://127.0.0.1"));
+            if !secure {
+                return Err(internal_error());
+            }
+            let ciphertext = http::request_raw(
+                self.transport().as_ref(),
+                HttpMethod::Get,
+                url.url,
+                None,
+                None,
+                Vec::new(),
+                None,
+            )
+            .await
+            .map_err(CommandError::from)?;
+            self.require_network()?;
+            if Self::task_cancelled(flag) {
+                return Err(cancelled_error());
+            }
+            // GET provides no hash for the body; the length from the inner
+            // payload plus the AEAD tag are the integrity checks.
+            if ciphertext.len() as u64 != stored.ciphertext_size {
+                return Err(internal_error());
+            }
+            (ciphertext, true)
+        };
+        if Self::task_cancelled(flag) {
+            return Err(cancelled_error());
+        }
+
         let plaintext = media_stream::decrypt(
             &key,
             &stored.header,
@@ -931,6 +955,16 @@ impl MessagingService {
         if Self::task_cancelled(flag) {
             return Err(cancelled_error());
         }
+        // Persist only after length and AEAD checks accepted the bytes; a bad
+        // or truncated body never lands in the library. The shell acks only a
+        // successful download, so the object survives a persistence failure.
+        let ciphertext_sha256 = if fetched {
+            let sha = hex_lower(&media_stream::ciphertext_sha256(&ciphertext));
+            self.persist_downloaded_ciphertext(&request.media_id, &ciphertext, &sha)?;
+            sha
+        } else {
+            stored.ciphertext_sha256.clone().unwrap_or_default()
+        };
 
         let handle = self.write_temp_media(&stored, &plaintext)?;
         let plaintext_size = plaintext.len() as u64;
@@ -948,10 +982,34 @@ impl MessagingService {
             },
             payload: MediaPayload::Handle { handle },
             ciphertext_size: stored.ciphertext_size,
-            ciphertext_sha256: stored.ciphertext_sha256.clone().unwrap_or_default(),
+            ciphertext_sha256,
             plaintext_sha256: stored.plaintext_sha256.clone(),
             expires_at: stored.expires_at.unwrap_or(0),
         })
+    }
+
+    /// Stores the fetched ciphertext so history survives lock, restart, and
+    /// the server dropping the acked object. Fails closed on any DB error.
+    fn persist_downloaded_ciphertext(
+        &self,
+        media_id: &str,
+        ciphertext: &[u8],
+        sha: &str,
+    ) -> Result<(), CommandError> {
+        let changed = self
+            .db
+            .with_connection(|connection| {
+                Ok(connection.execute(
+                    "UPDATE media_objects SET ciphertext = ?2, ciphertext_sha256 = ?3 \
+                     WHERE media_id = ?1 AND direction = ?4 AND ciphertext IS NULL",
+                    rusqlite::params![media_id, ciphertext, sha, rows::DIRECTION_IN],
+                )?)
+            })
+            .map_err(CommandError::from)?;
+        if changed != 1 {
+            return Err(internal_error());
+        }
+        Ok(())
     }
 
     fn write_temp_media(
@@ -998,18 +1056,41 @@ impl MessagingService {
         if stored.direction != rows::DIRECTION_IN {
             return Err(invalid());
         }
+        if let Some(acked_at) = stored.acked_at {
+            return Ok(MediaAckResponse {
+                media_id,
+                acked_at: Some(acked_at),
+                already_acked: true,
+            });
+        }
+        if stored.ciphertext.is_none() {
+            // Ack means "the receiver persisted it". Without a local copy the
+            // server would delete the only remaining one.
+            return Err(invalid());
+        }
         self.require_network()?;
         let body = serde_json::json!({ "ids": [media_id] });
         let bytes = self
             .authorized_json(HttpMethod::Post, "/v1/media/ack", Some(&body))
             .await?;
         let _accepted: AckAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
-        self.db
+        let now = self.clock.now_ms();
+        let changed = self
+            .db
             .with_connection(|connection| {
-                connection.execute("DELETE FROM media_objects WHERE media_id = ?1", [&media_id])?;
-                Ok(())
+                Ok(connection.execute(
+                    "UPDATE media_objects SET acked_at = ?2 \
+                     WHERE media_id = ?1 AND acked_at IS NULL",
+                    rusqlite::params![&media_id, i64::try_from(now).unwrap_or(i64::MAX)],
+                )?)
             })
             .map_err(CommandError::from)?;
+        if changed != 1 {
+            // The row vanished underneath us (e.g. a concurrent logout); never
+            // report a success that no local row records.
+            return Err(CommandError::new(ErrorCode::NotFound));
+        }
+        // Drop only the decrypted view cache; the persisted ciphertext stays.
         if let Some(path) = self
             .media_handles
             .lock()
@@ -1020,7 +1101,7 @@ impl MessagingService {
         }
         Ok(MediaAckResponse {
             media_id,
-            acked_at: None,
+            acked_at: Some(now),
             already_acked: false,
         })
     }

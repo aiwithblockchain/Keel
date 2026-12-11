@@ -225,6 +225,52 @@ fn wire_envelope(request: &HttpRequest) -> envelope::Envelope {
     envelope::decode(&wire).expect("decode")
 }
 
+/// Builds a peer→self inbound media envelope for `media-in` and returns its
+/// sealed bytes plus the ciphertext the download endpoint serves.
+fn inbound_media_object(harness: &Harness) -> (Vec<u8>, Vec<u8>) {
+    inbound_media_object_for(harness, "media-in", 0x77)
+}
+
+fn inbound_media_object_for(harness: &Harness, media_id: &str, tag: u8) -> (Vec<u8>, Vec<u8>) {
+    let (peer_key, peer_address) = peer();
+    let key = [0x44u8; 32];
+    let sealed = keel_core::media_stream::encrypt(&key, &[9u8; 5], |_, _| {}).expect("encrypt");
+    let attachment = keel_core::envelope::InnerAttachment {
+        attachment_id: format!("att-{tag:02x}"),
+        variant: 0,
+        media_id: media_id.into(),
+        content_key: key,
+        header: sealed.header.to_vec(),
+        ciphertext_size: sealed.ciphertext.len() as u64,
+        plaintext_sha256: Some(sealed.plaintext_sha256),
+        mime: "image/jpeg".into(),
+        width: None,
+        height: None,
+        duration_ms: None,
+        chunk_bytes: sealed.chunk_bytes,
+        chunks: sealed.chunks,
+    };
+    let inner = envelope::media_inner(
+        envelope::INNER_IMAGE,
+        None,
+        std::slice::from_ref(&attachment),
+    );
+    let own_key = harness.vault.comm_public_key().expect("own key");
+    let sealed_envelope = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own_address(harness),
+        &own_key,
+        [tag; 16],
+        1_000,
+        envelope::KIND_MEDIA,
+        &inner,
+    )
+    .expect("seal");
+    let ciphertext = sealed.ciphertext.to_vec();
+    (envelope::encode(&sealed_envelope), ciphertext)
+}
+
 #[tokio::test]
 async fn sending_encrypts_the_wire_and_keeps_a_retryable_encrypted_copy() {
     let harness = harness("send", true);
@@ -1843,6 +1889,340 @@ async fn media_download_decrypts_into_a_protected_handle() {
         MessagingEvent::MediaDownloadProgress(payload)
             if payload.phase == keel_contracts::media::MediaTaskPhase::Completed
     )));
+}
+
+fn inbound_download_request(task_id: &str) -> MediaDownloadRequest {
+    MediaDownloadRequest {
+        task_id: task_id.into(),
+        media_id: "media-in".into(),
+    }
+}
+
+fn serve_inbound_download(harness: &Harness, ciphertext: Vec<u8>) {
+    harness.mock.push(
+        200,
+        json!({"url": "https://cdn.test/c", "expiresAt": FAR_FUTURE})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(200, ciphertext);
+}
+
+#[tokio::test]
+async fn persisted_download_survives_restart_without_network() {
+    let harness = harness("media-persist", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+    serve_inbound_download(&harness, ciphertext);
+
+    let first = harness
+        .service
+        .media_download(inbound_download_request("task-a"))
+        .await
+        .expect("download");
+    let keel_contracts::media::MediaPayload::Handle { handle } = &first.payload else {
+        panic!("expected a handle");
+    };
+    assert_eq!(std::fs::read(handle).expect("plaintext"), vec![9u8; 5]);
+
+    let persisted: Option<Vec<u8>> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("query");
+    assert!(persisted.is_some(), "the ciphertext must be persisted");
+
+    // Simulates lock + restart: a fresh service clears the temp view cache
+    // and reopens the same library.
+    let restarted = MessagingService::with_transport(
+        Arc::clone(&harness.vault),
+        harness._dir.path().join("messages.db"),
+        "https://api.test",
+        Arc::clone(&harness.mock) as Arc<dyn HttpTransport>,
+    )
+    .expect("restart");
+    assert!(!std::path::Path::new(handle).exists());
+
+    let before = harness.mock.requests().len();
+    let second = restarted
+        .media_download(inbound_download_request("task-b"))
+        .await
+        .expect("offline download");
+    let keel_contracts::media::MediaPayload::Handle { handle } = &second.payload else {
+        panic!("expected a handle");
+    };
+    assert_eq!(std::fs::read(handle).expect("plaintext"), vec![9u8; 5]);
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "the persisted copy needs no network"
+    );
+}
+
+#[tokio::test]
+async fn download_fails_closed_when_persistence_fails() {
+    let harness = harness("media-persist-fail", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+    serve_inbound_download(&harness, ciphertext);
+
+    // Reads keep working while every write fails: the only failure left is
+    // persisting the fetched ciphertext.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute_batch("PRAGMA query_only = ON")?;
+            Ok(())
+        })
+        .expect("query_only");
+
+    let error = harness
+        .service
+        .media_download(inbound_download_request("task-f"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(
+        !harness
+            .mock
+            .requests()
+            .iter()
+            .any(|request| request.url.ends_with("/v1/media/ack")),
+        "a failed download never acks"
+    );
+
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute_batch("PRAGMA query_only = OFF")?;
+            let persisted: Option<Vec<u8>> = connection.query_row(
+                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert!(persisted.is_none(), "nothing was persisted");
+            Ok(())
+        })
+        .expect("checks");
+}
+
+#[tokio::test]
+async fn ack_requires_persistence_and_keeps_the_local_copy() {
+    let harness = harness("media-ack", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+
+    // Ack before the receiver has a persistent copy is refused locally.
+    let error = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(inbound_download_request("task-c"))
+        .await
+        .expect("download");
+
+    harness
+        .mock
+        .push(200, json!({"acked": ["media-in"]}).to_string().into_bytes());
+    let acked = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("ack");
+    assert!(!acked.already_acked);
+    assert!(acked.acked_at.is_some());
+
+    let (ciphertext_now, acked_at): (Option<Vec<u8>>, Option<i64>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext, acked_at FROM media_objects WHERE media_id = 'media-in'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("query");
+    assert!(ciphertext_now.is_some(), "ack keeps the persisted copy");
+    let acked_at = acked_at.expect("acked_at");
+
+    let before = harness.mock.requests().len();
+    let repeated = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("repeat ack");
+    assert!(repeated.already_acked);
+    assert_eq!(repeated.acked_at, Some(acked_at as u64));
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "a repeated ack is local"
+    );
+
+    // A lost local copy after ack cannot be re-fetched: the server object is
+    // gone by contract.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE media_objects SET ciphertext = NULL, ciphertext_sha256 = NULL \
+                 WHERE media_id = 'media-in'",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("lose copy");
+    let error = harness
+        .service
+        .media_download(inbound_download_request("task-d"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MediaExpired);
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "an acked object never goes back to the server"
+    );
+}
+
+#[tokio::test]
+async fn logout_keeps_undownloaded_media_and_drops_persisted_copies() {
+    let harness = harness("media-logout", true);
+    login(&harness).await;
+    let (downloaded_envelope, ciphertext) = inbound_media_object(&harness);
+    let (kept_envelope, kept_ciphertext) = inbound_media_object_for(&harness, "media-keep", 0x78);
+    harness
+        .service
+        .apply_inbound(&downloaded_envelope, 5)
+        .expect("inbound");
+    harness
+        .service
+        .apply_inbound(&kept_envelope, 6)
+        .expect("inbound");
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(inbound_download_request("task-l"))
+        .await
+        .expect("download");
+
+    harness.service.session_logout().expect("logout");
+    let (persisted, kept): (i64, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok((
+                connection.query_row(
+                    "SELECT count(*) FROM media_objects WHERE media_id = 'media-in'",
+                    [],
+                    |row| row.get(0),
+                )?,
+                connection.query_row(
+                    "SELECT count(*) FROM media_objects WHERE media_id = 'media-keep'",
+                    [],
+                    |row| row.get(0),
+                )?,
+            ))
+        })
+        .expect("count");
+    assert_eq!(persisted, 0, "persisted copies go with the session");
+    assert_eq!(kept, 1, "undownloaded metadata rows stay");
+
+    let error = harness
+        .service
+        .media_download(inbound_download_request("task-m"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    // Logging back in still allows the undownloaded object to be fetched.
+    login(&harness).await;
+    serve_inbound_download(&harness, kept_ciphertext);
+    let downloaded = harness
+        .service
+        .media_download(MediaDownloadRequest {
+            task_id: "task-n".into(),
+            media_id: "media-keep".into(),
+        })
+        .await
+        .expect("download after relogin");
+    let keel_contracts::media::MediaPayload::Handle { handle } = &downloaded.payload else {
+        panic!("expected a handle");
+    };
+    assert_eq!(std::fs::read(handle).expect("plaintext"), vec![9u8; 5]);
+}
+
+#[tokio::test]
+async fn truncated_ciphertext_is_not_persisted_and_can_be_retried() {
+    let harness = harness("media-truncated", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+
+    let truncated = ciphertext[..ciphertext.len() - 5].to_vec();
+    serve_inbound_download(&harness, truncated);
+    let error = harness
+        .service
+        .media_download(inbound_download_request("task-t1"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    let persisted: Option<Vec<u8>> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("query");
+    assert!(persisted.is_none(), "a bad body never lands in the library");
+
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(inbound_download_request("task-t2"))
+        .await
+        .expect("retry");
+    let persisted: Option<Vec<u8>> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("query");
+    assert!(persisted.is_some());
 }
 
 #[tokio::test]

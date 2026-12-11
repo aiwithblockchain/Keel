@@ -1,7 +1,7 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
 > 状态：**已冻结并已进契约（2026-12-07）**。命令、DTO 与 2 个进度事件已落在 `crates/keel-contracts` 与 `packages/contracts`；core 与服务端未实现，文档冻结不等于已实现。
-> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。同日对齐 §2.4：`media-tmp/` 拆为内核独占的 `kernel/` 与壳草稿 `shell/` 两个子树，上传明文 handle 由壳在 `shell/` 产生。
+> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。同日对齐 §2.4：`media-tmp/` 拆为内核独占的 `kernel/` 与壳草稿 `shell/` 两个子树，上传明文 handle 由壳在 `shell/` 产生。同日定稿接收侧持久化：下载成功即把密文落本地库，锁屏只清查看缓存，ack 语义改为「已被接收方持久保存」。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
@@ -163,17 +163,17 @@ type MediaPayload =
 
 语义：
 
-- 服务端只返回密文；core 负责校验密文大小与 `ciphertextSha256`、解密、校验 `plaintextSha256`（若内层 `sha` 提供），再返回明文。
+- 服务端只返回密文；core 先校验密文长度（与内层 `sz` 一致），再由 AEAD 解密验证完整性（GET 不提供密文哈希），最后校验 `plaintextSha256`（若内层 `sha` 提供），再返回明文。
 - **大文件只返回 handle**：不建议把 10 MB 明文经 Tauri IPC 塞进 JS 堆；`bytes` 仅用于小文件（建议 ≤256 KiB），JS 堆不可清零，用完即弃。handle 的路径、生命周期、壳读取方式与清理责任见 §2.4。
 - `meta` 来自加密的媒体头/内层 payload，服务端不可见；内层 `t` 区分 image/voice。
-- `media_download` 只读、幂等；同一 `mediaId` 可重复下载直到 ack 或 TTL 过期。
+- `media_download` 只读、幂等；有本地持久副本时直接物化、不联网；无副本时可重复下载直到 ack 或 TTL 过期。
 - 下载中按第 3 节发送 `media-download-progress`。
 
 失败与重试：
 
 - `NETWORK`：可重试；每次重试使用新的 `taskId`，`mediaId` 不变。
-- `NOT_FOUND`：`mediaId` 不存在、尚未可用或已被 ack 删除；不重试。
-- `MEDIA_EXPIRED`：超过 TTL；不重试。
+- `NOT_FOUND`：`mediaId` 不存在或尚未可用；不重试。
+- `MEDIA_EXPIRED`：超过 TTL，或服务端已 ack 删除且本地无持久副本；不重试。
 - `INVALID_INPUT` / `AUTH_FAILED`：修正请求或重新鉴权后重试。
 - `VAULT_LOCKED`：解锁后重试。
 - 取消：见第 3 节；删除本地半成品临时文件，消息保持未下载状态，可重试。
@@ -196,10 +196,11 @@ interface MediaAckResponse {
 
 语义：
 
-- 接收方**持久化成功后**才调用；服务端收到 ack 立即删除媒体对象，并写入 `media_tombstones` 的 `acked` 记录。
-- 幂等：在 tombstone 保留期内重复 `media_ack` 返回成功且 `alreadyAcked: true`；不得因为重复 ack 报错。
+- 接收方**持久化成功后**才调用。「持久化成功」指 `media_download` 解密成功并把密文写入本地库（内容密钥经 LSK 封存）；内核在本地没有副本时**拒绝 ack**（`INVALID_INPUT`，不请求服务端），避免服务端删掉唯一副本。服务端收到 ack 立即删除媒体对象，并写入 `media_tombstones` 的 `acked` 记录。
+- ack 只删除该 `mediaId` 的**临时查看文件**（`media-tmp/kernel/`），绝不删除本地持久副本；本地历史在锁屏、重启后仍可查看。
+- 幂等：在 tombstone 保留期内重复 `media_ack` 返回成功且 `alreadyAcked: true`；不得因为重复 ack 报错，`ackedAt` 不被改写。
 - `ackedAt` 可能因服务端已删除记录而为 `null`；UI 不应依赖该时间做展示。
-- ack 之后再次 `media_download` 返回 `NOT_FOUND`；超过 TTL 但 `expired` tombstone 仍存在时返回 `MEDIA_EXPIRED`，tombstone 过期后返回 `NOT_FOUND`。
+- ack 之后再次 `media_download`：本地有持久副本则本地物化返回（不联网）；本地副本不存在时返回 `MEDIA_EXPIRED`（服务端对象已删，壳显示已过期、不重试）。未 ack 的对象超过 TTL 且本地无副本时同样由服务端判定 `MEDIA_EXPIRED`/`NOT_FOUND`。
 - `NETWORK` 可重试；其余错误不自动重试。ack 失败不阻塞 UI，TTL 仍会兜底删除。
 
 ### 1.5 媒体状态、tombstone 与重试判定
@@ -277,6 +278,8 @@ interface MediaAckResponse {
 
 - 小文件可用 `payload.kind:"bytes"` 直接返回（建议 ≤256 KiB）；是否走 handle 由 core 按大小决定，UI 必须同时支持两种形态。
 - 上传侧 `MediaPlaintextSource.handle`：由壳在 `media-tmp/shell/` 内产生明文文件（壳负责其生命周期；Android 统一单根，FileProvider 仍映射壳自有兼容目录，相机产物搬一次进 `shell/`），交给 `media_upload` 后由 core 校验文件类型与长度；core 不删除该文件。
+- 接收侧持久化（2026-12-11 定稿）：`media_download` 解密成功后把密文写入本地库（LSK 封存的内容密钥与 header 已在库中），临时 handle 只是查看缓存。顺序为「拉取 → 长度校验 → AEAD 解密 → 持久化（UPDATE 影响 1 行）→ 写 handle」；坏/截断密文不落库，持久化失败则整体失败（fail-closed）、不返回 handle，壳因此不会 ack。锁屏只清 `kernel/` 缓存，**不清持久副本**；登出、强制结束删除已持久化的接收副本（含已 ack 行），保留未下载的元数据行（无明文），重新登录后仍可继续下载；删号删除全部本地数据。
+- 查看路径：有持久副本时本地解密物化，**不联网**；无副本且未 ack 才走服务端；已 ack 且无副本返回 `MEDIA_EXPIRED`。持久化失败则下载失败（fail-closed）、不返回 handle，壳因此不会 ack。
 - 同一 `mediaId` 重复下载可返回同一路径或新路径，以最近一次响应为准；旧路径由 core 清理。
 - iOS 在设备锁定时文件因 FileProtection 不可读，与 vault 锁定清理叠加；Android 依赖应用私有目录加 vault 锁定清理。
 
@@ -355,7 +358,7 @@ interface MediaCancelResponse {
 | 超过 10 MB | `MEDIA_TOO_LARGE` | v3 2.9 提案 | 否 | 用户压缩/更换文件 |
 | 格式不支持 | `MEDIA_FORMAT_UNSUPPORTED` | v3 2.9 提案 | 否 | 首期图片 JPEG / PNG / WebP；语音 M4A / AAC |
 | 未送达 / 已过期 7 天 | `MEDIA_EXPIRED` | v3 2.9 提案 | 否 | 发送方可在 7 天内用本地副本重发 |
-| 已 ack / 已删除 | `NOT_FOUND` | 现有 15 | 否 | 复用；UI 显示媒体不可用 |
+| 已 ack / 已删除 | `MEDIA_EXPIRED`（本地无持久副本；有持久副本时本地成功、不联网） | v3 2.9 提案（内核判定） | 否 | UI 显示已过期；不重试 |
 | 媒体 id 未知 / 尚未可用 | `NOT_FOUND` | 现有 15 | 视情况 | 上传完成后可重试；否则不重试 |
 | 网络失败 | `NETWORK` | 现有 15 | 是 | 指数退避；`uploadId`/`mediaId` 幂等 |
 | 幂等键内容不一致 | `CONFLICT` | v3 2.9 提案 | 否 | 不自动覆盖；重新加密换新 `uploadId` |
