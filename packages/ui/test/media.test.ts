@@ -11,6 +11,7 @@ import {
   VOICE_CANCEL_DISTANCE,
   VOICE_MAX_MS,
   downloadAndAck,
+  downloadForView,
   formatVoiceDuration,
   isVoiceAtLimit,
   isVoiceCancelGesture,
@@ -178,12 +179,14 @@ function fakeMedia() {
         },
       };
     },
-    async download(mediaId) {
+    async download(mediaId, onProgress) {
       calls.download += 1;
       order.push("download");
+      onProgress?.(0);
       if (state.downloadError) {
         throw { code: state.downloadError };
       }
+      onProgress?.(1);
       return {
         mediaId,
         path: `received-${mediaId}.jpg`,
@@ -542,8 +545,8 @@ test("retrying a failed upload reuses its ids", async () => {
   assert.deepEqual(session.flow, { phase: "idle" });
 });
 
-test("a membership refusal routes to its own callback", async () => {
-  const { adapter, state } = fakeMedia();
+test("a membership refusal drops the image draft and frees the composer", async () => {
+  const { adapter, state, calls } = fakeMedia();
   state.sendError = "MEMBERSHIP_REQUIRED";
   let members = 0;
   const errors: string[] = [];
@@ -557,7 +560,12 @@ test("a membership refusal routes to its own callback", async () => {
   await session.sendImage({ to: "alice" });
   assert.equal(members, 1);
   assert.deepEqual(errors, []);
-  assert.equal(session.flow.phase, "failed");
+  assert.equal(session.flow.phase, "idle");
+  assert.equal(calls.cleanup, 1);
+  // Nothing is kept for a retry; a second send has no draft.
+  state.sendError = "";
+  await session.sendImage({ to: "alice" });
+  assert.equal(calls.send, 1);
 });
 
 test("a failed voice upload keeps the clip for a retry with the same id", async () => {
@@ -718,4 +726,18 @@ test("re-viewing re-downloads and acks again (kernel keeps the ciphertext)", asy
   assert.equal(calls.download, 2);
   assert.equal(calls.ack, 2);
   assert.deepEqual(acked, ["media-3", "media-3"]);
+});
+
+test("the sender's view-only download never acks", async () => {
+  const { adapter, calls, order, acked } = fakeMedia();
+  const progress: Array<number | null> = [];
+  const media = await downloadForView(adapter, "media-4", (fraction) =>
+    progress.push(fraction),
+  );
+  assert.equal(media.mediaId, "media-4");
+  assert.equal(calls.download, 1);
+  assert.equal(calls.ack, 0);
+  assert.deepEqual(order, ["download"]);
+  assert.deepEqual(acked, []);
+  assert.deepEqual(progress, [0, 1]);
 });

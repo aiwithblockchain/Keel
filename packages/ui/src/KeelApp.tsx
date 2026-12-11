@@ -110,6 +110,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
 
   // The gate opens on every Home visit; the core closes it on lock, so the UI
   // never disables it. Onboarding, the lock screen and core_init never call.
+  const [networkFailed, setNetworkFailed] = useState(false);
   const networkGate = useMemo(() => {
     const enable = core.networkEnable;
     return createHomeNetworkGate(
@@ -120,6 +121,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           failure,
         );
       },
+      (status) => setNetworkFailed(status === "failed"),
     );
   }, [core]);
 
@@ -364,6 +366,18 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
 
   return (
     <div className="keel-app">
+      {homeVisible && networkFailed ? (
+        <div className="network-notice" role="alert">
+          <span>{t.home.networkFailed}</span>
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => void networkGate.retry()}
+          >
+            {t.retry}
+          </button>
+        </div>
+      ) : null}
       {locked ? (
         <LockScreen
           core={core}

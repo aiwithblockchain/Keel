@@ -67,6 +67,23 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    lockWebViewZoom(webView)
+  }
+
+  /**
+   * The viewport meta alone does not stop pinch/double-tap zoom in every
+   * Android WebView, so disable the native controls too and drop any scale a
+   * restored instance may carry back in.
+   */
+  private fun lockWebViewZoom(webView: WebView) {
+    webView.settings.apply {
+      setSupportZoom(false)
+      setBuiltInZoomControls(false)
+      setDisplayZoomControls(false)
+    }
+    if (webView.scale != 1f) {
+      webView.zoomBy(1f / webView.scale)
+    }
   }
 
   override fun onPause() {

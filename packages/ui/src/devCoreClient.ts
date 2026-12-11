@@ -247,6 +247,83 @@ export function createDevCoreClient(): DevCoreClient {
           sentAt: now - 4 * 60_000,
           text: "See you at six?",
         },
+        {
+          id: "dev-alice-img-in",
+          address: alice.address,
+          direction: "in",
+          status: "delivered",
+          kind: "media",
+          sentAt: now - 3 * 60_000,
+          text: "The new sign",
+          attachments: [
+            {
+              attachmentId: "dev-att-in-1",
+              kind: "image",
+              mime: "image/jpeg",
+              plaintextSize: 184_320,
+              mediaId: "dev-media-image-in-1",
+              previewMediaId: "dev-media-image-in-1-preview",
+              width: 1280,
+              height: 960,
+            },
+          ],
+        },
+        {
+          id: "dev-alice-img-out",
+          address: alice.address,
+          direction: "out",
+          status: "delivered",
+          kind: "media",
+          sentAt: now - 2 * 60_000,
+          attachments: [
+            {
+              attachmentId: "dev-att-out-1",
+              kind: "image",
+              mime: "image/jpeg",
+              plaintextSize: 204_800,
+              mediaId: "dev-media-image-out-1",
+              previewMediaId: "dev-media-image-out-1-preview",
+              width: 1200,
+              height: 900,
+            },
+          ],
+        },
+        {
+          id: "dev-alice-voice-in",
+          address: alice.address,
+          direction: "in",
+          status: "delivered",
+          kind: "media",
+          sentAt: now - 90_000,
+          attachments: [
+            {
+              attachmentId: "dev-att-in-2",
+              kind: "voice",
+              mime: "audio/mp4",
+              plaintextSize: 67_200,
+              mediaId: "dev-media-voice-in-1",
+              durationMs: 4_200,
+            },
+          ],
+        },
+        {
+          id: "dev-alice-voice-out",
+          address: alice.address,
+          direction: "out",
+          status: "delivered",
+          kind: "media",
+          sentAt: now - 45_000,
+          attachments: [
+            {
+              attachmentId: "dev-att-out-2",
+              kind: "voice",
+              mime: "audio/mp4",
+              plaintextSize: 49_600,
+              mediaId: "dev-media-voice-out-1",
+              durationMs: 3_100,
+            },
+          ],
+        },
       ]);
     }
     if (bob) {

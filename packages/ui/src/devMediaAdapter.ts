@@ -117,6 +117,48 @@ export function createDevMediaAdapter(): DevMediaAdapter {
   let voiceUrl: string | null = null;
   const tempFiles = new Set<string>();
   const objects = new Map<string, DevMediaObject>();
+  // Fixtures matching the media rows seeded in `devCoreClient`, so the dev
+  // thread can exercise receive-side and sender-side playback.
+  objects.set("dev-media-image-in-1", {
+    path: `${DEV_DIR}/fixture-image-in-1.jpg`,
+    mime: "image/jpeg",
+    kind: "image",
+    width: 1280,
+    height: 960,
+  });
+  objects.set("dev-media-image-in-1-preview", {
+    path: `${DEV_DIR}/fixture-image-in-1-preview.jpg`,
+    mime: "image/jpeg",
+    kind: "image",
+    width: 1280,
+    height: 960,
+  });
+  objects.set("dev-media-image-out-1", {
+    path: `${DEV_DIR}/fixture-image-out-1.jpg`,
+    mime: "image/jpeg",
+    kind: "image",
+    width: 1200,
+    height: 900,
+  });
+  objects.set("dev-media-image-out-1-preview", {
+    path: `${DEV_DIR}/fixture-image-out-1-preview.jpg`,
+    mime: "image/jpeg",
+    kind: "image",
+    width: 1200,
+    height: 900,
+  });
+  objects.set("dev-media-voice-in-1", {
+    path: `${DEV_DIR}/fixture-voice-in-1.m4a`,
+    mime: "audio/mp4",
+    kind: "voice",
+    durationMs: 4_200,
+  });
+  objects.set("dev-media-voice-out-1", {
+    path: `${DEV_DIR}/fixture-voice-out-1.m4a`,
+    mime: "audio/mp4",
+    kind: "voice",
+    durationMs: 3_100,
+  });
   const uploadHandlers = new Set<(payload: MediaUploadProgressPayload) => void>();
   const downloadHandlers = new Set<
     (payload: MediaDownloadProgressPayload) => void

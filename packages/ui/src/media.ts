@@ -244,6 +244,20 @@ export function isMediaGone(code: string): boolean {
 }
 
 /**
+ * View-only download for media this device sent: sender/view use, and it must
+ * NEVER ack — an ack is the recipient's "persisted locally" receipt that lets
+ * the relay drop its copy. Do not use this on the receive path; there the
+ * receipt is required, so use {@link downloadAndAck}.
+ */
+export function downloadForView(
+  adapter: MediaAdapter,
+  mediaId: string,
+  onProgress?: (fraction: number | null) => void,
+): Promise<DownloadedMedia> {
+  return adapter.download(mediaId, onProgress);
+}
+
+/**
  * Downloads one received object and acknowledges a successful download. The
  * kernel keeps the encrypted copy locally, so each later view re-downloads
  * and materializes offline without the relay; a repeated ack is idempotent.
@@ -568,11 +582,18 @@ export class MediaSession {
       this.callbacks.onSendProgress?.(null);
       const code = mediaErrorCode(failure);
       if (code === "MEMBERSHIP_REQUIRED") {
+        // Retrying cannot help a membership refusal; drop the draft so the
+        // composer is free again, exactly like a refused voice clip.
+        this.imageIds = null;
+        this.imageConverted = null;
+        this.sendContext = null;
+        await this.cleanupDrafts();
+        this.set(mediaFlowReduce(this.flowState, { type: "cancelled" }));
         this.callbacks.onMembershipRequired?.();
       } else {
         this.callbacks.onImageFailed?.(code);
+        this.set(mediaFlowReduce(this.flowState, { type: "failed", code }));
       }
-      this.set(mediaFlowReduce(this.flowState, { type: "failed", code }));
     } finally {
       this.activeTaskId = null;
       this.activeUploadId = null;

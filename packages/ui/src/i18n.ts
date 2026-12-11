@@ -136,6 +136,7 @@ export interface Strings {
   home: {
     lockNow: string;
     settings: string;
+    networkFailed: string;
   };
 
   chats: {
@@ -479,6 +480,7 @@ const en: Strings = {
   home: {
     lockNow: "Lock now",
     settings: "Settings",
+    networkFailed: "Couldn't connect. Check the network and try again.",
   },
   chats: {
     title: "Chats",
@@ -818,6 +820,7 @@ const zhHans: Strings = {
   home: {
     lockNow: "立即锁定",
     settings: "设置",
+    networkFailed: "网络连接失败，请检查网络后重试。",
   },
   chats: {
     title: "聊天",

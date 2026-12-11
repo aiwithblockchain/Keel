@@ -544,6 +544,21 @@ ACCEPTANCE_GUARD="$ROOT/scripts/acceptance/10-webview-guard.mjs"
 [[ -f "$INDEX_HTML" ]] || fail "missing $INDEX_HTML"
 [[ -f "$VITE_CONFIG" ]] || fail "missing $VITE_CONFIG"
 [[ -f "$ACCEPTANCE_GUARD" ]] || fail "missing $ACCEPTANCE_GUARD"
+
+# 缩放锁定：viewport 声明 + 壳侧关闭 WebView 缩放并复位残留比例。
+grep -Fq 'maximum-scale=1.0' "$INDEX_HTML" \
+  || fail "client/android/index.html must lock the viewport (maximum-scale=1.0)"
+grep -Fq 'user-scalable=no' "$INDEX_HTML" \
+  || fail "client/android/index.html must set user-scalable=no"
+grep -Fq 'setSupportZoom(false)' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must disable WebView zoom (setSupportZoom(false))"
+grep -Fq 'setBuiltInZoomControls(false)' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must disable the built-in zoom controls"
+grep -Fq 'setDisplayZoomControls(false)' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must hide the built-in zoom controls"
+grep -Fq 'zoomBy(1f / webView.scale)' "$MAIN_ACTIVITY" \
+  || fail "MainActivity must restore a restored WebView's scale to 1.0"
+ok "WebView zoom locked"
 python3 -I - "$INDEX_HTML" "$VITE_CONFIG" "$ACCEPTANCE_GUARD" <<'PY'
 import re
 import sys
