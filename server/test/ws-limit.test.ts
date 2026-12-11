@@ -11,6 +11,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { WS_AUTH_RATE_LIMIT, WS_IP_RATE_LIMIT } from "../src/config";
 import {
   BASE,
+  alignToRateWindow,
   authenticate,
   connectWs,
   login,
@@ -31,7 +32,8 @@ beforeEach(async () => {
 });
 
 describe("WS upgrade IP rate limit", () => {
-  it("allows 10 upgrades per minute per IP, then returns HTTP 429", async () => {
+  it("allows 10 upgrades per minute per IP, then returns HTTP 429", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const ip = "203.0.113.71";
     const clients: WsClient[] = [];
     for (let index = 0; index < WS_IP_RATE_LIMIT; index += 1) {
@@ -52,7 +54,8 @@ describe("WS upgrade IP rate limit", () => {
 });
 
 describe("WS post-auth account+IP rate limit", () => {
-  it("closes 4429 with error{RATE_LIMITED} and the same retryAfterMs in the reason", async () => {
+  it("closes 4429 with error{RATE_LIMITED} and the same retryAfterMs in the reason", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const ip = "203.0.113.72";
     const account = await login(0x41);
 

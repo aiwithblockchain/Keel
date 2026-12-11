@@ -193,3 +193,19 @@ export async function waitForClose(
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/**
+ * 固定窗口限流用例防跨窗偶发：服务端按 `floor(now / windowMs)` 分桶计数，
+ * 请求序列横跨窗口边界时计数会清零。当前窗口剩余不足 safetyMs 时先等到下一窗口。
+ *
+ * 调用方需把用例超时放宽到足以覆盖等待（等待上限约 safetyMs）。
+ */
+export async function alignToRateWindow(
+  windowMs = 60_000,
+  safetyMs = 10_000,
+): Promise<void> {
+  const remaining = windowMs - (Date.now() % windowMs);
+  if (remaining <= safetyMs) {
+    await sleep(remaining + 50);
+  }
+}

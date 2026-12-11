@@ -10,6 +10,7 @@ import type { Env } from "../src/config";
 import { MAX_SERVER_SEQ } from "../src/mailbox";
 import { handleSendMessage, messageInsertStatement } from "../src/messages";
 import type { MailboxEvent, MailboxNamespaceLike } from "../src/push";
+import { alignToRateWindow } from "./ws-helpers";
 
 const BASE = "https://keel.test";
 const PRIV = new Uint8Array(32).fill(0x11);
@@ -425,8 +426,12 @@ describe("POST /v1/messages", () => {
 
   it("rejects unsupported kinds and oversized ciphertext", async () => {
     const session = await login();
-    const media = await send(session.accessToken, buildEnvelope({ kind: 2 }));
-    expect(media.status).toBe(400);
+    // kind=2（media）自阶段 E 起受支持；未支持的是 0/3 等其它值。
+    const unsupported = await send(
+      session.accessToken,
+      buildEnvelope({ kind: 3 }),
+    );
+    expect(unsupported.status).toBe(400);
 
     const tooLarge = await send(
       session.accessToken,
@@ -475,7 +480,8 @@ describe("POST /v1/messages", () => {
     ).toBe(400);
   });
 
-  it("limits senders to 60 messages per minute", async () => {
+  it("limits senders to 60 messages per minute", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const session = await login();
     for (let index = 0; index < 60; index += 1) {
       const response = await send(session.accessToken, buildEnvelope());
@@ -486,7 +492,8 @@ describe("POST /v1/messages", () => {
     expect(limited.headers.get("retry-after")).toMatch(/^\d+$/);
   });
 
-  it("returns the original result for a duplicate even after the quota is exhausted", async () => {
+  it("returns the original result for a duplicate even after the quota is exhausted", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const session = await login();
     const firstEnvelope = buildEnvelope();
     const first = (await (await send(session.accessToken, firstEnvelope)).json()) as {
@@ -504,7 +511,8 @@ describe("POST /v1/messages", () => {
     );
   });
 
-  it("counts probes of unregistered recipients against the sender quota", async () => {
+  it("counts probes of unregistered recipients against the sender quota", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const session = await login();
     const unknown = deriveAddress(
       secp256k1.getPublicKey(new Uint8Array(32).fill(0x44), true),

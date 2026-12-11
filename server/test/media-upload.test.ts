@@ -10,7 +10,12 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MEDIA_MAX_CIPHERTEXT_BYTES } from "../src/config";
 import type { Env } from "../src/config";
 import { handleMediaUpload } from "../src/media";
-import { BASE, login, type Account } from "./ws-helpers";
+import {
+  BASE,
+  alignToRateWindow,
+  login,
+  type Account,
+} from "./ws-helpers";
 
 beforeAll(async () => {
   if (env.TEST_MIGRATIONS === undefined) {
@@ -354,7 +359,8 @@ describe("POST /v1/media", () => {
     expect(payload.ciphertextSha256).toBe(sha);
   });
 
-  it("counts failed uploads toward the rate limit", async () => {
+  it("counts failed uploads toward the rate limit", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const uploader = await member(0xe5);
     const recipient = await login(0xe6);
     const body = crypto.getRandomValues(new Uint8Array(16));
@@ -387,7 +393,8 @@ describe("POST /v1/media", () => {
     );
   });
 
-  it("rate limits uploads to 30 per minute per address", async () => {
+  it("rate limits uploads to 30 per minute per address", { timeout: 30_000 }, async () => {
+    await alignToRateWindow();
     const uploader = await member(0xdf);
     const recipient = await login(0xe0);
     const body = crypto.getRandomValues(new Uint8Array(8));

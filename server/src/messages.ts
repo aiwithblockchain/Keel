@@ -4,7 +4,7 @@
  * S1 只保证 D1 持久化与幂等：202 在单批提交后返回；DO 推送/补发属 S0b。
  *
  * 校验顺序：
- * - token → `envelope.from == token 地址` → 外层 CBOR/尺寸/版本/`kind=1`；
+ * - token → `envelope.from == token 地址` → 外层 CBOR/尺寸/版本/`kind∈{1,2}`；
  * - `to` 必须是合法 bech32m（全大写接受，统一用规范化小写地址查库/写库/分桶），
  *   非法或发给自已 → 403 通用文案；
  * - 去重查 `(from_addr, id)` 在限流之前：配额耗尽时同 id 重试仍返回原 `serverSeq`；
@@ -25,6 +25,11 @@
  * - 窗口配额（新请求 5/天、20/周）走 `rate_counters` 原子 UPSERT；库存类配额
  *   （收件箱 10,000 条 / 256 MiB、每对 100、单收件人待处理 20）先读后插，
  *   并发下可小超限（残余风险已记录）。
+ *
+ * 媒体消息（kind=2，契约 §6.2.1/§6.2.3）：去重命中后先判会员，再校验 `mediaIds`
+ * （存在、owner=from、recipient=to、active 且未过期、未被其它消息认领）；只允许在
+ * 已接受关系内发送（pending → 429，否则 403）。认领与消息 INSERT 同批：总数守卫 +
+ * `expires_at` 只延不缩；认领数与 id 数不一致时同批守卫报错回滚，保证全认领或全不认领。
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 
@@ -63,6 +68,7 @@ import {
 } from "./mailbox";
 import { enforceRateLimit } from "./ratelimit";
 import { deliverMailboxEvent } from "./push";
+import { requireMediaMembership } from "./media";
 import {
   evaluateSendGate,
   requestExpiresAt,
@@ -81,6 +87,13 @@ const NONCE_BYTES = 24;
 const EPH_BYTES = 33;
 const SUITE_V1 = 1;
 const KIND_TEXT = 1;
+const KIND_MEDIA = 2;
+
+/** mediaId = 32B base64url（43 字符），与 media_objects 一致。 */
+const MEDIA_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const MEDIA_ID_BYTES = 32;
+/** 单条消息引用的媒体对象上限（core 实际 1–2，留余量）。 */
+const MAX_MEDIA_IDS = 8;
 
 /**
  * 冻结稿 §8 的外层头部字段（另有 `ct`）。suite 1 不逐条签名，
@@ -185,9 +198,8 @@ function parseEnvelope(envelopeB64: string, from: string): EnvelopeHeader {
   }
 
   const kind = intField(map, "kind");
-  if (kind !== KIND_TEXT) {
-    // 媒体（kind=2）在 S6；请求首条限制随 requests 路由实现。
-    throw invalidRequest("Only kind=1 (text) is supported");
+  if (kind !== KIND_TEXT && kind !== KIND_MEDIA) {
+    throw invalidRequest("Unsupported kind");
   }
 
   if (textField(map, "from") !== from) {
@@ -217,7 +229,12 @@ function parseEnvelope(envelopeB64: string, from: string): EnvelopeHeader {
     throw invalidRequest("Envelope eph must be a valid compressed secp256k1 point");
   }
   intField(map, "ts"); // 客户端时间只作展示，服务端不信任。
-  const ct = bytesField(map, "ct", MAX_TEXT_CT_BYTES);
+  // kind=1 的 ct 单独限 16 KiB；kind=2 只受信封总长 64 KiB 约束（不解析密文）。
+  const ct = bytesField(
+    map,
+    "ct",
+    kind === KIND_TEXT ? MAX_TEXT_CT_BYTES : undefined,
+  );
 
   return {
     id: base64UrlEncode(idBytes),
@@ -401,19 +418,202 @@ async function pairHasPendingRequest(
   return row !== null;
 }
 
+/** mediaId 校验/认领的每语句 id 上限（D1 绑定约 100）。 */
+const MEDIA_VALIDATE_BATCH_SIZE = 90;
+const MEDIA_CLAIM_BATCH_SIZE = 40;
+
+function chunkIds(ids: readonly string[], size: number): string[][] {
+  const out: string[][] = [];
+  for (let index = 0; index < ids.length; index += size) {
+    out.push(ids.slice(index, index + size));
+  }
+  return out;
+}
+
+/** body.mediaIds 形状：非空、全字符串、不重复、合法 mediaId；否则 400。 */
+function parseMediaIdsField(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw invalidRequest("mediaIds must be a non-empty array");
+  }
+  // 长度上限先于任何 D1 查询，避免超大数组打爆校验批量。
+  if (raw.length > MAX_MEDIA_IDS) {
+    throw invalidRequest("Too many media ids");
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    if (typeof value !== "string" || !MEDIA_ID_PATTERN.test(value)) {
+      throw invalidRequest("Invalid media id");
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = base64UrlDecode(value);
+    } catch {
+      throw invalidRequest("Invalid media id");
+    }
+    if (bytes.length !== MEDIA_ID_BYTES) {
+      throw invalidRequest("Invalid media id");
+    }
+    if (seen.has(value)) {
+      throw invalidRequest("Duplicate media id");
+    }
+    seen.add(value);
+    ids.push(value);
+  }
+  return ids;
+}
+
+interface ClaimableMediaRow {
+  media_id: string;
+  owner: string;
+  recipient: string;
+  state: string;
+  expires_at: number;
+  message_id: string | null;
+}
+
+/**
+ * mediaIds 校验（契约 §6.2.3）：每项必须存在、`owner=from`、`recipient=to`、
+ * `state='active'`、读时未过期、未被认领。
+ *
+ * 不存在/归属不符/过期/ack 一律 400（不区分原因，避免探测）；已被其它消息
+ * 认领 → 409。判定顺序：归属 → 状态/过期 → 认领，避免对他人对象泄露认领状态。
+ */
+async function validateMediaIds(
+  env: Env,
+  from: string,
+  to: string,
+  mediaIds: readonly string[],
+  now: number,
+): Promise<void> {
+  const found = new Map<string, ClaimableMediaRow>();
+  for (const batch of chunkIds(mediaIds, MEDIA_VALIDATE_BATCH_SIZE)) {
+    const placeholders = batch.map(() => "?").join(", ");
+    const rows = await env.DB.prepare(
+      `SELECT media_id, owner, recipient, state, expires_at, message_id
+         FROM media_objects WHERE media_id IN (${placeholders})`,
+    )
+      .bind(...batch)
+      .all<ClaimableMediaRow>();
+    for (const row of rows.results) {
+      found.set(row.media_id, row);
+    }
+  }
+  for (const mediaId of mediaIds) {
+    const row = found.get(mediaId);
+    if (row === undefined) throw invalidRequest("Invalid media id");
+    if (row.owner !== from || row.recipient !== to) {
+      throw invalidRequest("Invalid media id");
+    }
+    if (row.state !== "active" || row.expires_at <= now) {
+      throw invalidRequest("Invalid media id");
+    }
+    if (row.message_id !== null) {
+      throw conflict("Media already attached to another message");
+    }
+  }
+}
+
+interface MediaClaim {
+  messageId: string;
+  sender: string;
+  recipient: string;
+  receivedAt: number;
+  expiresAt: number;
+  mediaIds: readonly string[];
+}
+
+/**
+ * 媒体认领语句：与消息 INSERT 同一批执行，认领成功才提交。
+ *
+ * - 自计数守卫：同批 WHERE 里再数一遍全部可认领行，数量不等则本语句 0 行，
+ *   避免竞态下部分认领；
+ * - `EXISTS(messages …sender/id/received_at)` 守卫：消息 INSERT 未成功（并发重复 id）
+ *   时本批认领全部 0 行，不会把对象挂到不存在的消息上；
+ * - `expires_at` 只延不缩：重锚为 `receivedAt + TTL`，已有更晚值保持不变。
+ */
+function mediaClaimStatements(
+  env: Env,
+  claim: MediaClaim,
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const batch of chunkIds(claim.mediaIds, MEDIA_CLAIM_BATCH_SIZE)) {
+    const placeholders = batch.map(() => "?").join(", ");
+    statements.push(
+      env.DB.prepare(
+        `UPDATE media_objects
+            SET message_id = ?,
+                expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END
+          WHERE media_id IN (${placeholders})
+            AND owner = ? AND recipient = ? AND state = 'active' AND message_id IS NULL
+            AND (SELECT COUNT(*) FROM media_objects
+                  WHERE media_id IN (${placeholders})
+                    AND owner = ? AND recipient = ? AND state = 'active'
+                    AND message_id IS NULL) = ?
+            AND EXISTS (
+              SELECT 1 FROM messages m
+               WHERE m.sender = ? AND m.id = ? AND m.received_at = ?
+            )`,
+      ).bind(
+        claim.messageId,
+        claim.expiresAt,
+        claim.expiresAt,
+        ...batch,
+        claim.sender,
+        claim.recipient,
+        ...batch,
+        claim.sender,
+        claim.recipient,
+        batch.length,
+        claim.sender,
+        claim.messageId,
+        claim.receivedAt,
+      ),
+    );
+  }
+  // 同批守卫：消息已插入但认领数不等于 mediaIds 数量时，故意写一个违反
+  // state CHECK 的值让本语句报错，使整个 D1 batch 回滚——保证「要么全认领，
+  // 要么全不认领」。消息 INSERT 未成功（并发重复 id）时 EXISTS 为假，守卫不触发。
+  // 计数只统计 active 行：同 id 复用/过期保留行携带旧 message_id，不应触发回滚。
+  statements.push(
+    env.DB.prepare(
+      `UPDATE media_objects SET state = 'claim_guard_failed'
+        WHERE EXISTS (
+                SELECT 1 FROM messages m
+                 WHERE m.sender = ? AND m.id = ? AND m.received_at = ?
+              )
+          AND (SELECT COUNT(*) FROM media_objects
+                WHERE message_id = ? AND owner = ? AND state = 'active') <> ?`,
+    ).bind(
+      claim.sender,
+      claim.messageId,
+      claim.receivedAt,
+      claim.messageId,
+      claim.sender,
+      claim.mediaIds.length,
+    ),
+  );
+  return statements;
+}
+
 export async function handleSendMessage(
   request: Request,
   env: Env,
   auth: AccessContext,
 ): Promise<Response> {
   const body = await parseJsonObject(request, MESSAGE_JSON_BODY_LIMIT_BYTES);
-  assertOnlyKeys(body, ["envelope"]);
+  assertOnlyKeys(body, ["envelope", "mediaIds"]);
   const envelopeB64 = body.envelope;
   if (typeof envelopeB64 !== "string" || envelopeB64 === "") {
     throw invalidRequest("envelope is required (base64url CBOR)");
   }
 
   const header = parseEnvelope(envelopeB64, auth.address);
+  const mediaMessage = header.kind === KIND_MEDIA;
+  // 契约 §6.2.3：mediaIds 只在 kind=2 出现；text 请求携带即 400。
+  if (!mediaMessage && body.mediaIds !== undefined) {
+    throw invalidRequest("mediaIds is only allowed for kind=2 (media)");
+  }
   const now = Date.now();
 
   // 去重先于限流：配额耗尽时，同一 id 的重试仍返回首次结果。
@@ -443,6 +643,15 @@ export async function handleSendMessage(
       },
       202,
     );
+  }
+
+  // 契约 §6.2.3：kind=2 先判会员（先于 mediaIds 与关系/拉黑），再校验 mediaIds。
+  // 重试命中上面的 (from,id) 去重时直接 202，不重复校验/认领/重锚。
+  let mediaIds: string[] = [];
+  if (mediaMessage) {
+    await requireMediaMembership(env, auth.address, now);
+    mediaIds = parseMediaIdsField(body.mediaIds);
+    await validateMediaIds(env, auth.address, header.to, mediaIds, now);
   }
 
   // 发件人维度限流先于存在性检查：未注册地址探测也消耗发件人配额，
@@ -489,6 +698,13 @@ export async function handleSendMessage(
   }
   const requestPath = !gate.accepted;
   if (requestPath) {
+    // 媒体只能在已接受会话发送（契约 §6.2.3）：已有 pending → 429，否则通用 403。
+    if (mediaMessage) {
+      if (gate.pendingOutbound || gate.pendingInbound) {
+        throw rateLimited(60_000);
+      }
+      throw forbidden();
+    }
     // 首条陌生请求：只允许 text、密文 ≤ 4 KiB、每对 1 条。
     if (header.ctBytes > FIRST_REQUEST_MAX_CT_BYTES) {
       throw forbidden();
@@ -613,6 +829,22 @@ export async function handleSendMessage(
     );
   }
 
+  let claimStart = -1;
+  let claimCount = 0;
+  if (mediaMessage) {
+    claimStart = statements.length;
+    const claims = mediaClaimStatements(env, {
+      messageId: header.id,
+      sender: auth.address,
+      recipient: header.to,
+      receivedAt,
+      expiresAt: expireAtMs,
+      mediaIds,
+    });
+    statements.push(...claims);
+    claimCount = claims.length;
+  }
+
   const selectIndex = statements.length;
   statements.push(
     env.DB.prepare(
@@ -623,6 +855,14 @@ export async function handleSendMessage(
   const results = await env.DB.batch(statements);
 
   const insertChanges = results[insertIndex]?.meta.changes ?? 0;
+  const sumClaimChanges = (batchResults: D1Result[]): number => {
+    let sum = 0;
+    for (let index = claimStart; index < claimStart + claimCount; index += 1) {
+      sum += batchResults[index]?.meta.changes ?? 0;
+    }
+    return sum;
+  };
+  let claimChanges = claimCount > 0 ? sumClaimChanges(results) : 0;
   // 只有真正插入成功的那一条才推送：并发同 id 的败方即使读到胜者行也不再唤醒 DO。
   let inserted = insertChanges === 1;
   let row = results[selectIndex]?.results?.[0] as InsertedRow | undefined;
@@ -669,6 +909,7 @@ export async function handleSendMessage(
       // 都未命中：重试一次，仍失败则 500 失败关闭。
       const retried = await env.DB.batch(statements);
       inserted = (retried[insertIndex]?.meta.changes ?? 0) === 1;
+      claimChanges = claimCount > 0 ? sumClaimChanges(retried) : 0;
       row = retried[selectIndex]?.results?.[0] as InsertedRow | undefined;
       if (row === undefined) {
         throw new Error("message insert produced no row");
@@ -677,6 +918,11 @@ export async function handleSendMessage(
   }
   if (row.recipient !== header.to) {
     throw conflict("Message id already used for another recipient");
+  }
+
+  // 媒体认领必须与消息插入一致：要么全部认领，要么全部不认领；不一致失败关闭。
+  if (mediaMessage && inserted && claimChanges !== mediaIds.length) {
+    throw new Error("media claim incomplete");
   }
 
   if (requestPath) {
