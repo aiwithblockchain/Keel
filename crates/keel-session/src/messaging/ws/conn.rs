@@ -125,9 +125,18 @@ mod mock {
 
     /// Scripted server side of one connection.
     pub struct MockWs {
-        events: Mutex<VecDeque<WsEvent>>,
+        events: Mutex<VecDeque<Scheduled>>,
         sent: Mutex<Vec<String>>,
         closed: Mutex<Vec<u16>>,
+        hold: Mutex<bool>,
+    }
+
+    /// An event that only surfaces once its (tokio) time arrives. Lets a test
+    /// keep a connection open and quiet, then answer a later request.
+    #[derive(Clone)]
+    struct Scheduled {
+        at: tokio::time::Instant,
+        event: WsEvent,
     }
 
     impl MockWs {
@@ -136,14 +145,31 @@ mod mock {
                 events: Mutex::new(VecDeque::new()),
                 sent: Mutex::new(Vec::new()),
                 closed: Mutex::new(Vec::new()),
+                hold: Mutex::new(false),
             })
         }
 
         pub fn queue(&self, event: WsEvent) {
+            self.queue_after(std::time::Duration::ZERO, event);
+        }
+
+        pub fn queue_after(&self, delay: std::time::Duration, event: WsEvent) {
             self.events
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push_back(event);
+                .push_back(Scheduled {
+                    at: tokio::time::Instant::now() + delay,
+                    event,
+                });
+        }
+
+        /// Once the queue drains, keep the connection open instead of closing
+        /// with 1000; used by idle-timer tests.
+        pub fn hold_open(&self) {
+            *self
+                .hold
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
         }
 
         pub fn queue_json(&self, value: &serde_json::Value) {
@@ -185,17 +211,47 @@ mod mock {
         }
 
         fn recv<'a>(&'a mut self) -> WsFuture<'a, Option<WsEvent>> {
-            let event = self
-                .0
-                .events
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .pop_front()
-                .or(Some(WsEvent::Closed {
-                    code: 1000,
-                    reason: "script exhausted".into(),
-                }));
-            Box::pin(async move { event })
+            Box::pin(async move {
+                loop {
+                    let head = self
+                        .0
+                        .events
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .front()
+                        .cloned();
+                    match head {
+                        Some(scheduled) => {
+                            let now = tokio::time::Instant::now();
+                            if now < scheduled.at {
+                                tokio::time::sleep_until(scheduled.at).await;
+                                continue;
+                            }
+                            return self
+                                .0
+                                .events
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .pop_front()
+                                .map(|scheduled| scheduled.event);
+                        }
+                        None => {
+                            let hold = *self
+                                .0
+                                .hold
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if hold {
+                                return std::future::pending::<Option<WsEvent>>().await;
+                            }
+                            return Some(WsEvent::Closed {
+                                code: 1000,
+                                reason: "script exhausted".into(),
+                            });
+                        }
+                    }
+                }
+            })
         }
 
         fn close<'a>(&'a mut self, code: u16) -> WsFuture<'a, ()> {
@@ -212,6 +268,7 @@ mod mock {
     #[derive(Default)]
     pub struct MockWsConnector {
         scripts: Mutex<VecDeque<Arc<MockWs>>>,
+        connects: std::sync::atomic::AtomicUsize,
     }
 
     impl MockWsConnector {
@@ -225,6 +282,10 @@ mod mock {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push_back(script);
         }
+
+        pub fn connects(&self) -> usize {
+            self.connects.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     impl WsConnector for MockWsConnector {
@@ -232,6 +293,8 @@ mod mock {
             &'a self,
             _url: String,
         ) -> WsFuture<'a, Result<Box<dyn WsConnection>, TransportError>> {
+            self.connects
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let script = self
                 .scripts
                 .lock()

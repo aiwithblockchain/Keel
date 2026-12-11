@@ -9,20 +9,51 @@ use super::db::{MESSAGE_COLUMNS, StoredMessage};
 use super::rows;
 
 impl MessagingService {
-    /// Highest inbound `server_seq`: the max of the transactional cursor in
-    /// `sync_state` and the persisted inbound rows.
+    /// Highest inbound `server_seq`. `sync_state` is authoritative: after a
+    /// server sequence reset the persisted cursor is lowered on purpose, and a
+    /// row MAX would otherwise pull it back up. The row MAX only covers a
+    /// database that predates the cursor row.
     pub(crate) fn last_inbound_seq(&self) -> Result<u64, CommandError> {
         self.db
             .with_connection(|connection| {
                 let max: Option<i64> = connection.query_row(
-                    "SELECT MAX(\
-                        COALESCE((SELECT last_applied_seq FROM sync_state WHERE scope = ?1), 0), \
-                        COALESCE((SELECT MAX(server_seq) FROM messages WHERE direction = ?2), 0)\
+                    "SELECT COALESCE(\
+                        (SELECT last_applied_seq FROM sync_state WHERE scope = ?1), \
+                        (SELECT MAX(server_seq) FROM messages WHERE direction = ?2), \
+                        0\
                      )",
                     rusqlite::params![rows::SCOPE_INBOUND, rows::DIRECTION_IN],
                     |row| row.get(0),
                 )?;
                 Ok(u64::try_from(max.unwrap_or(0)).unwrap_or(0))
+            })
+            .map_err(CommandError::from)
+    }
+
+    /// Detaches the old epoch's inbound rows from the incremental cursor and
+    /// lowers the cursor to `last_seq`, in one transaction. History stays; only
+    /// its `server_seq` is cleared so it no longer feeds `sync_pull` or pushes
+    /// the cursor back up. Returns the number of rows detached.
+    pub(crate) fn reset_inbound_cursor(&self, last_seq: u64) -> Result<u64, CommandError> {
+        self.db
+            .with_connection(|connection| {
+                let transaction = connection.transaction()?;
+                let cleared = transaction.execute(
+                    "UPDATE messages SET server_seq = NULL WHERE direction = ?1",
+                    rusqlite::params![rows::DIRECTION_IN],
+                )?;
+                // Direct assignment, no MAX: a reset is the one path that may
+                // lower the persisted cursor.
+                transaction.execute(
+                    "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
+                     ON CONFLICT(scope) DO UPDATE SET last_applied_seq = excluded.last_applied_seq",
+                    rusqlite::params![
+                        rows::SCOPE_INBOUND,
+                        i64::try_from(last_seq).unwrap_or(i64::MAX)
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(u64::try_from(cleared).unwrap_or(0))
             })
             .map_err(CommandError::from)
     }

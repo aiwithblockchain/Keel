@@ -1604,7 +1604,7 @@ async fn a_failed_refresh_emits_a_logged_out_session_event() {
     login(&harness).await;
     harness
         .mock
-        .push(401, br#"{"code":"unauthorized"}"#.to_vec());
+        .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
     let error = harness.service.recover_auth().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::AuthFailed);
     match harness.events.events().last() {
@@ -1698,7 +1698,7 @@ async fn media_upload_maps_server_membership_required() {
     let (_, peer) = peer();
     harness.mock.push_fn(|_| HttpResponse {
         status: 403,
-        body: json!({ "code": "membership_required" })
+        body: json!({ "error": { "code": "membership_required" } })
             .to_string()
             .into_bytes(),
         retry_after_ms: None,

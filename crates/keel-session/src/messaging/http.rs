@@ -101,6 +101,14 @@ pub fn decode_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, TransportErro
     serde_json::from_slice(bytes).map_err(|_| TransportError::Protocol)
 }
 
+/// The contract's error body is nested: `{"error":{"code":…,"retryAfterMs":…}}`
+/// (server `ApiError.toBody`). Reading the fields off the top level parsed
+/// every body successfully while yielding `(None, None)`.
+#[derive(serde::Deserialize)]
+struct ErrorResponse {
+    error: ErrorBody,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ErrorBody {
@@ -113,8 +121,8 @@ struct ErrorBody {
 }
 
 fn error_details(body: &[u8]) -> (Option<String>, Option<u64>) {
-    match serde_json::from_slice::<ErrorBody>(body) {
-        Ok(error) => (error.code, error.retry_after_ms),
+    match serde_json::from_slice::<ErrorResponse>(body) {
+        Ok(response) => (response.error.code, response.error.retry_after_ms),
         Err(_) => (None, None),
     }
 }
@@ -157,9 +165,10 @@ mod tests {
     #[tokio::test]
     async fn error_bodies_map_to_server_errors() {
         let mock = MockHttp::new();
+        // The real server shape (`ApiError.toBody`): nested, not flat.
         mock.push(
             429,
-            br#"{"code":"mailbox_full","retryAfterMs":60000}"#.to_vec(),
+            br#"{"error":{"code":"mailbox_full","retryAfterMs":60000}}"#.to_vec(),
         );
         let error = request_json(
             &mock,
@@ -176,6 +185,57 @@ mod tests {
                 status: 429,
                 code: Some("mailbox_full".into()),
                 retry_after_ms: Some(60_000),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_envelope_code_overrides_the_status_mapping() {
+        // 403 alone maps to FORBIDDEN; only the nested body carries
+        // `membership_required`, so this pins the envelope unpacking.
+        let mock = MockHttp::new();
+        mock.push(
+            403,
+            br#"{"error":{"code":"membership_required","requestId":"r-1"}}"#.to_vec(),
+        );
+        let error = request_json(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/messages".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            TransportError::Server {
+                status: 403,
+                code: Some("membership_required".into()),
+                retry_after_ms: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flat_body_falls_back_to_the_status() {
+        let mock = MockHttp::new();
+        mock.push(403, br#"{"code":"membership_required"}"#.to_vec());
+        let error = request_json(
+            &mock,
+            HttpMethod::Get,
+            "https://example.test/v1/messages".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            TransportError::Server {
+                status: 403,
+                code: None,
+                retry_after_ms: None,
             }
         );
     }

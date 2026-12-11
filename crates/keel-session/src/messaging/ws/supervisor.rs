@@ -32,6 +32,23 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 const RECEIPT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const RECEIPT_POLL_MAX_INTERVAL: Duration = Duration::from_secs(300);
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+/// Idle reconciliation: while the live connection is quiet (pongs excluded),
+/// re-run resume so a silently dropped server frame is recovered without a
+/// reconnect. Jittered like the backoff.
+#[cfg(not(test))]
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(120);
+/// Unit tests keep the mechanism on real time but shortened; the production
+/// value above is the one shipped.
+#[cfg(test)]
+const RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
+/// Consecutive retryable sessions without progress before the supervisor
+/// gives up. Authentication alone is not progress: a frame that can never be
+/// applied would otherwise reconnect forever. The shell restarts the
+/// supervisor on the next Home visit or unlock.
+#[cfg(not(test))]
+const MAX_FAILED_SESSIONS: usize = 8;
+#[cfg(test)]
+const MAX_FAILED_SESSIONS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
@@ -43,6 +60,8 @@ enum SessionEnd {
 
 enum LiveEnd {
     Gap,
+    /// The connection was idle long enough to reconcile via a resume.
+    Reconcile,
     End(SessionEnd),
 }
 
@@ -103,20 +122,40 @@ impl MessagingService {
     /// The shell spawns this and signals `shutdown` when the vault locks.
     pub async fn run_websocket(&self, mut shutdown: watch::Receiver<bool>) {
         let mut attempt = 0usize;
+        let mut failed_sessions = 0usize;
         let mut auth_retry_used = false;
         loop {
             if *shutdown.borrow() || self.require_network().is_err() {
                 return;
             }
-            let (end, authenticated) = self.ws_session(&mut shutdown, &mut auth_retry_used).await;
-            if authenticated {
+            let (end, progressed) = self.ws_session(&mut shutdown, &mut auth_retry_used).await;
+            if progressed {
+                // Only a session that completed its resume (or persisted a
+                // frame) resets the backoff: authentication alone proves
+                // nothing about the inbound path, and resetting on it turns a
+                // frame that can never be applied into a one-second reconnect
+                // storm against the upgrade rate limiter.
                 attempt = 0;
+                failed_sessions = 0;
             }
             let delay = match end {
                 SessionEnd::Stop => return,
                 SessionEnd::Retry => backoff_delay(attempt),
                 SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
             };
+            if !progressed {
+                failed_sessions = failed_sessions.saturating_add(1);
+                if failed_sessions >= MAX_FAILED_SESSIONS {
+                    eprintln!(
+                        "keel-messaging: supervisor stops after {failed_sessions} sessions without progress"
+                    );
+                    return;
+                }
+            }
+            eprintln!(
+                "keel-messaging: reconnect attempt={attempt} delay_ms={} progressed={progressed}",
+                delay.as_millis()
+            );
             attempt = attempt.saturating_add(1);
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -136,7 +175,13 @@ impl MessagingService {
                 self.end_session();
                 return (SessionEnd::Stop, false);
             }
-            Err(_) => return (SessionEnd::Retry, false),
+            Err(error) => {
+                eprintln!(
+                    "keel-messaging: no ws access token ({:?}); retrying",
+                    error.code
+                );
+                return (SessionEnd::Retry, false);
+            }
         };
         let connector = std::sync::Arc::clone(self.ws_connector());
         let url = match frame::websocket_url(self.base_url()) {
@@ -147,7 +192,10 @@ impl MessagingService {
         };
         let mut connection = match connector.connect(url).await {
             Ok(connection) => connection,
-            Err(_) => return (SessionEnd::Retry, false),
+            Err(error) => {
+                eprintln!("keel-messaging: ws connect failed ({error:?}); retrying");
+                return (SessionEnd::Retry, false);
+            }
         };
 
         let auth = WsClientFrame::Auth {
@@ -181,7 +229,10 @@ impl MessagingService {
                     return (end, false);
                 }
                 WsEvent::Text(text) => match frame::parse_server(text.as_bytes()) {
-                    Ok(WsServerFrame::AuthOk { .. }) => break,
+                    Ok(WsServerFrame::AuthOk { .. }) => {
+                        eprintln!("keel-messaging: auth_ok");
+                        break;
+                    }
                     // The server always sends `error{AUTH_FAILED}` before the
                     // 4401 close; run the same refresh-once policy here.
                     Ok(WsServerFrame::Error { data, .. }) if data.code == ErrorCode::AuthFailed => {
@@ -197,7 +248,7 @@ impl MessagingService {
                     Ok(_) => {}
                     Err(_) => {
                         let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                        return (SessionEnd::Stop, false);
+                        return (SessionEnd::Retry, false);
                     }
                 },
             }
@@ -206,8 +257,17 @@ impl MessagingService {
         *auth_retry_used = false;
         let mut last_applied = match self.last_inbound_seq() {
             Ok(seq) => seq,
-            Err(_) => return (SessionEnd::Retry, true),
+            Err(error) => {
+                // No cursor, no resume: log it, since this looks identical to
+                // "never sent a resume" from the server side.
+                eprintln!(
+                    "keel-messaging: cursor read failed ({:?}); resume skipped",
+                    error.code
+                );
+                return (SessionEnd::Retry, false);
+            }
         };
+        let start_cursor = last_applied;
         if let Err(end) = self
             .resume_until_done(
                 &mut *connection,
@@ -217,7 +277,9 @@ impl MessagingService {
             )
             .await
         {
-            return (end, true);
+            // Still progress if this session persisted some frames before it
+            // failed; otherwise the backoff must keep escalating.
+            return (end, last_applied > start_cursor);
         }
         self.recover_missed_receipts().await;
 
@@ -231,7 +293,7 @@ impl MessagingService {
                 )
                 .await
             {
-                LiveEnd::Gap => {
+                LiveEnd::Gap | LiveEnd::Reconcile => {
                     if let Err(end) = self
                         .resume_until_done(
                             &mut *connection,
@@ -241,11 +303,15 @@ impl MessagingService {
                         )
                         .await
                     {
-                        return (end, true);
+                        return (end, last_applied > start_cursor);
                     }
                     self.recover_missed_receipts().await;
                 }
-                LiveEnd::End(end) => return (end, true),
+                // Completing auth and resume is not progress: a live frame that
+                // can never be applied must still escalate the backoff and hit
+                // the no-progress limit. Only a persisted frame (cursor moved)
+                // resets it.
+                LiveEnd::End(end) => return (end, last_applied > start_cursor),
             }
         }
     }
@@ -269,6 +335,7 @@ impl MessagingService {
         let mut buffered: Vec<WsMessageData> = Vec::new();
         loop {
             if self.require_network().is_err() {
+                eprintln!("keel-messaging: network gate closed; session ends before resume");
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
                 return Err(SessionEnd::Stop);
             }
@@ -305,10 +372,36 @@ impl MessagingService {
                     WsEvent::Text(text) => match frame::parse_server(text.as_bytes()) {
                         Err(_) => {
                             let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                            return Err(SessionEnd::Stop);
+                            return Err(SessionEnd::Retry);
                         }
-                        Ok(WsServerFrame::Message { data, .. }) => buffered.push(data),
+                        Ok(WsServerFrame::Message { data, .. }) => {
+                            if data.server_seq <= *last_applied + 1 {
+                                // Contiguous replay is applied as it arrives, so
+                                // a connection cut before `resume_done` keeps
+                                // the progress (and the acks) instead of
+                                // re-buffering everything. Duplicates are
+                                // deduplicated by id inside `apply_message`.
+                                self.apply_message(connection, data, last_applied).await?;
+                            } else {
+                                buffered.push(data);
+                            }
+                        }
                         Ok(WsServerFrame::ResumeDone { data, .. }) => {
+                            eprintln!(
+                                "keel-messaging: resume_done lastSeq={} hasMore={}",
+                                data.last_seq, data.has_more
+                            );
+                            // A final page whose upper bound sits below the
+                            // persisted cursor means the server's sequence
+                            // space was replaced (fresh database). Detach the
+                            // old epoch before applying this page so the
+                            // replayed frames keep their server_seq.
+                            let reset = !data.has_more && data.last_seq < *last_applied;
+                            if reset {
+                                self.reset_inbound_cursor(data.last_seq)
+                                    .map_err(|_| SessionEnd::Retry)?;
+                                *last_applied = data.last_seq;
+                            }
                             buffered.sort_by_key(|message| message.server_seq);
                             let mut realtime = Vec::new();
                             for message in buffered.drain(..) {
@@ -331,6 +424,12 @@ impl MessagingService {
                                     .await?;
                             }
                             *last_applied = (*last_applied).max(data.last_seq);
+                            if reset {
+                                // Re-resume from the lowered cursor: the new
+                                // epoch may already hold rows at or below the
+                                // reset point that this page did not carry.
+                                break;
+                            }
                             return Ok(());
                         }
                         Ok(WsServerFrame::Receipt { data, .. }) => {
@@ -367,6 +466,9 @@ impl MessagingService {
         ping.tick().await; // the first tick is immediate
         let watchdog = tokio::time::sleep(SILENCE_TIMEOUT);
         tokio::pin!(watchdog);
+        // Idle reconciliation timer: reset by meaningful traffic, never by
+        // pongs, so a quiet connection still re-runs resume once per interval.
+        let mut reconcile = Box::pin(tokio::time::sleep(reconcile_interval()));
         let mut retry_after_ms = None;
         let mut poll = ReceiptPoll::new();
         // Kept across iterations so the status request never stalls frame
@@ -386,6 +488,9 @@ impl MessagingService {
                 _ = &mut watchdog => {
                     let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
                     return LiveEnd::End(SessionEnd::Retry);
+                }
+                _ = &mut reconcile => {
+                    return LiveEnd::Reconcile;
                 }
                 ok = async {
                     match receipts.as_mut() {
@@ -421,25 +526,38 @@ impl MessagingService {
                                     .await,
                             );
                         }
-                        Some(WsEvent::Text(text)) => match frame::parse_server(text.as_bytes()) {
+                        Some(WsEvent::Text(text)) => {
+                            let parsed = frame::parse_server(text.as_bytes());
+                            // Any meaningful frame resets the idle timer; pongs
+                            // answer our own ping and must not hide a quiet feed.
+                            if !matches!(parsed, Ok(WsServerFrame::Pong { .. })) {
+                                reconcile
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + reconcile_interval());
+                            }
+                            match parsed {
                             Err(_) => {
                                 let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                                return LiveEnd::End(SessionEnd::Stop);
+                                return LiveEnd::End(SessionEnd::Retry);
                             }
                             Ok(WsServerFrame::Message { data, .. }) => {
-                                if data.server_seq <= *last_applied {
-                                    // Replayed after a resume already applied it.
-                                } else if data.server_seq == *last_applied + 1 {
-                                    if let Err(end) = self
-                                        .apply_message(connection, data, last_applied)
-                                        .await
-                                    {
-                                        return LiveEnd::End(end);
-                                    }
-                                } else {
+                                if data.server_seq > *last_applied + 1 {
                                     // Gap: resume immediately; the frame is
                                     // replayed by the server in order.
                                     return LiveEnd::Gap;
+                                }
+                                // Applies both the next sequence and anything
+                                // the cursor already covers: `resume_done` moves
+                                // the cursor to the allocated upper bound and the
+                                // server may deliver its replay after it, so a
+                                // frame must never be dropped on the cursor
+                                // alone — persist-and-dedupe by id and ack, or
+                                // sync_state never advances and the server keeps
+                                // the message unacked (the B device pattern).
+                                if let Err(end) =
+                                    self.apply_message(connection, data, last_applied).await
+                                {
+                                    return LiveEnd::End(end);
                                 }
                             }
                             Ok(WsServerFrame::Receipt { data, .. }) => {
@@ -463,7 +581,8 @@ impl MessagingService {
                                 | WsServerFrame::Pong { .. }
                                 | WsServerFrame::AuthOk { .. },
                             ) => {}
-                        },
+                            }
+                        }
                     }
                 }
             }
@@ -481,30 +600,40 @@ impl MessagingService {
         last_applied: &mut u64,
     ) -> Result<(), SessionEnd> {
         let Some(bytes) = http::base64url_decode(&data.envelope) else {
+            log_inbound_failure(&data, "envelope not base64url");
             let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-            return Err(SessionEnd::Stop);
+            return Err(SessionEnd::Retry);
         };
         let envelope = match keel_core::envelope::decode(&bytes) {
             Ok(envelope) => envelope,
             Err(_) => {
+                log_inbound_failure(&data, "envelope decode");
                 let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                return Err(SessionEnd::Stop);
+                return Err(SessionEnd::Retry);
             }
         };
         // §9: the frame id must equal the id inside the envelope.
         if crate::messaging::rows::message_id_text(&envelope.header.id) != data.message_id {
+            log_inbound_failure(&data, "frame/envelope id mismatch");
             let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-            return Err(SessionEnd::Stop);
+            return Err(SessionEnd::Retry);
         }
         let control = envelope.header.kind == keel_core::envelope::KIND_CONTROL;
         match self.apply_inbound(&bytes, data.server_seq) {
             Ok(Some(payload)) => self.emit(MessagingEvent::MessageReceived(payload)),
             Ok(None) => {}
             Err(error) if error.code == ErrorCode::Network => {
+                log_inbound_failure(&data, "store reported network");
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
                 return Err(SessionEnd::Stop);
             }
-            Err(_) => return Err(SessionEnd::Retry),
+            Err(error) => {
+                // Wrong recipient key, malformed media, or a locked vault.
+                // The frame is never skipped: the cursor stays before it and
+                // the reconnect backoff must keep escalating.
+                log_inbound_failure(&data, &format!("apply {:?}", error.code));
+                return Err(SessionEnd::Retry);
+            }
         }
         *last_applied = (*last_applied).max(data.server_seq);
         if control {
@@ -564,8 +693,11 @@ impl MessagingService {
         retry_after_ms: Option<u64>,
         auth_retry_used: &mut bool,
     ) -> SessionEnd {
-        match code {
-            WS_CLOSE_NORMAL | WS_CLOSE_PROTOCOL_ERROR => SessionEnd::Stop,
+        let end = match code {
+            // A server restart closes 1000; a protocol/version skew closes
+            // 4400. Both are usually transient, so reconnect with backoff
+            // instead of staying down until the shell restarts us.
+            WS_CLOSE_NORMAL | WS_CLOSE_PROTOCOL_ERROR => SessionEnd::Retry,
             WS_CLOSE_FORBIDDEN | WS_CLOSE_SESSION_REPLACED => {
                 // Local data is kept; only the login state goes away.
                 self.end_session();
@@ -574,18 +706,21 @@ impl MessagingService {
             WS_CLOSE_AUTH_FAILED => {
                 if *auth_retry_used {
                     self.end_session();
-                    return SessionEnd::Stop;
-                }
-                *auth_retry_used = true;
-                if self.recover_auth().await.is_ok() {
-                    SessionEnd::Retry
-                } else {
-                    self.end_session();
                     SessionEnd::Stop
+                } else {
+                    *auth_retry_used = true;
+                    if self.recover_auth().await.is_ok() {
+                        SessionEnd::Retry
+                    } else {
+                        self.end_session();
+                        SessionEnd::Stop
+                    }
                 }
             }
             _ => retry_after_ms.map_or(SessionEnd::Retry, SessionEnd::RetryAfter),
-        }
+        };
+        eprintln!("keel-messaging: ws close code={code} -> {end:?}");
+        end
     }
 }
 
@@ -628,6 +763,18 @@ async fn next_event(
 }
 
 async fn send(connection: &mut dyn WsConnection, frame: &WsClientFrame) -> Result<(), ()> {
+    // Minimal wire diagnostics: the frame type, plus afterSeq for resume.
+    // Pings are skipped to keep the steady-state log quiet.
+    match frame {
+        WsClientFrame::Auth { .. } => eprintln!("keel-messaging: send auth"),
+        WsClientFrame::Resume { data, .. } => {
+            eprintln!("keel-messaging: send resume afterSeq={}", data.after_seq);
+        }
+        WsClientFrame::Ack { data, .. } => {
+            eprintln!("keel-messaging: send ack count={}", data.ids.len());
+        }
+        WsClientFrame::Ping { .. } => {}
+    }
     let text = frame::encode_client(frame).map_err(|_| ())?;
     connection.send_text(text).await.map_err(|_| ())
 }
@@ -636,6 +783,21 @@ fn backoff_delay(attempt: usize) -> Duration {
     let base_seconds = BACKOFF_SECONDS[attempt.min(BACKOFF_SECONDS.len() - 1)];
     let base_ms = base_seconds.saturating_mul(1_000);
     Duration::from_millis(base_ms.saturating_add(jitter_ms(base_ms)))
+}
+
+fn reconcile_interval() -> Duration {
+    let base_ms = RECONCILE_INTERVAL.as_millis() as u64;
+    Duration::from_millis(base_ms.saturating_add(jitter_ms(base_ms)))
+}
+
+/// Diagnostics without plaintext: frame id, sequence and a coarse reason. The
+/// kernel has no logging dependency, so these go to stderr like the shells'
+/// own warnings.
+fn log_inbound_failure(data: &WsMessageData, reason: &str) {
+    eprintln!(
+        "keel-messaging: inbound frame failed id={} seq={} reason={reason}",
+        data.message_id, data.server_seq
+    );
 }
 
 /// Up to 25% extra so reconnecting clients do not synchronize.
@@ -652,8 +814,11 @@ fn jitter_ms(base_ms: u64) -> u64 {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
-    use keel_contracts::messaging::{MessageKind, SessionLoginRequest, SessionStatus};
+    use keel_contracts::messaging::{
+        MessageKind, MessageListRequest, SessionLoginRequest, SessionStatus, SyncPullRequest,
+    };
     use keel_contracts::push::{NotificationPermission, PushState};
     use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
     use keel_core::keys::comm_key;
@@ -663,9 +828,11 @@ mod tests {
     use super::super::conn::{MockWs, MockWsConnector};
     use super::backoff_delay;
     use crate::messaging::MessagingService;
+    use crate::messaging::clock::SystemClock;
     use crate::messaging::error::TransportError;
     use crate::messaging::events::MessagingEvent;
     use crate::messaging::http;
+    use crate::messaging::tokens::MemoryTokenStore;
     use crate::messaging::transport::{HttpRequest, HttpResponse, MockHttp};
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
@@ -750,6 +917,9 @@ mod tests {
         http: Arc<MockHttp>,
         ws: Arc<MockWsConnector>,
         events: Arc<Collector>,
+        /// Survives [`restart`] the way a platform Keychain/Keystore would:
+        /// the restarted process still holds the refresh token.
+        tokens: Arc<MemoryTokenStore>,
         _dir: TestDir,
     }
 
@@ -778,11 +948,14 @@ mod tests {
         let http = Arc::new(MockHttp::new());
         let ws = MockWsConnector::new();
         let events = Collector::new();
-        let service = MessagingService::with_transport(
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let service = MessagingService::with_stores(
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::clone(&http) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            Arc::clone(&tokens) as Arc<dyn crate::messaging::tokens::RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
         )
         .expect("service")
         .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
@@ -795,7 +968,44 @@ mod tests {
             http,
             ws,
             events,
+            tokens,
             _dir: dir,
+        }
+    }
+
+    /// What a process restart leaves behind: the old database connection is
+    /// closed and a fresh service opens the same files.
+    struct Restarted {
+        service: MessagingService,
+        ws: Arc<MockWsConnector>,
+        events: Arc<Collector>,
+    }
+
+    fn restart(harness: &Harness) -> Restarted {
+        harness.service.db().close();
+        let http = Arc::new(MockHttp::new());
+        // The new process has no in-memory access token; the surviving refresh
+        // token mints one before the first WS handshake.
+        http.push(200, credentials("access-restarted", "refresh-1"));
+        let ws = MockWsConnector::new();
+        let events = Collector::new();
+        let service = MessagingService::with_stores(
+            Arc::clone(&harness.vault),
+            harness._dir.path().join("messages.db"),
+            "https://api.test",
+            Arc::clone(&http) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            Arc::clone(&harness.tokens) as Arc<dyn crate::messaging::tokens::RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+        )
+        .expect("service")
+        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
+        .with_event_sink(
+            Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>
+        );
+        Restarted {
+            service,
+            ws,
+            events,
         }
     }
 
@@ -888,6 +1098,78 @@ mod tests {
         })
     }
 
+    /// A well-formed frame sealed to the wrong recipient key: decoding and the
+    /// id check pass, decryption can never succeed on this device. This is the
+    /// poison class that leaves the cursor before the frame.
+    fn poison_frame(harness: &Harness, id: [u8; 16], seq: u64) -> Value {
+        let (peer_key, peer_address) = peer();
+        let own = harness.vault.chat_address().expect("own");
+        let sealed = envelope::seal(
+            &peer_key,
+            &peer_address,
+            &own,
+            peer_key.public_key(),
+            id,
+            1_700_000_111_000,
+            envelope::KIND_TEXT,
+            &envelope::text_inner("poison"),
+        )
+        .expect("seal poison");
+        json!({
+            "type": "message",
+            "v": 1,
+            "data": {
+                "messageId": http::base64url_encode(&id),
+                "serverSeq": seq,
+                "envelope": http::base64url_encode(&envelope::encode(&sealed)),
+                "receivedAt": 1_700_000_112_000u64,
+            }
+        })
+    }
+
+    fn inbound_media_frame(harness: &Harness, id: [u8; 16], seq: u64) -> Value {
+        let (peer_key, peer_address) = peer();
+        let own = harness.vault.chat_address().expect("own");
+        let own_public = harness.vault.comm_public_key().expect("own key");
+        let attachment = envelope::InnerAttachment {
+            attachment_id: "att-1".into(),
+            variant: 0,
+            media_id: "obj-1".into(),
+            content_key: [0x0A; 32],
+            header: vec![0x0B; keel_core::media_stream::HEADER_BYTES],
+            ciphertext_size: keel_core::media_stream::HEADER_BYTES as u64 + 100,
+            plaintext_sha256: None,
+            mime: "image/jpeg".into(),
+            width: Some(1),
+            height: Some(1),
+            duration_ms: None,
+            chunk_bytes: 4096,
+            chunks: 1,
+        };
+        let inner = envelope::media_inner(envelope::INNER_IMAGE, None, &[attachment]);
+        let sealed = envelope::seal(
+            &peer_key,
+            &peer_address,
+            &own,
+            &own_public,
+            id,
+            1_700_000_111_000,
+            envelope::KIND_MEDIA,
+            &inner,
+        )
+        .expect("seal media");
+        json!({
+            "type": "message",
+            "v": 1,
+            "data": {
+                "messageId": http::base64url_encode(&id),
+                "serverSeq": seq,
+                "envelope": http::base64url_encode(&envelope::encode(&sealed)),
+                "receivedAt": 1_700_000_112_000u64,
+            }
+        })
+    }
+
     fn sent_frames(script: &MockWs) -> Vec<Value> {
         script
             .sent()
@@ -902,6 +1184,183 @@ mod tests {
         // would end every session before it could read a scripted frame.
         std::mem::forget(sender);
         receiver
+    }
+
+    /// Stops the supervisor after `delay` so tests that end with a retryable
+    /// close (1000/4400) do not loop forever waiting for a script.
+    fn shutdown_after(delay: Duration) -> tokio::sync::watch::Receiver<bool> {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = sender.send(true);
+        });
+        receiver
+    }
+
+    /// Seeds the persisted inbound cursor plus one old-epoch inbound row,
+    /// which is what a server that replaced its sequence space trips over.
+    fn seed_inbound_state(harness: &Harness, cursor: u64) {
+        let (_, peer) = peer();
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO messages \
+                     (id, direction, peer, kind, status, sent_at, created_at, local_seq, server_seq) \
+                     VALUES ('old-inbound', 1, ?1, 1, 'delivered', 1, 1, 1, ?2)",
+                    rusqlite::params![peer, i64::try_from(cursor).unwrap_or(i64::MAX)],
+                )?;
+                connection.execute(
+                    "INSERT INTO sync_state (scope, last_applied_seq) VALUES ('inbound', ?1)",
+                    rusqlite::params![i64::try_from(cursor).unwrap_or(i64::MAX)],
+                )?;
+                Ok(())
+            })
+            .expect("seed");
+    }
+
+    fn accept_peer(harness: &Harness) {
+        let (_, peer) = peer();
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO relations (peer, relation, updated_at) \
+                     VALUES (?1, 'accepted', 1) \
+                     ON CONFLICT(peer) DO UPDATE SET relation = 'accepted'",
+                    rusqlite::params![peer],
+                )?;
+                Ok(())
+            })
+            .expect("accept");
+    }
+
+    fn acks(script: &MockWs) -> Vec<String> {
+        sent_frames(script)
+            .iter()
+            .filter(|frame| frame["type"] == "ack")
+            .flat_map(|frame| {
+                frame["data"]["ids"]
+                    .as_array()
+                    .expect("ids")
+                    .iter()
+                    .map(|id| id.as_str().expect("id").to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn resumes(script: &MockWs) -> Vec<u64> {
+        sent_frames(script)
+            .iter()
+            .filter(|frame| frame["type"] == "resume")
+            .map(|frame| frame["data"]["afterSeq"].as_u64().expect("afterSeq"))
+            .collect()
+    }
+
+    /// The contract of the first two frames of every connection: after
+    /// `auth_ok`, a `resume` carrying the persisted cursor follows.
+    fn assert_auth_then_resume(script: &MockWs, first_after_seq: u64) {
+        let frames = sent_frames(script);
+        let types: Vec<&str> = frames
+            .iter()
+            .map(|frame| frame["type"].as_str().expect("type"))
+            .filter(|kind| *kind != "ping")
+            .collect();
+        assert!(
+            types.starts_with(&["auth", "resume"]),
+            "auth_ok must be followed by a resume, got {types:?}"
+        );
+        assert_eq!(
+            resumes(script).first().copied(),
+            Some(first_after_seq),
+            "the first resume uses the persisted cursor"
+        );
+    }
+
+    fn message_received_count(events: &Collector) -> usize {
+        events
+            .events()
+            .iter()
+            .filter(|event| matches!(event, MessagingEvent::MessageReceived(_)))
+            .count()
+    }
+
+    fn cursor(service: &MessagingService) -> Option<i64> {
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT last_applied_seq FROM sync_state WHERE scope = 'inbound'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .ok())
+            })
+            .expect("cursor")
+    }
+
+    fn old_row_server_seq(service: &MessagingService) -> Option<i64> {
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT server_seq FROM messages WHERE id = 'old-inbound'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .ok())
+            })
+            .expect("old row")
+    }
+
+    fn inbound_rows(service: &MessagingService) -> i64 {
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT count(*) FROM messages WHERE direction = 1",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("count")
+    }
+
+    fn media_rows(service: &MessagingService) -> i64 {
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT count(*) FROM media_objects WHERE direction = 1",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("media count")
+    }
+
+    fn auth_ok() -> Value {
+        json!({
+            "type": "auth_ok", "v": 1, "data": {"accessExpiresAt": FAR_FUTURE},
+        })
+    }
+
+    fn resume_done(last_seq: u64) -> Value {
+        json!({
+            "type": "resume_done", "v": 1, "data": {"lastSeq": last_seq, "hasMore": false},
+        })
+    }
+
+    fn resume_page(last_seq: u64, has_more: bool) -> Value {
+        json!({
+            "type": "resume_done", "v": 1,
+            "data": {"lastSeq": last_seq, "hasMore": has_more},
+        })
     }
 
     #[tokio::test]
@@ -958,7 +1417,11 @@ mod tests {
         script.queue_close(1000);
         harness.ws.push(Arc::clone(&script));
 
-        harness.service.run_websocket(shutdown()).await;
+        // A 1000 close now reconnects; stop the run once the script is done.
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
         let frames = sent_frames(&script);
         // Heartbeat pings are timing-dependent (and the test binary may be
@@ -1060,7 +1523,10 @@ mod tests {
         script.queue_close(1000);
         harness.ws.push(Arc::clone(&script));
 
-        harness.service.run_websocket(shutdown()).await;
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
         let frames = sent_frames(&script);
         let resumes: Vec<u64> = frames
@@ -1105,7 +1571,10 @@ mod tests {
         script.queue_close(1000);
         harness.ws.push(Arc::clone(&script));
 
-        harness.service.run_websocket(shutdown()).await;
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
         let frames = sent_frames(&script);
         let resumes: Vec<u64> = frames
@@ -1156,7 +1625,10 @@ mod tests {
         script.queue_close(1000);
         harness.ws.push(Arc::clone(&script));
 
-        harness.service.run_websocket(shutdown()).await;
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
         let frames = sent_frames(&script);
         assert!(
@@ -1214,7 +1686,10 @@ mod tests {
         script.queue_close(1000);
         harness.ws.push(Arc::clone(&script));
 
-        harness.service.run_websocket(shutdown()).await;
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
         let frames = sent_frames(&script);
         assert!(
@@ -1255,7 +1730,23 @@ mod tests {
         second.queue_close(1000);
         harness.ws.push(Arc::clone(&second));
 
-        harness.service.run_websocket(shutdown()).await;
+        // The first 4401 costs one backoff (>=1 s) before the refresh
+        // reconnect; stop once the second connection has been exercised.
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let stopper = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no post-refresh resume"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = sender.send(true);
+        };
+        let ((), ()) = tokio::join!(run, stopper);
 
         let requests = harness.http.requests();
         assert_eq!(requests.len(), 3, "challenge, verify, refresh");
@@ -1276,23 +1767,775 @@ mod tests {
 
         harness.service.run_websocket(shutdown()).await;
 
+        assert_eq!(harness.ws.connects(), 1, "4403 never reconnects");
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
         assert!(harness.service.tokens().load().expect("tokens").is_none());
     }
 
     #[tokio::test]
-    async fn a_4400_close_never_reconnects() {
+    async fn a_4400_close_reconnects_with_backoff() {
         let harness = harness("4400", true);
         login(&harness).await;
 
+        let first = MockWs::new();
+        first.queue_close(4400);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(0));
+        // A terminal close ends the run so the test need not wait on shutdown.
+        second.queue_close(4403);
+        harness.ws.push(Arc::clone(&second));
+
+        let started = Instant::now();
+        harness.service.run_websocket(shutdown()).await;
+
+        assert_eq!(harness.ws.connects(), 2, "4400 reconnects");
+        assert!(
+            Instant::now().duration_since(started) >= Duration::from_millis(900),
+            "the reconnect waits at least one backoff step"
+        );
+        assert!(
+            !second.sent().is_empty(),
+            "the second connection authenticates"
+        );
+        assert!(!harness.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_4409_close_logs_out_and_never_reconnects() {
+        let harness = harness("4409", true);
+        login(&harness).await;
+
         let script = MockWs::new();
-        script.queue_close(4400);
+        script.queue_close(4409);
         harness.ws.push(Arc::clone(&script));
 
         harness.service.run_websocket(shutdown()).await;
 
-        assert!(harness.service.session_status().expect("status").logged_in);
+        assert_eq!(harness.ws.connects(), 1);
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_backoff_never_reconnects() {
+        let harness = harness("shutdown-backoff", true);
+        login(&harness).await;
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_close(1000);
+        harness.ws.push(Arc::clone(&script));
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let stopper = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&script).is_empty() {
+                assert!(tokio::time::Instant::now() < deadline, "no first resume");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // The 1000 close follows the resume immediately; stop while the
+            // supervisor is in its backoff sleep.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = sender.send(true);
+        };
+        let ((), ()) = tokio::join!(run, stopper);
+
+        assert_eq!(harness.ws.connects(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lower_resume_bound_resets_the_cursor_and_redelivers() {
+        let harness = harness("reset", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 58);
+        accept_peer(&harness);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        // The server replaced its sequence space: the final page end sits far
+        // below the persisted cursor.
+        script.queue_json(&resume_done(3));
+        script.queue_json(&inbound_frame(&harness, [0x71; 16], 1));
+        script.queue_json(&inbound_frame(&harness, [0x72; 16], 2));
+        script.queue_json(&inbound_frame(&harness, [0x73; 16], 3));
+        script.queue_json(&resume_done(3));
+        script.queue_close(1000);
+        harness.ws.push(Arc::clone(&script));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(resumes(&script), vec![58, 3], "re-resume from the reset");
+        assert_eq!(cursor(&harness.service), Some(3));
+        assert_eq!(
+            old_row_server_seq(&harness.service),
+            None,
+            "old epoch rows leave the incremental cursor"
+        );
+        assert_eq!(
+            inbound_rows(&harness.service),
+            4,
+            "old history plus three new rows"
+        );
+        assert_eq!(message_received_count(&harness.events), 3);
+        assert_eq!(
+            acks(&script),
+            vec![
+                http::base64url_encode(&[0x71; 16]),
+                http::base64url_encode(&[0x72; 16]),
+                http::base64url_encode(&[0x73; 16]),
+            ]
+        );
+
+        // sync_pull: the old cursor yields nothing and is not pushed back up.
+        let stale = harness
+            .service
+            .sync_pull(SyncPullRequest {
+                cursor: Some("58".into()),
+                limit: Some(100),
+            })
+            .expect("pull");
+        assert!(stale.changes.is_empty());
+        assert_eq!(stale.next_cursor, "58");
+
+        let fresh = harness
+            .service
+            .sync_pull(SyncPullRequest {
+                cursor: Some("0".into()),
+                limit: Some(100),
+            })
+            .expect("pull");
+        assert_eq!(fresh.changes.len(), 3);
+        assert_eq!(fresh.next_cursor, "3");
+    }
+
+    #[tokio::test]
+    async fn a_replayed_page_after_a_reset_is_deduplicated_but_still_acked() {
+        let harness = harness("reset-dedupe", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 58);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(3));
+        for _ in 0..2 {
+            script.queue_json(&inbound_frame(&harness, [0x71; 16], 1));
+            script.queue_json(&inbound_frame(&harness, [0x72; 16], 2));
+            script.queue_json(&inbound_media_frame(&harness, [0x74; 16], 3));
+        }
+        script.queue_json(&resume_done(3));
+        script.queue_close(1000);
+        harness.ws.push(Arc::clone(&script));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(
+            inbound_rows(&harness.service),
+            4,
+            "duplicates never insert again"
+        );
+        assert_eq!(
+            media_rows(&harness.service),
+            1,
+            "media metadata is deduplicated"
+        );
+        assert_eq!(
+            message_received_count(&harness.events),
+            3,
+            "one event per message"
+        );
+        assert_eq!(acks(&script).len(), 6, "every replayed frame is acked");
+        assert_eq!(cursor(&harness.service), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_final_page_at_or_above_the_cursor_keeps_the_cursor() {
+        let harness = harness("no-reset", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 58);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(58));
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(60));
+        second.queue_close(1000);
+        harness.ws.push(Arc::clone(&second));
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let stopper = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while resumes(&second).is_empty() {
+                assert!(tokio::time::Instant::now() < deadline, "no second resume");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Let the higher-but-not-reset page be consumed before stopping.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = sender.send(true);
+        };
+        let ((), ()) = tokio::join!(run, stopper);
+
+        assert_eq!(resumes(&first), vec![58]);
+        assert_eq!(resumes(&second), vec![58]);
+        assert_eq!(cursor(&harness.service), Some(58));
+        assert_eq!(old_row_server_seq(&harness.service), Some(58));
+    }
+
+    #[tokio::test]
+    async fn an_idle_live_connection_reconciles_with_a_periodic_resume() {
+        let harness = harness("idle", true);
+        login(&harness).await;
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        // Answer the reconcile resume; arriving after the timer fired leaves
+        // the first resume, then the idle resume, then this quiet done.
+        script.queue_after(
+            super::RECONCILE_INTERVAL + Duration::from_millis(150),
+            super::super::conn::WsEvent::Text(resume_done(0).to_string()),
+        );
+        script.hold_open();
+        harness.ws.push(Arc::clone(&script));
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let watcher = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&script).len() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no reconcile resume"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Back in live after the empty page: no hot loop.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(resumes(&script).len(), 2, "reconcile does not spin");
+            let _ = sender.send(true);
+        };
+        let ((), ()) = tokio::join!(run, watcher);
+
+        assert_eq!(resumes(&script), vec![0, 0]);
+    }
+
+    #[tokio::test]
+    async fn history_paging_is_unaffected_by_the_reset() {
+        let harness = harness("reset-paging", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 58);
+        accept_peer(&harness);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(3));
+        script.queue_json(&inbound_frame(&harness, [0x71; 16], 1));
+        script.queue_json(&inbound_frame(&harness, [0x72; 16], 2));
+        script.queue_json(&inbound_frame(&harness, [0x73; 16], 3));
+        script.queue_json(&resume_done(3));
+        script.queue_close(1000);
+        harness.ws.push(Arc::clone(&script));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        let full = harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer().1,
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list");
+        let ids: Vec<&str> = full
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "old-inbound",
+                http::base64url_encode(&[0x71; 16]).as_str(),
+                http::base64url_encode(&[0x72; 16]).as_str(),
+                http::base64url_encode(&[0x73; 16]).as_str(),
+            ]
+        );
+        assert_eq!(
+            full.messages[0].server_seq, None,
+            "old epoch row, kept local"
+        );
+        assert_eq!(full.messages[3].server_seq, Some(3));
+
+        let older = harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer().1,
+                before_seq: Some(3),
+                limit: 10,
+            })
+            .expect("page");
+        let older_ids: Vec<&str> = older
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(
+            older_ids,
+            vec!["old-inbound", http::base64url_encode(&[0x71; 16]).as_str()]
+        );
+
+        let tail = harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer().1,
+                before_seq: None,
+                limit: 2,
+            })
+            .expect("tail");
+        assert!(tail.has_more);
+        assert_eq!(tail.messages.len(), 2);
+        assert_eq!(tail.messages[1].id, http::base64url_encode(&[0x73; 16]));
+    }
+
+    #[tokio::test]
+    async fn a_cold_start_keeps_the_persisted_cursor_until_the_reset_repairs_it() {
+        let harness = harness("cold-start", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 58);
+
+        // "Process restart": the persisted cursor reads back unchanged, so a
+        // restart alone never heals an epoch mismatch (§1 A is what repairs it).
+        let restarted = restart(&harness);
+        assert_eq!(restarted.service.last_inbound_seq().expect("cursor"), 58);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(3));
+        script.queue_json(&inbound_frame(&harness, [0x81; 16], 1));
+        script.queue_json(&inbound_frame(&harness, [0x82; 16], 2));
+        script.queue_json(&inbound_frame(&harness, [0x83; 16], 3));
+        script.queue_json(&resume_done(3));
+        script.queue_close(1000);
+        restarted.ws.push(Arc::clone(&script));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_auth_then_resume(&script, 58);
+        assert_eq!(
+            resumes(&script),
+            vec![58, 3],
+            "the cold start resumes from the stale persisted cursor, then resets"
+        );
+        assert_eq!(cursor(&restarted.service), Some(3));
+        assert_eq!(old_row_server_seq(&restarted.service), None);
+        assert_eq!(inbound_rows(&restarted.service), 4);
+        assert_eq!(message_received_count(&restarted.events), 3);
+    }
+
+    /// R9 (the B device scenario): six messages are waiting server-side while
+    /// the persisted cursor sits at 16. A restart must resume from 16, apply
+    /// and ack every replay frame, persist sync_state=22, and the next
+    /// connection must ask from 22.
+    #[tokio::test]
+    async fn a_restart_with_the_server_ahead_backfills_from_the_persisted_cursor() {
+        let harness = harness("resume-ahead", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+        assert_eq!(restarted.service.last_inbound_seq().expect("cursor"), 16);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        for (index, seq) in (17u64..=22).enumerate() {
+            first.queue_json(&inbound_frame(&harness, [0x91 + index as u8; 16], seq));
+        }
+        first.queue_json(&resume_done(22));
+        first.queue_close(1000);
+        restarted.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(22));
+        second.queue_close(4403);
+        restarted.ws.push(Arc::clone(&second));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_secs(3)))
+            .await;
+
+        assert_auth_then_resume(&first, 16);
+        assert_eq!(
+            resumes(&first),
+            vec![16],
+            "the restart resumes from the persisted cursor"
+        );
+        assert_auth_then_resume(&second, 22);
+        assert_eq!(
+            resumes(&second),
+            vec![22],
+            "the next connection asks from the applied cursor"
+        );
+        assert_eq!(cursor(&restarted.service), Some(22));
+        assert_eq!(
+            restarted.service.last_inbound_seq().expect("cursor"),
+            22,
+            "the applied cursor is persisted for the next start"
+        );
+        assert_eq!(inbound_rows(&restarted.service), 7, "old row plus 17..22");
+        assert_eq!(message_received_count(&restarted.events), 6);
+        assert_eq!(acks(&first).len(), 6, "every replay frame is acked");
+    }
+
+    /// R9 (interrupted): the connection dies mid-resume after a contiguous
+    /// prefix. That prefix must already be persisted and acked, and the next
+    /// connection must resume from it rather than from 16 again.
+    #[tokio::test]
+    async fn an_interrupted_resume_keeps_the_applied_prefix() {
+        let harness = harness("resume-interrupted", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&inbound_frame(&harness, [0x91; 16], 17));
+        first.queue_json(&inbound_frame(&harness, [0x92; 16], 18));
+        first.queue_close(1013);
+        restarted.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        for (index, seq) in (19u64..=22).enumerate() {
+            second.queue_json(&inbound_frame(&harness, [0x93 + index as u8; 16], seq));
+        }
+        second.queue_json(&resume_done(22));
+        second.queue_close(4403);
+        restarted.ws.push(Arc::clone(&second));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_secs(3)))
+            .await;
+
+        assert_auth_then_resume(&first, 16);
+        assert_eq!(resumes(&first), vec![16]);
+        assert_auth_then_resume(&second, 18);
+        assert_eq!(
+            resumes(&second),
+            vec![18],
+            "the reconnect resumes from the applied prefix"
+        );
+        assert_eq!(cursor(&restarted.service), Some(22));
+        assert_eq!(inbound_rows(&restarted.service), 7);
+        assert_eq!(message_received_count(&restarted.events), 6);
+        assert_eq!(acks(&first).len(), 2, "the prefix is acked before the cut");
+        assert_eq!(acks(&second).len(), 4);
+    }
+
+    /// R9 (poison): a frame that can never be decrypted must be retried a
+    /// bounded number of times and never skipped — every connection resumes
+    /// from the same persisted cursor and the supervisor then gives up with
+    /// the login intact.
+    #[tokio::test]
+    async fn a_poison_frame_is_retried_a_bounded_number_of_times_and_never_skipped() {
+        let harness = harness("poison", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+        let mut scripts = Vec::new();
+        for _ in 0..super::MAX_FAILED_SESSIONS {
+            let script = MockWs::new();
+            script.queue_json(&auth_ok());
+            script.queue_json(&poison_frame(&harness, [0xA1; 16], 17));
+            restarted.ws.push(Arc::clone(&script));
+            scripts.push(script);
+        }
+
+        restarted.service.run_websocket(shutdown()).await;
+
+        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS);
+        for script in &scripts {
+            assert_eq!(resumes(script), vec![16], "resume always starts at 16");
+        }
+        assert_eq!(
+            cursor(&restarted.service),
+            Some(16),
+            "the poison frame is never skipped"
+        );
+        assert_eq!(inbound_rows(&restarted.service), 1, "only the seeded row");
+        assert!(
+            restarted
+                .service
+                .session_status()
+                .expect("status")
+                .logged_in,
+            "giving up is not a logout"
+        );
+    }
+
+    /// R9 (poison): frames before the poison are persisted and acked, and the
+    /// cursor stops exactly before the failing frame; later reconnects resume
+    /// from that point.
+    #[tokio::test]
+    async fn frames_before_a_poison_frame_are_persisted_and_the_cursor_stops_there() {
+        let harness = harness("poison-prefix", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&inbound_frame(&harness, [0xB1; 16], 17));
+        first.queue_json(&poison_frame(&harness, [0xB2; 16], 18));
+        restarted.ws.push(Arc::clone(&first));
+
+        let mut later = Vec::new();
+        for _ in 0..super::MAX_FAILED_SESSIONS {
+            let script = MockWs::new();
+            script.queue_json(&auth_ok());
+            script.queue_json(&poison_frame(&harness, [0xB2; 16], 18));
+            restarted.ws.push(Arc::clone(&script));
+            later.push(script);
+        }
+
+        restarted.service.run_websocket(shutdown()).await;
+
+        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS + 1);
+        assert_eq!(resumes(&first), vec![16]);
+        for script in &later {
+            assert_eq!(resumes(script), vec![17], "resume from the applied prefix");
+        }
+        assert_eq!(cursor(&restarted.service), Some(17));
+        assert_eq!(
+            inbound_rows(&restarted.service),
+            2,
+            "seeded row plus seq 17"
+        );
+        assert_eq!(message_received_count(&restarted.events), 1);
+        assert_eq!(acks(&first).len(), 1, "the good frame is acked");
+    }
+
+    /// R9 (poison, live): the poison frame arrives *after* a completed resume
+    /// (the B signature). Auth and resume completing is not progress, so each
+    /// round must escalate and hit the same bounded limit instead of
+    /// reconnecting every second forever.
+    #[tokio::test]
+    async fn a_poison_frame_during_live_counts_as_no_progress() {
+        let harness = harness("poison-live", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+        let mut scripts = Vec::new();
+        for _ in 0..super::MAX_FAILED_SESSIONS {
+            let script = MockWs::new();
+            script.queue_json(&auth_ok());
+            script.queue_json(&resume_done(16));
+            script.queue_json(&poison_frame(&harness, [0xC1; 16], 17));
+            restarted.ws.push(Arc::clone(&script));
+            scripts.push(script);
+        }
+
+        restarted.service.run_websocket(shutdown()).await;
+
+        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS);
+        for script in &scripts {
+            assert_auth_then_resume(script, 16);
+            assert_eq!(
+                resumes(script),
+                vec![16],
+                "the live poison never advances the resume cursor"
+            );
+        }
+        assert_eq!(cursor(&restarted.service), Some(16));
+        assert_eq!(inbound_rows(&restarted.service), 1, "only the seeded row");
+        assert!(
+            restarted
+                .service
+                .session_status()
+                .expect("status")
+                .logged_in,
+            "giving up is not a logout"
+        );
+    }
+
+    /// R9 (ordering): the B signature — `resume_done` moves the cursor to the
+    /// allocated upper bound and the replay frames arrive afterwards. Frames
+    /// the cursor covers must still be persisted, deduplicated and acked.
+    #[tokio::test]
+    async fn replay_frames_delivered_after_resume_done_are_still_applied() {
+        let harness = harness("resume-after-done", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(22));
+        for (index, seq) in (17u64..=22).enumerate() {
+            first.queue_json(&inbound_frame(&harness, [0x91 + index as u8; 16], seq));
+        }
+        first.queue_close(1000);
+        restarted.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(22));
+        second.queue_close(4403);
+        restarted.ws.push(Arc::clone(&second));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_secs(3)))
+            .await;
+
+        assert_auth_then_resume(&first, 16);
+        assert_eq!(cursor(&restarted.service), Some(22));
+        assert_eq!(inbound_rows(&restarted.service), 7, "old row plus 17..22");
+        assert_eq!(message_received_count(&restarted.events), 6);
+        assert_eq!(
+            acks(&first).len(),
+            6,
+            "frames behind the cursor are still acked"
+        );
+        assert_auth_then_resume(&second, 22);
+        assert_eq!(
+            resumes(&second),
+            vec![22],
+            "the next connection asks from the applied cursor"
+        );
+    }
+
+    /// R9 (paged): a truncated first page reports the allocated upper bound;
+    /// the next resume must continue from the last applied message.
+    #[tokio::test]
+    async fn a_paged_backfill_after_restart_applies_every_page() {
+        let harness = harness("resume-ahead-paged", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&inbound_frame(&harness, [0x91; 16], 17));
+        script.queue_json(&resume_page(19, true));
+        script.queue_json(&inbound_frame(&harness, [0x92; 16], 18));
+        script.queue_json(&inbound_frame(&harness, [0x93; 16], 19));
+        script.queue_json(&resume_done(19));
+        script.queue_close(1000);
+        restarted.ws.push(Arc::clone(&script));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_auth_then_resume(&script, 16);
+        assert_eq!(resumes(&script), vec![16, 17]);
+        assert_eq!(cursor(&restarted.service), Some(19));
+        assert_eq!(inbound_rows(&restarted.service), 4);
+        assert_eq!(message_received_count(&restarted.events), 3);
+        assert_eq!(acks(&script).len(), 3);
+    }
+
+    /// The B-device pattern: the persisted cursor is the last *applied* row;
+    /// a page whose upper bound is ahead but carries no rows only moves the
+    /// in-memory cursor, so sync_state stays put and the next start re-asks.
+    #[tokio::test]
+    async fn an_empty_page_upper_bound_never_advances_the_persisted_cursor() {
+        let harness = harness("resume-empty-page", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let restarted = restart(&harness);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(19));
+        script.queue_close(1000);
+        restarted.ws.push(Arc::clone(&script));
+
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_auth_then_resume(&script, 16);
+        assert_eq!(resumes(&script), vec![16]);
+        assert_eq!(
+            cursor(&restarted.service),
+            Some(16),
+            "sync_state tracks applied rows, not the allocated upper bound"
+        );
+        assert_eq!(
+            restarted.service.last_inbound_seq().expect("cursor"),
+            16,
+            "a later start resumes from the same place"
+        );
+    }
+
+    /// R9 (always): every accepted connection sends `resume{afterSeq:persisted}`
+    /// — the first connection, a reconnect after a retryable close, and the one
+    /// after a protocol close; R8 covers the fresh-process restart.
+    #[tokio::test]
+    async fn every_connection_resumes_from_the_persisted_cursor() {
+        let harness = harness("resume-always", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(16));
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(16));
+        second.queue_close(4400);
+        harness.ws.push(Arc::clone(&second));
+
+        let third = MockWs::new();
+        third.queue_json(&auth_ok());
+        third.queue_json(&resume_done(16));
+        third.queue_close(4403);
+        harness.ws.push(Arc::clone(&third));
+
+        harness.service.run_websocket(shutdown()).await;
+
+        for script in [&first, &second, &third] {
+            assert_auth_then_resume(script, 16);
+        }
+        assert_eq!(harness.ws.connects(), 3);
+        assert_eq!(cursor(&harness.service), Some(16));
     }
 
     #[tokio::test]

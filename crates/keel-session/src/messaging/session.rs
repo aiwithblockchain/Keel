@@ -652,7 +652,7 @@ mod tests {
 
         harness
             .mock
-            .push(401, br#"{"code":"unauthorized"}"#.to_vec());
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
         harness
             .mock
             .push(200, credentials_body("access-2", "refresh-2"));
@@ -708,7 +708,7 @@ mod tests {
 
         harness
             .mock
-            .push(401, br#"{"code":"unauthorized"}"#.to_vec());
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
         let error = harness.service.refresh_inner(true).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert!(harness.service.tokens().load().expect("load").is_none());
