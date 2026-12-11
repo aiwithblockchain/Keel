@@ -1,9 +1,9 @@
 # 复制为 .dev.vars 后由 `wrangler dev` 读取；不要提交真实 .dev.vars。
-# 消息 TTL（秒）。默认 604800（7 天）；验收 TTL 时可设短值（如 120）。
+# 消息 TTL（秒）。默认 604800（7 天），与生产一致；只有专门的 TTL 短值测试才临时改小。
 # 只缩短、不延长 7 天上限。
-DEV_MESSAGE_TTL_SECONDS=120
+DEV_MESSAGE_TTL_SECONDS=604800
 # 请求 TTL（秒），独立于消息 TTL（冻结稿 §3.5）；同样只缩短。
-DEV_REQUEST_TTL_SECONDS=120
+DEV_REQUEST_TTL_SECONDS=604800
 # 媒体会员校验开关：本地/预发关闭（false），生产强制（顶层 vars 为 true）。
 MEDIA_MEMBERSHIP_ENFORCED=false
 # 媒体下载 URL 签名 key：32B base64url（占位示例；本地写在 .dev.vars，生产用 secret）。
