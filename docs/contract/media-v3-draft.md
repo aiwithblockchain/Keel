@@ -1,7 +1,7 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
 > 状态：**已冻结并已进契约（2026-12-07）**。命令、DTO 与 2 个进度事件已落在 `crates/keel-contracts` 与 `packages/contracts`；core 与服务端未实现，文档冻结不等于已实现。
-> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。
+> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。同日对齐 §2.4：`media-tmp/` 拆为内核独占的 `kernel/` 与壳草稿 `shell/` 两个子树，上传明文 handle 由壳在 `shell/` 产生。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
 
@@ -250,7 +250,7 @@ interface MediaAckResponse {
 | 形态 | 字段 | 说明 |
 |---|---|---|
 | 内联字节 | `kind: "bytes"`, `bytes` | 小文件；受 IPC 大小限制，不强制所有端使用 |
-| 本地句柄 | `kind: "handle"`, `handle`, `size` | 推荐；句柄是 core 本地明文/受保护临时文件的抽象，加密与分片在 core 内完成 |
+| 本地句柄 | `kind: "handle"`, `handle`, `size` | 推荐；句柄是壳落盘的本地明文临时文件（`media-tmp/shell/`）的抽象，加密与分片在 core 内完成 |
 
 ### 2.3 `MediaPayload`
 
@@ -265,17 +265,18 @@ interface MediaAckResponse {
 
 | 项 | 约定 |
 |---|---|
-| 位置 | 各端应用私有临时目录：iOS `NSTemporaryDirectory()`（FileProtection `NSFileProtectionComplete`）；Android `context.cacheDir`（应用私有，`0600`）；桌面为应用缓存目录下 core 专用子目录（属主可读写）。路径不出设备。 |
+| 位置 | 应用私有目录下的 `media-tmp/`，分两个子树：下载 handle 在 `media-tmp/kernel/`（core 独占；Android 与 DB 同级，`0600`）；壳草稿在 `media-tmp/shell/`（壳负责生命周期；iOS/桌面同义）。路径不出设备。 |
 | 内容 | 仅该次下载对象的解密明文（主媒体或预览图，由 `meta.kind` 区分）；不含密钥、密文或其它消息内容。 |
 | 命名 | core 生成随机文件名，并按 `meta.mime` 在本地追加扩展名（仅便于本机播放器；UI 以 `meta.mime` 为准）。扩展名不来自服务端。 |
 | 权限 | 仅应用自身可读；不导出、不共享、不被其它应用直接访问。 |
 | 生命周期 | 自命令成功起，到以下最早者结束：vault 锁定（手动/自动/软锁）、登出、删除账号、应用退出、`media_cancel`、同一 `mediaId` 再次下载被 core 替换。 |
-| 清理责任 | **core 是唯一创建者与删除者**：锁定/登出/删号时主动删除；进程退出由系统清理临时目录，core 在下次启动扫描并删除上次残留；取消时删除半成品。壳与 UI 不删除文件，也不需要释放命令。 |
-| 壳如何读取 | 壳用平台的本地资源/文件桥读取该路径（Tauri 本地资源协议，作用域限定在 core 媒体临时目录），用于渲染图片或播放语音；不得 `fetch`、上传，或把路径写入任何网络请求。 |
+| 清理责任 | **core 是 `kernel/` 子树的唯一创建者与删除者**：锁定/登出/删号时主动删除；进程退出由系统清理临时目录，core 在下次启动扫描并删除上次残留（以上均只作用 `kernel/`）；取消时删除半成品。core 不读、不清 `shell/` 子树。壳与 UI 不删除 `kernel/` 文件，也不需要释放命令。 |
+| 壳如何读取 | 壳用平台的本地资源/文件桥读取该路径（Tauri 本地资源协议，asset scope 一条 `media-tmp/**`，覆盖 `kernel/` 与 `shell/`），用于渲染图片或播放语音；不得 `fetch`、上传，或把路径写入任何网络请求。 |
 | UI 约束 | 把 `handle` 当不透明字符串：不拼接、不解析、不持久化（不写设置、localStorage、消息行或日志）；失效后重新 `media_download`。 |
 | 事件/日志 | handle、路径与文件名不得出现在进度事件、错误体或日志/崩溃报告中；`Debug` 按 `<redacted>` 处理。 |
 
 - 小文件可用 `payload.kind:"bytes"` 直接返回（建议 ≤256 KiB）；是否走 handle 由 core 按大小决定，UI 必须同时支持两种形态。
+- 上传侧 `MediaPlaintextSource.handle`：由壳在 `media-tmp/shell/` 内产生明文文件（壳负责其生命周期；Android 统一单根，FileProvider 仍映射壳自有兼容目录，相机产物搬一次进 `shell/`），交给 `media_upload` 后由 core 校验文件类型与长度；core 不删除该文件。
 - 同一 `mediaId` 重复下载可返回同一路径或新路径，以最近一次响应为准；旧路径由 core 清理。
 - iOS 在设备锁定时文件因 FileProtection 不可读，与 vault 锁定清理叠加；Android 依赖应用私有目录加 vault 锁定清理。
 

@@ -130,11 +130,7 @@ impl MessagingService {
     /// the session intact so the user can retry.
     pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         self.clear_session()?;
-        super::media::clear_temp_dir(&self.media_temp_dir);
-        self.media_handles
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.clear_media_temp();
         Ok(SessionLogoutResponse { logged_out: true })
     }
 
@@ -163,7 +159,19 @@ impl MessagingService {
     /// locked mid-flight, so a storage failure cannot be surfaced to anyone.
     pub(crate) fn end_session(&self) {
         let _ = self.tokens.clear();
+        // A forced end survives the process: decrypted temp media must not.
+        self.clear_media_temp();
         self.forget_session();
+    }
+
+    /// Deletes every decrypted media temp file and forgets the handles; core
+    /// stays the only creator and deleter of this directory (§2.4).
+    fn clear_media_temp(&self) {
+        super::media::clear_temp_dir(&self.media_temp_dir);
+        self.media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     /// Sends an authenticated request, refreshing once on a 401 and replaying.
@@ -719,6 +727,82 @@ mod tests {
             Some(harness.vault.chat_address().expect("address").as_str())
         );
         assert!(status.access_expires_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_clears_media_temp_files_and_keeps_token_semantics() {
+        let harness = harness("logout-media", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        let temp = harness.service.media_temp_dir.join("media-handle");
+        std::fs::write(&temp, b"decrypted").expect("write");
+        assert!(temp.exists());
+        let shell = harness
+            .service
+            .media_temp_dir
+            .parent()
+            .expect("media-tmp root")
+            .join("shell");
+        std::fs::create_dir_all(&shell).expect("shell dir");
+        let draft = shell.join("draft");
+        std::fs::write(&draft, b"draft").expect("write draft");
+
+        assert!(harness.service.session_logout().expect("logout").logged_out);
+        assert!(!temp.exists());
+        assert!(draft.exists(), "shell drafts must survive a logout");
+        assert_eq!(
+            std::fs::read_dir(&harness.service.media_temp_dir)
+                .expect("dir")
+                .count(),
+            0
+        );
+        // Cleanup must not change logout's token semantics.
+        assert!(harness.service.tokens().load().expect("load").is_none());
+    }
+
+    #[tokio::test]
+    async fn forced_session_end_clears_media_temp_files() {
+        let harness = harness("end-media", true);
+        harness.mock.push(200, challenge_body());
+        harness
+            .mock
+            .push(200, credentials_body("access-1", "refresh-1"));
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+
+        let temp = harness.service.media_temp_dir.join("media-handle");
+        std::fs::write(&temp, b"decrypted").expect("write");
+        let shell = harness
+            .service
+            .media_temp_dir
+            .parent()
+            .expect("media-tmp root")
+            .join("shell");
+        std::fs::create_dir_all(&shell).expect("shell dir");
+        let draft = shell.join("draft");
+        std::fs::write(&draft, b"draft").expect("write draft");
+
+        harness.service.end_session();
+        assert!(!temp.exists());
+        assert!(draft.exists(), "shell drafts must survive a forced end");
+        assert_eq!(
+            std::fs::read_dir(&harness.service.media_temp_dir)
+                .expect("dir")
+                .count(),
+            0
+        );
+        assert!(harness.service.tokens().load().expect("load").is_none());
     }
 
     /// Store whose `clear` fails until the test flips the flag.

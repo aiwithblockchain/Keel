@@ -1177,6 +1177,28 @@ async fn receipt_poll_stays_offline_after_lock_or_logout() {
 }
 
 #[tokio::test]
+async fn lock_clears_only_the_kernel_media_subtree() {
+    let harness = harness("lock-media-scope", true);
+    login(&harness).await;
+    let shell = harness
+        .service
+        .media_temp_dir
+        .parent()
+        .expect("media-tmp root")
+        .join("shell");
+    std::fs::create_dir_all(&shell).expect("shell dir");
+    let kernel_file = harness.service.media_temp_dir.join("handle-a");
+    let shell_file = shell.join("draft");
+    std::fs::write(&kernel_file, b"decrypted").expect("write kernel");
+    std::fs::write(&shell_file, b"draft").expect("write shell");
+
+    harness.vault.lock().expect("lock");
+
+    assert!(!kernel_file.exists());
+    assert!(shell_file.exists(), "shell drafts must survive a lock");
+}
+
+#[tokio::test]
 async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
     let harness = harness("receipt-failed-undelivered", true);
     login(&harness).await;
