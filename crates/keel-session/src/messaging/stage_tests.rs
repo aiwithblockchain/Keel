@@ -238,6 +238,16 @@ async fn sending_encrypts_the_wire_and_keeps_a_retryable_encrypted_copy() {
         .expect("send");
     assert_eq!(response.status, MessageStatus::Sent);
     assert!(response.sent_at.is_some());
+    assert_eq!(
+        harness
+            .events
+            .events()
+            .iter()
+            .filter(|event| matches!(event, MessagingEvent::RelationUpdated(_)))
+            .count(),
+        1,
+        "starting a request must notify the UI"
+    );
 
     let requests = harness.mock.requests();
     assert_eq!(requests.len(), 3);
@@ -405,10 +415,10 @@ async fn inbound_messages_dedupe_increment_unread_and_advance_sync() {
             limit: 10,
         })
         .expect("list");
-    assert_eq!(listed.messages.len(), 1);
-    assert_eq!(listed.messages[0].direction, MessageDirection::In);
-    assert_eq!(listed.messages[0].text.as_deref(), Some("hi"));
-    assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
+    assert!(
+        listed.messages.is_empty(),
+        "an unaccepted request's inbound message is not readable in the chat"
+    );
 
     // An inbound request is not a conversation until it is accepted.
     let conversations: ConversationListResponse =
@@ -419,6 +429,19 @@ async fn inbound_messages_dedupe_increment_unread_and_advance_sync() {
         .service
         .set_relation(&peer_address, "accepted", None, None)
         .expect("accept locally");
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].direction, MessageDirection::In);
+    assert_eq!(listed.messages[0].text.as_deref(), Some("hi"));
+    assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
+
     let conversations: ConversationListResponse =
         harness.service.conversation_list().expect("conversations");
     assert_eq!(conversations.conversations.len(), 1);
@@ -615,6 +638,10 @@ async fn message_list_pages_newest_first_with_a_has_more_flag() {
             .apply_inbound(&envelope::encode(&sealed), seq)
             .expect("apply");
     }
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
 
     let page = harness
         .service
@@ -654,6 +681,10 @@ async fn message_list_before_seq_pages_backward_by_local_seq() {
             .apply_inbound(&envelope::encode(&sealed), seq)
             .expect("apply");
     }
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
 
     let first = harness
         .service
@@ -839,7 +870,63 @@ async fn receipts_upgrade_once_and_never_downgrade() {
 }
 
 #[tokio::test]
-async fn receipt_poll_persists_expiry_once_and_marks_the_conversation() {
+async fn blocked_and_rejected_relations_hide_inbound_messages() {
+    let harness = harness("inbound-blocked", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x5Bu8; 16],
+        1_700_000_555_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("blocked text"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 4)
+        .expect("apply");
+
+    for relation in ["blocked", "rejected"] {
+        harness
+            .service
+            .set_relation(&peer_address, relation, None, None)
+            .expect("relation");
+        let listed = harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list");
+        assert!(
+            listed.messages.is_empty(),
+            "{relation} must hide inbound messages"
+        );
+    }
+
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn receipt_poll_persists_expiry_and_keeps_the_request_row() {
     let harness = harness("receipt-poll", true);
     login(&harness).await;
     let (_, peer_address) = peer();
@@ -874,6 +961,153 @@ async fn receipt_poll_persists_expiry_once_and_marks_the_conversation() {
     };
     assert_eq!(expired_events(&harness.events.events()), 1);
 
+    // The row survives so the expired request stays visible; only the inbound
+    // (never accepted) side is excluded from its signals.
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].unread, 0);
+    assert_eq!(
+        conversations[0].last_message_status,
+        Some(MessageStatus::Expired)
+    );
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("expires"));
+    // Expiry settles the message, not the relationship.
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("message list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].status, MessageStatus::Expired);
+
+    // The row is terminal now, so it is no longer polled or re-emitted.
+    assert!(harness.service.recover_missed_receipts().await);
+    assert_eq!(expired_events(&harness.events.events()), 1);
+}
+
+#[tokio::test]
+async fn an_unaccepted_inbound_request_adds_no_unread_or_preview() {
+    let harness = harness("request-gate", true);
+    login(&harness).await;
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "outbound"))
+        .await
+        .expect("send");
+
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x77u8; 16],
+        1_700_000_444_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("their request"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 9)
+        .expect("apply");
+
+    // The row exists only because we initiated; the pending inbound side is
+    // neither unread nor previewed.
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].unread, 0);
+    assert_eq!(
+        conversations[0].relation,
+        keel_contracts::messaging::Relation::Requested
+    );
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("outbound"));
+    // The newest inbound row must not become the row's status either.
+    assert_eq!(
+        conversations[0].last_message_status,
+        Some(MessageStatus::Sent)
+    );
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].direction, MessageDirection::Out);
+
+    // The request page stays the one place the pending text surfaces.
+    harness.mock.push(
+        200,
+        json!({"requests": [{
+            "id": http::base64url_encode(&[0x44u8; 16]),
+            "peer": peer_address,
+            "receivedAt": 444u64,
+        }]})
+        .to_string()
+        .into_bytes(),
+    );
+    let requests: RequestListResponse = harness.service.request_list().await.expect("requests");
+    assert_eq!(requests.requests.len(), 1);
+    assert_eq!(
+        requests.requests[0].preview.as_deref(),
+        Some("their request")
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_conversation_keeps_an_expired_latest_message() {
+    let harness = harness("expired-accepted", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "expires"))
+        .await
+        .expect("send");
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": sent.id, "status": "expired"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&sent.id))
+        .await
+        .expect("statuses");
+
+    // Accepted conversations survive expiry; the row reports the terminal
+    // state so the list can render it.
     let conversations = harness
         .service
         .conversation_list()
@@ -881,18 +1115,14 @@ async fn receipt_poll_persists_expiry_once_and_marks_the_conversation() {
         .conversations;
     assert_eq!(conversations.len(), 1);
     assert_eq!(
+        conversations[0].relation,
+        keel_contracts::messaging::Relation::Accepted
+    );
+    assert_eq!(
         conversations[0].last_message_status,
         Some(MessageStatus::Expired)
     );
-    // Expiry settles the message, not the relationship.
-    assert_eq!(
-        conversations[0].relation,
-        keel_contracts::messaging::Relation::Requested
-    );
-
-    // The row is terminal now, so it is no longer polled or re-emitted.
-    assert!(harness.service.recover_missed_receipts().await);
-    assert_eq!(expired_events(&harness.events.events()), 1);
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("expires"));
 }
 
 #[tokio::test]
@@ -946,7 +1176,128 @@ async fn receipt_poll_stays_offline_after_lock_or_logout() {
 }
 
 #[tokio::test]
-async fn delivered_promotes_a_pending_request_but_undelivered_does_not() {
+async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
+    let harness = harness("receipt-failed-undelivered", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let _sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "pending"))
+        .await
+        .expect("send");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+
+    // A second send that fails at transport leaves its row `failed` while the
+    // request is still pending; that is the state the terminal answer settles.
+    harness.mock.push_error(TransportError::Offline);
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-2", "second"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    let failed = listed.messages.last().expect("failed row");
+    assert_eq!(failed.status, MessageStatus::Failed);
+    let failed_id = failed.id.clone();
+
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": failed_id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    let applied = harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&failed_id))
+        .await
+        .expect("receipts");
+    assert!(applied.is_empty(), "the row was already failed");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Rejected
+    );
+}
+
+#[tokio::test]
+async fn a_blocked_conversation_reports_no_unread_or_inbound_preview() {
+    let harness = harness("blocked-signals", true);
+    login(&harness).await;
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "mine"))
+        .await
+        .expect("send");
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x6Cu8; 16],
+        1_700_000_666_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("theirs"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 10)
+        .expect("apply");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    // Sanity: the accepted conversation sees the inbound side.
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations[0].unread, 1);
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("theirs"));
+
+    harness
+        .service
+        .set_relation(&peer_address, "blocked", Some(1), None)
+        .expect("block");
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].unread, 0);
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("mine"));
+    assert_eq!(
+        conversations[0].last_message_status,
+        Some(MessageStatus::Sent)
+    );
+}
+
+#[tokio::test]
+async fn delivered_promotes_a_pending_request_to_accepted() {
     let harness = harness("receipt-accept", true);
     login(&harness).await;
 
@@ -985,33 +1336,156 @@ async fn delivered_promotes_a_pending_request_but_undelivered_does_not() {
         keel_contracts::messaging::Relation::Accepted
     );
 
-    // A rejection stays invisible: the relation must not move. `peer()` is
-    // deterministic, so a second distinct address needs its own entropy.
-    let (_, other) = peer_with([0x42; 16]);
+    // Once accepted, an undelivered terminal state never demotes the relation.
     harness.mock.push_fn(accepted(6));
-    let rejected = harness
+    let second = harness
         .service
-        .message_send(send_request(&other, "client-2", "hello again"))
+        .message_send(send_request(&peer_address, "client-2", "still here"))
         .await
         .expect("send");
-    assert_eq!(
-        harness.service.relation_of(&other).expect("relation"),
-        keel_contracts::messaging::Relation::Requested
-    );
     harness.mock.push(
         200,
-        json!({"statuses": [{"id": rejected.id, "status": "undelivered"}]})
+        json!({"statuses": [{"id": second.id, "status": "undelivered"}]})
             .to_string()
             .into_bytes(),
     );
     harness
         .service
-        .refresh_receipts(std::slice::from_ref(&rejected.id))
+        .refresh_receipts(std::slice::from_ref(&second.id))
         .await
         .expect("receipts");
     assert_eq!(
-        harness.service.relation_of(&other).expect("relation"),
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Accepted
+    );
+}
+
+#[tokio::test]
+async fn undelivered_settles_a_pending_request_as_rejected_and_a_retry_restores_it() {
+    let harness = harness("receipt-reject", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
         keel_contracts::messaging::Relation::Requested
+    );
+
+    let relation_events = |events: &[MessagingEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, MessagingEvent::RelationUpdated(_)))
+            .count()
+    };
+    let before = relation_events(&harness.events.events());
+
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": sent.id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&sent.id))
+        .await
+        .expect("receipts");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Rejected
+    );
+    // The open chat refetches on this event, so the pending banner goes away.
+    assert_eq!(
+        relation_events(&harness.events.events()),
+        before + 1,
+        "settling a request must emit relation-updated"
+    );
+
+    // The row survives (we have outbound) with no pending/unread signal.
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(
+        conversations[0].relation,
+        keel_contracts::messaging::Relation::Rejected
+    );
+    assert_eq!(conversations[0].unread, 0);
+}
+
+#[tokio::test]
+async fn a_retry_after_undelivered_restores_the_pending_request() {
+    let harness = harness("receipt-reject-retry", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": sent.id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&sent.id))
+        .await
+        .expect("receipts");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Rejected
+    );
+
+    // Retry is kept: a successful resend puts the request back to pending and
+    // must notify the UI, so the chat stops showing the terminal state.
+    let relation_events = |events: &[MessagingEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, MessagingEvent::RelationUpdated(_)))
+            .count()
+    };
+    let before = relation_events(&harness.events.events());
+    harness.mock.push_fn(accepted(7));
+    let retried = harness
+        .service
+        .message_retry(MessageRetryRequest { id: sent.id })
+        .await
+        .expect("retry");
+    assert_eq!(retried.status, MessageStatus::Sent);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+    assert_eq!(
+        relation_events(&harness.events.events()),
+        before + 1,
+        "restoring a pending request must notify the UI"
     );
 }
 

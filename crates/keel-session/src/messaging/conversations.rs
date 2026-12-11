@@ -14,7 +14,8 @@ impl MessagingService {
         // A conversation belongs in the main list when the user initiated it
         // (an outbound message exists) or when it is accepted. An inbound-only
         // pending request stays in `request_list`; accepted peers without any
-        // local message still show up and sort last.
+        // local message still show up and sort last. An expired outbound keeps
+        // the row so `lastMessageStatus` can show that the request expired.
         let peers: Vec<String> = self
             .db
             .with_connection(|connection| {
@@ -73,21 +74,30 @@ impl MessagingService {
         &self,
         peer: &str,
     ) -> Result<ConversationSummary, CommandError> {
+        // Inbound content is only part of a conversation once it is accepted:
+        // pending requests stay in `request_list`, never as unread or preview.
+        let relation = self.relation_of(peer)?;
+        let inbound_readable = relation == Relation::Accepted;
         let (unread, last_at, last_id) = self
             .db
             .with_connection(|connection| {
-                let unread: i64 = connection.query_row(
-                    "SELECT COALESCE(SUM(CASE WHEN direction = ?2 AND unread = 1 THEN 1 ELSE 0 END), 0) \
-                     FROM messages WHERE peer = ?1",
-                    rusqlite::params![peer, rows::DIRECTION_IN],
-                    |row| row.get(0),
-                )?;
+                let unread: i64 = if inbound_readable {
+                    connection.query_row(
+                        "SELECT COALESCE(SUM(CASE WHEN direction = ?2 AND unread = 1 \
+                         THEN 1 ELSE 0 END), 0) FROM messages WHERE peer = ?1",
+                        rusqlite::params![peer, rows::DIRECTION_IN],
+                        |row| row.get(0),
+                    )?
+                } else {
+                    0
+                };
                 let (last_at, last_id): (Option<i64>, Option<String>) = connection.query_row(
                     "SELECT MAX(sent_at), \
                      (SELECT id FROM messages latest WHERE latest.peer = ?1 \
+                      AND (?2 OR latest.direction = ?3) \
                       ORDER BY latest.local_seq DESC LIMIT 1) \
-                     FROM messages WHERE peer = ?1",
-                    [peer],
+                     FROM messages WHERE peer = ?1 AND (?2 OR direction = ?3)",
+                    rusqlite::params![peer, inbound_readable, rows::DIRECTION_OUT],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
                 Ok((unread, last_at, last_id))
@@ -101,7 +111,7 @@ impl MessagingService {
             address: peer.to_owned(),
             unread: u32::try_from(unread).unwrap_or(0),
             last_message_at: last_at.and_then(|value| u64::try_from(value).ok()),
-            relation: self.relation_of(peer)?,
+            relation,
             last_preview: preview,
             last_message_status: last_status,
         })

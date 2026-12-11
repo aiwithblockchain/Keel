@@ -923,6 +923,9 @@ mod tests {
         harness
             .http
             .push(200, json!({"statuses": []}).to_string().into_bytes());
+        // The send above already emitted its own relation update; only events
+        // from the websocket session belong to the sequence below.
+        let baseline = harness.events.events().len();
 
         let script = MockWs::new();
         script.queue_json(&json!({
@@ -988,6 +991,7 @@ mod tests {
             .events
             .events()
             .into_iter()
+            .skip(baseline)
             .filter(|event| !matches!(event, MessagingEvent::SessionUpdated(_)))
             .collect();
         assert!(matches!(

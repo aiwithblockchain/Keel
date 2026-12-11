@@ -155,12 +155,17 @@ impl MessagingService {
     }
 
     /// The first outbound message to a peer starts a request; record that
-    /// locally so the sender's UI shows it as pending. Accepted or blocked
-    /// relations are left alone. A later `delivered` receipt promotes a stale
-    /// `requested` to `accepted`.
+    /// locally so the sender's UI shows it as pending. A previous request that
+    /// settled as `rejected` returns to pending once a send succeeds again
+    /// (e.g. the peer lifted their block). Accepted or blocked relations are
+    /// left alone. A later `delivered` receipt promotes a stale `requested`
+    /// to `accepted`.
     fn mark_request_if_new(&self, peer: &str) -> Result<(), CommandError> {
-        if self.relation_of(peer)? == Relation::None {
+        if matches!(self.relation_of(peer)?, Relation::None | Relation::Rejected) {
             self.set_relation(peer, "requested", None, None)?;
+            self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
+                blocked_count: self.blocked_count()?,
+            }));
         }
         Ok(())
     }
@@ -190,6 +195,9 @@ impl MessagingService {
 
     /// Local pagination by the conversation-local monotonic sequence; returns
     /// the page in ascending order with text decrypted in memory.
+    ///
+    /// Inbound rows are only readable once the relationship is accepted: an
+    /// unaccepted request's content belongs to `request_list`, not the chat.
     pub fn message_list(
         &self,
         request: MessageListRequest,
@@ -198,6 +206,7 @@ impl MessagingService {
         if request.limit == 0 || request.limit > 200 {
             return Err(invalid());
         }
+        let inbound_readable = self.relation_of(&peer)? == Relation::Accepted;
         let limit = i64::from(request.limit);
         let before = request.before_seq.map(|value| value as i64);
         let mut stored = self
@@ -206,11 +215,19 @@ impl MessagingService {
                 let sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE peer = ?1 AND kind = ?2 AND (?3 IS NULL OR local_seq < ?3) \
+                     AND (?5 OR direction = ?6) \
                      ORDER BY local_seq DESC LIMIT ?4"
                 );
                 let mut statement = connection.prepare(&sql)?;
                 let iter = statement.query_map(
-                    rusqlite::params![peer, rows::KIND_TEXT, before, limit + 1],
+                    rusqlite::params![
+                        peer,
+                        rows::KIND_TEXT,
+                        before,
+                        limit + 1,
+                        inbound_readable,
+                        rows::DIRECTION_OUT
+                    ],
                     StoredMessage::read,
                 )?;
                 let mut out = Vec::new();
@@ -337,16 +354,21 @@ impl MessagingService {
                 )? > 0)
             })
             .map_err(CommandError::from)?;
-        if changed && status == DeliveryStatus::Delivered {
-            self.promote_request_accepted(id)?;
+        // Terminal relation effects do not depend on the row's local status:
+        // a row already marked `failed` still settles the request when the
+        // server reports its terminal receipt. Both helpers check the
+        // relation themselves, so this is idempotent.
+        match status {
+            DeliveryStatus::Delivered => self.promote_request_accepted(id)?,
+            DeliveryStatus::Undelivered => self.settle_request_undelivered(id)?,
+            _ => {}
         }
         Ok(changed)
     }
 
     /// The server answers the first message with `delivered` once the peer
     /// accepts the request (contract §9); mirror that in the local relation so
-    /// the sender's UI stops showing a pending request. Rejections never move
-    /// the relation, so they stay invisible.
+    /// the sender's UI stops showing a pending request.
     fn promote_request_accepted(&self, id: &str) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
@@ -369,6 +391,38 @@ impl MessagingService {
             return Ok(());
         }
         self.set_relation(&peer, "accepted", None, None)?;
+        self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
+            blocked_count: self.blocked_count()?,
+        }));
+        Ok(())
+    }
+
+    /// An `undelivered` first request is terminal: the server will never
+    /// deliver it. Settle the local relation so the list stops showing a
+    /// pending request; the generic "not delivered" copy keeps a rejection
+    /// indistinguishable from any other non-delivery.
+    fn settle_request_undelivered(&self, id: &str) -> Result<(), CommandError> {
+        use rusqlite::OptionalExtension;
+
+        let peer: Option<String> = self
+            .db
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2",
+                        rusqlite::params![id, rows::DIRECTION_OUT],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .map_err(CommandError::from)?;
+        let Some(peer) = peer else {
+            return Ok(());
+        };
+        if self.relation_of(&peer)? != Relation::Requested {
+            return Ok(());
+        }
+        self.set_relation(&peer, "rejected", None, None)?;
         self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
             blocked_count: self.blocked_count()?,
         }));
