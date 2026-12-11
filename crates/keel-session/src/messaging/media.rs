@@ -35,11 +35,6 @@ use super::{MessagingService, internal_error};
 pub(crate) const MAX_PLAINTEXT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ID_BYTES: usize = 128;
 
-#[cfg(feature = "media-dev-membership")]
-const DEV_MEMBERSHIP: bool = true;
-#[cfg(not(feature = "media-dev-membership"))]
-const DEV_MEMBERSHIP: bool = false;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UploadAccepted {
@@ -275,14 +270,6 @@ fn extension_for(mime: &str) -> &'static str {
 }
 
 impl MessagingService {
-    pub(crate) fn require_media_membership(&self) -> Result<(), CommandError> {
-        if DEV_MEMBERSHIP {
-            Ok(())
-        } else {
-            Err(CommandError::new(ErrorCode::MembershipRequired))
-        }
-    }
-
     fn begin_task(&self, task_id: &str) -> Result<Arc<AtomicBool>, CommandError> {
         validate_id(task_id)?;
         let flag = Arc::new(AtomicBool::new(false));
@@ -423,7 +410,6 @@ impl MessagingService {
         flag: &AtomicBool,
     ) -> Result<MediaUploadResponse, CommandError> {
         self.require_network()?;
-        self.require_media_membership()?;
         validate_id(&request.upload_id)?;
         validate_id(&request.message_id)?;
         validate_id(&request.attachment_id)?;

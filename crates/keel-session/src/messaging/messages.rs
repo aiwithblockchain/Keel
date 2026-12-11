@@ -158,7 +158,6 @@ impl MessagingService {
                 )
             }
             _ => {
-                self.require_media_membership()?;
                 if self.relation_of(&peer)? != Relation::Accepted {
                     return Err(invalid());
                 }

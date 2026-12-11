@@ -1572,15 +1572,12 @@ async fn client_ids_are_scoped_to_the_peer() {
     assert_eq!(harness.mock.requests().len(), 4, "both sends hit the API");
 }
 
-#[cfg(feature = "media-dev-membership")]
 use keel_contracts::media::{
     MediaDownloadRequest, MediaExtraMeta, MediaKind, MediaPlaintextSource, MediaUploadRequest,
     MediaVariant,
 };
-#[cfg(feature = "media-dev-membership")]
 use keel_contracts::messaging::MessageAttachment;
 
-#[cfg(feature = "media-dev-membership")]
 fn media_upload_request(peer: &str) -> MediaUploadRequest {
     MediaUploadRequest {
         task_id: "task-1".into(),
@@ -1603,7 +1600,6 @@ fn media_upload_request(peer: &str) -> MediaUploadRequest {
     }
 }
 
-#[cfg(feature = "media-dev-membership")]
 fn upload_accepted(request: &HttpRequest) -> HttpResponse {
     let ciphertext_size = request.body.as_ref().map_or(0, Vec::len) as u64;
     let sha = request
@@ -1627,43 +1623,26 @@ fn upload_accepted(request: &HttpRequest) -> HttpResponse {
     }
 }
 
-#[cfg(not(feature = "media-dev-membership"))]
 #[tokio::test]
-async fn media_upload_fails_closed_without_membership() {
-    use keel_contracts::media::{
-        MediaKind, MediaPlaintextSource, MediaUploadRequest, MediaVariant,
-    };
+async fn media_upload_maps_server_membership_required() {
     let harness = harness("media-membership", true);
     login(&harness).await;
     let (_, peer) = peer();
+    harness.mock.push_fn(|_| HttpResponse {
+        status: 403,
+        body: json!({ "code": "membership_required" })
+            .to_string()
+            .into_bytes(),
+        retry_after_ms: None,
+    });
     let error = harness
         .service
-        .media_upload(MediaUploadRequest {
-            task_id: "task-1".into(),
-            upload_id: "upload-1".into(),
-            message_id: "message-1".into(),
-            attachment_id: "att-1".into(),
-            to: peer,
-            variant: MediaVariant::Media,
-            kind: MediaKind::Image,
-            mime: "image/jpeg".into(),
-            plaintext_size: 3,
-            plaintext: MediaPlaintextSource::Bytes {
-                bytes: vec![1, 2, 3],
-            },
-            extra_meta: None,
-        })
+        .media_upload(media_upload_request(&peer))
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::MembershipRequired);
-    assert_eq!(
-        harness.mock.requests().len(),
-        2,
-        "no media request leaves the device"
-    );
 }
 
-#[cfg(feature = "media-dev-membership")]
 #[tokio::test]
 async fn media_upload_then_send_and_list_round_trip() {
     let harness = harness("media-send", true);
@@ -1743,7 +1722,6 @@ async fn media_upload_then_send_and_list_round_trip() {
     assert_eq!(attachments[0].plaintext_size, 3);
 }
 
-#[cfg(feature = "media-dev-membership")]
 #[tokio::test]
 async fn media_send_rejects_duplicate_attachments_locally() {
     let harness = harness("media-dup", true);
@@ -1794,7 +1772,6 @@ async fn media_send_rejects_duplicate_attachments_locally() {
     );
 }
 
-#[cfg(feature = "media-dev-membership")]
 #[tokio::test]
 async fn media_download_decrypts_into_a_protected_handle() {
     let harness = harness("media-download", true);
@@ -1846,7 +1823,6 @@ async fn media_download_decrypts_into_a_protected_handle() {
     )));
 }
 
-#[cfg(feature = "media-dev-membership")]
 #[tokio::test]
 async fn media_upload_rejects_format_size_and_unknown_media() {
     let harness = harness("media-invalid", true);
