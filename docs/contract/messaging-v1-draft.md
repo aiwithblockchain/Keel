@@ -221,6 +221,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
   - `undelivered` → 本地关系 `requested` 收敛为 `rejected`。`rejected` 是**本地派生值**，表示「首条请求确定不会送达」，不区分对方拒绝与其他不可投递原因；UI 只能使用通用文案「消息未送达」，不得出现「对方拒绝」字样。失败气泡的 Retry 保留：重试成功则由 core 把关系恢复为 `requested`（`none`/`rejected` 均按新请求处理）。
   - `expired` → 关系保持 `requested`，终态由 `lastMessageStatus=expired` 表达；列表徽标与聊天页共用这一口径。聊天页的「请求已过期、可重新发送」与解锁输入由 UI 读 `lastMessageStatus` 实现（共享 UI 负责），内核不改变发送规则：过期后发送新消息即新的请求，服务端把过期 request 视为不存在，无本地冷却；`message_retry` 对 `expired` 消息仍直接返回 `expired`。
   - 三种终态都不删除会话行（我方有 outbound 即保留）；`rejected` 与 `blocked` 语义不同：`blocked` 是我方拉黑，`rejected` 是首条请求未送达，不影响 `block_list` 与拉黑计数。
+  - **本地副本保留**：首条请求被拒（`undelivered`→`rejected`）或过期（`expired`）后，我方 outbound 副本保留在本地历史，状态保持「未送达」/「已过期」；关系随后转为 `accepted` 时该副本照常显示，不自动重发、不改状态。Retry 语义：被拒副本在关系为 `accepted` 后点 Retry 按普通消息重发（用户主动动作，成功不再回到请求语义）；`expired` 的 `message_retry` 仍直接返回 `expired`。
 - `session_login` 无入参：core 在内部依次完成 `POST /v1/auth/challenge → 本地签名 → POST /v1/auth/verify`；challenge 与签名不跨 IPC，UI/壳 不得构造或传递 challenge id、签名或密钥。
 - `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入，同时供本地过滤（如陌生请求 spam 判定）使用；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。**UI 口径（2026-12-11 用户拍板）：请求页在接受前渲染 preview 作为首条消息内容；preview 缺省时回退固定文案「新消息请求」；进入过滤折叠态时不渲染内容。会话列表仍不渲染任何消息内容与投递状态。**
 
