@@ -96,7 +96,7 @@ MEDIA_MEMBERSHIP_ENFORCED=false
 ```
 
 - 写进 `server/.dev.vars` 后**重启** `wrangler dev` 生效。
-- 只影响媒体上传/签名/ack 三处入口的会员判定；开关关闭时跳过会员查询，
+- 只影响媒体**上传**入口的会员判定；sign/ack 只做 owner/recipient 归属鉴权。开关关闭时跳过会员查询，
   生产环境强制开启。
 - 未设置时按默认**开启**；只有显式 `false` 才关闭。
 

@@ -27,7 +27,10 @@ import {
   notFound,
   upgradeRequired,
 } from "./errors";
+import { handleMediaAck } from "./media-ack";
+import { cleanupExpiredMedia, purgeMediaTombstones } from "./media-cleanup";
 import { handleMediaUpload } from "./media";
+import { handleMediaDownload, handleMediaSign } from "./media-sign";
 import { handleSendMessage } from "./messages";
 import { pushReceiptBatch } from "./push";
 import { clientIp, enforceRateLimit } from "./ratelimit";
@@ -111,6 +114,27 @@ const routes: Route[] = [
     pattern: /^\/v1\/media$/,
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleMediaUpload(request, env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/media\/(?<mediaId>[^/]+)\/sign$/,
+    requiresAccess: true,
+    handler: ({ request, env, params, auth }) =>
+      handleMediaSign(params.mediaId ?? "", request, env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/media\/ack$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) => handleMediaAck(request, env, auth!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/m\/(?<key>[^/]+)$/,
+    // 下载只用签名 URL 鉴权，不要求 access token。
+    requiresAccess: false,
+    handler: ({ request, env, params }) =>
+      handleMediaDownload(params.key ?? "", request, env),
   },
   {
     method: "GET",
@@ -323,6 +347,10 @@ export default {
     )
       .bind(now)
       .run();
+
+    // S6 媒体：过期对象删 R2、行保留并置 expired；tombstone 到期后再删行与 tombstone。
+    await cleanupExpiredMedia(env, now);
+    await purgeMediaTombstones(env, now);
 
     // 契约定值：已消费 challenge 与过期 access token 保留 24h 后清理。
     const authCutoff = now - AUTH_RECORD_RETENTION_MS;

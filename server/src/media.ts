@@ -11,9 +11,10 @@
  *    含 sha/长度不符、409、幂等重放，超限 429（不能用失败请求绕过配额）；
  * 4. `Content-Length` 必须存在且不超过密文上限；流式读体并硬上限 10,616,832 字节，超限 413；
  * 5. 服务端计算 sha256，与头部（小写 hex）不一致 → 400；
- * 6. 幂等 `(owner, upload_id)`：同 `to` + 同 `sha` → 返回既有结果（不重写 R2）；
- *    不同 → 409 `conflict`；
- * 7. R2 `put("m/"+mediaId)` → D1 insert（state=active）。
+ * 6. 幂等 `(owner, upload_id)`：`state='active'` 且同 `to` + 同 `sha` → 返回既有结果
+ *    （不重写 R2）；active 但内容不同 → 409 `conflict`；非 active 保留行（已过期/异常
+ *    acked）→ 原子换新 `mediaId`（写入新对象并改写行，旧 tombstone 不动）；
+ * 7. R2 `put("m/"+mediaId)` → D1 insert（state=active）或换新 UPDATE。
  *
  * 响应：`{mediaId, ciphertextSize, ciphertextSha256, acceptedAt, expiresAt}`，
  * `acceptedAt` 即 D1 `created_at`（契约 media-v3 必填字段）。
@@ -64,9 +65,10 @@ interface MediaObjectRow {
   created_at: number;
   expires_at: number;
   recipient: string;
+  state: string;
 }
 
-const MEDIA_SELECT = `SELECT media_id, ciphertext_size, ciphertext_sha256, created_at, expires_at, recipient
+const MEDIA_SELECT = `SELECT media_id, ciphertext_size, ciphertext_sha256, created_at, expires_at, recipient, state
    FROM media_objects WHERE owner = ? AND upload_id = ?`;
 
 async function findByIdempotency(
@@ -79,8 +81,8 @@ async function findByIdempotency(
     .first<MediaObjectRow>();
 }
 
-/** 会员强制开关开启时要求 `memberships.until > now`，否则 403。 */
-async function requireMembership(
+/** 会员强制开关开启时要求 `memberships.until > now`，否则 403。只用于上传（sign/ack 不做会员判定）。 */
+export async function requireMediaMembership(
   env: Env,
   address: string,
   now: number,
@@ -199,7 +201,7 @@ export async function handleMediaUpload(
   auth: AccessContext,
 ): Promise<Response> {
   const now = Date.now();
-  await requireMembership(env, auth.address, now);
+  await requireMediaMembership(env, auth.address, now);
 
   const contentType = request.headers
     .get("content-type")
@@ -241,7 +243,7 @@ export async function handleMediaUpload(
   }
 
   const existing = await findByIdempotency(env, auth.address, headers.uploadId);
-  if (existing !== null) {
+  if (existing !== null && existing.state === "active") {
     if (!isSameMediaUpload(comparableRow(existing), idempotentInput(headers, recipient))) {
       throw conflict("Upload id already used for different content");
     }
@@ -283,11 +285,52 @@ export async function handleMediaUpload(
   }
 
   if (!created) {
+    // 旧行非 active（过期保留行/异常 acked 行）：原子换新 mediaId，旧 tombstone 不动。
+    let replacedChanges = 0;
+    try {
+      const replaced = await env.DB.prepare(
+        `UPDATE media_objects
+            SET media_id = ?, ciphertext_size = ?, ciphertext_sha256 = ?, created_at = ?,
+                expires_at = ?, message_id = NULL, recipient = ?, state = 'active'
+          WHERE owner = ? AND upload_id = ? AND state <> 'active'`,
+      )
+        .bind(
+          mediaId,
+          body.byteLength,
+          sha256,
+          now,
+          expiresAt,
+          recipient,
+          auth.address,
+          headers.uploadId,
+        )
+        .run();
+      replacedChanges = replaced.meta.changes ?? 0;
+    } catch (error) {
+      await deleteObjectQuietly(env, key);
+      throw error;
+    }
+    if (replacedChanges === 1) {
+      return uploadResponse({
+        media_id: mediaId,
+        ciphertext_size: body.byteLength,
+        ciphertext_sha256: sha256,
+        created_at: now,
+        expires_at: expiresAt,
+        recipient,
+        state: "active",
+      });
+    }
+
     // 并发同 uploadId：本次写的对象是孤儿，以先提交的行为准。
     const winner = await findByIdempotency(env, auth.address, headers.uploadId);
     await deleteObjectQuietly(env, key);
     if (winner === null) {
       throw new Error("media insert produced no row");
+    }
+    if (winner.state !== "active") {
+      // 极小概率：重读时又非 active（并发过期/ack 交替），失败关闭。
+      throw new Error("media upload replace raced with state change");
     }
     if (!isSameMediaUpload(comparableRow(winner), idempotentInput(headers, recipient))) {
       throw conflict("Upload id already used for different content");
@@ -302,5 +345,6 @@ export async function handleMediaUpload(
     created_at: now,
     expires_at: expiresAt,
     recipient,
+    state: "active",
   });
 }

@@ -112,6 +112,9 @@ export const MEDIA_UPLOAD_DAILY_RATE_LIMIT = 300;
 /** 签名（下载 URL）限流：60 次/分钟（初始值）。 */
 export const MEDIA_SIGN_RATE_LIMIT = 60;
 
+/** 下载 URL 有效期：1 小时。 */
+export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;
+
 /** 会员强制默认值：生产开；本地/预发用 vars 覆盖为 false。 */
 export const MEDIA_MEMBERSHIP_DEFAULT = true;
 
@@ -147,6 +150,13 @@ export interface Env {
    * 未设置按 `MEDIA_MEMBERSHIP_DEFAULT`；只有显式 "false" 关闭。
    */
   MEDIA_MEMBERSHIP_ENFORCED?: string;
+  /**
+   * 媒体下载 URL 签名 key（32B base64url，`wrangler secret put`）。
+   * 缺失/非 32B 时签名端点失败关闭（500 `internal`）。
+   */
+  MEDIA_URL_SIGNING_KEY?: string;
+  /** 轮换用的下一把 key（可空；双 key 重叠 ≥1h，kid 区分）。 */
+  MEDIA_URL_SIGNING_KEY_NEXT?: string;
 }
 
 /** 解析开发 TTL：未设置/非法/<=0 回退默认；大于 7 天钳到 7 天。 */
@@ -179,7 +189,7 @@ export function requestTtlSeconds(
 /**
  * 会员强制开关：未设置/空按 `MEDIA_MEMBERSHIP_DEFAULT`（开）；只有显式
  * `"false"`（忽略大小写与空白）关闭；其余任何值一律视为开启（失败关闭）。
- * 上传、签名、ack 三处入口共用。
+ * 只作用于上传入口；sign/ack 只做 owner/recipient 归属鉴权。
  */
 export function mediaMembershipEnforced(
   env: Pick<Env, "MEDIA_MEMBERSHIP_ENFORCED">,

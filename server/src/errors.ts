@@ -30,7 +30,15 @@ export const FROZEN_ERROR_CODES = [
   "unavailable",
 ] as const;
 
-export type ServerErrorCode = (typeof FROZEN_ERROR_CODES)[number];
+/**
+ * S6 媒体错误码（media-v3）：不属于消息冻结稿 §2 的码表，单独列出，
+ * 避免与 15 个冻结码的对照测试冲突。
+ */
+export const MEDIA_ERROR_CODES = ["media_expired"] as const;
+
+export type ServerErrorCode =
+  | (typeof FROZEN_ERROR_CODES)[number]
+  | (typeof MEDIA_ERROR_CODES)[number];
 
 /**
  * WS `error` 帧允许服务端发送的 6 个 IPC 错误码（契约 §9）。
@@ -225,6 +233,18 @@ export function membershipRequired(): ApiError {
 /** 404：未知路由/资源。 */
 export function notFound(): ApiError {
   return new ApiError({ status: 404, code: "not_found", message: "Not found" });
+}
+
+/**
+ * 410：媒体超过 7 天 TTL（或已过期待清理）。
+ * 只在签名/下载侧、tombstone 明确为 `expired` 时使用；acked/不存在一律 404。
+ */
+export function mediaExpired(): ApiError {
+  return new ApiError({
+    status: 410,
+    code: "media_expired",
+    message: "Media expired",
+  });
 }
 
 /**

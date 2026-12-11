@@ -65,6 +65,8 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
   不再写 R2。
 - `message_id/recipient` 在消息受理时回填（消息外层 `kind=media` 且内层引用该 key 时，
   服务器只能从外层拿到 kind，不能解出引用关系——**见待拍板 #2**）。
+- 过期后行保留：`state='expired'` 仅存元数据，随 tombstone 到期一并删除（见 §5）；
+  sign 据此对 owner/recipient 返回 410，其他主体仍 404。
 
 ## 4. 路由草案（与 media-v3 对齐）
 
@@ -78,19 +80,22 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
   同 uploadId 不同 `to` → 409）→ 流式读体（超上限 413）→ 校验 sha256 → R2 `put` →
   D1 插入 → 返回 `{mediaId, ciphertextSize, ciphertextSha256, expiresAt}`。
 - 不接收 kind/mime/variant；不解析密文。
-- 幂等查询不按 `state` 过滤：`media_objects` 行被 ack/过期删除后，同 `uploadId` 重放会
-  创建新对象（新 `mediaId`）。这是可接受语义——客户端按消息状态决定是否重传。
+- 幂等只对 `state='active'` 命中返回旧 `mediaId`；行已过期（保留行 `state='expired'`
+  或残留 acked）时，同 `uploadId` 重放按**原子换新**处理：写入新对象并把行改写为新
+  `mediaId`/`state='active'`（旧 tombstone 不动）。客户端按消息状态决定是否重传。
 - 限流：按地址，初始 30 次/分钟、300 次/天（待校准），计数进现有 `rate_counters`。
 
 ### 4.5 会员开关
 - 环境变量 `MEDIA_MEMBERSHIP_ENFORCED`（字符串 `"true"`/`"false"`），**默认生产为 true**，
-  本地与预发可设 false；判定位置为上传、签名、ack 三处入口，非会员/未开放时返回
-  403 `membership_required`（开关关闭时跳过）。与客户端编译期开发开关配套。
+  本地与预发可设 false；**只作用于上传入口**（sign/ack 只做 owner/recipient 归属鉴权），
+  非会员上传返回 403 `membership_required`（开关关闭时跳过）。
 
 ### 4.2 `POST /v1/media/{key}/sign`（签下载 URL，access）
 - 鉴权：只允许 `media_objects.owner` 或 `media_objects.recipient` 两方；其他调用一律
   404（不区分「不存在」与「无权」，避免枚举）。
 - 请求：无 body 或 `{}`；校验 key 格式与存在性（active 才签；acked→404，expired→410）。
+- 读时过期判定：`state='expired'` 或 `expires_at <= now` 一律按过期处理（`== now` 视为过期），
+  不依赖 cron 节奏；owner/recipient → 410 `media_expired`，其他主体 → 404；判定只读，不改行状态。
 - 返回：`{url:"https://<api-host>/m/{key}?exp=<ms>&kid=<id>&sig=<hmac>", expiresAt}`，1 小时有效。
 - 签名：HMAC-SHA256，输入 `keel/media/v1\0key\0exp`，secret 32B；`kid` 标识当前/上一把 key，
   双 key 重叠 ≥1h；常量时间比较；`/m/*` 与 sign 的 query/body 不入日志。
@@ -98,28 +103,37 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
 
 ### 4.3 `GET /m/{key}?exp=&kid=&sig=`（下载，无 access）
 - 校验签名与 exp → 查 tombstone（acked→404 `NOT_FOUND`；expired→410 `MEDIA_EXPIRED`）→
+  行态读时判定（`state='expired'` 或 `expires_at <= now` → 410，`== now` 视为过期）→
   R2 `get`；支持 `Range`（206）与 `If-None-Match`（304，ETag=`sha256`）。
 - 响应头：`Cache-Control: private, no-store`、`Content-Length`、`ETag`、
   `Accept-Ranges: bytes`；不返回 mime（客户端按内层判断，统一 `application/octet-stream`）。
 - 失败统一 404/410，不泄露对象是否存在之外的信息；日志只记 requestId。
 
-### 4.4 `POST /v1/media/ack`（access）
+### 4.4 `POST /v1/media/ack`（access，阶段 C 已实现）
 - 请求：`{ids:[mediaId...]}`（≤200，90/批）；只允许 `media_objects.owner` 或
   `recipient` 两方 ack，其他调用按不存在处理（静默忽略，不泄露）。
 - 流程：D1 事务写 tombstone(state=acked, expires_at=原 TTL) + 删除 `media_objects` 行 →
   R2 `delete`（best-effort；失败只靠 cron 兜底，不加队列）→ 返回 `{acked:[...]}`。
-- 幂等：重复 ack 不再删、不报错。**无服务端 cancel 路由**：取消由 core 中止，孤儿靠 7 天 TTL。
+- 幂等：重复 ack 不再删、不报错；tombstone 已存在（含 expired）则 `ON CONFLICT DO NOTHING`
+  保持原终态，不会把 expired 改回 acked。**无服务端 cancel 路由**：取消由 core 中止，孤儿靠 7 天 TTL。
 
 ## 5. 清理（cron，沿用 `scheduled`）
 
 每 5 分钟：
 1. `state='active'` 且 `expires_at <= now`：写 tombstone(state=expired, expires_at=原 TTL+7d)，
-   删 `media_objects`，R2 delete（批 ≤500，10 批上限）。
-2. `media_tombstones.expires_at <= now`：删 tombstone。
+   将 `media_objects.state` 置 `'expired'`（**保留行**），R2 delete（批 ≤500，10 批上限）。
+2. `media_tombstones.expires_at <= now`：删 tombstone，并删同 `media_id` 的
+   `media_objects` 行（此时保证非 active）。
 3. R2 生命周期 15 天兜底处理漏删对象。
 
-注意顺序：先写 tombstone 再删对象/行，保证下载侧状态可判定；tombstone 写入幂等
-（`ON CONFLICT DO NOTHING`）。
+注意顺序：先写 tombstone，再置行 state / 删对象，保证下载与签名侧状态可判定；tombstone
+写入幂等（`ON CONFLICT DO NOTHING`）。cron 只是后台回收；sign/下载在读时按
+`state`/`expires_at` 即时判定过期，不依赖 cron 的 5 分钟节奏。
+
+**为什么保留过期行**（2026-12-11 主 PM 拍板 B）：sign 需先做 owner/recipient 鉴权才能
+返回 410；行删除后 tombstone 不含 owner，只能对任何知道 mediaId 的鉴权者 410 或一律
+404，前者违反「其他主体 404」、后者让 core 拿不到 `media_expired`。故过期行只存元数据、
+保留至 tombstone 到期再删；R2 对象在过期当下即删。
 
 ## 6. 本地测试方案（miniflare R2）
 
@@ -190,7 +204,7 @@ vars（非 secret）：`MEDIA_MEMBERSHIP_ENFORCED` — 生产 `"true"`、预发/
    `CONTRACT_VERSION` 仍为 4；以总架构师补齐后的契约为实现依据。
 3. **大小计量**：10 MB 按明文计；服务端密文上限 10 MiB + 128 KiB。
 4. **会员校验**：`MEDIA_MEMBERSHIP_ENFORCED` 环境变量开关，生产强制、本地/预发可放开，
-   默认生产开；上传/签名/ack 三处入口统一判定。
+   默认生产开；**只作用于上传入口**（sign/ack 只做 owner/recipient 归属鉴权）。
 5. **R2 删除失败**：即时删除 best-effort，失败只靠 cron 兜底，不加重试队列。
 
 实现前仍需等：契约补齐（`to` 字段、头部名、错误码）与双端契约落码；本方案可按上述
