@@ -10,6 +10,7 @@ use keel_platform::{
 use zeroize::Zeroizing;
 
 pub(crate) mod bridge;
+pub(crate) mod tls;
 
 /// Stable AndroidKeyStore alias stored as the session's `BioWrap.blob_ref`.
 pub const BIO_BLOB_REF: &str = bridge::BIO_BLOB_REF;

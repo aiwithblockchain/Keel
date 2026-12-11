@@ -115,6 +115,14 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建 | 引导跨后台 |
 | 15 | duress 擦除 | 固定向量建库并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
 | 16 | 导出命令 | 解锁态与锁定态、正确密码：mnemonic 返回 12 词且与固定向量一致，wallet key 为 64 位小写 hex 且与仓库已知向量一致，各两次调用一致；锁定态导出成功且 vault 仍为 locked（export 自验密码、不依赖会话解锁）；错误密码两命令均 `AUTH_FAILED` 且错误体不含导出内容；logcat 不含口令、任一助记词、私钥原文；结束保持 unlocked 并在 Home | 导出 |
+| 18 | HTTPS 验证器探针 | 重启进程后 `network_enable` 10s 内 settle；`request_list` 必须返回成功或 `AUTH_FAILED`（NETWORK/挂起即失败）；https 走平台验证器（rustls-platform-verifier），logcat 无 `Expect rustls-platform-verifier to be initialized` 与 `rustls-platform-verifier-0.7.1/src/android.rs:90`；已登录时另验 WSS（tungstenite/webpki-roots，不经平台验证器）在 25s 内出现 `keel-messaging: auth_ok`；未登录（AUTH_FAILED）时 WS 步骤记为 skipped | TLS 初始化 / WSS |
+
+18 号探针验收口径：
+
+- Keel 主窗口持 `FLAG_SECURE`（WindowManager flags `fl=81812100`），`adb shell screencap` 拍到的应用区域必然黑屏；这是安全保护，不是渲染失败。
+- 判断界面状态用 `adb shell uiautomator dump` 读界面树（或直接看设备屏幕），不要依赖截图。
+- 确需保留截图时，在证据里注明「FLAG_SECURE 导致应用区域不可截」。
+- 冷启动后 logcat 没有 TLS panic 属正常：panic 只在该进程首次构造 HTTPS/WSS 客户端（点登录、发请求）时触发；探针会主动发起请求覆盖该路径。
 
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
 

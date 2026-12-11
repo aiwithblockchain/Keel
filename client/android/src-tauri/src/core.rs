@@ -201,7 +201,14 @@ pub(crate) fn log_warn(message: &str) {
     use jni::objects::JValue;
     use jni::JavaVM;
 
-    let context = ndk_context::android_context();
+    // `android_context()` panics before tao initialises ndk-context; this sink
+    // must never panic, least of all on the TLS-init failure path that logs
+    // precisely because the context is missing.
+    let Ok(context) = std::panic::catch_unwind(ndk_context::android_context) else {
+        // stderr does not need the JVM; keep the message instead of dropping it.
+        eprintln!("keel: {message}");
+        return;
+    };
     // SAFETY: tao initialises ndk-context with the process JavaVM before the
     // app starts; it stays valid for the process.
     let Ok(vm) = (unsafe { JavaVM::from_raw(context.vm().cast()) }) else {
@@ -230,6 +237,15 @@ pub(crate) fn log_warn(message: &str) {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn log_warn(message: &str) {
     eprintln!("keel: {message}");
+}
+
+/// Case-insensitive https scheme check. `http_base_url` may preserve the
+/// configured casing, so `HTTPS://…` has to hit the same fail-closed gate as
+/// `https://`.
+#[cfg(any(target_os = "android", test))]
+fn is_https_url(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
 }
 
 fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
@@ -1168,6 +1184,17 @@ impl CoreInner {
         // Argument errors must win over a missing data directory: callers
         // relied on INVALID_INPUT before the session owned init.
         validate_init(locale, app_version)?;
+        // A https build whose platform TLS verifier failed to initialize must
+        // not reach any request path; the debug loopback (http) stays usable.
+        #[cfg(target_os = "android")]
+        if let Ok(base_url) = self.messaging_base_url() {
+            if is_https_url(&base_url)
+                && !crate::platform::android::tls::tls_ready()
+            {
+                log_warn("TLS verifier unavailable; refusing HTTPS startup");
+                return Err(error::internal());
+            }
+        }
         let response = self.session()?.core_init(locale, app_version)?;
         let (locked_secure, onboarding_secure) = secure_reasons(response.vault.state);
         self.set_locked_secure(locked_secure);
@@ -1232,6 +1259,16 @@ impl CoreInner {
         let session = self.session_arc()?;
         let db_path = self.messaging_db_path()?;
         let base_url = self.messaging_base_url()?;
+        // The platform verifier is only needed for https; the debug loopback
+        // (plain http) must keep working even if its JVM setup failed.
+        #[cfg(target_os = "android")]
+        if is_https_url(&base_url)
+            && !crate::platform::android::tls::tls_ready()
+        {
+            log_warn("TLS verifier unavailable; HTTPS messaging stays closed");
+            *slot = None;
+            return Err(error::internal());
+        }
         let sink: Arc<dyn MessagingEventSink> = Arc::clone(&self.messaging_events) as _;
         // The kernel's lock hook keeps the refresh token on a lock and clears
         // it only on a duress wipe, so a rebuilt service reads the same
@@ -3118,5 +3155,25 @@ mod tests {
         // Release builds refuse the same plaintext base; this is the rule the
         // config flag above is meant to exercise.
         assert!(http_base_url(DEBUG_MESSAGING_BASE_URL, false).is_err());
+    }
+
+    #[test]
+    fn https_gate_is_scheme_case_insensitive() {
+        for url in [
+            "https://keel-dev-api.dessage.org",
+            "HTTPS://keel-dev-api.dessage.org",
+            "Https://keel-dev-api.dessage.org",
+            "hTtPs://keel-dev-api.dessage.org",
+        ] {
+            assert!(is_https_url(url), "{url} must be treated as https");
+        }
+        for url in [
+            "http://127.0.0.1:8787",
+            "wss://keel-dev-api.dessage.org",
+            "https:/missing-slash",
+            "httpsx://example.org",
+        ] {
+            assert!(!is_https_url(url), "{url} must not be treated as https");
+        }
     }
 }

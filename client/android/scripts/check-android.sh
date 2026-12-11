@@ -533,6 +533,103 @@ grep -Fq 'received-{safe}' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs adopted downloads must use deterministic received-<mediaId> names"
 ok "media temp dirs split (shell subtree only)"
 
+# Android HTTPS：reqwest 的 rustls 验证器必须在启动时初始化，否则首次 https
+# 请求会在 tokio worker 上 panic 且命令永不 settle。TLS 未就绪时 messaging
+# 只对 https 失败关闭，debug 的 http loopback 不受影响。
+TLS_RS="$ROOT/src-tauri/src/platform/android/tls.rs"
+[[ -f "$TLS_RS" ]] || fail "missing $TLS_RS"
+grep -Fq 'rustls-platform-verifier = "=0.7.1"' "$ROOT/src-tauri/Cargo.toml" \
+  || fail "Cargo.toml must pin rustls-platform-verifier = 0.7.1 (same instance as reqwest)"
+grep -Fq 'jni022 = { package = "jni", version = "0.22" }' "$ROOT/src-tauri/Cargo.toml" \
+  || fail "Cargo.toml must alias jni 0.22 for the verifier initialization"
+# The verifier's JVM component is vendored (raw.githubusercontent.com is not
+# reachable here); Gradle must see the local repo before the upstream archive.
+grep -Fq 'rustls-maven' "$ROOT/src-tauri/gen/android/build.gradle.kts" \
+  || fail "Gradle must register the vendored rustls AAR repository"
+# The vendored AAR must be exactly the version the Rust crate locked. A 0.7.x
+# bump without vendoring would otherwise silently resolve online (offline
+# builds then fail) or drift from the crate.
+LOCK_VER=$(awk '/^name = "rustls-platform-verifier-android"$/{f=1; next}
+  f && /^version = /{gsub(/[",]/,""); print $3; exit}' "$ROOT/src-tauri/Cargo.lock")
+[[ -n "$LOCK_VER" ]] || fail "Cargo.lock has no rustls-platform-verifier-android"
+AAR_FILE="$ROOT/src-tauri/gen/android/rustls-maven/org/rustls/rustls-platform-verifier/$LOCK_VER/rustls-platform-verifier-$LOCK_VER.aar"
+[[ -f "$AAR_FILE" ]] \
+  || fail "no vendored AAR for Cargo.lock version $LOCK_VER ($AAR_FILE)"
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+AAR_SHA=$(sha256_of "$AAR_FILE")
+[[ "$AAR_SHA" == "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b" ]] \
+  || fail "vendored AAR sha256 is $AAR_SHA, expected aa021794…; update README and get it re-reviewed"
+POM_FILE="$(dirname "$AAR_FILE")/rustls-platform-verifier-$LOCK_VER.pom"
+[[ -f "$POM_FILE" ]] || fail "missing vendored POM for $LOCK_VER"
+POM_SHA=$(sha256_of "$POM_FILE")
+[[ "$POM_SHA" == "78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362" ]] \
+  || fail "vendored POM sha256 is $POM_SHA, expected 78dcb69a…; update README and get it re-reviewed"
+# One verifier version only: a split would reintroduce two rustls instances.
+RP_COUNT=$(grep -c '^name = "rustls-platform-verifier"$' "$ROOT/src-tauri/Cargo.lock" || true)
+[[ "$RP_COUNT" -eq 1 ]] \
+  || fail "Cargo.lock must contain exactly one rustls-platform-verifier (found $RP_COUNT)"
+RP_VER=$(awk '/^name = "rustls-platform-verifier"$/{f=1; next}
+  f && /^version = /{gsub(/[",]/,""); print $3; exit}' "$ROOT/src-tauri/Cargo.lock")
+[[ "$RP_VER" == "0.7.1" ]] \
+  || fail "rustls-platform-verifier must stay 0.7.1 (found ${RP_VER:-none})"
+# The AAR's manifest injects a networkSecurityConfig whose base-config forbids
+# cleartext, which would break the debug loopback. App resources with the same
+# name override it: strict in src/main (release), cleartext-permitted in debug.
+grep -Fq 'cleartextTrafficPermitted="false"' \
+  "$ROOT/src-tauri/gen/android/app/src/main/res/xml/network_security_config.xml" \
+  || fail "release networkSecurityConfig must keep cleartext disabled"
+# The audited app copy must stay byte-identical to the AAR's own resource; an
+# AAR upgrade that changes it has to update both or this gate fails.
+[[ -n "$(command -v unzip 2>/dev/null)" ]] || fail "unzip is required to verify the vendored AAR"
+AAR_NSC_SHA=$(unzip -p "$AAR_FILE" res/xml/network_security_config.xml 2>/dev/null \
+  | { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; } \
+  | awk '{print $1}' || true)
+[[ -n "$AAR_NSC_SHA" ]] || fail "AAR has no res/xml/network_security_config.xml"
+MAIN_NSC_SHA=$({ if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; } \
+  < "$ROOT/src-tauri/gen/android/app/src/main/res/xml/network_security_config.xml" \
+  | awk '{print $1}')
+[[ "$MAIN_NSC_SHA" == "$AAR_NSC_SHA" ]] \
+  || fail "main networkSecurityConfig sha256 ($MAIN_NSC_SHA) must match the AAR copy ($AAR_NSC_SHA)"
+grep -Fq '<base-config cleartextTrafficPermitted="false" />' \
+  "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml" \
+  || fail "debug networkSecurityConfig must keep cleartext disabled by default"
+for loopback in 127.0.0.1 localhost ::1 10.0.2.2; do
+  grep -Fq ">$loopback</domain>" \
+    "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml" \
+    || fail "debug networkSecurityConfig must allow the loopback host $loopback"
+done
+grep -Fq 'class org.rustls.platformverifier' "$ROOT/src-tauri/gen/android/app/proguard-rules.pro" \
+  || fail "release R8 must keep the JNI-only verifier classes"
+grep -Fq 'init_with_env' "$TLS_RS" \
+  || fail "tls.rs must initialize the platform verifier"
+# Guard the single-level shape: the verifier result must stay a `Result<(), _>`
+# bound explicitly, so no future edit can silently drop its Err.
+grep -Fq 'let init: Result<(),' "$TLS_RS" \
+  || fail "tls.rs must bind the verifier init result as Result<(), _> and propagate it"
+grep -Fq 'vm_ptr.is_null()' "$TLS_RS" \
+  || fail "tls.rs must reject a null JavaVM before from_raw"
+grep -Fq 'catch_unwind(ndk_context::android_context)' "$TLS_RS" \
+  || fail "tls.rs must turn a missing ndk-context into an error, never a panic"
+grep -Fq 'init_rustls_platform_verifier' "$ROOT/src-tauri/src/lib.rs" \
+  || fail "run() must initialize the TLS verifier before any request"
+grep -Fq 'fn is_https_url' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must define the case-insensitive https check"
+[[ $(grep -Fc 'is_https_url(&base_url)' "$ROOT/src-tauri/src/core.rs") -ge 2 ]] \
+  || fail "both https gates must use is_https_url(&base_url)"
+grep -Fq 'fn https_gate_is_scheme_case_insensitive' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core.rs must test mixed-case https schemes"
+grep -Fq 'std::panic::catch_unwind(ndk_context::android_context)' "$ROOT/src-tauri/src/core.rs" \
+  || fail "log_warn must not panic when ndk-context is missing"
+grep -Fq 'tls_ready()' "$ROOT/src-tauri/src/core.rs" \
+  || fail "messaging() must fail closed for https when TLS is not ready"
+ok "TLS platform verifier wiring"
+
 # WebView 版本启动守卫：index.html 必须内联 ES5 守卫，阈值与 vite build.target 同步为 108。
 # es2021 本身只需 Chrome/WebView 85+，但 viewport 的 interactive-widget 需 108+，
 # 守卫统一按 108 拦截；缺了守卫，过旧 WebView 会白屏或布局异常。

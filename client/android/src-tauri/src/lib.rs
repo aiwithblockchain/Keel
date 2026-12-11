@@ -12,6 +12,16 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Every reqwest HTTPS client shares rustls-platform-verifier, which needs
+    // the JVM/context before its first use. A failure keeps TLS closed; the
+    // messaging service refuses https base URLs instead of panicking later.
+    #[cfg(target_os = "android")]
+    if let Err(detail) = platform::android::tls::init_rustls_platform_verifier() {
+        // Never route this through the ndk-context logger: the usual failure
+        // is the missing context itself. Rust's Android stderr goes to logcat
+        // without touching JNI, so this path cannot panic again.
+        eprintln!("keel: rustls platform verifier init failed: {detail}");
+    }
     let builder = tauri::Builder::default()
         .on_page_load(|_webview, payload| {
             // The Activity swallows back while a recreate/restore reloads the

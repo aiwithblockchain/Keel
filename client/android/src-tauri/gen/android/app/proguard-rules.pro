@@ -23,3 +23,7 @@
 # JNI symbols for the platform bridge are derived from this class name, so R8
 # must not rename or strip it in release builds.
 -keep class com.huaxia.keel.KeelPlatform { *; }
+
+# The rustls-platform-verifier JVM component is only called from Rust through
+# JNI, so R8 sees it as dead code. Upstream asks for this same keep rule.
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

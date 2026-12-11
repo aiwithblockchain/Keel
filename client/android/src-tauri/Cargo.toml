@@ -24,6 +24,11 @@ zeroize = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+# rustls-platform-verifier 0.7.1 talks to the JVM through jni 0.22 (already in
+# the graph via tauri/tao); kept under a separate name from the shell's 0.21.
+jni022 = { package = "jni", version = "0.22" }
 ndk-context = "0.1"
+# Must resolve to the exact crate instance reqwest's `rustls` feature uses.
+rustls-platform-verifier = "=0.7.1"
 
 [workspace]

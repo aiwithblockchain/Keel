@@ -10,6 +10,7 @@
 #   ./run.sh 14            # standalone: needs/clears an uninitialized vault
 #   ./run.sh 15            # standalone: duress erase (KEEL_ALLOW_CLEAR=1)
 #   ./run.sh 16            # standalone: vault export commands (keeps the vault)
+#   ./run.sh 18            # Android HTTPS verifier probe (staging/prod builds)
 #   ./run.sh all
 #
 # Parameters (env):
@@ -153,6 +154,7 @@ run_all() {
     11-biometric-enable-unlock
     12-biometric-soft-lock
     13-biometric-cleanup
+    18-https-verifier
   )
   for name in "${names[@]}"; do
     echo "== $name"
@@ -214,7 +216,7 @@ case "${1:-all}" in
   evidence) ls -la "$KEEL_EVIDENCE_ROOT" 2>/dev/null || echo "no evidence yet" ;;
   all) run_all ;;
   -h|--help|help)
-    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
   *) run_one "$1" ;;
 esac
