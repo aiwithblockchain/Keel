@@ -32,7 +32,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSBundle",
+    "NSCoder",
+    "NSData",
+    "NSDate",
     "NSEnumerator",
+    "NSFileHandle",
+    "NSGeometry",
+    "NSItemProvider",
     "NSObject",
     "NSString",
     "NSDictionary",
@@ -50,14 +56,21 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "UIApplication",
     "UIColor",
+    "UIGraphicsImageRenderer",
+    "UIImage",
+    "UIImagePickerController",
+    "UINavigationController",
     "UIResponder",
     "UIScene",
     "UIScreen",
     "UIPasteboard",
     "UIView",
+    "UIViewController",
     "UIWindow",
     "UIWindowScene",
 ] }
 block2 = "0.6"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioRecorder", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionDeprecated", "AVAudioPlayer", "AVMediaFormat", "AVCaptureDevice"] }
+objc2-photos-ui = { version = "0.3.2", default-features = false, features = ["std", "PHPicker"] }
 
 [workspace]
