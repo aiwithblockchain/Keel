@@ -2,7 +2,8 @@
 
 > **状态：已部署（2026-12-10）。** 生产 Worker `keel-server` 当前版本
 > `05f9f4b8-8d40-4849-a54e-5f635cba56c2`，预发 `keel-server-staging` 当前版本
-> `e1177d94-3ca9-46e5-b024-6897b75a623e`；两条 Custom Domain 已验证，`workers.dev`
+> `1bf18ac5-ce0f-4ade-a67c-77a9a82aaf7f`（2026-12-11 部署 S6 媒体，含 0009 迁移与
+> `keel-media-staging` 绑定）；两条 Custom Domain 已验证，`workers.dev`
 > 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
@@ -15,7 +16,7 @@
 > `migrations: [{ tag: "v1", new_sqlite_classes: ["Mailbox"] }]`），Cron
 > `*/5 * * * *`，secret `REFRESH_SEAL_KEY`，vars `DEV_MESSAGE_TTL_SECONDS` /
 > `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006、0008 与 0009（0007 是空号，不要补建）；
-> 0009 为 S6 媒体对象表，预发尚未部署（见 §9）。
+> 0009 为 S6 媒体对象表，预发已于 2026-12-11 部署（见 §9）。
 
 ## 1. 域名与 zone
 
