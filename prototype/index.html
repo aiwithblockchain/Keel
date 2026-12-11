@@ -1225,7 +1225,7 @@
         return '<div class="req-card"><div class="top">' + avatarHTML(r.name, r.addr) +
           '<div class="grow"><div class="name">' + esc(displayNameFor(r.name, r.addr)) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
           '<span class="tiny">' + esc(r.time) + '</span></div>' +
-          '<div class="quote">New message request</div>' +
+          '<div class="quote">' + esc(r.text || "New message request") + '</div>' +
           '<div class="req-actions">' +
             '<button class="btn-sm primary-sm" data-action="request-accept" data-id="' + r.id + '">Accept</button>' +
             '<button class="btn-sm" data-action="request-reject-open" data-id="' + r.id + '">Reject</button>' +
