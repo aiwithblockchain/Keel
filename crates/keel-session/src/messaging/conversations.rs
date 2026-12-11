@@ -21,17 +21,18 @@ impl MessagingService {
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
                     "SELECT peer, MAX(last_at) AS last_at FROM ( \
-                       SELECT peer, MAX(sent_at) AS last_at FROM messages WHERE kind = ?1 \
+                       SELECT peer, MAX(sent_at) AS last_at FROM messages \
+                       WHERE kind IN (?1, ?2) \
                        GROUP BY peer \
-                       HAVING SUM(CASE WHEN direction = ?2 THEN 1 ELSE 0 END) > 0 \
+                       HAVING SUM(CASE WHEN direction = ?3 THEN 1 ELSE 0 END) > 0 \
                        UNION ALL \
                        SELECT r.peer, (SELECT MAX(m.sent_at) FROM messages m \
-                                       WHERE m.peer = r.peer AND m.kind = ?1) \
+                                       WHERE m.peer = r.peer AND m.kind IN (?1, ?2)) \
                        FROM relations r WHERE r.relation = 'accepted' \
                      ) GROUP BY peer ORDER BY last_at DESC",
                 )?;
                 let iter = statement.query_map(
-                    rusqlite::params![rows::KIND_TEXT, rows::DIRECTION_OUT],
+                    rusqlite::params![rows::KIND_TEXT, rows::KIND_MEDIA, rows::DIRECTION_OUT],
                     |row| row.get(0),
                 )?;
                 let mut out = Vec::new();

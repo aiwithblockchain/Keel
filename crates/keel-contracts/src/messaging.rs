@@ -616,7 +616,11 @@ mod tests {
         let debug = format!("{request:?}");
         assert!(!debug.contains("caption"));
         assert!(!debug.contains("image/jpeg"));
-        assert!(debug.contains("att-1"));
+        // The request Debug is count-only: attachment count is shown, the
+        // opaque attachment/media ids are not.
+        assert!(debug.contains("attachments: Some(1)"));
+        assert!(!debug.contains("att-1"));
+        assert!(!debug.contains("media-1"));
     }
 
     #[test]

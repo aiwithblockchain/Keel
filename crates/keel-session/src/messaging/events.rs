@@ -3,9 +3,10 @@
 //! on them (a reconnect resumes from the cursor and lists are refetched).
 
 use keel_contracts::events::{
-    MESSAGE_RECEIVED_EVENT, MessageReceivedPayload, RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT,
-    REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
-    SESSION_UPDATED_EVENT, SessionUpdatedPayload,
+    MEDIA_DOWNLOAD_PROGRESS_EVENT, MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT,
+    MediaDownloadProgressPayload, MediaUploadProgressPayload, MessageReceivedPayload,
+    RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload,
+    RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum MessagingEvent {
     ReceiptUpdated(ReceiptUpdatedPayload),
     RelationUpdated(RelationUpdatedPayload),
     SessionUpdated(SessionUpdatedPayload),
+    MediaUploadProgress(MediaUploadProgressPayload),
+    MediaDownloadProgress(MediaDownloadProgressPayload),
 }
 
 impl MessagingEvent {
@@ -27,6 +30,8 @@ impl MessagingEvent {
             Self::ReceiptUpdated(_) => RECEIPT_UPDATED_EVENT,
             Self::RelationUpdated(_) => RELATION_UPDATED_EVENT,
             Self::SessionUpdated(_) => SESSION_UPDATED_EVENT,
+            Self::MediaUploadProgress(_) => MEDIA_UPLOAD_PROGRESS_EVENT,
+            Self::MediaDownloadProgress(_) => MEDIA_DOWNLOAD_PROGRESS_EVENT,
         }
     }
 }

@@ -50,6 +50,39 @@ pub async fn request_json(
         url,
         bearer: bearer.map(|token| Zeroizing::new(token.to_owned())),
         body,
+        headers: Vec::new(),
+        content_type: None,
+    };
+    let response = transport.send(request).await?;
+    if !(200..=299).contains(&response.status) {
+        let (code, body_retry_after) = error_details(&response.body);
+        return Err(TransportError::Server {
+            status: response.status,
+            code,
+            retry_after_ms: body_retry_after.or(response.retry_after_ms),
+        });
+    }
+    Ok(response.body)
+}
+
+/// Sends a raw request (binary body and/or custom headers) and returns the body
+/// of a 2xx response.
+pub async fn request_raw(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<Vec<u8>>,
+    headers: Vec<(String, String)>,
+    content_type: Option<String>,
+) -> Result<Vec<u8>, TransportError> {
+    let request = HttpRequest {
+        method,
+        url,
+        bearer: bearer.map(|token| Zeroizing::new(token.to_owned())),
+        body,
+        headers,
+        content_type,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {

@@ -29,6 +29,7 @@ pub mod directory;
 pub mod error;
 pub mod events;
 pub mod http;
+pub mod media;
 pub mod messages;
 pub mod requests;
 pub mod rows;
@@ -43,7 +44,9 @@ mod stage_tests;
 
 pub use ws::frame::{FrameError, http_base_url, validate_base_url};
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use keel_contracts::error::{CommandError, ErrorCode};
@@ -79,6 +82,13 @@ pub struct MessagingService {
     session: Arc<Mutex<SessionState>>,
     /// Serializes token refresh across HTTP requests and the WS supervisor.
     refresh_guard: tokio::sync::Mutex<()>,
+    /// Core-owned directory for decrypted media temp files; wiped on lock and
+    /// on service construction.
+    media_temp_dir: PathBuf,
+    /// Per-task cancellation flags for `media_cancel`.
+    media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Latest temp file per mediaId, replaced on a fresh download.
+    media_handles: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl MessagingService {
@@ -131,17 +141,25 @@ impl MessagingService {
         let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
             .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
         let db = Arc::new(MessageDb::open(db_path)?);
+        let media_temp_dir = db
+            .path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("media-tmp");
+        media::prepare_temp_dir(&media_temp_dir);
         let session = Arc::new(Mutex::new(SessionState::default()));
 
         let hook_db = Arc::clone(&db);
         let hook_tokens = Arc::clone(&tokens);
         let hook_session = Arc::clone(&session);
+        let hook_temp = media_temp_dir.clone();
         // `Locked` closes the database and drops the in-memory session but
         // keeps the refresh token: it lives in the platform's protected store
         // and the network gate is closed while locked. Only a duress wipe
-        // clears it.
+        // clears it. Decrypted media temp files never survive a lock.
         vault.register_lock_hook(Arc::new(move |signal: LockSignal| {
             hook_db.close();
+            media::clear_temp_dir(&hook_temp);
             if matches!(signal, LockSignal::Wiped) {
                 let _ = hook_tokens.clear();
             }
@@ -169,6 +187,9 @@ impl MessagingService {
             base_url,
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
+            media_temp_dir,
+            media_tasks: Mutex::new(HashMap::new()),
+            media_handles: Mutex::new(HashMap::new()),
         })
     }
 

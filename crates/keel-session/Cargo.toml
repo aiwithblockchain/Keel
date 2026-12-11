@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Development switch: treat the local account as a member for media sends and
+# uploads. Shell dev builds enable it; release builds must not.
+media-dev-membership = []
+
 [dependencies]
 base64 = "0.23.1"
 futures-util = "0.3.34"

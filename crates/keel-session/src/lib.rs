@@ -6,6 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+// The membership escape hatch exists only for development builds; a release
+// build with it enabled must fail the build, never ship free media.
+#[cfg(all(feature = "media-dev-membership", not(debug_assertions)))]
+compile_error!("media-dev-membership is dev-only and must never be enabled in release builds");
+
 mod network;
 mod store;
 

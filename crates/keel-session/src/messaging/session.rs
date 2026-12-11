@@ -130,6 +130,11 @@ impl MessagingService {
     /// the session intact so the user can retry.
     pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         self.clear_session()?;
+        super::media::clear_temp_dir(&self.media_temp_dir);
+        self.media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         Ok(SessionLogoutResponse { logged_out: true })
     }
 
@@ -194,6 +199,55 @@ impl MessagingService {
             match result {
                 Ok(bytes) => {
                     // Discard a response that raced a lock.
+                    self.require_network()?;
+                    return Ok(bytes);
+                }
+                Err(TransportError::Server { status: 401, .. }) if !refreshed => {
+                    refreshed = true;
+                    self.refresh_inner(true).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Sends an authenticated raw request, refreshing once on a 401 and
+    /// replaying. Used by media upload/ack, whose body is not JSON.
+    pub(crate) async fn authorized_raw(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Vec<u8>>,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+    ) -> Result<Vec<u8>, CommandError> {
+        self.require_network()?;
+        let mut refreshed = false;
+        loop {
+            let token = match self.current_access() {
+                Some((token, expires_at_ms)) if self.access_is_fresh(expires_at_ms) => token,
+                _ => {
+                    self.refresh_inner(false).await?;
+                    match self.current_access() {
+                        Some((token, expires_at_ms)) if self.access_is_fresh(expires_at_ms) => {
+                            token
+                        }
+                        _ => return Err(internal_error()),
+                    }
+                }
+            };
+            let result = http::request_raw(
+                &*self.http,
+                method,
+                self.url(path),
+                Some(token.as_str()),
+                body.clone(),
+                headers.clone(),
+                content_type.clone(),
+            )
+            .await;
+            match result {
+                Ok(bytes) => {
                     self.require_network()?;
                     return Ok(bytes);
                 }
@@ -307,7 +361,7 @@ impl MessagingService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         http::url_join(self.base_url(), path)
     }
 }

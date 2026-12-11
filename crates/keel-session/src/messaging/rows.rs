@@ -11,6 +11,7 @@ use super::{MessagingService, internal_error};
 pub(crate) const DIRECTION_IN: i64 = 1;
 pub(crate) const DIRECTION_OUT: i64 = 2;
 pub(crate) const KIND_TEXT: i64 = 1;
+pub(crate) const KIND_MEDIA: i64 = 2;
 pub(crate) const SCOPE_INBOUND: &str = "inbound";
 
 pub(crate) fn status_name(status: MessageStatus) -> &'static str {
@@ -59,8 +60,9 @@ impl MessagingService {
             let nonce: [u8; keel_core::lsk::NONCE_BYTES] =
                 row.nonce.as_ref()?.as_slice().try_into().ok()?;
             let inner = keel_core::lsk::open(&lsk, &nonce, row.local_blob.as_ref()?).ok()?;
-            return match keel_core::envelope::parse_inner(&inner).ok()? {
-                keel_core::envelope::InnerPayload::Text(text) => Some(text),
+            let payload = zeroize::Zeroizing::new(keel_core::envelope::parse_inner(&inner).ok()?);
+            return match &*payload {
+                keel_core::envelope::InnerPayload::Text(text) => Some(text.clone()),
                 _ => None,
             };
         }
@@ -71,8 +73,10 @@ impl MessagingService {
         if opened.kind != keel_core::envelope::KIND_TEXT {
             return None;
         }
-        match keel_core::envelope::parse_inner(&opened.inner).ok()? {
-            keel_core::envelope::InnerPayload::Text(text) => Some(text),
+        let payload =
+            zeroize::Zeroizing::new(keel_core::envelope::parse_inner(&opened.inner).ok()?);
+        match &*payload {
+            keel_core::envelope::InnerPayload::Text(text) => Some(text.clone()),
             _ => None,
         }
     }
@@ -108,6 +112,18 @@ impl MessagingService {
     ) -> Result<(Vec<u8>, [u8; keel_core::lsk::NONCE_BYTES]), CommandError> {
         let lsk = self.vault.lsk_copy()?;
         keel_core::lsk::seal(&lsk, plaintext).map_err(|_| internal_error())
+    }
+
+    /// Decrypts an LSK-sealed local row; the plaintext is zeroized on drop.
+    pub(crate) fn lsk_open(
+        &self,
+        nonce: &[u8],
+        sealed: &[u8],
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, CommandError> {
+        let nonce: [u8; keel_core::lsk::NONCE_BYTES] =
+            nonce.try_into().map_err(|_| internal_error())?;
+        let lsk = self.vault.lsk_copy()?;
+        keel_core::lsk::open(&lsk, &nonce, sealed).map_err(|_| internal_error())
     }
 
     pub(crate) fn set_relation(

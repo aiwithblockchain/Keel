@@ -1,0 +1,1041 @@
+//! Media commands: upload, download, ack, cancel (contract §1, requirements
+//! §2.3.5).
+//!
+//! Content keys never leave the kernel. Each object is encrypted with a fresh
+//! 32-byte key, sealed with the vault LSK for 7-day retry, and only the
+//! ciphertext is uploaded. Downloads decrypt into a core-owned protected temp
+//! file; the UI only ever receives the opaque handle.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::events::{MediaDownloadProgressPayload, MediaUploadProgressPayload};
+use keel_contracts::media::{
+    MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
+    MediaDownloadRequest, MediaDownloadResponse, MediaKind, MediaMeta, MediaPayload,
+    MediaPlaintextSource, MediaTaskPhase, MediaUploadRequest, MediaUploadResponse, MediaVariant,
+};
+use keel_contracts::messaging::MessageAttachment;
+use keel_core::envelope::InnerAttachment;
+use keel_core::media_stream;
+use serde::Deserialize;
+use zeroize::Zeroizing;
+
+use super::events::MessagingEvent;
+use super::http;
+use super::rows;
+use super::transport::HttpMethod;
+use super::{MessagingService, internal_error};
+
+/// Plaintext limit: 10 MiB by plaintext, matching the media contract.
+pub(crate) const MAX_PLAINTEXT_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_ID_BYTES: usize = 128;
+
+#[cfg(feature = "media-dev-membership")]
+const DEV_MEMBERSHIP: bool = true;
+#[cfg(not(feature = "media-dev-membership"))]
+const DEV_MEMBERSHIP: bool = false;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadAccepted {
+    media_id: String,
+    accepted_at: u64,
+    expires_at: u64,
+    ciphertext_size: u64,
+    ciphertext_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadUrl {
+    url: String,
+    #[allow(dead_code)]
+    expires_at: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AckAccepted {
+    #[allow(dead_code)]
+    acked: Vec<String>,
+}
+
+const MEDIA_COLUMNS: &str = "upload_id, media_id, message_id, peer, attachment_id, variant, kind, \
+     mime, plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, ciphertext, \
+     ciphertext_sha256, ciphertext_size, plaintext_sha256, chunk_bytes, chunks, direction, \
+     accepted_at, expires_at, created_at";
+
+pub(crate) struct StoredMedia {
+    #[allow(dead_code)]
+    pub upload_id: String,
+    pub media_id: Option<String>,
+    #[allow(dead_code)]
+    pub message_id: String,
+    pub peer: String,
+    pub attachment_id: String,
+    pub variant: String,
+    pub kind: String,
+    pub mime: String,
+    pub plaintext_size: u64,
+    pub duration_ms: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub key_sealed: Vec<u8>,
+    pub key_nonce: Vec<u8>,
+    pub header: Vec<u8>,
+    pub ciphertext: Option<Vec<u8>>,
+    pub ciphertext_sha256: Option<String>,
+    pub ciphertext_size: u64,
+    pub plaintext_sha256: Option<String>,
+    pub chunk_bytes: u32,
+    pub chunks: u32,
+    pub direction: i64,
+    pub accepted_at: Option<u64>,
+    pub expires_at: Option<u64>,
+    #[allow(dead_code)]
+    pub created_at: u64,
+}
+
+impl StoredMedia {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let unsigned = |index: usize| -> rusqlite::Result<u64> {
+            let value: i64 = row.get(index)?;
+            Ok(u64::try_from(value).unwrap_or(0))
+        };
+        Ok(Self {
+            upload_id: row.get(0)?,
+            media_id: row.get(1)?,
+            message_id: row.get(2)?,
+            peer: row.get(3)?,
+            attachment_id: row.get(4)?,
+            variant: row.get(5)?,
+            kind: row.get(6)?,
+            mime: row.get(7)?,
+            plaintext_size: unsigned(8)?,
+            duration_ms: row
+                .get::<_, Option<i64>>(9)?
+                .and_then(|value| u32::try_from(value).ok()),
+            width: row
+                .get::<_, Option<i64>>(10)?
+                .and_then(|value| u32::try_from(value).ok()),
+            height: row
+                .get::<_, Option<i64>>(11)?
+                .and_then(|value| u32::try_from(value).ok()),
+            key_sealed: row.get(12)?,
+            key_nonce: row.get(13)?,
+            header: row.get(14)?,
+            ciphertext: row.get(15)?,
+            ciphertext_sha256: row.get(16)?,
+            ciphertext_size: unsigned(17)?,
+            plaintext_sha256: row.get(18)?,
+            chunk_bytes: u32::try_from(unsigned(19)?).unwrap_or(0),
+            chunks: u32::try_from(unsigned(20)?).unwrap_or(0),
+            direction: row.get(21)?,
+            accepted_at: row
+                .get::<_, Option<i64>>(22)?
+                .and_then(|value| u64::try_from(value).ok()),
+            expires_at: row
+                .get::<_, Option<i64>>(23)?
+                .and_then(|value| u64::try_from(value).ok()),
+            created_at: unsigned(24)?,
+        })
+    }
+}
+
+fn invalid() -> CommandError {
+    CommandError::new(ErrorCode::InvalidInput)
+}
+
+fn conflict() -> CommandError {
+    CommandError::new(ErrorCode::Conflict)
+}
+
+fn cancelled_error() -> CommandError {
+    // Cancellation has no contract error code; the terminal event is
+    // authoritative and the UI must not show this as a failure.
+    CommandError::new(ErrorCode::InvalidInput)
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in bytes.chunks(2) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        out.push(u8::try_from(high * 16 + low).ok()?);
+    }
+    Some(out)
+}
+
+fn validate_id(value: &str) -> Result<(), CommandError> {
+    if value.is_empty() || value.len() > MAX_ID_BYTES {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn media_kind_name(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "image",
+        MediaKind::Voice => "voice",
+        _ => "unknown",
+    }
+}
+
+fn variant_name(variant: MediaVariant) -> &'static str {
+    match variant {
+        MediaVariant::Media => "media",
+        MediaVariant::Preview => "preview",
+        _ => "unknown",
+    }
+}
+
+fn parse_kind(text: &str) -> Option<MediaKind> {
+    match text {
+        "image" => Some(MediaKind::Image),
+        "voice" => Some(MediaKind::Voice),
+        _ => None,
+    }
+}
+
+fn validate_kind(kind: MediaKind, mime: &str) -> Result<(), CommandError> {
+    let allowed = match kind {
+        MediaKind::Image => matches!(mime, "image/jpeg" | "image/png" | "image/webp"),
+        MediaKind::Voice => mime == "audio/mp4",
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(CommandError::new(ErrorCode::MediaFormatUnsupported))
+    }
+}
+
+pub(crate) fn prepare_temp_dir(path: &Path) {
+    let _ = fs::create_dir_all(path);
+    set_private_dir(path);
+    clear_temp_dir(path);
+}
+
+pub(crate) fn clear_temp_dir(path: &Path) {
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_private_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn set_private_dir(_path: &Path) {}
+
+#[cfg(unix)]
+fn set_private_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private_file(_path: &Path) {}
+
+fn extension_for(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "audio/mp4" => "m4a",
+        _ => "bin",
+    }
+}
+
+impl MessagingService {
+    pub(crate) fn require_media_membership(&self) -> Result<(), CommandError> {
+        if DEV_MEMBERSHIP {
+            Ok(())
+        } else {
+            Err(CommandError::new(ErrorCode::MembershipRequired))
+        }
+    }
+
+    fn begin_task(&self, task_id: &str) -> Result<Arc<AtomicBool>, CommandError> {
+        validate_id(task_id)?;
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut tasks = self
+            .media_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if tasks.contains_key(task_id) {
+            return Err(invalid());
+        }
+        tasks.insert(task_id.to_owned(), Arc::clone(&flag));
+        Ok(flag)
+    }
+
+    fn end_task(&self, task_id: &str) {
+        self.media_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(task_id);
+    }
+
+    fn task_cancelled(flag: &AtomicBool) -> bool {
+        flag.load(Ordering::SeqCst)
+    }
+
+    fn emit_upload(
+        &self,
+        request: &MediaUploadRequest,
+        media_id: Option<String>,
+        phase: MediaTaskPhase,
+        done: u64,
+        total: Option<u64>,
+        error: Option<CommandError>,
+    ) {
+        self.emit(MessagingEvent::MediaUploadProgress(
+            MediaUploadProgressPayload {
+                task_id: request.task_id.clone(),
+                upload_id: request.upload_id.clone(),
+                message_id: Some(request.message_id.clone()),
+                media_id,
+                phase,
+                uploaded_bytes: done,
+                total_bytes: total,
+                error,
+            },
+        ));
+    }
+
+    fn emit_download(
+        &self,
+        request: &MediaDownloadRequest,
+        phase: MediaTaskPhase,
+        done: u64,
+        total: Option<u64>,
+        error: Option<CommandError>,
+    ) {
+        self.emit(MessagingEvent::MediaDownloadProgress(
+            MediaDownloadProgressPayload {
+                task_id: request.task_id.clone(),
+                media_id: request.media_id.clone(),
+                phase,
+                downloaded_bytes: done,
+                total_bytes: total,
+                error,
+            },
+        ));
+    }
+
+    pub fn media_cancel(
+        &self,
+        request: MediaCancelRequest,
+    ) -> Result<MediaCancelResponse, CommandError> {
+        validate_id(&request.task_id)?;
+        let tasks = self
+            .media_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match tasks.get(&request.task_id) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                Ok(MediaCancelResponse {
+                    task_id: request.task_id,
+                    cancelled: true,
+                })
+            }
+            None => Ok(MediaCancelResponse {
+                task_id: request.task_id,
+                cancelled: false,
+            }),
+        }
+    }
+
+    pub async fn media_upload(
+        &self,
+        request: MediaUploadRequest,
+    ) -> Result<MediaUploadResponse, CommandError> {
+        let flag = self.begin_task(&request.task_id)?;
+        let result = self.media_upload_inner(&request, &flag).await;
+        let cancelled = Self::task_cancelled(&flag);
+        self.end_task(&request.task_id);
+        match result {
+            Ok(_) if cancelled => {
+                self.emit_upload(&request, None, MediaTaskPhase::Cancelled, 0, None, None);
+                Err(cancelled_error())
+            }
+            Ok(response) => {
+                self.emit_upload(
+                    &request,
+                    Some(response.media_id.clone()),
+                    MediaTaskPhase::Completed,
+                    response.ciphertext_size,
+                    Some(response.ciphertext_size),
+                    None,
+                );
+                Ok(response)
+            }
+            Err(error) => {
+                if cancelled {
+                    self.emit_upload(&request, None, MediaTaskPhase::Cancelled, 0, None, None);
+                } else {
+                    self.emit_upload(
+                        &request,
+                        None,
+                        MediaTaskPhase::Failed,
+                        0,
+                        None,
+                        Some(error.clone()),
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn media_upload_inner(
+        &self,
+        request: &MediaUploadRequest,
+        flag: &AtomicBool,
+    ) -> Result<MediaUploadResponse, CommandError> {
+        self.require_network()?;
+        self.require_media_membership()?;
+        validate_id(&request.upload_id)?;
+        validate_id(&request.message_id)?;
+        validate_id(&request.attachment_id)?;
+        validate_kind(request.kind, &request.mime)?;
+        if request.kind == MediaKind::Voice
+            && request
+                .extra_meta
+                .and_then(|meta| meta.duration_ms)
+                .is_none()
+        {
+            return Err(invalid());
+        }
+        if request.plaintext_size == 0 {
+            return Err(invalid());
+        }
+        if request.plaintext_size > MAX_PLAINTEXT_BYTES {
+            return Err(CommandError::new(ErrorCode::MediaTooLarge));
+        }
+
+        let own = self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(&request.to)?;
+        if peer == own {
+            return Err(invalid());
+        }
+
+        // A local retry with the same uploadId reuses the stored ciphertext and
+        // key; a completed upload returns its original acceptance.
+        let existing = self.load_media_by_upload(&request.upload_id)?;
+        if let Some(stored) = &existing {
+            if stored.peer != peer
+                || stored.attachment_id != request.attachment_id
+                || stored.variant != variant_name(request.variant)
+                || stored.kind != media_kind_name(request.kind)
+                || stored.mime != request.mime
+                || stored.plaintext_size != request.plaintext_size
+            {
+                return Err(conflict());
+            }
+            if let Some(media_id) = &stored.media_id {
+                return Ok(MediaUploadResponse {
+                    task_id: request.task_id.clone(),
+                    upload_id: request.upload_id.clone(),
+                    media_id: media_id.clone(),
+                    attachment_id: request.attachment_id.clone(),
+                    variant: request.variant,
+                    accepted_at: stored.accepted_at.unwrap_or(0),
+                    expires_at: stored.expires_at.unwrap_or(0),
+                    ciphertext_size: stored.ciphertext_size,
+                    ciphertext_sha256: stored.ciphertext_sha256.clone().unwrap_or_default(),
+                });
+            }
+        }
+
+        self.emit_upload(request, None, MediaTaskPhase::Running, 0, None, None);
+        let (ciphertext, ciphertext_sha256) = if let Some(stored) = &existing {
+            // Retry must reuse the exact ciphertext; never re-encrypt.
+            let ciphertext = stored.ciphertext.clone().ok_or_else(internal_error)?;
+            let sha = stored
+                .ciphertext_sha256
+                .clone()
+                .ok_or_else(internal_error)?;
+            (ciphertext, sha)
+        } else {
+            let plaintext = self.read_plaintext(&request.plaintext, request.plaintext_size)?;
+            if Self::task_cancelled(flag) {
+                return Err(cancelled_error());
+            }
+            let key = media_stream::random_key().map_err(|_| internal_error())?;
+            let mut last_done = 0u64;
+            let sealed = media_stream::encrypt(&key, &plaintext, |done, _| {
+                last_done = done;
+            })
+            .map_err(|_| internal_error())?;
+            drop(plaintext);
+            self.emit_upload(
+                request,
+                None,
+                MediaTaskPhase::Running,
+                last_done,
+                Some(request.plaintext_size),
+                None,
+            );
+            if Self::task_cancelled(flag) {
+                return Err(cancelled_error());
+            }
+            let (key_sealed, key_nonce) = self.lsk_seal(&key[..])?;
+            let now = self.clock.now_ms();
+            self.store_pending_media(request, &peer, &sealed, key_sealed, key_nonce.to_vec(), now)?;
+            (
+                sealed.ciphertext.to_vec(),
+                hex_lower(&sealed.ciphertext_sha256),
+            )
+        };
+
+        let ciphertext_size = ciphertext.len() as u64;
+        let headers = vec![
+            ("X-Keel-Upload-Id".to_owned(), request.upload_id.clone()),
+            (
+                "X-Keel-Ciphertext-Sha256".to_owned(),
+                ciphertext_sha256.clone(),
+            ),
+            ("X-Keel-To".to_owned(), peer.clone()),
+        ];
+        let bytes = self
+            .authorized_raw(
+                HttpMethod::Post,
+                "/v1/media",
+                Some(ciphertext),
+                headers,
+                Some("application/octet-stream".to_owned()),
+            )
+            .await?;
+        if Self::task_cancelled(flag) {
+            return Err(cancelled_error());
+        }
+        let accepted: UploadAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
+        if accepted.ciphertext_size != ciphertext_size
+            || !accepted
+                .ciphertext_sha256
+                .eq_ignore_ascii_case(&ciphertext_sha256)
+        {
+            return Err(conflict());
+        }
+
+        self.finish_upload(
+            &request.upload_id,
+            &accepted.media_id,
+            accepted.accepted_at,
+            accepted.expires_at,
+        )?;
+        Ok(MediaUploadResponse {
+            task_id: request.task_id.clone(),
+            upload_id: request.upload_id.clone(),
+            media_id: accepted.media_id,
+            attachment_id: request.attachment_id.clone(),
+            variant: request.variant,
+            accepted_at: accepted.accepted_at,
+            expires_at: accepted.expires_at,
+            ciphertext_size: accepted.ciphertext_size,
+            ciphertext_sha256: accepted.ciphertext_sha256,
+        })
+    }
+
+    fn read_plaintext(
+        &self,
+        source: &MediaPlaintextSource,
+        expected: u64,
+    ) -> Result<Zeroizing<Vec<u8>>, CommandError> {
+        match source {
+            MediaPlaintextSource::Bytes { bytes } => {
+                if bytes.len() as u64 != expected || expected > MAX_PLAINTEXT_BYTES {
+                    return Err(invalid());
+                }
+                Ok(Zeroizing::new(bytes.clone()))
+            }
+            MediaPlaintextSource::Handle { handle, size } => {
+                if *size != expected || expected > MAX_PLAINTEXT_BYTES {
+                    return Err(invalid());
+                }
+                let path = Path::new(handle);
+                let metadata = fs::metadata(path).map_err(|_| invalid())?;
+                if !metadata.is_file() || metadata.len() != expected {
+                    return Err(invalid());
+                }
+                let bytes = fs::read(path).map_err(|_| invalid())?;
+                if bytes.len() as u64 != expected {
+                    return Err(invalid());
+                }
+                Ok(Zeroizing::new(bytes))
+            }
+        }
+    }
+
+    fn store_pending_media(
+        &self,
+        request: &MediaUploadRequest,
+        peer: &str,
+        sealed: &media_stream::SealedMedia,
+        key_sealed: Vec<u8>,
+        key_nonce: Vec<u8>,
+        now: u64,
+    ) -> Result<(), CommandError> {
+        let meta = request.extra_meta.unwrap_or_default();
+        self.db
+            .with_connection(|connection| {
+                let transaction = connection.transaction()?;
+                transaction.execute(
+                    "DELETE FROM media_objects WHERE peer = ?1 AND attachment_id = ?2 \
+                     AND variant = ?3 AND upload_id <> ?4 AND media_id IS NULL",
+                    rusqlite::params![
+                        peer,
+                        request.attachment_id,
+                        variant_name(request.variant),
+                        request.upload_id
+                    ],
+                )?;
+                transaction.execute(
+                    "INSERT INTO media_objects \
+                     (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+                      plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, \
+                      ciphertext, ciphertext_sha256, ciphertext_size, plaintext_sha256, \
+                      chunk_bytes, chunks, direction, accepted_at, expires_at, created_at) \
+                     VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
+                      ?15, ?16, ?17, ?18, ?19, ?20, 2, NULL, NULL, ?21) \
+                     ON CONFLICT(upload_id) DO UPDATE SET ciphertext = excluded.ciphertext, \
+                      ciphertext_sha256 = excluded.ciphertext_sha256, \
+                      ciphertext_size = excluded.ciphertext_size, \
+                      plaintext_sha256 = excluded.plaintext_sha256, \
+                      key_sealed = excluded.key_sealed, key_nonce = excluded.key_nonce, \
+                      header = excluded.header, chunk_bytes = excluded.chunk_bytes, \
+                      chunks = excluded.chunks",
+                    rusqlite::params![
+                        request.upload_id,
+                        request.message_id,
+                        peer,
+                        request.attachment_id,
+                        variant_name(request.variant),
+                        media_kind_name(request.kind),
+                        request.mime,
+                        i64::try_from(request.plaintext_size).unwrap_or(i64::MAX),
+                        meta.duration_ms
+                            .map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
+                        meta.width.map(i64::from),
+                        meta.height.map(i64::from),
+                        key_sealed,
+                        key_nonce,
+                        sealed.header.to_vec(),
+                        sealed.ciphertext.to_vec(),
+                        hex_lower(&sealed.ciphertext_sha256),
+                        i64::try_from(sealed.ciphertext.len()).unwrap_or(i64::MAX),
+                        hex_lower(&sealed.plaintext_sha256),
+                        i64::from(sealed.chunk_bytes),
+                        i64::from(sealed.chunks),
+                        i64::try_from(now).unwrap_or(i64::MAX),
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+
+    fn finish_upload(
+        &self,
+        upload_id: &str,
+        media_id: &str,
+        accepted_at: u64,
+        expires_at: u64,
+    ) -> Result<(), CommandError> {
+        self.db
+            .with_connection(|connection| {
+                connection.execute(
+                    "UPDATE media_objects SET media_id = ?2, accepted_at = ?3, expires_at = ?4 \
+                     WHERE upload_id = ?1",
+                    rusqlite::params![
+                        upload_id,
+                        media_id,
+                        i64::try_from(accepted_at).unwrap_or(i64::MAX),
+                        i64::try_from(expires_at).unwrap_or(i64::MAX)
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+
+    fn load_media_by_upload(&self, upload_id: &str) -> Result<Option<StoredMedia>, CommandError> {
+        self.load_media("upload_id", upload_id)
+    }
+
+    pub(crate) fn load_media_by_id(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<StoredMedia>, CommandError> {
+        self.load_media("media_id", media_id)
+    }
+
+    fn load_media(&self, column: &str, value: &str) -> Result<Option<StoredMedia>, CommandError> {
+        let sql = format!("SELECT {MEDIA_COLUMNS} FROM media_objects WHERE {column} = ?1");
+        self.db
+            .with_connection(|connection| {
+                use rusqlite::OptionalExtension;
+                Ok(connection
+                    .query_row(&sql, [value], StoredMedia::read)
+                    .optional()?)
+            })
+            .map_err(CommandError::from)
+    }
+
+    pub(crate) fn media_attachments_for_send(
+        &self,
+        peer: &str,
+        attachments: &[MessageAttachment],
+    ) -> Result<(u64, Vec<InnerAttachment>, Vec<String>), CommandError> {
+        if attachments.is_empty() {
+            return Err(invalid());
+        }
+        let mut inner = Vec::with_capacity(attachments.len() * 2);
+        let mut media_ids = Vec::with_capacity(attachments.len() * 2);
+        let mut kind_code = None;
+        let mut seen_attachments = HashSet::new();
+        let mut seen_media = HashSet::new();
+        for attachment in attachments {
+            if !seen_attachments.insert(attachment.attachment_id.as_str())
+                || !seen_media.insert(attachment.media_id.as_str())
+            {
+                return Err(invalid());
+            }
+            let main = self
+                .load_media_by_id(&attachment.media_id)?
+                .ok_or_else(invalid)?;
+            if main.peer != peer
+                || main.attachment_id != attachment.attachment_id
+                || main.variant != "media"
+                || main.direction != rows::DIRECTION_OUT
+                || main.kind != media_kind_name(attachment.kind)
+                || main.mime != attachment.mime
+                || main.plaintext_size != attachment.plaintext_size
+                || main.duration_ms
+                    != attachment
+                        .duration_ms
+                        .and_then(|value| u32::try_from(value).ok())
+                || main.width != attachment.width
+                || main.height != attachment.height
+            {
+                return Err(invalid());
+            }
+            if attachment.kind != MediaKind::Image && attachment.preview_media_id.is_some() {
+                return Err(invalid());
+            }
+            let code = match parse_kind(&main.kind) {
+                Some(MediaKind::Image) => keel_core::envelope::INNER_IMAGE,
+                Some(MediaKind::Voice) => keel_core::envelope::INNER_VOICE,
+                Some(_) | None => return Err(invalid()),
+            };
+            if let Some(previous) = kind_code
+                && previous != code
+            {
+                return Err(invalid());
+            }
+            kind_code = Some(code);
+            inner.push(self.inner_attachment(&main, attachment)?);
+            media_ids.push(main.media_id.clone().ok_or_else(internal_error)?);
+
+            if let Some(preview_id) = &attachment.preview_media_id {
+                if !seen_media.insert(preview_id.as_str()) {
+                    return Err(invalid());
+                }
+                let preview = self.load_media_by_id(preview_id)?.ok_or_else(invalid)?;
+                if preview.peer != peer
+                    || preview.attachment_id != attachment.attachment_id
+                    || preview.variant != "preview"
+                    || preview.kind != "image"
+                {
+                    return Err(invalid());
+                }
+                inner.push(self.inner_attachment(&preview, attachment)?);
+                media_ids.push(preview.media_id.clone().ok_or_else(internal_error)?);
+            }
+        }
+        Ok((
+            kind_code.unwrap_or(keel_core::envelope::INNER_IMAGE),
+            inner,
+            media_ids,
+        ))
+    }
+
+    fn inner_attachment(
+        &self,
+        stored: &StoredMedia,
+        request: &MessageAttachment,
+    ) -> Result<InnerAttachment, CommandError> {
+        let key = self.lsk_open(&stored.key_nonce, &stored.key_sealed)?;
+        let content_key: [u8; 32] = key.as_slice().try_into().map_err(|_| internal_error())?;
+        let variant = match stored.variant.as_str() {
+            "media" => 0,
+            "preview" => 1,
+            _ => return Err(internal_error()),
+        };
+        let sha = stored
+            .plaintext_sha256
+            .as_deref()
+            .and_then(hex_decode)
+            .and_then(|bytes| bytes.try_into().ok());
+        Ok(InnerAttachment {
+            attachment_id: stored.attachment_id.clone(),
+            variant,
+            media_id: stored.media_id.clone().ok_or_else(internal_error)?,
+            content_key,
+            header: stored.header.clone(),
+            ciphertext_size: stored.ciphertext_size,
+            plaintext_sha256: sha,
+            mime: stored.mime.clone(),
+            width: if variant == 0 {
+                request.width
+            } else {
+                stored.width
+            },
+            height: if variant == 0 {
+                request.height
+            } else {
+                stored.height
+            },
+            duration_ms: if variant == 0 {
+                request
+                    .duration_ms
+                    .and_then(|value| u32::try_from(value).ok())
+            } else {
+                stored.duration_ms
+            },
+            chunk_bytes: stored.chunk_bytes,
+            chunks: stored.chunks,
+        })
+    }
+
+    pub async fn media_download(
+        &self,
+        request: MediaDownloadRequest,
+    ) -> Result<MediaDownloadResponse, CommandError> {
+        let flag = self.begin_task(&request.task_id)?;
+        let result = self.media_download_inner(&request, &flag).await;
+        let cancelled = Self::task_cancelled(&flag);
+        self.end_task(&request.task_id);
+        match result {
+            Ok(_) if cancelled => {
+                self.emit_download(&request, MediaTaskPhase::Cancelled, 0, None, None);
+                Err(cancelled_error())
+            }
+            Ok(response) => {
+                let size = response.ciphertext_size;
+                self.emit_download(&request, MediaTaskPhase::Completed, size, Some(size), None);
+                Ok(response)
+            }
+            Err(error) => {
+                if cancelled {
+                    self.emit_download(&request, MediaTaskPhase::Cancelled, 0, None, None);
+                } else {
+                    self.emit_download(
+                        &request,
+                        MediaTaskPhase::Failed,
+                        0,
+                        None,
+                        Some(error.clone()),
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn media_download_inner(
+        &self,
+        request: &MediaDownloadRequest,
+        flag: &AtomicBool,
+    ) -> Result<MediaDownloadResponse, CommandError> {
+        self.require_network()?;
+        validate_id(&request.media_id)?;
+        if !request
+            .media_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(invalid());
+        }
+        self.emit_download(request, MediaTaskPhase::Running, 0, None, None);
+        let stored = self
+            .load_media_by_id(&request.media_id)?
+            .ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
+        let key = self.lsk_open(&stored.key_nonce, &stored.key_sealed)?;
+        let key: [u8; 32] = key.as_slice().try_into().map_err(|_| internal_error())?;
+
+        let sign_bytes = self
+            .authorized_json(
+                HttpMethod::Post,
+                &format!("/v1/media/{}/sign", request.media_id),
+                None,
+            )
+            .await?;
+        let url: DownloadUrl = http::decode_json(&sign_bytes).map_err(CommandError::from)?;
+        let secure = url.url.starts_with("https://")
+            || (cfg!(debug_assertions) && url.url.starts_with("http://127.0.0.1"));
+        if !secure {
+            return Err(internal_error());
+        }
+        let ciphertext = http::request_raw(
+            self.transport().as_ref(),
+            HttpMethod::Get,
+            url.url,
+            None,
+            None,
+            Vec::new(),
+            None,
+        )
+        .await
+        .map_err(CommandError::from)?;
+        self.require_network()?;
+        if Self::task_cancelled(flag) {
+            return Err(cancelled_error());
+        }
+
+        let expected_sha = stored
+            .plaintext_sha256
+            .as_deref()
+            .and_then(hex_decode)
+            .and_then(|bytes| bytes.try_into().ok());
+        let plaintext = media_stream::decrypt(
+            &key,
+            &stored.header,
+            &ciphertext,
+            Some(stored.ciphertext_size),
+            expected_sha.as_ref(),
+            |_, _| {},
+        )
+        .map_err(|error| match error {
+            media_stream::MediaStreamError::ShaMismatch
+            | media_stream::MediaStreamError::Crypto => CommandError::new(ErrorCode::Internal),
+            _ => CommandError::new(ErrorCode::Internal),
+        })?;
+        if Self::task_cancelled(flag) {
+            return Err(cancelled_error());
+        }
+
+        let handle = self.write_temp_media(&stored, &plaintext)?;
+        let plaintext_size = plaintext.len() as u64;
+        let kind = parse_kind(&stored.kind).ok_or_else(internal_error)?;
+        Ok(MediaDownloadResponse {
+            task_id: request.task_id.clone(),
+            media_id: request.media_id.clone(),
+            meta: MediaMeta {
+                kind,
+                mime: stored.mime.clone(),
+                plaintext_size,
+                duration_ms: stored.duration_ms.map(u64::from),
+                width: stored.width,
+                height: stored.height,
+            },
+            payload: MediaPayload::Handle { handle },
+            ciphertext_size: stored.ciphertext_size,
+            ciphertext_sha256: stored.ciphertext_sha256.clone().unwrap_or_default(),
+            plaintext_sha256: stored.plaintext_sha256.clone(),
+            expires_at: stored.expires_at.unwrap_or(0),
+        })
+    }
+
+    fn write_temp_media(
+        &self,
+        stored: &StoredMedia,
+        plaintext: &[u8],
+    ) -> Result<String, CommandError> {
+        let mut name = [0u8; 16];
+        getrandom::fill(&mut name).map_err(|_| internal_error())?;
+        let file_name = format!(
+            "{}.{}",
+            http::base64url_encode(&name),
+            extension_for(&stored.mime)
+        );
+        let path = self.media_temp_dir.join(file_name);
+        fs::write(&path, plaintext).map_err(|_| internal_error())?;
+        set_private_file(&path);
+        if let Some(media_id) = &stored.media_id
+            && let Some(previous) = self
+                .media_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(media_id.clone(), path.clone())
+        {
+            let _ = fs::remove_file(previous);
+        }
+        path.to_str().map(str::to_owned).ok_or_else(internal_error)
+    }
+
+    pub async fn media_ack(
+        &self,
+        request: MediaAckRequest,
+    ) -> Result<MediaAckResponse, CommandError> {
+        validate_id(&request.media_id)?;
+        let media_id = request.media_id;
+        let stored = self.load_media_by_id(&media_id)?;
+        let Some(stored) = stored else {
+            return Ok(MediaAckResponse {
+                media_id,
+                acked_at: None,
+                already_acked: true,
+            });
+        };
+        if stored.direction != rows::DIRECTION_IN {
+            return Err(invalid());
+        }
+        self.require_network()?;
+        let body = serde_json::json!({ "ids": [media_id] });
+        let bytes = self
+            .authorized_json(HttpMethod::Post, "/v1/media/ack", Some(&body))
+            .await?;
+        let _accepted: AckAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
+        self.db
+            .with_connection(|connection| {
+                connection.execute("DELETE FROM media_objects WHERE media_id = ?1", [&media_id])?;
+                Ok(())
+            })
+            .map_err(CommandError::from)?;
+        if let Some(path) = self
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&media_id)
+        {
+            let _ = fs::remove_file(path);
+        }
+        Ok(MediaAckResponse {
+            media_id,
+            acked_at: None,
+            already_acked: false,
+        })
+    }
+}

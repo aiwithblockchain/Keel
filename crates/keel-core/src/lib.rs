@@ -9,6 +9,7 @@ pub mod error;
 pub mod keys;
 pub mod keystore;
 pub mod lsk;
+pub mod media_stream;
 pub mod mnemonic;
 pub mod sign;
 

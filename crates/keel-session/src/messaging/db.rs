@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE messages (
@@ -53,6 +53,41 @@ CREATE TABLE client_id_map (
     message_id TEXT NOT NULL UNIQUE,
     PRIMARY KEY (peer, client_id)
 );
+"#;
+
+/// Local media objects (S6). `key_sealed`/`key_nonce` hold the LSK-wrapped
+/// per-object content key; `ciphertext` is kept for 7-day retry and is NULL for
+/// inbound objects.
+const MEDIA_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS media_objects (
+    upload_id TEXT PRIMARY KEY NOT NULL,
+    media_id TEXT UNIQUE,
+    message_id TEXT NOT NULL DEFAULT '',
+    peer TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    plaintext_size INTEGER NOT NULL,
+    duration_ms INTEGER,
+    width INTEGER,
+    height INTEGER,
+    key_sealed BLOB NOT NULL,
+    key_nonce BLOB NOT NULL,
+    header BLOB NOT NULL,
+    ciphertext BLOB,
+    ciphertext_sha256 TEXT,
+    ciphertext_size INTEGER NOT NULL,
+    plaintext_sha256 TEXT,
+    chunk_bytes INTEGER NOT NULL,
+    chunks INTEGER NOT NULL,
+    direction INTEGER NOT NULL,
+    accepted_at INTEGER,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_objects_attachment ON media_objects(peer, attachment_id, variant);
+CREATE INDEX IF NOT EXISTS media_objects_message ON media_objects(message_id);
 "#;
 
 #[derive(Debug)]
@@ -266,6 +301,19 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             transaction.execute_batch(SCHEMA).map_err(DbError::Sqlite)?;
             transaction
+                .execute_batch(MEDIA_SCHEMA)
+                .map_err(DbError::Sqlite)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        1 => {
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            transaction
+                .execute_batch(MEDIA_SCHEMA)
+                .map_err(DbError::Sqlite)?;
+            transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
             transaction.commit().map_err(DbError::Sqlite)?;
@@ -412,6 +460,39 @@ mod tests {
             MessageDb::open(&path),
             Err(DbError::UnsupportedSchema(99))
         ));
+    }
+
+    #[test]
+    fn reopening_a_half_migrated_media_schema_succeeds() {
+        let dir = TestDir::new("half-migrate");
+        let path = dir.path().join("messages.db");
+        {
+            // Simulates a crash after creating the media tables but before the
+            // version bump: reopening must not fail on the existing tables.
+            let connection = Connection::open(&path).expect("open");
+            connection.execute_batch(SCHEMA).expect("v1 schema");
+            connection
+                .execute_batch(MEDIA_SCHEMA)
+                .expect("media schema");
+            connection
+                .pragma_update(None, "user_version", 1u32)
+                .expect("version");
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            let media: i64 = connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'media_objects'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(media, 1);
+            Ok(())
+        })
+        .expect("checks");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use ciborium::value::Value;
 use hkdf::Hkdf;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor;
 use crate::keys::KeyPair;
@@ -232,15 +232,17 @@ pub fn open(
     let key = derive_key(&envelope.header, b_pub, &s1, &s2)?;
     let aad = aad_bytes(&envelope.header);
     let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| EnvelopeError::Crypto)?;
-    let padded = cipher
-        .decrypt(
-            XNonce::from_slice(&envelope.header.nonce),
-            Payload {
-                msg: &envelope.ct,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| EnvelopeError::Crypto)?;
+    let padded = Zeroizing::new(
+        cipher
+            .decrypt(
+                XNonce::from_slice(&envelope.header.nonce),
+                Payload {
+                    msg: &envelope.ct,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| EnvelopeError::Crypto)?,
+    );
     let inner = unpad(&padded)?;
     Ok((envelope.header.clone(), inner))
 }
@@ -333,7 +335,100 @@ pub fn random_message_id() -> Result<[u8; MESSAGE_ID_BYTES], EnvelopeError> {
 }
 
 pub const INNER_TEXT: u64 = 1;
+pub const INNER_IMAGE: u64 = 2;
+pub const INNER_VOICE: u64 = 3;
 pub const INNER_CONTROL: u64 = 6;
+
+/// One attachment inside an encrypted media payload (`atts` entry).
+#[derive(Clone, PartialEq, Eq)]
+pub struct InnerAttachment {
+    /// `aid`: shared by the main object and its preview.
+    pub attachment_id: String,
+    /// `v`: 0 = main media, 1 = preview image.
+    pub variant: u8,
+    /// `obj`: R2 object key, equal to the IPC `mediaId`.
+    pub media_id: String,
+    /// `k`: independent 32-byte content key.
+    pub content_key: [u8; 32],
+    /// `hdr`: 24-byte chunked-stream header.
+    pub header: Vec<u8>,
+    /// `sz`: ciphertext size including header and tags.
+    pub ciphertext_size: u64,
+    /// `sha`: optional plaintext SHA-256.
+    pub plaintext_sha256: Option<[u8; 32]>,
+    pub mime: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub chunk_bytes: u32,
+    pub chunks: u32,
+}
+
+impl fmt::Debug for InnerAttachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InnerAttachment")
+            .field("attachment_id", &self.attachment_id)
+            .field("variant", &self.variant)
+            .field("media_id", &self.media_id)
+            .field("content_key", &"<redacted>")
+            .field("header", &"<redacted>")
+            .field("ciphertext_size", &self.ciphertext_size)
+            .field("plaintext_sha256", &self.plaintext_sha256.map(|_| "<set>"))
+            .field("mime", &"<redacted>")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("duration_ms", &self.duration_ms)
+            .field("chunk_bytes", &self.chunk_bytes)
+            .field("chunks", &self.chunks)
+            .finish()
+    }
+}
+
+impl Zeroize for InnerAttachment {
+    fn zeroize(&mut self) {
+        self.content_key.zeroize();
+        self.header.zeroize();
+        self.mime.zeroize();
+    }
+}
+
+impl Zeroize for MediaInner {
+    fn zeroize(&mut self) {
+        if let Some(caption) = &mut self.caption {
+            caption.zeroize();
+        }
+        self.attachments.zeroize();
+    }
+}
+
+impl Zeroize for InnerPayload {
+    fn zeroize(&mut self) {
+        match self {
+            Self::Text(text) => text.zeroize(),
+            Self::Media(media) => media.zeroize(),
+            Self::Ack(ids) => ids.zeroize(),
+            Self::Unsupported(_) => {}
+        }
+    }
+}
+
+/// Decrypted media payload: inner `t` is image or voice.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaInner {
+    pub kind: u64,
+    pub caption: Option<String>,
+    pub attachments: Vec<InnerAttachment>,
+}
+
+impl fmt::Debug for MediaInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaInner")
+            .field("kind", &self.kind)
+            .field("caption", &self.caption.as_ref().map(|_| "<redacted>"))
+            .field("attachments", &self.attachments.len())
+            .finish()
+    }
+}
 
 /// Decrypted inner payload (requirements §2.3.3).
 #[derive(Clone, PartialEq, Eq)]
@@ -341,9 +436,11 @@ pub const INNER_CONTROL: u64 = 6;
 pub enum InnerPayload {
     /// `{b, t:1}`; the text is never printed by `Debug`.
     Text(String),
+    /// `{b?, t:2|3, atts}`; keys and headers are never printed.
+    Media(MediaInner),
     /// `{t:6, ack:[id...]}`.
     Ack(Vec<[u8; MESSAGE_ID_BYTES]>),
-    /// A payload type this build does not handle (media, read-once, ...).
+    /// A payload type this build does not handle (read-once, ...).
     Unsupported(u64),
 }
 
@@ -351,6 +448,7 @@ impl fmt::Debug for InnerPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(_) => f.write_str("InnerPayload::Text(<redacted>)"),
+            Self::Media(inner) => f.debug_tuple("InnerPayload::Media").field(inner).finish(),
             Self::Ack(ids) => f
                 .debug_tuple("InnerPayload::Ack")
                 .field(&format_args!("<{} ids>", ids.len()))
@@ -382,43 +480,161 @@ pub fn ack_inner(ids: &[[u8; MESSAGE_ID_BYTES]]) -> Vec<u8> {
     ])
 }
 
+/// Canonical inner payload for a media message: `{b?, t:2|3, atts:[...]}`.
+/// The buffer carries per-object content keys and is zeroized on drop.
+pub fn media_inner(
+    kind: u64,
+    caption: Option<&str>,
+    attachments: &[InnerAttachment],
+) -> Zeroizing<Vec<u8>> {
+    let mut pairs = vec![("t", Value::from(kind))];
+    if let Some(caption) = caption.filter(|caption| !caption.is_empty()) {
+        pairs.push(("b", Value::Text(caption.to_owned())));
+    }
+    let atts = attachments
+        .iter()
+        .map(|attachment| {
+            let mut fields = vec![
+                ("aid", Value::Text(attachment.attachment_id.clone())),
+                ("v", Value::from(u64::from(attachment.variant))),
+                ("obj", Value::Text(attachment.media_id.clone())),
+                ("k", Value::Bytes(attachment.content_key.to_vec())),
+                ("hdr", Value::Bytes(attachment.header.clone())),
+                ("sz", Value::from(attachment.ciphertext_size)),
+                ("mime", Value::Text(attachment.mime.clone())),
+                ("chunk", Value::from(u64::from(attachment.chunk_bytes))),
+                ("chunks", Value::from(u64::from(attachment.chunks))),
+            ];
+            if let Some(sha) = attachment.plaintext_sha256 {
+                fields.push(("sha", Value::Bytes(sha.to_vec())));
+            }
+            if let Some(width) = attachment.width {
+                fields.push(("w", Value::from(u64::from(width))));
+            }
+            if let Some(height) = attachment.height {
+                fields.push(("h", Value::from(u64::from(height))));
+            }
+            if let Some(duration) = attachment.duration_ms {
+                fields.push(("dur", Value::from(u64::from(duration))));
+            }
+            cbor::canonical_value_map(fields)
+        })
+        .collect();
+    pairs.push(("atts", Value::Array(atts)));
+    let mut map = cbor::canonical_value_map(pairs);
+    let bytes = cbor::encode(&map);
+    cbor::zeroize_value(&mut map);
+    Zeroizing::new(bytes)
+}
+
 /// Parses an inner payload; unknown fields and unknown types are tolerated.
 pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
-    let value = cbor::decode(bytes).ok_or(EnvelopeError::InvalidCbor)?;
-    let Value::Map(entries) = value else {
+    // The decoded CBOR carries content keys, headers and text; zeroize it on
+    // every exit path, including parse errors.
+    struct ZeroizedValue(Value);
+    impl Drop for ZeroizedValue {
+        fn drop(&mut self) {
+            cbor::zeroize_value(&mut self.0);
+        }
+    }
+
+    let value = ZeroizedValue(cbor::decode(bytes).ok_or(EnvelopeError::InvalidCbor)?);
+    let Value::Map(entries) = &value.0 else {
         return Err(EnvelopeError::NotAMap);
     };
-    let kind = entries
-        .iter()
-        .find(|(key, _)| matches!(key, Value::Text(text) if text == "t"))
-        .and_then(|(_, value)| match value {
-            Value::Integer(integer) => {
-                let raw: i128 = (*integer).into();
-                u64::try_from(raw).ok()
-            }
-            _ => None,
-        })
+    let kind = field(entries, "t")
+        .and_then(as_u64)
         .ok_or(EnvelopeError::MissingField)?;
 
     match kind {
         INNER_TEXT => {
-            let text = entries
-                .iter()
-                .find(|(key, _)| matches!(key, Value::Text(text) if text == "b"))
-                .and_then(|(_, value)| match value {
-                    Value::Text(text) => Some(text.clone()),
-                    _ => None,
-                })
+            let text = field(entries, "b")
+                .and_then(as_text)
                 .ok_or(EnvelopeError::MissingField)?;
-            Ok(InnerPayload::Text(text))
+            Ok(InnerPayload::Text(text.to_owned()))
+        }
+        INNER_IMAGE | INNER_VOICE => {
+            let caption = field(entries, "b").and_then(as_text).map(str::to_owned);
+            let Value::Array(items) = field(entries, "atts").ok_or(EnvelopeError::MissingField)?
+            else {
+                return Err(EnvelopeError::MissingField);
+            };
+            let mut attachments = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::Map(fields) = item else {
+                    return Err(EnvelopeError::NotAMap);
+                };
+                let attachment_id = field(fields, "aid")
+                    .and_then(as_text)
+                    .ok_or(EnvelopeError::MissingField)?
+                    .to_owned();
+                let variant = field(fields, "v").and_then(as_u64).unwrap_or(0);
+                let variant = u8::try_from(variant)
+                    .ok()
+                    .filter(|variant| *variant <= 1)
+                    .ok_or(EnvelopeError::InvalidLength)?;
+                let media_id = field(fields, "obj")
+                    .and_then(as_text)
+                    .ok_or(EnvelopeError::MissingField)?
+                    .to_owned();
+                let content_key: [u8; 32] = field(fields, "k")
+                    .and_then(as_bytes)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or(EnvelopeError::InvalidLength)?;
+                let header = field(fields, "hdr")
+                    .and_then(as_bytes)
+                    .ok_or(EnvelopeError::MissingField)?
+                    .to_vec();
+                if header.len() != crate::media_stream::HEADER_BYTES {
+                    return Err(EnvelopeError::InvalidLength);
+                }
+                let ciphertext_size = field(fields, "sz")
+                    .and_then(as_u64)
+                    .ok_or(EnvelopeError::MissingField)?;
+                let plaintext_sha256: Option<[u8; 32]> = field(fields, "sha")
+                    .and_then(as_bytes)
+                    .map(|bytes| bytes.try_into().map_err(|_| EnvelopeError::InvalidLength))
+                    .transpose()?;
+                let mime = field(fields, "mime")
+                    .and_then(as_text)
+                    .ok_or(EnvelopeError::MissingField)?
+                    .to_owned();
+                let width = optional_u32(fields, "w")?;
+                let height = optional_u32(fields, "h")?;
+                let duration_ms = optional_u32(fields, "dur")?;
+                let chunk_bytes = field(fields, "chunk")
+                    .and_then(as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or(EnvelopeError::MissingField)?;
+                let chunks = field(fields, "chunks")
+                    .and_then(as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or(EnvelopeError::MissingField)?;
+                attachments.push(InnerAttachment {
+                    attachment_id,
+                    variant,
+                    media_id,
+                    content_key,
+                    header,
+                    ciphertext_size,
+                    plaintext_sha256,
+                    mime,
+                    width,
+                    height,
+                    duration_ms,
+                    chunk_bytes,
+                    chunks,
+                });
+            }
+            Ok(InnerPayload::Media(MediaInner {
+                kind,
+                caption,
+                attachments,
+            }))
         }
         INNER_CONTROL => {
             let mut ids = Vec::new();
-            if let Some(Value::Array(items)) = entries
-                .iter()
-                .find(|(key, _)| matches!(key, Value::Text(text) if text == "ack"))
-                .map(|(_, value)| value)
-            {
+            if let Some(Value::Array(items)) = field(entries, "ack") {
                 for item in items {
                     let Value::Bytes(bytes) = item else {
                         return Err(EnvelopeError::InvalidLength);
@@ -433,6 +649,47 @@ pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
             Ok(InnerPayload::Ack(ids))
         }
         other => Ok(InnerPayload::Unsupported(other)),
+    }
+}
+
+fn field<'a>(entries: &'a [(Value, Value)], key: &str) -> Option<&'a Value> {
+    entries
+        .iter()
+        .find(|(entry, _)| matches!(entry, Value::Text(text) if text == key))
+        .map(|(_, value)| value)
+}
+
+fn as_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(integer) => {
+            let raw: i128 = (*integer).into();
+            u64::try_from(raw).ok()
+        }
+        _ => None,
+    }
+}
+
+fn as_text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn as_bytes(value: &Value) -> Option<&[u8]> {
+    match value {
+        Value::Bytes(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+fn optional_u32(entries: &[(Value, Value)], key: &str) -> Result<Option<u32>, EnvelopeError> {
+    match field(entries, key) {
+        None => Ok(None),
+        Some(value) => as_u64(value)
+            .and_then(|value| u32::try_from(value).ok())
+            .map(Some)
+            .ok_or(EnvelopeError::InvalidLength),
     }
 }
 
@@ -754,10 +1011,10 @@ mod tests {
             parse_inner(&ack_inner(&[id])).expect("ack"),
             InnerPayload::Ack(vec![id])
         );
-        let unknown = cbor::canonical_map(vec![("t", Value::from(2u64))]);
+        let unknown = cbor::canonical_map(vec![("t", Value::from(99u64))]);
         assert_eq!(
             parse_inner(&unknown).expect("unsupported"),
-            InnerPayload::Unsupported(2)
+            InnerPayload::Unsupported(99)
         );
     }
 
@@ -766,6 +1023,43 @@ mod tests {
         let payload = InnerPayload::Text("secret words".into());
         let debug = format!("{payload:?}");
         assert!(!debug.contains("secret words"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn media_inner_round_trips_and_redacts_keys() {
+        let attachment = InnerAttachment {
+            attachment_id: "att-1".into(),
+            variant: 0,
+            media_id: "media-1".into(),
+            content_key: [0x11; 32],
+            header: vec![0x22; crate::media_stream::HEADER_BYTES],
+            ciphertext_size: 1024,
+            plaintext_sha256: Some([0x33; 32]),
+            mime: "image/jpeg".into(),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
+            chunks: 1,
+        };
+        let bytes = media_inner(
+            INNER_IMAGE,
+            Some("caption"),
+            std::slice::from_ref(&attachment),
+        );
+        let parsed = parse_inner(&bytes).expect("parse");
+        let InnerPayload::Media(inner) = parsed else {
+            panic!("expected media");
+        };
+        assert_eq!(inner.kind, INNER_IMAGE);
+        assert_eq!(inner.caption.as_deref(), Some("caption"));
+        assert_eq!(inner.attachments.len(), 1);
+        assert_eq!(inner.attachments[0], attachment);
+
+        let debug = format!("{:?}", InnerPayload::Media(inner));
+        assert!(!debug.contains("image/jpeg"));
+        assert!(!debug.contains("media-1"));
         assert!(debug.contains("<redacted>"));
     }
 

@@ -25,6 +25,28 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Value> {
 
 /// Encodes a text-keyed map with keys sorted by their encoded bytes.
 pub(crate) fn canonical_map(pairs: Vec<(&str, Value)>) -> Vec<u8> {
+    encode(&canonical_value_map(pairs))
+}
+
+/// Zeroizes every byte/text buffer reachable from `value`; call after encoding
+/// a value that carried secrets so the owned copies do not linger.
+pub(crate) fn zeroize_value(value: &mut Value) {
+    use zeroize::Zeroize;
+    match value {
+        Value::Bytes(bytes) => bytes.zeroize(),
+        Value::Text(text) => text.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(zeroize_value),
+        Value::Map(entries) => entries.iter_mut().for_each(|(key, item)| {
+            zeroize_value(key);
+            zeroize_value(item);
+        }),
+        Value::Tag(_, inner) => zeroize_value(inner),
+        _ => {}
+    }
+}
+
+/// Builds a canonical text-keyed map for nesting inside another value.
+pub(crate) fn canonical_value_map(pairs: Vec<(&str, Value)>) -> Value {
     let mut keyed: Vec<(Vec<u8>, &str, Value)> = pairs
         .into_iter()
         .map(|(key, value)| {
@@ -33,11 +55,10 @@ pub(crate) fn canonical_map(pairs: Vec<(&str, Value)>) -> Vec<u8> {
         })
         .collect();
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
-    let map = Value::Map(
+    Value::Map(
         keyed
             .into_iter()
             .map(|(_, key, value)| (Value::Text(key.to_owned()), value))
             .collect(),
-    );
-    encode(&map)
+    )
 }

@@ -1571,3 +1571,339 @@ async fn client_ids_are_scoped_to_the_peer() {
     );
     assert_eq!(harness.mock.requests().len(), 4, "both sends hit the API");
 }
+
+#[cfg(feature = "media-dev-membership")]
+use keel_contracts::media::{
+    MediaDownloadRequest, MediaExtraMeta, MediaKind, MediaPlaintextSource, MediaUploadRequest,
+    MediaVariant,
+};
+#[cfg(feature = "media-dev-membership")]
+use keel_contracts::messaging::MessageAttachment;
+
+#[cfg(feature = "media-dev-membership")]
+fn media_upload_request(peer: &str) -> MediaUploadRequest {
+    MediaUploadRequest {
+        task_id: "task-1".into(),
+        upload_id: "upload-1".into(),
+        message_id: "message-1".into(),
+        attachment_id: "att-1".into(),
+        to: peer.into(),
+        variant: MediaVariant::Media,
+        kind: MediaKind::Image,
+        mime: "image/jpeg".into(),
+        plaintext_size: 3,
+        plaintext: MediaPlaintextSource::Bytes {
+            bytes: vec![1, 2, 3],
+        },
+        extra_meta: Some(MediaExtraMeta {
+            duration_ms: None,
+            width: Some(1),
+            height: Some(1),
+        }),
+    }
+}
+
+#[cfg(feature = "media-dev-membership")]
+fn upload_accepted(request: &HttpRequest) -> HttpResponse {
+    let ciphertext_size = request.body.as_ref().map_or(0, Vec::len) as u64;
+    let sha = request
+        .headers
+        .iter()
+        .find(|(name, _)| name == "X-Keel-Ciphertext-Sha256")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    HttpResponse {
+        status: 200,
+        body: json!({
+            "mediaId": "media-1",
+            "acceptedAt": 100u64,
+            "expiresAt": 200u64,
+            "ciphertextSize": ciphertext_size,
+            "ciphertextSha256": sha,
+        })
+        .to_string()
+        .into_bytes(),
+        retry_after_ms: None,
+    }
+}
+
+#[cfg(not(feature = "media-dev-membership"))]
+#[tokio::test]
+async fn media_upload_fails_closed_without_membership() {
+    use keel_contracts::media::{
+        MediaKind, MediaPlaintextSource, MediaUploadRequest, MediaVariant,
+    };
+    let harness = harness("media-membership", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+    let error = harness
+        .service
+        .media_upload(MediaUploadRequest {
+            task_id: "task-1".into(),
+            upload_id: "upload-1".into(),
+            message_id: "message-1".into(),
+            attachment_id: "att-1".into(),
+            to: peer,
+            variant: MediaVariant::Media,
+            kind: MediaKind::Image,
+            mime: "image/jpeg".into(),
+            plaintext_size: 3,
+            plaintext: MediaPlaintextSource::Bytes {
+                bytes: vec![1, 2, 3],
+            },
+            extra_meta: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MembershipRequired);
+    assert_eq!(
+        harness.mock.requests().len(),
+        2,
+        "no media request leaves the device"
+    );
+}
+
+#[cfg(feature = "media-dev-membership")]
+#[tokio::test]
+async fn media_upload_then_send_and_list_round_trip() {
+    let harness = harness("media-send", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+
+    harness.mock.push_fn(upload_accepted);
+    let uploaded = harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .expect("upload");
+    assert_eq!(uploaded.media_id, "media-1");
+    assert!(uploaded.ciphertext_size > 0);
+    assert!(harness.events.events().iter().any(|event| matches!(
+        event,
+        MessagingEvent::MediaUploadProgress(payload)
+            if payload.phase == keel_contracts::media::MediaTaskPhase::Completed
+    )));
+
+    harness
+        .service
+        .set_relation(&peer, "accepted", None, None)
+        .expect("relation");
+    harness.mock.push_fn(accepted(7));
+    let sent = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer.clone(),
+            client_id: "client-media".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Sent);
+
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("message request");
+    let body: Value = serde_json::from_slice(request.body.as_deref().expect("body")).expect("json");
+    assert_eq!(body["mediaIds"], json!(["media-1"]));
+    let wire =
+        http::base64url_decode(body["envelope"].as_str().expect("envelope")).expect("base64url");
+    let envelope = envelope::decode(&wire).expect("envelope decode");
+    assert_eq!(envelope.header.kind, envelope::KIND_MEDIA);
+
+    let list = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer,
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list");
+    assert_eq!(list.messages.len(), 1);
+    let message = &list.messages[0];
+    assert_eq!(message.kind, MessageKind::Media);
+    assert_eq!(message.text.as_deref(), Some("caption"));
+    let attachments = message.attachments.as_ref().expect("attachments");
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].media_id, "media-1");
+    assert_eq!(attachments[0].plaintext_size, 3);
+}
+
+#[cfg(feature = "media-dev-membership")]
+#[tokio::test]
+async fn media_send_rejects_duplicate_attachments_locally() {
+    let harness = harness("media-dup", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+
+    harness.mock.push_fn(upload_accepted);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .expect("upload");
+    harness
+        .service
+        .set_relation(&peer, "accepted", None, None)
+        .expect("relation");
+
+    let attachment = MessageAttachment {
+        attachment_id: "att-1".into(),
+        kind: MediaKind::Image,
+        mime: "image/jpeg".into(),
+        plaintext_size: 3,
+        media_id: "media-1".into(),
+        preview_media_id: None,
+        duration_ms: None,
+        width: Some(1),
+        height: Some(1),
+    };
+    let error = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer.clone(),
+            client_id: "client-dup".into(),
+            kind: MessageKind::Media,
+            text: None,
+            attachments: Some(vec![attachment.clone(), attachment]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(
+        !harness
+            .mock
+            .requests()
+            .iter()
+            .any(|request| request.url.ends_with("/v1/messages")),
+        "duplicates are rejected before any message request"
+    );
+}
+
+#[cfg(feature = "media-dev-membership")]
+#[tokio::test]
+async fn media_download_decrypts_into_a_protected_handle() {
+    let harness = harness("media-download", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+
+    harness.mock.push_fn(upload_accepted);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .expect("upload");
+    let ciphertext = harness
+        .mock
+        .requests()
+        .into_iter()
+        .find(|request| request.url.ends_with("/v1/media"))
+        .and_then(|request| request.body)
+        .expect("upload body");
+
+    harness.mock.push(
+        200,
+        json!({"url": "https://cdn.test/c", "expiresAt": FAR_FUTURE})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(200, ciphertext);
+
+    let downloaded = harness
+        .service
+        .media_download(MediaDownloadRequest {
+            task_id: "task-download".into(),
+            media_id: "media-1".into(),
+        })
+        .await
+        .expect("download");
+    assert_eq!(downloaded.meta.mime, "image/jpeg");
+    assert_eq!(downloaded.meta.plaintext_size, 3);
+    let keel_contracts::media::MediaPayload::Handle { handle } = &downloaded.payload else {
+        panic!("expected a handle");
+    };
+    let plaintext = std::fs::read(handle).expect("temp file");
+    assert_eq!(plaintext, vec![1, 2, 3]);
+    assert!(handle.contains("media-tmp"));
+    assert!(harness.events.events().iter().any(|event| matches!(
+        event,
+        MessagingEvent::MediaDownloadProgress(payload)
+            if payload.phase == keel_contracts::media::MediaTaskPhase::Completed
+    )));
+}
+
+#[cfg(feature = "media-dev-membership")]
+#[tokio::test]
+async fn media_upload_rejects_format_size_and_unknown_media() {
+    let harness = harness("media-invalid", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+
+    let mut gif = media_upload_request(&peer);
+    gif.mime = "image/gif".into();
+    let error = harness.service.media_upload(gif).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::MediaFormatUnsupported);
+
+    let mut huge = media_upload_request(&peer);
+    huge.plaintext_size = 10 * 1024 * 1024 + 1;
+    let error = harness.service.media_upload(huge).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::MediaTooLarge);
+
+    harness
+        .service
+        .set_relation(&peer, "accepted", None, None)
+        .expect("relation");
+    let error = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer.clone(),
+            client_id: "client-media".into(),
+            kind: MessageKind::Media,
+            text: None,
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "missing".into(),
+                preview_media_id: None,
+                duration_ms: None,
+                width: None,
+                height: None,
+            }]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    let ack = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "unknown".into(),
+        })
+        .await
+        .expect("ack");
+    assert!(ack.already_acked);
+
+    let cancel = harness
+        .service
+        .media_cancel(keel_contracts::media::MediaCancelRequest {
+            task_id: "unknown".into(),
+        })
+        .expect("cancel");
+    assert!(!cancel.cancelled);
+}

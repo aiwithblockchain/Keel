@@ -31,6 +31,11 @@ pub struct HttpRequest {
     pub url: String,
     pub bearer: Option<Zeroizing<String>>,
     pub body: Option<Vec<u8>>,
+    /// Extra request headers; values may carry addresses or digests and are
+    /// never printed by `Debug`.
+    pub headers: Vec<(String, String)>,
+    /// Defaults to `application/json` when a body is present.
+    pub content_type: Option<String>,
 }
 
 impl HttpRequest {
@@ -40,6 +45,8 @@ impl HttpRequest {
             url,
             bearer: None,
             body: None,
+            headers: Vec::new(),
+            content_type: None,
         }
     }
 }
@@ -51,6 +58,14 @@ impl fmt::Debug for HttpRequest {
             .field("url", &self.url)
             .field("bearer", &self.bearer.as_ref().map(|_| "<redacted>"))
             .field("body", &self.body.as_ref().map(Vec::len))
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -104,9 +119,16 @@ impl HttpTransport for ReqwestTransport {
             if let Some(bearer) = &request.bearer {
                 builder = builder.bearer_auth(bearer.as_str());
             }
+            for (name, value) in &request.headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
             if let Some(body) = &request.body {
+                let content_type = request
+                    .content_type
+                    .as_deref()
+                    .unwrap_or("application/json");
                 builder = builder
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .header(reqwest::header::CONTENT_TYPE, content_type)
                     .body(body.clone());
             }
             let response = builder.send().await.map_err(|error| {
@@ -252,9 +274,12 @@ mod tests {
             url: "https://example.test/v1/requests".into(),
             bearer: Some(Zeroizing::new("super-secret-token".to_owned())),
             body: None,
+            headers: vec![("X-Keel-To".into(), "keel1secret".into())],
+            content_type: None,
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
+        assert!(!debug.contains("keel1secret"));
         assert!(debug.contains("<redacted>"));
     }
 

@@ -2,13 +2,15 @@
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
+use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
-    DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageDirection, MessageKind,
-    MessageListRequest, MessageListResponse, MessageRetryRequest, MessageRetryResponse,
-    MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
+    DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageAttachment,
+    MessageDirection, MessageKind, MessageListRequest, MessageListResponse, MessageRetryRequest,
+    MessageRetryResponse, MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
 };
 use serde::Deserialize;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use super::db::{MESSAGE_COLUMNS, StoredMessage};
 use super::events::MessagingEvent;
@@ -20,6 +22,67 @@ use super::{MessagingService, internal_error};
 /// Text plaintext is capped so the padded ciphertext stays under 16 KiB.
 const MAX_TEXT_BYTES: usize = 15 * 1024;
 const MAX_CLIENT_ID_BYTES: usize = 128;
+
+fn media_kind_name(kind: u64) -> Result<&'static str, CommandError> {
+    match kind {
+        keel_core::envelope::INNER_IMAGE => Ok("image"),
+        keel_core::envelope::INNER_VOICE => Ok("voice"),
+        _ => Err(internal_error()),
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn attachment_plaintext_size(attachment: &keel_core::envelope::InnerAttachment) -> u64 {
+    attachment.ciphertext_size.saturating_sub(
+        keel_core::media_stream::HEADER_BYTES as u64
+            + u64::from(attachment.chunks) * keel_core::media_stream::TAG_BYTES as u64,
+    )
+}
+
+fn attachments_from_media(media: &keel_core::envelope::MediaInner) -> Vec<MessageAttachment> {
+    let kind = match media.kind {
+        keel_core::envelope::INNER_IMAGE => MediaKind::Image,
+        keel_core::envelope::INNER_VOICE => MediaKind::Voice,
+        _ => return Vec::new(),
+    };
+    let mut out: Vec<MessageAttachment> = media
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.variant == 0)
+        .map(|attachment| MessageAttachment {
+            attachment_id: attachment.attachment_id.clone(),
+            kind,
+            mime: attachment.mime.clone(),
+            plaintext_size: attachment_plaintext_size(attachment),
+            media_id: attachment.media_id.clone(),
+            preview_media_id: None,
+            duration_ms: attachment.duration_ms.map(u64::from),
+            width: attachment.width,
+            height: attachment.height,
+        })
+        .collect();
+    for preview in media
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.variant == 1)
+    {
+        if let Some(main) = out
+            .iter_mut()
+            .find(|main| main.attachment_id == preview.attachment_id)
+        {
+            main.preview_media_id = Some(preview.media_id.clone());
+        }
+    }
+    out
+}
 
 fn invalid() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
@@ -61,15 +124,6 @@ impl MessagingService {
         request: MessageSendRequest,
     ) -> Result<MessageSendResponse, CommandError> {
         self.require_network()?;
-        if !matches!(request.kind, MessageKind::Text) || request.attachments.is_some() {
-            // Media send lands in the S6 kernel step; fail closed until then so
-            // a media request can never degrade into a caption-only text row.
-            return Err(invalid());
-        }
-        let text = request.text.as_deref().unwrap_or_default();
-        if text.is_empty() || text.len() > MAX_TEXT_BYTES {
-            return Err(invalid());
-        }
         if request.client_id.is_empty() || request.client_id.len() > MAX_CLIENT_ID_BYTES {
             return Err(invalid());
         }
@@ -78,8 +132,13 @@ impl MessagingService {
         if peer == own {
             return Err(invalid());
         }
-        // A repeated clientId is the same logical send: report the stored row.
-        // §6.1 scopes the idempotency key to `(from, to)`.
+        let text = request.text.as_deref().unwrap_or_default();
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(invalid());
+        }
+        // A repeated clientId is the same logical send: report the stored row
+        // even if the relation has changed since. §6.1 scopes the idempotency
+        // key to `(from, to)`.
         if let Some((id, status, sent_at)) = self.client_send(&peer, &request.client_id)? {
             return Ok(MessageSendResponse {
                 id,
@@ -87,15 +146,52 @@ impl MessagingService {
                 sent_at: Some(sent_at),
             });
         }
-
+        let (kind, inner, media_ids) = match request.kind {
+            MessageKind::Text => {
+                if text.is_empty() || request.attachments.is_some() {
+                    return Err(invalid());
+                }
+                (
+                    keel_core::envelope::KIND_TEXT,
+                    Zeroizing::new(keel_core::envelope::text_inner(text)),
+                    Vec::new(),
+                )
+            }
+            _ => {
+                self.require_media_membership()?;
+                if self.relation_of(&peer)? != Relation::Accepted {
+                    return Err(invalid());
+                }
+                let attachments = request.attachments.as_deref().ok_or_else(invalid)?;
+                let (kind_code, inner_atts, media_ids) =
+                    self.media_attachments_for_send(&peer, attachments)?;
+                let inner_atts = Zeroizing::new(inner_atts);
+                let caption = (!text.is_empty()).then_some(text);
+                (
+                    keel_core::envelope::KIND_MEDIA,
+                    keel_core::envelope::media_inner(kind_code, caption, &inner_atts),
+                    media_ids,
+                )
+            }
+        };
         let now = self.clock.now_ms();
         let id_bytes = keel_core::envelope::random_message_id().map_err(|_| internal_error())?;
         let id = rows::message_id_text(&id_bytes);
-        let inner = keel_core::envelope::text_inner(text);
         let (local_blob, nonce) = self.lsk_seal(&inner)?;
-        self.insert_outgoing(&id, &request.client_id, &peer, now, &local_blob, &nonce)?;
+        self.insert_outgoing(
+            &id,
+            &request.client_id,
+            &peer,
+            now,
+            i64::from(kind),
+            &local_blob,
+            &nonce,
+        )?;
 
-        match self.deliver(&peer, &peer_key, &id_bytes, now, &inner).await {
+        match self
+            .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
+            .await
+        {
             Ok((server_seq, received_at)) => {
                 self.mark_sent(&id, server_seq, received_at)?;
                 self.mark_request_if_new(&peer)?;
@@ -144,7 +240,26 @@ impl MessagingService {
         .map_err(|_| internal_error())?;
 
         let now = self.clock.now_ms();
-        match self.deliver(&peer, &peer_key, &id_bytes, now, &inner).await {
+        let kind = if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+            keel_core::envelope::KIND_MEDIA
+        } else {
+            keel_core::envelope::KIND_TEXT
+        };
+        let parsed = keel_core::envelope::parse_inner(&inner)
+            .ok()
+            .map(Zeroizing::new);
+        let media_ids = match parsed.as_deref() {
+            Some(keel_core::envelope::InnerPayload::Media(media)) => media
+                .attachments
+                .iter()
+                .map(|attachment| attachment.media_id.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        match self
+            .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
+            .await
+        {
             Ok((server_seq, received_at)) => {
                 self.mark_sent(&row.id, server_seq, received_at)?;
                 self.mark_request_if_new(&peer)?;
@@ -220,15 +335,16 @@ impl MessagingService {
             .with_connection(|connection| {
                 let sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
-                     WHERE peer = ?1 AND kind = ?2 AND (?3 IS NULL OR local_seq < ?3) \
-                     AND (?5 OR direction = ?6) \
-                     ORDER BY local_seq DESC LIMIT ?4"
+                     WHERE peer = ?1 AND kind IN (?2, ?3) AND (?4 IS NULL OR local_seq < ?4) \
+                     AND (?6 OR direction = ?7) \
+                     ORDER BY local_seq DESC LIMIT ?5"
                 );
                 let mut statement = connection.prepare(&sql)?;
                 let iter = statement.query_map(
                     rusqlite::params![
                         peer,
                         rows::KIND_TEXT,
+                        rows::KIND_MEDIA,
                         before,
                         limit + 1,
                         inbound_readable,
@@ -250,30 +366,70 @@ impl MessagingService {
 
         let messages = stored
             .iter()
-            .map(|row| Message {
-                id: row.id.clone(),
-                address: row.peer.clone(),
-                direction: if row.direction == rows::DIRECTION_IN {
-                    MessageDirection::In
-                } else {
-                    MessageDirection::Out
-                },
-                status: rows::parse_status(&row.status),
-                kind: if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
-                    MessageKind::Media
-                } else {
-                    MessageKind::Text
-                },
-                sent_at: row.sent_at,
-                server_seq: row.server_seq,
-                local_seq: Some(row.local_seq),
-                text: self.decrypt_row(row),
-                // Attachment metadata for media rows is filled in the S6 kernel
-                // step; text rows never carry attachments.
-                attachments: None,
+            .map(|row| {
+                let (text, attachments) = self.message_content(row);
+                Ok(Message {
+                    id: row.id.clone(),
+                    address: row.peer.clone(),
+                    direction: if row.direction == rows::DIRECTION_IN {
+                        MessageDirection::In
+                    } else {
+                        MessageDirection::Out
+                    },
+                    status: rows::parse_status(&row.status),
+                    kind: if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+                        MessageKind::Media
+                    } else {
+                        MessageKind::Text
+                    },
+                    sent_at: row.sent_at,
+                    server_seq: row.server_seq,
+                    local_seq: Some(row.local_seq),
+                    text,
+                    attachments,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, CommandError>>()?;
         Ok(MessageListResponse { messages, has_more })
+    }
+
+    /// Text body/caption and attachment metadata for one stored row.
+    fn message_content(
+        &self,
+        row: &StoredMessage,
+    ) -> (Option<String>, Option<Vec<MessageAttachment>>) {
+        let Some(inner) = self.open_row_inner(row) else {
+            return (None, None);
+        };
+        match &*inner {
+            keel_core::envelope::InnerPayload::Text(text) => (Some(text.clone()), None),
+            keel_core::envelope::InnerPayload::Media(media) => {
+                let attachments = attachments_from_media(media);
+                (media.caption.clone(), Some(attachments))
+            }
+            _ => (None, None),
+        }
+    }
+
+    fn open_row_inner(
+        &self,
+        row: &StoredMessage,
+    ) -> Option<Zeroizing<keel_core::envelope::InnerPayload>> {
+        if row.direction == rows::DIRECTION_OUT {
+            let lsk = self.vault.lsk_copy().ok()?;
+            let nonce: [u8; keel_core::lsk::NONCE_BYTES] =
+                row.nonce.as_ref()?.as_slice().try_into().ok()?;
+            let inner = keel_core::lsk::open(&lsk, &nonce, row.local_blob.as_ref()?).ok()?;
+            return keel_core::envelope::parse_inner(&inner)
+                .ok()
+                .map(Zeroizing::new);
+        }
+        let bytes = row.envelope.as_ref()?;
+        let (key, canonical) = rows::peer_key(&row.peer).ok()?;
+        let opened = self.vault.open_envelope(&canonical, &key, bytes).ok()?;
+        keel_core::envelope::parse_inner(&opened.inner)
+            .ok()
+            .map(Zeroizing::new)
     }
 
     /// Applies an inbound envelope: decrypts, stores the raw envelope, and
@@ -293,6 +449,24 @@ impl MessagingService {
         let opened = self.vault.open_envelope(&from, &from_key, envelope_bytes)?;
         let id = rows::message_id_text(&envelope.header.id);
         let now = self.clock.now_ms();
+
+        // Seal attachment keys before taking the database mutex: command code
+        // must never take the vault lock while holding it.
+        let media = match keel_core::envelope::parse_inner(&opened.inner) {
+            Ok(keel_core::envelope::InnerPayload::Media(media)) => Some(Zeroizing::new(media)),
+            _ => None,
+        };
+        let mut sealed_avatars = Vec::new();
+        if let Some(media) = &media {
+            for attachment in &media.attachments {
+                let (sealed, nonce) = self.lsk_seal(&attachment.content_key[..])?;
+                sealed_avatars.push((sealed, nonce));
+            }
+        }
+        let media_kind = media
+            .as_ref()
+            .map(|media| media_kind_name(media.kind))
+            .transpose()?;
 
         let inserted = self
             .db
@@ -320,6 +494,58 @@ impl MessagingService {
                     ],
                 )?;
                 if changed > 0 {
+                    if let (Some(kind), Some(media)) = (media_kind, &media) {
+                        for (attachment, (sealed, nonce)) in
+                            media.attachments.iter().zip(sealed_avatars)
+                        {
+                            let plaintext_size = attachment.ciphertext_size.saturating_sub(
+                                keel_core::media_stream::HEADER_BYTES as u64
+                                    + u64::from(attachment.chunks)
+                                        * keel_core::media_stream::TAG_BYTES as u64,
+                            );
+                            let sha = attachment
+                                .plaintext_sha256
+                                .map(|bytes| hex_lower(&bytes));
+                            let media_id = &attachment.media_id;
+                            transaction.execute(
+                                "INSERT OR IGNORE INTO media_objects \
+                                 (upload_id, media_id, message_id, peer, attachment_id, variant, \
+                                  kind, mime, plaintext_size, duration_ms, width, height, \
+                                  key_sealed, key_nonce, header, ciphertext, ciphertext_sha256, \
+                                  ciphertext_size, plaintext_sha256, chunk_bytes, chunks, \
+                                  direction, accepted_at, expires_at, created_at) \
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
+                                  ?13, ?14, ?15, NULL, NULL, ?16, ?17, ?18, ?19, 1, NULL, NULL, ?20)",
+                                rusqlite::params![
+                                    &media_id,
+                                    &media_id,
+                                    &id,
+                                    &from,
+                                    attachment.attachment_id,
+                                    if attachment.variant == 0 {
+                                        "media"
+                                    } else {
+                                        "preview"
+                                    },
+                                    kind,
+                                    attachment.mime,
+                                    i64::try_from(plaintext_size).unwrap_or(i64::MAX),
+                                    attachment.duration_ms.map(i64::from),
+                                    attachment.width.map(i64::from),
+                                    attachment.height.map(i64::from),
+                                    &sealed,
+                                    &nonce[..],
+                                    attachment.header,
+                                    i64::try_from(attachment.ciphertext_size)
+                                        .unwrap_or(i64::MAX),
+                                    sha,
+                                    i64::from(attachment.chunk_bytes),
+                                    i64::from(attachment.chunks),
+                                    i64::try_from(now).unwrap_or(i64::MAX),
+                                ],
+                            )?;
+                        }
+                    }
                     transaction.execute(
                         "INSERT INTO relations (peer, relation, updated_at) \
                          VALUES (?1, 'requested', ?2) ON CONFLICT(peer) DO NOTHING",
@@ -487,23 +713,24 @@ impl MessagingService {
         Ok(applied)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn deliver(
         &self,
         peer: &str,
         peer_key: &[u8; 33],
         id: &[u8; 16],
         ts: u64,
+        kind: u8,
         inner: &[u8],
+        media_ids: &[String],
     ) -> Result<(u64, u64), CommandError> {
-        let wire = self.vault.seal_envelope(
-            peer,
-            peer_key,
-            *id,
-            ts,
-            keel_core::envelope::KIND_TEXT,
-            inner,
-        )?;
-        let body = json!({ "envelope": http::base64url_encode(&wire) });
+        let wire = self
+            .vault
+            .seal_envelope(peer, peer_key, *id, ts, kind, inner)?;
+        let mut body = json!({ "envelope": http::base64url_encode(&wire) });
+        if kind == keel_core::envelope::KIND_MEDIA {
+            body["mediaIds"] = json!(media_ids);
+        }
         let bytes = self
             .authorized_json(HttpMethod::Post, "/v1/messages", Some(&body))
             .await?;
@@ -514,12 +741,14 @@ impl MessagingService {
         Ok((accepted.server_seq, accepted.received_at))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_outgoing(
         &self,
         id: &str,
         client_id: &str,
         peer: &str,
         sent_at: u64,
+        kind: i64,
         local_blob: &[u8],
         nonce: &[u8],
     ) -> Result<(), CommandError> {
@@ -540,7 +769,7 @@ impl MessagingService {
                         id,
                         client_id,
                         peer,
-                        rows::KIND_TEXT,
+                        kind,
                         i64::try_from(sent_at).unwrap_or(i64::MAX),
                         local_seq,
                         local_blob,
