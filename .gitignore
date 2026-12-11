@@ -36,6 +36,9 @@ coverage/
 # Tauri CLI cache
 .tauri/
 
+# Wrangler local state (deploy caches, temp bundles)
+.wrangler/
+
 # Secrets and signing material
 **/google-services.json
 **/key.properties
