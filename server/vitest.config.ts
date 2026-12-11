@@ -35,7 +35,8 @@ function readContractVectors(): Record<string, unknown> {
 export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
-      // 从 wrangler.jsonc 读取 D1（DB）与 Durable Object（MAILBOX）绑定。
+      // 从 wrangler.jsonc 读取 D1（DB）、Durable Object（MAILBOX）与 R2（MEDIA）绑定；
+      // 插件把 `r2_buckets` 映射为 miniflare 本地 bucket，无需额外声明。
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         // 测试期注入的只读数据：向量以 JSON 字符串传入 workerd（无 fs 访问）。

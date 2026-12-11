@@ -17,7 +17,9 @@
     // 7 天（秒）。本地/测试可用 .dev.vars 或 miniflare bindings 覆盖为短路值。
     "DEV_MESSAGE_TTL_SECONDS": "604800",
     // 请求（消息请求）7 天过期，独立于消息 TTL（冻结稿 §3.5）。
-    "DEV_REQUEST_TTL_SECONDS": "604800"
+    "DEV_REQUEST_TTL_SECONDS": "604800",
+    // S6 媒体：生产强制会员校验（上传/签名/ack 三处入口）。
+    "MEDIA_MEMBERSHIP_ENFORCED": "true"
   },
   "d1_databases": [
     {
@@ -27,6 +29,10 @@
       "database_id": "9231685b-d12b-4f57-a198-9d62e58b0032",
       "migrations_dir": "migrations"
     }
+  ],
+  // S6 媒体密文对象（key `m/<mediaId>`，只存不透明字节；bucket 由部署时创建）。
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "keel-media" }
   ],
   "durable_objects": {
     "bindings": [
@@ -55,7 +61,9 @@
       ],
       "vars": {
         "DEV_MESSAGE_TTL_SECONDS": "604800",
-        "DEV_REQUEST_TTL_SECONDS": "604800"
+        "DEV_REQUEST_TTL_SECONDS": "604800",
+        // 预发放开会员校验，便于联调；生产为 true。
+        "MEDIA_MEMBERSHIP_ENFORCED": "false"
       },
       "d1_databases": [
         {
@@ -65,6 +73,9 @@
           "database_id": "c0cdafff-86a7-483d-8ef2-5c9ec94d7dd4",
           "migrations_dir": "migrations"
         }
+      ],
+      "r2_buckets": [
+        { "binding": "MEDIA", "bucket_name": "keel-media-staging" }
       ],
       "durable_objects": {
         "bindings": [

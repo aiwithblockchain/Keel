@@ -91,6 +91,30 @@ export const WS_ORDER_BUFFER_LIMIT = 256;
 /** access 过期后的宽限：30 秒内仍可收帧，之后 4401（契约 §9）。 */
 export const WS_ACCESS_GRACE_MS = 30_000;
 
+/** ---------- S6 媒体（media-v3 契约，R2_MEDIA_PLAN.md） ---------- */
+
+/** 明文计量上限：10 MB = 10,485,760 字节（requirements 媒体章节）。 */
+export const MEDIA_MAX_PLAINTEXT_BYTES = 10 * 1024 * 1024;
+
+/** 服务端密文上限：10 MiB + 128 KiB = 10,616,832 字节（契约定稿精确值）。 */
+export const MEDIA_MAX_CIPHERTEXT_BYTES = 10_616_832;
+
+/** 媒体 TTL：7 天（与消息一致；消息受理后自 received_at 起算）。 */
+export const MEDIA_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** acked/expired tombstone 在 TTL 之外额外保留 7 天（最长 14 天）。 */
+export const MEDIA_TOMBSTONE_EXTRA_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 上传限流：30 次/分钟、300 次/天（初始值，待校准）。 */
+export const MEDIA_UPLOAD_RATE_LIMIT = 30;
+export const MEDIA_UPLOAD_DAILY_RATE_LIMIT = 300;
+
+/** 签名（下载 URL）限流：60 次/分钟（初始值）。 */
+export const MEDIA_SIGN_RATE_LIMIT = 60;
+
+/** 会员强制默认值：生产开；本地/预发用 vars 覆盖为 false。 */
+export const MEDIA_MEMBERSHIP_DEFAULT = true;
+
 /**
  * 已消费 challenge / 过期 access token 的保留期（24h，契约已定值）。
  * 只用于幂等判定与排障，不是安全依赖：记录不存在时一律拒绝。
@@ -116,6 +140,13 @@ export interface Env {
    * 生产用 `wrangler secret put`。缺失时 refresh 端点失败关闭（500 `internal`）。
    */
   REFRESH_SEAL_KEY?: string;
+  /** R2：媒体密文对象（key `m/<mediaId>`，只存不透明字节）。 */
+  MEDIA: R2Bucket;
+  /**
+   * 会员强制开关（字符串 "true"/"false"）。
+   * 未设置按 `MEDIA_MEMBERSHIP_DEFAULT`；只有显式 "false" 关闭。
+   */
+  MEDIA_MEMBERSHIP_ENFORCED?: string;
 }
 
 /** 解析开发 TTL：未设置/非法/<=0 回退默认；大于 7 天钳到 7 天。 */
@@ -143,6 +174,21 @@ export function requestTtlSeconds(
   env: Pick<Env, "DEV_REQUEST_TTL_SECONDS">,
 ): number {
   return parseTtlSeconds(env.DEV_REQUEST_TTL_SECONDS, DEFAULT_REQUEST_TTL_SECONDS);
+}
+
+/**
+ * 会员强制开关：未设置/空按 `MEDIA_MEMBERSHIP_DEFAULT`（开）；只有显式
+ * `"false"`（忽略大小写与空白）关闭；其余任何值一律视为开启（失败关闭）。
+ * 上传、签名、ack 三处入口共用。
+ */
+export function mediaMembershipEnforced(
+  env: Pick<Env, "MEDIA_MEMBERSHIP_ENFORCED">,
+): boolean {
+  const raw = env.MEDIA_MEMBERSHIP_ENFORCED?.trim().toLowerCase();
+  if (raw === undefined || raw === "") {
+    return MEDIA_MEMBERSHIP_DEFAULT;
+  }
+  return raw !== "false";
 }
 
 /**
