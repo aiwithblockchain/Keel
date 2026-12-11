@@ -95,6 +95,7 @@ export default {
     if (upstream.status === 304) {
       const out = new Headers({ "cache-control": `public, max-age=${MAX_AGE_SECONDS}` });
       out.set("access-control-allow-origin", "*");
+      out.set("x-content-type-options", "nosniff");
       for (const name of ["etag", "last-modified"]) {
         const value = upstream.headers.get(name);
         if (value) out.set(name, value);
