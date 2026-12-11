@@ -213,8 +213,8 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。`messages` 按本地序号升序返回（旧→新）；`beforeSeq` 以该序号向前翻页，每页内部仍为升序。每条 `Message` 带可选 `localSeq`（列表结果中总有值，供 UI 构造下一页游标）；该字段只在 IPC 侧，服务端 wire 与 `CONTRACT_VERSION` 不变。
 - `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话（已接受但本地无消息的对端也返回，排在末尾）；入站未接受的请求只经 `request_list` 返回。会话列表中出现的 `requested` 均含我方 outbound。
 - **过期 outbound 保留会话行**：`expired` 的我方消息仍维持会话行，`lastMessageStatus` 展示 `expired`（首条请求 7 天过期的可见载体）；`message_list` 保留本地过期历史，已接受的会话内可显示「已过期」。
-- **主列表未读只计已接受会话**：`unread` 只统计 relation 为 `accepted` 的入站未读；`requested`/`none`/`rejected`/`blocked` 一律为 0。未接受的入站请求不参与主列表的 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`（摘要与状态只取我方 outbound），其正文只经 `request_list` 返回（当前 UI 不渲染 preview）。
-- **`message_list` 入站门禁**：只有关系为 `accepted` 时返回入站消息；`requested`/`none`/`rejected`/`blocked` 下只返回我方 outbound。`relation` 是每 peer 单字段、不含方向：`requested` 既表示我方已发出、等待对方接受的首条，也表示对方发来、我方尚未接受的请求，本地无法区分方向，因此门禁统一按「非 accepted 不返回入站」处理；接受后由 `delivered` 回执把本地关系提升为 `accepted`（`undelivered` 收敛为 `rejected`，`expired` 不改关系，见下条「首条请求终态」）。未接受请求的正文只经 `request_list` 返回（当前 UI 不渲染 preview）。
+- **主列表未读只计已接受会话**：`unread` 只统计 relation 为 `accepted` 的入站未读；`requested`/`none`/`rejected`/`blocked` 一律为 0。未接受的入站请求不参与主列表的 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`（摘要与状态只取我方 outbound），其正文只经 `request_list` 的 `preview` 在请求页展示。
+- **`message_list` 入站门禁**：只有关系为 `accepted` 时返回入站消息；`requested`/`none`/`rejected`/`blocked` 下只返回我方 outbound。`relation` 是每 peer 单字段、不含方向：`requested` 既表示我方已发出、等待对方接受的首条，也表示对方发来、我方尚未接受的请求，本地无法区分方向，因此门禁统一按「非 accepted 不返回入站」处理；接受后由 `delivered` 回执把本地关系提升为 `accepted`（`undelivered` 收敛为 `rejected`，`expired` 不改关系，见下条「首条请求终态」）。未接受请求的正文只经 `request_list` 的 `preview` 在请求页展示。
 - `ConversationSummary.lastMessageStatus` 是 **IPC 侧可选字段**（`lastMessageStatus?: MessageStatus`）：取该会话最新一条本地消息的状态（`accepted` 会话取任意方向；非 `accepted` 只取我方 outbound，见下条门禁），映射同 `Message.status`。**UI 口径：列表只在关系为 `requested` 且最新状态为 `expired` 时用它驱动「请求已过期」徽标；送达/失败等投递状态不在列表展示，只在聊天页气泡行显示。** 不改变服务端 wire 与 `CONTRACT_VERSION`；会话无消息时省略。
 - **首条请求终态（本地派生，不改服务端 wire）**：
   - `delivered` → 本地关系 `requested` 提升为 `accepted`（§9）。
@@ -222,7 +222,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
   - `expired` → 关系保持 `requested`，终态由 `lastMessageStatus=expired` 表达；列表徽标与聊天页共用这一口径。聊天页的「请求已过期、可重新发送」与解锁输入由 UI 读 `lastMessageStatus` 实现（共享 UI 负责），内核不改变发送规则：过期后发送新消息即新的请求，服务端把过期 request 视为不存在，无本地冷却；`message_retry` 对 `expired` 消息仍直接返回 `expired`。
   - 三种终态都不删除会话行（我方有 outbound 即保留）；`rejected` 与 `blocked` 语义不同：`blocked` 是我方拉黑，`rejected` 是首条请求未送达，不影响 `block_list` 与拉黑计数。
 - `session_login` 无入参：core 在内部依次完成 `POST /v1/auth/challenge → 本地签名 → POST /v1/auth/verify`；challenge 与签名不跨 IPC，UI/壳 不得构造或传递 challenge id、签名或密钥。
-- `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入，仅供本地过滤（如陌生请求 spam 判定）等内部使用；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。**UI 口径：请求卡固定显示「新消息请求」，本期不渲染 preview；该字段为保留字段。**
+- `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入，同时供本地过滤（如陌生请求 spam 判定）使用；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。**UI 口径（2026-12-11 用户拍板）：请求页在接受前渲染 preview 作为首条消息内容；preview 缺省时回退固定文案「新消息请求」；进入过滤折叠态时不渲染内容。会话列表仍不渲染任何消息内容与投递状态。**
 
 ### 6.1 `clientId` 与消息 `id`
 

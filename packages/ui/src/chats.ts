@@ -102,14 +102,20 @@ export function chatNoticeState(
 }
 
 /**
- * Fixed request-card body. The decrypted preview is deliberately excluded
- * from the request list, so no message text is accepted here.
+ * Request-card body: the locally decrypted preview when the core stored one,
+ * the fixed "new request" copy otherwise, and the local filter notice while
+ * the card is folded — a filtered card never shows its content.
  */
 export function requestCardBody(
+  preview: string | null | undefined,
   labels: RequestCardLabels,
   filtered: boolean,
 ): string {
-  return filtered ? labels.filtered : labels.newRequest;
+  if (filtered) {
+    return labels.filtered;
+  }
+  const text = preview?.trim();
+  return text ? text : labels.newRequest;
 }
 
 /** Most recent activity first; rows without a usable timestamp sink to the bottom. */

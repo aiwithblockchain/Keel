@@ -300,6 +300,7 @@ export function RequestsScreen({
 
                   <div className={`req-quote${folded ? " filtered" : ""}`}>
                     {requestCardBody(
+                      request.preview,
                       {
                         newRequest: t.requests.newRequest,
                         filtered: t.requests.filteredNotice,

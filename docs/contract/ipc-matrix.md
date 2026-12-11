@@ -77,7 +77,7 @@
 | 18 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` | 已冻结 |
 
 > `session_login` 无入参：challenge 与签名不跨 IPC。core 在内部依次完成 `POST /v1/auth/challenge`（响应含 `iat`，Unix 秒整数）、本地签名（原样签入 `{act:"login", pk, ch, iat}`）与 `POST /v1/auth/verify`；签名密钥与 challenge 只在 core。
-> `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。
+> `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。UI：请求页接受前渲染 preview 作为首条内容，缺省回退固定「新消息请求」；过滤折叠态不渲染内容；会话列表不渲染任何消息内容或投递状态。
 > `message_list` 返回的每条 `Message` 含可选 `localSeq`（本地会话内单调序号，UI 用它作为下一页 `beforeSeq`）。该字段只在 IPC 侧，服务端 wire 不变。`message_list` 有入站门禁：只有 relation 为 `accepted` 时返回入站消息，其余关系只返回我方 outbound；`relation` 单字段无方向，`requested` 两个方向都按「不返回入站」处理。
 > `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。过期 outbound 保留会话行（`lastMessageStatus` 展示 `expired`）；未读只计 `accepted` 会话，未接受入站不参与 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`。
 > 首条请求终态（本地派生，服务端 wire 不变）：`undelivered` 把 `requested` 收敛为 `rejected`，UI 只用通用「消息未送达」、不暴露拒收，失败气泡 Retry 保留且成功后将关系恢复 `requested`；`expired` 保持 `requested`，由 `lastMessageStatus=expired` 表达，聊天页的「请求已过期、可重新发送」由 UI 读取该字段实现。

@@ -129,10 +129,18 @@ test("a rejected request keeps the composer locked with neutral copy", () => {
   );
 });
 
-test("request cards use fixed copy and never the preview", () => {
+test("request cards show the decrypted preview and fall back without one", () => {
   const labels = { newRequest: "New message request", filtered: "Filtered" };
-  assert.equal(requestCardBody(labels, false), "New message request");
-  assert.equal(requestCardBody(labels, true), "Filtered");
+  assert.equal(requestCardBody("Hi there", labels, false), "Hi there");
+  assert.equal(requestCardBody("  Hi there  ", labels, false), "Hi there");
+  assert.equal(requestCardBody(undefined, labels, false), "New message request");
+  assert.equal(requestCardBody(null, labels, false), "New message request");
+  assert.equal(requestCardBody("   ", labels, false), "New message request");
+  // Folded cards never show content, even when a preview exists: the preview
+  // text must not reach the card body at all in that state.
+  const foldedBody = requestCardBody("secret text", labels, true);
+  assert.equal(foldedBody, "Filtered");
+  assert.ok(!foldedBody.includes("secret"));
 });
 
 test("delivery receipts map to chat bubble statuses", () => {
@@ -141,17 +149,23 @@ test("delivery receipts map to chat bubble statuses", () => {
   assert.equal(deliveryStatusToMessageStatus("expired"), "expired");
 });
 
-// The encrypted-chat rule — the conversation list and request cards never
-// display message content — is upheld in the rendering code itself. This
-// source guard keeps a future edit from reintroducing a preview field there.
+// The encrypted-chat rule — the conversation list never displays message
+// content — is upheld in the rendering code itself. A request card shows its
+// locally decrypted preview only while unfolded; the list never reads one.
+// These source guards keep it that way.
 const srcDir = fileURLToPath(new URL("../src/", import.meta.url));
 
-test("conversation list and request cards never reference message previews", () => {
-  for (const file of ["ChatsScreen.tsx", "RequestsScreen.tsx"]) {
-    const source = readFileSync(`${srcDir}${file}`, "utf8");
-    assert.ok(!source.includes("lastPreview"), `${file} reads lastPreview`);
-    assert.ok(!/\.\s*preview\b/.test(source), `${file} accesses a preview field`);
-  }
+test("conversation list never references message previews", () => {
+  const source = readFileSync(`${srcDir}ChatsScreen.tsx`, "utf8");
+  assert.ok(!source.includes("lastPreview"), "ChatsScreen reads lastPreview");
+  assert.ok(!/\.\s*preview\b/.test(source), "ChatsScreen accesses a preview field");
+});
+
+test("request cards reach previews only through requestCardBody", () => {
+  const source = readFileSync(`${srcDir}RequestsScreen.tsx`, "utf8");
+  const accesses = source.match(/\.\s*preview\b/g) ?? [];
+  assert.equal(accesses.length, 1);
+  assert.match(source, /requestCardBody\(\s*request\.preview,/);
 });
 
 test("time renders nothing without a timestamp and dates for older rows", () => {
