@@ -14,7 +14,8 @@
 > `c0cdafff-86a7-483d-8ef2-5c9ec94d7dd4`），DO 绑定 `MAILBOX`（class `Mailbox`，
 > `migrations: [{ tag: "v1", new_sqlite_classes: ["Mailbox"] }]`），Cron
 > `*/5 * * * *`，secret `REFRESH_SEAL_KEY`，vars `DEV_MESSAGE_TTL_SECONDS` /
-> `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006 与 0008（0007 是空号，不要补建）。
+> `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006、0008 与 0009（0007 是空号，不要补建）；
+> 0009 为 S6 媒体对象表，预发尚未部署（见 §9）。
 
 ## 1. 域名与 zone
 
@@ -233,3 +234,86 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 6. `curl` 检查 HSTS/安全头；证书链正常（`openssl s_client -connect keel-api.dessage.org:443`）。
 7. 关 `workers_dev` 再部署；复测 5。
 8. 客户端 staging/release 构建指向对应 base，跑一次真实登录 + 收发 + resume。
+
+## 9. S6 媒体上线清单（预发，待用户授权，勿直接执行）
+
+> 2026-12-11 只读核查结论：预发 `keel-dev-api.dessage.org` 最新部署为
+> `2026-12-10T09:56:02Z`，早于全部 S6 媒体提交（首个为 `15e30cb`，2026-12-11T06:12:39Z）；
+> 实测 `POST /v1/media`、`POST /v1/media/{id}/sign`、`GET /m/{key}` 均 404。账号 R2 未开通
+> （`wrangler r2 bucket list` 报 10042），`keel-media-staging` 不存在。以下步骤**均需用户
+> 本人授权**后执行，本文不触发任何部署或线上资源创建。
+
+### 9.1 R2 开通与桶
+
+1. 用户在 Cloudflare Dashboard 为当前账号开通 R2（需绑定支付方式，即使只用免费额度）。
+2. 建桶（账号级，无环境前缀）：
+   ```bash
+   npx wrangler r2 bucket create keel-media-staging
+   npx wrangler r2 bucket create keel-media        # 随生产上线再建
+   ```
+   `wrangler.jsonc` 已声明 `MEDIA` 绑定：生产 `keel-media`、`env.staging` 用 `keel-media-staging`。
+3. 生命周期（仅兜底，app 层 TTL 为准）：预发 prefix `m/` 3 天删除；生产 prefix `m/` 15 天。
+4. 验证：`npx wrangler r2 bucket list` 能看到两个桶；`npx wrangler deploy --env staging --dry-run` 通过。
+5. 若 CLI 仍报 10042：当前 wrangler 4.172.1 的 OAuth 登录不含 R2 Storage 写 scope，
+   改用 Dashboard 建桶，或提供带 `Workers R2 Storage: Edit` 的 API token
+   （`CLOUDFLARE_API_TOKEN` 环境变量，暂存位置由用户决定）。
+
+### 9.2 staging secrets 与 vars
+
+- secrets（值不打印、不入库）：
+  - `MEDIA_URL_SIGNING_KEY`：32B，`openssl rand -base64 32`
+  - `MEDIA_URL_SIGNING_KEY_NEXT`：仅轮换期设置，平常留空
+  - `REFRESH_SEAL_KEY`：预发已有则沿用，缺失再补
+- vars：
+  - `DEV_MESSAGE_TTL_SECONDS=604800`、`DEV_REQUEST_TTL_SECONDS=604800`（与现有预发一致）
+  - `MEDIA_MEMBERSHIP_ENFORCED=false`：**仅预发验收期**显式关闭；生产不设（默认开，失败关闭）
+  - `WS_IP_RATE_LIMIT` 可不设（默认 10/min）；预发双设备联调需要时再覆盖
+- 命令示例：
+  ```bash
+  npx wrangler secret put MEDIA_URL_SIGNING_KEY --env staging
+  ```
+
+### 9.3 部署顺序
+
+1. 用户授权后确认 HEAD ≥ `5859593`，且包含 `15e30cb`、`3fc161a`、`8921677`、`a6e2b85`、
+   `85739c0`、`d0f4baf`。
+2. 迁移前先备份（迁移不可回滚）：
+   ```bash
+   npx wrangler d1 export keel-staging --remote --output backup-$(date +%F).sql
+   npx wrangler d1 migrations apply keel-staging --remote --env staging
+   ```
+   迁移 0001–0006、0008、0009（0009 为 S6 媒体对象表；无 0007）。
+3. 部署并记录版本：
+   ```bash
+   npx wrangler deploy --env staging
+   npx wrangler deployments list --env staging
+   ```
+4. 部署后在本文第 3 行状态段记录新 version id 与时间。
+
+### 9.4 部署后探针（预发）
+
+1. `POST https://keel-dev-api.dessage.org/v1/media` 无鉴权 → **401**（不再是 404），
+   错误体为 `{error:{code,...}}`，响应带 `X-Request-Id`。
+2. 带测试账号 access token 走完整链路：上传 64B → 200 + `mediaId`；
+   `POST /v1/media/{id}/sign` → 200，URL origin 为预发域；
+   签名 GET → 200 且字节一致；`Range: bytes=0-9` → 206；`POST /v1/media/ack` → 200。
+3. 签名负例：`GET /m/{id}` 不带签名 → 404；改 `exp`/`sig`/`kid` → 404。
+4. `POST /v1/messages` kind=2 + `mediaIds` → 202；同请求重放 → 202 同 `serverSeq`；
+   kind=1 带 `mediaIds` → 400。
+5. `wss://keel-dev-api.dessage.org/v1/ws` 握手 101；发 `auth` 后 `resume` 正常；
+   不发 `auth` → 4408。
+6. 会员开关：临时设 `MEDIA_MEMBERSHIP_ENFORCED=true` 后再上传 → 403 `membership_required`，
+   验完立即改回 `false` 并重新部署（或改 vars 后 redeploy）。
+7. 过期语义：把测试消息 TTL 调短（预发可接受）或手工把 D1 行 `expires_at` 置过去 →
+   签名接口 410 `media_expired`；ack 后 sign → 404。
+8. Cron 每 5 分钟：确认过期清理会删 R2 对象、tombstone 行保留至原始 TTL+7 天。
+
+### 9.5 回滚口径
+
+- **回滚代码**：`npx wrangler rollback --env staging`（回到上一版本）；回滚后媒体路由恢复
+  404，客户端按旧版行为失败关闭。版本 id 见 `deployments list`。
+- **D1 不自动回滚**：0009 只新增 `media_objects` 表，旧代码不访问该表，回滚代码无需回退
+  迁移；不要手改表。若确需回退数据，用备份导入新库。
+- **R2**：回滚代码不会删桶；桶内对象按生命周期自然过期。重新上线前无需清桶。
+- **secrets**：回滚不删除 `MEDIA_URL_SIGNING_KEY`/`REFRESH_SEAL_KEY`，保留以便再次上线。
+- **只关上传而不回滚**：无专门开关；如需临时停用媒体能力，只能整版本回滚。
