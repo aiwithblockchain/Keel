@@ -40,6 +40,10 @@ class MainActivity : TauriActivity() {
   private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Drafts from a killed process can never be sent. Sweep synchronously
+    // before the WebView exists, so a pick starting right after launch can
+    // never race the cleanup.
+    KeelMedia.cleanupStale(this)
     enableEdgeToEdge()
     // Edge-to-edge delivers the IME inset instead of resizing the window;
     // KeelPlatform shrinks the content area by that inset. adjustResize keeps
@@ -79,6 +83,8 @@ class MainActivity : TauriActivity() {
     backToken = null
     mainHandler.removeCallbacksAndMessages(null)
     KeelPlatform.detach(this)
+    // A real destroy (not a config-change recreate) ends any media draft.
+    if (isFinishing) Thread { KeelMedia.cleanupStale(this) }.start()
     super.onDestroy()
   }
 

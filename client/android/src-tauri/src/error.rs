@@ -9,6 +9,17 @@ pub fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
 }
 
+/// A permission the shell needs was refused (media microphone request).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn forbidden() -> CommandError {
+    CommandError::new(ErrorCode::Forbidden)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn media_format_unsupported() -> CommandError {
+    CommandError::new(ErrorCode::MediaFormatUnsupported)
+}
+
 pub fn biometric_error(error: PlatformError) -> CommandError {
     let code = match error.code() {
         PlatformErrorCode::UserCancel => ErrorCode::BiometricCancelled,

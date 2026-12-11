@@ -21,6 +21,25 @@
 - staging/release 只接受 `https://` 基址：脚本先拒绝 `http://`，`src-tauri/build.rs` 在 release profile 下再断言一次。
 - 域名常量只在脚本里维护，Rust 不写死地址。
 
+## 媒体基础（S6 1a）
+
+壳侧只做系统选择/拍摄、录音与图片处理，**不接消息发送**；前端 adapter 在 `src/media.ts`，Rust adapter 在 `src-tauri/src/media/`，Kotlin 实现在 `KeelMedia.kt`。
+
+| 命令 | 结果（扁平元组，TS adapter 重组对象） |
+| --- | --- |
+| `media_pick_image { source: "library" \| "camera" }` | `(path, previewPath, mime, width, height)`；`null` = 用户取消 |
+| `media_image_to_jpeg { path }` | `(path, "image/jpeg", width, height, size)`；长边 ≤1600、质量 80、透明填白 |
+| `media_record_start` | 无需参数；麦克风按需请求，被拒返回 `FORBIDDEN` |
+| `media_record_stop` | `(path, "audio/mp4", durationMs, size)`；`<1s` 由 UI 判定取消 |
+| `media_record_cancel` | 停止并删除未完成录音 |
+| `media_cleanup_temp` | 删除全部未完成临时文件，返回删除数量 |
+
+- 临时目录：`filesDir/media-tmp`（应用私有）；拍照输出经 FileProvider（`files-path media-tmp/`）交给相机。
+- 选择结果保留原图 + 320 px 预览图；发送前用 `media_image_to_jpeg` 另存 JPEG，原图不动。
+- 录音为 AAC/M4A，`setMaxDuration(60s)` 到限自动停，Stop 仍返回文件。
+- 清理时机：硬锁（全部 `app-locked` 路径）、登出成功、应用退出/真正销毁、下次冷启动扫描残留。
+- `check-android.sh` 的 FileProvider 白名单必须与 `file_paths.xml` 同步维护。
+
 ## 支持面
 
 - Android 11（API 30）及以上、GMS 设备；minSdk 30。Android 8–10（API 26–29）不再支持，新包无法安装。

@@ -151,6 +151,10 @@ object KeelPlatform {
         backGuardActive = false
     }
 
+    /** The live Activity; media pickers and recorders need it for results. */
+    @JvmStatic
+    fun activity(): Activity? = activityRef?.get()
+
     @JvmStatic
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)

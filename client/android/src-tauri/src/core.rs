@@ -210,6 +210,9 @@ pub struct TauriEventSink {
 
 impl EventSink for TauriEventSink {
     fn emit_app_locked(&self, payload: AppLockedPayload) {
+        // Every hard lock (manual, timeout, duress, background) funnels through
+        // here; an unfinished media draft must not outlive the unlocked state.
+        crate::media::cleanup_temp_best_effort();
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
@@ -425,6 +428,14 @@ impl CoreState {
         &self.inner.platform
     }
 
+    /// Fail-closed lock probe for shell-side media commands: an unreadable
+    /// status counts as locked, so temp drafts never outlive an uncertain
+    /// session.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn vault_unlocked(&self) -> bool {
+        self.inner.vault_unlocked()
+    }
+
     pub fn lifecycle_bridge(&self) -> Arc<dyn LifecycleSink> {
         Arc::new(LifecycleBridge {
             inner: Arc::downgrade(&self.inner),
@@ -487,7 +498,12 @@ impl CoreState {
             .await
             .map_err(|_| error::internal())
             .and_then(|result| result);
-        finish_session_logout(outcome, || self.inner.stop_messaging_ws())
+        let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
+        if result.is_ok() {
+            // Signing out ends the unlocked session just like a lock does.
+            crate::media::cleanup_temp_best_effort();
+        }
+        result
     }
 
     pub async fn directory_lookup(
@@ -1152,6 +1168,14 @@ impl CoreInner {
 
     fn vault_status(&self) -> Result<VaultStatus, CommandError> {
         self.session()?.status()
+    }
+
+    /// Fail-closed: any unreadable status counts as locked.
+    fn vault_unlocked(&self) -> bool {
+        matches!(
+            self.vault_status(),
+            Ok(status) if matches!(status.state, VaultState::Unlocked)
+        )
     }
 
     fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {

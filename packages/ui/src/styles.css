@@ -1337,6 +1337,248 @@ p {
   font-size: 12px;
 }
 
+/* CH-02 media drafts: attachment menu, local preview and recording banner. */
+.composer-icon {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--card-2);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.composer-icon:disabled {
+  opacity: 0.35;
+}
+
+.composer-icon.mic.active {
+  background: var(--brass);
+  color: var(--navy);
+}
+
+.media-permission {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.media-permission .dialog-actions {
+  margin-top: 4px;
+}
+
+.media-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 16px 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.media-draft-image {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--card-2);
+}
+
+.media-draft-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.attach-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 16px 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.attach-menu button {
+  text-align: left;
+  padding: 10px 12px;
+}
+
+.voice-recording {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 16px 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.voice-recording.cancel {
+  border-color: var(--brass-dim);
+}
+
+.voice-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--brass);
+  animation: voice-pulse 1s ease-in-out infinite;
+}
+
+.voice-recording.cancel .voice-dot {
+  background: var(--muted);
+  animation: none;
+}
+
+.voice-time {
+  font-size: 14px;
+  color: var(--ice);
+}
+
+@keyframes voice-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Local image and voice bubbles (batch 1b placeholder send). */
+.msg-media {
+  position: relative;
+  max-width: 220px;
+}
+
+.media-bubble-image {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  background: var(--card-2);
+  cursor: zoom-in;
+}
+
+.media-bubble-image.pending {
+  visibility: hidden;
+}
+
+.msg-media-skeleton {
+  height: 150px;
+  border-radius: 12px;
+  background: linear-gradient(100deg, var(--card-2), var(--card), var(--card-2));
+  background-size: 200% 100%;
+  animation: media-shimmer 1.2s linear infinite;
+}
+
+@keyframes media-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.msg-media-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--card-2);
+}
+
+.msg-voice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 160px;
+}
+
+.msg-voice-play {
+  color: var(--signal);
+  font-size: 14px;
+}
+
+.msg-voice-bar {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--signal-dim), var(--line-strong));
+}
+
+.msg-voice-time {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.msg-voice-soon {
+  font-size: 10px;
+}
+
+/* Full-screen local viewer. */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(4, 10, 14, 0.94);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.viewer-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+}
+
+.viewer-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.viewer-stage img {
+  max-width: 92vw;
+  max-height: 86vh;
+  user-select: none;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.viewer-hint {
+  position: absolute;
+  bottom: calc(16px + var(--keel-safe-bottom, 0px));
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
 /* CH-01 message requests. Filtered cards fold the preview behind Show / Block;
    every removal goes through the reject-and-block confirmation. */
 .requests {

@@ -185,6 +185,27 @@ export interface Strings {
     loadEarlier: string;
     loadingEarlier: string;
     retryEarlier: string;
+    attach: string;
+    attachLibrary: string;
+    attachCamera: string;
+    photo: string;
+    photoPreview: string;
+    sendingPhoto: string;
+    attachFailed: string;
+    recordVoice: string;
+    recordBusy: string;
+    recordingReleaseToSend: string;
+    recordingSlideToCancel: string;
+    recordingReleaseToCancel: string;
+    microphoneDeniedTitle: string;
+    microphoneDeniedBody: string;
+    photosDeniedTitle: string;
+    photosDeniedBody: string;
+    openSettings: string;
+    mediaLoadFailed: string;
+    zoomHint: string;
+    voiceAria: (duration: string) => string;
+    playbackComingSoon: string;
   };
 
   requests: {
@@ -494,6 +515,27 @@ const en: Strings = {
     loadEarlier: "Load earlier messages",
     loadingEarlier: "Loading earlier messages…",
     retryEarlier: "Couldn’t load earlier messages. Try again.",
+    attach: "Attach",
+    attachLibrary: "Photo library",
+    attachCamera: "Take a photo",
+    photo: "Photo",
+    photoPreview: "Photo preview",
+    sendingPhoto: "Sending photo…",
+    attachFailed: "Couldn’t attach the photo. Try again.",
+    recordVoice: "Hold to record a voice message",
+    recordBusy: "Recording isn’t available right now. Try again.",
+    recordingReleaseToSend: "Release to send",
+    recordingSlideToCancel: "Slide up to cancel",
+    recordingReleaseToCancel: "Release to cancel",
+    microphoneDeniedTitle: "Microphone access needed",
+    microphoneDeniedBody: "Allow microphone access in Settings to send voice messages.",
+    photosDeniedTitle: "Photo access needed",
+    photosDeniedBody: "Allow photo access in Settings to attach images.",
+    openSettings: "Open Settings",
+    mediaLoadFailed: "Couldn’t load this photo.",
+    zoomHint: "Pinch to zoom",
+    voiceAria: (duration) => `Voice message, ${duration}`,
+    playbackComingSoon: "Playback coming soon",
   },
   requests: {
     title: "Message requests",
@@ -801,6 +843,27 @@ const zhHans: Strings = {
     loadEarlier: "加载更早的消息",
     loadingEarlier: "正在加载更早的消息…",
     retryEarlier: "更早的消息加载失败，请重试。",
+    attach: "添加附件",
+    attachLibrary: "相册",
+    attachCamera: "拍照",
+    photo: "图片",
+    photoPreview: "图片预览",
+    sendingPhoto: "正在发送图片…",
+    attachFailed: "图片添加失败，请重试。",
+    recordVoice: "按住录制语音",
+    recordBusy: "暂时无法录音，请稍后再试。",
+    recordingReleaseToSend: "松开发送",
+    recordingSlideToCancel: "上滑取消",
+    recordingReleaseToCancel: "松开取消",
+    microphoneDeniedTitle: "需要麦克风权限",
+    microphoneDeniedBody: "请在系统设置中允许麦克风权限，以发送语音消息。",
+    photosDeniedTitle: "需要照片权限",
+    photosDeniedBody: "请在系统设置中允许照片权限，以添加图片。",
+    openSettings: "打开设置",
+    mediaLoadFailed: "图片加载失败。",
+    zoomHint: "双指缩放",
+    voiceAria: (duration) => `语音消息，${duration}`,
+    playbackComingSoon: "播放即将支持",
   },
   requests: {
     title: "消息请求",

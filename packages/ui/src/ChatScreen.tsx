@@ -19,11 +19,34 @@ import {
   shortAddress,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import { useMedia } from "./MediaProvider.tsx";
+import { MediaViewer } from "./MediaViewer.tsx";
+import {
+  MediaSession,
+  formatVoiceDuration,
+  isVoiceAtLimit,
+  isVoiceCancelGesture,
+  voiceElapsedMs,
+  type LocalImageBubble,
+  type LocalVoiceBubble,
+  type MediaFlow,
+  type MediaSource,
+} from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
 const MESSAGE_PAGE_SIZE = 50;
+
+type LocalBubble =
+  | ({ id: string; kind: "image" } & LocalImageBubble)
+  | ({ id: string; kind: "voice" } & LocalVoiceBubble);
+
+interface RecordingState {
+  startedAt: number;
+  cancelArmed: boolean;
+  elapsedMs: number;
+}
 
 /**
  * CH-02 one-to-one chat. The core owns message ids, the client-id idempotency
@@ -76,6 +99,181 @@ export function ChatScreen({
   const historyComplete = useRef(false);
   const appActive = useRef(true);
 
+  const media = useMedia();
+  const [mediaFlow, setMediaFlow] = useState<MediaFlow>({ phase: "idle" });
+  const [attachMenu, setAttachMenu] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState<
+    "microphone" | "photos" | null
+  >(null);
+  const [localBubbles, setLocalBubbles] = useState<LocalBubble[]>([]);
+  const [viewer, setViewer] = useState<{ url: string; alt: string } | null>(
+    null,
+  );
+  const [recording, setRecording] = useState<RecordingState | null>(null);
+  const [recordStarting, setRecordStarting] = useState(false);
+  const sessionRef = useRef<MediaSession | null>(null);
+  const localSequence = useRef(1);
+  const recordingRef = useRef<RecordingState | null>(null);
+  const recordStartingRef = useRef(false);
+  const recordStartY = useRef(0);
+  const recordPointer = useRef<number | null>(null);
+  const recordHeld = useRef(false);
+  const recordLimitSent = useRef(false);
+  const viewerRef = useRef(viewer);
+  const attachMenuRef = useRef(attachMenu);
+
+  useEffect(() => {
+    viewerRef.current = viewer;
+  }, [viewer]);
+
+  useEffect(() => {
+    attachMenuRef.current = attachMenu;
+  }, [attachMenu]);
+
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
+
+  // One session per adapter; unmounting the chat disposes it, which drops
+  // every unfinished temp file.
+  useEffect(() => {
+    if (!media) {
+      sessionRef.current = null;
+      setMediaFlow({ phase: "idle" });
+      return;
+    }
+    const session = new MediaSession(media, {
+      onChange: (flow) => {
+        if (mounted.current) {
+          setMediaFlow(flow);
+        }
+      },
+      onImageSent: (bubble: LocalImageBubble) => {
+        if (!mounted.current) {
+          return;
+        }
+        stickToBottom.current = true;
+        setLocalBubbles((current) => [
+          ...current,
+          { id: `local-${localSequence.current++}`, kind: "image", ...bubble },
+        ]);
+      },
+      onVoiceSent: (bubble: LocalVoiceBubble) => {
+        if (!mounted.current) {
+          return;
+        }
+        stickToBottom.current = true;
+        setLocalBubbles((current) => [
+          ...current,
+          { id: `local-${localSequence.current++}`, kind: "voice", ...bubble },
+        ]);
+      },
+      onPermissionDenied: (kind) => {
+        if (mounted.current) {
+          setPermissionDenied(kind);
+        }
+      },
+      onRecordingBusy: () => {
+        if (mounted.current) {
+          setSendError(t.chat.recordBusy);
+        }
+      },
+      onError: () => {
+        if (mounted.current) {
+          setSendError(t.chat.attachFailed);
+        }
+      },
+    });
+    sessionRef.current = session;
+    return () => {
+      sessionRef.current = null;
+      void session.dispose();
+    };
+  }, [media, t]);
+
+  // Ticks the recording banner and auto-sends at the 60 s limit, where the
+  // shell has already stopped the recorder.
+  useEffect(() => {
+    if (!recording) {
+      return undefined;
+    }
+    const startedAt = recording.startedAt;
+    const timer = window.setInterval(() => {
+      const elapsed = voiceElapsedMs(startedAt, Date.now());
+      setRecording((current) =>
+        current ? { ...current, elapsedMs: elapsed } : current,
+      );
+      if (isVoiceAtLimit(elapsed) && !recordLimitSent.current) {
+        recordLimitSent.current = true;
+        void finishVoice(false);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+    // `finishVoice` reads the live state through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recording?.startedAt]);
+
+  async function startVoice() {
+    const session = sessionRef.current;
+    // The start stays pending while the microphone prompt is up; a repeat
+    // press in that window must not reach the recorder again.
+    if (!session || recordingRef.current || recordStartingRef.current) {
+      return;
+    }
+    recordStartingRef.current = true;
+    setRecordStarting(true);
+    recordLimitSent.current = false;
+    let started = false;
+    try {
+      started = await session.startRecording();
+    } finally {
+      recordStartingRef.current = false;
+      if (mounted.current) {
+        setRecordStarting(false);
+      }
+    }
+    if (!mounted.current || !started) {
+      return;
+    }
+    setSendError("");
+    if (!recordHeld.current) {
+      // The finger lifted while the microphone prompt was still up.
+      await session.cancelRecording();
+      return;
+    }
+    const state: RecordingState = {
+      startedAt: Date.now(),
+      cancelArmed: false,
+      elapsedMs: 0,
+    };
+    recordingRef.current = state;
+    setRecording(state);
+  }
+
+  async function finishVoice(cancel: boolean) {
+    const current = recordingRef.current;
+    if (!current) {
+      return;
+    }
+    recordingRef.current = null;
+    setRecording(null);
+    const session = sessionRef.current;
+    if (!session) {
+      return;
+    }
+    if (cancel || current.cancelArmed) {
+      await session.cancelRecording();
+      return;
+    }
+    await session.stopRecording();
+  }
+
+  function chooseSource(source: MediaSource) {
+    setAttachMenu(false);
+    setPermissionDenied(null);
+    void sessionRef.current?.pick(source);
+  }
+
   // A chat page always consumes the system back press and returns to the
   // list; falling through to the dispatcher would finish the Activity.
   const onBackRef = useRef(onBack);
@@ -85,6 +283,15 @@ export function ChatScreen({
   useEffect(
     () =>
       platform.subscribeBackButton(() => {
+        // Overlays close first; the chat only leaves after them.
+        if (viewerRef.current) {
+          setViewer(null);
+          return true;
+        }
+        if (attachMenuRef.current) {
+          setAttachMenu(false);
+          return true;
+        }
         onBackRef.current();
         return true;
       }),
@@ -128,7 +335,7 @@ export function ChatScreen({
     if (stickToBottom.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages.length, phase]);
+  }, [messages.length, localBubbles.length, phase]);
 
   // Inbound envelopes are already persisted and auto-acked by the WS
   // supervisor; acking again after we show them is idempotent and covers rows
@@ -478,6 +685,38 @@ export function ChatScreen({
             {t.chat.notDeliveredNotice}
           </div>
         ) : null}
+        {permissionDenied !== null ? (
+          <div className="notice blocked media-permission" role="alert">
+            <strong>
+              {permissionDenied === "microphone"
+                ? t.chat.microphoneDeniedTitle
+                : t.chat.photosDeniedTitle}
+            </strong>
+            <p className="hint">
+              {permissionDenied === "microphone"
+                ? t.chat.microphoneDeniedBody
+                : t.chat.photosDeniedBody}
+            </p>
+            <div className="dialog-actions">
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => {
+                  void platform.openAppSettings("app");
+                }}
+              >
+                {t.chat.openSettings}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setPermissionDenied(null)}
+              >
+                {t.close}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {phase === "error" ? (
           <div className="chat-error">
@@ -519,7 +758,9 @@ export function ChatScreen({
                 {t.chat.loading}
               </p>
             ) : null}
-            {phase === "ready" && messages.length === 0 ? (
+            {phase === "ready" &&
+            messages.length === 0 &&
+            localBubbles.length === 0 ? (
               <p className="hint chat-empty">{t.chats.noMessages}</p>
             ) : null}
             {messages.map((message) => {
@@ -552,6 +793,25 @@ export function ChatScreen({
                 </div>
               );
             })}
+            {localBubbles.map((bubble) => (
+              <div className="msg me" key={bubble.id}>
+                {bubble.kind === "image" ? (
+                  <MediaImageBubble
+                    bubble={bubble}
+                    t={t}
+                    onOpen={() =>
+                      setViewer({ url: bubble.url, alt: t.chat.photo })
+                    }
+                  />
+                ) : (
+                  <MediaVoiceBubble bubble={bubble} t={t} />
+                )}
+                <div className="foot">
+                  <span>{formatMessageTime(bubble.sentAt, locale)}</span>
+                  <span className="msg-status">{t.chat.sent}</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -561,7 +821,124 @@ export function ChatScreen({
           </p>
         ) : null}
 
+        {mediaFlow.phase !== "idle" && media ? (
+          <div className="media-draft">
+            {mediaFlow.phase === "picking" ? (
+              <p className="hint" role="status">
+                {t.chat.photoPreview}…
+              </p>
+            ) : null}
+            {"image" in mediaFlow && mediaFlow.image ? (
+              <img
+                className="media-draft-image"
+                src={media.displayUrl(mediaFlow.image.previewPath)}
+                alt={t.chat.photoPreview}
+              />
+            ) : null}
+            {mediaFlow.phase === "failed" ? (
+              <p className="lock-error" role="alert">
+                {t.chat.attachFailed}
+              </p>
+            ) : null}
+            <div className="media-draft-actions">
+              {mediaFlow.phase === "preview" ? (
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={() => void sessionRef.current?.sendImage()}
+                >
+                  {t.chat.send}
+                </button>
+              ) : null}
+              {mediaFlow.phase === "sending" ? (
+                <span className="hint">{t.chat.sendingPhoto}</span>
+              ) : null}
+              {mediaFlow.phase === "failed" ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => void sessionRef.current?.retry()}
+                >
+                  {t.retry}
+                </button>
+              ) : null}
+              {mediaFlow.phase !== "picking" &&
+              mediaFlow.phase !== "sending" ? (
+                <button
+                  className="ghost"
+                  type="button"
+                  onClick={() => void sessionRef.current?.cancel()}
+                >
+                  {t.close}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {attachMenu && media && !locked ? (
+          <div className="attach-menu" role="menu" aria-label={t.chat.attach}>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => chooseSource("library")}
+            >
+              {t.chat.attachLibrary}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => chooseSource("camera")}
+            >
+              {t.chat.attachCamera}
+            </button>
+            <button
+              className="ghost"
+              type="button"
+              role="menuitem"
+              onClick={() => setAttachMenu(false)}
+            >
+              {t.close}
+            </button>
+          </div>
+        ) : null}
+
+        {recording ? (
+          <div
+            className={`voice-recording${recording.cancelArmed ? " cancel" : ""}`}
+            role="status"
+          >
+            <span className="voice-dot" aria-hidden="true" />
+            <span className="voice-time mono">
+              {formatVoiceDuration(recording.elapsedMs)}
+            </span>
+            <span className="hint">
+              {recording.cancelArmed
+                ? t.chat.recordingReleaseToCancel
+                : recording.elapsedMs > 0
+                  ? t.chat.recordingSlideToCancel
+                  : t.chat.recordingReleaseToSend}
+            </span>
+          </div>
+        ) : null}
+
         <div className="composer">
+          {media && !locked ? (
+            <button
+              className="composer-icon"
+              type="button"
+              aria-label={t.chat.attach}
+              disabled={
+                sending ||
+                recordStarting ||
+                recording !== null ||
+                mediaFlow.phase !== "idle"
+              }
+              onClick={() => setAttachMenu((open) => !open)}
+            >
+              +
+            </button>
+          ) : null}
           <input
             value={draft}
             placeholder={
@@ -580,6 +957,67 @@ export function ChatScreen({
               }
             }}
           />
+          {media && !locked ? (
+            <button
+              className={`composer-icon mic${recording ? " active" : ""}`}
+              type="button"
+              aria-label={t.chat.recordVoice}
+              disabled={sending || mediaFlow.phase !== "idle" || attachMenu}
+              onPointerDown={(event) => {
+                if (
+                  !media ||
+                  recordingRef.current ||
+                  recordStartingRef.current ||
+                  attachMenuRef.current
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                try {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                } catch {
+                  // A synthetic or already-released pointer cannot be captured.
+                }
+                recordPointer.current = event.pointerId;
+                recordHeld.current = true;
+                recordStartY.current = event.clientY;
+                void startVoice();
+              }}
+              onPointerMove={(event) => {
+                const current = recordingRef.current;
+                if (!current || recordPointer.current !== event.pointerId) {
+                  return;
+                }
+                const armed = isVoiceCancelGesture(
+                  event.clientY - recordStartY.current,
+                );
+                if (armed !== current.cancelArmed) {
+                  const next = { ...current, cancelArmed: armed };
+                  recordingRef.current = next;
+                  setRecording(next);
+                }
+              }}
+              onPointerUp={(event) => {
+                if (recordPointer.current !== event.pointerId) {
+                  return;
+                }
+                recordPointer.current = null;
+                recordHeld.current = false;
+                void finishVoice(recordingRef.current?.cancelArmed ?? false);
+              }}
+              onPointerCancel={(event) => {
+                if (recordPointer.current !== event.pointerId) {
+                  return;
+                }
+                recordPointer.current = null;
+                recordHeld.current = false;
+                void finishVoice(true);
+              }}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <MicIcon />
+            </button>
+          ) : null}
           <button
             className={`send${!draft.trim() || locked || sending ? " disabled" : ""}`}
             type="button"
@@ -591,6 +1029,14 @@ export function ChatScreen({
           </button>
         </div>
       </div>
+      {viewer ? (
+        <MediaViewer
+          url={viewer.url}
+          alt={viewer.alt}
+          t={t}
+          onClose={() => setViewer(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -598,5 +1044,93 @@ export function ChatScreen({
 function isDocumentVisible(): boolean {
   return (
     typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path
+        d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+/** Local image bubble: skeleton while loading, retry on error, tap to zoom. */
+function MediaImageBubble({
+  bubble,
+  t,
+  onOpen,
+}: {
+  bubble: { url: string; width: number; height: number };
+  t: Strings;
+  onOpen: () => void;
+}) {
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <div className="msg-media">
+      {state === "loading" ? (
+        <div className="msg-media-skeleton" aria-busy="true" />
+      ) : null}
+      {state === "failed" ? (
+        <div className="msg-media-failed">
+          <span className="hint">{t.chat.mediaLoadFailed}</span>
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              setState("loading");
+              setAttempt((current) => current + 1);
+            }}
+          >
+            {t.retry}
+          </button>
+        </div>
+      ) : null}
+      <img
+        // Remounting on Retry gives the browser another load attempt.
+        key={attempt}
+        className={`media-bubble-image${state === "ready" ? "" : " pending"}`}
+        src={bubble.url}
+        alt={t.chat.photo}
+        style={{
+          aspectRatio:
+            bubble.width > 0 && bubble.height > 0
+              ? `${bubble.width} / ${bubble.height}`
+              : undefined,
+        }}
+        onLoad={() => setState("ready")}
+        onError={() => setState("failed")}
+        onClick={() => {
+          if (state === "ready") {
+            onOpen();
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+/** Local voice bubble: duration plus the playback placeholder. */
+function MediaVoiceBubble({
+  bubble,
+  t,
+}: {
+  bubble: { durationMs: number };
+  t: Strings;
+}) {
+  const duration = formatVoiceDuration(bubble.durationMs);
+  return (
+    <div className="msg-voice" aria-label={t.chat.voiceAria(duration)}>
+      <span className="msg-voice-play" aria-hidden="true">
+        ▶
+      </span>
+      <span className="msg-voice-bar" aria-hidden="true" />
+      <span className="msg-voice-time mono">{duration}</span>
+      <span className="msg-voice-soon hint">{t.chat.playbackComingSoon}</span>
+    </div>
   );
 }

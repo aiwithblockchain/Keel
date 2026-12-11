@@ -51,7 +51,7 @@ fn jni_failure() -> PlatformError {
     PlatformError::new(PlatformErrorCode::Internal)
 }
 
-fn with_env<T>(
+pub(crate) fn with_env<T>(
     f: impl for<'a> FnOnce(&mut jni::JNIEnv<'a>, JObject<'a>) -> Result<T, PlatformError>,
 ) -> Result<T, PlatformError> {
     let context = ndk_context::android_context();
@@ -70,13 +70,21 @@ fn platform_class<'local>(
     env: &mut jni::JNIEnv<'local>,
     context: &JObject<'local>,
 ) -> Result<JClass<'local>, PlatformError> {
-    // App classes are not visible to JNIEnv::find_class on native threads, so
-    // resolve through the application class loader instead.
+    class_by_name(env, context, PLATFORM_CLASS)
+}
+
+/// Resolves one of this app's classes through the application class loader;
+/// app classes are not visible to `JNIEnv::find_class` on native threads.
+pub(crate) fn class_by_name<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    context: &JObject<'local>,
+    name: &str,
+) -> Result<JClass<'local>, PlatformError> {
     let loader = env
         .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
         .and_then(|value| value.l())
         .map_err(|_| jni_failure())?;
-    let name = env.new_string(PLATFORM_CLASS).map_err(|_| jni_failure())?;
+    let name = env.new_string(name).map_err(|_| jni_failure())?;
     let class = env
         .call_method(
             loader,

@@ -1,5 +1,5 @@
 use keel_contracts::core::CoreInitResponse;
-use keel_contracts::error::CommandError;
+use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
@@ -94,6 +94,82 @@ pub fn open_app_settings(
         .platform()
         .open_app_settings(notifications)
         .map_err(|_| crate::error::internal())
+}
+
+/// A media command that completes after the vault locked must not leave a
+/// draft behind: wipe the temp dir again and fail closed.
+fn guard_unlocked<T>(
+    state: &CoreState,
+    result: Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    if state.vault_unlocked() {
+        result
+    } else {
+        crate::media::cleanup_temp_best_effort();
+        Err(CommandError::new(ErrorCode::VaultLocked))
+    }
+}
+
+/// Opens the system picker or camera and copies the result into the app's
+/// private temp dir. `None` means the user cancelled. The tuple shape matches
+/// `PermissionInfo`'s convention: this crate has no serde dependency, so the
+/// TS adapter rebuilds `{ path, previewPath, mime, width, height }`.
+#[tauri::command]
+pub async fn media_pick_image(
+    state: State<'_, CoreState>,
+    source: String,
+) -> Result<Option<(String, String, String, u32, u32)>, CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_image(&source))
+        .await
+        .map_err(|_| crate::error::internal())?;
+    guard_unlocked(state.inner(), result).map(|picked| picked.map(crate::media::PickedImage::into_tuple))
+}
+
+#[tauri::command]
+pub async fn media_image_to_jpeg(
+    state: State<'_, CoreState>,
+    path: String,
+) -> Result<(String, String, u32, u32, u64), CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(move || crate::media::image_to_jpeg(&path))
+        .await
+        .map_err(|_| crate::error::internal())?;
+    guard_unlocked(state.inner(), result).map(crate::media::ImageFile::into_tuple)
+}
+
+#[tauri::command]
+pub async fn media_record_start(
+    state: State<'_, CoreState>,
+) -> Result<(), CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(crate::media::record_start)
+        .await
+        .map_err(|_| crate::error::internal())?;
+    guard_unlocked(state.inner(), result)
+}
+
+/// Returns `(path, mime, durationMs, sizeBytes)`.
+#[tauri::command]
+pub async fn media_record_stop(
+    state: State<'_, CoreState>,
+) -> Result<(String, String, u64, u64), CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(crate::media::record_stop)
+        .await
+        .map_err(|_| crate::error::internal())?;
+    guard_unlocked(state.inner(), result).map(crate::media::Recording::into_tuple)
+}
+
+#[tauri::command]
+pub async fn media_record_cancel() -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::media::record_cancel)
+        .await
+        .map_err(|_| crate::error::internal())?
+}
+
+/// Deletes unfinished temp files; returns how many were removed.
+#[tauri::command]
+pub async fn media_cleanup_temp() -> Result<u32, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::media::cleanup_temp)
+        .await
+        .map_err(|_| crate::error::internal())?
 }
 
 #[tauri::command]

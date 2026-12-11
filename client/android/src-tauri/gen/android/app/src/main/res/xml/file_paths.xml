@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <!-- 仅供 wry 相机拍摄临时文件：getExternalFilesDir(DIRECTORY_PICTURES) -->
   <external-files-path name="camera_capture" path="Pictures/" />
+  <!-- 媒体草稿（拍照输出与图片选择副本）：filesDir/media-tmp -->
+  <files-path name="media_tmp" path="media-tmp/" />
 </paths>

@@ -2,6 +2,7 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+mod media;
 mod platform;
 
 use std::sync::Arc;
@@ -42,6 +43,12 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::open_app_settings,
+        commands::media_pick_image,
+        commands::media_image_to_jpeg,
+        commands::media_record_start,
+        commands::media_record_stop,
+        commands::media_record_cancel,
+        commands::media_cleanup_temp,
         commands::network_enable,
         commands::session_status,
         commands::session_login,
@@ -88,6 +95,12 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::open_app_settings,
+        commands::media_pick_image,
+        commands::media_image_to_jpeg,
+        commands::media_record_start,
+        commands::media_record_stop,
+        commands::media_record_cancel,
+        commands::media_cleanup_temp,
         commands::network_enable,
         commands::session_status,
         commands::session_login,

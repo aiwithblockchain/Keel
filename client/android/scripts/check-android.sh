@@ -432,7 +432,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 # FileProvider 允许暴露的目录白名单。新增分享/拍照目录时必须同时改这里。
-ALLOWED = {("external-files-path", "Pictures/")}
+ALLOWED = {("external-files-path", "Pictures/"), ("files-path", "media-tmp/")}
 
 
 def local(tag):
@@ -742,6 +742,14 @@ print("OK: vite build.target = es2021 (sync with WebView guard threshold 108)")
 PY
 ok "WebView startup guard present (threshold 108, before app module)"
 ok "vite build.target = es2021"
+
+# client/android/src 只会经 vite/esbuild 转译，不做类型校验；这里补一次 tsc。
+# 依赖 packages/ui、packages/contracts 的 .ts 后缀导入，故开启 allowImportingTsExtensions。
+REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
+TSC="$REPO_ROOT/node_modules/.bin/tsc"
+[[ -x "$TSC" ]] || fail "missing tsc at $TSC (run npm install at repo root)"
+"$TSC" --noEmit -p "$ROOT/tsconfig.json" || fail "client/android/src failed TypeScript checks"
+ok "client/android/src TypeScript checks"
 
 if [[ "$STATIC" -eq 1 ]]; then
   ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"

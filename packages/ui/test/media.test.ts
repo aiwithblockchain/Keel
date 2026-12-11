@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  MediaSession,
+  VOICE_CANCEL_DISTANCE,
+  VOICE_MAX_MS,
+  formatVoiceDuration,
+  isVoiceAtLimit,
+  isVoiceCancelGesture,
+  isVoiceTooShort,
+  mediaErrorCode,
+  mediaFlowReduce,
+  voiceElapsedMs,
+  type ConvertedImage,
+  type LocalImageBubble,
+  type LocalVoiceBubble,
+  type MediaAdapter,
+  type MediaFlow,
+  type PickedImage,
+  type Recording,
+} from "../src/media.ts";
+
+const PICKED: PickedImage = {
+  path: "pick.jpg",
+  previewPath: "preview.jpg",
+  mime: "image/jpeg",
+  width: 1280,
+  height: 960,
+};
+
+const CONVERTED: ConvertedImage = {
+  path: "send.jpg",
+  mime: "image/jpeg",
+  width: 1600,
+  height: 1200,
+  sizeBytes: 90_000,
+};
+
+interface FakeState {
+  pickResult: PickedImage | null;
+  pickError: string;
+  convertError: boolean;
+  startError: string;
+  stopError: boolean;
+  stopDuration: number;
+}
+
+function fakeMedia() {
+  const calls = { pick: 0, convert: 0, start: 0, stop: 0, cancel: 0, cleanup: 0 };
+  const state: FakeState = {
+    pickResult: PICKED,
+    pickError: "",
+    convertError: false,
+    startError: "",
+    stopError: false,
+    stopDuration: 4_200,
+  };
+  const adapter: MediaAdapter = {
+    async pickImage() {
+      calls.pick += 1;
+      if (state.pickError) {
+        throw { code: state.pickError };
+      }
+      return state.pickResult;
+    },
+    async imageToJpeg() {
+      calls.convert += 1;
+      if (state.convertError) {
+        throw { code: "INTERNAL" };
+      }
+      return CONVERTED;
+    },
+    async recordStart() {
+      calls.start += 1;
+      if (state.startError) {
+        throw { code: state.startError };
+      }
+    },
+    async recordStop(): Promise<Recording> {
+      calls.stop += 1;
+      if (state.stopError) {
+        throw { code: "INVALID_INPUT" };
+      }
+      return {
+        path: "voice.m4a",
+        mime: "audio/mp4",
+        durationMs: state.stopDuration,
+        sizeBytes: 680,
+      };
+    },
+    async recordCancel() {
+      calls.cancel += 1;
+    },
+    async cleanupTemp() {
+      calls.cleanup += 1;
+      return 1;
+    },
+    displayUrl(path: string) {
+      return `dev://${path}`;
+    },
+  };
+  return { adapter, calls, state };
+}
+
+test("the image flow reaches preview, sending and back to idle", () => {
+  let flow: MediaFlow = { phase: "idle" };
+  flow = mediaFlowReduce(flow, { type: "pick", source: "library" });
+  assert.deepEqual(flow, { phase: "picking", source: "library" });
+  flow = mediaFlowReduce(flow, { type: "picked", image: PICKED });
+  assert.equal(flow.phase, "preview");
+  flow = mediaFlowReduce(flow, { type: "send" });
+  assert.equal(flow.phase, "sending");
+  flow = mediaFlowReduce(flow, { type: "sent" });
+  assert.deepEqual(flow, { phase: "idle" });
+});
+
+test("failures keep the image after sending but not after picking", () => {
+  const picking = mediaFlowReduce(
+    { phase: "picking", source: "camera" },
+    { type: "failed", code: "NETWORK" },
+  );
+  assert.deepEqual(picking, {
+    phase: "failed",
+    source: "camera",
+    image: null,
+    code: "NETWORK",
+  });
+  const sending = mediaFlowReduce(
+    { phase: "sending", source: "camera", image: PICKED },
+    { type: "failed", code: "INTERNAL" },
+  );
+  assert.equal(sending.phase, "failed");
+  assert.ok(sending.phase === "failed" && sending.image === PICKED);
+});
+
+test("retry resends a converted failure and repicks a lost image", () => {
+  const withImage = mediaFlowReduce(
+    { phase: "failed", source: "library", image: PICKED, code: "INTERNAL" },
+    { type: "retry" },
+  );
+  assert.equal(withImage.phase, "sending");
+  const withoutImage = mediaFlowReduce(
+    { phase: "failed", source: "library", image: null, code: "NETWORK" },
+    { type: "retry" },
+  );
+  assert.deepEqual(withoutImage, { phase: "picking", source: "library" });
+});
+
+test("voice timing helpers honour the 1 s and 60 s rules", () => {
+  assert.equal(voiceElapsedMs(1_000, 3_200), 2_200);
+  assert.equal(voiceElapsedMs(1_000, 1_000 + VOICE_MAX_MS + 5_000), VOICE_MAX_MS);
+  assert.equal(voiceElapsedMs(1_000, 500), 0);
+  assert.equal(isVoiceTooShort(999), true);
+  assert.equal(isVoiceTooShort(1_000), false);
+  assert.equal(isVoiceAtLimit(VOICE_MAX_MS - 1), false);
+  assert.equal(isVoiceAtLimit(VOICE_MAX_MS), true);
+  assert.equal(isVoiceCancelGesture(-(VOICE_CANCEL_DISTANCE + 1)), true);
+  assert.equal(isVoiceCancelGesture(-10), false);
+});
+
+test("voice durations render minutes and seconds", () => {
+  assert.equal(formatVoiceDuration(0), "0:00");
+  assert.equal(formatVoiceDuration(7_400), "0:07");
+  assert.equal(formatVoiceDuration(VOICE_MAX_MS), "1:00");
+});
+
+test("error codes fall back to INTERNAL", () => {
+  assert.equal(mediaErrorCode({ code: "FORBIDDEN" }), "FORBIDDEN");
+  assert.equal(mediaErrorCode(new Error("boom")), "INTERNAL");
+  assert.equal(mediaErrorCode(null), "INTERNAL");
+});
+
+test("a dismissed picker returns the flow to idle", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.pickResult = null;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  assert.deepEqual(session.flow, { phase: "idle" });
+  assert.equal(calls.cleanup, 0);
+});
+
+test("a picker failure lands in the failed state with its code", async () => {
+  const { adapter, state } = fakeMedia();
+  state.pickError = "NETWORK";
+  const session = new MediaSession(adapter);
+  await session.pick("camera");
+  assert.deepEqual(session.flow, {
+    phase: "failed",
+    source: "camera",
+    image: null,
+    code: "NETWORK",
+  });
+});
+
+test("cancelling a preview clears the temp files", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  assert.equal(session.flow.phase, "preview");
+  await session.cancel();
+  assert.deepEqual(session.flow, { phase: "idle" });
+  assert.equal(calls.cleanup, 1);
+});
+
+test("a forbidden picker asks for the photo permission", async () => {
+  const { adapter, state } = fakeMedia();
+  state.pickError = "FORBIDDEN";
+  const denied: string[] = [];
+  const session = new MediaSession(adapter, {
+    onPermissionDenied: (kind) => denied.push(kind),
+  });
+  await session.pick("library");
+  assert.deepEqual(denied, ["photos"]);
+});
+
+test("the placeholder send converts, emits a bubble and clears temp files", async () => {
+  const { adapter, calls } = fakeMedia();
+  const bubbles: LocalImageBubble[] = [];
+  const session = new MediaSession(
+    adapter,
+    { onImageSent: (bubble) => bubbles.push(bubble) },
+    () => 42,
+  );
+  await session.pick("camera");
+  await session.sendImage();
+  assert.equal(calls.convert, 1);
+  assert.deepEqual(bubbles, [
+    { url: "dev://send.jpg", width: 1600, height: 1200, sentAt: 42 },
+  ]);
+  assert.deepEqual(session.flow, { phase: "idle" });
+  assert.equal(calls.cleanup, 1);
+});
+
+test("a failed conversion keeps the image for retry", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.convertError = true;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  await session.sendImage();
+  assert.equal(session.flow.phase, "failed");
+  assert.ok(session.flow.phase === "failed" && session.flow.image === PICKED);
+  state.convertError = false;
+  await session.retry();
+  assert.equal(calls.convert, 2);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("a refused microphone reports the permission and never records", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.startError = "FORBIDDEN";
+  const denied: string[] = [];
+  const session = new MediaSession(adapter, {
+    onPermissionDenied: (kind) => denied.push(kind),
+  });
+  assert.equal(await session.startRecording(), false);
+  assert.deepEqual(denied, ["microphone"]);
+  assert.equal(calls.stop, 0);
+});
+
+test("a clip under one second is discarded without a bubble", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.stopDuration = 800;
+  const bubbles: LocalVoiceBubble[] = [];
+  const session = new MediaSession(adapter, {
+    onVoiceSent: (bubble) => bubbles.push(bubble),
+  });
+  assert.equal(await session.startRecording(), true);
+  await session.stopRecording();
+  assert.deepEqual(bubbles, []);
+  assert.equal(calls.cleanup, 1);
+});
+
+test("a held recording becomes a local voice bubble", async () => {
+  const { adapter, calls } = fakeMedia();
+  const bubbles: LocalVoiceBubble[] = [];
+  const session = new MediaSession(
+    adapter,
+    { onVoiceSent: (bubble) => bubbles.push(bubble) },
+    () => 99,
+  );
+  await session.startRecording();
+  await session.stopRecording();
+  assert.deepEqual(bubbles, [
+    { url: "dev://voice.m4a", durationMs: 4_200, sentAt: 99 },
+  ]);
+  assert.equal(calls.cleanup, 1);
+});
+
+test("the 60 s auto-stop clip still sends", async () => {
+  const { adapter, state } = fakeMedia();
+  state.stopDuration = VOICE_MAX_MS;
+  const bubbles: LocalVoiceBubble[] = [];
+  const session = new MediaSession(adapter, {
+    onVoiceSent: (bubble) => bubbles.push(bubble),
+  });
+  await session.startRecording();
+  await session.stopRecording();
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].durationMs, VOICE_MAX_MS);
+});
+
+test("a busy or already-stopped recorder reports the recording callback", async () => {
+  const { adapter, state } = fakeMedia();
+  const busy: string[] = [];
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onRecordingBusy: (code) => busy.push(code),
+    onError: (code) => errors.push(code),
+  });
+  state.startError = "BUSY";
+  assert.equal(await session.startRecording(), false);
+  state.startError = "INVALID_INPUT";
+  assert.equal(await session.startRecording(), false);
+  assert.deepEqual(busy, ["BUSY", "INVALID_INPUT"]);
+  assert.deepEqual(errors, []);
+});
+
+test("an unexpected recorder failure reuses the shared error copy", async () => {
+  const { adapter, state } = fakeMedia();
+  state.startError = "INTERNAL";
+  const busy: string[] = [];
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onRecordingBusy: (code) => busy.push(code),
+    onError: (code) => errors.push(code),
+  });
+  assert.equal(await session.startRecording(), false);
+  assert.deepEqual(busy, []);
+  assert.deepEqual(errors, ["INTERNAL"]);
+});
+
+test("a stop failure reports through the shared error copy", async () => {
+  const { adapter, state } = fakeMedia();
+  state.stopError = true;
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onError: (code) => errors.push(code),
+  });
+  await session.startRecording();
+  await session.stopRecording();
+  assert.deepEqual(errors, ["INVALID_INPUT"]);
+});
+
+test("a stop that throws cancels the recorder and clears files", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.stopError = true;
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  await session.stopRecording();
+  assert.equal(calls.cancel, 1);
+  assert.equal(calls.cleanup, 1);
+});
+
+test("cancelling a recording deletes the clip", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  await session.cancelRecording();
+  assert.equal(calls.cancel, 1);
+  assert.equal(calls.cleanup, 1);
+});
+
+test("leaving the chat disposes the recorder and temp files", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  await session.dispose();
+  assert.equal(calls.cancel, 1);
+  assert.equal(calls.cleanup, 1);
+});
