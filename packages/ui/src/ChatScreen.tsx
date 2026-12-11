@@ -926,12 +926,17 @@ export function ChatScreen({
     setSending(true);
     setDraft("");
     try {
-      await core.messageSend({
+      const response = await core.messageSend({
         to: address,
         clientId,
         kind: "text",
         text,
       });
+      // A retried clientId returns the stored row; a terminal failure is not
+      // a successful send.
+      if (response.status === "failed" || response.status === "expired") {
+        throw { code: "SEND_FAILED" };
+      }
       ticket.current = null;
       stickToBottom.current = true;
       // The first successful send turns a `none` relation into `requested`

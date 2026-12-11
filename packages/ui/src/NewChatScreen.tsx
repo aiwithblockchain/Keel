@@ -137,7 +137,18 @@ export function NewChatScreen({
       setBusy("sending");
     }
     try {
-      await core.messageSend({ to, clientId, kind: "text", text: body });
+      const response = await core.messageSend({
+        to,
+        clientId,
+        kind: "text",
+        text: body,
+      });
+      // A retried clientId returns the stored row; a terminal failure is not
+      // a successful send. The catch below routes a persisted row to CH-02,
+      // where it can be retried.
+      if (response.status === "failed" || response.status === "expired") {
+        throw { code: "SEND_FAILED" };
+      }
       ticket.current = null;
       if (mounted.current) {
         onOpenConversation(to, "requested");

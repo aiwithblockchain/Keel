@@ -612,6 +612,14 @@ export class MediaSession {
         return;
       }
       ids.uploadId = sent.uploadId;
+      // A retry reuses the client id, so the kernel answers with the stored
+      // row's status; a terminal failure must not be shown as sent.
+      if (
+        sent.response.status === "failed" ||
+        sent.response.status === "expired"
+      ) {
+        throw { code: "SEND_FAILED" };
+      }
       this.callbacks.onSendProgress?.(null);
       this.callbacks.onImageSent?.({
         messageId: sent.response.id,
@@ -787,6 +795,14 @@ export class MediaSession {
         return;
       }
       pending.ids.uploadId = sent.uploadId;
+      // Same idempotent-retry rule as images: never report a stored failure
+      // as a sent clip.
+      if (
+        sent.response.status === "failed" ||
+        sent.response.status === "expired"
+      ) {
+        throw { code: "SEND_FAILED" };
+      }
       this.voice = null;
       this.callbacks.onSendProgress?.(null);
       this.callbacks.onVoiceSent?.({

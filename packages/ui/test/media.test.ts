@@ -55,6 +55,7 @@ interface FakeState {
   stopError: boolean;
   stopDuration: number;
   sendError: string;
+  sendStatus: "sending" | "sent" | "delivered" | "expired" | "failed";
   holdSend: boolean;
   downloadError: string;
 }
@@ -80,6 +81,7 @@ function fakeMedia() {
     stopError: false,
     stopDuration: 4_200,
     sendError: "",
+    sendStatus: "sent",
     holdSend: false,
     downloadError: "",
   };
@@ -175,7 +177,7 @@ function fakeMedia() {
         mediaId: `media-${calls.send}`,
         response: {
           id: options.clientId,
-          status: "sent",
+          status: state.sendStatus,
           sentAt: 1,
         },
       };
@@ -544,6 +546,91 @@ test("retrying a failed upload reuses its ids", async () => {
   assert.equal(sent[1].ids.attachmentId, sent[0].ids.attachmentId);
   assert.equal(sent[1].ids.uploadId, sent[0].ids.uploadId);
   assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("a retried image whose stored row failed is not shown as sent", async () => {
+  const { adapter, state, sent } = fakeMedia();
+  state.sendStatus = "failed";
+  const bubbles: LocalImageBubble[] = [];
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onImageSent: (bubble) => bubbles.push(bubble),
+    onImageFailed: (code) => failures.push(code),
+  });
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.deepEqual(bubbles, []);
+  assert.deepEqual(failures, ["SEND_FAILED"]);
+  assert.equal(session.flow.phase, "failed");
+  state.sendStatus = "sent";
+  await session.retry();
+  assert.equal(bubbles.length, 1);
+  assert.equal(sent[1].clientId, sent[0].clientId);
+  assert.equal(sent[1].ids.uploadId, sent[0].ids.uploadId);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("a delivered image send still emits the bubble", async () => {
+  const { adapter, state } = fakeMedia();
+  state.sendStatus = "delivered";
+  const bubbles: LocalImageBubble[] = [];
+  const session = new MediaSession(adapter, {
+    onImageSent: (bubble) => bubbles.push(bubble),
+  });
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal(bubbles.length, 1);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("a sending status is the in-flight duplicate, not a failure", async () => {
+  const { adapter, state } = fakeMedia();
+  state.sendStatus = "sending";
+  const bubbles: LocalImageBubble[] = [];
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onImageSent: (bubble) => bubbles.push(bubble),
+    onImageFailed: (code) => failures.push(code),
+  });
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.deepEqual(failures, []);
+  assert.equal(bubbles.length, 1);
+});
+
+test("a retried voice whose stored row failed keeps the clip for retry", async () => {
+  const { adapter, state, sent } = fakeMedia();
+  state.sendStatus = "failed";
+  const bubbles: LocalVoiceBubble[] = [];
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onVoiceSent: (bubble) => bubbles.push(bubble),
+    onVoiceFailed: (code) => failures.push(code),
+  });
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.deepEqual(bubbles, []);
+  assert.deepEqual(failures, ["SEND_FAILED"]);
+  state.sendStatus = "sent";
+  await session.retryVoice();
+  assert.equal(bubbles.length, 1);
+  assert.equal(sent[1].clientId, sent[0].clientId);
+  assert.equal(sent[1].ids.uploadId, sent[0].ids.uploadId);
+});
+
+test("an expired voice send is a failure, not a sent clip", async () => {
+  const { adapter, state } = fakeMedia();
+  state.sendStatus = "expired";
+  const bubbles: LocalVoiceBubble[] = [];
+  const failures: string[] = [];
+  const session = new MediaSession(adapter, {
+    onVoiceSent: (bubble) => bubbles.push(bubble),
+    onVoiceFailed: (code) => failures.push(code),
+  });
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.deepEqual(bubbles, []);
+  assert.deepEqual(failures, ["SEND_FAILED"]);
 });
 
 test("a membership refusal drops the image draft and frees the composer", async () => {
