@@ -6,6 +6,7 @@ const REPO = "Keel";
 const TAG = /^(?:v|android-v|desktop-v)\d+\.\d+\.\d+$/;
 const ASSET = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const MAX_AGE_SECONDS = 60 * 60;
+const UPSTREAM_TIMEOUT_MS = 15_000;
 
 function target(pathname: string): { tag: string; asset: string; url: string } | null {
   const parts = pathname.split("/").filter(Boolean);
@@ -30,8 +31,21 @@ function error(status: number, body: string, extra?: HeadersInit): Response {
   return new Response(body, { status, headers });
 }
 
+function bypassCache(request: Request): boolean {
+  return (
+    request.method !== "GET" ||
+    request.headers.has("range") ||
+    request.headers.has("if-none-match") ||
+    request.headers.has("if-modified-since")
+  );
+}
+
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(
+    request: Request,
+    _env: unknown,
+    ctx: { waitUntil(promise: Promise<unknown>): void },
+  ): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname !== "/dl" && !pathname.startsWith("/dl/")) return error(404, "not_found");
 
@@ -41,6 +55,16 @@ export default {
 
     const hit = target(pathname);
     if (!hit) return error(404, "not_found");
+
+    // 只有完整 200 的普通 GET 才读写缓存；Range、条件请求与 HEAD 全部绕过。
+    const cacheable = !bypassCache(request);
+    const cache = caches.default;
+    const cacheKey = new Request(hit.url, { method: "GET" });
+
+    if (cacheable) {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    }
 
     const headers = new Headers();
     for (const name of ["range", "if-none-match", "if-modified-since"]) {
@@ -54,17 +78,37 @@ export default {
         method: request.method,
         headers,
         redirect: "follow",
-        cf: { cacheEverything: true, cacheTtl: MAX_AGE_SECONDS },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
-    } catch {
-      return error(502, "upstream_unreachable");
+    } catch (cause) {
+      const name = cause instanceof Error ? cause.name : "";
+      const timedOut = name === "TimeoutError" || name === "AbortError";
+      return timedOut
+        ? error(504, "upstream_timeout")
+        : error(502, "upstream_unreachable");
     }
 
     if (upstream.status === 304) {
       const out = new Headers({ "cache-control": `public, max-age=${MAX_AGE_SECONDS}` });
       out.set("access-control-allow-origin", "*");
-      const etag = upstream.headers.get("etag");
-      if (etag) out.set("etag", etag);
+      for (const name of ["etag", "last-modified"]) {
+        const value = upstream.headers.get(name);
+        if (value) out.set(name, value);
+      }
+      // GitHub 的 304 通常只带 ETag；补一次 HEAD 取 Last-Modified，失败不影响 304。
+      if (!out.has("last-modified")) {
+        try {
+          const head = await fetch(hit.url, {
+            method: "HEAD",
+            redirect: "follow",
+            signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+          });
+          const value = head.headers.get("last-modified");
+          if (value) out.set("last-modified", value);
+        } catch {
+          // 保留已有的 304 响应。
+        }
+      }
       return new Response(null, { status: 304, headers: out });
     }
 
@@ -107,9 +151,15 @@ export default {
       upstream.status === 206 ? "no-store" : `public, max-age=${MAX_AGE_SECONDS}`,
     );
 
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
+    const response = new Response(request.method === "HEAD" ? null : upstream.body, {
       status: upstream.status,
       headers: out,
     });
+
+    if (cacheable && upstream.status === 200) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+    }
+
+    return response;
   },
 };
