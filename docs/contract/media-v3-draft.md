@@ -81,6 +81,7 @@ type MediaPlaintextSource =
 - `bytes` 只用于小文件（建议 ≤256 KiB），元素必须是 0–255 的整数；更大文件必须走 `handle`；元素越界或超限由 core 校验并返回 `INVALID_INPUT`。契约不使用 base64。
 - `extraMeta.durationMs` 对语音必填，由 core 在命令边界强制校验；图片的 `width` / `height` 为可选。
 - 上传中按第 3 节发送 `media-upload-progress`。
+- **预览图口径（2026-12-12 产品澄清）**：点对点加密、服务端在接收方确认收到后清除媒体，接收方自行保存，不存在「缩略图 / 原图」两档。缩略图只是客户端解密后本地生成的展示/存储派生物，不经服务器；首期客户端不产生、不上传、不引用 `variant:"preview"` 对象，`previewMediaId` 不出现。`variant` 字段保留以兼容内核/服务端实现。
 
 响应：
 
