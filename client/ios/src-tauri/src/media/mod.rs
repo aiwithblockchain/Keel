@@ -17,6 +17,8 @@ use keel_contracts::error::CommandError;
 
 use crate::error;
 
+pub(crate) mod cache;
+
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]

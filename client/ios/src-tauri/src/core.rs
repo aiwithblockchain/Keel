@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
 use keel_contracts::cache::{
@@ -51,8 +51,8 @@ use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::{
-    BiometricTicket, CacheViewClear, FileStore, SessionEnv, SettingsStore, VaultSession,
-    cache_database_bytes, cache_view_clear, cache_view_stats,
+    BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv, SettingsStore,
+    VaultSession, cache_view_clear, cache_view_stats,
 };
 use tauri::Emitter;
 use tokio::sync::watch;
@@ -60,6 +60,7 @@ use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
 use crate::error;
+use crate::media::cache::{ClearOutcome, DraftOrphans};
 use crate::session_env::IosSessionEnv;
 use crate::storage::SECURE_DIR;
 
@@ -69,8 +70,13 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 /// Settings file next to the keystore; tagged `FileProtectionComplete` on
 /// every create and atomic replacement.
 const SETTINGS_FILE: &str = "settings.json";
-/// Mobile default injected when the settings file is first created.
-const MOBILE_LOCK_TIMEOUT_SECS: u32 = 3600;
+/// Mobile default injected when the settings file is first created. Derived
+/// from the platform hard-lock interval so the two never drift.
+const MOBILE_LOCK_TIMEOUT_SECS: u32 = (DEFAULT_HARD_LOCK_MS / 1000) as u32;
+/// Per-process cap on automatic retries; manual cleanup is not limited.
+/// Required by `docs/tech/cache-cleanup-design.md` §6.2 ("单个平台每进程
+/// 最多重试 3 次，避免抖动").
+const MAX_AUTOMATIC_CLEANUP_ATTEMPTS: u8 = 3;
 
 fn all_cache_categories() -> Vec<CacheCategory> {
     vec![
@@ -82,72 +88,161 @@ fn all_cache_categories() -> Vec<CacheCategory> {
     ]
 }
 
-/// 3a composition: kernel view cache plus the database hint. Shell-owned
-/// categories (`received/`, drafts, camera staging, legacy dirs) are merged in
-/// the follow-up stage and report zero until then.
-fn cache_stats_response(db_path: &Path, now_ms: u64) -> CacheStatsResponse {
-    let view = cache_view_stats(db_path);
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// `db + -wal + -shm` and whether every existing file could be statted.
+fn database_measure(db_path: &Path) -> (u64, bool) {
+    let mut bytes = 0u64;
+    let mut precise = true;
+    for path in [
+        db_path.to_path_buf(),
+        with_suffix(db_path, "-wal"),
+        with_suffix(db_path, "-shm"),
+    ] {
+        match std::fs::metadata(&path) {
+            Ok(metadata) => bytes = bytes.saturating_add(metadata.len()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => precise = false,
+        }
+    }
+    (bytes, precise)
+}
+
+/// Merged stats: `viewCache` is kernel + `received/`; `orphanTemp` is the
+/// startup-captured leftover list; `draftBytes` is runtime user data and never
+/// enters `totalBytes`. The settings file and database stay user data, so
+/// `secure/` is not counted as cache.
+fn cache_stats_response(
+    db_path: &Path,
+    data_dir: &Path,
+    orphans: &DraftOrphans,
+    now_ms: u64,
+) -> CacheStatsResponse {
+    let kernel = cache_view_stats(db_path);
+    let received = crate::media::cache::measure_received(data_dir);
+    let drafts = crate::media::cache::measure_drafts(data_dir);
+    let (database_bytes, database_precise) = database_measure(db_path);
+    let view_bytes = kernel.bytes.saturating_add(received.bytes);
+    let view_files = kernel.files.saturating_add(received.files);
     let categories = all_cache_categories()
         .into_iter()
         .map(|id| {
-            let is_view = id == CacheCategory::ViewCache;
+            let (bytes, files) = if id == CacheCategory::ViewCache {
+                (view_bytes, view_files)
+            } else if id == CacheCategory::OrphanTemp {
+                (orphans.bytes, orphans.files)
+            } else {
+                (0, 0)
+            };
             CacheCategoryStats {
                 id,
-                bytes: if is_view { view.bytes } else { 0 },
-                file_count: Some(if is_view { view.files } else { 0 }),
+                bytes,
+                file_count: Some(files),
             }
         })
         .collect();
     CacheStatsResponse {
-        total_bytes: view.bytes,
+        total_bytes: view_bytes.saturating_add(orphans.bytes),
         categories,
         user_data: CacheUserDataStats {
-            database_bytes: cache_database_bytes(db_path),
-            draft_bytes: 0,
+            database_bytes,
+            draft_bytes: drafts.bytes,
         },
-        precise: view.precise,
+        precise: kernel.precise
+            && received.precise
+            && drafts.precise
+            && orphans.precise
+            && database_precise,
         measured_at: now_ms,
     }
 }
 
+fn dedupe_scopes(scopes: Vec<CacheCategory>) -> Vec<CacheCategory> {
+    let mut deduped = Vec::with_capacity(scopes.len());
+    for scope in scopes {
+        if !deduped.contains(&scope) {
+            deduped.push(scope);
+        }
+    }
+    deduped
+}
+
+/// Clears the requested classes once each. Classes are independent: a
+/// failing class reports `ok = false` and keeps its bytes out of the total,
+/// while the other classes still run.
 fn cache_clear_response(
     db_path: &Path,
+    data_dir: &Path,
+    orphans: &mut DraftOrphans,
     scopes: Option<Vec<CacheCategory>>,
 ) -> Result<CacheClearResponse, CommandError> {
-    let scopes = scopes.unwrap_or_else(all_cache_categories);
-    let view = if scopes
+    let scopes = dedupe_scopes(scopes.unwrap_or_else(all_cache_categories));
+    let wants_view = scopes
         .iter()
-        .any(|scope| *scope == CacheCategory::ViewCache)
-    {
-        cache_view_clear(db_path)?
+        .any(|scope| *scope == CacheCategory::ViewCache);
+    let wants_orphans = scopes
+        .iter()
+        .any(|scope| *scope == CacheCategory::OrphanTemp);
+    let (kernel_ok, kernel) = if wants_view {
+        match cache_view_clear(db_path) {
+            Ok(cleared) => (true, cleared),
+            Err(_) => (false, CacheViewClear::default()),
+        }
     } else {
-        CacheViewClear::default()
+        (true, CacheViewClear::default())
     };
-    let results = scopes
-        .into_iter()
-        .map(|id| {
-            if id == CacheCategory::ViewCache {
-                CacheCategoryResult {
-                    id,
-                    freed_bytes: view.freed_bytes,
-                    file_count: view.files,
-                    ok: true,
-                }
-            } else {
-                CacheCategoryResult {
-                    id,
-                    freed_bytes: 0,
-                    file_count: 0,
-                    ok: true,
-                }
-            }
-        })
-        .collect::<Vec<_>>();
+    let received = if wants_view {
+        crate::media::cache::clear_received(data_dir)
+    } else {
+        ClearOutcome {
+            ok: true,
+            ..ClearOutcome::default()
+        }
+    };
+    let orphan_clear = if wants_orphans {
+        crate::media::cache::clear_draft_orphans(data_dir, orphans)
+    } else {
+        ClearOutcome {
+            ok: true,
+            ..ClearOutcome::default()
+        }
+    };
+    let mut results = Vec::with_capacity(scopes.len());
+    for id in scopes {
+        if id == CacheCategory::ViewCache {
+            results.push(CacheCategoryResult {
+                id,
+                freed_bytes: kernel.freed_bytes.saturating_add(received.freed_bytes),
+                file_count: kernel.files.saturating_add(received.files),
+                ok: kernel_ok && received.ok,
+            });
+        } else if id == CacheCategory::OrphanTemp {
+            results.push(CacheCategoryResult {
+                id,
+                freed_bytes: orphan_clear.freed_bytes,
+                file_count: orphan_clear.files,
+                ok: orphan_clear.ok,
+            });
+        } else {
+            results.push(CacheCategoryResult {
+                id,
+                freed_bytes: 0,
+                file_count: 0,
+                ok: true,
+            });
+        }
+    }
     let freed_bytes = results.iter().map(|result| result.freed_bytes).sum();
     Ok(CacheClearResponse {
         freed_bytes,
         results,
-        skipped_active: view.skipped_active,
+        skipped_active: kernel
+            .skipped_active
+            .saturating_add(received.skipped_active),
     })
 }
 
@@ -380,6 +475,14 @@ struct CoreInner {
     /// Settings file store, built lazily on the first settings command. A
     /// failed open leaves it empty so the next command retries.
     settings_store: Mutex<Option<Arc<SettingsStore>>>,
+    /// Draft leftovers captured synchronously before the first paint; only
+    /// these may be removed as `orphanTemp`.
+    startup_orphans: Mutex<DraftOrphans>,
+    /// Serializes automatic/startup cleanup so a background pass and a
+    /// foreground due-check never interleave their deletes.
+    cleanup_ops: Mutex<()>,
+    /// Failed automatic attempts in this process; resets on success.
+    cleanup_attempts: AtomicU8,
     /// WS supervisor for the current messaging generation; a rebuilt service
     /// gets a fresh one. Stopped on lock, logout and suspend.
     ws: Mutex<Option<MessagingWs>>,
@@ -452,6 +555,9 @@ impl CoreState {
                 session: OnceLock::new(),
                 messaging: Mutex::new(None),
                 settings_store: Mutex::new(None),
+                startup_orphans: Mutex::new(DraftOrphans::default()),
+                cleanup_ops: Mutex::new(()),
+                cleanup_attempts: AtomicU8::new(0),
                 ws: Mutex::new(None),
                 messaging_events,
                 background_at_ms: Mutex::new(None),
@@ -568,17 +674,26 @@ impl CoreState {
         let dir = crate::media::received_dir(&self.media_data_dir()?);
         std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
         let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
-        // Overwrite the previous view of this object (rename replaces it).
-        if std::fs::rename(&source, &target).is_err() {
-            std::fs::copy(&source, &target).map_err(|_| error::internal())?;
-            let _ = std::fs::remove_file(&source);
-        }
-        // A received copy that cannot be protected must not reach the WebView:
-        // delete it and fail closed rather than serving an unprotected file.
-        if crate::storage::set_file_protection_complete(&target).is_err() {
-            let _ = std::fs::remove_file(&target);
-            return Err(error::internal());
-        }
+        // A cache clear racing this command must not remove the file while it
+        // is being materialized; the viewer re-downloads if it goes later.
+        crate::media::cache::mark_received_active(&target);
+        let result = (|| {
+            // Overwrite the previous view of this object (rename replaces it).
+            if std::fs::rename(&source, &target).is_err() {
+                std::fs::copy(&source, &target).map_err(|_| error::internal())?;
+                let _ = std::fs::remove_file(&source);
+            }
+            // A received copy that cannot be protected must not reach the
+            // WebView: delete it and fail closed rather than serving an
+            // unprotected file.
+            if crate::storage::set_file_protection_complete(&target).is_err() {
+                let _ = std::fs::remove_file(&target);
+                return Err(error::internal());
+            }
+            Ok(())
+        })();
+        crate::media::cache::mark_received_idle(&target);
+        result?;
         response.payload = MediaPayload::Handle {
             handle: target.to_string_lossy().into_owned(),
         };
@@ -907,6 +1022,17 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || inner.cache_clear(request))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    /// Captures the draft leftovers before the first paint; the removal itself
+    /// runs in [`startup_maintenance`](Self::startup_maintenance).
+    pub fn capture_startup_orphans(&self) {
+        self.inner.capture_startup_orphans();
+    }
+
+    /// Startup pass for the background thread: never blocks the first paint.
+    pub fn startup_maintenance(&self) {
+        self.inner.startup_maintenance();
     }
 
     /// The password is wrapped in `Zeroizing` before crossing into the blocking
@@ -1704,22 +1830,112 @@ impl CoreInner {
         Ok(self.settings_store()?.settings_get())
     }
 
+    /// `lockTimeoutSecs` is persisted for the next batch; enforcement still
+    /// uses `DEFAULT_HARD_LOCK_MS`, so changing it does not alter behaviour.
     fn settings_update(&self, request: SettingsUpdateRequest) -> Result<Settings, CommandError> {
+        let interval_changed = request.patch.cache_cleanup_interval.is_some();
         let store = self.settings_store()?;
         let settings = store.settings_update(request)?;
         crate::storage::set_file_protection_complete(store.path())
             .map_err(|_| error::internal())?;
+        if interval_changed {
+            // A shorter interval may already be due; a longer one just waits.
+            self.cleanup_if_due(SystemClock::new().now_ms());
+        }
         Ok(settings)
     }
 
     fn cache_stats(&self, now_ms: u64) -> Result<CacheStatsResponse, CommandError> {
         let db = self.messaging_db_path()?;
-        Ok(cache_stats_response(&db, now_ms))
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        let orphans = lock(&self.startup_orphans).clone();
+        Ok(cache_stats_response(&db, dir, &orphans, now_ms))
     }
 
     fn cache_clear(&self, request: CacheClearRequest) -> Result<CacheClearResponse, CommandError> {
         let db = self.messaging_db_path()?;
-        cache_clear_response(&db, request.scopes)
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        let _guard = lock(&self.cleanup_ops);
+        let mut orphans = lock(&self.startup_orphans);
+        cache_clear_response(&db, dir, &mut orphans, request.scopes)
+    }
+
+    /// Captures the draft leftovers present before the first paint. Must run
+    /// on the setup thread: a draft created by the UI later is user data.
+    fn capture_startup_orphans(&self) {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return;
+        };
+        *lock(&self.startup_orphans) = crate::media::cache::scan_draft_orphans(dir);
+    }
+
+    /// Background startup pass: kernel view cache, received copies and the
+    /// startup-captured orphans. A failure is logged only and keeps the run
+    /// due for the next foreground check.
+    fn startup_maintenance(&self) {
+        let now = SystemClock::new().now_ms();
+        if self.run_maintenance() {
+            match self.settings_store() {
+                Ok(store) => {
+                    if store
+                        .record_cleanup_run(now, CleanupResult::Succeeded)
+                        .is_err()
+                    {
+                        log_warn("cache cleanup result could not be persisted");
+                    }
+                }
+                Err(_) => log_warn("settings unavailable; cleanup time not recorded"),
+            }
+            self.cleanup_attempts.store(0, Ordering::SeqCst);
+        } else {
+            log_warn("startup cache maintenance was incomplete; it retries later");
+        }
+    }
+
+    /// Foreground check. Partial failures do not advance `lastRunAt`, so the
+    /// next resume retries; each process tries at most three times.
+    fn cleanup_if_due(&self, now_ms: u64) {
+        if self.cleanup_attempts.load(Ordering::SeqCst) >= MAX_AUTOMATIC_CLEANUP_ATTEMPTS {
+            return;
+        }
+        let store = match self.settings_store() {
+            Ok(store) => store,
+            Err(_) => {
+                log_warn("settings unavailable; automatic cache cleanup skipped");
+                return;
+            }
+        };
+        if !store.cleanup_due(now_ms) {
+            return;
+        }
+        if self.run_maintenance() {
+            if store
+                .record_cleanup_run(now_ms, CleanupResult::Succeeded)
+                .is_err()
+            {
+                log_warn("automatic cache cleanup result could not be persisted");
+            }
+            self.cleanup_attempts.store(0, Ordering::SeqCst);
+        } else {
+            self.cleanup_attempts.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn run_maintenance(&self) -> bool {
+        let _guard = lock(&self.cleanup_ops);
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return false;
+        };
+        let Ok(db) = self.messaging_db_path() else {
+            return false;
+        };
+        let kernel_ok = cache_view_clear(&db).is_ok();
+        let received = crate::media::cache::clear_received(dir);
+        let orphans = {
+            let mut manifest = lock(&self.startup_orphans);
+            crate::media::cache::clear_draft_orphans(dir, &mut manifest)
+        };
+        kernel_ok && received.ok && orphans.ok
     }
 }
 
@@ -1773,6 +1989,9 @@ impl LifecycleSink for LifecycleBridge {
                     // A hard lock already stopped the supervisor and closed
                     // the gate; only an unlocked vault reconnects.
                     inner.resume_messaging_if_unlocked();
+                    // Periodic cache cleanup keeps its main path on resume;
+                    // the startup pass already ran once for this process.
+                    inner.cleanup_if_due(SystemClock::new().now_ms());
                 });
             }
             _ => {}
@@ -1834,11 +2053,12 @@ mod tests {
         }
     }
 
-    fn write_file(path: &std::path::Path, bytes: &[u8]) {
+    fn write_file(path: &std::path::Path, bytes: &[u8]) -> PathBuf {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("parent dir");
         }
         std::fs::write(path, bytes).expect("write file");
+        path.to_path_buf()
     }
 
     #[test]
@@ -1942,6 +2162,176 @@ mod tests {
         assert_eq!(all.freed_bytes, 0, "idempotent");
     }
 
+    const DAY_MS: u64 = 86_400_000;
+
+    fn category(stats: &CacheStatsResponse, id: CacheCategory) -> &CacheCategoryStats {
+        stats
+            .categories
+            .iter()
+            .find(|category| category.id == id)
+            .expect("category row")
+    }
+
+    #[test]
+    fn cache_stats_merge_kernel_received_orphans_and_user_data() {
+        let dir = temp_dir("cache-merge");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1, 2, 3]);
+        write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[4; 5]);
+        write_file(&secure.join("media-tmp/shell/drafts/old.jpg"), &[6; 7]);
+        write_file(&secure.join(MESSAGES_DB_FILE), &[0; 10]);
+        write_file(&secure.join("messages.db-wal"), &[0; 2]);
+        inner.capture_startup_orphans();
+
+        let stats = inner.cache_stats(99).expect("stats");
+        let view = category(&stats, CacheCategory::ViewCache);
+        assert_eq!(view.bytes, 8, "kernel 3 + received 5");
+        assert_eq!(view.file_count, Some(2));
+        let orphan = category(&stats, CacheCategory::OrphanTemp);
+        assert_eq!(orphan.bytes, 7);
+        assert_eq!(orphan.file_count, Some(1));
+        assert_eq!(category(&stats, CacheCategory::Thumbnails).bytes, 0);
+        assert_eq!(category(&stats, CacheCategory::Logs).bytes, 0);
+        assert_eq!(category(&stats, CacheCategory::Other).bytes, 0);
+        assert_eq!(
+            stats.total_bytes, 15,
+            "view cache + orphan, never user data"
+        );
+        assert_eq!(stats.user_data.database_bytes, 12);
+        assert_eq!(stats.user_data.draft_bytes, 7);
+        assert!(stats.precise);
+        assert_eq!(stats.measured_at, 99);
+    }
+
+    #[test]
+    fn cache_clear_dedupes_scopes_and_merges_kernel_with_received() {
+        let dir = temp_dir("cache-clear-merge");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1, 2, 3]);
+        let received = write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[4; 5]);
+        let draft = write_file(&secure.join("media-tmp/shell/drafts/runtime.jpg"), &[6; 7]);
+        let db = secure.join(MESSAGES_DB_FILE);
+        write_file(&db, &[0; 10]);
+
+        let cleared = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![
+                    CacheCategory::ViewCache,
+                    CacheCategory::ViewCache,
+                    CacheCategory::Logs,
+                ]),
+            })
+            .expect("clear");
+        assert_eq!(cleared.results.len(), 2, "duplicate scopes collapse");
+        assert_eq!(cleared.freed_bytes, 8);
+        assert!(cleared.results.iter().all(|result| result.ok));
+        assert!(!received.exists());
+        assert!(draft.exists(), "runtime drafts are user data");
+        assert!(db.exists(), "the database is never cleared");
+
+        let orphan = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![CacheCategory::OrphanTemp]),
+            })
+            .expect("orphan clear");
+        assert_eq!(orphan.freed_bytes, 0);
+        assert!(draft.exists(), "an uncaptured runtime draft stays");
+    }
+
+    #[test]
+    fn cache_clear_orphantemp_removes_only_the_startup_capture() {
+        let dir = temp_dir("cache-orphans");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        let leftover = write_file(&secure.join("media-tmp/shell/drafts/old.jpg"), &[1, 2, 3]);
+        inner.capture_startup_orphans();
+        let runtime = write_file(&secure.join("media-tmp/shell/drafts/new.jpg"), &[4; 5]);
+
+        let cleared = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![CacheCategory::OrphanTemp]),
+            })
+            .expect("clear");
+        assert_eq!(cleared.freed_bytes, 3);
+        assert!(!leftover.exists());
+        assert!(runtime.exists());
+        assert_eq!(
+            category(
+                &inner.cache_stats(1).expect("stats"),
+                CacheCategory::OrphanTemp
+            )
+            .bytes,
+            0
+        );
+    }
+
+    #[test]
+    fn startup_maintenance_clears_leftovers_and_records_the_run() {
+        let dir = temp_dir("startup-maintenance");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        let leftover = write_file(&secure.join("media-tmp/shell/drafts/old.jpg"), &[1, 2, 3]);
+        let kernel = write_file(&secure.join("media-tmp/kernel/a.jpg"), &[4; 5]);
+        let received = write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[6; 7]);
+        inner.capture_startup_orphans();
+        let runtime = write_file(&secure.join("media-tmp/shell/drafts/new.jpg"), &[8; 9]);
+
+        inner.startup_maintenance();
+        assert!(!leftover.exists());
+        assert!(!kernel.exists());
+        assert!(!received.exists());
+        assert!(runtime.exists(), "a runtime draft is user data");
+
+        let store = inner.settings_store().expect("store");
+        assert!(
+            !store.cleanup_due(SystemClock::new().now_ms()),
+            "the startup pass records lastRunAt"
+        );
+    }
+
+    #[test]
+    fn due_check_cleans_once_and_records_last_run() {
+        let dir = temp_dir("due-check");
+        let inner = test_core(dir.clone());
+        let kernel = write_file(
+            &dir.join(SECURE_DIR).join("media-tmp/kernel/a.jpg"),
+            &[1, 2, 3],
+        );
+        let store = inner.settings_store().expect("store");
+        store
+            .record_cleanup_run(0, CleanupResult::Succeeded)
+            .expect("seed");
+
+        let now = 1_000_000_000u64;
+        inner.cleanup_if_due(now);
+        assert!(!kernel.exists());
+        assert!(!store.cleanup_due(now + DAY_MS - 1));
+        assert!(store.cleanup_due(now + DAY_MS));
+    }
+
+    #[test]
+    fn changing_the_cycle_triggers_a_due_check() {
+        let dir = temp_dir("cycle-due");
+        let inner = test_core(dir.clone());
+        let kernel = write_file(
+            &dir.join(SECURE_DIR).join("media-tmp/kernel/a.jpg"),
+            &[1, 2, 3],
+        );
+        let store = inner.settings_store().expect("store");
+        store
+            .record_cleanup_run(0, CleanupResult::Succeeded)
+            .expect("seed");
+
+        inner
+            .settings_update(SettingsUpdateRequest {
+                patch: settings_patch(Some("weekly")),
+            })
+            .expect("update");
+        assert!(!kernel.exists(), "an elapsed interval is cleaned at once");
+    }
+
     fn test_core(data_dir: PathBuf) -> CoreInner {
         test_core_ports(data_dir).0
     }
@@ -1959,6 +2349,9 @@ mod tests {
             session: OnceLock::new(),
             messaging: Mutex::new(None),
             settings_store: Mutex::new(None),
+            startup_orphans: Mutex::new(DraftOrphans::default()),
+            cleanup_ops: Mutex::new(()),
+            cleanup_attempts: AtomicU8::new(0),
             ws: Mutex::new(None),
             messaging_events: Arc::new(TauriMessagingSink {
                 app: OnceLock::new(),

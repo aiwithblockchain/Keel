@@ -32,12 +32,11 @@ pub fn run() {
                     storage::ensure_secure_dir(&dir)?;
                     Ok(dir)
                 });
-            // A previous process may have been killed with drafts or display
-            // copies on disk; start from a clean shell media tree.
-            if let Ok(dir) = &data_dir {
-                crate::media::cleanup_all_best_effort(dir);
-            }
             let state = crate::core::CoreState::new(data_dir);
+            // Snapshot the draft leftovers before the first paint so a runtime
+            // draft can never be mistaken for one; the removal itself runs on
+            // the background thread below and never blocks the first paint.
+            state.capture_startup_orphans();
             state.attach_app(app.handle().clone());
             // Snapshot shield plus capture blocking while the recovery phrase
             // is on screen. The probe only reads an atomic flag.
@@ -45,7 +44,9 @@ pub fn run() {
                 let state = state.clone();
                 std::sync::Arc::new(move || state.is_previewing())
             });
+            let maintenance = state.clone();
             app.manage(state);
+            tauri::async_runtime::spawn_blocking(move || maintenance.startup_maintenance());
             // First paint can happen before the scene/window hooks fire, so
             // the inset is also pushed on a fixed timer.
             safe_area::start(app.handle().clone());
