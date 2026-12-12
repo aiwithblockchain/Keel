@@ -29,7 +29,7 @@ const UPLOAD_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 /** 密文 SHA-256：必须小写 hex（契约定稿）。 */
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
-/** bech32m 地址只含字母数字；上限留足 `keelt1` 测试网前缀。 */
+/** bech32m 地址只含字母数字；上限留足 `klt1` 测试网前缀。 */
 const TO_PATTERN = /^[A-Za-z0-9]{1,128}$/;
 
 export interface MediaUploadHeaders {

@@ -70,7 +70,7 @@ describe("GET /v1/directory/{addr}", () => {
   });
 
   it("rejects invalid addresses with 400 invalid_request", async () => {
-    const response = await lookup("keel1notanaddress");
+    const response = await lookup("kl1notanaddress");
     expect(response.status).toBe(400);
     expect((await response.json() as { error: { code: string } }).error.code).toBe(
       "invalid_request",

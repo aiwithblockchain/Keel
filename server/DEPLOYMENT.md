@@ -379,3 +379,70 @@ URL 滥用、日志访问范围扩大或日志外泄事件时，立即评估关�
 nosniff（契约文本只约束对象响应）；ack 的 SELECT 与 DELETE 之间存在毫秒级过期窗；Range
 `5-2`/`size-`/`-0` 三个边角未覆盖；缺 key 的 500 用例建议加同路径 200 自检防假绿。
 以上均为记录项，后续如逐字合规或补充测试时再处理。
+
+## 10. HRP 切换（keel→kl / keelt→klt）上线清单（**草案，未执行**）
+
+> 2026-12-12 主 PM 指示起草。服务端实现（`parseAddress` 只接受 `kl`/`klt`，主网地址 64 字符、
+> 测试网 65）已在工作区，**未提交、未部署**。执行前提与顺序：**共享内核 `kl` 合入并进入
+> 客户端构建之后，服务端才部署**；服务端不得先行上线。预发清库与生产清 token 均为破坏性
+> 操作，执行前由主 PM 向用户单独确认。本清单不含任何已执行动作。
+
+### 10.1 兼容性口径
+
+- 新服务端对旧 `keel1…` 地址的接口参数（`/v1/directory/{addr}`、`/v1/messages` 的 `from`
+  比对、requests/block 路径参数）一律失败关闭（400/401）。旧版客户端升级前无法正常收发。
+- `challenges` 只存 33B 公钥、地址在 verify 时推导（`0002_s0a_auth.sql`），所以旧客户端仍能
+  走到 challenge/verify，但拿到的是 `kl1` 身份的 token，与其本地 `keel1` 地址不一致——效果
+  同「已登录但所有地址类接口失败」，结论仍是**必须升级客户端**。
+- `devices` 表按 `address` 建索引但当前服务端代码未读写（历史表），切换时一并清。
+
+### 10.2 预发：清空 D1 重建（用户确认后执行）
+
+```bash
+cd server
+npx wrangler d1 export keel-staging --remote --env staging --output backup-staging-$(date +%F-%H%M).sql
+npx wrangler d1 execute keel-staging --remote --env staging --command "DELETE FROM access_tokens; DELETE FROM refresh_tokens; DELETE FROM refresh_rotations; DELETE FROM challenges; DELETE FROM accounts; DELETE FROM memberships; DELETE FROM devices; DELETE FROM messages; DELETE FROM requests; DELETE FROM blocks; DELETE FROM rate_counters; DELETE FROM seq_counters; DELETE FROM message_receipts; DELETE FROM media_objects; DELETE FROM media_tombstones; DELETE FROM deletion_jobs;"
+```
+
+- 也可新建 `keel-staging` 依赖库并替换 `wrangler.jsonc` 的 `database_id`（更干净；该文件由
+  主 PM 改）。二选一，不混用。
+- `keel-media-staging` 桶内 `m/` 对象不随 D1 删除；按 8 天生命周期自然过期，无需手工清桶。
+- 清库后按 §9.3 重新 `migrations apply` 不需要（表结构在），只清数据。
+
+### 10.3 生产：清 token（**须用户本人确认后执行**）
+
+```bash
+cd server
+npx wrangler d1 export keel --remote --output backup-$(date +%F-%H%M).sql
+npx wrangler d1 execute keel --remote --command "DELETE FROM refresh_tokens;"
+npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
+```
+
+- 只删这两张 token 表：`refresh_rotations` 与 `challenges` 有 TTL，由 cron/读时清理自然过期，
+  不必手删。
+- 影响面：
+  1. 所有已登录设备被迫重新登录（access 立即失效、refresh family 全部吊销）。
+  2. 旧 `keel1` 业务数据成孤儿、不删：`accounts`（现存 2 行，`updated_at` 07:51:23Z /
+     07:54:52Z）、`memberships`、`messages`（按 TTL 自然清理）、`requests`、`blocks`、
+     `message_receipts`、`seq_counters`。新 `kl1` 身份是全新账号行，旧关系需重新建立；
+     生产当前只有测试数据，可接受。
+  3. 旧客户端（仅 `keel1`）重登后地址仍为 `keel1`，所有地址类接口失败——与 10.1 一致。
+  4. 旧地址上传且未 ack 的媒体行保留，按 7 天 TTL + cron 清理；tombstone 至 TTL+7 天。
+- 校验（切换后）：
+  ```bash
+  npx wrangler d1 execute keel --remote --command "SELECT COUNT(*) FROM refresh_tokens; SELECT COUNT(*) FROM access_tokens;"
+  # 期望两列均为 0；新账号登录后 SELECT address FROM accounts; 应为 kl1… 前缀
+  ```
+
+### 10.4 部署后探针
+
+1. 用新 `kl1` 账号 challenge→verify→directory→发消息全链路 200/202。
+2. 带旧 `keel1…` 参数：`GET /v1/directory/keel1…` → 400 `invalid_request`；
+   `POST /v1/messages` 的 `from` 为 `keel1…` → 401。
+3. WS `auth` 帧用旧地址 token（若仍存在）→ 401/4401；新 token 正常 resume。
+
+### 10.5 回滚
+
+- `npx wrangler rollback` 回旧版代码 + 解析恢复 `keel`；旧 `keel1` 数据行未删，可再次访问。
+- 已删除的 token 不可恢复：回滚后全体用户仍需重新登录一次（服务端发新 token）。
+- 预发清库若选「新建库」，回滚即把 `database_id` 换回旧库（由主 PM 操作）。

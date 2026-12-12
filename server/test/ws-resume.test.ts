@@ -218,7 +218,7 @@ describe("live ordering", () => {
       serverSeq: seq,
       receivedAt: Date.now(),
       request: false,
-      sender: "keel1qsender",
+      sender: "kl1qsender",
       to,
       envelope: b64url(new Uint8Array(8)),
     };
@@ -284,7 +284,7 @@ describe("live ordering", () => {
       connectedAt: Date.now(),
       lastPing: Date.now(),
       pendingAuth: false,
-      address: "keel1qsendfail",
+      address: "kl1qsendfail",
       accessExpiresAt: Date.now() + 60_000,
       issuedAt: Date.now(),
     };

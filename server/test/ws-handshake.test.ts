@@ -34,7 +34,7 @@ function harness(options: HarnessOptions = {}) {
   let resumeArgs: { afterSeq: number; limit: number } | null = null;
 
   const successAuth: WsAuthContext = {
-    address: "keel1qtestaddress",
+    address: "kl1qtestaddress",
     accessExpiresAt: options.accessExpiresAt ?? Date.now() + 60_000,
     issuedAt: Date.now() - 1_000,
   };
@@ -90,7 +90,7 @@ describe("WS first-frame auth", () => {
       { v: 1, type: "auth_ok", data: { accessExpiresAt: expect.any(Number) } },
     ]);
     expect(JSON.stringify(sent)).not.toContain("test-access-token");
-    expect(JSON.stringify(sent)).not.toContain("keel1qtestaddress");
+    expect(JSON.stringify(sent)).not.toContain("kl1qtestaddress");
     expect(closes).toHaveLength(0);
   });
 

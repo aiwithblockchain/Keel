@@ -390,7 +390,7 @@ describe("POST /v1/messages", () => {
     const session = await login();
     const response = await send(
       session.accessToken,
-      buildEnvelope({ to: "keel1qnotavalidaddress" }),
+      buildEnvelope({ to: "kl1qnotavalidaddress" }),
     );
     expect(response.status).toBe(403);
   });

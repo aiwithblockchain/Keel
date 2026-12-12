@@ -18,12 +18,12 @@ import { sha256Hex } from "../src/tokens";
 const BASE = "https://keel.test";
 const ACCESS_TOKEN = "test-access-token";
 const BEARER = { authorization: `Bearer ${ACCESS_TOKEN}` };
-// 固定向量地址（priv=0x11*32）。
+// 固定向量地址（priv=0x11*32，HRP kl 重新编码）。
 const TEST_ADDRESS =
-  "keel1qyp57d2mmjmuczhh9rhnen4ev9weq6ztkkev5hu9n2c0pdcyqav8r2sa824vn";
+  "kl1qyp57d2mmjmuczhh9rhnen4ev9weq6ztkkev5hu9n2c0pdcyqav8r2s5xpet7";
 // 另一个合法但未注册的地址（priv=0x22*32）。
 const UNKNOWN_ADDRESS =
-  "keel1qypyvmtletjk8ewtpxsdrpctkkqrgjqyv9u8ng2ff88jy2zlrwhr7fcen4mdr";
+  "kl1qypyvmtletjk8ewtpxsdrpctkkqrgjqyv9u8ng2ff88jy2zlrwhr7fcsj7h2w";
 
 interface ErrorBody {
   error: {
@@ -99,14 +99,14 @@ describe("error code table matches the frozen contract (S0a §2)", () => {
 
 describe("protected routes require Authorization: Bearer (S0a §1)", () => {
   const protectedRoutes: ReadonlyArray<readonly [string, string]> = [
-    ["GET", "/v1/directory/keel1qexample"],
+    ["GET", "/v1/directory/kl1qexample"],
     ["POST", "/v1/messages"],
     ["POST", "/v1/ack"],
     ["GET", "/v1/requests"],
-    ["POST", "/v1/requests/keel1qpeer/accept"],
-    ["POST", "/v1/requests/keel1qpeer/reject"],
-    ["POST", "/v1/block/keel1qpeer"],
-    ["DELETE", "/v1/block/keel1qpeer"],
+    ["POST", "/v1/requests/kl1qpeer/accept"],
+    ["POST", "/v1/requests/kl1qpeer/reject"],
+    ["POST", "/v1/block/kl1qpeer"],
+    ["DELETE", "/v1/block/kl1qpeer"],
     ["GET", "/v1/block"],
   ];
 
@@ -202,7 +202,7 @@ describe("POST /v1/auth/challenge (S0a §1/§5)", () => {
     const response = await call("/v1/auth/challenge", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pk: base64Url(pk), address: "keel1sneaky" }),
+      body: JSON.stringify({ pk: base64Url(pk), address: "kl1sneaky" }),
     });
     expect(response.status).toBe(400);
     expect((await readError(response)).error.code).toBe("invalid_request");

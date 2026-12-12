@@ -2,15 +2,16 @@
  * 聊天地址（requirements §2.2）：
  *
  *   data = version(1 byte, 0x01 = secp256k1 压缩公钥 v1) || compressed_pubkey(33 bytes)
- *   keel1... = bech32m(HRP="keel", 8→5 bit pad=true)
+ *   kl1... = bech32m(HRP="kl", 8→5 bit pad=true)，地址长度 64 字符；
+ *   测试网 HRP 为 `klt`，地址长度 65 字符
  *
  * 地址就是公钥，不做 Keccak 截断；canonical 小写，解析时允许全大写、拒绝混合大小写。
  */
 import { bech32m } from "@scure/base";
 
-/** 主网 HRP `keel`；测试网 `keelt`（是否接受测试网待架构师确认，见 README 缺口）。 */
-export const MAINNET_HRP = "keel";
-export const TESTNET_HRP = "keelt";
+/** 主网 HRP `kl`；测试网 `klt`（已接受，2026-12-12）。 */
+export const MAINNET_HRP = "kl";
+export const TESTNET_HRP = "klt";
 
 const HRPS = new Set([MAINNET_HRP, TESTNET_HRP]);
 const VERSION_SECP256K1 = 0x01;

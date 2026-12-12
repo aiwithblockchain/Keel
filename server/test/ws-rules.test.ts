@@ -51,7 +51,7 @@ function event(to: string, seq: number) {
     serverSeq: seq,
     receivedAt: Date.now(),
     request: false,
-    sender: "keel1qsender",
+    sender: "kl1qsender",
     to,
     envelope: b64url(new Uint8Array(8)),
   };
