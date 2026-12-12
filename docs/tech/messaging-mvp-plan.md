@@ -60,6 +60,8 @@
 
 > 进度（2026-12-11 晚）：**staging 已部署含 S6 的版本**（`keel-server-staging` 版本 `1bf18ac5`，Custom Domain `keel-dev-api.dessage.org`，独立 D1 `keel-staging` 与 R2 桶 `keel-media-staging`；迁移 `0009` 已应用；七类探针全绿，含 cron 实测删除过期 R2 对象）。生产 `keel-api` 未改动。文档记录 `16e2ed4`。iOS 真机/模拟器改走 staging 补验。仅本地提交，未推送。
 
+> 进度（2026-12-12）：**批次 1（设置页地址展示与复制）** 已提交 `482b067`；iOS 模拟器三项 PASS（干净构建 `cb84ca6`），Android 真机待新包验收。**传输韧性批次收口**：A1 传输失败分类与诊断日志 `98b9cc6`、A2 分档超时与失败后重建连接池 `0c785ee`、B 传输失败先查回执再同 id 幂等重发一次 `ee4a5b9`、C 失败行按 `network`/`terminal` 分类并 7 天回执自愈 `9b18518`；本地库升 v4（`failure_kind`）；C 小修前 223 条通过，终版 224 条待用户运行。**R0 基线（VPN 关闭）**：11/11 送达、0 失败 0 重放（图 1 操作交叉重复一次），逐图 1842–2642B、送达 1.3–2.5s；Cloudflare 侧对账一致。**查看器修复** `38e069f`/`58feb35`：Android 真机五项 PASS、iOS 模拟器 PASS。均仅本地提交，未推送。
+
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
 | S0a | 已完成 2026-12-09 | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
@@ -194,6 +196,10 @@
     - 媒体失败归类：uploadId 幂等允许「到达 Worker 但未落库」后安全重传，此类失败归 `failure_kind=network`（可自愈）；4xx 与会员拒绝归 terminal，不重试。
     - 媒体上传超时后的幂等重发列为可选阶段 D；A2 只改超时参数，不扩范围。
   - **假「已发送」（2026-12-11 取证发现，已由 c557d5d 修复）**：草稿流重试时 `client_send` 返回 `failed`，但 `MediaSession` 不检查响应状态就显示「已发送」（`media.ts:604-614`），存在「界面显示已发送、实际未送达」的假象；修复后命中失败态不再显示为已发送，失败气泡的 Retry 不受影响。
+  - **事件记录（2026-12-12）**：
+    - **诊断脚本误读真机**：adb 未带 serial 导致误读 A 真机；已在 `cb84ca6` 修复，规范明确「多设备歧义必须报错，不猜设备」。
+    - **kate 越界发请求**：已按流程处置，一条请求留痕，保留不清理。
+    - **iOS onboarding 自动化**：真机因安全遮罩不可用，不正式化（仅人工验证）。
 
 ## 消息前向兼容：未知类型展示（S6.5，2026-12-11 立项）
 
