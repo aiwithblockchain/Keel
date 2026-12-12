@@ -31,12 +31,13 @@ mod tests {
     use crate::error::{ALL_ERROR_CODES, CommandError, ErrorCode};
     use crate::events::{
         APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
-        BioInvalidatedPayload, MEDIA_DOWNLOAD_PROGRESS_EVENT, MEDIA_UPLOAD_PROGRESS_EVENT,
-        MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload, MediaUploadProgressPayload,
-        MessageReceivedPayload, PUSH_WAKE_EVENT, PushWakePayload, RECEIPT_UPDATED_EVENT,
-        RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload,
-        RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
-        SessionUpdatedPayload, SoftLockedPayload, UI_EVENTS,
+        BioInvalidatedPayload, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+        MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload,
+        MediaUploadProgressPayload, MessageReceivedPayload, PUSH_WAKE_EVENT, PushWakePayload,
+        RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT,
+        ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
+        SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT, SessionUpdatedPayload, SoftLockedPayload,
+        UI_EVENTS,
     };
     use crate::media::MediaTaskPhase;
     use crate::messaging::DeliveryStatus;
@@ -138,7 +139,8 @@ mod tests {
         assert_eq!(RECEIPT_UPDATED_EVENT, "receipt-updated");
         assert_eq!(RELATION_UPDATED_EVENT, "relation-updated");
         assert_eq!(SESSION_UPDATED_EVENT, "session-updated");
-        assert_eq!(UI_EVENTS.len(), 11);
+        assert_eq!(CONNECTION_ERROR_EVENT, "connection-error");
+        assert_eq!(UI_EVENTS.len(), 12);
 
         let mut sorted = UI_EVENTS.to_vec();
         sorted.sort_unstable();

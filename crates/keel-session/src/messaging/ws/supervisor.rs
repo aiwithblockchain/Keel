@@ -232,6 +232,9 @@ impl MessagingService {
                 WsEvent::Text(text) => match frame::parse_server(text.as_bytes()) {
                     Ok(WsServerFrame::AuthOk { .. }) => {
                         eprintln!("keel-messaging: auth_ok");
+                        // A live connection proves the last recorded failure
+                        // no longer applies.
+                        self.clear_connection_error();
                         break;
                     }
                     // The server always sends `error{AUTH_FAILED}` before the
@@ -248,8 +251,13 @@ impl MessagingService {
                     }
                     Ok(_) => {}
                     Err(_) => {
+                        // A client-detected protocol violation closes 4400 and
+                        // takes the same terminal policy as a server 4400.
                         let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                        return (SessionEnd::Retry, false);
+                        let end = self
+                            .close_policy(WS_CLOSE_PROTOCOL_ERROR, None, auth_retry_used)
+                            .await;
+                        return (end, false);
                     }
                 },
             }
@@ -372,8 +380,11 @@ impl MessagingService {
                     }
                     WsEvent::Text(text) => match frame::parse_server(text.as_bytes()) {
                         Err(_) => {
+                            // Same terminal policy as an inbound 4400.
                             let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                            return Err(SessionEnd::Retry);
+                            return Err(self
+                                .close_policy(WS_CLOSE_PROTOCOL_ERROR, None, auth_retry_used)
+                                .await);
                         }
                         Ok(WsServerFrame::Message { data, .. }) => {
                             if data.server_seq <= *last_applied + 1 {
@@ -538,8 +549,12 @@ impl MessagingService {
                             }
                             match parsed {
                             Err(_) => {
+                                // Same terminal policy as an inbound 4400.
                                 let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                                return LiveEnd::End(SessionEnd::Retry);
+                                let end = self
+                                    .close_policy(WS_CLOSE_PROTOCOL_ERROR, None, auth_retry_used)
+                                    .await;
+                                return LiveEnd::End(end);
                             }
                             Ok(WsServerFrame::Message { data, .. }) => {
                                 if data.server_seq > *last_applied + 1 {
@@ -757,10 +772,15 @@ impl MessagingService {
         auth_retry_used: &mut bool,
     ) -> SessionEnd {
         let end = match code {
-            // A server restart closes 1000; a protocol/version skew closes
-            // 4400. Both are usually transient, so reconnect with backoff
-            // instead of staying down until the shell restarts us.
-            WS_CLOSE_NORMAL | WS_CLOSE_PROTOCOL_ERROR => SessionEnd::Retry,
+            // A server restart closes 1000; retry with backoff.
+            WS_CLOSE_NORMAL => SessionEnd::Retry,
+            // Contract §9: 4400 is terminal for this run. Report it and stop;
+            // tokens, address and local data stay, so the shell's next
+            // foreground/unlock/login starts a fresh run. Never auto-reconnect.
+            WS_CLOSE_PROTOCOL_ERROR => {
+                self.record_connection_error(code);
+                SessionEnd::Stop
+            }
             WS_CLOSE_FORBIDDEN | WS_CLOSE_SESSION_REPLACED => {
                 // Local data is kept; only the login state goes away.
                 self.end_session();
@@ -886,7 +906,7 @@ fn jitter_ms(base_ms: u64) -> u64 {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use keel_contracts::messaging::{
         MessageKind, MessageListRequest, SessionLoginRequest, SessionStatus, SyncPullRequest,
@@ -897,7 +917,7 @@ mod tests {
     use keel_core::{KeyPair, Mnemonic, envelope};
     use serde_json::{Value, json};
 
-    use super::super::conn::{MockWs, MockWsConnector};
+    use super::super::conn::{MockWs, MockWsConnector, WsEvent};
     use super::{SessionEnd, backoff_delay, quarantine_session_end};
     use crate::messaging::MessagingService;
     use crate::messaging::clock::SystemClock;
@@ -1260,7 +1280,7 @@ mod tests {
     }
 
     /// Stops the supervisor after `delay` so tests that end with a retryable
-    /// close (1000/4400) do not loop forever waiting for a script.
+    /// close (1000/1013/4429) do not loop forever waiting for a script.
     fn shutdown_after(delay: Duration) -> tokio::sync::watch::Receiver<bool> {
         let (sender, receiver) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
@@ -2123,34 +2143,148 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_4400_close_reconnects_with_backoff() {
+    async fn a_4400_close_stops_without_ending_the_session() {
         let harness = harness("4400", true);
         login(&harness).await;
+        seed_inbound_state(&harness, 16);
 
-        let first = MockWs::new();
-        first.queue_close(4400);
-        harness.ws.push(Arc::clone(&first));
+        let script = MockWs::new();
+        script.queue_close(4400);
+        harness.ws.push(Arc::clone(&script));
 
-        let second = MockWs::new();
-        second.queue_json(&auth_ok());
-        second.queue_json(&resume_done(0));
-        // A terminal close ends the run so the test need not wait on shutdown.
-        second.queue_close(4403);
-        harness.ws.push(Arc::clone(&second));
-
-        let started = Instant::now();
         harness.service.run_websocket(shutdown()).await;
 
-        assert_eq!(harness.ws.connects(), 2, "4400 reconnects");
-        assert!(
-            Instant::now().duration_since(started) >= Duration::from_millis(900),
-            "the reconnect waits at least one backoff step"
+        assert_eq!(harness.ws.connects(), 1, "4400 never auto-reconnects");
+        let status = harness.service.session_status().expect("status");
+        assert!(status.logged_in, "the session survives a 4400");
+        assert_eq!(
+            status.connection_error.map(|error| error.close_code),
+            Some(4400),
+            "the status carries the close code"
         );
         assert!(
-            !second.sent().is_empty(),
-            "the second connection authenticates"
+            harness.service.tokens().load().expect("tokens").is_some(),
+            "tokens are kept"
         );
-        assert!(!harness.service.session_status().expect("status").logged_in);
+        assert_eq!(cursor(&harness.service), Some(16), "local data stays");
+        let events = harness.events.events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::ConnectionError(payload) if payload.close_code == 4400
+                ))
+                .count(),
+            1,
+            "the shell is told once"
+        );
+        assert!(
+            events.iter().all(|event| !matches!(
+                event,
+                MessagingEvent::SessionUpdated(payload) if !payload.logged_in
+            )),
+            "no logout event follows the 4400"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_json_auth_frame_closes_4400_and_stops_without_logging_out() {
+        let harness = harness("4400-parse", true);
+        login(&harness).await;
+
+        let script = MockWs::new();
+        script.queue(WsEvent::Text("not json".into()));
+        harness.ws.push(Arc::clone(&script));
+
+        harness.service.run_websocket(shutdown()).await;
+
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "a client-side 4400 never reconnects"
+        );
+        let status = harness.service.session_status().expect("status");
+        assert!(
+            status.logged_in,
+            "the session survives a protocol violation"
+        );
+        assert_eq!(
+            status.connection_error.map(|error| error.close_code),
+            Some(4400)
+        );
+        assert!(
+            harness.events.events().iter().all(|event| !matches!(
+                event,
+                MessagingEvent::SessionUpdated(payload) if !payload.logged_in
+            )),
+            "no logout event follows the client-side 4400"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_4400_close_during_the_live_feed_stops_without_logging_out() {
+        let harness = harness("4400-live", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(16));
+        script.queue_close(4400);
+        harness.ws.push(Arc::clone(&script));
+
+        harness.service.run_websocket(shutdown()).await;
+
+        assert_eq!(harness.ws.connects(), 1, "a live 4400 never reconnects");
+        let status = harness.service.session_status().expect("status");
+        assert!(status.logged_in, "the session survives the close");
+        assert_eq!(
+            status.connection_error.map(|error| error.close_code),
+            Some(4400)
+        );
+        assert!(harness.service.tokens().load().expect("tokens").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_manual_restart_after_4400_resumes_from_the_persisted_cursor() {
+        let harness = harness("4400-restart", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(16));
+        first.queue_close(4400);
+        harness.ws.push(Arc::clone(&first));
+        harness.service.run_websocket(shutdown()).await;
+
+        let status = harness.service.session_status().expect("status");
+        assert!(status.logged_in);
+        assert_eq!(
+            status.connection_error.map(|error| error.close_code),
+            Some(4400)
+        );
+
+        // The shell restarts the supervisor on the next foreground/unlock.
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(16));
+        second.queue_close(1000);
+        harness.ws.push(Arc::clone(&second));
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(harness.ws.connects(), 2);
+        assert_auth_then_resume(&second, 16);
+        let status = harness.service.session_status().expect("status");
+        assert!(status.logged_in);
+        assert!(
+            status.connection_error.is_none(),
+            "a fresh authenticated connection clears the error"
+        );
     }
 
     #[tokio::test]
@@ -2855,7 +2989,7 @@ mod tests {
 
     /// R9 (always): every accepted connection sends `resume{afterSeq:persisted}`
     /// — the first connection, a reconnect after a retryable close, and the one
-    /// after a protocol close; R8 covers the fresh-process restart.
+    /// after a terminal close; R8 covers the fresh-process restart.
     #[tokio::test]
     async fn every_connection_resumes_from_the_persisted_cursor() {
         let harness = harness("resume-always", true);
@@ -2871,7 +3005,7 @@ mod tests {
         let second = MockWs::new();
         second.queue_json(&auth_ok());
         second.queue_json(&resume_done(16));
-        second.queue_close(4400);
+        second.queue_close(1000);
         harness.ws.push(Arc::clone(&second));
 
         let third = MockWs::new();

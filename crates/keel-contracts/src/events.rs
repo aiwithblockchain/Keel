@@ -18,8 +18,9 @@ pub const REQUEST_UPDATED_EVENT: &str = "request-updated";
 pub const RECEIPT_UPDATED_EVENT: &str = "receipt-updated";
 pub const RELATION_UPDATED_EVENT: &str = "relation-updated";
 pub const SESSION_UPDATED_EVENT: &str = "session-updated";
+pub const CONNECTION_ERROR_EVENT: &str = "connection-error";
 
-pub const UI_EVENTS: [&str; 11] = [
+pub const UI_EVENTS: [&str; 12] = [
     PUSH_WAKE_EVENT,
     BIO_INVALIDATED_EVENT,
     APP_LOCKED_EVENT,
@@ -31,6 +32,7 @@ pub const UI_EVENTS: [&str; 11] = [
     RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT,
     SESSION_UPDATED_EVENT,
+    CONNECTION_ERROR_EVENT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,3 +172,7 @@ pub struct SessionUpdatedPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_expires_at: Option<u64>,
 }
+
+/// The live connection stopped and the client will not auto-reconnect; the
+/// session and local data are kept. Carries the close code only.
+pub use crate::messaging::ConnectionError as ConnectionErrorPayload;

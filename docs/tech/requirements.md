@@ -763,12 +763,12 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；43 条命令、11 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；43 条命令、12 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
 - 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
-- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`。事件 payload 不得包含密钥、助记词、token 或完整地址。
+- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
-- `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 11 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
+- `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 12 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
 - `appDataDir` 只能由 shell 通过 Tauri path API 注入 Rust core；JS 不得传入路径。
 - 平台能力（生物识别、推送、安全屏幕、生命周期）必须在 `core_init` 前注册；缺失时 `core_init` 返回 `INTERNAL`，shell 直接失败，不得降级启动。
 - 非法锁档位由 `settings_update` 返回 `INVALID_INPUT`；通知权限被拒返回 `NOTIFICATION_DENIED` 且推送保持 disabled。

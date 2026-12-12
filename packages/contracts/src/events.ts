@@ -1,6 +1,6 @@
 import type { CommandError } from "./errors.ts";
 import type { MediaTaskPhase } from "./media.ts";
-import type { DeliveryStatus } from "./messaging.ts";
+import type { ConnectionError, DeliveryStatus } from "./messaging.ts";
 import type { VaultLockReason } from "./vault.ts";
 
 export const UI_EVENTS = {
@@ -15,6 +15,7 @@ export const UI_EVENTS = {
   receiptUpdated: "receipt-updated",
   relationUpdated: "relation-updated",
   sessionUpdated: "session-updated",
+  connectionError: "connection-error",
 } as const;
 
 export type UiEventName = (typeof UI_EVENTS)[keyof typeof UI_EVENTS];
@@ -83,6 +84,9 @@ export interface SessionUpdatedPayload {
   accessExpiresAt?: number;
 }
 
+/** The live connection stopped and the client will not auto-reconnect; the session and local data are kept. */
+export type ConnectionErrorPayload = ConnectionError;
+
 export interface UiEventPayloads {
   "push-wake": PushWakePayload;
   "bio-invalidated": BioInvalidatedPayload;
@@ -95,4 +99,5 @@ export interface UiEventPayloads {
   "receipt-updated": ReceiptUpdatedPayload;
   "relation-updated": RelationUpdatedPayload;
   "session-updated": SessionUpdatedPayload;
+  "connection-error": ConnectionErrorPayload;
 }

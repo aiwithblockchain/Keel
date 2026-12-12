@@ -8,7 +8,7 @@ use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
-    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
     MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
 };
@@ -240,6 +240,7 @@ impl MessagingEventSink for TauriMessagingSink {
             MessagingEvent::ReceiptUpdated(payload) => app.emit(RECEIPT_UPDATED_EVENT, payload),
             MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
             MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
+            MessagingEvent::ConnectionError(payload) => app.emit(CONNECTION_ERROR_EVENT, payload),
             MessagingEvent::MediaUploadProgress(payload) => {
                 app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
             }
@@ -457,9 +458,11 @@ impl CoreState {
     }
 
     /// Moves a decrypted download out of the kernel's handle map into the
-    /// shell subtree. `media_ack` deletes the kernel's copy, so the bubble
-    /// must display the shell-owned file; those files fall to the shell's
-    /// lock/exit cleanup like every other draft.
+    /// shell subtree. `media_ack` rejects without a local ciphertext and
+    /// otherwise drops only the kernel's decrypted view, so the ciphertext
+    /// stays and a later view re-materializes locally (the server copy is
+    /// gone after the ack). Those files fall to the shell's lock/exit cleanup
+    /// like every other draft.
     fn adopt_downloaded(&self, response: &mut MediaDownloadResponse) -> Result<(), CommandError> {
         let MediaPayload::Handle { handle } = &response.payload else {
             return Ok(());

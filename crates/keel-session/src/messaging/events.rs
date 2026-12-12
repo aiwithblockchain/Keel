@@ -3,10 +3,11 @@
 //! on them (a reconnect resumes from the cursor and lists are refetched).
 
 use keel_contracts::events::{
-    MEDIA_DOWNLOAD_PROGRESS_EVENT, MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT,
-    MediaDownloadProgressPayload, MediaUploadProgressPayload, MessageReceivedPayload,
-    RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload,
-    RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload,
+    CONNECTION_ERROR_EVENT, ConnectionErrorPayload, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload,
+    MediaUploadProgressPayload, MessageReceivedPayload, RECEIPT_UPDATED_EVENT,
+    RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload, RelationUpdatedPayload,
+    RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub enum MessagingEvent {
     SessionUpdated(SessionUpdatedPayload),
     MediaUploadProgress(MediaUploadProgressPayload),
     MediaDownloadProgress(MediaDownloadProgressPayload),
+    ConnectionError(ConnectionErrorPayload),
 }
 
 impl MessagingEvent {
@@ -32,6 +34,7 @@ impl MessagingEvent {
             Self::SessionUpdated(_) => SESSION_UPDATED_EVENT,
             Self::MediaUploadProgress(_) => MEDIA_UPLOAD_PROGRESS_EVENT,
             Self::MediaDownloadProgress(_) => MEDIA_DOWNLOAD_PROGRESS_EVENT,
+            Self::ConnectionError(_) => CONNECTION_ERROR_EVENT,
         }
     }
 }
@@ -79,6 +82,14 @@ mod tests {
             })
             .name(),
             "session-updated"
+        );
+        assert_eq!(
+            MessagingEvent::ConnectionError(ConnectionErrorPayload {
+                close_code: 4400,
+                at: 1,
+            })
+            .name(),
+            "connection-error"
         );
     }
 }

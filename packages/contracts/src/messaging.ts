@@ -77,11 +77,19 @@ export interface NetworkEnableResponse {
   enabled: boolean;
 }
 
+/** Why the live WS connection stopped without ending the session; close codes stay outside the IPC error codes. */
+export interface ConnectionError {
+  closeCode: number;
+  at: number;
+}
+
 export interface SessionStatus {
   address?: string;
   loggedIn: boolean;
   accessExpiresAt?: number;
   refreshExpiresAt?: number;
+  /** Set when a terminal connection failure stopped the live stream while the session stayed logged in. */
+  connectionError?: ConnectionError;
 }
 
 /** `session_login` takes no IPC parameters: core requests the challenge and signs it locally, so challenge id and signature never cross the IPC boundary. */

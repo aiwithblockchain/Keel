@@ -177,6 +177,17 @@ pub struct NetworkEnableResponse {
     pub enabled: bool,
 }
 
+/// Why the live WS connection stopped without ending the session.
+///
+/// `closeCode` is the WS close code; close codes stay outside the IPC error
+/// codes. `at` is the local wall-clock time in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionError {
+    pub close_code: u16,
+    pub at: u64,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStatus {
@@ -187,6 +198,11 @@ pub struct SessionStatus {
     pub access_expires_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_expires_at: Option<u64>,
+    /// Set when a terminal connection failure stopped the live stream while
+    /// the session stayed logged in; cleared once a later connection
+    /// authenticates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_error: Option<ConnectionError>,
 }
 
 impl fmt::Debug for SessionStatus {
@@ -196,6 +212,7 @@ impl fmt::Debug for SessionStatus {
             .field("logged_in", &self.logged_in)
             .field("access_expires_at", &self.access_expires_at)
             .field("refresh_expires_at", &self.refresh_expires_at)
+            .field("connection_error", &self.connection_error)
             .finish()
     }
 }
@@ -794,10 +811,28 @@ mod tests {
             logged_in: false,
             access_expires_at: Some(10),
             refresh_expires_at: None,
+            connection_error: None,
         };
         assert_eq!(
             serde_json::to_value(&status).expect("serialize"),
             json!({ "loggedIn": false, "accessExpiresAt": 10 })
+        );
+        let failed = SessionStatus {
+            address: None,
+            logged_in: true,
+            access_expires_at: None,
+            refresh_expires_at: None,
+            connection_error: Some(ConnectionError {
+                close_code: 4400,
+                at: 7,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&failed).expect("serialize"),
+            json!({
+                "loggedIn": true,
+                "connectionError": { "closeCode": 4400, "at": 7 }
+            })
         );
     }
 
@@ -897,6 +932,7 @@ mod tests {
                     logged_in: true,
                     access_expires_at: None,
                     refresh_expires_at: None,
+                    connection_error: None,
                 }
             ),
         ];

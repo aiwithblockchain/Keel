@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use keel_contracts::error::CommandError;
 use keel_contracts::events::SessionUpdatedPayload;
-use keel_contracts::messaging::{SessionLoginRequest, SessionLogoutResponse, SessionStatus};
+use keel_contracts::messaging::{
+    ConnectionError, SessionLoginRequest, SessionLogoutResponse, SessionStatus,
+};
 use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -35,6 +37,8 @@ pub(crate) struct SessionState {
     access: Option<AccessToken>,
     address: Option<String>,
     refresh_expires_at: Option<u64>,
+    /// Set by a terminal 4400 close; cleared when a connection authenticates.
+    connection_error: Option<ConnectionError>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +77,7 @@ impl MessagingService {
             logged_in,
             access_expires_at: state.access.as_ref().map(AccessToken::expires_at_ms),
             refresh_expires_at: state.refresh_expires_at,
+            connection_error: state.connection_error,
         })
     }
 
@@ -378,6 +383,7 @@ impl MessagingService {
         ));
         state.address = Some(credentials.address);
         state.refresh_expires_at = Some(credentials.refresh_expires_at);
+        state.connection_error = None;
         drop(state);
         self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
             logged_in: true,
@@ -420,6 +426,24 @@ impl MessagingService {
         self.session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Records a terminal connection failure without ending the session: the
+    /// address, tokens and local data all stay, and a later foreground,
+    /// unlock or login may start a fresh supervisor run.
+    pub(crate) fn record_connection_error(&self, close_code: u16) {
+        let error = ConnectionError {
+            close_code,
+            at: self.clock.now_ms(),
+        };
+        self.state().connection_error = Some(error);
+        self.emit(MessagingEvent::ConnectionError(error));
+    }
+
+    /// A connection authenticated again, so the recorded failure no longer
+    /// applies.
+    pub(crate) fn clear_connection_error(&self) {
+        self.state().connection_error = None;
     }
 
     pub(crate) fn url(&self, path: &str) -> String {

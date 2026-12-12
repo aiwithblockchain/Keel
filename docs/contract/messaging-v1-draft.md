@@ -2,7 +2,7 @@
 
 > 状态：**S0a + S0b 冻结（2026-12-09）**。`CONTRACT_VERSION = 4`。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
-> 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；版本仍为 4，关闭码不属于 21 个 IPC 错误码。
+> 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；版本仍为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，版本不变。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
 > 2026-12-11 媒体消息增补（S6，`CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
@@ -191,7 +191,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | 命令 | 入参 | 响应（S0a 约定） |
 |---|---|---|
 | `network_enable` | `{}` | `{ enabled: boolean }`（未解锁/引导态返回 `enabled:false` 且门保持关闭；keystore 读取/解析或存储故障返回 `INTERNAL`，文件超限返回 `INVALID_INPUT`） |
-| `session_status` | `{}` | `SessionStatus`（含地址、登录态、token 过期时间，不含 token） |
+| `session_status` | `{}` | `SessionStatus`（含地址、登录态、token 过期时间、可选 `connectionError { closeCode, at }`，不含 token） |
 | `session_login` | `{}` | `SessionStatus` |
 | `session_logout` | `{}` | `{ loggedOut: boolean }` |
 | `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` |
@@ -384,7 +384,7 @@ interface MessageAttachment {
 
 - 客户端每 25 秒发 `ping`；60 秒内未收到任何帧即重连；服务端 90 秒未收到 `ping` 以 **1001** 关闭（服务端 idle/下线语义：客户端按正常重连退避处理，不登出）。
 - 关闭码：1000 正常；1001 服务端重启/下线；1013 过载稍后重试；4400 协议错误；4401 鉴权失败/过期；4403 账号不可用；4408 首帧鉴权超时；4409 `session-replaced`；4429 限流（附 `retryAfterMs`）；4500 内部错误。
-- 客户端关闭行为：4400 不自动重连；4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
+- 客户端关闭行为：4400 停止本轮 supervisor、不自动重连、不登出、不清 token 与本地数据，上报 `connection-error { closeCode, at }` 并在 `SessionStatus.connectionError` 暴露；用户动作可开新一轮（iOS 为前台/解锁/登录，Android 为下次 Home/解锁/登录；不设 halted 标志，supervisor 内部不会形成密集重试）。4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
 - 关闭码不属于 21 个 IPC 错误码；`check-contracts` 的 `errorCodes` 仍为 21。
 - 4409 是 best-effort：旧设备离线收不到时，refresh 返回 401 时客户端同样视为会话失效并登出。MVP 接受旧 access 在到期前（≤15 分钟）仍可调 HTTP 的窗口；refresh family 在新登录时立即吊销。将来用 epoch/版本号做即时吊销，列入 S1b 备注。
 
@@ -401,7 +401,7 @@ interface MessageAttachment {
 - **发送方回执账本是事实来源**：`POST /v1/messages/status` 只读该账本，不依赖消息行是否存在。reject 或 TTL 到期删除消息行前，服务端必须先写 `undelivered` / `expired`（终态、幂等、保留 ≥7 天）；已 `delivered` 的消息 TTL 删除后账本仍保持 `delivered`。发送方只可见该条消息的 `deliveryStatus`，不暴露收件方其他信息。
 - `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求/关系/会话用列表命令全量刷新。**`sync_pull` 由 core 读本地 inbound 增量实现，无 HTTP 端点**；`resync: true` 只在本地游标缺失或重置时为 true，服务端不产生该信号，`resume_done` 不加字段。
 
-## 11. IPC 事件增量（S0b 冻结，6 → 11）
+## 11. IPC 事件增量（S0b 冻结，6 → 11；2026-12-12 增补 1 条，合计 12）
 
 新增 5 个事件，命名 lower-hyphen；TS 在 `packages/contracts/src/events.ts`，Rust 在 `crates/keel-contracts/src/events.rs`：
 
@@ -412,7 +412,9 @@ interface MessageAttachment {
 | `receipt-updated` | `{ messageId, status: DeliveryStatus }` | 更新该条消息状态；请求方收到首条请求结果（delivered/undelivered）时刷新 `conversation_list`；`messages/status` 兜底 |
 | `relation-updated` | `{ blockedCount }` | 刷新黑名单/关系；`block_list` / `conversation_list` |
 | `session-updated` | `{ loggedIn, accessExpiresAt? }` | 登录态或访问令牌过期时间变化（登出、4409、token 过期）；`session_status` |
+| `connection-error` | `{ closeCode, at }` | 实时连接因 4400 停止（会话与本地数据保留、不自动重连）；刷新 `session_status` 展示可重试提示 |
 
+- 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，`CONTRACT_VERSION` 不变，事件总数 11 → 12。
 - 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
 - `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
 - 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。
