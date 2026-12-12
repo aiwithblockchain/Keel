@@ -1,9 +1,11 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
-> **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线）。** 生产 Worker `keel-server`
-> 当前版本 `c0444a6a-2776-42cb-a1e5-8f97861e0b9a`（2026-12-12 部署 S6 媒体，含 0009 迁移、
-> `keel-media` 桶与签名 secret；同日按用户决定把 `MEDIA_MEMBERSHIP_ENFORCED` **临时改为
-> false**，会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true），预发
+> **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线；HRP kl 切换 2026-12-12）。** 生产
+> Worker `keel-server` 当前版本 `5bd536c2-7f16-4ec4-be72-341a9eb81932`（2026-12-12
+> 16:40 CST 切换 HRP `keel→kl` / `keelt→klt`，执行记录见 §10.6；回滚点
+> `c0444a6a-2776-42cb-a1e5-8f97861e0b9a`）。上一版 `c0444a6a` 为 S6 媒体上线（含 0009
+> 迁移、`keel-media` 桶与签名 secret；`MEDIA_MEMBERSHIP_ENFORCED` **临时改为 false**，
+> 会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true），预发
 > `keel-server-staging` 当前版本
 > `3de8d713-1894-4cd5-93d3-37a040fdd1af`（2026-12-12 开 observability 并含 b53dee0 修复）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
@@ -380,12 +382,12 @@ nosniff（契约文本只约束对象响应）；ack 的 SELECT 与 DELETE 之�
 `5-2`/`size-`/`-0` 三个边角未覆盖；缺 key 的 500 用例建议加同路径 200 自检防假绿。
 以上均为记录项，后续如逐字合规或补充测试时再处理。
 
-## 10. HRP 切换（keel→kl / keelt→klt）上线清单（**草案，未执行**）
+## 10. HRP 切换（keel→kl / keelt→klt）上线清单（**2026-12-12 生产已执行**）
 
-> 2026-12-12 主 PM 指示起草。服务端实现（`parseAddress` 只接受 `kl`/`klt`，主网地址 64 字符、
-> 测试网 65）已在工作区，**未提交、未部署**。执行前提与顺序：**共享内核 `kl` 合入并进入
-> 客户端构建之后，服务端才部署**；服务端不得先行上线。预发清库与生产清 token 均为破坏性
-> 操作，执行前由主 PM 向用户单独确认。本清单不含任何已执行动作。
+> 2026-12-12 主 PM 指示起草；同日用户在本会话批准部署与删 token 后执行，执行记录见
+> §10.6。服务端实现（`parseAddress` 只接受 `kl`/`klt`，主网地址 64 字符、测试网 65）已随
+> HEAD `7a55108` 上线。执行前提与顺序：**共享内核 `kl` 合入并进入客户端构建之后，服务端
+> 才部署**；服务端不得先行上线。
 
 ### 10.1 兼容性口径
 
@@ -438,7 +440,9 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 
 1. 用新 `kl1` 账号 challenge→verify→directory→发消息全链路 200/202。
 2. 带旧 `keel1…` 参数：`GET /v1/directory/keel1…` → 400 `invalid_request`；
-   `POST /v1/messages` 的 `from` 为 `keel1…` → 401。
+   `POST /v1/messages` 的 `from` 为 `keel1…` → **400** `invalid_request`
+   （`messages.ts:205-206`：from 与 token 地址不匹配走 `invalidRequest`；2026-12-12
+   主 PM 确认按 400 记录，非 401）。
 3. WS `auth` 帧用旧地址 token（若仍存在）→ 401/4401；新 token 正常 resume。
 
 ### 10.5 回滚
@@ -446,3 +450,26 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - `npx wrangler rollback` 回旧版代码 + 解析恢复 `keel`；旧 `keel1` 数据行未删，可再次访问。
 - 已删除的 token 不可恢复：回滚后全体用户仍需重新登录一次（服务端发新 token）。
 - 预发清库若选「新建库」，回滚即把 `database_id` 换回旧库（由主 PM 操作）。
+
+### 10.6 执行记录（2026-12-12，生产）
+
+用户在本会话批准「部署 + 删 token」后执行；全部时间为 UTC。
+
+1. 前置：HEAD `7a55108`（工作区干净），`wrangler deploy --dry-run` 通过；当前版本
+   `c0444a6a` 记为回滚点。
+2. 08:40:08Z D1 备份：`server/backup-2026-12-12-1640.sql`（36,969 B）。
+3. 08:40:0xZ `npx wrangler deploy --env=""` → 新版本
+   `5bd536c2-7f16-4ec4-be72-341a9eb81932`；绑定 `DB→keel`、`MEDIA→keel-media`、
+   `MEDIA_MEMBERSHIP_ENFORCED=false`。
+4. 08:40:32Z 删 token：`refresh_tokens` 17 行、`access_tokens` 17 行；复查计数均为 0。
+5. 探针（一次性 kl1 身份登录成功，地址
+   `kl1qyp6x27mnwkd730v7znmpk4gvaqsudd4kh07w77xync2sgucmqj7t2q57t5w2`）：
+   - `GET /v1/directory/<kl1 自身>` → 200 `{exists:true,suites:[1]}`
+   - `GET /v1/directory/<旧 keel1 向量>` → 400 `invalid_request "Invalid address"`
+   - `POST /v1/messages`（`envelope.from` = 旧 keel1）→ 400 `invalid_request
+     "envelope.from must match the authenticated address"`
+   - WS `auth`（新 token）→ `auth_ok`
+6. 数据面：未删旧 `keel1` 行；accounts 3 行 = 旧 `keel` 前缀 2 行 + `kl1q` 探针账号 1 行
+   （**备注：kl1 探针，一次性**，密钥即弃，不删）。R2 未触碰；`challenges` /
+   `refresh_rotations` 未手删，按 TTL 自清。
+7. 回滚点：`c0444a6a`；回滚后 token 已删、需全员重新登录（见 10.5）。

@@ -4,3 +4,6 @@ node_modules/
 dist/
 coverage/
 *.log
+
+# D1 备份（含账号与 token 哈希，不入库）
+backup-*.sql
