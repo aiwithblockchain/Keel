@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE messages (
@@ -24,6 +24,7 @@ CREATE TABLE messages (
     peer TEXT NOT NULL,
     kind INTEGER NOT NULL,
     status TEXT NOT NULL,
+    failure_kind TEXT,
     sent_at INTEGER NOT NULL,
     received_at INTEGER,
     created_at INTEGER NOT NULL,
@@ -123,6 +124,47 @@ CREATE TABLE media_objects (
 );
 CREATE INDEX media_objects_attachment ON media_objects(peer, attachment_id, variant);
 CREATE INDEX media_objects_message ON media_objects(message_id);
+"#;
+
+/// The v3 messages shape without `failure_kind`, used to test the 3→4 upgrade.
+#[cfg(test)]
+const SCHEMA_V3: &str = r#"
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    client_id TEXT,
+    direction INTEGER NOT NULL,
+    peer TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    received_at INTEGER,
+    created_at INTEGER NOT NULL,
+    local_seq INTEGER NOT NULL,
+    server_seq INTEGER,
+    envelope BLOB,
+    local_blob BLOB,
+    nonce BLOB,
+    unread INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX messages_peer_seq ON messages(peer, local_seq);
+CREATE INDEX messages_server_seq ON messages(server_seq);
+CREATE TABLE relations (
+    peer TEXT PRIMARY KEY NOT NULL,
+    relation TEXT NOT NULL,
+    blocked_at INTEGER,
+    cooldown_until INTEGER,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE sync_state (
+    scope TEXT PRIMARY KEY NOT NULL,
+    last_applied_seq INTEGER NOT NULL
+);
+CREATE TABLE client_id_map (
+    peer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    message_id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (peer, client_id)
+);
 "#;
 
 #[derive(Debug)]
@@ -318,9 +360,12 @@ fn configure(connection: &Connection) -> Result<(), DbError> {
 /// A process that died mid-send leaves outbound rows in `sending`; they can
 /// never complete on their own, so surface them as retryable failures.
 fn reconcile(connection: &Connection) -> Result<(), DbError> {
+    // A row left `sending` by a crash may still have reached the server, so it
+    // fails as a network fault and stays eligible for receipt polling.
     connection
         .execute(
-            "UPDATE messages SET status = 'failed' WHERE direction = 2 AND status = 'sending'",
+            "UPDATE messages SET status = 'failed', failure_kind = 'network' \
+             WHERE direction = 2 AND status = 'sending'",
             [],
         )
         .map_err(DbError::Sqlite)?;
@@ -348,6 +393,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             transaction
                 .execute_batch(MEDIA_SCHEMA)
                 .map_err(DbError::Sqlite)?;
+            ensure_failure_kind(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -360,6 +406,17 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             transaction
                 .execute_batch("ALTER TABLE media_objects ADD COLUMN acked_at INTEGER")
                 .map_err(DbError::Sqlite)?;
+            ensure_failure_kind(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        3 => {
+            // v4 records why a send failed: only `network` failures may hide a
+            // server-side success and stay eligible for receipt polling.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_failure_kind(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -367,6 +424,33 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
         }
         SCHEMA_VERSION => {}
         other => return Err(DbError::UnsupportedSchema(other)),
+    }
+    Ok(())
+}
+
+/// `ALTER TABLE` is not idempotent and a half-applied database may already
+/// carry the column, so add it only when missing.
+fn ensure_failure_kind(connection: &Connection) -> Result<(), DbError> {
+    let present = {
+        let mut statement = connection
+            .prepare("PRAGMA table_info(messages)")
+            .map_err(DbError::Sqlite)?;
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(DbError::Sqlite)?;
+        let mut present = false;
+        for name in names {
+            if name.map_err(DbError::Sqlite)? == "failure_kind" {
+                present = true;
+                break;
+            }
+        }
+        present
+    };
+    if !present {
+        connection
+            .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+            .map_err(DbError::Sqlite)?;
     }
     Ok(())
 }
@@ -634,5 +718,55 @@ mod tests {
         let (_, plaintext) =
             envelope::open(&recipient, sender.public_key(), &decoded).expect("open");
         assert_eq!(plaintext.as_slice(), b"hello");
+    }
+
+    fn has_failure_kind(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM pragma_table_info('messages') WHERE name = 'failure_kind'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? > 0)
+        })
+        .expect("column")
+    }
+
+    #[test]
+    fn migrates_v3_to_v4_adding_failure_kind() {
+        let dir = TestDir::new("v3-upgrade");
+        let path = dir.path().join("messages.db");
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection.execute_batch(SCHEMA_V3).expect("v3 schema");
+            connection
+                .execute_batch(MEDIA_SCHEMA)
+                .expect("media schema");
+            connection
+                .pragma_update(None, "user_version", 3u32)
+                .expect("version");
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            Ok(())
+        })
+        .expect("version");
+        assert!(has_failure_kind(&db));
+    }
+
+    #[test]
+    fn reopening_keeps_the_column() {
+        let dir = TestDir::new("v4-reopen");
+        let path = dir.path().join("messages.db");
+        {
+            let db = MessageDb::open(&path).expect("open");
+            db.close();
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        assert!(has_failure_kind(&db));
     }
 }

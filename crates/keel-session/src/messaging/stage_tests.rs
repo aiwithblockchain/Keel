@@ -254,6 +254,71 @@ fn statuses_empty() -> HttpResponse {
     }
 }
 
+fn failed_membership() -> HttpResponse {
+    HttpResponse {
+        status: 403,
+        body: json!({ "error": { "code": "membership_required" } })
+            .to_string()
+            .into_bytes(),
+        retry_after_ms: None,
+    }
+}
+
+fn message_id_for(harness: &Harness, address: &str) -> String {
+    harness
+        .service
+        .message_list(MessageListRequest {
+            address: address.to_owned(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list")
+        .messages
+        .first()
+        .expect("row")
+        .id
+        .clone()
+}
+
+/// Leaves a `failed` row with `failure_kind = 'network'`: the send times out
+/// and the receipt query finds the mock exhausted.
+async fn network_failed_send(harness: &Harness, address: &str, client_id: &str) -> String {
+    harness.mock.push_error(unanswered_timeout());
+    let error = harness
+        .service
+        .message_send(send_request(address, client_id, "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    message_id_for(harness, address)
+}
+
+/// Leaves a `failed` row with `failure_kind = 'terminal'` and no reconcile.
+async fn terminal_failed_send(harness: &Harness, address: &str, client_id: &str) -> String {
+    harness.mock.push_response(failed_membership());
+    let error = harness
+        .service
+        .message_send(send_request(address, client_id, "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MembershipRequired);
+    message_id_for(harness, address)
+}
+
+fn row_status(harness: &Harness, id: &str) -> String {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT status FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("status")
+}
+
 fn wire_envelope(request: &HttpRequest) -> envelope::Envelope {
     let body: Value = serde_json::from_slice(request.body.as_deref().expect("body")).expect("json");
     let wire =
@@ -663,6 +728,53 @@ async fn undelivered_receipt_settles_relation_rejected() {
         })
         .expect("list");
     assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+    // A terminal ledger answer ends the polling for this row.
+    assert!(
+        !harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .iter()
+            .any(|pending| pending == &listed.messages[0].id)
+    );
+}
+
+#[tokio::test]
+async fn retry_after_a_terminal_failure_polls_again() {
+    let harness = harness("retry-terminal-network", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let id = terminal_failed_send(&harness, &peer_address, "client-1").await;
+
+    // The retry itself times out: the envelope may have been taken, so the row
+    // must go back to the receipt poll instead of staying terminal.
+    harness.mock.push_error(unanswered_timeout());
+    let error = harness
+        .service
+        .message_retry(MessageRetryRequest { id: id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    let kind: Option<String> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT failure_kind FROM messages WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("kind");
+    assert_eq!(kind.as_deref(), Some("network"));
+    assert!(
+        harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&id)
+    );
 }
 
 #[tokio::test]
@@ -701,6 +813,152 @@ async fn retry_reconcile_path_returns_delivered() {
             .relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted
+    );
+}
+
+#[tokio::test]
+async fn poll_includes_recent_network_failed_rows_only() {
+    let harness = harness("poll-failed-kind", true);
+    login(&harness).await;
+    let (_, network_peer) = peer();
+    let network_id = network_failed_send(&harness, &network_peer, "client-net").await;
+    let (_, terminal_peer) = peer_with([0x33; 16]);
+    let terminal_id = terminal_failed_send(&harness, &terminal_peer, "client-term").await;
+
+    let pending = harness.service.pending_receipt_ids().expect("pending");
+    assert_eq!(pending, vec![network_id]);
+    assert!(!pending.contains(&terminal_id));
+}
+
+#[tokio::test]
+async fn poll_skips_terminal_failures_and_rows_older_than_7d() {
+    let harness = harness("poll-window", true);
+    login(&harness).await;
+    let (_, network_peer) = peer();
+    let old_id = network_failed_send(&harness, &network_peer, "client-old").await;
+    let cutoff = harness
+        .service
+        .clock()
+        .now_ms()
+        .saturating_sub(8 * 24 * 60 * 60 * 1000);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET sent_at = ?2 WHERE id = ?1",
+                rusqlite::params![old_id, i64::try_from(cutoff).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .expect("age");
+    let (_, terminal_peer) = peer_with([0x33; 16]);
+    terminal_failed_send(&harness, &terminal_peer, "client-term").await;
+
+    let pending = harness.service.pending_receipt_ids().expect("pending");
+    assert!(pending.is_empty(), "old and terminal failures stay out");
+}
+
+#[tokio::test]
+async fn delivered_receipt_promotes_failed_row_and_emits_once() {
+    let harness = harness("poll-delivered", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let id = network_failed_send(&harness, &peer_address, "client-net").await;
+    let relation_events = |events: &[MessagingEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, MessagingEvent::RelationUpdated(_)))
+            .count()
+    };
+    let before = relation_events(&harness.events.events());
+
+    let delivered = json!({"statuses": [{"id": id, "status": "delivered"}]});
+    harness.mock.push(200, delivered.to_string().into_bytes());
+    let applied = harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&id))
+        .await
+        .expect("first poll");
+    assert_eq!(applied, vec![(id.clone(), DeliveryStatus::Delivered)]);
+    assert_eq!(row_status(&harness, &id), "delivered");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Accepted
+    );
+    assert_eq!(relation_events(&harness.events.events()), before + 1);
+
+    // A repeated receipt is applied once; nothing new is reported.
+    harness.mock.push(200, delivered.to_string().into_bytes());
+    let applied = harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&id))
+        .await
+        .expect("second poll");
+    assert!(applied.is_empty());
+    assert_eq!(relation_events(&harness.events.events()), before + 1);
+    assert!(
+        !harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&id)
+    );
+}
+
+#[tokio::test]
+async fn poll_never_resends_a_failed_row() {
+    let harness = harness("poll-no-resend", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let id = network_failed_send(&harness, &peer_address, "client-net").await;
+    let before = harness.mock.requests().len();
+
+    harness.mock.push_response(statuses_empty());
+    assert!(harness.service.recover_missed_receipts().await);
+
+    let requests = harness.mock.requests();
+    assert_eq!(requests.len(), before + 1);
+    assert!(requests.last().expect("poll").url.ends_with("/v1/messages/status"));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.ends_with("/v1/messages"))
+            .count(),
+        1,
+        "a failed row is only queried, never resent"
+    );
+    assert_eq!(row_status(&harness, &id), "failed");
+}
+
+#[tokio::test]
+async fn expired_receipt_settles_failed_row() {
+    let harness = harness("poll-expired", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_fn(statuses_echo("expired"));
+
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let id = message_id_for(&harness, &peer_address);
+    assert_eq!(row_status(&harness, &id), "expired");
+
+    // Settled and terminal: no resend, and the row leaves the poll set.
+    assert_eq!(harness.mock.requests().len(), 4);
+    assert!(
+        !harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&id)
     );
 }
 

@@ -24,6 +24,34 @@ use super::{MessagingService, internal_error};
 /// Text plaintext is capped so the padded ciphertext stays under 16 KiB.
 const MAX_TEXT_BYTES: usize = 15 * 1024;
 const MAX_CLIENT_ID_BYTES: usize = 128;
+/// The receipt ledger keeps terminal states for seven days; a failed send can
+/// only be reconciled inside that window.
+const RECEIPT_LOOKBACK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Why a send failed. Only transport-class failures may shadow a server-side
+/// success, so only they stay eligible for receipt polling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Network,
+    Terminal,
+}
+
+impl FailureKind {
+    fn of(error: &CommandError) -> Self {
+        if error.code == ErrorCode::Network {
+            Self::Network
+        } else {
+            Self::Terminal
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Terminal => "terminal",
+        }
+    }
+}
 
 fn media_kind_name(kind: u64) -> Result<&'static str, CommandError> {
     match kind {
@@ -218,7 +246,7 @@ impl MessagingService {
                 sent_at: Some(now),
             }),
             Err(error) => {
-                let _ = self.mark_failed(&id);
+                let _ = self.mark_failed(&id, FailureKind::of(&error));
                 Err(error)
             }
         }
@@ -272,6 +300,9 @@ impl MessagingService {
                 .collect(),
             _ => Vec::new(),
         };
+        // The row is being resent: the previous classification no longer
+        // applies, so a network failure now may re-enter the receipt poll.
+        self.reset_failure_kind(&row.id)?;
         match self
             .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
             .await
@@ -282,7 +313,7 @@ impl MessagingService {
                 status,
             }),
             Err(error) => {
-                let _ = self.mark_failed(&row.id);
+                let _ = self.mark_failed(&row.id, FailureKind::of(&error));
                 Err(error)
             }
         }
@@ -624,6 +655,14 @@ impl MessagingService {
         let changed = self
             .db
             .with_connection(|connection| {
+                // A ledger answer is final: mark the kind terminal so the row
+                // leaves the receipt poll even when its status was already
+                // `failed` and does not change.
+                connection.execute(
+                    "UPDATE messages SET failure_kind = 'terminal' WHERE id = ?1 \
+                     AND status NOT IN ('delivered', 'expired')",
+                    [id],
+                )?;
                 Ok(connection.execute(
                     "UPDATE messages SET status = ?2 WHERE id = ?1 \
                      AND status NOT IN ('delivered', 'expired') AND status != ?2",
@@ -717,14 +756,25 @@ impl MessagingService {
 
     /// Outgoing ids still waiting for a terminal receipt, oldest first: a
     /// backlog above the window must not starve the rows closest to expiry.
+    /// Rows whose send failed on a network fault also qualify for up to seven
+    /// days — the envelope may have been accepted without an answer — while
+    /// terminal failures are final and never polled.
     pub(crate) fn pending_receipt_ids(&self) -> Result<Vec<String>, CommandError> {
+        let cutoff = self.clock.now_ms().saturating_sub(RECEIPT_LOOKBACK_MS);
+        let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
         self.db
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                    "SELECT id FROM messages WHERE direction = 2 \
-                     AND status IN ('sending', 'sent') ORDER BY local_seq ASC LIMIT 200",
+                    "SELECT id FROM ( \
+                       SELECT id, local_seq, 0 AS priority FROM messages \
+                       WHERE direction = 2 AND status IN ('sending', 'sent') \
+                       UNION ALL \
+                       SELECT id, local_seq, 1 AS priority FROM messages \
+                       WHERE direction = 2 AND status = 'failed' \
+                         AND failure_kind = 'network' AND sent_at >= ?1 \
+                     ) ORDER BY priority ASC, local_seq ASC LIMIT 200",
                 )?;
-                let iter = statement.query_map([], |row| row.get(0))?;
+                let iter = statement.query_map([cutoff], |row| row.get(0))?;
                 let mut out = Vec::new();
                 for row in iter {
                     out.push(row?);
@@ -896,14 +946,29 @@ impl MessagingService {
             .map_err(CommandError::from)
     }
 
-    /// Local send/retry failure; never downgrades an already accepted row.
-    fn mark_failed(&self, id: &str) -> Result<(), CommandError> {
+    /// Clears the previous failure classification before a resend.
+    fn reset_failure_kind(&self, id: &str) -> Result<(), CommandError> {
         self.db
             .with_connection(|connection| {
                 connection.execute(
-                    "UPDATE messages SET status = 'failed' WHERE id = ?1 \
-                     AND status IN ('sending', 'failed')",
+                    "UPDATE messages SET failure_kind = NULL WHERE id = ?1",
                     [id],
+                )?;
+                Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+
+    /// Local send/retry failure; never downgrades an already accepted row and
+    /// never reclassifies one the receipt ledger already settled as terminal.
+    fn mark_failed(&self, id: &str, kind: FailureKind) -> Result<(), CommandError> {
+        self.db
+            .with_connection(|connection| {
+                connection.execute(
+                    "UPDATE messages SET status = 'failed', failure_kind = ?2 WHERE id = ?1 \
+                     AND status IN ('sending', 'failed') \
+                     AND COALESCE(failure_kind, '') != 'terminal'",
+                    rusqlite::params![id, kind.as_str()],
                 )?;
                 Ok(())
             })
