@@ -255,9 +255,8 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
    `wrangler.jsonc` 已声明 `MEDIA` 绑定：生产 `keel-media`、`env.staging` 用 `keel-media-staging`。
 3. 生命周期（仅兜底，app 层 TTL 为准）：生产 prefix `m/` 15 天过期 + multipart abort 7 天
    （R2 默认规则；可用 `wrangler r2 bucket lifecycle list <bucket>` 核对）。
-   预发当前配的是 prefix `m/` 3 天，**小于媒体 TTL 7 天**：3–7 天内的对象会被 R2 提前删，
-   行仍 active，sign 仍 200 而下载 404。预发如继续用于长寿命媒体验证，应改为 ≥8 天
-   （改桶生命周期属资源变更，需用户授权）。
+   预发原为 prefix `m/` 3 天（小于媒体 TTL 7 天，3–7 天对象会被提前删），**已调整为 8 天
+   （2026-12-12，用户批准）**；只改预发，生产仍 15 天。
 4. 验证：`npx wrangler r2 bucket list` 能看到两个桶；`npx wrangler deploy --env staging --dry-run` 通过。
 5. 若 CLI 仍报 10042：当前 wrangler 4.172.1 的 OAuth 登录不含 R2 Storage 写 scope，
    改用 Dashboard 建桶，或提供带 `Workers R2 Storage: Edit` 的 API token
