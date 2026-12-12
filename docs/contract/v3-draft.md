@@ -299,9 +299,9 @@ interface PlatformAdapter {
 
 - 域标签 `keel/account/v1`；签名消息与 G1 同构（domain || 0x00 || canonical CBOR）。
 - 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；`/v1/auth/challenge` 的 `purpose` 可选（默认 `login`，删除传 `delete`），与用途绑定，首次 verify 原子作废。
-- 重试：challenge 作废后必须重新获取 challenge，但复用同一 nonce；服务端先按地址查 `deletion_jobs`（同 nonce 优先，兼容同地址不同 nonce 的重复请求），命中则直接返回同一 taskId/`alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验并作废 challenge。
-- `/v1/account/delete` 响应 `{taskId, acceptedAt, alreadyAccepted}`；`deletion_jobs` 独立保留 7 天（幂等 ≥7 天、隐私政策 ≤7 天，合理解为 7 天）；同地址 pending 时不同 nonce 返回同一 taskId。`taskId` 仅作任务标识与回执，不展示、不轮询；本批不提供状态查询端点。
-- 固定测试向量（固定私钥/挑战/nonce）；64B low-S、base64url 无填充，拒绝 high-S/DER/越界。
+- 重试：challenge 作废后必须重新获取 challenge，但复用同一 nonce；服务端先按地址查 `deletion_jobs` 中 **`status='pending'`** 的任务（同 nonce 优先），命中则直接返回同一 taskId/`alreadyAccepted=true`，不再校验或作废当前 challenge；`done`/`failed` 不命中，按新删除意图验签并新建任务；未命中才校验并作废 challenge。
+- `/v1/account/delete` 响应 `{taskId, acceptedAt, alreadyAccepted}`；`deletion_jobs` 独立保留 7 天（仅审计/回执清理，不参与幂等判定；幂等只看同址 pending）；同地址 pending 时不同 nonce 返回同一 taskId。`taskId` 仅作任务标识与回执，不展示、不轮询；本批不提供状态查询端点。
+- 固定测试向量（固定私钥/挑战/nonce）见 `docs/contract/vectors/account-delete-g3.json`，内核与服务端测试共用；64B low-S、base64url 无填充，拒绝 high-S/DER/越界。
 
 #### 2.11.4 G4 媒体下载 URL 签名
 

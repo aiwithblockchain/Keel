@@ -100,7 +100,7 @@ interface AccountDeleteResponse {
 - `password` 只用于本地校验；DTO 必须 Zeroize/ZeroizeOnDrop，Debug 只输出 `delete_server`，不得记录密码。
 - 本地密码错误返回 `AUTH_FAILED`，不发起任何网络请求、不擦除。
 - `deleteServer=false`：只做本地擦除；响应三个字段全部缺省。
-- `deleteServer=true` 且在线：**先取 `purpose=delete` 挑战、签名提交，服务端受理后**才本地擦除；响应带 `taskId` 与 `acceptedAt`，命中已有删除任务时 `alreadyAccepted=true`。`taskId` 仅作服务端任务标识与回执，**不展示、不轮询**（见 3）。
+- `deleteServer=true` 且在线：**先取 `purpose=delete` 挑战、签名提交，服务端受理后**才本地擦除；响应带 `taskId` 与 `acceptedAt`，命中同址 **pending** 删除任务时 `alreadyAccepted=true`。`taskId` 仅作服务端任务标识与回执，**不展示、不轮询**（见 3）。
 - `deleteServer=true`，且内核在发起请求前已判定离线（网络门关闭、请求从未发出）：只做本地擦除，响应三字段全部缺省；UI 必须说明服务端账号未删除、之后可用助记词找回。**UI 只以「请求了 `deleteServer=true` 且响应不含 `taskId`」作为服务端未删除的唯一信号。**
 - `deleteServer=true`，已发起请求但失败/超时：返回 `NETWORK`，**不擦除本地**、保留签名钥匙，用户可重试；不得静默降级为只清本地（服务端可能已受理，静默擦除会变成不可重试状态）。
 - 自毁（duress）密码在删除流程中一律按 `AUTH_FAILED` 处理，不删除、不擦除；自毁口令的静默擦除只在解锁场景触发（见 tech 2.6.4），两者不得混用。
@@ -110,8 +110,8 @@ interface AccountDeleteResponse {
 
 - 域标签 `keel/account/v1`；签名消息 = `UTF-8("keel/account/v1") || 0x00 || canonical_cbor`（与 G1 同构，`0x00` 分隔符不可省）；canonical CBOR 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；k256 ECDSA/SHA-256、64B `r||s` low-S、base64url 无填充。
 - `/v1/auth/challenge` 的 `purpose` 为可选字段（默认 `login`，删除固定传 `delete`）；challenge 与用途绑定，不能跨用途重放，首次 verify 原子作废；失败重试重新取 challenge、复用同一 nonce。
-- 服务端先按地址查 `deletion_jobs`：命中直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验签名并原子作废。
-- `deletion_jobs` 独立保留 7 天，不随账号数据清理。
+- 幂等先于验签：服务端按地址查 `deletion_jobs` 中 **`status='pending'`** 的任务（同 nonce 优先）：命中直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；`done`/`failed` **一律不命中**，按新删除意图走完整验签并新建任务（即使仍在 7 天保留期内）。
+- `deletion_jobs` 独立保留 7 天，不随账号数据清理；该保留期**仅用于审计/回执清理，不参与幂等判定**。
 
 ### 2.3 本地擦除范围
 
@@ -161,3 +161,4 @@ interface AccountDeleteResponse {
 - `AccountDeleteRequest` Debug 不含密码；序列化字段为 `deleteServer`。
 - 本地删除响应序列化为 `{}`；服务端响应 `taskId/acceptedAt/alreadyAccepted` 往返。
 - `check:contracts` 校验命令 47、`reportCategories` 与 Rust 一致。
+- G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径。

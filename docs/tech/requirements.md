@@ -444,7 +444,7 @@ R2：加密媒体
 - 执行顺序（选择删服务端时）：验证密码 → 构造并提交通信钥匙签名的删除请求 → 服务端受理并返回任务 id → 本地擦除。**不得先销毁签名钥匙**，否则服务端无法验证且会留下无法删除的残留数据。
 - 离线：只允许本地擦除；服务端账号保留，之后可用助记词找回。界面必须说明服务端未删除。
 - 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、D1 中该账号的消息与关系、R2 媒体与头像对象；DO 只清理实时连接；本地走擦除流程。
-- 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`；响应含 `alreadyAccepted`；`deletion_jobs` 独立保留 7 天。
+- 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`；响应含 `alreadyAccepted`；`deletion_jobs` 独立保留 7 天（仅审计/回执清理，不参与幂等判定）。
 - 删除操作异步执行；服务端受理并返回任务 id 后，客户端可立即完成本地擦除，不等待异步任务完成，不阻塞退出。删除请求幂等。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
@@ -812,11 +812,11 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 签名消息与 G1 同构：`UTF-8("keel/account/v1") || 0x00 || deterministic_cbor`；k256 ECDSA/SHA-256；64 字节 `r || s` 大端、low-S；base64url 无填充；验签拒绝越界/high-S/DER。
 - 签名对象固定为 `{ act: tstr = "delete", pk: bstr(33), ch: bstr(32), nonce: bstr(16..=32) }`；`pk` 为通信公钥，服务端推导地址。
 - 挑战复用 G1 机制：`/v1/auth/challenge` 的 `purpose` 为可选字段（默认 `login`，删除传 `delete`）；挑战与用途绑定，不能跨 login/delete 重放；首次 verify 原子作废。
-- 重试语义：challenge 首次 verify 即作废；失败重试必须重新获取 challenge，但复用同一 nonce。服务端处理 `/v1/account/delete` 时先按地址查 `deletion_jobs`（同 nonce 优先，兼容同地址不同 nonce 的重复请求）：命中则直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验签名并原子作废 challenge。
+- 重试语义：challenge 首次 verify 即作废；失败重试必须重新获取 challenge，但复用同一 nonce。服务端处理 `/v1/account/delete` 时先按地址查 `deletion_jobs` 中 **`status='pending'`** 的任务（同 nonce 优先）：命中则直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；`done`/`failed` 一律不命中，按新删除意图走完整验签并新建任务（即使仍在 7 天保留期内）。
 - `/v1/account/delete` 请求携带签名对象与签名；响应 `{ taskId, acceptedAt, alreadyAccepted }`。`taskId` 仅作服务端任务标识与回执，不展示、不轮询；本批不提供删除进度查询端点。
-- 幂等记录放独立 `deletion_jobs` 表，不随账号数据清理；保留 7 天（幂等窗口 ≥7 天、隐私政策披露 ≤7 天，两者合理解为 7 天；若延长需同步改隐私政策）。
-- 同一地址已有 pending 任务时，不同 `nonce` 返回同一 `taskId`，`alreadyAccepted=true`。
-- 固定测试向量：固定私钥/挑战/`nonce`，覆盖 low-S、base64url、high-S/DER/越界拒绝；与 G1 一起纳入 2.8。
+- 幂等记录放独立 `deletion_jobs` 表，不随账号数据清理；保留 7 天**仅用于审计/回执清理，不参与幂等判定**（幂等只看同址 pending）。
+- 同一地址已有 pending 任务时，不同 `nonce` 返回同一 `taskId`，`alreadyAccepted=true`（同 nonce 优先）。
+- 固定测试向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/挑战/nonce、canonical CBOR、签名，以及 high-S/DER 70B/r=0/s=0/r≥n/s≥n 拒绝样例）；内核与服务端测试引用同一路径。与 G1 一起纳入 2.8。
 
 #### 2.11.4 G4 媒体下载 URL 签名
 

@@ -1,0 +1,63 @@
+{
+  "description": "Keel G3 account-delete fixed vectors. All binary fields are lowercase hex unless noted. Signing message = UTF8(\"keel/account/v1\") || 0x00 || canonical CBOR {act,pk,ch,nonce} (RFC 8949 4.2.1 key order). Signature = secp256k1 ECDSA over SHA-256, compact 64-byte r||s (big-endian), low-S, base64url without padding on the wire. Shared by kernel and server tests.",
+  "domain": "keel/account/v1",
+  "curve": "secp256k1",
+  "hash": "SHA-256",
+  "canonical_cbor": "map keys sorted by encoded key bytes; uint/bytes/text minimal heads",
+  "vectors": [
+    {
+      "name": "g3-delete-basic",
+      "inputs": {
+        "private_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+        "public_key_hex": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "challenge_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "nonce_hex": "000102030405060708090a0b0c0d0e0f",
+        "nonce_base64url": "AAECAwQFBgcICQoLDA0ODw"
+      },
+      "expected": {
+        "cbor_hex": "a46263685820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f62706b5821034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa636163746664656c657465656e6f6e636550000102030405060708090a0b0c0d0e0f",
+        "signing_bytes_hex": "6b65656c2f6163636f756e742f763100a46263685820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f62706b5821034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa636163746664656c657465656e6f6e636550000102030405060708090a0b0c0d0e0f",
+        "signature_hex": "72508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08ae73cb4305ee6a3e82d7794a56da1bf4282cbebf0e075ae369e32b7485e8a33f21",
+        "signature_base64url": "clCMR1zgCvxNX4vmMN07-Q50lzjEtrQ4PWyYZsX8CK5zy0MF7mo-gtd5SlbaG_QoLL6_Dgda42njK3SF6KM_IQ",
+        "prehash_sha256_hex": "d4a0f7eb2131548074430e325eb69ba4679864496620eff98817395242005d63",
+        "low_s": true
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "name": "high_s",
+      "signature_hex": "72508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08ae8c34bcfa1195c17d2886b5a925e40bd68df01dd8a7edbcd1dca6ea06e7930220",
+      "reason": "high-S signature must be rejected"
+    },
+    {
+      "name": "der_encoded_70b",
+      "signature_hex": "3044022072508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08ae022073cb4305ee6a3e82d7794a56da1bf4282cbebf0e075ae369e32b7485e8a33f21",
+      "reason": "DER-encoded signature must be rejected; compact 64-byte r||s required"
+    },
+    {
+      "name": "r_zero",
+      "signature_hex": "000000000000000000000000000000000000000000000000000000000000000073cb4305ee6a3e82d7794a56da1bf4282cbebf0e075ae369e32b7485e8a33f21",
+      "reason": "r = 0"
+    },
+    {
+      "name": "s_zero",
+      "signature_hex": "72508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08ae0000000000000000000000000000000000000000000000000000000000000000",
+      "reason": "s = 0"
+    },
+    {
+      "name": "r_ge_n",
+      "signature_hex": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036414173cb4305ee6a3e82d7794a56da1bf4282cbebf0e075ae369e32b7485e8a33f21",
+      "reason": "r >= curve order"
+    },
+    {
+      "name": "s_ge_n",
+      "signature_hex": "72508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08aefffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+      "reason": "s >= curve order"
+    }
+  ],
+  "rejections_meta": {
+    "der_signature_length": 70,
+    "curve_order_hex": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+  }
+}
