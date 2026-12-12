@@ -275,6 +275,14 @@ fn extension_for(mime: &str) -> &'static str {
     }
 }
 
+/// The download task no longer owns the temp file; a concurrent cache cleanup
+/// may delete it (the viewer re-downloads on next open).
+fn release_temp_handle(response: &MediaDownloadResponse) {
+    if let MediaPayload::Handle { handle } = &response.payload {
+        crate::cache::mark_temp_idle(Path::new(handle));
+    }
+}
+
 impl MessagingService {
     fn begin_task(&self, task_id: &str) -> Result<Arc<AtomicBool>, CommandError> {
         validate_id(task_id)?;
@@ -841,11 +849,13 @@ impl MessagingService {
         let cancelled = Self::task_cancelled(&flag);
         self.end_task(&request.task_id);
         match result {
-            Ok(_) if cancelled => {
+            Ok(response) if cancelled => {
+                release_temp_handle(&response);
                 self.emit_download(&request, MediaTaskPhase::Cancelled, 0, None, None);
                 Err(cancelled_error())
             }
             Ok(response) => {
+                release_temp_handle(&response);
                 let size = response.ciphertext_size;
                 self.emit_download(&request, MediaTaskPhase::Completed, size, Some(size), None);
                 Ok(response)
@@ -968,9 +978,9 @@ impl MessagingService {
             stored.ciphertext_sha256.clone().unwrap_or_default()
         };
 
+        let kind = parse_kind(&stored.kind).ok_or_else(internal_error)?;
         let handle = self.write_temp_media(&stored, &plaintext)?;
         let plaintext_size = plaintext.len() as u64;
-        let kind = parse_kind(&stored.kind).ok_or_else(internal_error)?;
         Ok(MediaDownloadResponse {
             task_id: request.task_id.clone(),
             media_id: request.media_id.clone(),
@@ -1029,6 +1039,11 @@ impl MessagingService {
         let path = self.media_temp_dir.join(file_name);
         fs::write(&path, plaintext).map_err(|_| internal_error())?;
         set_private_file(&path);
+        // The file becomes visible one instruction before it is registered.
+        // A concurrent cache clear landing inside that window can delete it;
+        // the viewer simply re-downloads, so the race is acceptable and no
+        // lock is taken across the write.
+        crate::cache::mark_temp_active(&path);
         if let Some(media_id) = &stored.media_id
             && let Some(previous) = self
                 .media_handles
@@ -1038,7 +1053,10 @@ impl MessagingService {
         {
             let _ = fs::remove_file(previous);
         }
-        path.to_str().map(str::to_owned).ok_or_else(internal_error)
+        path.to_str().map(str::to_owned).ok_or_else(|| {
+            crate::cache::mark_temp_idle(&path);
+            internal_error()
+        })
     }
 
     pub async fn media_ack(
