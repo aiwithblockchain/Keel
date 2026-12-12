@@ -1,0 +1,101 @@
+# 入站毒丸帧降级设计（2026-12-12）
+
+依据：`messaging-mvp-plan.md`「风险与待决·入站毒丸帧停流」；2026-12-11 S6 验收在 seq=17 遇到 kind=2 畸形信封（317B、无 `media_objects` 行），原始日志为 `reason=apply Internal`，apply 恒失败导致 supervisor 达 `MAX_FAILED_SESSIONS` 后停机。设计由 alice 出稿，主 PM 审批定案。
+
+## 原则
+
+只有「由帧字节决定、重放必复现、且不涉锁/DB/IO」的失败判**终态**；其余一律**暂时性**（宁可停流等待，不丢真消息）。终态处理＝同一事务落占位/隔离 + 推进游标 + ack + 保持连接继续，不 close、不按失败重试。未知但合法的帧（inner kind 未知）永远不是坏帧。
+
+## 1. 错误分类
+
+暂时性（不写行、不推进、不 ack）：
+
+- `VaultLocked` / `VaultUninitialized`
+- `DbError::Closed`、SQLite Busy/Locked、IO 抖动
+- 网络 gate 关闭（Stop）
+- ack 发送失败（Retry，重放去重）
+
+终态（占位/隔离 + 推进 + ack）：
+
+- base64 / `envelope::decode` 失败
+- frame id ≠ envelope id（`supervisor.rs` 现有校验）
+- from 地址非法（peer_key → InvalidInput）
+- to ≠ own
+- AEAD / 填充 / 头不匹配
+- 外层 kind=1/2 但 `parse_inner` 结构性失败
+- 媒体元数据非法（如 outer=2 但媒体引用不可恢复）
+- 特例：DB `UnsupportedSchema` / `Corrupt` → Stop（写不了行，不占位）
+
+实现：`apply_inbound` 返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor 只认内部枚举。
+
+## 2. 占位模型
+
+可归属（from 合法）：
+
+- `messages` 升 v5，加列 `inbound_placeholder TEXT`（`malformed` / `undecryptable` / `invalid_media`）
+- `status` 仍为 delivered；envelope 存原始字节；`unread = 0`
+- 不建/不改 relation（未认证元数据不得触发请求语义）
+
+不可归属（decode / id 失败、from 非法）：
+
+- 新表 `inbound_quarantine(id, server_seq, frame BLOB, reason, created_at)`
+- 不建会话行、不进 UI；日志记录 reason
+- 保留 7 天，登出时清空；设置页计数列为后续可选
+
+DTO：
+
+- `Message` 加可选 `undecodable?: boolean`（仅客户端 IPC、随包发布，不改 `CONTRACT_VERSION`；旧客户端忽略）
+- 不新增 kind 枚举值（旧客户端反序列化会失败）
+
+UI：
+
+- 渲染为系统行，不可点、不可复制、无重试、不计 unread
+- 文案 en `A message could not be displayed.` / zh-Hans「有一条消息无法显示。」（中性，不暗示版本问题）
+
+检查点：conversation `lastPreview`、请求页 `preview`、未读数必须跳过占位行。
+
+## 3. ack 与游标
+
+- 占位/隔离写入与 `sync_state = MAX(cursor, server_seq)` 同事务，提交成功后才 ack；写失败按暂时性重试，绝不先 ack
+- 重放按 id 幂等（changed=0 不重复事件、仍 ack）
+- 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`
+- `reset_inbound_cursor` 只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
+- 7 天回执自愈只涉出站，无交互
+- 既有缺口（同批单列）：`apply_inbound` 仅在 INSERT 成功时推进 `sync_state`，重复帧/控制帧消费后游标不落库，重启会重复 replay；另阶段修复
+
+## 4. 测试矩阵
+
+暂时性：
+
+- SQLite Busy → Retry，无行、游标不变、无 ack，随后成功正常应用
+- VaultLocked → Stop/Retry，不落占位
+
+终态：
+
+- decode 失败 → 隔离 + 推进 + ack + 重启无重复
+- AEAD 失败 → 占位、unread=0、relation 不变
+- outer=2 内层坏 → 占位
+- from 非法 → 隔离
+- id 不一致 → 隔离
+
+其它：
+
+- Unknown `t=99` 合法帧 → 正常 Unknown 行，非占位
+- 同一终态帧重放两次 → 1 行、每帧 ack、至多 1 事件
+- 游标重置后重放 → 不重复
+- 既有 228 条无回归；新增约 10–12 条
+
+## 5. 范围与估时
+
+- keel-session（`supervisor.rs`、`messages.rs`、`db.rs` v5 + `DbError::is_transient`、`sync.rs` 视需要）1.5–2 天
+- contracts（可选 `undecodable` + TS）0.25 天
+- UI（系统行 + 文案 + 测试，先 Android 验收再同步 iOS）0.5 天
+- 合计 2.5–3 天含评审
+
+## 6. 主 PM 定案（2026-12-12）
+
+1. 不可归属帧只进隔离表 + 日志，UI 不可见；保留 7 天、登出清空。
+2. 占位文案取中性版本（见上）。
+3. 「重复/控制帧推进游标」同批做，独立阶段、独立 commit、独立测试。
+4. 原始日志已确认 `reason=apply Internal`（seq=17），apply 分支；两条分支均覆盖。
+5. 代码对 4400 自动重连、契约 §9 写不自动重连，单列对齐项（总架构师 + iOS PM），不进本批。
