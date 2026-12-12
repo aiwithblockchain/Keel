@@ -51,9 +51,9 @@ function intervalLabel(value: CacheCleanupInterval, t: Strings): string {
 }
 
 /**
- * Settings → Storage & cache (S7 §7). Every command is optional on the
- * client until a shell wires it, so a missing bridge reads as an unreadable
- * measurement instead of throwing.
+ * Settings → Storage & cache (S7 §7). The cache commands work while the
+ * vault is locked; a runtime stats failure renders as an unreadable
+ * measurement instead of a fake zero.
  */
 export function StoragePage({
   core,
@@ -82,39 +82,29 @@ export function StoragePage({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const clearButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const canReadStats = typeof core.cacheStatsGet === "function";
-  const canClear = canReadStats && typeof core.cacheClear === "function";
-  const canWriteInterval = typeof core.settingsUpdate === "function";
-
   useEffect(() => {
     let alive = true;
     setStatsError(false);
-    if (typeof core.cacheStatsGet === "function") {
-      core
-        .cacheStatsGet()
-        .then((next) => {
-          if (alive) {
-            setStats(next);
-          }
-        })
-        .catch(() => {
-          if (alive) {
-            setStatsError(true);
-          }
-        });
-    } else {
-      setStatsError(true);
-    }
-    if (typeof core.settingsGet === "function") {
-      core
-        .settingsGet()
-        .then((settings) => {
-          if (alive) {
-            setCleanupInterval(settings.cacheCleanupInterval);
-          }
-        })
-        .catch(() => undefined);
-    }
+    core
+      .cacheStatsGet()
+      .then((next) => {
+        if (alive) {
+          setStats(next);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setStatsError(true);
+        }
+      });
+    core
+      .settingsGet()
+      .then((settings) => {
+        if (alive) {
+          setCleanupInterval(settings.cacheCleanupInterval);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -209,7 +199,7 @@ export function StoragePage({
   }, [confirming, clearing]);
 
   async function chooseInterval(next: CacheCleanupInterval) {
-    if (intervalBusy || !canWriteInterval || next === cleanupInterval) {
+    if (intervalBusy || next === cleanupInterval) {
       return;
     }
     const previous = cleanupInterval;
@@ -217,12 +207,10 @@ export function StoragePage({
     setIntervalBusy(true);
     setIntervalError("");
     try {
-      const updated = await core.settingsUpdate?.({
+      const updated = await core.settingsUpdate({
         patch: { cacheCleanupInterval: next },
       });
-      if (updated) {
-        setCleanupInterval(updated.cacheCleanupInterval);
-      }
+      setCleanupInterval(updated.cacheCleanupInterval);
     } catch {
       setCleanupInterval(previous);
       setIntervalError(t.settings.actionFailed);
@@ -238,12 +226,7 @@ export function StoragePage({
     setClearing(true);
     setClearError("");
     try {
-      const response: CacheClearResponse | undefined = await core.cacheClear?.(
-        {},
-      );
-      if (!response) {
-        throw new Error("cache_clear unavailable");
-      }
+      const response: CacheClearResponse = await core.cacheClear({});
       const outcome = clearOutcome(response);
       if (outcome.kind === "failed") {
         setClearError(t.settings.storage.failed);
@@ -262,10 +245,7 @@ export function StoragePage({
       });
       setConfirming(false);
       try {
-        const next = await core.cacheStatsGet?.();
-        if (next) {
-          setStats(next);
-        }
+        setStats(await core.cacheStatsGet());
       } catch {
         setStatsError(true);
       }
@@ -350,7 +330,7 @@ export function StoragePage({
               key={value}
               aria-checked={cleanupInterval === value}
               aria-label={intervalLabel(value, t)}
-              disabled={intervalBusy || !canWriteInterval}
+              disabled={intervalBusy}
               onClick={() => void chooseInterval(value)}
             >
               {intervalLabel(value, t)}
@@ -369,7 +349,7 @@ export function StoragePage({
         type="button"
         ref={clearButtonRef}
         aria-label={t.settings.storage.clear}
-        disabled={clearing || !canClear}
+        disabled={clearing}
         onClick={() => {
           setClearError("");
           setConfirming(true);

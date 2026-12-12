@@ -13,26 +13,26 @@ test("cache and settings work while the vault is locked", async () => {
   // locked. Cache stats/cleanup and the interval setting must still work.
   const core = createDevCoreClient();
   try {
-    const stats = await core.cacheStatsGet?.();
+    const stats = await core.cacheStatsGet();
     assert.ok(stats);
     assert.ok((stats?.totalBytes ?? 0) > 0);
 
-    const settings = await core.settingsGet?.();
+    const settings = await core.settingsGet();
     assert.equal(settings?.cacheCleanupInterval, "daily");
-    const updated = await core.settingsUpdate?.({
+    const updated = await core.settingsUpdate({
       patch: { cacheCleanupInterval: "monthly" },
     });
     assert.equal(updated?.cacheCleanupInterval, "monthly");
-    assert.equal(
-      (await core.settingsGet?.())?.cacheCleanupInterval,
-      "monthly",
-    );
+    assert.equal((await core.settingsGet()).cacheCleanupInterval, "monthly");
 
-    const cleared = await core.cacheClear?.({});
+    const cleared = await core.cacheClear({});
     assert.equal(cleared?.freedBytes, 1_835_008);
-    assert.equal((await core.cacheStatsGet?.())?.totalBytes, 0);
+    assert.equal((await core.cacheStatsGet()).totalBytes, 0);
     // User data is reported either way; clearing never touches it.
-    assert.equal((await core.cacheStatsGet?.())?.userData.databaseBytes, 8_388_608);
+    assert.equal(
+      (await core.cacheStatsGet()).userData.databaseBytes,
+      8_388_608,
+    );
   } finally {
     core.dispose();
   }
@@ -56,7 +56,7 @@ test("the clear entry and confirm button disable while clearing", () => {
   const source = storageSource();
   assert.match(
     source,
-    /ref=\{clearButtonRef\}[\s\S]{0,160}disabled=\{clearing \|\| !canClear\}/,
+    /ref=\{clearButtonRef\}[\s\S]{0,160}disabled=\{clearing\}/,
     "the clear entry must be disabled while clearing",
   );
   assert.match(source, /disabled=\{clearing\}/, "dialog buttons disable");

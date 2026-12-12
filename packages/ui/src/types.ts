@@ -127,13 +127,12 @@ export interface VaultCoreClient extends CoreClient {
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
 
   /**
-   * S7 cache stats and cleanup (settings → storage). Optional until a shell
-   * wires the commands (stage 3); the page treats a missing method as an
-   * unreadable measurement instead of crashing.
+   * S7 cache stats and cleanup (settings → storage). Every shell implements
+   * these; a runtime failure still renders as an unreadable measurement.
    */
-  cacheStatsGet?(): Promise<CacheStatsResponse>;
-  cacheClear?(request: CacheClearRequest): Promise<CacheClearResponse>;
+  cacheStatsGet(): Promise<CacheStatsResponse>;
+  cacheClear(request: CacheClearRequest): Promise<CacheClearResponse>;
   /** Minimal settings get/update (cache cleanup interval lives here). */
-  settingsGet?(): Promise<Settings>;
-  settingsUpdate?(request: SettingsUpdateRequest): Promise<Settings>;
+  settingsGet(): Promise<Settings>;
+  settingsUpdate(request: SettingsUpdateRequest): Promise<Settings>;
 }
