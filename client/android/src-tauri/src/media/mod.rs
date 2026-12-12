@@ -152,13 +152,36 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
     }
 }
 
-/// Deletes drafts and received display copies; lock/logout/exit only.
+/// Deletes drafts and received display copies; lock/exit/startup/fail-closed
+/// only.
 pub fn cleanup_all() -> Result<u32, CommandError> {
     #[cfg(target_os = "android")]
     {
         android::cleanup_all()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(test, not(target_os = "android")))]
+    {
+        test_recording::record(test_recording::CleanupKind::All);
+        Ok(0)
+    }
+    #[cfg(all(not(target_os = "android"), not(test)))]
+    {
+        stub::unsupported()
+    }
+}
+
+/// Deletes received display copies only; explicit logout keeps drafts.
+pub fn cleanup_received() -> Result<u32, CommandError> {
+    #[cfg(target_os = "android")]
+    {
+        android::cleanup_received()
+    }
+    #[cfg(all(test, not(target_os = "android")))]
+    {
+        test_recording::record(test_recording::CleanupKind::Received);
+        Ok(0)
+    }
+    #[cfg(all(not(target_os = "android"), not(test)))]
     {
         stub::unsupported()
     }
@@ -178,10 +201,15 @@ pub fn data_dir() -> Result<std::path::PathBuf, CommandError> {
     }
 }
 
-/// Best-effort cleanup for lock/logout/exit paths where an error has nowhere
-/// to go.
+/// Best-effort cleanup for lock/exit/fail-closed paths where an error has
+/// nowhere to go.
 pub fn cleanup_all_best_effort() {
     let _ = cleanup_all();
+}
+
+/// Best-effort received-only cleanup for the explicit logout path.
+pub fn cleanup_received_best_effort() {
+    let _ = cleanup_received();
 }
 
 /// Splits one `\u{1f}`-separated bridge reply.
@@ -337,5 +365,46 @@ mod tests {
     fn cleanup_counts_removed_files() {
         assert_eq!(parse_cleanup("OK\u{1f}3").unwrap(), 3);
         assert!(parse_cleanup("ERROR").is_err());
+    }
+}
+
+/// Test-only recorder: host builds cannot reach the Kotlin bridge, so the
+/// cleanup functions record their scope per calling thread instead. Lets the
+/// core tests pin which scope each session-end path requests.
+#[cfg(test)]
+pub(crate) mod test_recording {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CleanupKind {
+        All,
+        Received,
+    }
+
+    static CALLS: Mutex<Vec<(ThreadId, CleanupKind)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(kind: CleanupKind) {
+        CALLS
+            .lock()
+            .unwrap()
+            .push((std::thread::current().id(), kind));
+    }
+
+    /// Takes the calling thread's recorded calls, leaving other threads' alone
+    /// (cargo runs tests in parallel, and lock paths other tests trigger also
+    /// record here).
+    pub(crate) fn take_current_thread() -> Vec<CleanupKind> {
+        let id = std::thread::current().id();
+        let mut calls = CALLS.lock().unwrap();
+        let mut mine = Vec::new();
+        calls.retain(|(thread, kind)| {
+            let keep = *thread != id;
+            if !keep {
+                mine.push(*kind);
+            }
+            keep
+        });
+        mine
     }
 }

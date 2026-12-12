@@ -69,7 +69,8 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 const MEDIA_ROOT_DIR: &str = "media-tmp";
 const MEDIA_SHELL_DIR: &str = "shell";
 /// Decrypted receive-side files handed to the UI. The shell's draft cleanup
-/// (`media_cleanup_temp`) never touches this subtree; only lock/logout/exit do.
+/// (`media_cleanup_temp`) never touches this subtree; only lock/exit/startup/
+/// fail-closed do.
 const MEDIA_RECEIVED_DIR: &str = "received";
 
 /// Deterministic receive-cache name: repeated views of one object overwrite
@@ -284,7 +285,7 @@ impl EventSink for TauriEventSink {
         // Every hard lock (manual, timeout, duress, background) funnels through
         // here; unfinished drafts and received display copies must not outlive
         // the unlocked state.
-        crate::media::cleanup_all_best_effort();
+        cleanup_on_lock();
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
@@ -464,6 +465,17 @@ fn finish_session_logout(
     }
 }
 
+/// Explicit logout keeps drafts — they belong to the next session — and clears
+/// only received display copies (cache-cleanup design §6.2).
+fn cleanup_after_logout() {
+    crate::media::cleanup_received_best_effort();
+}
+
+/// Lock/exit still clear drafts together with received copies.
+fn cleanup_on_lock() {
+    crate::media::cleanup_all_best_effort();
+}
+
 impl CoreState {
     pub fn new(platform: Arc<AndroidPlatform>) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new(platform.clone()));
@@ -579,8 +591,9 @@ impl CoreState {
             .and_then(|result| result);
         let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
         if result.is_ok() {
-            // Signing out ends the unlocked session just like a lock does.
-            crate::media::cleanup_all_best_effort();
+            // Signing out ends the unlocked session; drafts stay for the next
+            // session, only received display copies go.
+            cleanup_after_logout();
         }
         result
     }
@@ -1995,6 +2008,35 @@ mod tests {
         .expect("logout");
         assert!(done.logged_out);
         assert_eq!(stops, 1, "a successful logout stops it once");
+    }
+
+    #[test]
+    fn logout_clears_only_received_media() {
+        use crate::media::test_recording::{take_current_thread, CleanupKind};
+        // Drain anything an earlier test on this thread left behind.
+        let _ = take_current_thread();
+
+        cleanup_after_logout();
+
+        assert_eq!(
+            take_current_thread(),
+            vec![CleanupKind::Received],
+            "logout must keep drafts and clear only received copies"
+        );
+    }
+
+    #[test]
+    fn lock_clears_drafts_and_received_media() {
+        use crate::media::test_recording::{take_current_thread, CleanupKind};
+        let _ = take_current_thread();
+
+        cleanup_on_lock();
+
+        assert_eq!(
+            take_current_thread(),
+            vec![CleanupKind::All],
+            "lock must still wipe drafts and received copies"
+        );
     }
 
     #[test]

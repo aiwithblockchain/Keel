@@ -640,13 +640,23 @@ object KeelMedia {
         return join("OK", removeFiles(tempDir(context)).toString())
     }
 
-    /** Lock/logout/exit: drafts plus received display copies. */
+    /** Lock/exit/startup/fail-closed: drafts plus received display copies. */
     @JvmStatic
     fun mediaCleanupAll(context: Context): String {
         mediaRecordCancel()
         val removed =
             removeFiles(tempDir(context)) + removeFiles(receivedDir(context))
         return join("OK", removed.toString())
+    }
+
+    /**
+     * Explicit logout: received display copies only. Drafts belong to the
+     * next session and are cleared only by lock/exit/startup.
+     */
+    @JvmStatic
+    fun mediaCleanupReceived(context: Context): String {
+        mediaRecordCancel()
+        return join("OK", removeFiles(receivedDir(context)).toString())
     }
 
     private fun removeFiles(dir: File): Int {

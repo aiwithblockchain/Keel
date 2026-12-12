@@ -134,10 +134,20 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
     parse_cleanup(&raw)
 }
 
-/// Drafts plus received display copies; lock/logout/exit only.
+/// Drafts plus received display copies; lock/exit/startup/fail-closed only.
 pub fn cleanup_all() -> Result<u32, CommandError> {
     let raw = call_string(
         "mediaCleanupAll",
+        "(Landroid/content/Context;)Ljava/lang/String;",
+        None,
+    )?;
+    parse_cleanup(&raw)
+}
+
+/// Received display copies only; explicit logout keeps drafts.
+pub fn cleanup_received() -> Result<u32, CommandError> {
+    let raw = call_string(
+        "mediaCleanupReceived",
         "(Landroid/content/Context;)Ljava/lang/String;",
         None,
     )?;

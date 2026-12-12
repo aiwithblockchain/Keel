@@ -512,6 +512,11 @@ if awk '/fun mediaCleanup\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedDir'; 
 fi
 awk '/fun mediaCleanupAll\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedDir(context)' \
   || fail "mediaCleanupAll must clear received/ (lock/logout/exit)"
+awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedDir(context)' \
+  || fail "mediaCleanupReceived must clear received/ (explicit logout)"
+if awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'tempDir'; then
+  fail "mediaCleanupReceived must never touch drafts/"
+fi
 grep -Fq 'startsWith("received-")' "$KEEL_MEDIA" \
   || fail "cleanupStale must sweep legacy received-* files at the shell root"
 grep -Fq 'File(context.filesDir, "camera-staging")' "$KEEL_MEDIA" \
