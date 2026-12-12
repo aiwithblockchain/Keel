@@ -1,5 +1,6 @@
 import {
   CONTRACT_VERSION,
+  REPORT_CATEGORIES,
   UI_EVENTS,
   type BlockedAddress,
   type BlockListResponse,
@@ -33,6 +34,8 @@ import {
   type RequestListResponse,
   type RequestRejectRequest,
   type RequestRejectResponse,
+  type ReportSubmitRequest,
+  type ReportSubmitResponse,
   type SessionLogoutResponse,
   type SessionStatus,
   type Settings,
@@ -787,6 +790,37 @@ export function createDevCoreClient(): DevCoreClient {
         conversations.some((conversation) => conversation.address === address) ||
         requests.some((request) => request.peer === address);
       return { address, exists, suites: exists ? [1] : [] };
+    },
+
+    async reportSubmit(
+      request: ReportSubmitRequest,
+    ): Promise<ReportSubmitResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      // Dev-only fault injection, mirroring __keelTestFailSend.
+      const shouldFail =
+        typeof window !== "undefined" &&
+        (window as unknown as { __keelTestFailReport?: boolean })
+          .__keelTestFailReport;
+      if (shouldFail) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      if (!REPORT_CATEGORIES.includes(request.category)) {
+        throw invalidInput();
+      }
+      if ("peer" in request.target) {
+        const peer = request.target.peer.trim().toLowerCase();
+        if (!/^kl1[a-z0-9]{10,}$/.test(peer)) {
+          throw invalidInput();
+        }
+      } else if (request.target.messageId.trim() === "") {
+        throw invalidInput();
+      }
+      return {
+        reportId: `dev-report-${devNextId++}`,
+        receivedAt: Date.now(),
+      };
     },
 
     async blockList(): Promise<BlockListResponse> {

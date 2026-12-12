@@ -28,6 +28,8 @@ import type {
   RequestListResponse,
   RequestRejectRequest,
   RequestRejectResponse,
+  ReportSubmitRequest,
+  ReportSubmitResponse,
   SessionLogoutResponse,
   SessionStatus,
   Settings,
@@ -119,6 +121,9 @@ export interface VaultCoreClient extends CoreClient {
   blockList(): Promise<BlockListResponse>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockAdd?(request: BlockRequest): Promise<BlockedAddress>;
+
+  /** Address-level report (Apple 1.2); the kernel assembles evidence. */
+  reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

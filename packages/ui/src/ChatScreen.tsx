@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 
@@ -13,6 +14,7 @@ import {
   type MessageAttachment,
   type MessageStatus,
   type Relation,
+  type ReportTarget,
 } from "@keel/contracts";
 
 import {
@@ -26,6 +28,7 @@ import {
   composerLocked,
   formatMessageTime,
   displayAddress,
+  isMessageMenuKey,
   mergeMessages,
   mergeOlderMessages,
   messageBodyKind,
@@ -33,6 +36,7 @@ import {
   outgoingRequestExpired,
   shortAddress,
 } from "./chats.ts";
+import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
@@ -56,12 +60,18 @@ import {
   type MediaSource,
 } from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { ReportSheet } from "./ReportSheet.tsx";
+import { reportEvidenceAvailable } from "./reportText.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
 const MESSAGE_PAGE_SIZE = 50;
 /** Thumbnail downloads in flight at once; the rest wait in order. */
 const MAX_PARALLEL_DOWNLOADS = 2;
+/** Hold before a message opens its Copy/Report menu. */
+const MESSAGE_LONG_PRESS_MS = 450;
+/** Moving further than this cancels the pending long press (scroll/pan). */
+const PRESS_MOVE_CANCEL_PX = 10;
 
 type LocalBubble =
   | ({ id: string; kind: "image" } & LocalImageBubble)
@@ -149,6 +159,16 @@ export function ChatScreen({
   const [sendProgress, setSendProgress] = useState<number | null>(null);
   const [membersOnly, setMembersOnly] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [messageMenu, setMessageMenu] = useState<Message | null>(null);
+  const [headerMenu, setHeaderMenu] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
+  const messageDialogRef = useRef<HTMLDivElement | null>(null);
+  const headerDialogRef = useRef<HTMLDivElement | null>(null);
+  const messageReturnRef = useRef<HTMLElement | null>(null);
+  const headerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const reportReturnRef = useRef<HTMLElement | null>(null);
+  const [copyError, setCopyError] = useState("");
   const [downloads, setDownloads] = useState<
     Record<string, MediaDownloadState>
   >({});
@@ -173,6 +193,16 @@ export function ChatScreen({
   const recordLimitSent = useRef(false);
   const viewerRef = useRef(viewer);
   const attachMenuRef = useRef(attachMenu);
+  const messageMenuRef = useRef(messageMenu);
+  const headerMenuRef = useRef(headerMenu);
+  const reportTargetRef = useRef(reportTarget);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressOrigin = useRef<{ x: number; y: number } | null>(null);
+  const openedMenuAt = useRef(0);
+
+  // Escape, initial focus and Tab trapping for both chat menus.
+  useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
+  useDialogFocus(headerMenu, headerDialogRef, closeHeaderMenu);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -181,6 +211,18 @@ export function ChatScreen({
   useEffect(() => {
     attachMenuRef.current = attachMenu;
   }, [attachMenu]);
+
+  useEffect(() => {
+    messageMenuRef.current = messageMenu;
+  }, [messageMenu]);
+
+  useEffect(() => {
+    headerMenuRef.current = headerMenu;
+  }, [headerMenu]);
+
+  useEffect(() => {
+    reportTargetRef.current = reportTarget;
+  }, [reportTarget]);
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -376,8 +418,18 @@ export function ChatScreen({
   }
 
   /** Downloads one media object; at most two run at once, the rest queue. */
-  function startDownload(mediaId: string, mode: DownloadMode = "ack") {
-    if (!media || startedDownloads.current.has(mediaId)) {
+  function startDownload(
+    mediaId: string,
+    mode: DownloadMode = "ack",
+    auto = false,
+  ) {
+    // Only a click right after the menu opened is suppressed; automatic
+    // thumbnail loads still run, so visible media never waits out the window.
+    if (
+      !media ||
+      startedDownloads.current.has(mediaId) ||
+      (pressSuppressed() && !auto)
+    ) {
       return;
     }
     startedDownloads.current.add(mediaId);
@@ -466,12 +518,105 @@ export function ChatScreen({
     startDownload(mediaId);
   }
 
+  function pressSuppressed(): boolean {
+    return Date.now() - openedMenuAt.current < 400;
+  }
+
+  function cancelPress() {
+    if (pressTimer.current !== null) {
+      clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+    pressOrigin.current = null;
+  }
+
+  function openMessageMenu(
+    message: Message,
+    trigger?: HTMLElement | null,
+  ) {
+    cancelPress();
+    openedMenuAt.current = Date.now();
+    const active = document.activeElement;
+    messageReturnRef.current =
+      trigger ?? (active instanceof HTMLElement ? active : null);
+    setCopyError("");
+    setMessageMenu(message);
+  }
+
+  function closeMessageMenu() {
+    setMessageMenu(null);
+    setCopyError("");
+    messageReturnRef.current?.focus();
+  }
+
+  function closeHeaderMenu() {
+    setHeaderMenu(false);
+    headerButtonRef.current?.focus();
+  }
+
+  function closeReport() {
+    setReportTarget(null);
+    setReportAllowEvidence(false);
+    reportReturnRef.current?.focus();
+  }
+
+  // Long press (touch/pen) or right click opens Copy/Report; moving past the
+  // threshold or lifting early cancels, so scrolling never opens the menu.
+  function startMessagePress(
+    message: Message,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return;
+    }
+    cancelPress();
+    pressOrigin.current = { x: event.clientX, y: event.clientY };
+    const trigger = event.currentTarget;
+    pressTimer.current = setTimeout(() => {
+      pressTimer.current = null;
+      openMessageMenu(message, trigger);
+    }, MESSAGE_LONG_PRESS_MS);
+  }
+
+  function moveMessagePress(event: ReactPointerEvent<HTMLDivElement>) {
+    const origin = pressOrigin.current;
+    if (origin === null) {
+      return;
+    }
+    if (
+      Math.abs(event.clientX - origin.x) > PRESS_MOVE_CANCEL_PX ||
+      Math.abs(event.clientY - origin.y) > PRESS_MOVE_CANCEL_PX
+    ) {
+      cancelPress();
+    }
+  }
+
+  async function copyMessage(message: Message) {
+    const text = message.text ?? "";
+    try {
+      const clipboard =
+        typeof navigator === "undefined" ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await clipboard.writeText(text);
+      closeMessageMenu();
+    } catch {
+      setCopyError(t.report.copyFailed);
+    }
+  }
+
   /** Opens the full-screen viewer, fetching the original when needed. */
   function openImage(
     attachment: MessageAttachment,
     previewUrl: string,
     mode: DownloadMode,
   ) {
+    // A long press opens the menu; the following click must not also open the
+    // viewer underneath it.
+    if (pressSuppressed()) {
+      return;
+    }
     const downloaded = downloads[attachment.mediaId];
     setViewer({
       mediaId: attachment.mediaId,
@@ -547,7 +692,7 @@ export function ChatScreen({
       if (!attachment || attachment.kind !== "image") {
         continue;
       }
-      startDownload(attachment.previewMediaId ?? attachment.mediaId);
+      startDownload(attachment.previewMediaId ?? attachment.mediaId, "ack", true);
     }
     // startDownload reads the in-flight set; messages/phase drive the scan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -574,6 +719,18 @@ export function ChatScreen({
     () =>
       platform.subscribeBackButton(() => {
         // Overlays close first; the chat only leaves after them.
+        if (reportTargetRef.current) {
+          closeReport();
+          return true;
+        }
+        if (messageMenuRef.current) {
+          closeMessageMenu();
+          return true;
+        }
+        if (headerMenuRef.current) {
+          closeHeaderMenu();
+          return true;
+        }
         if (viewerRef.current) {
           setViewer(null);
           return true;
@@ -1023,6 +1180,17 @@ export function ChatScreen({
             <h1>{shortAddress(address)}</h1>
             <div className="chat-address mono">{displayAddress(address)}</div>
           </div>
+          <button
+            ref={headerButtonRef}
+            className="icon-btn"
+            type="button"
+            aria-label={t.report.headerMenuTitle}
+            aria-haspopup="dialog"
+            aria-expanded={headerMenu}
+            onClick={() => setHeaderMenu(true)}
+          >
+            ⋯
+          </button>
         </div>
 
         {notice === "pending" ? (
@@ -1207,13 +1375,35 @@ export function ChatScreen({
                 <div
                   className={`msg ${mine ? "me" : "them"}`}
                   key={message.id}
+                  tabIndex={0}
+                  aria-haspopup="dialog"
+                  aria-expanded={messageMenu?.id === message.id}
+                  onKeyDown={(event) => {
+                    // Enter stays free for the media viewer; the menu has its
+                    // own keys.
+                    if (isMessageMenuKey(event)) {
+                      event.preventDefault();
+                      openMessageMenu(message, event.currentTarget);
+                    }
+                  }}
+                  onPointerDown={(event) =>
+                    startMessagePress(message, event)
+                  }
+                  onPointerMove={moveMessagePress}
+                  onPointerUp={cancelPress}
+                  onPointerCancel={cancelPress}
+                  onPointerLeave={cancelPress}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    openMessageMenu(message, event.currentTarget);
+                  }}
                 >
                   <div className="body">
                     {attachment ? (
                       attachment.kind === "image" ? (
                         mine ? (
                           <VisibleMedia
-                            onVisible={() => startDownload(previewId, "view")}
+                            onVisible={() => startDownload(previewId, "view", true)}
                           >
                             <IncomingImage
                               state={viewWithLocalCopy(
@@ -1228,7 +1418,7 @@ export function ChatScreen({
                                 setStaleSeeds((current) =>
                                   new Set(current).add(message.id),
                                 );
-                                startDownload(previewId, "view");
+                                startDownload(previewId, "view", true);
                               }}
                               onOpen={(url) => openImage(attachment, url, "view")}
                             />
@@ -1244,7 +1434,7 @@ export function ChatScreen({
                         )
                       ) : mine ? (
                         <VisibleMedia
-                          onVisible={() => startDownload(attachment.mediaId, "view")}
+                          onVisible={() => startDownload(attachment.mediaId, "view", true)}
                         >
                           <IncomingVoice
                             attachment={attachment}
@@ -1260,7 +1450,7 @@ export function ChatScreen({
                               setStaleSeeds((current) =>
                                 new Set(current).add(message.id),
                               );
-                              startDownload(attachment.mediaId, "view");
+                              startDownload(attachment.mediaId, "view", true);
                             }}
                           />
                         </VisibleMedia>
@@ -1610,6 +1800,122 @@ export function ChatScreen({
             );
           })()
         : null}
+      {messageMenu ? (
+        <div
+          ref={messageDialogRef}
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.report.messageMenuTitle}
+        >
+          <div className="sheet report-menu">
+            <div className="sheet-head">
+              <h2>{t.report.messageMenuTitle}</h2>
+              <button
+                className="icon-btn"
+                type="button"
+                aria-label={t.report.close}
+                onClick={closeMessageMenu}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="report-menu-actions">
+              <button
+                className="secondary"
+                type="button"
+                disabled={!(messageMenu.text ?? "").trim()}
+                onClick={() => void copyMessage(messageMenu)}
+              >
+                {t.report.copy}
+              </button>
+              {messageMenu.direction === "in" ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => {
+                    const target: ReportTarget = { messageId: messageMenu.id };
+                    const evidence = reportEvidenceAvailable(messageMenu);
+                    reportReturnRef.current = messageReturnRef.current;
+                    setMessageMenu(null);
+                    setCopyError("");
+                    setReportAllowEvidence(evidence);
+                    setReportTarget(target);
+                  }}
+                >
+                  {t.report.report}
+                </button>
+              ) : null}
+              <button
+                className="ghost"
+                type="button"
+                onClick={closeMessageMenu}
+              >
+                {t.report.cancel}
+              </button>
+            </div>
+            {copyError ? (
+              <p className="lock-error" role="alert">
+                {copyError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {headerMenu ? (
+        <div
+          ref={headerDialogRef}
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.report.headerMenuTitle}
+        >
+          <div className="sheet report-menu">
+            <div className="sheet-head">
+              <h2>{t.report.headerMenuTitle}</h2>
+              <button
+                className="icon-btn"
+                type="button"
+                aria-label={t.report.close}
+                onClick={closeHeaderMenu}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="report-menu-actions">
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => {
+                  reportReturnRef.current = headerButtonRef.current;
+                  setHeaderMenu(false);
+                  setReportTarget({ peer: address });
+                }}
+              >
+                {t.report.report}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                onClick={closeHeaderMenu}
+              >
+                {t.report.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {reportTarget ? (
+        <ReportSheet
+          core={core}
+          t={t}
+          locale={locale}
+          address={address}
+          target={reportTarget}
+          allowEvidence={reportAllowEvidence}
+          onClose={closeReport}
+        />
+      ) : null}
     </div>
   );
 }

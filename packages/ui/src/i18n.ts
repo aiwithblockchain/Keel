@@ -283,6 +283,32 @@ export interface Strings {
     errorRef: (code: string) => string;
   };
 
+  report: {
+    title: string;
+    close: string;
+    cancel: string;
+    lede: string;
+    evidenceLabel: string;
+    submitting: string;
+    categories: Record<
+      "spam" | "harassment" | "csam" | "other",
+      string
+    >;
+    receiptTitle: string;
+    receiptId: (id: string) => string;
+    receiptTime: (time: string) => string;
+    receiptNote: string;
+    errorNetwork: string;
+    errorInvalid: string;
+    errorGeneric: string;
+    retryHint: string;
+    messageMenuTitle: string;
+    headerMenuTitle: string;
+    copy: string;
+    report: string;
+    copyFailed: string;
+  };
+
   settings: {
     title: string;
     address: {
@@ -661,6 +687,34 @@ const en: Strings = {
     errorNetwork: "Network error. Nothing was changed.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
+  },
+  report: {
+    title: "Report",
+    close: "Close",
+    cancel: "Cancel",
+    lede:
+      "Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.",
+    evidenceLabel: "Attach this message as evidence",
+    submitting: "Sending report…",
+    categories: {
+      spam: "Spam",
+      harassment: "Harassment",
+      csam: "Child sexual abuse material",
+      other: "Something else",
+    },
+    receiptTitle: "Report received",
+    receiptId: (id) => `Report ${id}`,
+    receiptTime: (time) => `Received ${time}`,
+    receiptNote: "We won’t promise an outcome, but every report is reviewed.",
+    errorNetwork: "Network error. The report wasn’t sent.",
+    errorInvalid: "That report couldn’t be sent as requested.",
+    errorGeneric: "The report didn’t go through.",
+    retryHint: "Choose a category to try again.",
+    messageMenuTitle: "Message",
+    headerMenuTitle: "Conversation",
+    copy: "Copy",
+    report: "Report",
+    copyFailed: "Couldn’t copy this message.",
   },
   settings: {
     title: "Settings",
@@ -1042,6 +1096,34 @@ const zhHans: Strings = {
     errorNetwork: "网络错误，未做任何更改。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
+  },
+  report: {
+    title: "举报",
+    close: "关闭",
+    cancel: "取消",
+    lede:
+      "Keel 读不到你的消息。举报作用于这个地址；附上消息只是为处理团队提供证据。",
+    evidenceLabel: "附上这条消息作为证据",
+    submitting: "正在提交举报…",
+    categories: {
+      spam: "垃圾信息",
+      harassment: "骚扰",
+      csam: "儿童性虐待内容",
+      other: "其他问题",
+    },
+    receiptTitle: "举报已收到",
+    receiptId: (id) => `举报编号 ${id}`,
+    receiptTime: (time) => `受理时间 ${time}`,
+    receiptNote: "不承诺处理结果，但每条举报都会有人查看。",
+    errorNetwork: "网络错误，举报未发出。",
+    errorInvalid: "该举报无法按所选方式提交。",
+    errorGeneric: "举报提交失败。",
+    retryHint: "重新选择分类即可重试。",
+    messageMenuTitle: "消息",
+    headerMenuTitle: "会话",
+    copy: "复制",
+    report: "举报",
+    copyFailed: "复制这条消息失败。",
   },
   settings: {
     title: "设置",

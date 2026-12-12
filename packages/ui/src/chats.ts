@@ -30,6 +30,16 @@ export function unreadLabel(count: number): string {
 }
 
 /**
+ * Keyboard equivalent of the message context menu: the dedicated Context Menu
+ * key, or Shift+F10. Enter is left alone for the media viewer.
+ */
+export function isMessageMenuKey(
+  event: Pick<KeyboardEvent, "key" | "shiftKey">,
+): boolean {
+  return event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+}
+
+/**
  * Main-list second line under the encrypted-chat rule: an unread row shows
  * the fixed "New message" label, a read row shows nothing at all. Message
  * content and snippets never reach the list.

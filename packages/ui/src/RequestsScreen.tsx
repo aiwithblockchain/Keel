@@ -10,6 +10,7 @@ import {
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { ReportSheet } from "./ReportSheet.tsx";
 import { isPossibleSpam } from "./spamFilter.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -43,6 +44,8 @@ export function RequestsScreen({
   const [errorCode, setErrorCode] = useState("");
   const [busy, setBusy] = useState<Busy>(null);
   const [confirmPeer, setConfirmPeer] = useState<string | null>(null);
+  const [reportPeer, setReportPeer] = useState<string | null>(null);
+  const reportReturnRef = useRef<HTMLButtonElement | null>(null);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState("");
 
@@ -132,9 +135,25 @@ export function RequestsScreen({
   useEffect(() => {
     confirmRef.current = confirmPeer;
   }, [confirmPeer]);
+  const reportRef = useRef<string | null>(null);
+  useEffect(() => {
+    reportRef.current = reportPeer;
+  }, [reportPeer]);
+
+  // Closing by close button, Escape or system back all return focus to the
+  // Report button that opened the sheet.
+  function closeReport() {
+    setReportPeer(null);
+    reportReturnRef.current?.focus();
+  }
+
   useEffect(
     () =>
       platform.subscribeBackButton(() => {
+        if (reportRef.current !== null) {
+          closeReport();
+          return true;
+        }
         if (confirmRef.current !== null) {
           setConfirmPeer(null);
           setActionError("");
@@ -326,6 +345,18 @@ export function RequestsScreen({
                           {t.requests.show}
                         </button>
                         <button
+                          className="secondary"
+                          type="button"
+                          disabled={disabled}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            reportReturnRef.current = event.currentTarget;
+                            setReportPeer(request.peer);
+                          }}
+                        >
+                          {t.report.report}
+                        </button>
+                        <button
                           className="primary"
                           type="button"
                           disabled={disabled}
@@ -343,6 +374,18 @@ export function RequestsScreen({
                           onClick={() => void accept(request)}
                         >
                           {accepting ? t.requests.acceptBusy : t.requests.accept}
+                        </button>
+                        <button
+                          className="secondary"
+                          type="button"
+                          disabled={disabled}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            reportReturnRef.current = event.currentTarget;
+                            setReportPeer(request.peer);
+                          }}
+                        >
+                          {t.report.report}
                         </button>
                         <button
                           className="secondary"
@@ -400,6 +443,16 @@ export function RequestsScreen({
             </div>
           </div>
         </div>
+      ) : null}
+      {reportPeer !== null ? (
+        <ReportSheet
+          core={core}
+          t={t}
+          locale={locale}
+          address={reportPeer}
+          target={{ peer: reportPeer }}
+          onClose={closeReport}
+        />
       ) : null}
     </div>
   );
