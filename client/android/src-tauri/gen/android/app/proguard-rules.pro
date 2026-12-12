@@ -24,6 +24,18 @@
 # must not rename or strip it in release builds.
 -keep class com.huaxia.keel.KeelPlatform { *; }
 
+# Rust reaches these classes by name through JNI (call_static_method), which
+# R8 cannot see; WorkManager also instantiates the worker reflectively from
+# the persisted class name.
+-keep class com.huaxia.keel.KeelCache { public static *; }
+-keep class com.huaxia.keel.KeelCacheWorker { *; }
+-keep class com.huaxia.keel.KeelMedia { *; }
+
 # The rustls-platform-verifier JVM component is only called from Rust through
 # JNI, so R8 sees it as dead code. Upstream asks for this same keep rule.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# WorkManager's generated Room database (WorkDatabase_Impl) is instantiated
+# reflectively by Room; release R8 stripped its no-arg constructor and startup
+# crashed with NoSuchMethodException.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }

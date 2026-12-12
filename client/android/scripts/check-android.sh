@@ -1024,6 +1024,106 @@ print("OK: cache scheduling wiring (worker, JNI, REPLACE, pinned WorkManager)")
 PY
 ok "cache scheduling wiring"
 
+# Release R8 keeps: Room instantiates the generated WorkDatabase_Impl
+# reflectively, and Rust reaches the shell classes by name through JNI, which
+# R8 cannot see; both were stripped once and crashed release builds.
+PROGUARD="$APP/proguard-rules.pro"
+[[ -f "$PROGUARD" ]] || fail "missing $PROGUARD"
+grep -Eq '^-keep class \* extends androidx\.room\.RoomDatabase \{ <init>\(\); \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep RoomDatabase subclass constructors"
+grep -Eq '^-keep class com\.huaxia\.keel\.KeelCache \{ public static \*; \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep KeelCache.schedule for the JNI caller"
+grep -Eq '^-keep class com\.huaxia\.keel\.KeelCacheWorker \{ \*; \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep KeelCacheWorker for WorkManager and JNI"
+grep -Eq '^-keep class com\.huaxia\.keel\.KeelMedia \{ \*; \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep KeelMedia for the JNI caller"
+grep -Eq '^-keep class com\.huaxia\.keel\.KeelPlatform \{ \*; \}[[:space:]]*$' \
+  "$PROGUARD" \
+  || fail "proguard-rules.pro must keep KeelPlatform for the JNI bridge"
+# Tauri's generated rules keep every native method in the app package; they
+# only take effect because the release variant loads **/*.pro recursively.
+WRY_PRO="$APP/src/main/java/com/huaxia/keel/generated/proguard-wry.pro"
+[[ -f "$WRY_PRO" ]] || fail "missing $WRY_PRO"
+grep -Eq '^-keep class com\.huaxia\.keel\.\* \{' "$WRY_PRO" \
+  || fail "generated proguard-wry.pro no longer keeps com.huaxia.keel.* natives"
+ok "release keeps Room-generated database and JNI target classes"
+
+if [[ "$STATIC" -eq 0 ]]; then
+  RELEASE_APK="$(python3 -I - "$APP/build/outputs/apk/universal/release" <<'PY'
+import os
+import sys
+
+if os.path.isdir(sys.argv[1]):
+    names = sorted(os.listdir(sys.argv[1]))
+    apks = [
+        n
+        for n in names
+        if n.startswith("app-universal-release") and n.endswith(".apk")
+    ]
+    signed = os.path.join(sys.argv[1], "app-universal-release.apk")
+    if "app-universal-release.apk" in apks:
+        print(signed)
+    elif apks:
+        print(os.path.join(sys.argv[1], apks[0]))
+PY
+)"
+  DEXDUMP_BIN="$(ls "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/*/dexdump 2>/dev/null | tail -1 || true)"
+  if [[ -z "$RELEASE_APK" ]]; then
+    ok "release APK absent; dex keep checks skipped"
+  elif [[ -z "$DEXDUMP_BIN" ]]; then
+    ok "dexdump unavailable; dex keep checks skipped"
+  else
+    DEX_TMP="$(mktemp -d)"
+    unzip -o -q "$RELEASE_APK" 'classes*.dex' -d "$DEX_TMP"
+    dex_has_method() {
+      local descriptor="$1" method="$2" signature="${3:-}" dex
+      for dex in "$DEX_TMP"/classes*.dex; do
+        "$DEXDUMP_BIN" -d "$dex" > "$DEX_TMP/dump.txt" 2>/dev/null || true
+        if awk -v cls="$descriptor" -v meth="$method" -v sig="$signature" '
+          index($0, "Class descriptor  : \x27" cls "\x27") { inclass = 1; next }
+          /^  Class descriptor/ { inclass = 0 }
+          inclass && index($0, "name          : \x27" meth "\x27") {
+            if (sig == "") found = 1; else pending = 1
+            next
+          }
+          inclass && /type          : / {
+            if (pending) {
+              if (index($0, "\x27" sig "\x27")) found = 1
+              pending = 0
+            }
+            next
+          }
+          inclass && /name          : / { pending = 0 }
+          END { exit !found }
+        ' "$DEX_TMP/dump.txt"; then
+          return 0
+        fi
+      done
+      return 1
+    }
+    dex_has_method 'Landroidx/work/impl/WorkDatabase_Impl;' '<init>' '()V' \
+      || fail "release dex is missing the no-arg WorkDatabase_Impl.<init>; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/KeelCache;' 'schedule' \
+      || fail "release dex is missing KeelCache.schedule; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/KeelCacheWorker;' 'nativeRunKernelCleanup' \
+      || fail "release dex is missing KeelCacheWorker.nativeRunKernelCleanup; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/KeelMedia;' 'mediaPickImage' \
+      || fail "release dex is missing KeelMedia.mediaPickImage; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/KeelMedia;' 'mediaRecordStart' \
+      || fail "release dex is missing KeelMedia.mediaRecordStart; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/KeelPlatform;' 'nativeComplete' \
+      || fail "release dex is missing KeelPlatform.nativeComplete; R8 stripped it"
+    dex_has_method 'Lcom/huaxia/keel/Rust;' 'ipc' \
+      || fail "release dex is missing Rust.ipc; the generated wry keep rules are not applied"
+    rm -rf "$DEX_TMP"
+    ok "release dex keeps WorkDatabase_Impl.<init>, KeelCache.schedule, KeelCacheWorker native, KeelMedia and Rust/KeelPlatform JNI entries"
+  fi
+fi
+
 if [[ "$STATIC" -eq 1 ]]; then
   ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"
   exit 0
