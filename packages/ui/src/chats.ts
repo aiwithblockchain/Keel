@@ -1,4 +1,9 @@
-import type { ConversationSummary, Message, Relation } from "@keel/contracts";
+import {
+  isKnownMessageKind,
+  type ConversationSummary,
+  type Message,
+  type Relation,
+} from "@keel/contracts";
 
 /** Brand-facing display form of a chat address (`keel1…` → `KL1…`). */
 export function displayAddress(address: string): string {
@@ -45,6 +50,25 @@ export function isRequestExpired(
     conversation.relation === "requested" &&
     conversation.lastMessageStatus === "expired"
   );
+}
+
+export type MessageBodyKind = "unknown" | "attachment" | "text" | "empty";
+
+/**
+ * What a chat row should render. Unknown kinds win even when the row carries
+ * text or attachments: a row from a newer client is an upgrade notice, never
+ * content. A missing kind means `"text"` (rows stored by an older core).
+ */
+export function messageBodyKind(
+  message: Pick<Message, "kind" | "text" | "attachments">,
+): MessageBodyKind {
+  if (!isKnownMessageKind(message.kind ?? "text")) {
+    return "unknown";
+  }
+  if (message.attachments && message.attachments.length > 0) {
+    return "attachment";
+  }
+  return message.text ? "text" : "empty";
 }
 
 export interface RequestCardLabels {

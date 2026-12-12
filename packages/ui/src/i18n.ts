@@ -219,6 +219,7 @@ export interface Strings {
     zoomHint: string;
     voiceAria: (duration: string) => string;
     playbackComingSoon: string;
+    unknownMessage: string;
   };
 
   requests: {
@@ -568,6 +569,8 @@ const en: Strings = {
     zoomHint: "Pinch to zoom",
     voiceAria: (duration) => `Voice message, ${duration}`,
     playbackComingSoon: "Playback coming soon",
+    unknownMessage:
+      "This message was sent by a newer version of Keel. Update the app to view it.",
   },
   requests: {
     title: "Message requests",
@@ -915,6 +918,7 @@ const zhHans: Strings = {
     zoomHint: "双指缩放",
     voiceAria: (duration) => `语音消息，${duration}`,
     playbackComingSoon: "播放即将支持",
+    unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
   },
   requests: {
     title: "消息请求",

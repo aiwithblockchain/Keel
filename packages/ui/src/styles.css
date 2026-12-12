@@ -1345,6 +1345,27 @@ p {
   border-bottom-right-radius: 5px;
 }
 
+/* System rows (e.g. a message from a newer client): centered, muted, inert. */
+.msg.system {
+  align-self: center;
+  max-width: 86%;
+  padding: 2px 10px;
+  background: transparent;
+  border: none;
+  text-align: center;
+  color: var(--muted-2);
+  user-select: none;
+  pointer-events: none;
+}
+
+.msg.system .body {
+  font-size: 12px;
+}
+
+.msg.system .foot {
+  justify-content: center;
+}
+
 .msg .body {
   font-size: 14px;
   white-space: pre-wrap;

@@ -16,6 +16,7 @@ import {
   isRequestExpired,
   mergeMessages,
   mergeOlderMessages,
+  messageBodyKind,
   newClientId,
   outgoingRequestExpired,
   requestCardBody,
@@ -147,6 +148,55 @@ test("delivery receipts map to chat bubble statuses", () => {
   assert.equal(deliveryStatusToMessageStatus("delivered"), "delivered");
   assert.equal(deliveryStatusToMessageStatus("undelivered"), "failed");
   assert.equal(deliveryStatusToMessageStatus("expired"), "expired");
+});
+
+test("message body kind sends unknown rows to the upgrade notice", () => {
+  const attachment = {
+    attachmentId: "a1",
+    kind: "image" as const,
+    mime: "image/jpeg",
+    plaintextSize: 10,
+    mediaId: "m1",
+  };
+  const body = (message: Pick<Message, "kind" | "text" | "attachments">) =>
+    messageBodyKind(message);
+
+  assert.equal(body({ kind: "text", text: "hi" }), "text");
+  assert.equal(body({ kind: "text" }), "empty");
+  assert.equal(body({ kind: "media", attachments: [attachment] }), "attachment");
+  assert.equal(
+    body({ kind: "media", text: "caption", attachments: [attachment] }),
+    "attachment",
+  );
+  assert.equal(body({ kind: "media", text: "caption" }), "text");
+  assert.equal(body({ kind: "media" }), "empty");
+  // Rows from an older core may carry no kind at all; they stay text.
+  assert.equal(body({ text: "legacy" }), "text");
+  assert.equal(body({}), "empty");
+
+  // Unknown wins even when the row carries text or attachment fields: a row
+  // from a newer client must never render content, and direction is irrelevant.
+  const unknown = { kind: { kind: "unknown" as const, innerKind: 99 } };
+  assert.equal(body(unknown), "unknown");
+  assert.equal(body({ ...unknown, text: "secret" }), "unknown");
+  assert.equal(body({ ...unknown, attachments: [attachment] }), "unknown");
+  assert.equal(
+    messageBodyKind({
+      ...unknown,
+      text: "secret",
+      direction: "in",
+    } as Pick<Message, "kind" | "text" | "attachments">),
+    "unknown",
+  );
+
+  assert.equal(
+    STRINGS.en.chat.unknownMessage,
+    "This message was sent by a newer version of Keel. Update the app to view it.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].chat.unknownMessage,
+    "此消息来自更新版本的 Keel，请升级后查看。",
+  );
 });
 
 // The encrypted-chat rule — the conversation list never displays message

@@ -27,6 +27,7 @@ import {
   formatMessageTime,
   mergeMessages,
   mergeOlderMessages,
+  messageBodyKind,
   newClientId,
   outgoingRequestExpired,
   shortAddress,
@@ -535,7 +536,10 @@ export function ChatScreen({
       return;
     }
     for (const message of messages) {
-      if (message.direction !== "in" || message.kind !== "media") {
+      if (
+        message.direction !== "in" ||
+        messageBodyKind(message) !== "attachment"
+      ) {
         continue;
       }
       const attachment = message.attachments?.[0];
@@ -1162,10 +1166,23 @@ export function ChatScreen({
               <p className="hint chat-empty">{t.chats.noMessages}</p>
             ) : null}
             {messages.map((message) => {
+              const bodyKind = messageBodyKind(message);
+              if (bodyKind === "unknown") {
+                return (
+                  <div className="msg system msg-unknown" key={message.id}>
+                    <div className="body">{t.chat.unknownMessage}</div>
+                    <div className="foot">
+                      <span>{formatMessageTime(message.sentAt, locale)}</span>
+                    </div>
+                  </div>
+                );
+              }
               const mine = message.direction === "out";
               const failed = mine && message.status === "failed";
               const attachment =
-                message.kind === "media" ? message.attachments?.[0] : undefined;
+                bodyKind === "attachment"
+                  ? message.attachments?.[0]
+                  : undefined;
               const caption = message.text ?? "";
               const previewId =
                 attachment?.kind === "image"
