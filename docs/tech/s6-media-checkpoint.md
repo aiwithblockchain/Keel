@@ -50,6 +50,7 @@
 - 毒丸帧（第 12 项）本轮只走现有内核/UI 单测，不做 E2E 注入；如需设备级演示，按 1a 临时注入另行申请。
 - 两处既有 UI 差异（大小/格式无专属文案；上传无取消入口、下载离页不取消）已定为后续小批 backlog，不进本批、不阻塞验收。
 - 转码核验证据局限：q80 无法从产物直接读取，只能以代码常量 + 体积/目视佐证，验收报告须标注。
+- iOS F 项处置（2026-12-12 用户决定）：不新建测试关系、不补测；以 Android「请求态媒体入口隐藏」PASS + 共享 UI 同一组件 + 服务端首条请求媒体拒绝用例为依据，iOS 记 BLOCKED（需新对端关系）。
 - Android 模拟器验收：item 3（全屏查看）功能 PASS；preview 变体机制本批未实现、不适用；`.viewer-notice` 失败路径未覆盖（入站图均已本地化且设备受限），记为未覆盖。
 - 用户已跑 Android 壳 `cargo test -j 4 --manifest-path client/android/src-tauri/Cargo.toml -- --test-threads=4`：57/57 通过（30.84 s，2026-12-12）；workspace 256/256 早前已由用户跑过。
 - 用户已跑 `cd server && npm test`：29 个测试文件、299 用例全通过（12.37 s，2026-12-12）；stderr 中的 internal error 行均为故意注入失败的负向用例日志。
