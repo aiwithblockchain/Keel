@@ -42,7 +42,7 @@
 
 ### G4 媒体下载 URL（已定稿 2026-12-07）
 
-- 新增 `POST /v1/media/{key}/sign`（access token）；任意已认证地址持 key 可签，按地址限流；日志只记地址哈希/令牌 id、时间、key 标识/哈希，不记完整地址、sig、完整 URL/query 或请求体，短保留。
+- 新增 `POST /v1/media/{key}/sign`（access token）；~~任意已认证地址持 key 可签~~（2026-12-12 修正：仅 owner/recipient 可签，其他主体按对象不存在处理，见[媒体契约增量](../contract/media-v3-draft.md) §1.2.1）；按地址限流；日志只记地址哈希/令牌 id、时间、key 标识/哈希，不记完整地址、sig、完整 URL/query 或请求体，短保留。
 - HMAC-SHA256、32B Worker Secret、`kid`、双密钥重叠 ≥1h + 时钟偏差、常量时间比较、域标签 `keel/media/v1`；URL `?exp=&kid=&sig=`，sig 覆盖 key||exp，不含地址，有效期 1h。
 - `/m/*` 响应头 `private, no-store`、`Referrer-Policy: no-referrer`、`nosniff`、`application/octet-stream`；不开 CORS；`/m/*` 与 `/v1/media/{key}/sign` 的路径/query/请求体从 logs/analytics/error reporting 排除或只记哈希。
 - 定稿位置：[技术要求 2.11.4](requirements.md)、[v3 草案 2.11.4](../contract/v3-draft.md)。
