@@ -8,13 +8,40 @@ use std::fmt;
 
 use keel_contracts::error::{CommandError, ErrorCode};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotSentStage {
+    /// The host name never resolved.
+    Dns,
+    /// TCP connect failed.
+    Tcp,
+    /// TLS setup or certificate validation failed.
+    Tls,
+    /// The connect attempt hit its deadline.
+    ConnectTimeout,
+    /// A connect failure whose stage the error text did not reveal.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnansweredKind {
+    /// The request was written; the answer deadline expired.
+    Timeout,
+    /// The response body was truncated or unreadable.
+    BrokenBody,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransportError {
-    /// No network, DNS failure, TLS failure, or a broken connection.
+    /// No network; kept for the WS client and canned test failures.
     Offline,
-    /// The request exceeded its deadline.
-    Timeout,
+    /// The request never left the device.
+    NotSent { stage: NotSentStage },
+    /// The request may have reached the server, but no usable answer came back.
+    Unanswered { kind: UnansweredKind },
     /// The server answered with one of the stable error codes.
     Server {
         status: u16,
@@ -40,9 +67,9 @@ impl TransportError {
 impl From<TransportError> for CommandError {
     fn from(error: TransportError) -> Self {
         match error {
-            TransportError::Offline | TransportError::Timeout => {
-                CommandError::new(ErrorCode::Network)
-            }
+            TransportError::Offline
+            | TransportError::NotSent { .. }
+            | TransportError::Unanswered { .. } => CommandError::new(ErrorCode::Network),
             TransportError::Protocol => CommandError::new(ErrorCode::Internal),
             TransportError::Client => CommandError::new(ErrorCode::Internal),
             TransportError::Server {
@@ -105,7 +132,24 @@ impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Offline => f.write_str("offline"),
-            Self::Timeout => f.write_str("timeout"),
+            Self::NotSent { stage } => {
+                let stage = match stage {
+                    NotSentStage::Dns => "dns",
+                    NotSentStage::Tcp => "tcp",
+                    NotSentStage::Tls => "tls",
+                    NotSentStage::ConnectTimeout => "connect timeout",
+                    NotSentStage::Unknown => "unknown",
+                };
+                write!(f, "request not sent ({stage})")
+            }
+            Self::Unanswered { kind } => {
+                let kind = match kind {
+                    UnansweredKind::Timeout => "timeout",
+                    UnansweredKind::BrokenBody => "broken body",
+                    UnansweredKind::Unknown => "unknown",
+                };
+                write!(f, "no answer ({kind})")
+            }
             Self::Protocol => f.write_str("protocol error"),
             Self::Client => f.write_str("client setup failed"),
             Self::Server { status, code, .. } => match code {
@@ -193,8 +237,46 @@ mod tests {
             ErrorCode::Internal
         );
         assert_eq!(mapped(TransportError::Offline).code, ErrorCode::Network);
-        assert_eq!(mapped(TransportError::Timeout).code, ErrorCode::Network);
         assert_eq!(mapped(TransportError::Protocol).code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn not_sent_and_unanswered_map_to_network() {
+        assert_eq!(
+            mapped(TransportError::NotSent {
+                stage: NotSentStage::Dns,
+            })
+            .code,
+            ErrorCode::Network
+        );
+        assert_eq!(
+            mapped(TransportError::NotSent {
+                stage: NotSentStage::ConnectTimeout,
+            })
+            .code,
+            ErrorCode::Network
+        );
+        assert_eq!(
+            mapped(TransportError::Unanswered {
+                kind: UnansweredKind::Timeout,
+            })
+            .code,
+            ErrorCode::Network
+        );
+        assert_eq!(
+            mapped(TransportError::Unanswered {
+                kind: UnansweredKind::BrokenBody,
+            })
+            .code,
+            ErrorCode::Network
+        );
+        assert_eq!(
+            mapped(TransportError::Unanswered {
+                kind: UnansweredKind::Unknown,
+            })
+            .code,
+            ErrorCode::Network
+        );
     }
 
     #[test]

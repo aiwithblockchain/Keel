@@ -113,7 +113,6 @@ struct StatusEntry {
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct StatusResponse {
     statuses: Vec<StatusEntry>,
 }
