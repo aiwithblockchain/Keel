@@ -29,6 +29,7 @@
 | CH-00 | Chats | 已接受会话列表 + 消息请求入口 | 首启完成；底部 Chats tab；解锁后回到原页 | 会话 → CH-02；请求入口 → CH-01；New → CH-03 | ready / empty / loading / checking / error / offline；未读、发送方 Pending、请求待处理 |
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求入口 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
 | CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04；媒体 → CH-09 / CH-10 / CH-11 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 / 媒体发送中、失败重试 / 语音录音、加载、播放失败 |
+| CH-02a | Unknown message row | 入站未知内层类型时提示升级（行内状态，非独立页面） | CH-02 消息列表 | 无独立出口 | 未知内层类型（S6.5）；不可点、不可复制、不计未读 |
 | CH-03 | New contact | 输入、粘贴或扫码地址 | New tab；CH-00 空态 | Start chat → CH-02 | 空 / 校验错误 / 有效 |
 | CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05、CH-08 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
 | CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
@@ -39,12 +40,13 @@
 | CH-10 | Media preview | 图片预览与发送 | CH-09 | Send → CH-02 发送中；Cancel → CH-02 | 预览 / 无选择；发送失败在 CH-02 |
 | CH-11 | Image viewer | 全屏查看图片 | CH-02 图片气泡 | 关闭 → CH-02 | 正常 / 图片不可用 |
 | ST-00 | Settings | 头像、昵称、会员等级 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
-| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（KL1…、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址显示大写 KL1；Copy/QR 用同一完整地址 |
+| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（`kl1…`、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址界面大写（canonical 小写）；Copy/QR 用同一完整地址 |
 | ST-02 | Delete account | 密码、后果确认、范围选择 | ST-01 | 确认 → ST-03 | 默认只清本地；在线可选删服务端；离线只清本地；密码错误 |
 | ST-03 | Delete progress | 本地擦除进度；服务端任务后台继续 | ST-02 | 本地擦除完成 → OB-01 | 进行中；服务端状态不阻塞 |
 | ST-04 | Security & Privacy | 锁、生物识别、改密码、自毁、黑名单、系统权限入口 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
 | ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
 | ST-10 | Permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-04 系统权限 | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
+| ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
 | ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play / 网页；返回 | 有效 / 过期 / 恢复失败 |
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
@@ -126,7 +128,7 @@ flowchart TD
 - 生物识别不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启；图案已移除（**2026-12-07 已确认**），设备不支持生物识别时只保留密码。
 - 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core。
 - Done 页只保留昵称与地址；不显示二维码。二维码在 Settings → Account 查看。
-- 地址展示为完整 `kl1…` 地址的大写形式 `KL1…`（品牌前缀与协议前缀均为 kl、连续等宽不分组），二维码与复制使用同一地址。
+- 地址展示为完整 `kl1…`（canonical 小写，界面大写；品牌前缀与协议前缀均为 kl、连续等宽不分组），二维码与复制使用同一地址。
 - 导入分支不展示助记词抄写，直接进入密码。
 
 ### 4.2 添加联系人并发第一条消息
@@ -265,7 +267,7 @@ flowchart TD
 ```
 
 - Account 身份卡：头像 + 昵称并排；本期只显示头像与昵称，不提供修改入口；上传批次回归后再提供 Change photo / Add photo；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
-- 地址独立成块：完整地址（界面大写 `KL1…`）+ Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
+- 地址独立成块：完整地址（canonical `kl1…`，界面大写）+ Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
 - 默认头像用昵称首字素 + 地址确定性 8 色；无昵称用通用人形剪影；未设置不阻塞任何功能。
 - 修改头像 4 次点击 + 预览确认（上传批次：Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
 - 昵称与头像由中继明文存储（**2026-12-07 已确认**）：WS/HTTPS 传输加密，不做 E2E 与逐次签名；已接受联系人与消息请求方可见，联系人打开会话时拉取；账号页文案为 “Name and photo are shared with your contacts.”。
@@ -471,8 +473,8 @@ flowchart TD
 | 本文档（页面与流程） | 原型进行中 | 仅操作验证，不代表实现 |
 | `prototype/index.html` | 原型进行中 | 自包含假数据，可点击；CH-00 已按本基线更新 |
 | 页面清单与状态矩阵 | 原型进行中 | CH-00 已补 3.1 状态矩阵；待产品项见 7.1 |
-| CH-00 会话列表 | 原型完成（设计基线） | 2026-12-08；ready / empty / loading / checking / error / offline、请求入口、未读、Pending；未接 core |
+| CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready / empty / loading / checking / error 与 session / signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
 | 点击预算 | 原型进行中 | 以交互设计口径计 |
-| 媒体（图片/语音） | 原型 / 未开始 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约 v3 已冻结并已进契约（4 命令 + 2 事件），core/服务端未实现 |
-| 系统权限（ST-10） | 原型 / 未开始 | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关 |
+| 媒体（图片/语音） | 已实现 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约 v3 与 core/服务端均已落地（S6） |
+| 系统权限（ST-10） | 已实现 | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵；媒体 v3 已冻结，图案命令删除与昵称/头像 account 接口已定（D11/D12） |
