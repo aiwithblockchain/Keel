@@ -1,14 +1,14 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
-> **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线；HRP kl 切换 2026-12-12）。** 生产
-> Worker `keel-server` 当前版本 `5bd536c2-7f16-4ec4-be72-341a9eb81932`（2026-12-12
-> 16:40 CST 切换 HRP `keel→kl` / `keelt→klt`，执行记录见 §10.6；回滚点
-> `c0444a6a-2776-42cb-a1e5-8f97861e0b9a`）。上一版 `c0444a6a` 为 S6 媒体上线（含 0009
-> 迁移、`keel-media` 桶与签名 secret；`MEDIA_MEMBERSHIP_ENFORCED` **临时改为 false**，
-> 会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true），预发
+> **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线；HRP kl 切换 2026-12-12；举报+
+> 账号删除整批 2026-12-12）。** 生产 Worker `keel-server` 当前版本
+> `4d3cd29e-337a-4a4d-aba7-4077746f7e28`（2026-12-12 17:46 CST 上线 `/v1/report`、
+> `/v1/account/delete` 与迁移 0010–0012，执行记录见 §10.9；回滚点为上一版
+> `5bd536c2-7f16-4ec4-be72-341a9eb81932`，即 kl 切换版，见 §10.6），预发
 > `keel-server-staging` 当前版本
-> `0a77c671-e663-4801-8d0f-8ab5f52f17d0`（2026-12-12 与生产同步部署 kl 版并清空旧数据，
-> 见 §10.8；此前 `3de8d713` 为开 observability 并含 b53dee0 修复的版本）；
+> `37183724-3e50-4104-87ab-4a3e01e3e466`（2026-12-12 与生产同版本部署，回滚点
+> `0a77c671-e663-4801-8d0f-8ab5f52f17d0`）。`MEDIA_MEMBERSHIP_ENFORCED` 保持
+> **false**（会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
@@ -21,7 +21,9 @@
 > `migrations: [{ tag: "v1", new_sqlite_classes: ["Mailbox"] }]`），Cron
 > `*/5 * * * *`，secret `REFRESH_SEAL_KEY`，vars `DEV_MESSAGE_TTL_SECONDS` /
 > `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006、0008 与 0009（0007 是空号，不要补建）；
-> 0009 为 S6 媒体对象表，预发已于 2026-12-11 部署（见 §9）。
+> 0009 为 S6 媒体对象表，预发已于 2026-12-11 部署（见 §9）；0010 为举报表、0011 增加
+> `messages.envelope_sha256`、0012 为账号删除任务表约束，两环境已于 2026-12-12 应用
+> （见 §10.9）。
 
 ## 1. 域名与 zone
 
@@ -504,3 +506,29 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - 具体做法：`npx wrangler deploy --env staging` 与 `npx wrangler deploy --env=""` 使用同一提交；常规同步部署只换代码、不清数据（2026-12-12 的 kl 切换因地址格式变更清空过一次 `keel-staging`，属一次性迁移，不是常规步骤）。
 - **正式发布、有真实用户后改为先 staging 验证再切 prod**：先在 staging 部署、验证与验收，通过后再发布生产；同时恢复 §10.2/§10.3 的备份步骤（生产转正式后启用）。
 - 每次部署分别记录两端 version id 与回滚点。
+
+## 10.9 举报 + 账号删除整批上线执行记录（2026-12-12）
+
+- 提交：服务端 Stage 1 举报 `2cedefb`（`/v1/report`、0010、0011、信封哈希、证据孤儿
+  清理）、Stage 2 账号删除 `0362d16`（`/v1/account/delete`、0012、异步任务与 cron）；
+  两环境部署同一 HEAD `0362d16`。
+- 版本：staging `37183724-3e50-4104-87ab-4a3e01e3e466`，prod
+  `4d3cd29e-337a-4a4d-aba7-4077746f7e28`；回滚点 staging
+  `0a77c671-e663-4801-8d0f-8ab5f52f17d0`、prod
+  `5bd536c2-7f16-4ec4-be72-341a9eb81932`（kl 切换版）。
+- 迁移（`-y`；开发阶段不备份）：0010/0011/0012 先 staging 后 prod 均应用成功，
+  `migrations list` 无 pending；0012 部分唯一索引 `deletion_jobs_one_pending_idx`
+  两环境均存在，按址去重 DELETE 影响 0 行（`deletion_jobs` 前后均为 0）。
+- 数据清理（§10.7 口径）：两环境 `DELETE FROM messages; DELETE FROM
+  message_receipts;`——生产 2→0、预发 0→0。原因：0011 不回填 `envelope_sha256`，
+  旧 acked 消息（信封已清空）无哈希，举报会因客户端回传信封校验失败被 400。
+- 部署后探针（两环境一致）：`POST /v1/auth/challenge` 带 `purpose=delete` → 200
+  且回显 `purpose:"delete"`；`POST /v1/account/delete`、`POST /v1/report` 无 token
+  → 401（均非 404）。
+- 未执行：真实 ack 信封回传与删除任务 cron 执行的全链路验收，等客户端接线后另跑；
+  上线后观察 `deletion_jobs.last_error` 分布（重试无次数上限，靠 7 天窗口收口）。
+- 回滚：`npx wrangler rollback`（staging 加 `--env staging`）；**D1 不回滚**——0010/
+  0011/0012 只新增表、列、部分索引与任务表列，旧代码不访问，代码回滚无需回退迁移，
+  不要手改表。
+- 绑定与配置未变：D1、R2、DO、cron `*/5` 原样；无新增 secret/vars；
+  `MEDIA_MEMBERSHIP_ENFORCED=false` 保持。
