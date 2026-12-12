@@ -56,6 +56,10 @@
     "staging": {
       "name": "keel-server-staging",
       "workers_dev": false,
+      // 2026-12-12 排查「请求丢失」：命名环境不继承顶层 observability，显式开启逐请求日志。
+      "observability": {
+        "enabled": true
+      },
       "routes": [
         { "pattern": "keel-dev-api.dessage.org", "custom_domain": true }
       ],
