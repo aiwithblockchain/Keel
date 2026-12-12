@@ -964,8 +964,9 @@ impl MessagingService {
         Ok(inserted)
     }
 
-    /// Drops quarantined frames past the retention window. The service runs
-    /// this once on open; tests call it directly.
+    /// Drops quarantined frames past the retention window. Test-only: the
+    /// production sweep runs at service construction (`db.purge_quarantine`).
+    #[cfg(test)]
     pub(crate) fn purge_expired_quarantine(&self) -> Result<u64, CommandError> {
         let cutoff = self
             .clock
