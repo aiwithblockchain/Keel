@@ -26,6 +26,8 @@ import type {
   MnemonicPreviewResponse,
   NetworkEnableResponse,
   PasswordRequest,
+  ReportSubmitRequest,
+  ReportSubmitResponse,
   RequestAcceptRequest,
   RequestListResponse,
   RequestRejectRequest,
@@ -93,6 +95,9 @@ export interface IosCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  reportSubmit(
+    request: ReportSubmitRequest,
+  ): Promise<ReportSubmitResponse>;
   settingsGet(): Promise<Settings>;
   settingsUpdate(request: SettingsUpdateRequest): Promise<Settings>;
   cacheStatsGet(): Promise<CacheStatsResponse>;
@@ -266,6 +271,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    reportSubmit(request) {
+      return invoke<ReportSubmitResponse>("report_submit", { request });
     },
 
     settingsGet() {
