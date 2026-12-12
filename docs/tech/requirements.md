@@ -808,7 +808,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.11.4 G4 媒体下载 URL 签名
 
-- 新增受鉴权签发端点 `POST /v1/media/{key}/sign`（access token）；签发鉴权以媒体对象归属为准：仅 owner（上传者）或 recipient（`X-Keel-To`）可签，其他主体按对象不存在处理（2026-12-12 收敛，终稿见[媒体契约增量](../contract/media-v3-draft.md) §1.2）；按地址限流（见 2.4.6）。
+- 新增受鉴权签发端点 `POST /v1/media/{key}/sign`（access token）；签发鉴权以媒体对象归属为准：仅 owner（上传者）或 recipient（`X-Keel-To`）可签，其他主体按对象不存在处理（2026-12-12 收敛，终稿见[媒体契约增量](../contract/media-v3-draft.md) §1.2.1）；按地址限流（见 2.4.6）。
 - 日志只记录地址哈希或令牌 id、时间、key 标识/哈希；不记录完整地址、`sig`、完整 URL/query、请求体；保留期短（建议 ≤30 天，待运营/法务确认）。
 - HMAC-SHA256，32 字节 Worker Secret；URL `?exp=&kid=&sig=`；`exp` 为 Unix 秒，有效期 1 小时；`sig` 覆盖 `key || exp`，不含地址；`sig` 用 base64url 无填充。
 - 签名输入固定为 `UTF-8("keel/media/v1") || 0x00 || key_bytes || 0x00 || exp_ascii`；`key_bytes` 为 URL 路径中 key 的原始字节，`exp_ascii` 为十进制 Unix 秒。
