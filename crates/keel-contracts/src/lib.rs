@@ -9,6 +9,7 @@
 //! Secret-bearing request and response types implement [`zeroize::ZeroizeOnDrop`]
 //! and hand-written `Debug` output that only reports field counts.
 
+pub mod account;
 pub mod cache;
 pub mod commands;
 pub mod core;
@@ -17,6 +18,7 @@ pub mod events;
 pub mod media;
 pub mod messaging;
 pub mod push;
+pub mod report;
 pub mod settings;
 pub mod vault;
 pub mod ws;
@@ -54,7 +56,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 45);
+        assert_eq!(COMMANDS.len(), 47);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }

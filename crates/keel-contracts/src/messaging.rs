@@ -1095,10 +1095,7 @@ mod tests {
             undecodable: None,
         };
         let value = serde_json::to_value(&message).expect("serialize");
-        assert_eq!(
-            value["kind"],
-            json!({ "kind": "unknown", "innerKind": 99 })
-        );
+        assert_eq!(value["kind"], json!({ "kind": "unknown", "innerKind": 99 }));
         let decoded: Message = serde_json::from_value(value).expect("deserialize");
         assert_eq!(decoded, message);
     }

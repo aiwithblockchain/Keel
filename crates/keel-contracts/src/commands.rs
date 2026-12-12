@@ -55,7 +55,11 @@ pub const MEDIA_DOWNLOAD: &str = "media_download";
 pub const MEDIA_ACK: &str = "media_ack";
 pub const MEDIA_CANCEL: &str = "media_cancel";
 
-pub const COMMANDS: [&str; 45] = [
+pub const REPORT_SUBMIT: &str = "report_submit";
+
+pub const ACCOUNT_DELETE: &str = "account_delete";
+
+pub const COMMANDS: [&str; 47] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -101,6 +105,8 @@ pub const COMMANDS: [&str; 45] = [
     MEDIA_DOWNLOAD,
     MEDIA_ACK,
     MEDIA_CANCEL,
+    REPORT_SUBMIT,
+    ACCOUNT_DELETE,
 ];
 
 #[cfg(test)]

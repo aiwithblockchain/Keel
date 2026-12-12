@@ -6,6 +6,8 @@ export * from "./settings.ts";
 export * from "./cache.ts";
 export * from "./media.ts";
 export * from "./messaging.ts";
+export * from "./report.ts";
+export * from "./account.ts";
 export * from "./ws.ts";
 export * from "./permissions.ts";
 export * from "./events.ts";

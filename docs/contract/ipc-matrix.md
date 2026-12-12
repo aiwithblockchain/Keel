@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条命令后共 47 条）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12：昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`。
 
@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令后为 45 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令后为 47 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -17,10 +17,10 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-09 已同批对齐 43 条；2026-12-12 增补 2 条缓存命令后 45 条）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-09 已同批对齐 43 条；2026-12-12 增补缓存与举报/删除命令后 47 条）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令后为 43 条；2026-12-12 增补 2 条缓存命令后为 45 条）
+## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令后为 43 条；2026-12-12 增补 2 条缓存与 2 条举报/删除命令后为 47 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -113,7 +113,7 @@
 | CH-00 离线 | 无 | — | — | 读缓存；不伪装发送成功 |
 | CH-01 接受请求 | `requests_accept` | 缺失 | `{ peer }` → `{ conversation }` | 服务端双向写关系；见 TECH 2.4.4 |
 | CH-01 拒绝请求 | `requests_reject` | 缺失 | `{ peer }` → `{ blockedAt }` | 拒绝即默认拉黑；发送方只看到通用失败 |
-| CH-01 举报请求 | `report_submit` | 缺失 | 见 3.4 | 与消息举报共用命令，target 为 `peer` |
+| CH-01 举报请求 | `report_submit` | 已进契约（2026-12-12） | 见 3.4 | 与消息举报共用命令，target 为 `peer` |
 | CH-02 打开会话 | `conversation_get` + `messages_list` | 缺失 | `{ address }` → `ConversationDetail`；`{ address, before?, limit }` → `{ messages }` | 也可只保留 `messages_list`，由列表项带摘要 |
 | CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, status, sentAt? }` | 首条请求也走同一命令，由服务端判定 |
 | CH-02 发送媒体（会员） | `message_send` (`kind:"media"`) | 缺失 | `{ to, clientId, kind: "media", text?, attachments }` → `{ id, status, sentAt? }` | 仅在 accepted 会话；附件仅引用 `media_upload` 的 `mediaId`，`previewMediaId` 预留不用；见消息契约 §6.2 |
@@ -125,11 +125,11 @@
 | CH-02 附件入口（会员） | `media_pick` + `media_upload` | `media_pick` 待确认 / `media_upload` 已进契约·待实现 | 见 3.5 | 系统选择器可能属于平台层；上传契约见 [媒体契约增量](media-v3-draft.md) |
 | CH-03 地址校验 | `directory_lookup` | 缺失 | `{ address }` → `{ exists, suites }` | 精确匹配；不返回相似地址 |
 | CH-03 发起会话 | `message_send` | 缺失 | 同上 | 首条只允许 text |
-| CH-04 提交举报 | `report_submit` | 缺失 | 见 3.4 | 选择分类即提交 |
+| CH-04 提交举报 | `report_submit` | 已进契约（2026-12-12） | 见 3.4 | 选择分类即提交 |
 | CH-05 消息菜单 | 本地 | — | — | Reply/Copy 本地完成；消息始终自动解密，无需 `message_decrypt` |
 | CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
-| CH-07 举报回执 | `report_submit` 响应 | 缺失 | `{ reportId, receivedAt }` | 不承诺处理结果 |
-| CH-08 会话菜单：举报会话 | `report_submit` | 缺失 | `{ target: { peer }, category }` → `{ reportId }` | 与 CH-04 共用命令 |
+| CH-07 举报回执 | `report_submit` 响应 | 已进契约（2026-12-12） | `{ reportId, receivedAt }` | 不承诺处理结果；状态查询暂不做（I8） |
+| CH-08 会话菜单：举报会话 | `report_submit` | 已进契约（2026-12-12） | `{ target: { peer }, category }` → `{ reportId, receivedAt }` | 与 CH-04 共用命令 |
 | CH-08 会话菜单：拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 先进入 CH-06 确认 |
 | CH-08 会话菜单：复制地址 | 本地 | — | — | 不走 IPC |
 | CH-08 会话菜单：消失消息 | `settings_update`（扩展） | 待确认 | `{ patch: { expiry? } }` | 本地清理；服务端 7 天 TTL |
@@ -147,9 +147,8 @@
 | ST-00 会员状态 | `account_get` / `membership_get` | 缺失 | `account_get` 已聚合；`membership_get` 可保留为轻量端点 | 见 3.6 |
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
-| ST-01 删除账号入口 | `account_delete` | 缺失 | 见 3.7 | 入口本身不需要 IPC |
-| ST-02 提交删除 | `account_delete` | 缺失 | `{ password, deleteServer }` → `{ taskId?, acceptedAt?, alreadyAccepted? }` | `deleteServer=false` 只清本地、不发请求、无 `taskId`；true 时先签名提交再本地擦除；离线只清本地 |
-| ST-03 删除进度 | `account_delete_status` | 缺失 | `{ taskId }` → `{ state, step? }` | 仅删服务端时存在异步任务；本地擦除完成后即可回 OB-01 |
+| ST-01 删除账号入口 | `account_delete` | 已进契约（2026-12-12） | 见 3.7 | 入口本身不需要 IPC |
+| ST-02 提交删除 | `account_delete` | 已进契约（2026-12-12） | `{ password, deleteServer }` → `{ taskId?, acceptedAt?, alreadyAccepted? }` | `deleteServer=false` 只清本地、不发请求、无 `taskId`；true 时先签名提交再本地擦除；请求前离线只清本地，已发起后失败返回 `NETWORK` 不擦除；`taskId` 仅回执，不展示不轮询（2026-12-12 移除 `account_delete_status`） |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
 | ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，Android/iOS 壳已接线） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
@@ -226,8 +225,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | 缺失 | 分类 `spam`/`harassment`/`csam`/`other`；默认不附明文 |
-| `report_status` | `{ reportId }` | `{ state: "received" \| "handled" }` | 待确认 | UI 只展示受理回执，是否查询待产品确认 |
+| `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | 已进契约（2026-12-12） | 分类 `spam`/`harassment`/`csam`/`other`；默认不附明文；仅入站消息可作消息级举报。证据只送 `messageId`（`sentAt` 可选，仅 ±24h 交叉校验），未 ack 用服务端副本、已 ack 由内核补可选 `envelope`（UI 不传），服务端按入库 sha256 校验；可选明文仅文字、≤16 KiB（base64url）。限流 10 次/分钟、50 次/天（`csam` 免日限）。见[契约增量](account-report-v1-draft.md) |
+| `report_status` | `{ reportId }` | `{ state: "received" \| "handled" }` | 待确认 | I8 未决，本轮不实现；UI 只展示受理回执 |
 
 ### 3.5 媒体
 
@@ -254,8 +253,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | 缺失·需调整 | 默认 `deleteServer=false` 只清本地；true 时先签名提交再本地擦除；离线只清本地（D11 已定） |
-| `account_delete_status` | `{ taskId }` | `{ state: "pending" \| "done" \| "failed"; step?: string }` | 缺失 | 仅删服务端时存在；本地擦除在受理后执行 |
+| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | 已进契约（2026-12-12） | 默认 `deleteServer=false` 只清本地；true 时先签名提交再本地擦除；请求前离线只清本地，已发起后失败返回 `NETWORK` 不擦除（D11 已定）；`taskId` 仅回执，不展示不轮询；见[契约增量](account-report-v1-draft.md) |
 
 ### 3.8 目录与设置扩展
 
@@ -370,7 +368,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - S0a（2026-12-09）已改 `crates/keel-contracts` 与 `packages/contracts`（消息 MVP 18 命令、`FORBIDDEN`、版本 4）；其余切片仍不改 contracts。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、43 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、48 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -380,7 +378,7 @@ interface PlatformAdapter {
 |---|---|---|
 | P0 | `conversations_list`、`messages_list`、`message_send`、`messages_ack` | 没有这些就没有可用的聊天闭环 |
 | P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
-| P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v) |
+| P0 | `account_delete` | App Store 5.1.1(v) |
 | P1 | `membership_get/restore`、`membership_purchase` | 会员与审核付费墙 |
 | P1 | `account_get/update`、`profile_get`、`avatar_pick` | 设置资料页、头像与联系人展示 |
 | P1 | `PlatformAdapter.openAppSettings` | 通知/麦克风权限被拒后的恢复路径 |
@@ -412,7 +410,7 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | S0a/P0 切片已进契约，其余仍为盘点 |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 43 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18（17 条消息命令 + 1 条网络门）为新增） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 47 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2 为新增） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 统一 account 与头像上服务端 | 已定（2026-12-07） | D12：`account_get/update`、`profile_get`；接口与实现未开始 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |

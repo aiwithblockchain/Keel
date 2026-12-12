@@ -55,6 +55,10 @@ export const COMMANDS = {
   mediaDownload: "media_download",
   mediaAck: "media_ack",
   mediaCancel: "media_cancel",
+
+  reportSubmit: "report_submit",
+
+  accountDelete: "account_delete",
 } as const;
 
 export type CommandName = (typeof COMMANDS)[keyof typeof COMMANDS];

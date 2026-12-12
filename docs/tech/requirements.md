@@ -304,7 +304,7 @@ R2：加密媒体
 
 | 数据 | 位置 | 保留 |
 |---|---|---|
-| 未投递消息密文 | D1（`messages`） | ack 后清空密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据至 7 天；仅 E2E 密文，服务端无解密能力 |
+| 未投递消息密文 | D1（`messages`） | ack 后清空密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt`、`envelope_sha256` 等元数据至 7 天；仅 E2E 密文，服务端无解密能力 |
 | 消息请求（首条陌生消息） | D1（`requests`） | 接受/拒绝/7 天过期 |
 | 请求状态、拉黑关系 | D1（权威；DO 只读缓存，不持久化） | 长期（随账号删除） |
 | 送达回执（短期控制记录） | D1 | 最长 7 天 |
@@ -408,7 +408,7 @@ R2：加密媒体
 
 | 方法 | 路径 | 鉴权 | 用途 |
 |---|---|---|---|
-| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址与 purpose；响应含 `iat`，Unix 秒整数，由服务端下发；`purpose=login\|delete`） |
+| POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址；`purpose` 可选，默认 `login`，删除用 `delete`；响应含 `iat`，Unix 秒整数，由服务端下发） |
 | POST | `/v1/auth/verify` | 挑战签名 | 换 access/refresh token；`sig` 为 base64url 无填充 |
 | POST | `/v1/auth/refresh` | refresh token（不透明，原子轮换） | 轮换 access token（refresh 轮换） |
 | POST | `/v1/devices/push` | access token | 登记/更新/注销推送 |
@@ -431,7 +431,7 @@ R2：加密媒体
 | DELETE | `/v1/account/avatar` | access token | 恢复默认头像（删除 R2 对象） |
 | GET | `/v1/profile/{address}` | access token | 读取他人昵称与头像地址（仅联系人或消息请求方） |
 | GET | `/v1/avatar/{address}` | access token | 读取头像图片（按关系授权） |
-| POST | `/v1/report` | access token | 提交地址级举报证据 |
+| POST | `/v1/report` | access token | 提交地址级举报证据：`target` 为 `{ messageId, sentAt?, envelope? }` 或 `{ peer }`（`sentAt` 可选、仅作 ±24h 交叉校验；`envelope` 由内核补充，服务端用 `envelope_sha256` 校验）；可选 `includePlaintext` + `plaintext`（base64url，仅文字、≤16 KiB）；请求体 ≤128 KiB；限流 10 次/分钟、50 次/天（`csam` 免日限） |
 | POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据（含 account 行与头像 R2 对象）；仅用户选择“同时删服务端”时调用；响应含 `alreadyAccepted` |
 
 > G1–G4 的签名/令牌/删除/媒体 URL 定稿见 2.11。
@@ -448,7 +448,7 @@ R2：加密媒体
 - 删除操作异步执行；服务端受理并返回任务 id 后，客户端可立即完成本地擦除，不等待异步任务完成，不阻塞退出。删除请求幂等。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
-- 状态：服务端接口待实现（仅有 `/v1/account/delete` 轮廓）；客户端入口与服务端实现均未开始。
+- 状态：服务端接口待实现（轮廓为 `/v1/account/delete`）；客户端入口与服务端实现均未开始。
 
 #### 2.4.9 个人资料与账号（昵称 / 头像，2026-12-07 已确认；同日更新为头像上服务端）
 
@@ -511,10 +511,11 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 **举报证据**
 
-- 默认只上传：消息 `id`、外层信封密文、时间戳、举报分类、被举报地址。举报人地址单独受限存储，仅合规人员可见。
-- 明文片段必须由用户主动勾选“附带解密内容”，默认不勾选；勾选后展示说明：E2E 下服务端无法读取消息，不附明文只能依据元数据与行为处置。
+- 出站消息本地不保存外层信封；入站消息保留外层信封（ack/登出不清理），内核在 HTTP 转发时自动以可选 `envelope`（base64url）补充，UI 不传。默认只上传消息 `id` 与本地 `sentAt`、举报分类，被举报地址由服务端从消息记录推导。服务端以 7 天内保留的消息元数据核对（存在性、recipient；`sentAt` 可选，有则作 ±24 小时交叉校验；超过 7 天无记录，`messageId` 举报返回 400，UI 回退为 `peer` 举报）；未 ack 的消息仍有信封副本、直接作为证据，已 ack 时请求必须带 `envelope`，且信封内 `id`/`from`/`to` 与 `messageId`/发件人/举报人一致，否则 400 `invalid_request`，不允许空证据返回 200。服务端在消息入库时保留 `envelope_sha256`（随 7 天元数据；ack 只清信封、不清 hash），补交 `envelope` 时**必须校验其 sha256 与入库值一致**，否则 400；仅入站消息可作消息级举报对象，UI 不在自己发出的消息上展示入口。**层次区分**：内核本地失败与服务端 400 在 IPC 上同为 `INVALID_INPUT`（传输层把 HTTP 400 `invalid_request` 统一映射为 `INVALID_INPUT`）；服务端 400 的判据属 HTTP 层（记录已过 7 天、信封与 id/from/to 或 `envelope_sha256` 不一致等），UI 对该命令的 `INVALID_INPUT` 统一回退为 `peer` 举报。举报人地址单独受限存储，仅合规人员可见。
+- 可选明文：用户主动勾选“附带解密内容”，默认不勾选；勾选后客户端按需解密所选消息，**仅文字消息、明文 ≤16 KiB**（base64url 传输）。勾选后展示说明：E2E 下服务端无法读取消息，不附明文只能依据元数据与行为处置。会话级（`peer`）举报不附明文。
+- 限流：每举报人 10 次/分钟、50 次/天；`csam` 不受日限（分钟限流仍生效）。
 - 不要求用户附带整段会话；只上传所选消息及其必要上下文。
-- 服务端只存证据副本与哈希，不尝试解密；证据不进入普通消息 7 天 TTL，按合规保留策略处理。
+- 服务端只存自己保存的信封副本与哈希，不尝试解密；证据不进入普通消息 7 天 TTL，按合规保留策略处理。
 - 访问证据必须逐次审计（谁、何时、哪条举报、做了什么）；举报证据不得进入日志、崩溃报告或分析系统。
 
 **处置**
@@ -554,7 +555,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.5.5 举报数据模型与运营后台（待运营）
 
-- 举报记录至少包含：`report_id`、分类、举报人地址（受限）、被举报地址、消息 id、信封哈希、是否附带明文、证据引用、创建时间、状态、处理人、SLA 到期时间、处置结果。
+- 举报记录至少包含：`report_id`、分类、举报人地址（受限）、被举报地址、消息 id、`sentAt`、信封哈希（未 ack 时取自存副本，已 ack 时取本次补充的 `envelope`；随举报记录留存）、是否附带明文、证据引用、创建时间、状态、处理人、SLA 到期时间、处置结果。
 - 状态机建议：`received → triaged → actioned / dismissed / escalated`；`csam` 直接进入 `escalated`。
 - 访问控制：最小权限、按角色分配、每次查看证据写审计日志；离职/角色变更立即回收。
 - 处置能力：警告、封禁地址、封禁设备（设备令牌哈希）、删除账号、CSAM 升级；封禁对发送方只返回通用错误。
@@ -764,7 +765,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；45 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`）、12 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。
+- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；47 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`）、12 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
 - 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`。事件 payload 不得包含密钥、助记词、token 或完整地址。
@@ -810,9 +811,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 域标签 `keel/account/v1`（已加入 2.1.2）。
 - 签名消息与 G1 同构：`UTF-8("keel/account/v1") || 0x00 || deterministic_cbor`；k256 ECDSA/SHA-256；64 字节 `r || s` 大端、low-S；base64url 无填充；验签拒绝越界/high-S/DER。
 - 签名对象固定为 `{ act: tstr = "delete", pk: bstr(33), ch: bstr(32), nonce: bstr(16..=32) }`；`pk` 为通信公钥，服务端推导地址。
-- 挑战复用 G1 机制，`purpose="delete"`；挑战与用途绑定，不能跨 login/delete 重放；首次 verify 原子作废。
+- 挑战复用 G1 机制：`/v1/auth/challenge` 的 `purpose` 为可选字段（默认 `login`，删除传 `delete`）；挑战与用途绑定，不能跨 login/delete 重放；首次 verify 原子作废。
 - 重试语义：challenge 首次 verify 即作废；失败重试必须重新获取 challenge，但复用同一 nonce。服务端处理 `/v1/account/delete` 时先按地址查 `deletion_jobs`（同 nonce 优先，兼容同地址不同 nonce 的重复请求）：命中则直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；未命中才校验签名并原子作废 challenge。
-- `/v1/account/delete` 请求携带签名对象与签名；响应 `{ taskId, acceptedAt, alreadyAccepted }`。
+- `/v1/account/delete` 请求携带签名对象与签名；响应 `{ taskId, acceptedAt, alreadyAccepted }`。`taskId` 仅作服务端任务标识与回执，不展示、不轮询；本批不提供删除进度查询端点。
 - 幂等记录放独立 `deletion_jobs` 表，不随账号数据清理；保留 7 天（幂等窗口 ≥7 天、隐私政策披露 ≤7 天，两者合理解为 7 天；若延长需同步改隐私政策）。
 - 同一地址已有 pending 任务时，不同 `nonce` 返回同一 `taskId`，`alreadyAccepted=true`。
 - 固定测试向量：固定私钥/挑战/`nonce`，覆盖 low-S、base64url、high-S/DER/越界拒绝；与 G1 一起纳入 2.8。
