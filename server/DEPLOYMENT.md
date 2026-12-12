@@ -1,10 +1,10 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
-> **状态：已部署（2026-12-10）。** 生产 Worker `keel-server` 当前版本
-> `05f9f4b8-8d40-4849-a54e-5f635cba56c2`，预发 `keel-server-staging` 当前版本
-> `1bf18ac5-ce0f-4ade-a67c-77a9a82aaf7f`（2026-12-11 部署 S6 媒体，含 0009 迁移与
-> `keel-media-staging` 绑定）；两条 Custom Domain 已验证，`workers.dev`
-> 已关闭（返回 1042）。
+> **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线）。** 生产 Worker `keel-server`
+> 当前版本 `8b99316a-d7bf-4230-b1a1-0fb5321f98ca`（2026-12-12 部署 S6 媒体，含 0009 迁移、
+> `keel-media` 桶与签名 secret），预发 `keel-server-staging` 当前版本
+> `3de8d713-1894-4cd5-93d3-37a040fdd1af`（2026-12-12 开 observability 并含 b53dee0 修复）；
+> 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
 > 目录执行。域名 `dessage.org`；生产 `keel-api.dessage.org`，预发
