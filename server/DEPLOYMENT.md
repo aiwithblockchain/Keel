@@ -253,7 +253,11 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
    npx wrangler r2 bucket create keel-media        # 随生产上线再建
    ```
    `wrangler.jsonc` 已声明 `MEDIA` 绑定：生产 `keel-media`、`env.staging` 用 `keel-media-staging`。
-3. 生命周期（仅兜底，app 层 TTL 为准）：预发 prefix `m/` 3 天删除；生产 prefix `m/` 15 天。
+3. 生命周期（仅兜底，app 层 TTL 为准）：生产 prefix `m/` 15 天过期 + multipart abort 7 天
+   （R2 默认规则；可用 `wrangler r2 bucket lifecycle list <bucket>` 核对）。
+   预发当前配的是 prefix `m/` 3 天，**小于媒体 TTL 7 天**：3–7 天内的对象会被 R2 提前删，
+   行仍 active，sign 仍 200 而下载 404。预发如继续用于长寿命媒体验证，应改为 ≥8 天
+   （改桶生命周期属资源变更，需用户授权）。
 4. 验证：`npx wrangler r2 bucket list` 能看到两个桶；`npx wrangler deploy --env staging --dry-run` 通过。
 5. 若 CLI 仍报 10042：当前 wrangler 4.172.1 的 OAuth 登录不含 R2 Storage 写 scope，
    改用 Dashboard 建桶，或提供带 `Workers R2 Storage: Edit` 的 API token
@@ -333,16 +337,24 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 
 执行顺序（S6 收口后、用户再次确认上线时间时执行）：
 
-1. `npx wrangler r2 bucket create keel-media`
-2. `npx wrangler r2 bucket lifecycle add keel-media --name expire-m-15d --prefix m/ --expire-days 15`
-3. `npx wrangler secret put MEDIA_URL_SIGNING_KEY`（生产，32B base64url，值不打印）
-4. `npx wrangler d1 export keel --remote --output backup-$(date +%F).sql`
-5. `npx wrangler d1 migrations apply keel --remote`（0009 尚未在生产应用）
-6. `npx wrangler deploy` → 记录 version id 并回填本文头部状态
-7. 探针（生产）：`POST /v1/media` 无鉴权 401；签名 GET/206/Range；过期 410；ack 后 404；
-   kind=1 带 mediaIds 400；WS 4408。
-8. 生产回滚点：记录上线前 `wrangler deployments list` 最新版本；回滚用
-   `npx wrangler rollback`（不加 `--env`）。
+1. 记录回滚点：`npx wrangler deployments list` 最新版本 id 与时间先落档（回滚用
+   `npx wrangler rollback`，不加 `--env`）。
+2. `npx wrangler r2 bucket create keel-media`
+3. 生命周期：`npx wrangler r2 bucket lifecycle add keel-media --name expire-m-15d --prefix m/ --expire-days 15`；
+   multipart abort 7 天为 R2 默认规则，用 `npx wrangler r2 bucket lifecycle list keel-media`
+   核对两条规则都在（缺 abort 时补 `--name abort-multipart-7d --abort-multipart-days 7`）。
+4. `npx wrangler secret put MEDIA_URL_SIGNING_KEY`（生产，32B base64url，值不打印）
+5. `npx wrangler deploy --dry-run`：核对绑定 `MEDIA → keel-media`、
+   `MEDIA_MEMBERSHIP_ENFORCED=true`、迁移目录与 cron。
+6. `npx wrangler d1 export keel --remote --output backup-$(date +%F).sql`
+7. `npx wrangler d1 migrations apply keel --remote`（0009 尚未在生产应用）
+8. `npx wrangler deploy` → 记录 version id 并回填本文头部状态
+9. 探针（生产）：`POST /v1/media` 无鉴权 401；`POST /v1/messages` kind=1 带 mediaIds 400；
+   WS 4408。**完整媒体链路探针需要会员**：生产 `MEDIA_MEMBERSHIP_ENFORCED=true`，而代码
+   里没有任何写 `memberships` 的入口——先对测试账号手工
+   `INSERT INTO memberships`（验收后删除），再跑签名 GET/206/Range、过期 410、ack 后 404；
+   若届时仍无会员口径，则把生产探针收窄为 401/400/4408 三项，完整链路留到有会员时补。
+10. 生产回滚点已在第 1 步落档；回滚用 `npx wrangler rollback`（不加 `--env`）。
 
 契约复核结论（2026-12-12）：契约冻结稿 0 项待改；「取消无服务端路由」属预期——取消是
 UI→core 的 `media_cancel`，服务端半成品由 abort + TTL/cron 清理，不需要服务端 cancel 端点。
