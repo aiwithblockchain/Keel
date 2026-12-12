@@ -225,16 +225,31 @@ pub fn cleanup_temp(data_dir: &Path) -> Result<u32, CommandError> {
     remove_files(&drafts_dir(data_dir))
 }
 
-/// Deletes drafts and received display copies; lock/logout/exit only.
+/// Deletes only the received display copies (a regenerable view cache); drafts
+/// are kept. Logout only. Exception: a recording still in progress is
+/// cancelled and its unsaved partial file is discarded; completed drafts stay.
+pub fn cleanup_received(data_dir: &Path) -> Result<u32, CommandError> {
+    // A recorder still running would write a draft after logout.
+    let _ = imp::record_cancel();
+    remove_files(&received_dir(data_dir))
+}
+
+/// Deletes drafts and received display copies; lock/fail-closed/startup/exit
+/// only.
 pub fn cleanup_all(data_dir: &Path) -> Result<u32, CommandError> {
     let _ = imp::record_cancel();
     Ok(remove_files(&drafts_dir(data_dir))? + remove_files(&received_dir(data_dir))?)
 }
 
-/// Best-effort cleanup for lock/logout/exit paths where an error has nowhere
-/// to go.
+/// Best-effort cleanup for lock/fail-closed/startup/exit paths where an error
+/// has nowhere to go.
 pub(crate) fn cleanup_all_best_effort(data_dir: &Path) {
     let _ = cleanup_all(data_dir);
+}
+
+/// Best-effort received-only cleanup for the logout path.
+pub(crate) fn cleanup_received_best_effort(data_dir: &Path) {
+    let _ = cleanup_received(data_dir);
 }
 
 fn remove_files(dir: &Path) -> Result<u32, CommandError> {
@@ -351,6 +366,33 @@ mod tests {
         assert_eq!(cleanup_temp(&root).unwrap(), 1);
         assert_eq!(cleanup_all(&root).unwrap(), 1);
         assert_eq!(cleanup_all(&root).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_received_keeps_drafts() {
+        let root = temp_root("received");
+        ensure_dirs(&root).unwrap();
+        std::fs::write(drafts_dir(&root).join("draft"), b"d").unwrap();
+        std::fs::write(received_dir(&root).join("view"), b"v").unwrap();
+        assert_eq!(cleanup_received(&root).unwrap(), 1);
+        assert!(drafts_dir(&root).join("draft").exists(), "drafts stay");
+        assert!(
+            !received_dir(&root).join("view").exists(),
+            "the view cache goes"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lock_cleanup_still_removes_drafts_and_received() {
+        let root = temp_root("lock");
+        ensure_dirs(&root).unwrap();
+        std::fs::write(drafts_dir(&root).join("draft"), b"d").unwrap();
+        std::fs::write(received_dir(&root).join("view"), b"v").unwrap();
+        assert_eq!(cleanup_all(&root).unwrap(), 2);
+        assert!(!drafts_dir(&root).join("draft").exists());
+        assert!(!received_dir(&root).join("view").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

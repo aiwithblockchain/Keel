@@ -656,9 +656,12 @@ impl CoreState {
             .and_then(|result| result);
         let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
         if result.is_ok() {
-            // Signing out ends the unlocked session just like a lock does.
+            // Signing out ends the session but keeps the device's data: only
+            // the regenerable received view cache goes, completed drafts stay.
+            // A recording still in progress is cancelled and its partial file
+            // discarded.
             if let Ok(dir) = self.media_data_dir() {
-                crate::media::cleanup_all_best_effort(&dir);
+                crate::media::cleanup_received_best_effort(&dir);
             }
         }
         result
