@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | 已收媒体解密查看副本 | DB 同根的 `media-tmp/kernel/*` | 内核 | 锁屏/登出/退出清理；替换时覆盖 | 缓存·查看缓存 |
 | 壳接收显示副本 | 与 DB 同根/`secure` 下的 `media-tmp/shell/received/*` | 壳 | 锁屏/登出/退出清理 | 缓存·查看缓存 |
-| 发送草稿（选图/转码/录音） | 同上的 `media-tmp/shell/drafts/*` | 壳 | UI 确认发送后清理；启动 `cleanupStale` 扫掉遗留 | 用户数据（会话内）/孤儿（进程死亡后） |
+| 发送草稿（选图/转码/录音） | 同上的 `media-tmp/shell/drafts/*` | 壳 | 运行期由 UI 管理、确认发送后清理；进程死亡遗留的草稿在启动 sweep 时按孤儿清理 | 运行期=用户数据；进程死亡遗留=孤儿（启动清） |
 | 相机暂存 | 壳数据目录 `camera-staging/*` | 壳 | 启动清理 | 缓存·孤儿 |
 | 旧版遗留目录 | 壳旧数据根 `files/media-tmp/*` | 壳 | 启动清理 | 缓存·孤儿 |
 | 派生缩略图 | 当前与草稿同目录（`previewPath`） | 壳 | 随草稿 | 用户数据（随草稿）；未单独持久化 |
@@ -46,12 +46,14 @@
 | `viewCache` | 查看缓存 | 临时解密查看副本 | 内核 `media-tmp/kernel` + 壳 `received/` | 可清 |
 | `thumbnails` | 缩略图 | 派生预览图 | 当前随草稿，无独立持久化；首期恒 0，UI 灰显 | 预留，不承诺单独清理 |
 | `logs` | 日志 | 应用落盘日志 | 当前无；预留 | 可清 |
-| `orphanTemp` | 其他临时文件 | 无主草稿（进程死亡遗留）、相机暂存、旧版遗留目录 | 壳启动扫描 | 可清 |
+| `orphanTemp` | 其他临时文件 | 进程死亡遗留草稿（启动即清）、相机暂存、旧版遗留目录 | 壳启动扫描 | 可清 |
 | `other` | 其他 | 平台可测量且确认可再生的杂项 | 各壳按需 | 可清 |
 
 不进入缓存的用户数据：`messages`/`media_objects`（含密文）、设置文件、草稿（应用存活期间）、附件密钥（在库中）。UI 以“用户数据（不会清理）”单列展示。
 
 `other` 恒为 0 时 UI 不展示该行；各端其它分类为 0 时灰显但不省略。
+
+`orphanTemp` 中的遗留草稿在启动时即清，手动清理通常看不到它们；手动清理只处理仍存在的可再生产物，文案不得声称“删除草稿”。
 
 `orphanTemp` 的扫描时机：只在启动维护时扫描一次并把结果（可清理文件清单与字节数）缓存在内存/设置文件旁的清单中；设置页统计使用该缓存结果，不在打开页面时重复遍历；手动清理后清单清零，下次启动重扫。
 
@@ -221,11 +223,11 @@ interface SettingsPatch {
    - `precise=false` 时总量前加“约”。
 2. **用户数据（不会清理）**
    - 消息与媒体：`databaseBytes`（注明“含数据库开销”）。
-   - 草稿：`draftBytes`（无则隐藏）；注明“草稿不跨重启，进程死亡遗留的草稿在下次启动时清理”。
+   - 草稿：`draftBytes`（无则隐藏）；注明“草稿不跨重启，上次退出遗留的草稿会在下次启动时清理”。
 3. **自动清理**
    - 三选一：每日 / 每周 / 每月（默认每日），写 `settings_update`。
 4. **清理缓存**（危险动作样式）
-   - 点击弹确认：标题「清理缓存？」；正文「将删除可再生的临时文件（解密查看副本、缩略图、日志、孤儿临时文件）。不会删除消息、已收媒体或运行中的草稿；进程死亡遗留的草稿会在下次启动时清理。」；按钮「清理」/「取消」。
+   - 点击弹确认：标题「清理缓存？」；正文「将删除可再生的临时文件（解密查看副本、缩略图、日志、孤儿临时文件），不会删除消息或已收媒体。不会删除正在使用的草稿；上次退出遗留的草稿会在下次启动时清理。」；按钮「清理」/「取消」。
    - 执行中禁用入口并显示进度态；完成 toast「已释放 {size}」；`skippedActive>0` 时附「有 {n} 个文件正在使用，未清理」。
    - 失败显示通用「清理失败，请稍后重试」，不展示路径。
 
@@ -243,14 +245,14 @@ interface SettingsPatch {
 | settings.storage.database | 消息与媒体 | Messages & media |
 | settings.storage.databaseNote | 含数据库开销 | Includes database overhead |
 | settings.storage.drafts | 草稿（不跨重启） | Drafts (don't survive restarts) |
-| settings.storage.draftsNote | 进程死亡遗留的草稿会在下次启动时清理 | Drafts left by a dead process are cleared at next launch |
+| settings.storage.draftsNote | 上次退出遗留的草稿会在下次启动时清理 | Drafts left by a previous session are cleared at next launch |
 | settings.storage.autoCleanup | 自动清理 | Automatic cleanup |
 | settings.storage.daily | 每日 | Daily |
 | settings.storage.weekly | 每周 | Weekly |
 | settings.storage.monthly | 每月 | Monthly |
 | settings.storage.clear | 清理缓存 | Clear cache |
 | settings.storage.confirmTitle | 清理缓存？ | Clear cache? |
-| settings.storage.confirmBody | 将删除可再生的临时文件（解密查看副本、缩略图、日志、孤儿临时文件）。不会删除消息、已收媒体或运行中的草稿；进程死亡遗留的草稿会在下次启动时清理。 | This removes regenerable temporary files (decrypted view copies, thumbnails, logs, orphaned temp files). Messages, received media and current drafts are kept; drafts left by a dead process are cleared at next launch. |
+| settings.storage.confirmBody | 将删除可再生的临时文件（解密查看副本、缩略图、日志、孤儿临时文件），不会删除消息或已收媒体。不会删除正在使用的草稿；上次退出遗留的草稿会在下次启动时清理。 | This removes regenerable temporary files (decrypted view copies, thumbnails, logs, orphaned temp files); messages and received media are kept. Drafts in use are never removed; drafts left by a previous session are cleared at next launch. |
 | settings.storage.freed | 已释放 {size} | Freed {size} |
 | settings.storage.skipped | 有 {n} 个文件正在使用，未清理 | {n} files are in use and were kept |
 | settings.storage.failed | 清理失败，请稍后重试 | Couldn't clear the cache. Try again. |
@@ -309,7 +311,7 @@ interface SettingsPatch {
 3. **统计开销**：大目录递归可能拖慢设置页；限时 + 后台线程 + 部分结果。
 4. **误删风险**：路径白名单与 canonicalize 必须单测覆盖；宁可少删不可越界。
 5. **与锁钩子重复执行**：清理幂等，共用实现避免两套逻辑。
-6. **用户认知**：缓存与用户数据必须分栏明确，确认文案写清“不删消息/媒体/运行中的草稿；进程死亡遗留草稿在下次启动清理”。
+6. **用户认知**：缓存与用户数据必须分栏明确，确认文案写清“不删消息/媒体/正在使用的草稿；上次退出遗留的草稿下次启动清理”。
 
 ## 13. 开放问题与已决口径
 
