@@ -100,6 +100,10 @@ fn write_jpeg(
 
     let format = UIGraphicsImageRendererFormat::preferredFormat();
     format.setOpaque(true);
+    // Render 1 px per point: `bounds` below is computed in pixels, and
+    // `preferredFormat` would otherwise pick the device scale (3x on most
+    // iPhones) and write a file three times the requested edge.
+    format.setScale(1.0);
     let renderer = UIGraphicsImageRenderer::initWithSize_format(
         UIGraphicsImageRenderer::alloc(),
         CGSize::new(width, height),
