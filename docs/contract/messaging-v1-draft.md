@@ -301,7 +301,7 @@ interface MessageAttachment {
 - 消息 ack 与媒体 ack 分离：消息行持久化后按既有规则 `message_ack`；每个媒体对象在下载并持久化明文后单独 `media_ack`。未下载的媒体随 7 天 TTL 过期，不可恢复。
 - `ConversationSummary.lastMessageStatus` 对媒体消息同样取最新一条的状态；caption 可参与 `lastPreview` 的本地摘要（与文字同一隐私规则），但会话列表 UI 仍不渲染内容；请求页 `MessageRequest.preview` 不变（媒体不能成为首条请求）。
 
-**未知内层类型（S6.5，2026-12-12）**：core 只对入站行产生 `{kind:"unknown", innerKind:N}`，N 为内层 `t` 原值（u64，JSON number）；未知行不解密内容、不触发下载，ack/过期语义与文字一致；`message_send` 输入拒绝该值；升级后同一行按新解析逻辑重新展示，无需重新下载。`CONTRACT_VERSION` 仍为 4（新增值属前向兼容）。
+**未知内层类型（S6.5，2026-12-12）**：core 只对入站行产生 `{kind:"unknown", innerKind:N}`，N 为内层 `t` 原值（u64，JSON number）；未知行不解密内容、不触发下载，ack/过期语义与文字一致；`message_send` 输入拒绝该值；升级后同一行按新解析逻辑重新展示，无需重新下载。`CONTRACT_VERSION` 仍为 4（新增值属前向兼容）。`innerKind` 精确范围到 2^53−1（JSON number），超出时仅显示值可能丢精度，不影响识别为 unknown。
 
 #### 6.2.3 `POST /v1/messages` 的媒体外层
 
