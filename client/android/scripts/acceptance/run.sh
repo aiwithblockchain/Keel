@@ -29,28 +29,34 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Physical device first: if exactly one non-emulator-* device is attached and
-# online, use it. No physical device falls back to emulator-5554. More than
-# one physical device is ambiguous and fails instead of silently picking the
-# emulator or an arbitrary phone.
+# Exactly one online device is required when no serial is given: a mix of
+# physical device and emulator is ambiguous, and silently picking one has
+# already run the suite against the wrong phone. No device falls back to
+# emulator-5554, which then fails the doctor check with a clear message.
 detect_serial() {
   if ! command -v adb >/dev/null 2>&1; then
     echo "emulator-5554"
     return
   fi
-  local devices physical count
+  local devices total
   devices="$(adb devices 2>/dev/null | awk 'NR > 1 && $2 == "device" { print $1 }')"
-  physical="$(printf '%s\n' "$devices" | awk 'NF && $1 !~ /^emulator-/ { print $1 }')"
-  count="$(printf '%s\n' "$physical" | awk 'NF { c++ } END { print c + 0 }')"
-  if [[ "$count" -gt 1 ]]; then
-    printf 'multiple physical devices attached:\n%s\n' "$physical" >&2
+  total="$(printf '%s\n' "$devices" | awk 'NF { c++ } END { print c + 0 }')"
+  if [[ "$total" -gt 1 ]]; then
+    printf 'multiple devices attached:\n%s\n' "$devices" >&2
     return 1
   fi
-  if [[ "$count" -eq 1 ]]; then
-    printf '%s\n' "$physical" | awk 'NF { print $1; exit }'
-  else
-    echo "emulator-5554"
+  if [[ "$total" -eq 1 ]]; then
+    printf '%s\n' "$devices" | awk 'NF { print $1; exit }'
+    return
   fi
+  # No online device: surface unauthorized/offline rows so the cause is visible.
+  local all
+  all="$(adb devices 2>/dev/null | awk 'NR > 1 && NF >= 2 { print "  " $1 "  " $2 }')"
+  if [[ -n "$all" ]]; then
+    printf 'no online adb device; adb devices shows:\n%s\n' "$all" >&2
+    printf 'falling back to emulator-5554; set KEEL_SERIAL to pick one of the above.\n' >&2
+  fi
+  echo "emulator-5554"
 }
 
 if [[ -n "${KEEL_SERIAL:-}" ]]; then
@@ -59,7 +65,7 @@ elif [[ -n "${SERIAL:-}" ]]; then
   KEEL_SERIAL="$SERIAL"
 else
   KEEL_SERIAL="$(detect_serial)" || {
-    printf 'FAIL: multiple physical devices attached; set KEEL_SERIAL explicitly.\n' >&2
+    printf 'FAIL: multiple devices attached; set KEEL_SERIAL explicitly.\n' >&2
     exit 1
   }
 fi
@@ -91,7 +97,11 @@ require_tools() {
 doctor() {
   require_tools
   echo "== device"
-  "${ADB[@]}" get-state >/dev/null 2>&1 || fail "device $KEEL_SERIAL not connected"
+  if ! "${ADB[@]}" get-state >/dev/null 2>&1; then
+    echo "adb devices (all states):" >&2
+    adb devices >&2 || true
+    fail "device $KEEL_SERIAL not connected"
+  fi
   "${ADB[@]}" shell getprop ro.product.model | sed 's/^/model: /'
   "${ADB[@]}" shell getprop ro.build.version.sdk | sed 's/^/sdk: /'
   echo "== host"

@@ -13,7 +13,7 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 
 | 变量 | 默认 |
 |---|---|
-| `KEEL_SERIAL` | 真机优先：`adb devices` 中恰好一台在线物理设备（非 `emulator-*`）时用它；没有物理设备时用 `emulator-5554`；**多台物理设备直接报错退出**，必须显式设置（不再静默回退模拟器）。显式设置时最高优先级 |
+| `KEEL_SERIAL` | `adb devices` 中**恰好一台在线设备**（真机或模拟器）时用它；**多于一台（含真机+模拟器同时在线）直接报错退出**，必须显式设置 `KEEL_SERIAL`，绝不默认选物理机；一台在线设备都没有时用 `emulator-5554`（随后 doctor 报未连接）。显式设置时最高优先级 |
 | `KEEL_APK` | `client/android/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` |
 | `KEEL_PACKAGE` | `com.huaxia.keel` |
 | `KEEL_DEBUG_CLOCK_CMD` | `debug_advance_clock` |
@@ -23,7 +23,7 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 | `KEEL_TEST_PASSWORD` | `eight8888`（固定测试向量，可用 env 覆盖） |
 | `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
 
-真机优先，模拟器补充。默认流程（自动选真机；没有物理设备时才用模拟器；多台物理设备会报错并要求显式 `KEEL_SERIAL`）：
+真机优先，模拟器补充。默认流程（未显式指定 serial 时，只接受恰好一台在线设备；多台同时在线会报错并要求显式 `KEEL_SERIAL`）：
 
 ```bash
 ./run.sh doctor
@@ -199,6 +199,7 @@ KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
 10. 事件捕获依赖 Tauri 内部 API；若升级 Tauri 后 `transformCallback` 变化，需要更新 `listenEvents`，或退化为 UI 状态断言（当前脚本选择显式失败而不是静默退化）。
 11. 证据目录每轮独立（`KEEL_RUN_ID` 子目录），不会再有旧 PNG 残留；但也不会清理历史，磁盘需要时由人工归档。
 12. WebView `console.warn`/`error` 现在会使场景失败；若出现误报，先看 `console.json` 的 `url`/`line` 定位来源，不要直接关掉捕获。
+13. **adb 设备绑定必须显式**：任何 ad-hoc 诊断命令（diag 脚本、手工 `adb shell`、抓会话状态等）都必须写 `adb -s <serial>` 或先确定 `KEEL_SERIAL` 再统一引用；`adb devices` 里多于一台在线设备时禁止默认取第一台，必须报错退出并要求显式指定 serial。一台设备都不能假设（2026-12-12：B 模拟器诊断未带 `-s emulator-5554`，读到了同时在线的 A 真机，误判为身份映射异常）。`lib.mjs` 的 `detectSerial()` 与 `run.sh` 的 `detect_serial()` 已按此规则实现：未显式指定 serial 且在线设备多于一台（含真机+模拟器混挂）即报错退出，不再默认选物理机。
 
 ## 缺口
 

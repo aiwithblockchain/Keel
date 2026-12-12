@@ -10,16 +10,17 @@ import { dirname, join } from "node:path";
 
 /**
  * Resolve the target device. An explicit KEEL_SERIAL/SERIAL wins. Otherwise
- * prefer a single attached physical device. More than one physical device is
- * an error: silently falling back to emulator-5554 can run the suite against
- * the wrong target, which is exactly what this hardening removes.
+ * exactly one attached device is required: any mix of physical device and
+ * emulator makes the target ambiguous, and silently picking one (e.g. the
+ * single physical device) has already caused the suite to run against the
+ * wrong phone. Only an explicit serial may select among several devices.
  */
 function detectSerial() {
   const explicit = process.env.KEEL_SERIAL || process.env.SERIAL;
   if (explicit) return explicit;
-  let devices = [];
+  let rows = [];
   try {
-    devices = execFileSync("adb", ["devices"], {
+    rows = execFileSync("adb", ["devices"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 10000,
@@ -27,19 +28,31 @@ function detectSerial() {
       .split("\n")
       .slice(1)
       .map((line) => line.trim().split(/\s+/))
-      .filter((parts) => parts.length >= 2 && parts[1] === "device")
-      .map((parts) => parts[0]);
+      .filter((parts) => parts.length >= 2);
   } catch {
     return "emulator-5554";
   }
-  const physical = devices.filter((serial) => !serial.startsWith("emulator-"));
-  if (physical.length > 1) {
+  const devices = rows
+    .filter((parts) => parts[1] === "device")
+    .map((parts) => parts[0]);
+  if (devices.length > 1) {
     throw new Error(
-      `multiple physical devices attached (${physical.join(", ")}); ` +
+      `multiple devices attached (${devices.join(", ")}); ` +
         "set KEEL_SERIAL explicitly",
     );
   }
-  return physical.length === 1 ? physical[0] : "emulator-5554";
+  if (devices.length === 0) {
+    if (rows.length > 0) {
+      console.error(
+        "no online adb device; adb devices shows:\n" +
+          rows.map(([serial, state]) => `  ${serial}  ${state}`).join("\n") +
+          "\nfalling back to emulator-5554; set KEEL_SERIAL to pick one of " +
+          "the above.",
+      );
+    }
+    return "emulator-5554";
+  }
+  return devices[0];
 }
 
 export const SERIAL = detectSerial();
