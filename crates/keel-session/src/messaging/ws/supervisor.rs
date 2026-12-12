@@ -2045,7 +2045,11 @@ mod tests {
             .await;
         other.execute_batch("ROLLBACK").expect("release");
 
-        assert_eq!(harness.ws.connects(), 1, "the failure is retried, not closed");
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "the failure is retried, not closed"
+        );
         assert!(
             acks(&script).is_empty(),
             "the unattributable frame is never acked"
@@ -2761,8 +2765,16 @@ mod tests {
             .run_websocket(shutdown_after(Duration::from_millis(150)))
             .await;
 
-        assert_eq!(restarted.ws.connects(), 1, "a terminal frame never reconnects");
-        assert_eq!(resumes(&script), vec![16], "resume starts at the persisted cursor");
+        assert_eq!(
+            restarted.ws.connects(),
+            1,
+            "a terminal frame never reconnects"
+        );
+        assert_eq!(
+            resumes(&script),
+            vec![16],
+            "resume starts at the persisted cursor"
+        );
         assert_eq!(
             acks(&script),
             vec![http::base64url_encode(&[0xA1; 16])],

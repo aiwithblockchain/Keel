@@ -14,13 +14,13 @@ use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::OpenEnvelopeFailure;
 use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage};
 use super::events::MessagingEvent;
 use super::http;
 use super::rows;
 use super::transport::HttpMethod;
 use super::{MessagingService, internal_error};
+use crate::OpenEnvelopeFailure;
 
 /// Text plaintext is capped so the padded ciphertext stays under 16 KiB.
 const MAX_TEXT_BYTES: usize = 15 * 1024;
@@ -419,10 +419,7 @@ impl MessagingService {
             .await
             .and_then(|delivery| self.settle_delivery(&row.id, &peer, delivery))
         {
-            Ok(status) => Ok(MessageRetryResponse {
-                id: row.id,
-                status,
-            }),
+            Ok(status) => Ok(MessageRetryResponse { id: row.id, status }),
             Err(error) => {
                 let _ = self.mark_failed(&row.id, FailureKind::of(&error));
                 Err(error)
@@ -607,9 +604,7 @@ impl MessagingService {
             }
         };
         match inner.as_deref() {
-            Some(keel_core::envelope::InnerPayload::Text(text)) => {
-                (kind, Some(text.clone()), None)
-            }
+            Some(keel_core::envelope::InnerPayload::Text(text)) => (kind, Some(text.clone()), None),
             Some(keel_core::envelope::InnerPayload::Media(media)) => (
                 kind,
                 media.caption.clone(),
@@ -706,9 +701,7 @@ impl MessagingService {
             Err(OpenEnvelopeFailure::Malformed) => {
                 return Err(InboundFailure::Terminal(TerminalReason::Malformed));
             }
-            Err(
-                OpenEnvelopeFailure::WrongRecipient | OpenEnvelopeFailure::Undecryptable,
-            ) => {
+            Err(OpenEnvelopeFailure::WrongRecipient | OpenEnvelopeFailure::Undecryptable) => {
                 return self.store_placeholder(
                     envelope_bytes,
                     &envelope,
@@ -968,10 +961,7 @@ impl MessagingService {
     /// production sweep runs at service construction (`db.purge_quarantine`).
     #[cfg(test)]
     pub(crate) fn purge_expired_quarantine(&self) -> Result<u64, CommandError> {
-        let cutoff = self
-            .clock
-            .now_ms()
-            .saturating_sub(QUARANTINE_RETENTION_MS);
+        let cutoff = self.clock.now_ms().saturating_sub(QUARANTINE_RETENTION_MS);
         self.db.purge_quarantine(cutoff).map_err(CommandError::from)
     }
 

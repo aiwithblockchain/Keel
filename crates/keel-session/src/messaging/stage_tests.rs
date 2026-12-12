@@ -18,10 +18,10 @@ use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
 use super::MessagingService;
-use super::messages::{InboundFailure, TerminalReason};
 use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
+use super::messages::{InboundFailure, TerminalReason};
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
 use crate::store::FileStore;
 use crate::{BiometricSnapshot, SessionEnv, VaultSession};
@@ -311,11 +311,11 @@ fn row_status(harness: &Harness, id: &str) -> String {
         .service
         .db()
         .with_connection(|connection| {
-            Ok(connection.query_row(
-                "SELECT status FROM messages WHERE id = ?1",
-                [id],
-                |row| row.get(0),
-            )?)
+            Ok(
+                connection.query_row("SELECT status FROM messages WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .expect("status")
 }
@@ -923,7 +923,13 @@ async fn poll_never_resends_a_failed_row() {
 
     let requests = harness.mock.requests();
     assert_eq!(requests.len(), before + 1);
-    assert!(requests.last().expect("poll").url.ends_with("/v1/messages/status"));
+    assert!(
+        requests
+            .last()
+            .expect("poll")
+            .url
+            .ends_with("/v1/messages/status")
+    );
     assert_eq!(
         requests
             .iter()
@@ -966,7 +972,12 @@ async fn expired_receipt_settles_failed_row() {
 /// CBOR `{t: 99}`: an inner message type this client does not know.
 const UNSUPPORTED_INNER: [u8; 5] = [0xA1, 0x61, 0x74, 0x18, 0x63];
 
-fn seal_unsupported_inbound(harness: &Harness, peer: &KeyPair, address: &str, id: [u8; 16]) -> Vec<u8> {
+fn seal_unsupported_inbound(
+    harness: &Harness,
+    peer: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+) -> Vec<u8> {
     let own = own_address(harness);
     let own_public = harness.vault.comm_public_key().expect("own key");
     let sealed = envelope::seal(
@@ -1041,20 +1052,16 @@ async fn unknown_kind_row_lists_and_acks_like_text() {
     let (peer_key, peer_address) = peer();
     let id = [0x5Bu8; 16];
     let bytes = seal_unsupported_inbound(&harness, &peer_key, &peer_address, id);
-    harness
-        .service
-        .apply_inbound(&bytes, 12)
-        .expect("apply");
+    harness.service.apply_inbound(&bytes, 12).expect("apply");
     harness
         .service
         .set_relation(&peer_address, "accepted", None, None)
         .expect("accept");
 
     let id_text = http::base64url_encode(&id);
-    harness.mock.push(
-        200,
-        json!({ "acked": [id_text] }).to_string().into_bytes(),
-    );
+    harness
+        .mock
+        .push(200, json!({ "acked": [id_text] }).to_string().into_bytes());
     let acked = harness
         .service
         .message_ack(MessageAckRequest {
@@ -1079,7 +1086,10 @@ async fn unknown_kind_row_lists_and_acks_like_text() {
         .refresh_receipts(std::slice::from_ref(&id_text))
         .await
         .expect("receipts");
-    assert!(applied.is_empty(), "a delivered inbound row never downgrades");
+    assert!(
+        applied.is_empty(),
+        "a delivered inbound row never downgrades"
+    );
     let listed = harness
         .service
         .message_list(MessageListRequest {
@@ -1088,7 +1098,10 @@ async fn unknown_kind_row_lists_and_acks_like_text() {
             limit: 10,
         })
         .expect("list");
-    assert_eq!(listed.messages[0].kind, MessageKind::Unknown { inner_kind: 99 });
+    assert_eq!(
+        listed.messages[0].kind,
+        MessageKind::Unknown { inner_kind: 99 }
+    );
     assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
 }
 
@@ -1527,11 +1540,7 @@ async fn message_send_rejects_unknown_kind() {
     let mut request = send_request(&peer_address, "client-unknown", "hello");
     request.kind = MessageKind::Unknown { inner_kind: 99 };
 
-    let error = harness
-        .service
-        .message_send(request)
-        .await
-        .unwrap_err();
+    let error = harness.service.message_send(request).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(
         harness.mock.requests().len(),
@@ -3648,7 +3657,10 @@ async fn quarantine_entries_expire_after_seven_days() {
         })
         .expect("age row");
 
-    assert_eq!(harness.service.purge_expired_quarantine().expect("purge"), 1);
+    assert_eq!(
+        harness.service.purge_expired_quarantine().expect("purge"),
+        1
+    );
     assert_eq!(
         quarantine_rows(&harness),
         vec![(6, "malformed".to_string())],
@@ -3737,8 +3749,7 @@ async fn a_write_locked_database_is_transient_and_writes_no_placeholder() {
 
     // Hold a write transaction on the same file from a second connection: the
     // placeholder write then fails with SQLITE_BUSY, which is never terminal.
-    let other =
-        rusqlite::Connection::open(harness.service.db().path()).expect("second connection");
+    let other = rusqlite::Connection::open(harness.service.db().path()).expect("second connection");
     other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
 
     let failure = harness
@@ -3869,7 +3880,10 @@ async fn a_replayed_placeholder_backfills_a_rolled_back_cursor() {
             .expect("apply")
             .is_some()
     );
-    assert_eq!(placeholder_of(&harness, &id_text).as_deref(), Some("undecryptable"));
+    assert_eq!(
+        placeholder_of(&harness, &id_text).as_deref(),
+        Some("undecryptable")
+    );
     reset_inbound_cursor(&harness, 0);
 
     assert!(
