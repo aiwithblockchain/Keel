@@ -1,5 +1,7 @@
 //! Message commands: send, retry, ack, list, inbound apply, and receipt sync.
 
+use std::time::Duration;
+
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
 use keel_contracts::media::MediaKind;
@@ -698,7 +700,12 @@ impl MessagingService {
         self.require_network()?;
         let body = json!({ "ids": ids });
         let bytes = self
-            .authorized_json(HttpMethod::Post, "/v1/messages/status", Some(&body))
+            .authorized_json_with_deadline(
+                HttpMethod::Post,
+                "/v1/messages/status",
+                Some(&body),
+                Some(Duration::from_secs(15)),
+            )
             .await?;
         let response: StatusResponse = http::decode_json(&bytes).map_err(CommandError::from)?;
 

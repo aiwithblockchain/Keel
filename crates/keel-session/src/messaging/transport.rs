@@ -8,8 +8,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
@@ -25,6 +25,17 @@ pub enum HttpMethod {
     Delete,
 }
 
+/// Which client and deadline a request uses. Uploads and downloads share the
+/// transfer client, which keeps no idle connections: a media transfer is the
+/// request most likely to be left sitting on a dead VPN link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RequestClass {
+    #[default]
+    Json,
+    Upload,
+    Download,
+}
+
 #[derive(Clone)]
 pub struct HttpRequest {
     pub method: HttpMethod,
@@ -36,6 +47,9 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Defaults to `application/json` when a body is present.
     pub content_type: Option<String>,
+    pub class: RequestClass,
+    /// Whole-request deadline override; `None` uses the class default.
+    pub deadline: Option<Duration>,
 }
 
 impl HttpRequest {
@@ -47,6 +61,8 @@ impl HttpRequest {
             body: None,
             headers: Vec::new(),
             content_type: None,
+            class: RequestClass::Json,
+            deadline: None,
         }
     }
 }
@@ -56,6 +72,7 @@ impl fmt::Debug for HttpRequest {
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
             .field("url", &self.url)
+            .field("class", &self.class)
             .field("bearer", &self.bearer.as_ref().map(|_| "<redacted>"))
             .field("body", &self.body.as_ref().map(Vec::len))
             .field(
@@ -92,9 +109,74 @@ pub trait HttpTransport: Send + Sync {
     fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a>;
 }
 
-/// Reqwest-backed transport; one client per service, with a request timeout.
+/// Reqwest-backed transport with two clients: one for JSON API calls and one
+/// for media transfers. Each pool can be rebuilt after a transport failure.
 pub struct ReqwestTransport {
+    json: RwLock<ClientSlot>,
+    transfer: RwLock<ClientSlot>,
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const JSON_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const JSON_DEADLINE: Duration = Duration::from_secs(30);
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(300);
+const UPLOAD_BASE_SECONDS: u64 = 60;
+const UPLOAD_MAX_SECONDS: u64 = 600;
+const UPLOAD_BYTES_PER_SECOND: u64 = 16 * 1024;
+/// At most one pool rebuild per window, so a burst of failures cannot churn
+/// clients faster than TCP can give up on the dead links.
+const REBUILD_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Uploads must outlast a slow tunnel: 60 s plus one second per 16 KiB of
+/// ciphertext, clamped to ten minutes.
+fn upload_deadline(ciphertext_bytes: u64) -> Duration {
+    let seconds = UPLOAD_BASE_SECONDS
+        .saturating_add(ciphertext_bytes / UPLOAD_BYTES_PER_SECOND)
+        .min(UPLOAD_MAX_SECONDS);
+    Duration::from_secs(seconds)
+}
+
+/// The whole-request deadline for a class; JSON ignores the body length.
+fn request_deadline(class: RequestClass, body_bytes: usize) -> Duration {
+    match class {
+        RequestClass::Json => JSON_DEADLINE,
+        RequestClass::Upload => upload_deadline(body_bytes as u64),
+        RequestClass::Download => DOWNLOAD_DEADLINE,
+    }
+}
+
+struct ClientSlot {
     client: reqwest::Client,
+    generation: u64,
+    last_rebuild: Option<Instant>,
+}
+
+impl ClientSlot {
+    fn new(client: reqwest::Client) -> Self {
+        Self {
+            client,
+            generation: 0,
+            last_rebuild: None,
+        }
+    }
+}
+
+fn build_client(class: RequestClass) -> Result<reqwest::Client, TransportError> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .tcp_keepalive(TCP_KEEPALIVE);
+    let builder = match class {
+        RequestClass::Json => builder
+            .read_timeout(JSON_READ_TIMEOUT)
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(60)),
+        RequestClass::Upload | RequestClass::Download => builder.pool_max_idle_per_host(0),
+    };
+    builder.build().map_err(|error| {
+        log_transport_error("client", &error);
+        TransportError::Client
+    })
 }
 
 /// Temporary diagnostics (2026-12-12): a reqwest failure collapses to NETWORK
@@ -249,14 +331,61 @@ fn not_sent_stage(chain: &str) -> NotSentStage {
 
 impl ReqwestTransport {
     pub fn new() -> Result<Self, TransportError> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|error| {
-                log_transport_error("client", &error);
-                TransportError::Client
-            })?;
-        Ok(Self { client })
+        Ok(Self {
+            json: RwLock::new(ClientSlot::new(build_client(RequestClass::Json)?)),
+            transfer: RwLock::new(ClientSlot::new(build_client(RequestClass::Upload)?)),
+        })
+    }
+
+    fn slot(&self, class: RequestClass) -> &RwLock<ClientSlot> {
+        match class {
+            RequestClass::Json => &self.json,
+            RequestClass::Upload | RequestClass::Download => &self.transfer,
+        }
+    }
+
+    /// Clones the handle so no lock is held across an await.
+    fn client(&self, class: RequestClass) -> reqwest::Client {
+        self.slot(class)
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .client
+            .clone()
+    }
+
+    /// A transport failure means pooled connections may be dead: rebuild that
+    /// class's client. Server and protocol errors keep the pool. A rebuild that
+    /// itself fails keeps the old client rather than dropping the transport.
+    fn after_failure(&self, class: RequestClass, error: &TransportError, now: Instant) {
+        if !matches!(
+            error,
+            TransportError::NotSent { .. } | TransportError::Unanswered { .. }
+        ) {
+            return;
+        }
+        let mut slot = self
+            .slot(class)
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(last) = slot.last_rebuild
+            && now.duration_since(last) < REBUILD_COOLDOWN
+        {
+            return;
+        }
+        let Ok(client) = build_client(class) else {
+            return;
+        };
+        slot.client = client;
+        slot.generation += 1;
+        slot.last_rebuild = Some(now);
+    }
+
+    #[cfg(test)]
+    fn generation(&self, class: RequestClass) -> u64 {
+        self.slot(class)
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation
     }
 }
 
@@ -268,7 +397,7 @@ impl HttpTransport for ReqwestTransport {
                 HttpMethod::Post => reqwest::Method::POST,
                 HttpMethod::Delete => reqwest::Method::DELETE,
             };
-            let mut builder = self.client.request(method, &request.url);
+            let mut builder = self.client(request.class).request(method, &request.url);
             if let Some(bearer) = &request.bearer {
                 builder = builder.bearer_auth(bearer.as_str());
             }
@@ -284,9 +413,16 @@ impl HttpTransport for ReqwestTransport {
                     .header(reqwest::header::CONTENT_TYPE, content_type)
                     .body(body.clone());
             }
+            let deadline = request.deadline.unwrap_or_else(|| {
+                request_deadline(request.class, request.body.as_ref().map_or(0, Vec::len))
+            });
+            builder = builder.timeout(deadline);
             let response = builder.send().await.map_err(|error| {
                 log_transport_error("send", &error);
-                classify_request_failure(failure_flags(&error), &failure_chain_text(&error))
+                let error =
+                    classify_request_failure(failure_flags(&error), &failure_chain_text(&error));
+                self.after_failure(request.class, &error, Instant::now());
+                error
             })?;
             let status = response.status().as_u16();
             let retry_after_ms = response
@@ -299,7 +435,12 @@ impl HttpTransport for ReqwestTransport {
                 .await
                 .map_err(|error| {
                     log_transport_error("body", &error);
-                    classify_request_failure(failure_flags(&error), &failure_chain_text(&error))
+                    let error = classify_request_failure(
+                        failure_flags(&error),
+                        &failure_chain_text(&error),
+                    );
+                    self.after_failure(request.class, &error, Instant::now());
+                    error
                 })?
                 .to_vec();
             Ok(HttpResponse {
@@ -429,6 +570,8 @@ mod tests {
             body: None,
             headers: vec![("X-Keel-To".into(), "keel1secret".into())],
             content_type: None,
+            class: RequestClass::Json,
+            deadline: None,
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
@@ -591,5 +734,76 @@ mod tests {
             redact_urls("invalid peer certificate: NotValidForName"),
             "invalid peer certificate: NotValidForName"
         );
+    }
+
+    #[test]
+    fn upload_deadline_scales_and_clamps() {
+        assert_eq!(upload_deadline(0), Duration::from_secs(60));
+        // 1.66 MiB of ciphertext: 106 s of transfer plus the 60 s base.
+        assert_eq!(upload_deadline(1_740_441), Duration::from_secs(166));
+        assert_eq!(upload_deadline(10 * 1024 * 1024), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn json_requests_use_the_json_deadline() {
+        let request = HttpRequest::new(HttpMethod::Get, "https://example.test/x".into());
+        assert_eq!(request.class, RequestClass::Json);
+        assert_eq!(request.deadline, None);
+        assert_eq!(
+            request_deadline(RequestClass::Json, 5 * 1024 * 1024),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn download_uses_the_transfer_cap() {
+        assert_eq!(
+            request_deadline(RequestClass::Download, 0),
+            Duration::from_secs(300)
+        );
+    }
+
+    #[test]
+    fn pool_is_discarded_after_a_transport_failure() {
+        let transport = ReqwestTransport::new().expect("client");
+        let t0 = Instant::now();
+        transport.after_failure(
+            RequestClass::Json,
+            &TransportError::NotSent {
+                stage: NotSentStage::Tcp,
+            },
+            t0,
+        );
+        assert_eq!(transport.generation(RequestClass::Json), 1);
+        // The transfer pool is independent.
+        assert_eq!(transport.generation(RequestClass::Download), 0);
+    }
+
+    #[test]
+    fn a_second_failure_inside_the_cooldown_keeps_one_rebuild() {
+        let transport = ReqwestTransport::new().expect("client");
+        let t0 = Instant::now();
+        let failure = TransportError::Unanswered {
+            kind: UnansweredKind::Timeout,
+        };
+        transport.after_failure(RequestClass::Upload, &failure, t0);
+        transport.after_failure(RequestClass::Upload, &failure, t0 + Duration::from_secs(1));
+        assert_eq!(transport.generation(RequestClass::Upload), 1);
+        transport.after_failure(RequestClass::Upload, &failure, t0 + Duration::from_secs(6));
+        assert_eq!(transport.generation(RequestClass::Upload), 2);
+    }
+
+    #[test]
+    fn server_errors_keep_the_pool() {
+        let transport = ReqwestTransport::new().expect("client");
+        let t0 = Instant::now();
+        for error in [
+            TransportError::server(503, None, None),
+            TransportError::Protocol,
+            TransportError::Client,
+        ] {
+            transport.after_failure(RequestClass::Json, &error, t0);
+        }
+        assert_eq!(transport.generation(RequestClass::Json), 0);
     }
 }

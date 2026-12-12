@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use super::events::MessagingEvent;
 use super::http;
 use super::rows;
-use super::transport::HttpMethod;
+use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, internal_error};
 
 /// Plaintext limit: 10 MiB by plaintext, matching the media contract.
@@ -526,6 +526,7 @@ impl MessagingService {
                 Some(ciphertext),
                 headers,
                 Some("application/octet-stream".to_owned()),
+                RequestClass::Upload,
             )
             .await?;
         if Self::task_cancelled(flag) {
@@ -921,6 +922,7 @@ impl MessagingService {
                 None,
                 Vec::new(),
                 None,
+                RequestClass::Download,
             )
             .await
             .map_err(CommandError::from)?;

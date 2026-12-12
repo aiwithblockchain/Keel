@@ -9,6 +9,8 @@
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
 //! Nothing caller-supplied is ever trusted.
 
+use std::time::Duration;
+
 use keel_contracts::error::CommandError;
 use keel_contracts::events::SessionUpdatedPayload;
 use keel_contracts::messaging::{SessionLoginRequest, SessionLogoutResponse, SessionStatus};
@@ -21,7 +23,7 @@ use super::events::MessagingEvent;
 use super::http;
 use super::rows;
 use super::tokens::AccessToken;
-use super::transport::HttpMethod;
+use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, auth_failed, internal_error};
 
 /// Access tokens this close to expiry are refreshed before use.
@@ -198,6 +200,19 @@ impl MessagingService {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<Vec<u8>, CommandError> {
+        self.authorized_json_with_deadline(method, path, body, None)
+            .await
+    }
+
+    /// [`Self::authorized_json`] with a whole-request deadline override; the
+    /// receipt status poll uses this so it never waits the full JSON deadline.
+    pub(crate) async fn authorized_json_with_deadline(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        deadline: Option<Duration>,
+    ) -> Result<Vec<u8>, CommandError> {
         self.require_network()?;
         let mut refreshed = false;
         loop {
@@ -213,14 +228,29 @@ impl MessagingService {
                     }
                 }
             };
-            let result = http::request_json(
-                &*self.http,
-                method,
-                self.url(path),
-                Some(token.as_str()),
-                body,
-            )
-            .await;
+            let result = match deadline {
+                Some(deadline) => {
+                    http::request_json_with_deadline(
+                        &*self.http,
+                        method,
+                        self.url(path),
+                        Some(token.as_str()),
+                        body,
+                        deadline,
+                    )
+                    .await
+                }
+                None => {
+                    http::request_json(
+                        &*self.http,
+                        method,
+                        self.url(path),
+                        Some(token.as_str()),
+                        body,
+                    )
+                    .await
+                }
+            };
             match result {
                 Ok(bytes) => {
                     // Discard a response that raced a lock.
@@ -245,6 +275,7 @@ impl MessagingService {
         body: Option<Vec<u8>>,
         headers: Vec<(String, String)>,
         content_type: Option<String>,
+        class: RequestClass,
     ) -> Result<Vec<u8>, CommandError> {
         self.require_network()?;
         let mut refreshed = false;
@@ -269,6 +300,7 @@ impl MessagingService {
                 body.clone(),
                 headers.clone(),
                 content_type.clone(),
+                class,
             )
             .await;
             match result {

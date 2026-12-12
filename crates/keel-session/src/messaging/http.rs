@@ -10,10 +10,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 use super::error::TransportError;
-use super::transport::{HttpMethod, HttpRequest, HttpTransport};
+use super::transport::{HttpMethod, HttpRequest, HttpTransport, RequestClass};
 
 pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -41,6 +42,29 @@ pub async fn request_json(
     bearer: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Vec<u8>, TransportError> {
+    request_json_with(transport, method, url, bearer, body, None).await
+}
+
+/// Same as [`request_json`] with a whole-request deadline override.
+pub async fn request_json_with_deadline(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+    deadline: Duration,
+) -> Result<Vec<u8>, TransportError> {
+    request_json_with(transport, method, url, bearer, body, Some(deadline)).await
+}
+
+async fn request_json_with(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+    deadline: Option<Duration>,
+) -> Result<Vec<u8>, TransportError> {
     let body = match body {
         Some(value) => Some(serde_json::to_vec(value).map_err(|_| TransportError::Protocol)?),
         None => None,
@@ -52,6 +76,8 @@ pub async fn request_json(
         body,
         headers: Vec::new(),
         content_type: None,
+        class: RequestClass::Json,
+        deadline,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
@@ -75,6 +101,7 @@ pub async fn request_raw(
     body: Option<Vec<u8>>,
     headers: Vec<(String, String)>,
     content_type: Option<String>,
+    class: RequestClass,
 ) -> Result<Vec<u8>, TransportError> {
     let request = HttpRequest {
         method,
@@ -83,6 +110,8 @@ pub async fn request_raw(
         body,
         headers,
         content_type,
+        class,
+        deadline: None,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
