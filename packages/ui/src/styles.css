@@ -797,6 +797,64 @@ p {
   margin-top: 8px;
 }
 
+/* Account & deletion (§2.5): consequences, scope radios, local-only progress. */
+.account-consequences {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.account-choice {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-choice legend {
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-radio,
+.account-understand {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.account-radio .hint {
+  display: block;
+  margin-top: 2px;
+}
+
+.account-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.account-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.account-step.done {
+  color: var(--ice);
+}
+
 /* Storage & cache (S7 §7.1): totals, muted zero rows, danger clear entry. */
 .storage-section {
   display: flex;

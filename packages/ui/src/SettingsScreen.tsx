@@ -8,6 +8,7 @@ import type {
 } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { AccountPage } from "./AccountPage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
@@ -20,6 +21,7 @@ import {
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
+import { SETTINGS_SECTIONS } from "./settingsSections.ts";
 import { displayAddress } from "./chats.ts";
 import { copyAddressText } from "./settingsAddress.ts";
 import { StoragePage } from "./StoragePage.tsx";
@@ -43,12 +45,15 @@ export function SettingsScreen({
   status,
   onStatus,
   onBack,
+  onAccountDeleted,
 }: {
   core: VaultCoreClient;
   t: Strings;
   status: VaultStatus | null;
   onStatus: (status: VaultStatus) => void;
   onBack: () => void;
+  /** The account was erased; the app resets to onboarding. */
+  onAccountDeleted: () => void;
 }) {
   const [page, setPage] = useState<SettingsPage>("root");
   const [current, setCurrent] = useState<VaultStatus | null>(status);
@@ -77,6 +82,7 @@ export function SettingsScreen({
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const storageBackRef = useRef<(() => boolean) | null>(null);
+  const accountBackRef = useRef<(() => boolean) | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
   const [address, setAddress] = useState("");
   const [addressNotice, setAddressNotice] = useState<{
@@ -184,6 +190,10 @@ export function SettingsScreen({
         platform.subscribeBackButton(() => {
           // An open storage confirmation closes first, then the logout one.
           if (storageBackRef.current?.()) {
+            return true;
+          }
+          // The account page owns the back press while a dialog is open.
+          if (accountBackRef.current?.()) {
             return true;
           }
           // With the logout confirmation open, back closes the dialog instead
@@ -527,14 +537,17 @@ export function SettingsScreen({
         return t.settings.blockedAccounts;
       case "storage":
         return t.settings.storage.title;
+      case "account":
+        return t.account.title;
     }
   }
 
   return (
     <div className="page">
       <div className="content settings">
-        <div className="settings-head">
-          {page !== "root" ? (
+        {page !== "account" ? (
+          <div className="settings-head">
+            {page !== "root" ? (
             <button
               className="icon-btn"
               type="button"
@@ -559,8 +572,9 @@ export function SettingsScreen({
               ←
             </button>
           ) : null}
-          <h1>{title()}</h1>
-        </div>
+            <h1>{title()}</h1>
+          </div>
+        ) : null}
 
         {page === "root" ? (
           <>
@@ -589,6 +603,28 @@ export function SettingsScreen({
                 ) : null}
               </section>
             ) : null}
+            {SETTINGS_SECTIONS.map((section) => (
+              <section
+                className="settings-section"
+                key={section.id}
+                aria-label={section.title(t)}
+              >
+                <div className="settings-row settings-address-head">
+                  <span>{section.title(t)}</span>
+                </div>
+                {section.entries.map((entry) => (
+                  <button
+                    className="settings-row"
+                    type="button"
+                    key={entry.id}
+                    onClick={() => setPage(entry.page)}
+                  >
+                    <span>{entry.label(t)}</span>
+                    <span className="settings-value">›</span>
+                  </button>
+                ))}
+              </section>
+            ))}
             <button
               className="settings-row"
               type="button"
@@ -622,6 +658,16 @@ export function SettingsScreen({
               {t.back}
             </button>
           </>
+        ) : null}
+
+        {page === "account" ? (
+          <AccountPage
+            core={core}
+            t={t}
+            backRef={accountBackRef}
+            onExit={() => setPage("root")}
+            onDeleted={onAccountDeleted}
+          />
         ) : null}
 
         {page === "security" ? (

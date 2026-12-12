@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AccountDeleteRequest,
+  AccountDeleteResponse,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -35,6 +37,8 @@ import type {
   RequestRejectRequest,
   RequestRejectResponse,
   RequestUpdatedPayload,
+  ReportSubmitRequest,
+  ReportSubmitResponse,
   SessionLogoutResponse,
   SessionStatus,
   SessionUpdatedPayload,
@@ -132,6 +136,8 @@ export interface AndroidCoreClient extends CoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
+  accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
 
   /** Typed wrappers over `subscribeUiEvent`; same readiness and cancel rules. */
   subscribeMessageReceived(
@@ -381,6 +387,14 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    reportSubmit(request) {
+      return invoke<ReportSubmitResponse>("report_submit", { request });
+    },
+
+    accountDelete(request) {
+      return invoke<AccountDeleteResponse>("account_delete", { request });
     },
 
     subscribeMessageReceived(handler) {

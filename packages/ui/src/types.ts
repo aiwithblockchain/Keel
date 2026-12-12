@@ -1,4 +1,6 @@
 import type {
+  AccountDeleteRequest,
+  AccountDeleteResponse,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -124,6 +126,13 @@ export interface VaultCoreClient extends CoreClient {
 
   /** Address-level report (Apple 1.2); the kernel assembles evidence. */
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
+
+  /**
+   * Account deletion (App Store 5.1.1(v)). The kernel wipes local data during
+   * this call, after the signed server request when one is asked for; failure
+   * means nothing was erased and the password can be retried.
+   */
+  accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

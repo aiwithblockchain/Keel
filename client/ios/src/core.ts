@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AccountDeleteRequest,
+  AccountDeleteResponse,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -73,6 +75,9 @@ export interface IosCoreClient extends VaultCoreClient {
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
+  accountDelete(
+    request: AccountDeleteRequest,
+  ): Promise<AccountDeleteResponse>;
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
@@ -213,6 +218,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     sessionLogout() {
       return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    accountDelete(request) {
+      return invoke<AccountDeleteResponse>("account_delete", { request });
     },
 
     directoryLookup(request) {

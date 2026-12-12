@@ -418,6 +418,13 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           status={vaultStatus}
           onStatus={applyVaultStatus}
           onBack={() => setScreen("home")}
+          onAccountDeleted={() => {
+            setScreen("home");
+            setChat(null);
+            syncCursor.clear();
+            dispatch({ type: "status", state: "uninitialized" });
+            setBioInvalid(false);
+          }}
         />
       ) : screen === "requests" ? (
         <RequestsScreen

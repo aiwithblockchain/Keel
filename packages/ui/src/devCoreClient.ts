@@ -2,6 +2,8 @@ import {
   CONTRACT_VERSION,
   REPORT_CATEGORIES,
   UI_EVENTS,
+  type AccountDeleteRequest,
+  type AccountDeleteResponse,
   type BlockedAddress,
   type BlockListResponse,
   type BlockRemoveResponse,
@@ -821,6 +823,46 @@ export function createDevCoreClient(): DevCoreClient {
         reportId: `dev-report-${devNextId++}`,
         receivedAt: Date.now(),
       };
+    },
+
+    async accountDelete(
+      request: AccountDeleteRequest,
+    ): Promise<AccountDeleteResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      if (request.password !== vaultPassword) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      const devFlag = (name: string): boolean =>
+        typeof window !== "undefined" &&
+        (window as unknown as Record<string, boolean | undefined>)[name] ===
+          true;
+      // Dev-only fault injection, mirroring __keelTestFailReport.
+      if (devFlag("__keelTestFailAccountDelete")) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      // A closed network gate never sends; only local data is wiped.
+      const server = request.deleteServer && !devFlag("__keelTestOffline");
+      const receipt: AccountDeleteResponse = server
+        ? {
+            taskId: `dev-delete-${devNextId++}`,
+            acceptedAt: Date.now(),
+            alreadyAccepted: false,
+          }
+        : {};
+      // The kernel erases the vault after the signed request is accepted.
+      initialized = false;
+      unlocked = false;
+      signedIn = false;
+      vaultPassword = "";
+      duressPassword = null;
+      preview = null;
+      conversations.length = 0;
+      requests.length = 0;
+      blocked.length = 0;
+      messageStore.clear();
+      return receipt;
     },
 
     async blockList(): Promise<BlockListResponse> {

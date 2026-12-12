@@ -309,8 +309,45 @@ export interface Strings {
     copyFailed: string;
   };
 
+  account: {
+    title: string;
+    lede: string;
+    addressTitle: string;
+    deleteEntry: string;
+    deleteTitle: string;
+    consequences: string[];
+    passwordLabel: string;
+    passwordPlaceholder: string;
+    wrongPassword: string;
+    understand: string;
+    choiceLegend: string;
+    choiceLocal: string;
+    choiceLocalNote: string;
+    choiceServer: string;
+    choiceServerNote: string;
+    offlineNote: string;
+    offlineServerChoiceNote: string;
+    deleteLocal: string;
+    deleteEverywhere: string;
+    confirmTitle: string;
+    confirmBody: string;
+    confirm: string;
+    cancel: string;
+    progressPassword: string;
+    progressLocal: string;
+    progressChecking: string;
+    progressSubmitting: string;
+    progressNote: string;
+    errorNetwork: string;
+    errorInvalid: string;
+    errorGeneric: string;
+    retryHint: string;
+  };
+
   settings: {
     title: string;
+    accountSection: string;
+    accountEntry: string;
     address: {
       title: string;
       copy: string;
@@ -716,8 +753,50 @@ const en: Strings = {
     report: "Report",
     copyFailed: "Couldn’t copy this message.",
   },
+  account: {
+    title: "Account",
+    lede: "Your identity on this device.",
+    addressTitle: "My address",
+    deleteEntry: "Delete account",
+    deleteTitle: "Delete account",
+    consequences: [
+      "Keys, wallet, messages and the local database are erased from this device.",
+      "This can’t be undone. The only way back is importing your recovery phrase.",
+    ],
+    passwordLabel: "Password",
+    passwordPlaceholder: "Password",
+    wrongPassword: "Incorrect password.",
+    understand: "I understand this can’t be undone.",
+    choiceLegend: "What to delete",
+    choiceLocal: "Delete from this device only",
+    choiceLocalNote: "The server account and sign-in stay.",
+    choiceServer: "Also delete my account from the server",
+    choiceServerNote:
+      "Keel submits a signed request first, then erases this device. The server finishes in the background.",
+    offlineNote:
+      "Offline — only this device can be deleted. Your server account stays and can be restored with your 12 words.",
+    offlineServerChoiceNote:
+      "You’re offline: only local data will be cleared.",
+    deleteLocal: "Delete from this device",
+    deleteEverywhere: "Delete account everywhere",
+    confirmTitle: "Delete this account?",
+    confirmBody: "Local data will be erased now. This can’t be undone.",
+    confirm: "Delete",
+    cancel: "Cancel",
+    progressPassword: "Password verified",
+    progressLocal: "Local data erased",
+    progressChecking: "Verifying your password and erasing local data…",
+    progressSubmitting: "Submitting the signed delete request…",
+    progressNote: "Keep the app open until this finishes.",
+    errorNetwork: "Network error. Nothing was erased. Try again.",
+    errorInvalid: "That password can’t be used here.",
+    errorGeneric: "Deletion didn’t start.",
+    retryHint: "Enter your password and try again.",
+  },
   settings: {
     title: "Settings",
+    accountSection: "Account",
+    accountEntry: "Account",
     address: {
       title: "My address",
       copy: "Copy",
@@ -1125,8 +1204,49 @@ const zhHans: Strings = {
     report: "举报",
     copyFailed: "复制这条消息失败。",
   },
+  account: {
+    title: "账号",
+    lede: "查看此设备上的身份并删除账号。",
+    addressTitle: "我的地址",
+    deleteEntry: "删除账号",
+    deleteTitle: "删除账号",
+    consequences: [
+      "此设备上的密钥、钱包、消息与本地数据库将被擦除。",
+      "此操作不可恢复，只能用助记词重新导入。",
+    ],
+    passwordLabel: "密码",
+    passwordPlaceholder: "密码",
+    wrongPassword: "密码错误。",
+    understand: "我明白此操作不可恢复。",
+    choiceLegend: "删除范围",
+    choiceLocal: "仅清除此设备上的数据",
+    choiceLocalNote: "服务端账号与登录状态保留。",
+    choiceServer: "同时删除服务端账号",
+    choiceServerNote:
+      "先签名提交服务端删除，再擦除本机；服务端在后台完成。",
+    offlineNote:
+      "当前离线 — 只能删除此设备上的数据。服务端账号保留，可用 12 个助记词恢复。",
+    offlineServerChoiceNote: "当前离线：只会清除本地数据。",
+    deleteLocal: "仅删除本机数据",
+    deleteEverywhere: "删除账号（含服务端）",
+    confirmTitle: "确认删除账号？",
+    confirmBody: "本地数据将立即擦除，且不可恢复。",
+    confirm: "删除",
+    cancel: "取消",
+    progressPassword: "密码已验证",
+    progressLocal: "本地数据已擦除",
+    progressChecking: "正在验证密码并擦除本地数据…",
+    progressSubmitting: "正在提交签名删除请求…",
+    progressNote: "完成前请保持应用打开。",
+    errorNetwork: "网络错误，未擦除任何数据。请重试。",
+    errorInvalid: "此密码无法使用。",
+    errorGeneric: "删除未开始。",
+    retryHint: "重新输入密码后再试。",
+  },
   settings: {
     title: "设置",
+    accountSection: "账号",
+    accountEntry: "账号",
     address: {
       title: "我的地址",
       copy: "复制",
