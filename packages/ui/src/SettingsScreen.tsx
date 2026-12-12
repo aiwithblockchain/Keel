@@ -21,6 +21,7 @@ import {
   type SettingsPage,
 } from "./settingsBack.ts";
 import { copyAddressText, groupAddress } from "./settingsAddress.ts";
+import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import {
   validateDuressEnable,
@@ -74,6 +75,7 @@ export function SettingsScreen({
   const [confirmingLogout, setConfirmingLogout] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const storageBackRef = useRef<(() => boolean) | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
   const [address, setAddress] = useState("");
   const [addressNotice, setAddressNotice] = useState<{
@@ -179,6 +181,10 @@ export function SettingsScreen({
     return subscribeSettingsBack(
       (handler) =>
         platform.subscribeBackButton(() => {
+          // An open storage confirmation closes first, then the logout one.
+          if (storageBackRef.current?.()) {
+            return true;
+          }
           // With the logout confirmation open, back closes the dialog instead
           // of leaving the page (same rule as the requests confirmation).
           if (confirmingLogoutRef.current) {
@@ -518,6 +524,8 @@ export function SettingsScreen({
         return t.settings.duressPassword;
       case "blocked":
         return t.settings.blockedAccounts;
+      case "storage":
+        return t.settings.storage.title;
     }
   }
 
@@ -536,6 +544,12 @@ export function SettingsScreen({
                   setAskingPassword(false);
                   setPassword("");
                   setError("");
+                } else if (page === "storage") {
+                  // Same as system back: the page may hold the confirm
+                  // dialog open (and block leaving while clearing).
+                  if (!storageBackRef.current?.()) {
+                    setPage("root");
+                  }
                 } else {
                   backToSecurity();
                 }
@@ -587,6 +601,14 @@ export function SettingsScreen({
               onClick={() => setPage("security")}
             >
               <span>{t.settings.security}</span>
+              <span className="settings-value">›</span>
+            </button>
+            <button
+              className="settings-row"
+              type="button"
+              onClick={() => setPage("storage")}
+            >
+              <span>{t.settings.storage.title}</span>
               <span className="settings-value">›</span>
             </button>
             {loggedIn ? (
@@ -962,6 +984,10 @@ export function SettingsScreen({
             )}
             {error ? <p className="lock-error">{error}</p> : null}
           </div>
+        ) : null}
+
+        {page === "storage" ? (
+          <StoragePage core={core} t={t} backRef={storageBackRef} />
         ) : null}
       </div>
 

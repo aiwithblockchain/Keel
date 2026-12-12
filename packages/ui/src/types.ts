@@ -3,6 +3,9 @@ import type {
   BlockRemoveResponse,
   BlockRequest,
   BlockedAddress,
+  CacheClearRequest,
+  CacheClearResponse,
+  CacheStatsResponse,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
@@ -27,6 +30,8 @@ import type {
   RequestRejectResponse,
   SessionLogoutResponse,
   SessionStatus,
+  Settings,
+  SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
   VaultAddressResponse,
@@ -120,4 +125,15 @@ export interface VaultCoreClient extends CoreClient {
   messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
+
+  /**
+   * S7 cache stats and cleanup (settings → storage). Optional until a shell
+   * wires the commands (stage 3); the page treats a missing method as an
+   * unreadable measurement instead of crashing.
+   */
+  cacheStatsGet?(): Promise<CacheStatsResponse>;
+  cacheClear?(request: CacheClearRequest): Promise<CacheClearResponse>;
+  /** Minimal settings get/update (cache cleanup interval lives here). */
+  settingsGet?(): Promise<Settings>;
+  settingsUpdate?(request: SettingsUpdateRequest): Promise<Settings>;
 }

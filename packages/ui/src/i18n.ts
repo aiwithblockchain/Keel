@@ -347,6 +347,36 @@ export interface Strings {
     cellularHint: string;
     faceIdHint: string;
     permissionReadFailed: string;
+    storage: {
+      title: string;
+      cache: string;
+      viewCache: string;
+      thumbnails: string;
+      logs: string;
+      orphanTemp: string;
+      other: string;
+      userData: string;
+      database: string;
+      databaseNote: string;
+      drafts: string;
+      draftsNote: string;
+      autoCleanup: string;
+      daily: string;
+      weekly: string;
+      monthly: string;
+      clear: string;
+      clearing: string;
+      confirm: string;
+      confirmTitle: string;
+      confirmBody: string;
+      freed: (size: string) => string;
+      partial: (size: string) => string;
+      skipped: (count: number) => string;
+      failed: string;
+      note: string;
+      approx: (size: string) => string;
+      statsUnavailable: string;
+    };
   };
 }
 
@@ -703,6 +733,39 @@ const en: Strings = {
       "If Keel can’t connect on cellular, open Settings → Cellular → Keel.",
     faceIdHint: "Face ID is managed together with biometrics.",
     permissionReadFailed: "Couldn’t read permission status.",
+    storage: {
+      title: "Storage & cache",
+      cache: "Cache",
+      viewCache: "View cache",
+      thumbnails: "Thumbnails",
+      logs: "Logs",
+      orphanTemp: "Other temporary files",
+      other: "Other",
+      userData: "Your data (never cleared)",
+      database: "Messages & media",
+      databaseNote: "Includes database overhead",
+      drafts: "Drafts (don’t survive restarts)",
+      draftsNote:
+        "Drafts left by a previous session are cleared at next launch",
+      autoCleanup: "Automatic cleanup",
+      daily: "Daily",
+      weekly: "Weekly",
+      monthly: "Monthly",
+      clear: "Clear cache",
+      clearing: "Clearing…",
+      confirm: "Clear",
+      confirmTitle: "Clear cache?",
+      confirmBody:
+        "This removes regenerable temporary files (decrypted view copies, thumbnails, logs, orphaned temp files); messages and received media are kept. Drafts in use are never removed; drafts left by a previous session are cleared at next launch.",
+      freed: (size) => `Freed ${size}`,
+      partial: (size) =>
+        `Freed ${size}; some cache couldn’t be cleared. Try again later.`,
+      skipped: (count) => `${count} files are in use and were kept`,
+      failed: "Couldn’t clear the cache. Try again.",
+      note: "Cache holds regenerable temporary files only",
+      approx: (size) => `about ${size}`,
+      statsUnavailable: "Couldn’t read cache stats.",
+    },
   },
 };
 
@@ -1048,6 +1111,37 @@ const zhHans: Strings = {
     cellularHint: "若 Keel 无法使用蜂窝网络，请打开 设置 → 蜂窝网络 → Keel。",
     faceIdHint: "Face ID 随生物识别一起管理。",
     permissionReadFailed: "无法读取权限状态。",
+    storage: {
+      title: "存储与缓存",
+      cache: "缓存",
+      viewCache: "查看缓存",
+      thumbnails: "缩略图",
+      logs: "日志",
+      orphanTemp: "其他临时文件",
+      other: "其他",
+      userData: "用户数据（不会清理）",
+      database: "消息与媒体",
+      databaseNote: "含数据库开销",
+      drafts: "草稿（不跨重启）",
+      draftsNote: "上次退出遗留的草稿会在下次启动时清理",
+      autoCleanup: "自动清理",
+      daily: "每日",
+      weekly: "每周",
+      monthly: "每月",
+      clear: "清理缓存",
+      clearing: "正在清理…",
+      confirm: "清理",
+      confirmTitle: "清理缓存？",
+      confirmBody:
+        "将删除可再生的临时文件（解密查看副本、缩略图、日志、孤儿临时文件），不会删除消息或已收媒体。不会删除正在使用的草稿；上次退出遗留的草稿会在下次启动时清理。",
+      freed: (size) => `已释放 ${size}`,
+      partial: (size) => `已释放 ${size}，部分缓存未能清理，请稍后重试。`,
+      skipped: (count) => `有 ${count} 个文件正在使用，未清理`,
+      failed: "清理失败，请稍后重试",
+      note: "缓存仅包含可再生的临时文件",
+      approx: (size) => `约 ${size}`,
+      statsUnavailable: "无法读取",
+    },
   },
 };
 

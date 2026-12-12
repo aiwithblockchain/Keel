@@ -5,6 +5,10 @@ import {
   type BlockListResponse,
   type BlockRemoveResponse,
   type BlockRequest,
+  type CacheCleanupInterval,
+  type CacheClearRequest,
+  type CacheClearResponse,
+  type CacheStatsResponse,
   type CommandError,
   type ConversationListResponse,
   type ConversationMarkReadResponse,
@@ -31,6 +35,8 @@ import {
   type RequestRejectResponse,
   type SessionLogoutResponse,
   type SessionStatus,
+  type Settings,
+  type SettingsUpdateRequest,
   type SyncPullRequest,
   type SyncPullResponse,
   type UiEventName,
@@ -201,6 +207,8 @@ export function createDevCoreClient(): DevCoreClient {
   let vaultPassword = "";
   let duressPassword: string | null = null;
   let signedIn = false;
+  let cacheCleanupInterval: CacheCleanupInterval = "daily";
+  let cacheCleared = false;
   const conversations = devConversations();
   const requests = devRequests();
   const blocked = devBlocked();
@@ -574,6 +582,74 @@ export function createDevCoreClient(): DevCoreClient {
     // The dev shell has no network layer; the gate is a no-op.
     async networkEnable() {
       return undefined;
+    },
+
+    async settingsGet(): Promise<Settings> {
+      return {
+        autoDecrypt: false,
+        lockTimeoutSecs: 3600,
+        messageExpirySecs: null,
+        cacheCleanupInterval,
+      };
+    },
+
+    async settingsUpdate(request: SettingsUpdateRequest): Promise<Settings> {
+      if (request.patch.cacheCleanupInterval) {
+        cacheCleanupInterval = request.patch.cacheCleanupInterval;
+      }
+      return {
+        autoDecrypt: false,
+        lockTimeoutSecs: 3600,
+        messageExpirySecs: null,
+        cacheCleanupInterval,
+      };
+    },
+
+    // Fixed S7 stub: sizes are stable so screenshots and checks stay readable;
+    // a successful clear empties the cache categories until a reload.
+    async cacheStatsGet(): Promise<CacheStatsResponse> {
+      const categories = cacheCleared
+        ? [
+            { id: "viewCache" as const, bytes: 0, fileCount: 0 },
+            { id: "thumbnails" as const, bytes: 0, fileCount: 0 },
+            { id: "logs" as const, bytes: 0, fileCount: 0 },
+            { id: "orphanTemp" as const, bytes: 0, fileCount: 0 },
+          ]
+        : [
+            { id: "viewCache" as const, bytes: 1_310_720, fileCount: 5 },
+            { id: "thumbnails" as const, bytes: 0, fileCount: 0 },
+            { id: "logs" as const, bytes: 0, fileCount: 0 },
+            { id: "orphanTemp" as const, bytes: 524_288, fileCount: 2 },
+          ];
+      return {
+        totalBytes: categories.reduce((sum, row) => sum + row.bytes, 0),
+        categories,
+        userData: { databaseBytes: 8_388_608, draftBytes: 262_144 },
+        precise: true,
+        measuredAt: Date.now(),
+      };
+    },
+
+    async cacheClear(_request: CacheClearRequest): Promise<CacheClearResponse> {
+      cacheCleared = true;
+      return {
+        freedBytes: 1_835_008,
+        results: [
+          {
+            id: "viewCache",
+            freedBytes: 1_310_720,
+            fileCount: 5,
+            ok: true,
+          },
+          {
+            id: "orphanTemp",
+            freedBytes: 524_288,
+            fileCount: 2,
+            ok: true,
+          },
+        ],
+        skippedActive: 0,
+      };
     },
 
     async sessionStatus(): Promise<SessionStatus> {

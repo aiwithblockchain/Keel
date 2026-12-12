@@ -242,6 +242,7 @@ interface SettingsPatch {
 | settings.storage.thumbnails | 缩略图 | Thumbnails |
 | settings.storage.logs | 日志 | Logs |
 | settings.storage.orphanTemp | 其他临时文件 | Other temporary files |
+| settings.storage.other | 其他 | Other |
 | settings.storage.userData | 用户数据（不会清理） | Your data (never cleared) |
 | settings.storage.database | 消息与媒体 | Messages & media |
 | settings.storage.databaseNote | 含数据库开销 | Includes database overhead |
@@ -257,6 +258,11 @@ interface SettingsPatch {
 | settings.storage.freed | 已释放 {size} | Freed {size} |
 | settings.storage.skipped | 有 {n} 个文件正在使用，未清理 | {n} files are in use and were kept |
 | settings.storage.failed | 清理失败，请稍后重试 | Couldn't clear the cache. Try again. |
+| settings.storage.partial | 已释放 {size}，部分缓存未能清理，请稍后重试。 | Freed {size}; some cache couldn't be cleared. Try again later. |
+| settings.storage.clearing | 正在清理… | Clearing… |
+| settings.storage.confirm | 清理 | Clear |
+| settings.storage.approx | 约 {size} | about {size} |
+| settings.storage.statsUnavailable | 无法读取 | Couldn't read cache stats. |
 | settings.storage.note | 缓存仅包含可再生的临时文件 | Cache holds regenerable temporary files only |
 
 ### 7.3 交互与无障碍

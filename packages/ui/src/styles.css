@@ -759,6 +759,73 @@ p {
   margin-top: 8px;
 }
 
+/* Storage & cache (S7 §7.1): totals, muted zero rows, danger clear entry. */
+.storage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.storage-section h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.storage-total {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+}
+
+.storage-total strong {
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.storage-rows .settings-row {
+  padding: 10px 2px;
+}
+
+.storage-muted {
+  color: var(--muted-2);
+}
+
+.storage-sub {
+  margin: 0 0 4px;
+  font-size: 11.5px;
+  color: var(--muted-2);
+}
+
+.storage-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.storage-options .secondary[aria-checked="true"] {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+
+.storage-clear {
+  margin-top: 22px;
+  align-self: flex-start;
+  width: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: #f4a3a3;
+  border-color: rgba(244, 163, 163, 0.45);
+}
+
+.storage-clear:hover:not(:disabled) {
+  border-color: #f4a3a3;
+}
+
 .permissions {
   display: flex;
   flex-direction: column;
