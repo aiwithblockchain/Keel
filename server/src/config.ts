@@ -128,6 +128,15 @@ export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;
 /** 会员强制默认值：生产开；本地/预发用 vars 覆盖为 false。 */
 export const MEDIA_MEMBERSHIP_DEFAULT = true;
 
+/** 账号删除限流：每地址 10 次/分钟（与举报同量级初始值）。 */
+export const ACCOUNT_DELETE_RATE_LIMIT = 10;
+
+/** 单轮 cron 处理的删除任务数。 */
+export const ACCOUNT_DELETE_JOB_BATCH = 10;
+
+/** deletion_jobs 独立保留期：7 天（自受理时间起算，契约 §2.2）。 */
+export const ACCOUNT_DELETE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * 已消费 challenge / 过期 access token 的保留期（24h，契约已定值）。
  * 只用于幂等判定与排障，不是安全依赖：记录不存在时一律拒绝。

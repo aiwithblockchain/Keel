@@ -11,6 +11,8 @@
  * - 所有错误码限定在冻结稿 §2 码表内（无 501）
  */
 import { handleAck } from "./ack";
+import { handleAccountDelete } from "./account-delete";
+import { runAccountDeletionJobs } from "./account-delete-worker";
 import { handleChallenge, handleRefresh, handleVerify, resolveAccessToken } from "./auth";
 import type { AccessContext } from "./auth";
 import {
@@ -218,6 +220,12 @@ const routes: Route[] = [
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleReport(request, env, auth!),
   },
+  {
+    method: "POST",
+    pattern: /^\/v1\/account\/delete$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) => handleAccountDelete(request, env, auth!),
+  },
 ];
 
 function extractParams(route: Route, pathname: string): Record<string, string> {
@@ -364,6 +372,9 @@ export default {
 
     // 举报证据孤儿：R2 有对象但无 reports 行且超过 24h → 删除。
     await cleanupReportEvidenceOrphans(env, now);
+
+    // 账号删除任务：按受理顺序执行 pending，并清理完成超过 7 天的任务。
+    await runAccountDeletionJobs(env, now);
 
     // 契约定值：已消费 challenge 与过期 access token 保留 24h 后清理。
     const authCutoff = now - AUTH_RECORD_RETENTION_MS;

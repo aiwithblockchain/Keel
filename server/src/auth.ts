@@ -98,7 +98,14 @@ export async function handleChallenge(
   env: Env,
 ): Promise<Response> {
   const body = await parseJsonObject(request);
-  assertOnlyKeys(body, ["pk"]);
+  // `purpose` 可选：默认 login；账号删除固定 delete，challenge 与用途绑定不可跨用途重放。
+  assertOnlyKeys(body, ["pk", "purpose"]);
+
+  const purposeValue = body.purpose;
+  if (purposeValue !== undefined && purposeValue !== "login" && purposeValue !== "delete") {
+    throw invalidRequest("purpose must be login or delete");
+  }
+  const purpose = purposeValue ?? "login";
 
   const pk = body.pk;
   if (typeof pk !== "string" || pk === "") {
@@ -143,13 +150,14 @@ export async function handleChallenge(
   await env.DB.prepare(
     `INSERT INTO challenges
        (challenge_id, pk, challenge, address, purpose, issued_at, iat, expires_at)
-     VALUES (?, ?, ?, ?, 'login', ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       challengeId,
       base64UrlEncode(pkBytes),
       base64UrlEncode(challengeBytes),
       address,
+      purpose,
       issuedAtMs,
       iat,
       expiresAt,
@@ -161,7 +169,7 @@ export async function handleChallenge(
     challenge: base64UrlEncode(challengeBytes),
     iat,
     expiresAt,
-    purpose: "login",
+    purpose,
   });
 }
 
