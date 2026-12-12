@@ -281,11 +281,15 @@ export async function handleMediaDownload(
 
   const etag = `"${row.ciphertext_sha256}"`;
   const cacheControl = "private, no-store";
+  const securityHeaders = {
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+  };
   const ifNoneMatch = request.headers.get("if-none-match");
   if (ifNoneMatch !== null && matchesEtag(ifNoneMatch, etag)) {
     return new Response(null, {
       status: 304,
-      headers: { etag, "cache-control": cacheControl },
+      headers: { etag, "cache-control": cacheControl, ...securityHeaders },
     });
   }
 
@@ -303,6 +307,7 @@ export async function handleMediaDownload(
     "cache-control": cacheControl,
     etag,
     "accept-ranges": "bytes",
+    ...securityHeaders,
   });
 
   if (range === null) {

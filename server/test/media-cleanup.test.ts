@@ -54,6 +54,7 @@ async function seedMedia(
   owner: string,
   recipient: string,
   expiresAt: number,
+  uploadId = "seed",
 ): Promise<{ mediaId: string; body: Uint8Array }> {
   const mediaId = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
   const body = crypto.getRandomValues(new Uint8Array(32));
@@ -63,12 +64,50 @@ async function seedMedia(
     `INSERT INTO media_objects
        (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
         created_at, expires_at, message_id, recipient, state)
-     VALUES (?, ?, 'seed', ?, ?, ?, ?, NULL, ?, 'active')`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'active')`,
   )
-    .bind(mediaId, owner, body.byteLength, sha, now, expiresAt, recipient)
+    .bind(mediaId, owner, uploadId, body.byteLength, sha, now, expiresAt, recipient)
     .run();
   await env.MEDIA.put(`m/${mediaId}`, body);
   return { mediaId, body };
+}
+
+/** 批量种过期行（不写 R2；清理的 R2 删除是 best-effort）。 */
+async function seedManyExpired(
+  owner: string,
+  recipient: string,
+  count: number,
+  expiresAt: number,
+): Promise<string[]> {
+  const now = Date.now();
+  const ids: string[] = [];
+  const statements: D1PreparedStatement[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const mediaId = base64UrlEncode(
+      crypto.getRandomValues(new Uint8Array(32)),
+    );
+    ids.push(mediaId);
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO media_objects
+           (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
+            created_at, expires_at, message_id, recipient, state)
+         VALUES (?, ?, ?, 32, ?, ?, ?, NULL, ?, 'active')`,
+      ).bind(
+        mediaId,
+        owner,
+        `bulk-${index}`,
+        "a".repeat(64),
+        now,
+        expiresAt,
+        recipient,
+      ),
+    );
+  }
+  for (let index = 0; index < statements.length; index += 50) {
+    await env.DB.batch(statements.slice(index, index + 50));
+  }
+  return ids;
 }
 
 async function signStatus(mediaId: string, token: string): Promise<number> {
@@ -227,5 +266,110 @@ describe("media cron cleanup", () => {
       .first<{ state: string }>();
     expect(oldTomb?.state).toBe("expired");
     expect(await env.MEDIA.get(`m/${secondBody.mediaId}`)).not.toBeNull();
+  });
+
+  it("cleans more than one batch of expired media (>500 rows)", async () => {
+    const owner = await login(0xb9);
+    const recipient = await login(0xba);
+    const now = Date.now();
+    const expiresAt = now - 1_000;
+    const ids = await seedManyExpired(
+      owner.address,
+      recipient.address,
+      501,
+      expiresAt,
+    );
+
+    await cleanupExpiredMedia(env, now);
+
+    const tombstones = await env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM media_tombstones
+        WHERE state = 'expired' AND expires_at = ?`,
+    )
+      .bind(expiresAt + MEDIA_TOMBSTONE_EXTRA_MS)
+      .first<{ count: number }>();
+    expect(tombstones?.count).toBe(501);
+
+    const retained = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM media_objects WHERE state = 'expired'",
+    ).first<{ count: number }>();
+    expect(retained?.count).toBe(501);
+
+    // 抽查首尾都已被处理（两批都跑完）。
+    for (const mediaId of [ids[0]!, ids[ids.length - 1]!]) {
+      const tomb = await env.DB.prepare(
+        "SELECT state FROM media_tombstones WHERE media_id = ?",
+      )
+        .bind(mediaId)
+        .first<{ state: string }>();
+      expect(tomb?.state).toBe("expired");
+    }
+  });
+
+  it("keeps pre-existing acked/expired tombstones on ON CONFLICT", async () => {
+    const owner = await login(0xbb);
+    const recipient = await login(0xbc);
+    const now = Date.now();
+    const ackedSeed = await seedMedia(
+      owner.address,
+      recipient.address,
+      now - 1_000,
+      "conflict-acked",
+    );
+    const expiredSeed = await seedMedia(
+      owner.address,
+      recipient.address,
+      now - 2_000,
+      "conflict-expired",
+    );
+    const ackedExpiresAt = now + 1_000;
+    const expiredExpiresAt = now + 2_000;
+    await env.DB.prepare(
+      `INSERT INTO media_tombstones (media_id, state, acked_at, expires_at, updated_at)
+       VALUES (?, 'acked', ?, ?, ?), (?, 'expired', NULL, ?, ?)`,
+    )
+      .bind(
+        ackedSeed.mediaId,
+        now - 500,
+        ackedExpiresAt,
+        now,
+        expiredSeed.mediaId,
+        expiredExpiresAt,
+        now,
+      )
+      .run();
+
+    await cleanupExpiredMedia(env, now);
+
+    // R2 对象照样删除；行保留并置 expired。
+    for (const mediaId of [ackedSeed.mediaId, expiredSeed.mediaId]) {
+      expect(await env.MEDIA.get(`m/${mediaId}`)).toBeNull();
+      const row = await env.DB.prepare(
+        "SELECT state FROM media_objects WHERE media_id = ?",
+      )
+        .bind(mediaId)
+        .first<{ state: string }>();
+      expect(row?.state).toBe("expired");
+    }
+    // tombstone 终态与到期时间保持不变（DO NOTHING）。
+    const ackedTomb = await env.DB.prepare(
+      "SELECT state, acked_at, expires_at FROM media_tombstones WHERE media_id = ?",
+    )
+      .bind(ackedSeed.mediaId)
+      .first<{ state: string; acked_at: number; expires_at: number }>();
+    expect(ackedTomb).toMatchObject({
+      state: "acked",
+      acked_at: now - 500,
+      expires_at: ackedExpiresAt,
+    });
+    const expiredTomb = await env.DB.prepare(
+      "SELECT state, expires_at FROM media_tombstones WHERE media_id = ?",
+    )
+      .bind(expiredSeed.mediaId)
+      .first<{ state: string; expires_at: number }>();
+    expect(expiredTomb).toMatchObject({
+      state: "expired",
+      expires_at: expiredExpiresAt,
+    });
   });
 });

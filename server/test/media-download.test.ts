@@ -119,6 +119,59 @@ describe("GET /m/{key}", () => {
     expect(response.headers.get("content-length")).toBe("4");
   });
 
+  it("handles open-ended, suffix, malformed, and multi-range requests per parseRange", async () => {
+    const seed = await seedMedia();
+    const size = seed.body.byteLength;
+    const url = await signedUrl(seed.mediaId);
+
+    // bytes=a- → 从 a 到末尾
+    const openEnded = await SELF.fetch(url, {
+      headers: { range: "bytes=2-" },
+    });
+    expect(openEnded.status).toBe(206);
+    expect(new Uint8Array(await openEnded.arrayBuffer())).toEqual(
+      seed.body.slice(2),
+    );
+    expect(openEnded.headers.get("content-range")).toBe(
+      `bytes 2-${size - 1}/${size}`,
+    );
+
+    // bytes=-n → 末尾 n 字节
+    const suffix = await SELF.fetch(url, { headers: { range: "bytes=-5" } });
+    expect(suffix.status).toBe(206);
+    expect(new Uint8Array(await suffix.arrayBuffer())).toEqual(
+      seed.body.slice(-5),
+    );
+    expect(suffix.headers.get("content-range")).toBe(
+      `bytes ${size - 5}-${size - 1}/${size}`,
+    );
+
+    // 非法与多区间：现有 parseRange 返回 null，按整对象 200 返回。
+    for (const range of ["bytes=abc", "bytes=0-1,4-5"]) {
+      const response = await SELF.fetch(url, { headers: { range } });
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(seed.body);
+      expect(response.headers.get("content-range")).toBeNull();
+    }
+  });
+
+  it("sets referrer-policy and nosniff on 200, 206, and 304", async () => {
+    const seed = await seedMedia();
+    const url = await signedUrl(seed.mediaId);
+    const responses = [
+      await SELF.fetch(url),
+      await SELF.fetch(url, { headers: { range: "bytes=0-1" } }),
+      await SELF.fetch(url, { headers: { "if-none-match": `"${seed.sha}"` } }),
+    ];
+    expect(responses.map((response) => response.status)).toEqual([
+      200, 206, 304,
+    ]);
+    for (const response of responses) {
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+  });
+
   it("answers If-None-Match with 304", async () => {
     const seed = await seedMedia();
 

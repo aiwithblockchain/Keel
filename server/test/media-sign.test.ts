@@ -8,11 +8,14 @@ import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  handleMediaSign,
   mediaKeyId,
   signMediaPath,
   timingSafeEqual,
 } from "../src/media-sign";
+import type { Env } from "../src/config";
 import { base64UrlEncode } from "../src/encoding";
+import { errorResponse } from "../src/errors";
 import { BASE, login } from "./ws-helpers";
 
 /** 测试签名 key（vitest.config.ts 注入的 MEDIA_URL_SIGNING_KEY 同一值：字节 0..31）。 */
@@ -235,5 +238,44 @@ describe("media URL signing", () => {
     expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
       "media_expired",
     );
+  });
+
+  it("fails closed with 500 when the signing key is missing or not 32 bytes", async () => {
+    const owner = await login(0xe1);
+    const recipient = await login(0xe2);
+    const { mediaId } = await seedMedia(owner.address, recipient.address);
+    const invalidKeys: Array<string | undefined> = [
+      undefined,
+      "",
+      "!!not-base64url!!",
+      base64UrlEncode(new Uint8Array(31)),
+      base64UrlEncode(new Uint8Array(33)),
+    ];
+
+    for (const key of invalidKeys) {
+      const relaxedEnv = Object.create(env) as Env & {
+        MEDIA_URL_SIGNING_KEY?: string;
+        MEDIA_URL_SIGNING_KEY_NEXT?: string;
+      };
+      relaxedEnv.MEDIA_URL_SIGNING_KEY = key;
+      relaxedEnv.MEDIA_URL_SIGNING_KEY_NEXT = undefined;
+      const request = new Request(`${BASE}/v1/media/${mediaId}/sign`, {
+        method: "POST",
+      });
+      let response: Response;
+      try {
+        response = await handleMediaSign(mediaId, request, relaxedEnv, {
+          address: owner.address,
+          tokenHash: "test",
+        });
+      } catch (error) {
+        // 与 Worker 顶层一致：未知异常统一映射 500 internal。
+        response = errorResponse(error, "test-request-id");
+      }
+      expect(response.status).toBe(500);
+      expect(
+        ((await response.json()) as { error: { code: string } }).error.code,
+      ).toBe("internal");
+    }
   });
 });

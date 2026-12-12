@@ -80,9 +80,10 @@ export async function handleMediaAck(
       `SELECT media_id, expires_at FROM media_objects
         WHERE media_id IN (${placeholders})
           AND (owner = ? OR recipient = ?)
-          AND state <> 'expired'`,
+          AND state <> 'expired'
+          AND expires_at > ?`,
     )
-      .bind(...batch, auth.address, auth.address)
+      .bind(...batch, auth.address, auth.address, now)
       .all<AckRow>();
     candidates.push(...rows.results);
   }

@@ -50,12 +50,13 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 async function seedMedia(
   owner: string,
   recipient: string,
+  options: { expiresAt?: number } = {},
 ): Promise<{ mediaId: string; expiresAt: number }> {
   const mediaId = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
   const body = crypto.getRandomValues(new Uint8Array(32));
   const sha = await sha256Hex(body);
   const now = Date.now();
-  const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
+  const expiresAt = options.expiresAt ?? now + 7 * 24 * 60 * 60 * 1000;
   await env.DB.prepare(
     `INSERT INTO media_objects
        (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
@@ -66,6 +67,44 @@ async function seedMedia(
     .run();
   await env.MEDIA.put(`m/${mediaId}`, body);
   return { mediaId, expiresAt };
+}
+
+/** 批量种 active 行（upload_id 唯一；不写 R2，ack 的删除是 best-effort）。 */
+async function seedMany(
+  owner: string,
+  recipient: string,
+  count: number,
+): Promise<string[]> {
+  const now = Date.now();
+  const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
+  const ids: string[] = [];
+  const statements: D1PreparedStatement[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const mediaId = base64UrlEncode(
+      crypto.getRandomValues(new Uint8Array(32)),
+    );
+    ids.push(mediaId);
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO media_objects
+           (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
+            created_at, expires_at, message_id, recipient, state)
+         VALUES (?, ?, ?, 32, ?, ?, ?, NULL, ?, 'active')`,
+      ).bind(
+        mediaId,
+        owner,
+        `many-${index}`,
+        "a".repeat(64),
+        now,
+        expiresAt,
+        recipient,
+      ),
+    );
+  }
+  for (let index = 0; index < statements.length; index += 50) {
+    await env.DB.batch(statements.slice(index, index + 50));
+  }
+  return ids;
 }
 
 async function ack(
@@ -207,6 +246,63 @@ describe("POST /v1/media/ack", () => {
     expect(row?.state).toBe("expired");
     expect(await tombstone(seed.mediaId)).toBeNull();
     expect(await env.MEDIA.get(`m/${seed.mediaId}`)).not.toBeNull();
+  });
+
+  it("does not ack an active row past expires_at (left for cron as expired)", async () => {
+    const owner = await login(0xae);
+    const recipient = await login(0xaf);
+    const seed = await seedMedia(owner.address, recipient.address, {
+      expiresAt: Date.now() - 1_000,
+    });
+
+    const result = await ack(owner.accessToken, [seed.mediaId]);
+    expect(result.status).toBe(200);
+    expect(result.acked).toEqual([]);
+
+    const row = await env.DB.prepare(
+      "SELECT state FROM media_objects WHERE media_id = ?",
+    )
+      .bind(seed.mediaId)
+      .first<{ state: string }>();
+    expect(row?.state).toBe("active");
+    expect(await tombstone(seed.mediaId)).toBeNull();
+    expect(await env.MEDIA.get(`m/${seed.mediaId}`)).not.toBeNull();
+  });
+
+  it("acks 200 ids idempotently across tombstone (18) and delete (90) batches", async () => {
+    const owner = await login(0xb7);
+    const recipient = await login(0xb8);
+    const ids = await seedMany(owner.address, recipient.address, 200);
+
+    const first = await ack(owner.accessToken, ids);
+    expect(first.status).toBe(200);
+    expect(first.acked).toHaveLength(200);
+    expect(new Set(first.acked)).toEqual(new Set(ids));
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM media_objects",
+        ).first<{ count: number }>()
+      )?.count,
+    ).toBe(0);
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM media_tombstones WHERE state = 'acked'",
+        ).first<{ count: number }>()
+      )?.count,
+    ).toBe(200);
+
+    const again = await ack(owner.accessToken, ids);
+    expect(again.status).toBe(200);
+    expect(again.acked).toEqual([]);
+    expect(
+      (
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM media_tombstones WHERE state = 'acked'",
+        ).first<{ count: number }>()
+      )?.count,
+    ).toBe(200);
   });
 
   it("validates the id list", async () => {
