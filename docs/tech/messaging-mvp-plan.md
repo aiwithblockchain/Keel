@@ -64,6 +64,8 @@
 
 > 进度（2026-12-12）：**S7 本地缓存清理·阶段 1a（契约）**：新增 `cache_stats_get` / `cache_clear` 与缓存 DTO、`Settings.cacheCleanupInterval`（daily/weekly/monthly，默认 daily）；命令 43 → **45**，事件 12，`CONTRACT_VERSION` 保持 4。实现见 `docs/tech/cache-cleanup-design.md`。
 
+> 进度（2026-12-12）：**S7 本地缓存清理已收口**。提交链：契约 `ee520f5`、内核 `ec5337e`（SettingsStore、cache_view_stats/clear、cache_database_bytes）、共享 UI `f0c7a2a`（设置→存储与缓存页）、iOS 壳 `3299840`/`3915c40`、Android 壳 `ef3f9d5`、验收观察 `420ace6`、四方法必选收尾 `6e55e7f`。验证：keel-contracts 53/53、keel-session 277/277、iOS 壳 77/77、Android 壳 67/67（均由用户运行）；`npm test -w @keel/ui` 175/175；三端 tsc 0。双端模拟器验收 PASS：iOS 444E4F41（5 PASS，skipped 并发与前台到期以单测为证）、Android emulator-5554 API36（6/6，含受控到期演示）；证据 `_meta/staging-20261211/s7-cache-20261212{-ios,}/`。观察：锁定态设置页不可达属预期；附件预览关闭丢草稿记 backlog。仅本地提交，未推送。
+
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
 | S0a | 已完成 2026-12-09 | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |
