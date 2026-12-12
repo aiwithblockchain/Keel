@@ -358,3 +358,7 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 
 契约复核结论（2026-12-12）：契约冻结稿 0 项待改；「取消无服务端路由」属预期——取消是
 UI→core 的 `media_cancel`，服务端半成品由 abort + TTL/cron 清理，不需要服务端 cancel 端点。
+
+已接受风险（2026-12-12，主 PM 拍板）：`POST /v1/media/ack` 与 `GET /m/*` 不加限流。
+ack 仅 owner/recipient 可操作、单次 ≤200 id 且幂等；`/m/*` 以签名 URL 为唯一门槛
+（HMAC + 1h 有效期 + 常量时间比较），IP 桶与 ack 桶暂不加，后续如出现滥用再评估。
