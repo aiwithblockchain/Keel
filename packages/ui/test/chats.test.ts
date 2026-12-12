@@ -144,6 +144,57 @@ test("request cards show the decrypted preview and fall back without one", () =>
   assert.ok(!foldedBody.includes("secret"));
 });
 
+test("undecodable rows win over every other body kind", () => {
+  const attachment = {
+    attachmentId: "a1",
+    kind: "image" as const,
+    mime: "image/jpeg",
+    plaintextSize: 10,
+    mediaId: "m1",
+  };
+  const body = (
+    message: Pick<Message, "kind" | "text" | "attachments" | "undecodable">,
+  ) => messageBodyKind(message);
+  const unknown = { kind: { kind: "unknown" as const, innerKind: 99 } };
+
+  assert.equal(body({ undecodable: true }), "undecodable");
+  assert.equal(body({ undecodable: true, text: "secret" }), "undecodable");
+  assert.equal(
+    body({ undecodable: true, text: "caption", attachments: [attachment] }),
+    "undecodable",
+  );
+  assert.equal(body({ ...unknown, undecodable: true }), "undecodable");
+  assert.equal(
+    body({ kind: "media", attachments: [attachment], undecodable: true }),
+    "undecodable",
+  );
+  // Direction plays no part: only inbound rows carry the flag, but rendering
+  // is decided by the flag alone.
+  assert.equal(
+    messageBodyKind({
+      undecodable: true,
+      direction: "in",
+    } as Pick<Message, "kind" | "text" | "attachments" | "undecodable">),
+    "undecodable",
+  );
+  // false and absent fall through to the normal rules.
+  assert.equal(body({ undecodable: false, text: "hi" }), "text");
+  assert.equal(
+    body({ undecodable: false, kind: "media", attachments: [attachment] }),
+    "attachment",
+  );
+  assert.equal(body({ text: "hi" }), "text");
+
+  assert.equal(
+    STRINGS.en.chat.undecodableMessage,
+    "A message could not be displayed.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].chat.undecodableMessage,
+    "有一条消息无法显示。",
+  );
+});
+
 test("delivery receipts map to chat bubble statuses", () => {
   assert.equal(deliveryStatusToMessageStatus("delivered"), "delivered");
   assert.equal(deliveryStatusToMessageStatus("undelivered"), "failed");

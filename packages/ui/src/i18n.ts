@@ -220,6 +220,7 @@ export interface Strings {
     voiceAria: (duration: string) => string;
     playbackComingSoon: string;
     unknownMessage: string;
+    undecodableMessage: string;
   };
 
   requests: {
@@ -571,6 +572,7 @@ const en: Strings = {
     playbackComingSoon: "Playback coming soon",
     unknownMessage:
       "This message was sent by a newer version of Keel. Update the app to view it.",
+    undecodableMessage: "A message could not be displayed.",
   },
   requests: {
     title: "Message requests",
@@ -919,6 +921,7 @@ const zhHans: Strings = {
     voiceAria: (duration) => `语音消息，${duration}`,
     playbackComingSoon: "播放即将支持",
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
+    undecodableMessage: "有一条消息无法显示。",
   },
   requests: {
     title: "消息请求",

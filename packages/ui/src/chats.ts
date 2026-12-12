@@ -52,16 +52,25 @@ export function isRequestExpired(
   );
 }
 
-export type MessageBodyKind = "unknown" | "attachment" | "text" | "empty";
+export type MessageBodyKind =
+  | "undecodable"
+  | "unknown"
+  | "attachment"
+  | "text"
+  | "empty";
 
 /**
- * What a chat row should render. Unknown kinds win even when the row carries
- * text or attachments: a row from a newer client is an upgrade notice, never
- * content. A missing kind means `"text"` (rows stored by an older core).
+ * What a chat row should render. An undecodable placeholder wins over
+ * everything else, then unknown kinds (even when the row carries text or
+ * attachments): neither is content the client may show. A missing kind means
+ * `"text"` (rows stored by an older core).
  */
 export function messageBodyKind(
-  message: Pick<Message, "kind" | "text" | "attachments">,
+  message: Pick<Message, "kind" | "text" | "attachments" | "undecodable">,
 ): MessageBodyKind {
+  if (message.undecodable === true) {
+    return "undecodable";
+  }
   if (!isKnownMessageKind(message.kind ?? "text")) {
     return "unknown";
   }

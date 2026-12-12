@@ -1167,10 +1167,19 @@ export function ChatScreen({
             ) : null}
             {messages.map((message) => {
               const bodyKind = messageBodyKind(message);
-              if (bodyKind === "unknown") {
+              if (bodyKind === "unknown" || bodyKind === "undecodable") {
+                const systemText =
+                  bodyKind === "undecodable"
+                    ? t.chat.undecodableMessage
+                    : t.chat.unknownMessage;
+                const systemClass =
+                  bodyKind === "undecodable" ? "msg-undecodable" : "msg-unknown";
                 return (
-                  <div className="msg system msg-unknown" key={message.id}>
-                    <div className="body">{t.chat.unknownMessage}</div>
+                  <div
+                    className={`msg system ${systemClass}`}
+                    key={message.id}
+                  >
+                    <div className="body">{systemText}</div>
                     <div className="foot">
                       <span>{formatMessageTime(message.sentAt, locale)}</span>
                     </div>
