@@ -7,6 +7,7 @@
 - **契约已冻结**：`media_upload` / `media_download` / `media_ack` / `media_cancel` 四命令、`media-upload-progress` / `media-download-progress` 两事件已进 `CONTRACT_VERSION = 4`，DTO 在 `crates/keel-contracts` 与 `packages/contracts`。
 - **实现已在 main 落地**：内核 media 四命令（分片上传/下载、进度事件、本地持久化）、共享 UI 媒体界面、iOS/Android 壳的媒体能力、服务端 R2 路由与 cron 清理均已进 main；预发已上线，生产待 S6 收口随本项上线。
 - **会员**：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` + `memberships` 表校验上传；会员购买/权益本身仍未实现，按 §1 临时口径。
+- **预发验收环境（2026-12-12 核对）**：staging Worker `1bf18ac5` 已含媒体全套路由并通过探针；R2 `keel-media-staging` 已绑定、公共访问关闭；用户已批准预发 `m/` 生命周期 3→8 天（执行中，仅预发，不改生产口径）。联网验收用例可用，无需再等确认。
 
 ## 1. 拍板结果（2026-12-11）
 
@@ -27,9 +28,9 @@
 |---|---|---|---|
 | 契约 + 内核 | 总架构师（david 评审） | 已落地（main） | 契约补齐 `media_upload` 的 `to`、上传头部名与错误码（`CONTRACT_VERSION` 保持 4）；media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
 | 服务端 / R2 | Cloudflare PM（elon 评审） | 已落地（main）；预发已上线，生产待 S6 收口 | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB 与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
-| 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 已落地（main）；待双端验收 | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
-| iOS 壳 | iOS PM（clark 评审） | 已落地（main）；待验收 | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
-| 设备操作 | Merria / kavin | 待执行（S6 验收） | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |
+| 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 已落地（main）；模拟器验收进行中（Marry：1/3/4/5） | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
+| iOS 壳 | iOS PM（clark 评审） | 已落地（main）；模拟器验收进行中（kavin：P1–P4/P6/P9） | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
+| 设备操作 | Merria / kavin | 模拟器批次进行中；真机/权限项待用户发令 | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |
 | 文档原型 | frank | 已落地（本次同步） | 本 checkpoint、`ui.md` §2.10 与原型媒体状态对齐 |
 | 主 PM | keel项目经理 | 进行中（收口协调） | 协调、评审、提交与对外口径 |
 
@@ -40,6 +41,15 @@
 - `message_list`（`messages.rs` 的 `kind = KIND_TEXT` 过滤）与 `conversation_list`（`conversations.rs` 同）已改为 `TEXT | MEDIA`。
 - 会话行最新一条是媒体时的口径：`preview` 为空或固定文案（不渲染内容）；`lastMessageStatus` 照旧取该消息状态。
 - 第二步落地前的 fail-closed 断言（media send 返回 `INVALID_INPUT`）已删除，换成正常媒体发送用例。
+
+验收执行状态（2026-12-12）：
+
+- 双端模拟器批次用户已放行：iOS 由 kavin 执行 P1–P4/P6/P9；Android 由 Marry 执行 1/3/4/5。依赖服务端/R2 的项先报可达性，不可达记 `BLOCKED`，不用本地 mock 冒充。
+- 真机/权限项（相机、麦克风授权弹窗、`NSFileProtection`、后台/锁屏上传与中断、锁屏/录屏遮罩）等用户另行发令。
+- 毒丸帧（第 12 项）本轮只走现有内核/UI 单测，不做 E2E 注入；如需设备级演示，按 1a 临时注入另行申请。
+- 两处既有 UI 差异（大小/格式无专属文案；上传无取消入口、下载离页不取消）已定为后续小批 backlog，不进本批、不阻塞验收。
+- 转码核验证据局限：q80 无法从产物直接读取，只能以代码常量 + 体积/目视佐证，验收报告须标注。
+- 测试归属：`cargo test`（workspace 与 Android 壳）及 `cd server && npm test` 由用户运行；`npm test -w @keel/ui` 秒级自跑。
 
 ## 3. 验收矩阵（S6 出口）
 
