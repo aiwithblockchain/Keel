@@ -1,8 +1,10 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
 > **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线）。** 生产 Worker `keel-server`
-> 当前版本 `8b99316a-d7bf-4230-b1a1-0fb5321f98ca`（2026-12-12 部署 S6 媒体，含 0009 迁移、
-> `keel-media` 桶与签名 secret），预发 `keel-server-staging` 当前版本
+> 当前版本 `c0444a6a-2776-42cb-a1e5-8f97861e0b9a`（2026-12-12 部署 S6 媒体，含 0009 迁移、
+> `keel-media` 桶与签名 secret；同日按用户决定把 `MEDIA_MEMBERSHIP_ENFORCED` **临时改为
+> false**，会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true），预发
+> `keel-server-staging` 当前版本
 > `3de8d713-1894-4cd5-93d3-37a040fdd1af`（2026-12-12 开 observability 并含 b53dee0 修复）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
