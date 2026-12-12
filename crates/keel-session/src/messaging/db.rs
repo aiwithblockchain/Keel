@@ -933,6 +933,42 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_v5_database_without_the_quarantine_table_recreates_it() {
+        let dir = TestDir::new("quarantine-recreate");
+        let path = dir.path().join("messages.db");
+        let db = MessageDb::open(&path).expect("open");
+        db.close();
+        drop(db);
+
+        // Simulate a v5 file that predates the quarantine table (or had it
+        // dropped out of band): the version already says 5, so migrate is a
+        // no-op and only `ensure_quarantine` can repair it.
+        {
+            let connection = rusqlite::Connection::open(&path).expect("raw open");
+            connection
+                .execute_batch("DROP TABLE inbound_quarantine")
+                .expect("drop table");
+        }
+
+        let reopened = MessageDb::open(&path).expect("reopen");
+        reopened
+            .with_connection(|connection| {
+                let version: u32 =
+                    connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(version, SCHEMA_VERSION);
+                let tables: i64 = connection.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                     AND name = 'inbound_quarantine'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(tables, 1);
+                Ok(())
+            })
+            .expect("repaired schema");
+    }
+
+    #[test]
     fn db_failures_classify_transient_vs_fatal() {
         assert!(DbError::Closed.is_transient());
         assert!(DbError::Io(std::io::Error::other("io")).is_transient());

@@ -63,10 +63,15 @@ UI：
 - 占位/隔离写入与 `sync_state = MAX(cursor, server_seq)` 同事务，提交成功后才 ack；写失败按暂时性重试，绝不先 ack
 - ack 只在能确定 message id 时发送：可归属占位行按该 id ack；不可归属帧（decode 失败、id 与 envelope 不一致）可能拿不到可信 id——此时只「隔离 + 推进游标 + 继续」，不能凭空构造 ack；发送方可能看到 undelivered 直至 TTL，接受这一代价（不因停流而丢后续真消息）
 - 重放按 id 幂等（changed=0 不重复事件、仍 ack）；隔离按 `(id, server_seq)` 去重
+- 重复帧（INSERT OR IGNORE changed=0）与占位帧重放同样是「已消费帧」：同一事务把 `sync_state` 无条件推到 `MAX(cursor, server_seq)`，外部回滚游标后重放可回填
+- 控制帧消费后在同一事务持久化 `sync_state = MAX(cursor, server_seq)`，不写消息行、不 ack；重启不再 replay
+- 控制帧可信度模型（既有语义）：不做 `to == own` 校验、不解密，envelope 可解码即消费。可接受的原因：控制帧来自已认证的服务端 WS 连接、只携带服务器侧 ack 元数据、不含用户内容；最坏后果只是游标前移（伪造帧最多让客户端跳过自己的历史，与恶意服务端直接丢弃消息同级的信任假设），且 supervisor 仍校验 frame id 与信封 id 一致
 - 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`（`ws/supervisor.rs:49`）
 - `reset_inbound_cursor`（`messaging/sync.rs:37-59`）只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
 - 7 天回执自愈只涉出站，无交互
-- 既有缺口（同批单列）：`apply_inbound` 仅在 INSERT 成功时推进 `sync_state`，重复帧/控制帧消费后游标不落库，重启会重复 replay；另阶段修复
+- 隔离清理时机：服务构造打开库时 best-effort 删除 7 天前条目；登出与强制结束清空整表
+- 隔离表以 `(id, server_seq)` 为主键已足够，暂不加二级索引（量级 ≤ 帧数、保留 7 天；留档以备后续按需加）
+- ~~既有缺口：`apply_inbound` 仅在 INSERT 成功时推进 `sync_state`，重复帧/控制帧消费后游标不落库，重启会重复 replay；另阶段修复~~（阶段 2 已修，2026-12-12：重复帧、占位重放、控制帧消费均持久化游标）
 
 ## 4. 测试矩阵
 
@@ -88,20 +93,23 @@ UI：
 - Unknown `t=99` 合法帧 → 正常 Unknown 行，非占位
 - 同一终态帧重放两次 → 1 行、每帧 ack、至多 1 事件
 - 游标重置后重放 → 不重复
-- 既有 228 条无回归；新增约 10–12 条
+- 控制帧消费 → 持久游标推进、重启不重放、不 ack
+- 重复帧/占位帧在游标回退后重放 → 游标回填到已消费位置、不新增行
+- 隔离写失败（SQLite Busy）→ Retry、无 ack、游标不动；DB 致命错误 → close(1000) + Stop
+- 既有 249 条基线（阶段 1 后）无回归；阶段 2 新增 7 条、扩展 1 条，全量约 256 条
 
 ## 5. 范围与估时
 
 - keel-session（`supervisor.rs`、`messages.rs`、`db.rs` v5 + `DbError::is_transient`、`sync.rs` 视需要）1.5–2 天
 - contracts（可选 `undecodable` + TS）0.25 天
 - UI（系统行 + 文案 + 测试，先 Android 验收再同步 iOS）0.5 天
-- 阶段 2（重复/控制帧游标持久化）约 0.5 天
+- 阶段 2（重复/控制帧/占位重放游标持久化，独立 commit）约 0.5 天（已交付，2026-12-12）
 - 合计约 2.75–3.25 天含评审
 
 ## 6. 主 PM 定案（2026-12-12）
 
 1. 不可归属帧只进隔离表 + 日志，UI 不可见；保留 7 天、登出清空。
 2. 占位文案取中性版本（见上）。
-3. 「重复/控制帧推进游标」同批做，独立阶段、独立 commit、独立测试。
+3. 「重复/控制帧推进游标」同批做，独立阶段、独立 commit、独立测试（阶段 2 已交付：控制帧/重复帧/占位重放均持久化游标）。
 4. 原始日志已确认 `reason=apply Internal`（seq=17），apply 分支；两条分支均覆盖。
 5. 代码对 4400 自动重连、契约 §9 写不自动重连，单列对齐项（总架构师 + iOS PM），不进本批。

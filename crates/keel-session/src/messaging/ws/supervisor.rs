@@ -706,12 +706,12 @@ impl MessagingService {
                 *last_applied = (*last_applied).max(server_seq);
                 Ok(())
             }
-            Err(InboundFailure::Stop) => {
-                let _ = connection.close(WS_CLOSE_NORMAL).await;
-                Err(SessionEnd::Stop)
-            }
-            Err(InboundFailure::Transient | InboundFailure::Terminal(_)) => {
-                Err(SessionEnd::Retry)
+            Err(failure) => {
+                let end = quarantine_session_end(failure);
+                if end == SessionEnd::Stop {
+                    let _ = connection.close(WS_CLOSE_NORMAL).await;
+                }
+                Err(end)
             }
         }
     }
@@ -863,6 +863,15 @@ fn log_inbound_failure(data: &WsMessageData, reason: &str) {
     );
 }
 
+/// A failed quarantine write: a transient or frame-shaped failure keeps the
+/// cursor before the frame and reconnects; a fatal store failure stops.
+fn quarantine_session_end(failure: InboundFailure) -> SessionEnd {
+    match failure {
+        InboundFailure::Stop => SessionEnd::Stop,
+        InboundFailure::Transient | InboundFailure::Terminal(_) => SessionEnd::Retry,
+    }
+}
+
 /// Up to 25% extra so reconnecting clients do not synchronize.
 fn jitter_ms(base_ms: u64) -> u64 {
     let mut bytes = [0u8; 4];
@@ -889,12 +898,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::conn::{MockWs, MockWsConnector};
-    use super::backoff_delay;
+    use super::{SessionEnd, backoff_delay, quarantine_session_end};
     use crate::messaging::MessagingService;
     use crate::messaging::clock::SystemClock;
     use crate::messaging::error::TransportError;
     use crate::messaging::events::MessagingEvent;
     use crate::messaging::http;
+    use crate::messaging::messages::{InboundFailure, TerminalReason};
     use crate::messaging::tokens::MemoryTokenStore;
     use crate::messaging::transport::{HttpRequest, HttpResponse, MockHttp};
     use crate::store::FileStore;
@@ -1918,6 +1928,131 @@ mod tests {
             })
             .expect("count");
         assert_eq!(rows, 0);
+        assert_eq!(
+            cursor(&harness.service),
+            Some(1),
+            "consuming a control frame persists the cursor"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_consumed_control_frame_survives_a_restart() {
+        let harness = harness("control-restart", true);
+        login(&harness).await;
+        let (peer_key, peer_address) = peer();
+        let own = harness.vault.chat_address().expect("own");
+        let own_public = harness.vault.comm_public_key().expect("own key");
+        let id = [0x64; 16];
+        let sealed = envelope::seal(
+            &peer_key,
+            &peer_address,
+            &own,
+            &own_public,
+            id,
+            1_700_000_111_000,
+            envelope::KIND_CONTROL,
+            &envelope::ack_inner(&[[0x01; 16]]),
+        )
+        .expect("seal");
+        let frame = json!({
+            "type": "message",
+            "v": 1,
+            "data": {
+                "messageId": http::base64url_encode(&id),
+                "serverSeq": 1u64,
+                "envelope": http::base64url_encode(&envelope::encode(&sealed)),
+                "receivedAt": 100u64,
+            }
+        });
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.queue_json(&frame);
+        first.hold_open();
+        harness.ws.push(Arc::clone(&first));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+        assert_eq!(cursor(&harness.service), Some(1));
+        assert!(acks(&first).is_empty());
+
+        let restarted = restart(&harness);
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.hold_open();
+        restarted.ws.push(Arc::clone(&second));
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(
+            resumes(&second),
+            vec![1],
+            "a restart resumes past the consumed control frame"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_quarantine_write_retries_without_an_ack() {
+        let harness = harness("quarantine-busy", true);
+        login(&harness).await;
+
+        let mut frame = inbound_frame(&harness, [0xA9; 16], 1);
+        frame["data"]["envelope"] = json!("%%%");
+
+        // A second connection holds the write lock, so the quarantine insert
+        // fails with SQLITE_BUSY: a transient store failure, not a bad frame.
+        let other =
+            rusqlite::Connection::open(harness.service.db().path()).expect("second connection");
+        other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_json(&frame);
+        script.hold_open();
+        harness.ws.push(Arc::clone(&script));
+
+        // The transient failure retries; stop during the backoff sleep so the
+        // test does not need a second scripted connection.
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(400)))
+            .await;
+        other.execute_batch("ROLLBACK").expect("release");
+
+        assert_eq!(harness.ws.connects(), 1, "the failure is retried, not closed");
+        assert!(
+            acks(&script).is_empty(),
+            "the unattributable frame is never acked"
+        );
+        assert_eq!(
+            cursor(&harness.service),
+            None,
+            "a failed quarantine must not advance the cursor"
+        );
+        assert!(quarantine_rows(&harness.service).is_empty());
+    }
+
+    #[test]
+    fn quarantine_failures_map_to_retry_and_stop() {
+        assert_eq!(
+            quarantine_session_end(InboundFailure::Transient),
+            SessionEnd::Retry
+        );
+        assert_eq!(
+            quarantine_session_end(InboundFailure::Terminal(TerminalReason::Malformed)),
+            SessionEnd::Retry
+        );
+        assert_eq!(
+            quarantine_session_end(InboundFailure::Stop),
+            SessionEnd::Stop,
+            "a fatal store failure stops instead of reconnecting forever"
+        );
     }
 
     #[tokio::test]

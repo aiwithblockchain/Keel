@@ -144,6 +144,25 @@ fn db_failure(error: DbError) -> InboundFailure {
     }
 }
 
+/// Advances the inbound high-water mark inside an open transaction. Every
+/// consumed frame (stored, duplicate, placeholder, quarantine, control) runs
+/// this, so a crash can never replay a frame the client already handled.
+fn advance_inbound_cursor(
+    transaction: &rusqlite::Transaction<'_>,
+    server_seq: u64,
+) -> Result<(), rusqlite::Error> {
+    transaction.execute(
+        "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
+         ON CONFLICT(scope) DO UPDATE SET \
+         last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
+        rusqlite::params![
+            rows::SCOPE_INBOUND,
+            i64::try_from(server_seq).unwrap_or(i64::MAX)
+        ],
+    )?;
+    Ok(())
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -636,6 +655,25 @@ impl MessagingService {
             .map_err(|_| internal_error())
     }
 
+    /// Consumes a control frame: the cursor is persisted (so a restart never
+    /// replays it) with no message row, and the frame is never acked.
+    ///
+    /// Deliberate behavior change: while the vault is locked (closed database)
+    /// or the database is busy, a control frame is no longer silently consumed
+    /// but classifies as Transient → Retry; after a lock the network gate is
+    /// closed, so the session ends as Stop. Harmless: retrying a control frame
+    /// only repeats a cursor advance.
+    fn consume_control_frame(&self, server_seq: u64) -> Result<(), InboundFailure> {
+        self.db
+            .with_connection(|connection| {
+                let transaction = connection.transaction()?;
+                advance_inbound_cursor(&transaction, server_seq)?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .map_err(db_failure)
+    }
+
     /// Classified apply used by the WS supervisor. A terminal, attributable
     /// frame failure writes a placeholder row in the same transaction as the
     /// cursor advance; an unattributable one is returned for quarantine.
@@ -648,7 +686,9 @@ impl MessagingService {
             .map_err(|_| InboundFailure::Terminal(TerminalReason::Malformed))?;
         if envelope.header.kind == keel_core::envelope::KIND_CONTROL {
             // Control frames carry acks for the server, not user-visible rows.
-            return Ok(None);
+            // They are still consumed: the cursor is persisted so a restart
+            // never replays one, and they are never acknowledged.
+            return self.consume_control_frame(server_seq).map(|()| None);
         }
         // A locked vault says nothing about the frame: never a placeholder.
         if !self.vault.is_unlocked() {
@@ -814,16 +854,11 @@ impl MessagingService {
                          VALUES (?1, 'requested', ?2) ON CONFLICT(peer) DO NOTHING",
                         rusqlite::params![from, i64::try_from(now).unwrap_or(i64::MAX)],
                     )?;
-                    transaction.execute(
-                        "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
-                         ON CONFLICT(scope) DO UPDATE SET \
-                         last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
-                        rusqlite::params![
-                            rows::SCOPE_INBOUND,
-                            i64::try_from(server_seq).unwrap_or(i64::MAX)
-                        ],
-                    )?;
                 }
+                // Every consumed frame advances the cursor; a duplicate id
+                // (changed=0) in particular backfills an externally rewound
+                // cursor instead of leaving it behind the frame.
+                advance_inbound_cursor(&transaction, server_seq)?;
                 transaction.commit()?;
                 Ok(changed > 0)
             })
@@ -881,19 +916,9 @@ impl MessagingService {
                         reason.as_str()
                     ],
                 )?;
-                if changed > 0 {
-                    // No relation write: unauthenticated metadata must not
-                    // create request semantics.
-                    transaction.execute(
-                        "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
-                         ON CONFLICT(scope) DO UPDATE SET \
-                         last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
-                        rusqlite::params![
-                            rows::SCOPE_INBOUND,
-                            i64::try_from(server_seq).unwrap_or(i64::MAX)
-                        ],
-                    )?;
-                }
+                // A replayed placeholder is still a consumed frame: backfill
+                // the cursor the same way as a fresh one.
+                advance_inbound_cursor(&transaction, server_seq)?;
                 transaction.commit()?;
                 Ok(changed > 0)
             })
@@ -931,15 +956,7 @@ impl MessagingService {
                 )?;
                 // The cursor advances even when the row was already stored: the
                 // frame has been handled once and must not be replayed forever.
-                transaction.execute(
-                    "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
-                     ON CONFLICT(scope) DO UPDATE SET \
-                     last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
-                    rusqlite::params![
-                        rows::SCOPE_INBOUND,
-                        i64::try_from(server_seq).unwrap_or(i64::MAX)
-                    ],
-                )?;
+                advance_inbound_cursor(&transaction, server_seq)?;
                 transaction.commit()?;
                 Ok(changed > 0)
             })

@@ -3596,3 +3596,136 @@ async fn a_write_locked_database_is_transient_and_writes_no_placeholder() {
         "a transient failure must not leave a placeholder"
     );
 }
+
+fn reset_inbound_cursor(harness: &Harness, value: u64) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE sync_state SET last_applied_seq = ?1 WHERE scope = 'inbound'",
+                rusqlite::params![i64::try_from(value).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .expect("reset cursor");
+}
+
+fn seal_control_inbound(harness: &Harness, peer: &KeyPair, address: &str, id: [u8; 16]) -> Vec<u8> {
+    let own = own_address(harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let sealed = envelope::seal(
+        peer,
+        address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_777_000,
+        envelope::KIND_CONTROL,
+        &envelope::ack_inner(&[[0x01; 16]]),
+    )
+    .expect("seal control");
+    envelope::encode(&sealed)
+}
+
+#[tokio::test]
+async fn control_frames_persist_the_cursor_without_a_row() {
+    let harness = harness("control-cursor", false);
+    let (peer_key, peer_address) = peer();
+    let bytes = seal_control_inbound(&harness, &peer_key, &peer_address, [0xD1; 16]);
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 9)
+            .expect("control frame is consumed")
+            .is_none(),
+        "control frames never produce a message payload"
+    );
+    assert_eq!(cursor_and_relations(&harness).0, 9);
+    assert_eq!(row_count(&harness), 0, "no message row is written");
+
+    // An external rollback must be repaired by the next replay.
+    reset_inbound_cursor(&harness, 0);
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 9)
+            .expect("replayed control frame")
+            .is_none()
+    );
+    assert_eq!(cursor_and_relations(&harness).0, 9);
+}
+
+#[tokio::test]
+async fn a_duplicate_frame_backfills_a_rolled_back_cursor() {
+    let harness = harness("duplicate-backfill", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xD2; 16];
+    let bytes = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        id,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("hello"),
+    );
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 7)
+            .expect("apply")
+            .is_some()
+    );
+    reset_inbound_cursor(&harness, 0);
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 7)
+            .expect("duplicate apply")
+            .is_none(),
+        "the duplicate does not insert a second row"
+    );
+    assert_eq!(
+        cursor_and_relations(&harness).0,
+        7,
+        "a consumed duplicate backfills the cursor"
+    );
+    assert_eq!(row_count(&harness), 1);
+}
+
+#[tokio::test]
+async fn a_replayed_placeholder_backfills_a_rolled_back_cursor() {
+    let harness = harness("placeholder-backfill", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xD3; 16];
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+    let id_text = http::base64url_encode(&id);
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 11)
+            .expect("apply")
+            .is_some()
+    );
+    assert_eq!(placeholder_of(&harness, &id_text).as_deref(), Some("undecryptable"));
+    reset_inbound_cursor(&harness, 0);
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 11)
+            .expect("replayed placeholder")
+            .is_none(),
+        "the replayed placeholder is not inserted twice"
+    );
+    assert_eq!(
+        cursor_and_relations(&harness).0,
+        11,
+        "a consumed placeholder backfills the cursor"
+    );
+    assert_eq!(row_count(&harness), 1);
+}
