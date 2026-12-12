@@ -8,7 +8,7 @@
 - **实现已在 main 落地**：内核 media 四命令（分片上传/下载、进度事件、本地持久化）、共享 UI 媒体界面、iOS/Android 壳的媒体能力、服务端 R2 路由与 cron 清理均已进 main；预发已上线，生产待 S6 收口随本项上线。
 - **会员**：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` + `memberships` 表校验上传；会员购买/权益本身仍未实现，按 §1 临时口径。
 - **预发验收环境（2026-12-12 核对）**：staging Worker `1bf18ac5` 已含媒体全套路由并通过探针；R2 `keel-media-staging` 已绑定、公共访问关闭；用户已批准预发 `m/` 生命周期 3→8 天（执行中，仅预发，不改生产口径）。联网验收用例可用，无需再等确认。
-- **已知偏差（2026-12-12 Android 验收）**：preview 变体本批未上传——壳已生成 ≤320 px JPEG `previewPath`，但双端 `sendMediaMessage` 只上传主对象，`message_send` 不带 `previewMediaId`；B 库 41 个附件 `previewMediaId` 全空属预期。接收侧图片因此直接自动下载原件，「缩略图→原件替换」不适用。内核与服务端对 preview 变体本身已支持（`variant:"preview"`、main+preview 配对入库）；缺口仅在 UI/壳的上传编排。
+- **已知偏差（2026-12-12 Android 验收）**：preview 变体本批未上传——壳已生成 ≤320 px JPEG `previewPath`，但双端 `sendMediaMessage` 只上传主对象，`message_send` 不带 `previewMediaId`；B 库 41 个附件 `previewMediaId` 全空属预期。接收侧图片因此直接自动下载原件，「缩略图→原件替换」不适用。内核与服务端对 preview 变体本身已支持（`variant:"preview"`、main+preview 配对入库）；缺口仅在 UI/壳的上传编排。**处置（2026-12-12 用户决定）**：记偏差延后，S6 按现状收口，补做进后续小批 backlog，不做单端先行。
 
 ## 1. 拍板结果（2026-12-11）
 
