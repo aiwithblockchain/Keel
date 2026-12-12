@@ -135,6 +135,9 @@ impl MessagingService {
         self.clear_session()?;
         self.clear_media_temp();
         self.clear_media_persistence();
+        // Best effort like media persistence: a closed database (locked vault)
+        // must not make logout fail; the frames stay encrypted at rest.
+        let _ = self.db.clear_quarantine();
         Ok(SessionLogoutResponse { logged_out: true })
     }
 
@@ -166,6 +169,7 @@ impl MessagingService {
         // A forced end survives the process: decrypted temp media must not.
         self.clear_media_temp();
         self.clear_media_persistence();
+        let _ = self.db.clear_quarantine();
         self.forget_session();
     }
 

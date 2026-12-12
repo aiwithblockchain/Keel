@@ -41,6 +41,19 @@ pub struct OpenedEnvelope {
     pub inner: Zeroizing<Vec<u8>>,
 }
 
+/// Classified failure of [`VaultSession::open_envelope_classified`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenEnvelopeFailure {
+    /// Local state (lock, keystore load, IO): retry; the frame says nothing.
+    Transient,
+    /// The bytes are not a decodable envelope.
+    Malformed,
+    /// The header names a different sender or recipient than the caller did.
+    WrongRecipient,
+    /// AEAD, padding or header authentication failed.
+    Undecryptable,
+}
+
 impl fmt::Debug for OpenedEnvelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenedEnvelope")
@@ -262,6 +275,12 @@ impl VaultSession {
         self.with_unlocked_vault(|vault| Ok(*vault.comm_key().map_err(map_keystore)?.public_key()))
     }
 
+    /// Whether the loaded vault is ready and unlocked. Never triggers a load:
+    /// frame-level failure classification must stay a pure state read.
+    pub(crate) fn is_unlocked(&self) -> bool {
+        matches!(&*self.lock_vault(), Loaded::Ready(vault) if !vault.is_locked())
+    }
+
     /// The vault's canonical chat address.
     pub fn chat_address(&self) -> Result<String, CommandError> {
         self.with_unlocked_vault(|vault| vault.address().map_err(map_keystore))
@@ -338,6 +357,48 @@ impl VaultSession {
                 inner: plaintext,
             })
         })
+    }
+
+    /// Classified form of [`open_envelope`](Self::open_envelope): local state
+    /// failures (lock, keystore load, IO) are `Transient`; only failures the
+    /// frame bytes decide are terminal.
+    pub(crate) fn open_envelope_classified(
+        &self,
+        from: &str,
+        from_public_key: &[u8; 33],
+        bytes: &[u8],
+    ) -> Result<OpenedEnvelope, OpenEnvelopeFailure> {
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)
+            .map_err(|_| OpenEnvelopeFailure::Transient)?;
+        match &*slot {
+            Loaded::Absent => Err(OpenEnvelopeFailure::Transient),
+            Loaded::Ready(vault) if !vault.is_locked() => {
+                let own = vault
+                    .address()
+                    .map_err(|_| OpenEnvelopeFailure::Transient)?;
+                let envelope = keel_core::envelope::decode(bytes)
+                    .map_err(|_| OpenEnvelopeFailure::Malformed)?;
+                if envelope.header.from != from || envelope.header.to != own {
+                    return Err(OpenEnvelopeFailure::WrongRecipient);
+                }
+                let (header, plaintext) = keel_core::envelope::open(
+                    vault
+                        .comm_key()
+                        .map_err(|_| OpenEnvelopeFailure::Transient)?,
+                    from_public_key,
+                    &envelope,
+                )
+                .map_err(|_| OpenEnvelopeFailure::Undecryptable)?;
+                Ok(OpenedEnvelope {
+                    from: header.from,
+                    sent_at: header.ts,
+                    kind: header.kind,
+                    inner: plaintext,
+                })
+            }
+            _ => Err(OpenEnvelopeFailure::Transient),
+        }
     }
 
     fn with_unlocked_vault<T>(
@@ -3507,5 +3568,39 @@ mod tests {
         );
         assert!(!path.exists());
         assert!(!dir.path().join("keystore.v1.wipe-pending").exists());
+    }
+
+    #[test]
+    fn open_envelope_classified_treats_local_state_as_transient() {
+        let dir = TestDir::new("open-classified");
+        let session = open_session(&dir);
+        let bytes = [0xFFu8; 4];
+        let key = [0u8; 33];
+
+        // Uninitialized vault: local state, never a frame verdict.
+        assert_eq!(
+            session
+                .open_envelope_classified("keel1peer", &key, &bytes)
+                .map(|_| ()),
+            Err(OpenEnvelopeFailure::Transient)
+        );
+
+        import_words(&session, PASSWORD);
+        // An unlocked vault decides this one on the bytes alone.
+        assert_eq!(
+            session
+                .open_envelope_classified("keel1peer", &key, &bytes)
+                .map(|_| ()),
+            Err(OpenEnvelopeFailure::Malformed)
+        );
+
+        // Locked again: transient, whatever the bytes say.
+        let _ = session.lock();
+        assert_eq!(
+            session
+                .open_envelope_classified("keel1peer", &key, &bytes)
+                .map(|_| ()),
+            Err(OpenEnvelopeFailure::Transient)
+        );
     }
 }

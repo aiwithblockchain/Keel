@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE messages (
@@ -25,6 +25,7 @@ CREATE TABLE messages (
     kind INTEGER NOT NULL,
     status TEXT NOT NULL,
     failure_kind TEXT,
+    inbound_placeholder TEXT,
     sent_at INTEGER NOT NULL,
     received_at INTEGER,
     created_at INTEGER NOT NULL,
@@ -213,6 +214,27 @@ impl From<DbError> for CommandError {
     }
 }
 
+impl DbError {
+    /// Whether a frame-level failure may clear on retry. A schema mismatch or
+    /// a corrupt file is stable: a placeholder would only bury it, so those
+    /// keep the Stop path instead of being quarantined.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Self::Closed | Self::Io(_) => true,
+            Self::Open(_) => false,
+            Self::Sqlite(error) => !matches!(
+                error,
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(
+                        code.code,
+                        rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+                    )
+            ),
+            Self::UnsupportedSchema(_) => false,
+        }
+    }
+}
+
 /// The messaging database, closed by the kernel lock hook. Once closed it
 /// stays closed; commands fail closed until the service is rebuilt.
 pub struct MessageDb {
@@ -230,6 +252,7 @@ impl MessageDb {
         let mut connection = Connection::open(&path).map_err(DbError::Open)?;
         configure(&connection)?;
         migrate(&mut connection)?;
+        ensure_quarantine(&mut connection)?;
         reconcile(&connection)?;
         Ok(Self {
             path,
@@ -249,6 +272,23 @@ impl MessageDb {
     /// fails with [`DbError::Closed`]. Idempotent.
     pub fn close(&self) {
         *self.lock() = None;
+    }
+
+    /// Removes quarantined frames created before `cutoff_ms`.
+    pub(crate) fn purge_quarantine(&self, cutoff_ms: u64) -> Result<u64, DbError> {
+        self.with_connection(|connection| {
+            Ok(connection.execute(
+                "DELETE FROM inbound_quarantine WHERE created_at < ?1",
+                rusqlite::params![i64::try_from(cutoff_ms).unwrap_or(i64::MAX)],
+            )? as u64)
+        })
+    }
+
+    /// Removes every quarantined frame (logout and forced end).
+    pub(crate) fn clear_quarantine(&self) -> Result<u64, DbError> {
+        self.with_connection(|connection| {
+            Ok(connection.execute("DELETE FROM inbound_quarantine", [])? as u64)
+        })
     }
 
     /// Runs `read` against the open connection.
@@ -278,8 +318,22 @@ impl fmt::Debug for MessageDb {
     }
 }
 
+/// Frames whose envelope could not be attributed to a peer at all. Kept
+/// outside the message history: no cursor, no `sync_pull`, no UI. The empty
+/// id is a real value, not NULL, so the `(id, server_seq)` key dedupes replays.
+pub(crate) const QUARANTINE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS inbound_quarantine (
+    id TEXT NOT NULL,
+    server_seq INTEGER NOT NULL,
+    frame BLOB NOT NULL,
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (id, server_seq)
+);
+"#;
+
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -295,6 +349,9 @@ pub(crate) struct StoredMessage {
     pub local_blob: Option<Vec<u8>>,
     pub nonce: Option<Vec<u8>>,
     pub local_seq: u64,
+    /// `Some(reason)` on an inbound placeholder row whose frame failed
+    /// terminally; such rows are never decrypted for content.
+    pub inbound_placeholder: Option<String>,
 }
 
 impl fmt::Debug for StoredMessage {
@@ -311,6 +368,7 @@ impl fmt::Debug for StoredMessage {
             .field("local_blob", &self.local_blob.as_ref().map(Vec::len))
             .field("nonce", &self.nonce.as_ref().map(Vec::len))
             .field("local_seq", &self.local_seq)
+            .field("inbound_placeholder", &self.inbound_placeholder)
             .finish()
     }
 }
@@ -335,6 +393,7 @@ impl StoredMessage {
             local_blob: row.get(8)?,
             nonce: row.get(9)?,
             local_seq: unsigned(10)?,
+            inbound_placeholder: row.get(11)?,
         })
     }
 }
@@ -394,6 +453,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .execute_batch(MEDIA_SCHEMA)
                 .map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
+            ensure_inbound_placeholder(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -407,6 +467,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .execute_batch("ALTER TABLE media_objects ADD COLUMN acked_at INTEGER")
                 .map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
+            ensure_inbound_placeholder(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -417,6 +478,16 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // server-side success and stay eligible for receipt polling.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
+            ensure_inbound_placeholder(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        4 => {
+            // v5 marks inbound placeholder rows whose frame failed terminally.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_inbound_placeholder(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -453,6 +524,49 @@ fn ensure_failure_kind(connection: &Connection) -> Result<(), DbError> {
             .map_err(DbError::Sqlite)?;
     }
     Ok(())
+}
+
+fn ensure_inbound_placeholder(connection: &Connection) -> Result<(), DbError> {
+    if !has_column(connection, "inbound_placeholder")? {
+        connection
+            .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+            .map_err(DbError::Sqlite)?;
+    }
+    Ok(())
+}
+
+/// The quarantine table arrived inside the still-unreleased v5 migration, so a
+/// database stamped v5 before this build must pick it up here too.
+fn ensure_quarantine(connection: &mut Connection) -> Result<(), DbError> {
+    let present: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'inbound_quarantine'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(DbError::Sqlite)?;
+    if present == 0 {
+        connection
+            .execute_batch(QUARANTINE_SCHEMA)
+            .map_err(DbError::Sqlite)?;
+    }
+    Ok(())
+}
+
+fn has_column(connection: &Connection, column: &str) -> Result<bool, DbError> {
+    let mut statement = connection
+        .prepare("PRAGMA table_info(messages)")
+        .map_err(DbError::Sqlite)?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(DbError::Sqlite)?;
+    for name in names {
+        if name.map_err(DbError::Sqlite)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -768,5 +882,76 @@ mod tests {
 
         let db = MessageDb::open(&path).expect("reopen");
         assert!(has_failure_kind(&db));
+        assert!(has_inbound_placeholder(&db));
+    }
+
+    fn has_inbound_placeholder(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM pragma_table_info('messages') \
+                 WHERE name = 'inbound_placeholder'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? > 0)
+        })
+        .expect("column")
+    }
+
+    #[test]
+    fn migrates_v4_to_v5_adding_inbound_placeholder() {
+        let dir = TestDir::new("v4-upgrade");
+        let path = dir.path().join("messages.db");
+        {
+            // The v4 shape: v3 plus `failure_kind`, without the placeholder.
+            let connection = Connection::open(&path).expect("open");
+            connection.execute_batch(SCHEMA_V3).expect("v3 schema");
+            connection
+                .execute_batch(MEDIA_SCHEMA)
+                .expect("media schema");
+            connection
+                .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                .expect("v4 column");
+            connection
+                .pragma_update(None, "user_version", 4u32)
+                .expect("version");
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            Ok(())
+        })
+        .expect("version");
+        assert!(has_inbound_placeholder(&db));
+        drop(db);
+
+        // Reopening migrates nothing twice and keeps the column.
+        let reopened = MessageDb::open(&path).expect("second reopen");
+        assert!(has_inbound_placeholder(&reopened));
+    }
+
+    #[test]
+    fn db_failures_classify_transient_vs_fatal() {
+        assert!(DbError::Closed.is_transient());
+        assert!(DbError::Io(std::io::Error::other("io")).is_transient());
+        assert!(!DbError::UnsupportedSchema(9).is_transient());
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy,
+                extended_code: 5,
+            },
+            None,
+        );
+        assert!(DbError::Sqlite(busy).is_transient());
+        let corrupt = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseCorrupt,
+                extended_code: 11,
+            },
+            None,
+        );
+        assert!(!DbError::Sqlite(corrupt).is_transient());
     }
 }

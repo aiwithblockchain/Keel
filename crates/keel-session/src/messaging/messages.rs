@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::db::{MESSAGE_COLUMNS, StoredMessage};
+use crate::OpenEnvelopeFailure;
+use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage};
 use super::events::MessagingEvent;
 use super::http;
 use super::rows;
@@ -27,6 +28,8 @@ const MAX_CLIENT_ID_BYTES: usize = 128;
 /// The receipt ledger keeps terminal states for seven days; a failed send can
 /// only be reconciled inside that window.
 const RECEIPT_LOOKBACK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Quarantined frames are kept this long, then purged when the service opens.
+pub(crate) const QUARANTINE_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Why a send failed. Only transport-class failures may shadow a server-side
 /// success, so only they stay eligible for receipt polling.
@@ -58,6 +61,86 @@ fn media_kind_name(kind: u64) -> Result<&'static str, CommandError> {
         keel_core::envelope::INNER_IMAGE => Ok("image"),
         keel_core::envelope::INNER_VOICE => Ok("voice"),
         _ => Err(internal_error()),
+    }
+}
+
+/// Frame-derived media checks. `parse_inner` enforces structure; this rejects
+/// what it tolerates: an outer kind that is not media, no attachments, empty
+/// or duplicate ids, empty mime, zero chunk geometry, and a ciphertext shorter
+/// than its header plus tags.
+fn valid_media_inner(outer_kind: u8, media: &keel_core::envelope::MediaInner) -> bool {
+    use std::collections::HashSet;
+
+    if outer_kind != keel_core::envelope::KIND_MEDIA || media.attachments.is_empty() {
+        return false;
+    }
+    // The main object and its preview share one attachment id and are told
+    // apart by the variant, so uniqueness is per (aid, variant).
+    let mut variants = HashSet::new();
+    let mut media_ids = HashSet::new();
+    for attachment in &media.attachments {
+        if attachment.variant > 1
+            || attachment.attachment_id.is_empty()
+            || attachment.attachment_id.len() > 128
+            || attachment.media_id.is_empty()
+            || attachment.media_id.len() > 128
+            || attachment.mime.is_empty()
+            || attachment.chunk_bytes == 0
+            || attachment.chunks == 0
+        {
+            return false;
+        }
+        let overhead = keel_core::media_stream::HEADER_BYTES as u64
+            + u64::from(attachment.chunks) * keel_core::media_stream::TAG_BYTES as u64;
+        if attachment.ciphertext_size < overhead {
+            return false;
+        }
+        if !variants.insert((attachment.attachment_id.as_str(), attachment.variant))
+            || !media_ids.insert(attachment.media_id.as_str())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Why a frame failed terminally: decided by the frame bytes alone, so a
+/// replay reproduces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalReason {
+    /// Envelope bytes, address or inner structure are not decodable.
+    Malformed,
+    /// The frame does not authenticate for this device.
+    Undecryptable,
+    /// Outer media frame whose inner media metadata is invalid.
+    InvalidMedia,
+}
+
+impl TerminalReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::Undecryptable => "undecryptable",
+            Self::InvalidMedia => "invalid_media",
+        }
+    }
+}
+
+/// Classification of one apply failure. Terminal failures write a placeholder
+/// (attributable) or go to quarantine (not attributable); transient failures
+/// retry; stop failures mean the local store can no longer accept rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboundFailure {
+    Transient,
+    Terminal(TerminalReason),
+    Stop,
+}
+
+fn db_failure(error: DbError) -> InboundFailure {
+    if error.is_transient() {
+        InboundFailure::Transient
+    } else {
+        InboundFailure::Stop
     }
 }
 
@@ -460,7 +543,7 @@ impl MessagingService {
                     local_seq: Some(row.local_seq),
                     text,
                     attachments,
-                    undecodable: None,
+                    undecodable: row.inbound_placeholder.is_some().then_some(true),
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
@@ -477,6 +560,15 @@ impl MessagingService {
         &self,
         row: &StoredMessage,
     ) -> (MessageKind, Option<String>, Option<Vec<MessageAttachment>>) {
+        if row.inbound_placeholder.is_some() {
+            // Placeholder rows are never decrypted and never expose content.
+            let kind = if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+                MessageKind::Media
+            } else {
+                MessageKind::Text
+            };
+            return (kind, None, None);
+        }
         let inner = self.open_row_inner(row);
         let kind = match inner.as_deref() {
             Some(keel_core::envelope::InnerPayload::Text(_)) => MessageKind::Text,
@@ -532,38 +624,112 @@ impl MessagingService {
     /// Applies an inbound envelope: decrypts, stores the raw envelope, and
     /// advances the inbound cursor in the same transaction. Returns the event
     /// payload when a new row was inserted.
+    ///
+    /// Terminal frame failures keep the public `CommandError` shape for
+    /// existing callers; the WS supervisor uses the classified variant below.
     pub fn apply_inbound(
         &self,
         envelope_bytes: &[u8],
         server_seq: u64,
     ) -> Result<Option<MessageReceivedPayload>, CommandError> {
-        let envelope = keel_core::envelope::decode(envelope_bytes).map_err(|_| internal_error())?;
+        self.apply_inbound_classified(envelope_bytes, server_seq)
+            .map_err(|_| internal_error())
+    }
+
+    /// Classified apply used by the WS supervisor. A terminal, attributable
+    /// frame failure writes a placeholder row in the same transaction as the
+    /// cursor advance; an unattributable one is returned for quarantine.
+    pub(crate) fn apply_inbound_classified(
+        &self,
+        envelope_bytes: &[u8],
+        server_seq: u64,
+    ) -> Result<Option<MessageReceivedPayload>, InboundFailure> {
+        let envelope = keel_core::envelope::decode(envelope_bytes)
+            .map_err(|_| InboundFailure::Terminal(TerminalReason::Malformed))?;
         if envelope.header.kind == keel_core::envelope::KIND_CONTROL {
             // Control frames carry acks for the server, not user-visible rows.
             return Ok(None);
         }
-        let (from_key, from) = rows::peer_key(&envelope.header.from)?;
-        let opened = self.vault.open_envelope(&from, &from_key, envelope_bytes)?;
+        // A locked vault says nothing about the frame: never a placeholder.
+        if !self.vault.is_unlocked() {
+            return Err(InboundFailure::Transient);
+        }
+        let (from_key, from) = rows::peer_key(&envelope.header.from)
+            .map_err(|_| InboundFailure::Terminal(TerminalReason::Malformed))?;
+        let opened = match self
+            .vault
+            .open_envelope_classified(&from, &from_key, envelope_bytes)
+        {
+            Ok(opened) => opened,
+            // Local state, not the frame: retry and never mark it.
+            Err(OpenEnvelopeFailure::Transient) => return Err(InboundFailure::Transient),
+            Err(OpenEnvelopeFailure::Malformed) => {
+                return Err(InboundFailure::Terminal(TerminalReason::Malformed));
+            }
+            Err(
+                OpenEnvelopeFailure::WrongRecipient | OpenEnvelopeFailure::Undecryptable,
+            ) => {
+                return self.store_placeholder(
+                    envelope_bytes,
+                    &envelope,
+                    &from,
+                    server_seq,
+                    TerminalReason::Undecryptable,
+                );
+            }
+        };
         let id = rows::message_id_text(&envelope.header.id);
         let now = self.clock.now_ms();
 
-        // Seal attachment keys before taking the database mutex: command code
-        // must never take the vault lock while holding it.
         let media = match keel_core::envelope::parse_inner(&opened.inner) {
             Ok(keel_core::envelope::InnerPayload::Media(media)) => Some(Zeroizing::new(media)),
-            _ => None,
+            Ok(_) => None,
+            Err(_) => {
+                // A broken inner on a media frame is media metadata gone bad;
+                // on a text frame it is a malformed payload.
+                let reason = if envelope.header.kind == keel_core::envelope::KIND_MEDIA {
+                    TerminalReason::InvalidMedia
+                } else {
+                    TerminalReason::Malformed
+                };
+                return self.store_placeholder(
+                    envelope_bytes,
+                    &envelope,
+                    &from,
+                    server_seq,
+                    reason,
+                );
+            }
         };
-        let mut sealed_avatars = Vec::new();
+        // An inner kind this client knows is not a bad frame; invalid media
+        // metadata on a media frame is.
         if let Some(media) = &media {
-            for attachment in &media.attachments {
-                let (sealed, nonce) = self.lsk_seal(&attachment.content_key[..])?;
-                sealed_avatars.push((sealed, nonce));
+            if !valid_media_inner(envelope.header.kind, media) {
+                return self.store_placeholder(
+                    envelope_bytes,
+                    &envelope,
+                    &from,
+                    server_seq,
+                    TerminalReason::InvalidMedia,
+                );
             }
         }
         let media_kind = media
             .as_ref()
             .map(|media| media_kind_name(media.kind))
-            .transpose()?;
+            .transpose()
+            .map_err(|_| InboundFailure::Terminal(TerminalReason::InvalidMedia))?;
+        // Seal attachment keys before taking the database mutex: command code
+        // must never take the vault lock while holding it.
+        let mut sealed_avatars = Vec::new();
+        if let Some(media) = &media {
+            for attachment in &media.attachments {
+                let (sealed, nonce) = self
+                    .lsk_seal(&attachment.content_key[..])
+                    .map_err(|_| InboundFailure::Transient)?;
+                sealed_avatars.push((sealed, nonce));
+            }
+        }
 
         let inserted = self
             .db
@@ -661,7 +827,7 @@ impl MessagingService {
                 transaction.commit()?;
                 Ok(changed > 0)
             })
-            .map_err(CommandError::from)?;
+            .map_err(db_failure)?;
 
         if !inserted {
             return Ok(None);
@@ -671,6 +837,124 @@ impl MessagingService {
             server_seq,
             unread_count: None,
         }))
+    }
+
+    /// Keeps an inbound placeholder for a terminal, frame-derived failure. The
+    /// row is written with the cursor advance in one transaction; no relation
+    /// is created, `unread` stays 0, and the raw envelope is kept so the row
+    /// never decrypts into content.
+    fn store_placeholder(
+        &self,
+        envelope_bytes: &[u8],
+        envelope: &keel_core::envelope::Envelope,
+        peer: &str,
+        server_seq: u64,
+        reason: TerminalReason,
+    ) -> Result<Option<MessageReceivedPayload>, InboundFailure> {
+        let id = rows::message_id_text(&envelope.header.id);
+        let now = self.clock.now_ms();
+        let inserted = self
+            .db
+            .with_connection(|connection| {
+                let transaction = connection.transaction()?;
+                let local_seq: i64 = transaction.query_row(
+                    "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let changed = transaction.execute(
+                    "INSERT OR IGNORE INTO messages \
+                     (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                      server_seq, envelope, unread, inbound_placeholder) \
+                     VALUES (?1, 1, ?2, ?3, 'delivered', ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                    rusqlite::params![
+                        id,
+                        peer,
+                        i64::from(envelope.header.kind),
+                        // An undecryptable frame's header time is unauthenticated:
+                        // clamp the placeholder to now so it cannot reorder history.
+                        i64::try_from(now).unwrap_or(i64::MAX),
+                        i64::try_from(now).unwrap_or(i64::MAX),
+                        local_seq,
+                        i64::try_from(server_seq).unwrap_or(i64::MAX),
+                        envelope_bytes,
+                        reason.as_str()
+                    ],
+                )?;
+                if changed > 0 {
+                    // No relation write: unauthenticated metadata must not
+                    // create request semantics.
+                    transaction.execute(
+                        "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
+                         ON CONFLICT(scope) DO UPDATE SET \
+                         last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
+                        rusqlite::params![
+                            rows::SCOPE_INBOUND,
+                            i64::try_from(server_seq).unwrap_or(i64::MAX)
+                        ],
+                    )?;
+                }
+                transaction.commit()?;
+                Ok(changed > 0)
+            })
+            .map_err(db_failure)?;
+        Ok(inserted.then_some(MessageReceivedPayload {
+            message_id: id,
+            server_seq,
+            unread_count: None,
+        }))
+    }
+
+    /// Keeps a frame that cannot be attributed to any peer. The row and the
+    /// cursor advance commit together; an empty id (never NULL) keeps replays
+    /// of the same `server_seq` deduplicated. Callers never ack these frames.
+    pub(crate) fn record_quarantined_frame(
+        &self,
+        server_seq: u64,
+        frame: &[u8],
+        reason: TerminalReason,
+    ) -> Result<bool, InboundFailure> {
+        let now = self.clock.now_ms();
+        let inserted = self
+            .db
+            .with_connection(|connection| {
+                let transaction = connection.transaction()?;
+                let changed = transaction.execute(
+                    "INSERT OR IGNORE INTO inbound_quarantine \
+                     (id, server_seq, frame, reason, created_at) VALUES ('', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        i64::try_from(server_seq).unwrap_or(i64::MAX),
+                        frame,
+                        reason.as_str(),
+                        i64::try_from(now).unwrap_or(i64::MAX)
+                    ],
+                )?;
+                // The cursor advances even when the row was already stored: the
+                // frame has been handled once and must not be replayed forever.
+                transaction.execute(
+                    "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
+                     ON CONFLICT(scope) DO UPDATE SET \
+                     last_applied_seq = MAX(last_applied_seq, excluded.last_applied_seq)",
+                    rusqlite::params![
+                        rows::SCOPE_INBOUND,
+                        i64::try_from(server_seq).unwrap_or(i64::MAX)
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(changed > 0)
+            })
+            .map_err(db_failure)?;
+        Ok(inserted)
+    }
+
+    /// Drops quarantined frames past the retention window. The service runs
+    /// this once on open; tests call it directly.
+    pub(crate) fn purge_expired_quarantine(&self) -> Result<u64, CommandError> {
+        let cutoff = self
+            .clock
+            .now_ms()
+            .saturating_sub(QUARANTINE_RETENTION_MS);
+        self.db.purge_quarantine(cutoff).map_err(CommandError::from)
     }
 
     /// Applies one receipt frame. Delivery states are terminal: an outgoing

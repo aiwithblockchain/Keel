@@ -106,7 +106,10 @@ impl MessagingService {
             .map_err(CommandError::from)?;
 
         let last_row = last_id.and_then(|id| self.stored_by("id", &id).ok().flatten());
-        let preview = last_row.as_ref().and_then(|row| self.decrypt_row(row));
+        let preview = last_row
+            .as_ref()
+            .filter(|row| row.inbound_placeholder.is_none())
+            .and_then(|row| self.decrypt_row(row));
         let last_status = last_row.as_ref().map(|row| rows::parse_status(&row.status));
         Ok(ConversationSummary {
             address: peer.to_owned(),

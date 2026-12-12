@@ -89,6 +89,7 @@ impl MessagingService {
                 let sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE peer = ?1 AND direction = ?2 AND kind = ?3 \
+                     AND inbound_placeholder IS NULL \
                      ORDER BY local_seq DESC LIMIT 1"
                 );
                 let mut statement = connection.prepare(&sql)?;

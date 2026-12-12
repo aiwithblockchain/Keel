@@ -141,6 +141,12 @@ impl MessagingService {
         let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
             .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
         let db = Arc::new(MessageDb::open(db_path)?);
+        // Quarantined poison frames age out after 7 days; best-effort here.
+        let _ = db.purge_quarantine(
+            clock
+                .now_ms()
+                .saturating_sub(messages::QUARANTINE_RETENTION_MS),
+        );
         // Root is shared with the shell (`media-tmp/shell`); the kernel owns
         // and clears only its own subtree.
         let media_temp_dir = db

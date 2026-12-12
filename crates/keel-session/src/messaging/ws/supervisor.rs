@@ -23,6 +23,7 @@ use tokio::sync::watch;
 use super::conn::{WsConnection, WsEvent};
 use super::frame;
 use crate::messaging::events::MessagingEvent;
+use crate::messaging::messages::{InboundFailure, TerminalReason};
 use crate::messaging::{MessagingService, http};
 
 const PING_INTERVAL: Duration = Duration::from_secs(25);
@@ -593,46 +594,83 @@ impl MessagingService {
     /// could not be persisted neither advances the cursor nor gets acked.
     /// Control-kind envelopes are consumed for cursor purposes but are not
     /// stored and are never acked.
+    ///
+    /// A frame whose bytes cannot even yield a message id (base64 or decode
+    /// failure, or a frame/envelope id mismatch) is quarantined: the cursor
+    /// still advances and the stream continues, but it is never acked because
+    /// its id cannot be trusted. 4400 stays reserved for JSON/protocol-level
+    /// violations, which are caught before this point.
     async fn apply_message(
         &self,
         connection: &mut dyn WsConnection,
         data: WsMessageData,
         last_applied: &mut u64,
     ) -> Result<(), SessionEnd> {
-        let Some(bytes) = http::base64url_decode(&data.envelope) else {
-            log_inbound_failure(&data, "envelope not base64url");
-            let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-            return Err(SessionEnd::Retry);
+        let bytes = match http::base64url_decode(&data.envelope) {
+            Some(bytes) => bytes,
+            None => {
+                log_inbound_failure(&data, "envelope not base64url");
+                return self
+                    .quarantine_frame(
+                        connection,
+                        data.server_seq,
+                        data.envelope.as_bytes(),
+                        TerminalReason::Malformed,
+                        last_applied,
+                    )
+                    .await;
+            }
         };
         let envelope = match keel_core::envelope::decode(&bytes) {
             Ok(envelope) => envelope,
             Err(_) => {
                 log_inbound_failure(&data, "envelope decode");
-                let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-                return Err(SessionEnd::Retry);
+                return self
+                    .quarantine_frame(
+                        connection,
+                        data.server_seq,
+                        &bytes,
+                        TerminalReason::Malformed,
+                        last_applied,
+                    )
+                    .await;
             }
         };
         // §9: the frame id must equal the id inside the envelope.
         if crate::messaging::rows::message_id_text(&envelope.header.id) != data.message_id {
             log_inbound_failure(&data, "frame/envelope id mismatch");
-            let _ = connection.close(WS_CLOSE_PROTOCOL_ERROR).await;
-            return Err(SessionEnd::Retry);
+            return self
+                .quarantine_frame(
+                    connection,
+                    data.server_seq,
+                    &bytes,
+                    TerminalReason::Malformed,
+                    last_applied,
+                )
+                .await;
         }
         let control = envelope.header.kind == keel_core::envelope::KIND_CONTROL;
-        match self.apply_inbound(&bytes, data.server_seq) {
+        match self.apply_inbound_classified(&bytes, data.server_seq) {
             Ok(Some(payload)) => self.emit(MessagingEvent::MessageReceived(payload)),
             Ok(None) => {}
-            Err(error) if error.code == ErrorCode::Network => {
-                log_inbound_failure(&data, "store reported network");
+            Err(InboundFailure::Transient) => {
+                // The frame may yet apply (locked vault, DB busy): keep the
+                // cursor before it and let the reconnect backoff escalate.
+                log_inbound_failure(&data, "apply transient");
+                return Err(SessionEnd::Retry);
+            }
+            Err(InboundFailure::Stop) => {
+                log_inbound_failure(&data, "apply stop");
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
                 return Err(SessionEnd::Stop);
             }
-            Err(error) => {
-                // Wrong recipient key, malformed media, or a locked vault.
-                // The frame is never skipped: the cursor stays before it and
-                // the reconnect backoff must keep escalating.
-                log_inbound_failure(&data, &format!("apply {:?}", error.code));
-                return Err(SessionEnd::Retry);
+            Err(InboundFailure::Terminal(reason)) => {
+                // Unattributable frame (no trustworthy peer): quarantine it
+                // instead of writing a placeholder.
+                log_inbound_failure(&data, "apply terminal unattributed");
+                return self
+                    .quarantine_frame(connection, data.server_seq, &bytes, reason, last_applied)
+                    .await;
             }
         }
         *last_applied = (*last_applied).max(data.server_seq);
@@ -651,6 +689,31 @@ impl MessagingService {
             },
         };
         send(connection, &ack).await.map_err(|()| SessionEnd::Retry)
+    }
+
+    /// Persists an unattributable frame to the quarantine table and advances
+    /// the cursor. No ack is ever sent: the id could not be trusted.
+    async fn quarantine_frame(
+        &self,
+        connection: &mut dyn WsConnection,
+        server_seq: u64,
+        frame: &[u8],
+        reason: TerminalReason,
+        last_applied: &mut u64,
+    ) -> Result<(), SessionEnd> {
+        match self.record_quarantined_frame(server_seq, frame, reason) {
+            Ok(_) => {
+                *last_applied = (*last_applied).max(server_seq);
+                Ok(())
+            }
+            Err(InboundFailure::Stop) => {
+                let _ = connection.close(WS_CLOSE_NORMAL).await;
+                Err(SessionEnd::Stop)
+            }
+            Err(InboundFailure::Transient | InboundFailure::Terminal(_)) => {
+                Err(SessionEnd::Retry)
+            }
+        }
     }
 
     fn apply_receipt_frame(&self, data: WsReceiptData) {
@@ -1331,6 +1394,52 @@ mod tests {
             .expect("count")
     }
 
+    fn placeholder_reason(service: &MessagingService, id: &str) -> Option<String> {
+        use rusqlite::OptionalExtension;
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT inbound_placeholder FROM messages WHERE id = ?1",
+                        rusqlite::params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten())
+            })
+            .expect("placeholder")
+    }
+
+    fn quarantine_rows(service: &MessagingService) -> Vec<(i64, String)> {
+        service
+            .db()
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT server_seq, reason FROM inbound_quarantine ORDER BY server_seq",
+                )?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .expect("quarantine rows")
+    }
+
+    fn quarantine_frame_bytes(service: &MessagingService, seq: i64) -> Option<Vec<u8>> {
+        use rusqlite::OptionalExtension;
+        service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection
+                    .query_row(
+                        "SELECT frame FROM inbound_quarantine WHERE server_seq = ?1",
+                        rusqlite::params![seq],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .expect("quarantine frame")
+    }
+
     fn media_rows(service: &MessagingService) -> i64 {
         service
             .db()
@@ -1607,7 +1716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_frame_id_that_differs_from_the_envelope_id_is_a_protocol_error() {
+    async fn a_frame_id_that_differs_from_the_envelope_id_is_quarantined() {
         let harness = harness("id-mismatch", true);
         login(&harness).await;
 
@@ -1615,14 +1724,11 @@ mod tests {
         frame["data"]["messageId"] = json!(http::base64url_encode(&[0x62; 16]));
 
         let script = MockWs::new();
-        script.queue_json(&json!({
-            "type": "auth_ok", "v": 1, "data": {"accessExpiresAt": FAR_FUTURE},
-        }));
-        script.queue_json(&json!({
-            "type": "resume_done", "v": 1, "data": {"lastSeq": 0, "hasMore": false},
-        }));
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
         script.queue_json(&frame);
-        script.queue_close(1000);
+        script.queue_json(&inbound_frame(&harness, [0x63; 16], 2));
+        script.hold_open();
         harness.ws.push(Arc::clone(&script));
 
         harness
@@ -1630,19 +1736,127 @@ mod tests {
             .run_websocket(shutdown_after(Duration::from_millis(150)))
             .await;
 
-        let frames = sent_frames(&script);
-        assert!(
-            frames.iter().all(|frame| frame["type"] != "ack"),
-            "a mismatched frame must never be acked"
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "an unattributable frame never reconnects"
         );
-        let rows: i64 = harness
+        assert_eq!(
+            acks(&script),
+            vec![http::base64url_encode(&[0x63; 16])],
+            "the mismatched frame is never acked; the next one is"
+        );
+        assert_eq!(cursor(&harness.service), Some(2), "the stream continues");
+        assert_eq!(inbound_rows(&harness.service), 1, "no placeholder row");
+        assert_eq!(
+            quarantine_rows(&harness.service),
+            vec![(1, "malformed".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frame_with_a_non_base64_envelope_is_quarantined_without_an_ack() {
+        let harness = harness("not-base64", true);
+        login(&harness).await;
+
+        let mut frame = inbound_frame(&harness, [0x71; 16], 1);
+        frame["data"]["envelope"] = json!("not*base64!");
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_json(&frame);
+        script.queue_json(&inbound_frame(&harness, [0x72; 16], 2));
+        script.hold_open();
+        harness.ws.push(Arc::clone(&script));
+
+        harness
             .service
-            .db()
-            .with_connection(|connection| {
-                Ok(connection.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?)
-            })
-            .expect("count");
-        assert_eq!(rows, 0);
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(harness.ws.connects(), 1);
+        assert_eq!(acks(&script), vec![http::base64url_encode(&[0x72; 16])]);
+        assert_eq!(cursor(&harness.service), Some(2));
+        assert_eq!(
+            quarantine_rows(&harness.service),
+            vec![(1, "malformed".to_string())]
+        );
+        assert_eq!(
+            quarantine_frame_bytes(&harness.service, 1).as_deref(),
+            Some(b"not*base64!".as_slice()),
+            "the raw text is kept for later inspection"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frame_whose_envelope_does_not_decode_is_quarantined() {
+        let harness = harness("undecodable-envelope", true);
+        login(&harness).await;
+        let garbage = b"this is not a sealed envelope";
+
+        let mut frame = inbound_frame(&harness, [0x81; 16], 1);
+        frame["data"]["envelope"] = json!(http::base64url_encode(garbage));
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_json(&frame);
+        script.queue_json(&inbound_frame(&harness, [0x82; 16], 2));
+        script.hold_open();
+        harness.ws.push(Arc::clone(&script));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(harness.ws.connects(), 1);
+        assert_eq!(acks(&script), vec![http::base64url_encode(&[0x82; 16])]);
+        assert_eq!(cursor(&harness.service), Some(2));
+        assert_eq!(
+            quarantine_rows(&harness.service),
+            vec![(1, "malformed".to_string())]
+        );
+        assert_eq!(
+            quarantine_frame_bytes(&harness.service, 1).as_deref(),
+            Some(garbage.as_slice()),
+            "the decoded bytes are kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replayed_quarantined_frame_is_stored_once() {
+        let harness = harness("quarantine-replay", true);
+        login(&harness).await;
+
+        let mut first = inbound_frame(&harness, [0x91; 16], 1);
+        first["data"]["envelope"] = json!("%%%");
+        let mut second = first.clone();
+        second["data"]["messageId"] = json!(http::base64url_encode(&[0x92; 16]));
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_json(&first);
+        script.queue_json(&second);
+        script.queue_json(&inbound_frame(&harness, [0x93; 16], 2));
+        script.hold_open();
+        harness.ws.push(Arc::clone(&script));
+
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        assert_eq!(harness.ws.connects(), 1);
+        assert_eq!(acks(&script), vec![http::base64url_encode(&[0x93; 16])]);
+        assert_eq!(cursor(&harness.service), Some(2));
+        assert_eq!(
+            quarantine_rows(&harness.service),
+            vec![(1, "malformed".to_string())],
+            "the same sequence is quarantined only once"
+        );
     }
 
     #[tokio::test]
@@ -2257,131 +2471,133 @@ mod tests {
         assert_eq!(acks(&second).len(), 4);
     }
 
-    /// R9 (poison): a frame that can never be decrypted must be retried a
-    /// bounded number of times and never skipped — every connection resumes
-    /// from the same persisted cursor and the supervisor then gives up with
-    /// the login intact.
+    /// R9 (poison): a frame that can never be decrypted is frame-derived and
+    /// terminal. It must become a placeholder, the cursor must advance, the
+    /// frame must be acked, and the connection must stay up.
     #[tokio::test]
-    async fn a_poison_frame_is_retried_a_bounded_number_of_times_and_never_skipped() {
+    async fn a_poison_frame_becomes_a_placeholder_and_the_stream_continues() {
         let harness = harness("poison", true);
         login(&harness).await;
         seed_inbound_state(&harness, 16);
 
         let restarted = restart(&harness);
-        let mut scripts = Vec::new();
-        for _ in 0..super::MAX_FAILED_SESSIONS {
-            let script = MockWs::new();
-            script.queue_json(&auth_ok());
-            script.queue_json(&poison_frame(&harness, [0xA1; 16], 17));
-            restarted.ws.push(Arc::clone(&script));
-            scripts.push(script);
-        }
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&poison_frame(&harness, [0xA1; 16], 17));
+        script.hold_open();
+        restarted.ws.push(Arc::clone(&script));
 
-        restarted.service.run_websocket(shutdown()).await;
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
-        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS);
-        for script in &scripts {
-            assert_eq!(resumes(script), vec![16], "resume always starts at 16");
-        }
+        assert_eq!(restarted.ws.connects(), 1, "a terminal frame never reconnects");
+        assert_eq!(resumes(&script), vec![16], "resume starts at the persisted cursor");
         assert_eq!(
-            cursor(&restarted.service),
-            Some(16),
-            "the poison frame is never skipped"
+            acks(&script),
+            vec![http::base64url_encode(&[0xA1; 16])],
+            "an attributable terminal frame is acked"
         );
-        assert_eq!(inbound_rows(&restarted.service), 1, "only the seeded row");
+        assert_eq!(cursor(&restarted.service), Some(17), "the cursor advances");
+        assert_eq!(
+            inbound_rows(&restarted.service),
+            2,
+            "the seeded row plus the placeholder"
+        );
+        assert_eq!(
+            placeholder_reason(&restarted.service, &http::base64url_encode(&[0xA1; 16])).as_deref(),
+            Some("undecryptable")
+        );
+        assert_eq!(message_received_count(&restarted.events), 1);
         assert!(
             restarted
                 .service
                 .session_status()
                 .expect("status")
                 .logged_in,
-            "giving up is not a logout"
+            "a terminal frame is not a logout"
         );
     }
 
-    /// R9 (poison): frames before the poison are persisted and acked, and the
-    /// cursor stops exactly before the failing frame; later reconnects resume
-    /// from that point.
+    /// R9 (poison): frames before the poison and the poison itself are all
+    /// persisted (the latter as a placeholder) and acked; the cursor covers
+    /// both and the stream keeps going.
     #[tokio::test]
-    async fn frames_before_a_poison_frame_are_persisted_and_the_cursor_stops_there() {
+    async fn a_poison_frame_after_good_frames_keeps_the_prefix_and_continues() {
         let harness = harness("poison-prefix", true);
         login(&harness).await;
         seed_inbound_state(&harness, 16);
 
         let restarted = restart(&harness);
-        let first = MockWs::new();
-        first.queue_json(&auth_ok());
-        first.queue_json(&inbound_frame(&harness, [0xB1; 16], 17));
-        first.queue_json(&poison_frame(&harness, [0xB2; 16], 18));
-        restarted.ws.push(Arc::clone(&first));
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&inbound_frame(&harness, [0xB1; 16], 17));
+        script.queue_json(&poison_frame(&harness, [0xB2; 16], 18));
+        script.hold_open();
+        restarted.ws.push(Arc::clone(&script));
 
-        let mut later = Vec::new();
-        for _ in 0..super::MAX_FAILED_SESSIONS {
-            let script = MockWs::new();
-            script.queue_json(&auth_ok());
-            script.queue_json(&poison_frame(&harness, [0xB2; 16], 18));
-            restarted.ws.push(Arc::clone(&script));
-            later.push(script);
-        }
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
-        restarted.service.run_websocket(shutdown()).await;
-
-        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS + 1);
-        assert_eq!(resumes(&first), vec![16]);
-        for script in &later {
-            assert_eq!(resumes(script), vec![17], "resume from the applied prefix");
-        }
-        assert_eq!(cursor(&restarted.service), Some(17));
+        assert_eq!(restarted.ws.connects(), 1);
+        assert_eq!(resumes(&script), vec![16]);
+        assert_eq!(
+            acks(&script),
+            vec![
+                http::base64url_encode(&[0xB1; 16]),
+                http::base64url_encode(&[0xB2; 16]),
+            ]
+        );
+        assert_eq!(cursor(&restarted.service), Some(18));
         assert_eq!(
             inbound_rows(&restarted.service),
-            2,
-            "seeded row plus seq 17"
+            3,
+            "seeded row, good frame, placeholder"
         );
-        assert_eq!(message_received_count(&restarted.events), 1);
-        assert_eq!(acks(&first).len(), 1, "the good frame is acked");
+        assert_eq!(
+            placeholder_reason(&restarted.service, &http::base64url_encode(&[0xB2; 16])).as_deref(),
+            Some("undecryptable")
+        );
+        assert_eq!(message_received_count(&restarted.events), 2);
     }
 
     /// R9 (poison, live): the poison frame arrives *after* a completed resume
-    /// (the B signature). Auth and resume completing is not progress, so each
-    /// round must escalate and hit the same bounded limit instead of
-    /// reconnecting every second forever.
+    /// (the B signature). It is still a placeholder: the stream continues, the
+    /// cursor advances and nothing reconnects.
     #[tokio::test]
-    async fn a_poison_frame_during_live_counts_as_no_progress() {
+    async fn a_live_poison_frame_does_not_stop_the_session() {
         let harness = harness("poison-live", true);
         login(&harness).await;
         seed_inbound_state(&harness, 16);
 
         let restarted = restart(&harness);
-        let mut scripts = Vec::new();
-        for _ in 0..super::MAX_FAILED_SESSIONS {
-            let script = MockWs::new();
-            script.queue_json(&auth_ok());
-            script.queue_json(&resume_done(16));
-            script.queue_json(&poison_frame(&harness, [0xC1; 16], 17));
-            restarted.ws.push(Arc::clone(&script));
-            scripts.push(script);
-        }
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(16));
+        script.queue_json(&poison_frame(&harness, [0xC1; 16], 17));
+        script.hold_open();
+        restarted.ws.push(Arc::clone(&script));
 
-        restarted.service.run_websocket(shutdown()).await;
+        restarted
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
 
-        assert_eq!(restarted.ws.connects(), super::MAX_FAILED_SESSIONS);
-        for script in &scripts {
-            assert_auth_then_resume(script, 16);
-            assert_eq!(
-                resumes(script),
-                vec![16],
-                "the live poison never advances the resume cursor"
-            );
-        }
-        assert_eq!(cursor(&restarted.service), Some(16));
-        assert_eq!(inbound_rows(&restarted.service), 1, "only the seeded row");
-        assert!(
-            restarted
-                .service
-                .session_status()
-                .expect("status")
-                .logged_in,
-            "giving up is not a logout"
+        assert_eq!(restarted.ws.connects(), 1);
+        assert_auth_then_resume(&script, 16);
+        assert_eq!(acks(&script), vec![http::base64url_encode(&[0xC1; 16])]);
+        assert_eq!(cursor(&restarted.service), Some(17));
+        assert_eq!(
+            inbound_rows(&restarted.service),
+            2,
+            "the seeded row plus the placeholder"
+        );
+        assert_eq!(
+            placeholder_reason(&restarted.service, &http::base64url_encode(&[0xC1; 16])).as_deref(),
+            Some("undecryptable")
         );
     }
 

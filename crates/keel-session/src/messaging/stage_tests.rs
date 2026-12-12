@@ -18,6 +18,7 @@ use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
 use super::MessagingService;
+use super::messages::{InboundFailure, TerminalReason};
 use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
@@ -995,6 +996,11 @@ async fn unsupported_inner_kind_maps_to_unknown() {
         .expect("apply")
         .expect("inserted");
     assert_eq!(applied.message_id, http::base64url_encode(&id));
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)),
+        None,
+        "an unknown inner kind is not a bad frame"
+    );
     harness
         .service
         .set_relation(&peer_address, "accepted", None, None)
@@ -1117,6 +1123,400 @@ async fn unknown_kind_rows_produce_no_preview() {
         .conversations;
     assert_eq!(conversations.len(), 1);
     assert!(conversations[0].last_preview.is_none());
+}
+
+/// A well-formed frame sealed to the wrong recipient: decryption can never
+/// succeed on this device.
+fn seal_poison_inbound(harness: &Harness, peer: &KeyPair, address: &str, id: [u8; 16]) -> Vec<u8> {
+    let own = own_address(harness);
+    let sealed = envelope::seal(
+        peer,
+        address,
+        &own,
+        peer.public_key(),
+        id,
+        1_700_000_777_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("poison"),
+    )
+    .expect("seal poison");
+    envelope::encode(&sealed)
+}
+
+fn seal_with_inner(
+    harness: &Harness,
+    peer: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+    kind: u8,
+    inner: &[u8],
+) -> Vec<u8> {
+    let own = own_address(harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let sealed = envelope::seal(
+        peer,
+        address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_777_000,
+        kind,
+        inner,
+    )
+    .expect("seal");
+    envelope::encode(&sealed)
+}
+
+fn seal_invalid_media_inbound(
+    harness: &Harness,
+    peer: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+) -> Vec<u8> {
+    // Structurally valid CBOR with a known media kind but no attachments:
+    // `parse_inner` accepts it, the metadata check does not.
+    let inner = envelope::media_inner(envelope::INNER_IMAGE, None, &[]);
+    seal_with_inner(harness, peer, address, id, envelope::KIND_MEDIA, &inner)
+}
+
+fn media_attachment(variant: u8, media_id: &str) -> envelope::InnerAttachment {
+    envelope::InnerAttachment {
+        attachment_id: "att-1".into(),
+        variant,
+        media_id: media_id.into(),
+        content_key: [0x44; 32],
+        header: vec![0x0B; keel_core::media_stream::HEADER_BYTES],
+        ciphertext_size: keel_core::media_stream::HEADER_BYTES as u64
+            + 64
+            + keel_core::media_stream::TAG_BYTES as u64,
+        plaintext_sha256: None,
+        mime: "image/jpeg".into(),
+        width: Some(1),
+        height: Some(1),
+        duration_ms: None,
+        chunk_bytes: 4096,
+        chunks: 1,
+    }
+}
+
+fn seal_media_attachments(
+    harness: &Harness,
+    peer: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+    attachments: &[envelope::InnerAttachment],
+) -> Vec<u8> {
+    let inner = envelope::media_inner(envelope::INNER_IMAGE, None, attachments);
+    seal_with_inner(harness, peer, address, id, envelope::KIND_MEDIA, &inner)
+}
+
+fn placeholder_of(harness: &Harness, id: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT inbound_placeholder FROM messages WHERE id = ?1",
+                    rusqlite::params![id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten())
+        })
+        .expect("placeholder")
+}
+
+fn cursor_and_relations(harness: &Harness) -> (i64, i64) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let cursor: i64 = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = 'inbound'",
+                [],
+                |row| row.get(0),
+            )?;
+            let relations: i64 =
+                connection.query_row("SELECT count(*) FROM relations", [], |row| row.get(0))?;
+            Ok((cursor, relations))
+        })
+        .expect("state")
+}
+
+fn row_count(harness: &Harness) -> i64 {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?)
+        })
+        .expect("rows")
+}
+
+#[tokio::test]
+async fn undecryptable_frame_becomes_a_placeholder() {
+    let harness = harness("poison-placeholder", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC1; 16];
+    let id_text = http::base64url_encode(&id);
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+
+    let payload = harness
+        .service
+        .apply_inbound_classified(&bytes, 11)
+        .expect("terminal frame is handled")
+        .expect("inserted");
+    assert_eq!(payload.server_seq, 11);
+    assert_eq!(
+        placeholder_of(&harness, &id_text).as_deref(),
+        Some("undecryptable")
+    );
+    let (cursor, relations) = cursor_and_relations(&harness);
+    assert_eq!(cursor, 11, "the placeholder advances the cursor");
+    assert_eq!(relations, 0, "a placeholder creates no request semantics");
+    let unread: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT unread FROM messages WHERE id = ?1",
+                rusqlite::params![id_text],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("unread");
+    assert_eq!(unread, 0);
+
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].undecodable, Some(true));
+    assert_eq!(listed.messages[0].text, None);
+    assert_eq!(listed.messages[0].attachments, None);
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert!(conversations[0].last_preview.is_none());
+}
+
+#[tokio::test]
+async fn invalid_media_frame_becomes_an_invalid_media_placeholder() {
+    let harness = harness("invalid-media-placeholder", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC2; 16];
+    let bytes = seal_invalid_media_inbound(&harness, &peer_key, &peer_address, id);
+
+    harness
+        .service
+        .apply_inbound_classified(&bytes, 12)
+        .expect("terminal frame is handled")
+        .expect("inserted");
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)).as_deref(),
+        Some("invalid_media")
+    );
+    let media: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media rows");
+    assert_eq!(media, 0, "an invalid media frame downloads nothing");
+    let (cursor, relations) = cursor_and_relations(&harness);
+    assert_eq!(cursor, 12);
+    assert_eq!(relations, 0);
+}
+
+#[tokio::test]
+async fn a_main_and_preview_pair_is_not_a_placeholder() {
+    let harness = harness("media-main-preview", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xD1; 16];
+    // The main object and its preview share one attachment id and differ by
+    // variant, exactly as the sender builds them.
+    let attachments = [
+        media_attachment(0, "obj-main"),
+        media_attachment(1, "obj-preview"),
+    ];
+    let bytes = seal_media_attachments(&harness, &peer_key, &peer_address, id, &attachments);
+
+    let payload = harness
+        .service
+        .apply_inbound_classified(&bytes, 21)
+        .expect("a main+preview pair is valid")
+        .expect("inserted");
+    assert_eq!(payload.server_seq, 21);
+    assert_eq!(placeholder_of(&harness, &http::base64url_encode(&id)), None);
+    let media: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media rows");
+    assert_eq!(media, 2, "both the main object and the preview are stored");
+
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].kind, MessageKind::Media);
+    assert_eq!(listed.messages[0].undecodable, None);
+}
+
+#[tokio::test]
+async fn an_invalid_attachment_variant_becomes_an_invalid_media_placeholder() {
+    let harness = harness("media-bad-variant", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xD2; 16];
+    let attachments = [media_attachment(7, "obj-bad")];
+    let bytes = seal_media_attachments(&harness, &peer_key, &peer_address, id, &attachments);
+
+    harness
+        .service
+        .apply_inbound_classified(&bytes, 22)
+        .expect("terminal frame is handled")
+        .expect("inserted");
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)).as_deref(),
+        Some("invalid_media"),
+        "a variant outside 0/1 is never silently accepted"
+    );
+}
+
+#[tokio::test]
+async fn structurally_invalid_inner_becomes_a_malformed_placeholder() {
+    let harness = harness("malformed-inner-placeholder", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC3; 16];
+    let bytes = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        id,
+        envelope::KIND_TEXT,
+        &[0xFF, 0x00],
+    );
+
+    harness
+        .service
+        .apply_inbound_classified(&bytes, 13)
+        .expect("terminal frame is handled")
+        .expect("inserted");
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)).as_deref(),
+        Some("malformed")
+    );
+    let (cursor, _) = cursor_and_relations(&harness);
+    assert_eq!(cursor, 13);
+}
+
+#[tokio::test]
+async fn undecodable_bytes_are_terminal_malformed_without_a_row() {
+    let harness = harness("malformed-envelope", false);
+    let failure = harness.service.apply_inbound_classified(&[0xFF; 8], 14);
+    assert!(matches!(
+        failure,
+        Err(InboundFailure::Terminal(TerminalReason::Malformed))
+    ));
+    assert_eq!(row_count(&harness), 0, "a frame without a peer has no row");
+}
+
+#[tokio::test]
+async fn invalid_from_address_is_terminal_malformed() {
+    let harness = harness("malformed-from", false);
+    let (peer_key, _) = peer();
+    let id = [0xC4; 16];
+    let bytes = seal_with_inner(
+        &harness,
+        &peer_key,
+        "not-a-keel-address",
+        id,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("hi"),
+    );
+
+    let failure = harness.service.apply_inbound_classified(&bytes, 15);
+    assert!(matches!(
+        failure,
+        Err(InboundFailure::Terminal(TerminalReason::Malformed))
+    ));
+    assert_eq!(row_count(&harness), 0, "an unattributable frame has no row");
+}
+
+#[tokio::test]
+async fn a_replayed_terminal_frame_is_idempotent() {
+    let harness = harness("poison-replay", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC5; 16];
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 11)
+            .expect("first apply")
+            .is_some()
+    );
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 11)
+            .expect("replay")
+            .is_none(),
+        "the same frame never inserts twice"
+    );
+    assert_eq!(row_count(&harness), 1);
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)).as_deref(),
+        Some("undecryptable")
+    );
+}
+
+#[tokio::test]
+async fn a_closed_database_is_transient() {
+    let harness = harness("poison-closed", false);
+    let (peer_key, peer_address) = peer();
+    let bytes = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xC6; 16],
+        envelope::KIND_TEXT,
+        &envelope::text_inner("hi"),
+    );
+    harness.service.db().close();
+
+    assert!(matches!(
+        harness.service.apply_inbound_classified(&bytes, 16),
+        Err(InboundFailure::Transient)
+    ));
 }
 
 #[tokio::test]
@@ -3005,4 +3405,194 @@ async fn media_upload_rejects_format_size_and_unknown_media() {
         })
         .expect("cancel");
     assert!(!cancel.cancelled);
+}
+
+fn quarantine_rows(harness: &Harness) -> Vec<(i64, String)> {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let mut statement = connection
+                .prepare("SELECT server_seq, reason FROM inbound_quarantine ORDER BY server_seq")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .expect("quarantine rows")
+}
+
+#[tokio::test]
+async fn quarantined_frames_advance_the_cursor_and_dedupe_by_seq() {
+    let harness = harness("quarantine-dedupe", false);
+
+    assert!(
+        harness
+            .service
+            .record_quarantined_frame(5, b"bad-frame", TerminalReason::Malformed)
+            .expect("record"),
+        "the first copy inserts"
+    );
+    assert_eq!(cursor_and_relations(&harness).0, 5);
+    assert_eq!(
+        quarantine_rows(&harness),
+        vec![(5, "malformed".to_string())]
+    );
+
+    // Roll the cursor back as a reconnect after a crash would; replaying the
+    // same sequence must neither duplicate the row nor lose the cursor again.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE sync_state SET last_applied_seq = 0 WHERE scope = 'inbound'",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("reset cursor");
+
+    assert!(
+        !harness
+            .service
+            .record_quarantined_frame(5, b"bad-frame-different", TerminalReason::Undecryptable)
+            .expect("replay"),
+        "a replay of the same sequence is ignored"
+    );
+    assert_eq!(cursor_and_relations(&harness).0, 5);
+    assert_eq!(
+        quarantine_rows(&harness),
+        vec![(5, "malformed".to_string())],
+        "the original frame and reason are kept"
+    );
+}
+
+#[tokio::test]
+async fn quarantine_entries_expire_after_seven_days() {
+    let harness = harness("quarantine-expiry", false);
+    harness
+        .service
+        .record_quarantined_frame(5, b"old-frame", TerminalReason::Malformed)
+        .expect("record old");
+    harness
+        .service
+        .record_quarantined_frame(6, b"fresh-frame", TerminalReason::Malformed)
+        .expect("record fresh");
+    // Age the first entry past the window without touching the second.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE inbound_quarantine SET created_at = 0 WHERE server_seq = 5",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("age row");
+
+    assert_eq!(harness.service.purge_expired_quarantine().expect("purge"), 1);
+    assert_eq!(
+        quarantine_rows(&harness),
+        vec![(6, "malformed".to_string())],
+        "only the fresh entry survives"
+    );
+    assert_eq!(
+        cursor_and_relations(&harness).0,
+        6,
+        "purging never rewinds the cursor"
+    );
+}
+
+#[tokio::test]
+async fn logout_clears_quarantined_frames() {
+    let harness = harness("quarantine-logout", true);
+    harness
+        .service
+        .record_quarantined_frame(5, b"bad-frame", TerminalReason::Malformed)
+        .expect("record");
+    assert_eq!(quarantine_rows(&harness).len(), 1);
+
+    let response = harness.service.session_logout().expect("logout");
+    assert!(response.logged_out);
+    assert!(
+        quarantine_rows(&harness).is_empty(),
+        "logout drops every quarantined frame"
+    );
+}
+
+#[tokio::test]
+async fn a_placeholder_ignores_the_unauthenticated_header_time() {
+    let harness = harness("placeholder-sent-at", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC4; 16];
+    let id_text = http::base64url_encode(&id);
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+    let before = harness.service.clock().now_ms();
+
+    harness
+        .service
+        .apply_inbound_classified(&bytes, 21)
+        .expect("terminal frame is handled");
+
+    let after = harness.service.clock().now_ms();
+    let (sent_at, created_at) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT sent_at, created_at FROM messages WHERE id = ?1",
+                rusqlite::params![id_text],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .expect("times");
+    // The sealed header says 1_700_000_777_000 (2023); an undecryptable
+    // placeholder must not take its ordering from unauthenticated bytes.
+    assert!(sent_at >= i64::try_from(before).unwrap_or(i64::MAX));
+    assert!(sent_at <= i64::try_from(after).unwrap_or(i64::MAX));
+    assert_eq!(sent_at, created_at);
+}
+
+#[tokio::test]
+async fn a_locked_vault_is_transient_before_any_placeholder() {
+    let harness = harness("locked-transient", false);
+    let (peer_key, peer_address) = peer();
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, [0xC5; 16]);
+
+    harness.vault.lock().expect("lock");
+    assert_eq!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 22)
+            .unwrap_err(),
+        InboundFailure::Transient,
+        "a locked vault says nothing about the frame"
+    );
+}
+
+#[tokio::test]
+async fn a_write_locked_database_is_transient_and_writes_no_placeholder() {
+    let harness = harness("db-busy", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC6; 16];
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+
+    // Hold a write transaction on the same file from a second connection: the
+    // placeholder write then fails with SQLITE_BUSY, which is never terminal.
+    let other =
+        rusqlite::Connection::open(harness.service.db().path()).expect("second connection");
+    other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+
+    let failure = harness
+        .service
+        .apply_inbound_classified(&bytes, 23)
+        .unwrap_err();
+    assert_eq!(failure, InboundFailure::Transient);
+
+    other.execute_batch("ROLLBACK").expect("release");
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)),
+        None,
+        "a transient failure must not leave a placeholder"
+    );
 }
