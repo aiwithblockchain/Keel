@@ -1,3 +1,4 @@
+use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
 use keel_contracts::media::{
@@ -13,6 +14,7 @@ use keel_contracts::messaging::{
     RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse, SessionStatus,
     SyncPullRequest, SyncPullResponse,
 };
+use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -168,6 +170,34 @@ pub async fn block_remove(
 #[tauri::command]
 pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
     state.block_list().await
+}
+
+#[tauri::command]
+pub async fn settings_get(state: State<'_, CoreState>) -> Result<Settings, CommandError> {
+    state.settings_get().await
+}
+
+#[tauri::command]
+pub async fn settings_update(
+    state: State<'_, CoreState>,
+    request: SettingsUpdateRequest,
+) -> Result<Settings, CommandError> {
+    state.settings_update(request).await
+}
+
+#[tauri::command]
+pub async fn cache_stats_get(
+    state: State<'_, CoreState>,
+) -> Result<CacheStatsResponse, CommandError> {
+    state.cache_stats_get().await
+}
+
+#[tauri::command]
+pub async fn cache_clear(
+    state: State<'_, CoreState>,
+    request: CacheClearRequest,
+) -> Result<CacheClearResponse, CommandError> {
+    state.cache_clear(request).await
 }
 
 #[tauri::command]

@@ -1,16 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
+use keel_contracts::cache::{
+    CacheCategory, CacheCategoryResult, CacheCategoryStats, CacheClearRequest, CacheClearResponse,
+    CacheStatsResponse, CacheUserDataStats,
+};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
-    AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
-    APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
+    APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
+    BioInvalidatedPayload, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
     MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+    SoftLockedPayload,
 };
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
@@ -26,6 +31,7 @@ use keel_contracts::messaging::{
     RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
+use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
     VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse,
@@ -36,15 +42,18 @@ use keel_contracts::vault::{
 #[cfg(not(test))]
 use keel_contracts::vault::BiometricAvailability;
 use keel_platform::{
-    evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
-    PlatformError, PlatformErrorCode, DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS,
+    BioBlob, BioStatus, BiometricVault, DEFAULT_HARD_LOCK_MS, LifecycleEvent, LifecycleSink,
+    LockAction, PlatformError, PlatformErrorCode, SOFT_LOCK_AFTER_MS, evaluate_lock,
 };
-use keel_platform_ios::{should_cleanup, IosPlatform, BIOMETRIC_KEYCHAIN_ACCOUNT};
-use keel_session::messaging::clock::SystemClock;
+use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup};
+use keel_session::messaging::MessagingService;
+use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
-use keel_session::messaging::MessagingService;
-use keel_session::{BiometricTicket, FileStore, SessionEnv, VaultSession};
+use keel_session::{
+    BiometricTicket, CacheViewClear, FileStore, SessionEnv, SettingsStore, VaultSession,
+    cache_database_bytes, cache_view_clear, cache_view_stats,
+};
 use tauri::Emitter;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -57,6 +66,90 @@ use crate::storage::SECURE_DIR;
 const KEYSTORE_FILE: &str = "keystore.v1";
 /// Messaging database under the same FileProtection directory as the keystore.
 const MESSAGES_DB_FILE: &str = "messages.db";
+/// Settings file next to the keystore; tagged `FileProtectionComplete` on
+/// every create and atomic replacement.
+const SETTINGS_FILE: &str = "settings.json";
+/// Mobile default injected when the settings file is first created.
+const MOBILE_LOCK_TIMEOUT_SECS: u32 = 3600;
+
+fn all_cache_categories() -> Vec<CacheCategory> {
+    vec![
+        CacheCategory::ViewCache,
+        CacheCategory::Thumbnails,
+        CacheCategory::Logs,
+        CacheCategory::OrphanTemp,
+        CacheCategory::Other,
+    ]
+}
+
+/// 3a composition: kernel view cache plus the database hint. Shell-owned
+/// categories (`received/`, drafts, camera staging, legacy dirs) are merged in
+/// the follow-up stage and report zero until then.
+fn cache_stats_response(db_path: &Path, now_ms: u64) -> CacheStatsResponse {
+    let view = cache_view_stats(db_path);
+    let categories = all_cache_categories()
+        .into_iter()
+        .map(|id| {
+            let is_view = id == CacheCategory::ViewCache;
+            CacheCategoryStats {
+                id,
+                bytes: if is_view { view.bytes } else { 0 },
+                file_count: Some(if is_view { view.files } else { 0 }),
+            }
+        })
+        .collect();
+    CacheStatsResponse {
+        total_bytes: view.bytes,
+        categories,
+        user_data: CacheUserDataStats {
+            database_bytes: cache_database_bytes(db_path),
+            draft_bytes: 0,
+        },
+        precise: view.precise,
+        measured_at: now_ms,
+    }
+}
+
+fn cache_clear_response(
+    db_path: &Path,
+    scopes: Option<Vec<CacheCategory>>,
+) -> Result<CacheClearResponse, CommandError> {
+    let scopes = scopes.unwrap_or_else(all_cache_categories);
+    let view = if scopes
+        .iter()
+        .any(|scope| *scope == CacheCategory::ViewCache)
+    {
+        cache_view_clear(db_path)?
+    } else {
+        CacheViewClear::default()
+    };
+    let results = scopes
+        .into_iter()
+        .map(|id| {
+            if id == CacheCategory::ViewCache {
+                CacheCategoryResult {
+                    id,
+                    freed_bytes: view.freed_bytes,
+                    file_count: view.files,
+                    ok: true,
+                }
+            } else {
+                CacheCategoryResult {
+                    id,
+                    freed_bytes: 0,
+                    file_count: 0,
+                    ok: true,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let freed_bytes = results.iter().map(|result| result.freed_bytes).sum();
+    Ok(CacheClearResponse {
+        freed_bytes,
+        results,
+        skipped_active: view.skipped_active,
+    })
+}
 
 /// A persistence failure can leave the session locked without going through
 /// `lock_with_transition`, so the shell has no transition reason to report.
@@ -284,6 +377,9 @@ struct CoreInner {
     /// that already fail closed. Shell-local mutex: the kernel lock hook never
     /// takes it, so construction may call into the vault while it is held.
     messaging: Mutex<Option<Arc<MessagingService>>>,
+    /// Settings file store, built lazily on the first settings command. A
+    /// failed open leaves it empty so the next command retries.
+    settings_store: Mutex<Option<Arc<SettingsStore>>>,
     /// WS supervisor for the current messaging generation; a rebuilt service
     /// gets a fresh one. Stopped on lock, logout and suspend.
     ws: Mutex<Option<MessagingWs>>,
@@ -355,6 +451,7 @@ impl CoreState {
                 data_dir,
                 session: OnceLock::new(),
                 messaging: Mutex::new(None),
+                settings_store: Mutex::new(None),
                 ws: Mutex::new(None),
                 messaging_events,
                 background_at_ms: Mutex::new(None),
@@ -773,6 +870,43 @@ impl CoreState {
     pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.block_list().await
+    }
+
+    /// Settings and cache commands never require an unlocked vault: the
+    /// settings file and the view cache are readable while locked.
+    pub async fn settings_get(&self) -> Result<Settings, CommandError> {
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn_blocking(move || inner.settings_get())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn settings_update(
+        &self,
+        request: SettingsUpdateRequest,
+    ) -> Result<Settings, CommandError> {
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn_blocking(move || inner.settings_update(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn cache_stats_get(&self) -> Result<CacheStatsResponse, CommandError> {
+        let inner = Arc::clone(&self.inner);
+        let now = SystemClock::new().now_ms();
+        tauri::async_runtime::spawn_blocking(move || inner.cache_stats(now))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn cache_clear(
+        &self,
+        request: CacheClearRequest,
+    ) -> Result<CacheClearResponse, CommandError> {
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn_blocking(move || inner.cache_clear(request))
+            .await
+            .map_err(|_| error::internal())?
     }
 
     /// The password is wrapped in `Zeroizing` before crossing into the blocking
@@ -1545,6 +1679,48 @@ impl CoreInner {
         })?;
         Ok(dir.join(SECURE_DIR).join(MESSAGES_DB_FILE))
     }
+
+    fn settings_path(&self) -> Result<PathBuf, CommandError> {
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        Ok(dir.join(SECURE_DIR).join(SETTINGS_FILE))
+    }
+
+    /// Builds the settings store on first use. Directory attributes do not
+    /// protect files created later, so the file is tagged explicitly after a
+    /// create and after every atomic replacement.
+    fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
+        let mut guard = lock(&self.settings_store);
+        if let Some(store) = guard.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let path = self.settings_path()?;
+        let store = Arc::new(SettingsStore::open(&path, MOBILE_LOCK_TIMEOUT_SECS)?);
+        crate::storage::set_file_protection_complete(&path).map_err(|_| error::internal())?;
+        *guard = Some(Arc::clone(&store));
+        Ok(store)
+    }
+
+    fn settings_get(&self) -> Result<Settings, CommandError> {
+        Ok(self.settings_store()?.settings_get())
+    }
+
+    fn settings_update(&self, request: SettingsUpdateRequest) -> Result<Settings, CommandError> {
+        let store = self.settings_store()?;
+        let settings = store.settings_update(request)?;
+        crate::storage::set_file_protection_complete(store.path())
+            .map_err(|_| error::internal())?;
+        Ok(settings)
+    }
+
+    fn cache_stats(&self, now_ms: u64) -> Result<CacheStatsResponse, CommandError> {
+        let db = self.messaging_db_path()?;
+        Ok(cache_stats_response(&db, now_ms))
+    }
+
+    fn cache_clear(&self, request: CacheClearRequest) -> Result<CacheClearResponse, CommandError> {
+        let db = self.messaging_db_path()?;
+        cache_clear_response(&db, request.scopes)
+    }
 }
 
 /// Thin adapter over the shared lock policy. This is the only place the shell
@@ -1610,6 +1786,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use keel_contracts::error::ErrorCode;
+    use keel_contracts::settings::{CacheCleanupInterval, SettingsPatch};
     use keel_platform::PlatformErrorCode;
 
     use crate::clock::TestClock;
@@ -1648,6 +1825,123 @@ mod tests {
         dir
     }
 
+    fn settings_patch(interval: Option<&str>) -> SettingsPatch {
+        SettingsPatch {
+            auto_decrypt: None,
+            lock_timeout_secs: None,
+            message_expiry_secs: None,
+            cache_cleanup_interval: interval.map(str::to_owned),
+        }
+    }
+
+    fn write_file(path: &std::path::Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("parent dir");
+        }
+        std::fs::write(path, bytes).expect("write file");
+    }
+
+    #[test]
+    fn settings_file_is_created_under_secure_with_mobile_defaults() {
+        let dir = temp_dir("settings-defaults");
+        let inner = test_core(dir.clone());
+        let settings = inner.settings_get().expect("settings");
+        assert!(!settings.auto_decrypt);
+        assert_eq!(settings.lock_timeout_secs, MOBILE_LOCK_TIMEOUT_SECS);
+        assert_eq!(settings.message_expiry_secs, None);
+        assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
+
+        let path = dir.join(SECURE_DIR).join(SETTINGS_FILE);
+        let raw = std::fs::read_to_string(&path).expect("settings file");
+        assert!(raw.contains("\"cacheCleanupInterval\": \"daily\""));
+
+        inner
+            .settings_update(SettingsUpdateRequest {
+                patch: settings_patch(Some("weekly")),
+            })
+            .expect("update");
+        let reloaded = SettingsStore::open(&path, MOBILE_LOCK_TIMEOUT_SECS).expect("reload");
+        assert_eq!(
+            reloaded.settings_get().cache_cleanup_interval,
+            CacheCleanupInterval::Weekly
+        );
+    }
+
+    #[test]
+    fn settings_update_maps_invalid_cycle_to_invalid_input() {
+        let dir = temp_dir("settings-invalid");
+        let inner = test_core(dir);
+        let error = inner
+            .settings_update(SettingsUpdateRequest {
+                patch: settings_patch(Some("yearly")),
+            })
+            .expect_err("reject interval");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn cache_stats_report_kernel_view_cache_and_database_bytes() {
+        let dir = temp_dir("cache-stats");
+        let inner = test_core(dir.clone());
+        let kernel = dir.join(SECURE_DIR).join("media-tmp").join("kernel");
+        write_file(&kernel.join("a.jpg"), &[1, 2, 3]);
+        write_file(&kernel.join("b.m4a"), &[4; 5]);
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        write_file(&db, &[0; 10]);
+        write_file(&dir.join(SECURE_DIR).join("messages.db-wal"), &[0; 4]);
+
+        let stats = inner.cache_stats(1234).expect("stats");
+        assert_eq!(stats.total_bytes, 8);
+        assert_eq!(stats.measured_at, 1234);
+        assert!(stats.precise);
+        assert_eq!(stats.user_data.database_bytes, 14);
+        assert_eq!(stats.user_data.draft_bytes, 0);
+        let view = stats
+            .categories
+            .iter()
+            .find(|category| category.id == CacheCategory::ViewCache)
+            .expect("view cache row");
+        assert_eq!(view.bytes, 8);
+        assert_eq!(view.file_count, Some(2));
+        assert!(
+            stats
+                .categories
+                .iter()
+                .all(|category| category.id == CacheCategory::ViewCache || category.bytes == 0)
+        );
+    }
+
+    #[test]
+    fn cache_clear_maps_kernel_result_scopes_and_is_idempotent() {
+        let dir = temp_dir("cache-clear");
+        let inner = test_core(dir.clone());
+        let kernel = dir.join(SECURE_DIR).join("media-tmp").join("kernel");
+        write_file(&kernel.join("a.jpg"), &[1, 2, 3]);
+        write_file(&kernel.join("b.m4a"), &[4; 5]);
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        write_file(&db, &[0; 10]);
+
+        let cleared = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![CacheCategory::ViewCache]),
+            })
+            .expect("clear");
+        assert_eq!(cleared.freed_bytes, 8);
+        assert_eq!(cleared.skipped_active, 0);
+        assert_eq!(cleared.results.len(), 1);
+        assert_eq!(cleared.results[0].id, CacheCategory::ViewCache);
+        assert_eq!(cleared.results[0].file_count, 2);
+        assert!(cleared.results[0].ok);
+        assert!(!kernel.join("a.jpg").exists());
+        assert!(db.exists(), "the database is never cleared");
+
+        let all = inner
+            .cache_clear(CacheClearRequest { scopes: None })
+            .expect("clear all");
+        assert_eq!(all.results.len(), 5);
+        assert_eq!(all.freed_bytes, 0, "idempotent");
+    }
+
     fn test_core(data_dir: PathBuf) -> CoreInner {
         test_core_ports(data_dir).0
     }
@@ -1664,6 +1958,7 @@ mod tests {
             data_dir: Ok(data_dir),
             session: OnceLock::new(),
             messaging: Mutex::new(None),
+            settings_store: Mutex::new(None),
             ws: Mutex::new(None),
             messaging_events: Arc::new(TauriMessagingSink {
                 app: OnceLock::new(),

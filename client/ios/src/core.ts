@@ -5,6 +5,9 @@ import type {
   BlockRemoveResponse,
   BlockRequest,
   BlockedAddress,
+  CacheClearRequest,
+  CacheClearResponse,
+  CacheStatsResponse,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
@@ -29,6 +32,8 @@ import type {
   RequestRejectResponse,
   SessionLogoutResponse,
   SessionStatus,
+  Settings,
+  SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
   UiEventName,
@@ -51,9 +56,10 @@ import type { VaultCoreClient } from "@keel/ui";
  * The Rust core surface exposed by the iOS shell.
  *
  * Every command registered by `src-tauri/src/lib.rs` — the core and vault
- * surface iOS exposes — is bridged; push and settings stay unwired until their
- * commands exist. Command arguments mirror the frozen request DTOs; the Rust
- * side owns validation and returns `CommandError` payloads on rejection.
+ * surface iOS exposes — is bridged; push stays unwired until its commands
+ * exist, while settings and cache use the kernel JSON store and view-cache
+ * helpers. Command arguments mirror the frozen request DTOs; the Rust side
+ * owns validation and returns `CommandError` payloads on rejection.
  */
 export interface IosCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
@@ -87,6 +93,10 @@ export interface IosCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  settingsGet(): Promise<Settings>;
+  settingsUpdate(request: SettingsUpdateRequest): Promise<Settings>;
+  cacheStatsGet(): Promise<CacheStatsResponse>;
+  cacheClear(request: CacheClearRequest): Promise<CacheClearResponse>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
@@ -256,6 +266,22 @@ export function createIosCoreClient(): IosCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    settingsGet() {
+      return invoke<Settings>("settings_get");
+    },
+
+    settingsUpdate(request) {
+      return invoke<Settings>("settings_update", { request });
+    },
+
+    cacheStatsGet() {
+      return invoke<CacheStatsResponse>("cache_stats_get");
+    },
+
+    cacheClear(request) {
+      return invoke<CacheClearResponse>("cache_clear", { request });
     },
 
     vaultPreviewMnemonic() {
