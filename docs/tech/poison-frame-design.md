@@ -26,9 +26,11 @@
 - 媒体元数据非法（外层 kind=2 且内层解析为 Media、但附件/字段校验失败）；注意内层 `Unsupported(k)` 不属此类
 - 特例：DB `UnsupportedSchema` / `Sqlite(Corrupt)` → Stop（写不了行，不占位）
 
-实现：`apply_inbound`（`messaging/messages.rs:534-655`）返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor（`ws/supervisor.rs:596-654`）只认内部枚举。
+实现：`apply_inbound`（`messaging/messages.rs:534-673`）返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor（`ws/supervisor.rs:596-654`）只认内部枚举。
 
 注意：现有 `Internal` 错误码同时覆盖加密失败与 DB 失败，不能拿它直接判终态——必须在源头分类（`DbError::is_transient`），否则 SQLite Busy 之类会被误判成终态占位。
+
+另：decode / id 不一致的终态判定发生在 WS 层（`ws/supervisor.rs:602-620` 现直接 close 4400 或 Retry），根本没到 `apply_inbound`；实现须在该层走与 apply 相同的终态路径（隔离 + 推进 + 继续），不再 close。
 
 ## 2. 占位模型
 
@@ -59,9 +61,10 @@ UI：
 ## 3. ack 与游标
 
 - 占位/隔离写入与 `sync_state = MAX(cursor, server_seq)` 同事务，提交成功后才 ack；写失败按暂时性重试，绝不先 ack
-- 重放按 id 幂等（changed=0 不重复事件、仍 ack）
+- ack 只在能确定 message id 时发送：可归属占位行按该 id ack；不可归属帧（decode 失败、id 与 envelope 不一致）可能拿不到可信 id——此时只「隔离 + 推进游标 + 继续」，不能凭空构造 ack；发送方可能看到 undelivered 直至 TTL，接受这一代价（不因停流而丢后续真消息）
+- 重放按 id 幂等（changed=0 不重复事件、仍 ack）；隔离按 `(id, server_seq)` 去重
 - 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`（`ws/supervisor.rs:49`）
-- `reset_inbound_cursor`（`messaging/sync.rs:37-58`）只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
+- `reset_inbound_cursor`（`messaging/sync.rs:37-59`）只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
 - 7 天回执自愈只涉出站，无交互
 - 既有缺口（同批单列）：`apply_inbound` 仅在 INSERT 成功时推进 `sync_state`，重复帧/控制帧消费后游标不落库，重启会重复 replay；另阶段修复
 
@@ -93,7 +96,7 @@ UI：
 - contracts（可选 `undecodable` + TS）0.25 天
 - UI（系统行 + 文案 + 测试，先 Android 验收再同步 iOS）0.5 天
 - 阶段 2（重复/控制帧游标持久化）约 0.5 天
-- 合计 3–3.5 天含评审
+- 合计约 2.75–3.25 天含评审
 
 ## 6. 主 PM 定案（2026-12-12）
 
