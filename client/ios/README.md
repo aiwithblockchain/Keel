@@ -57,6 +57,26 @@ git status --short
 
 - 只传 `--config src-tauri/tauri.staging.conf.json` 而不经 `tauri:ios:debug`，会丢掉 debug 的 `beforeBuildCommand` 覆盖，生产前端会被构建闸门拒绝；不要这样跑。
 
+### 生产验收构建（production）
+
+需要让客户端连生产服务做验收时，在 debug 构建上叠加生产配置（**会写入生产数据，只允许在授权的验收中用测试账号操作**）：
+
+```bash
+cd client/ios
+CARGO_BUILD_JOBS=4 npm run tauri:ios:debug -- --config src-tauri/tauri.production.conf.json
+```
+
+- 与 staging 相同的合并规则：npm 脚本已带 `--config src-tauri/tauri.debug.conf.json`，Tauri CLI 按顺序合并后给的 `tauri.production.conf.json`，只把 `bundle.iOS.infoPlist` 覆盖为 `Info.production.plist`，其余仍取 debug 配置。
+- `Info.production.plist` 把 `KeelMessagingBaseURL` 固化为生产基址（以 `server/DEPLOYMENT.md` 为准，不要凭记忆手改或手打域名）。
+- 构建会把具体 URL 展开写入生成工程 `src-tauri/gen/apple/keel-ios_iOS/Info.plist`，构建后必须还原并在证据里说明：
+
+```bash
+git checkout -- client/ios/src-tauri/gen/apple
+git status --short
+```
+
+- 不要绕过 `tauri:ios:debug` 只传生产配置（会丢 `beforeBuildCommand` 覆盖、被构建闸门拒绝）；也不要与 staging 配置同时传。
+
 ### 发布构建门禁
 
 阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
