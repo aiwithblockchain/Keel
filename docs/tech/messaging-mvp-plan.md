@@ -60,7 +60,7 @@
 
 > 进度（2026-12-11 晚）：**staging 已部署含 S6 的版本**（`keel-server-staging` 版本 `1bf18ac5`，Custom Domain `keel-dev-api.dessage.org`，独立 D1 `keel-staging` 与 R2 桶 `keel-media-staging`；迁移 `0009` 已应用；七类探针全绿，含 cron 实测删除过期 R2 对象）。生产 `keel-api` 未改动。文档记录 `16e2ed4`。iOS 真机/模拟器改走 staging 补验。仅本地提交，未推送。
 
-> 进度（2026-12-12）：**批次 1（设置页地址展示与复制）** 已提交 `482b067`；iOS 模拟器三项 PASS（干净构建 `cb84ca6`），Android 真机待新包验收。**传输韧性批次收口**：A1 传输失败分类与诊断日志 `98b9cc6`、A2 分档超时与失败后重建连接池 `0c785ee`、B 传输失败先查回执再同 id 幂等重发一次 `ee4a5b9`、C 失败行按 `network`/`terminal` 分类并 7 天回执自愈 `9b18518`；本地库升 v4（`failure_kind`）；单测 224/224 全绿（用户运行，约 120s）。**R0 基线（VPN 关闭）**：11/11 送达、0 失败 0 重放（图 1 操作交叉重复一次），逐图 1842–2642B、送达 1.3–2.5s；Cloudflare 侧对账一致。**查看器修复** `38e069f`/`58feb35`：Android 真机五项 PASS、iOS 模拟器 PASS。均仅本地提交，未推送。
+> 进度（2026-12-12）：**批次 1（设置页地址展示与复制）** 已提交 `482b067`；iOS 模拟器三项 PASS（干净构建 `cb84ca6`）；**Android 真机验收 PASS（2026-12-12，R3CRB0JSJPZ / API 35，新包 sha256 `0ba50efd…`）**：地址完整 17 组、复制 99–129ms 出提示并粘贴一致、zh-Hans 跟随系统、无破版。**传输韧性批次收口**：A1 传输失败分类与诊断日志 `98b9cc6`、A2 分档超时与失败后重建连接池 `0c785ee`、B 传输失败先查回执再同 id 幂等重发一次 `ee4a5b9`、C 失败行按 `network`/`terminal` 分类并 7 天回执自愈 `9b18518`；本地库升 v4（`failure_kind`）；单测 224/224 全绿（用户运行，约 120s）。**R0 基线（VPN 关闭）**：11/11 送达、0 失败 0 重放（图 1 操作交叉重复一次），逐图 1842–2642B、送达 1.3–2.5s；Cloudflare 侧对账一致。**查看器修复** `38e069f`/`58feb35`：Android 真机五项 PASS、iOS 模拟器 PASS。均仅本地提交，未推送。
 
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
@@ -73,7 +73,7 @@
 | S4 | 已完成 2026-12-11（共享 UI 已同步并在模拟器验收） | iOS 同步与双端联调 | iOS PM | `client/ios`、`packages/ui` | 共享 UI 同步到 iOS；补 iOS 调试时钟 IPC 命令；refresh token 进钥匙串、access 留 core 内存；两端连同一本地服务端互发 | 3 天 |
 | S5 | 已完成 2026-12-11（双端复验三项全过） | 端到端验收 | Android PM + iOS PM，Merria/kavin 操作设备 | 无（证据） | Android 真机 ↔ iOS 模拟器（444E4F41）：请求→接受→发送→ack→重启持久化；拒绝/拉黑；TTL 用服务端开发短 TTL 验证 | 1–2 天 |
 | S6 | — | 媒体第二拍 | 待定（单独 checkpoint） | `server/`、`crates/`、`packages/ui` | 图片/语音压缩、加密、R2 上传、media_ack；先定会员缺失时的临时口径 | 4–5 天 |
-| S6.5 | 已完成（2026-12-12）；Android 长按项待下次打包重验 | 消息前向兼容·未知类型展示 | iOS PM（契约/内核）+ Android PM（共享 UI） | `crates/keel-contracts`、`crates/keel-session`、`packages/ui` | 旧客户端收到新内层类型时显示「请升级」而非空气泡；见下文「消息前向兼容」 | 0.5–1 天 |
+| S6.5 | 已完成（2026-12-12），双端验收通过（Android 长按项为同结构合成节点验证） | 消息前向兼容·未知类型展示 | iOS PM（契约/内核）+ Android PM（共享 UI） | `crates/keel-contracts`、`crates/keel-session`、`packages/ui` | 旧客户端收到新内层类型时显示「请升级」而非空气泡；见下文「消息前向兼容」 | 0.5–1 天 |
 
 **并行与顺序**：整体顺序为 **Phase 4 收口 → P0 权限中心 → S0a → S1（已完成）→ S0b（已完成）→ S2 → S3 → S4 → S5**；P0 不与消息 MVP 并行。S1 已按 S0a 落地（`server/`，WS 仅握手桩），S1b 已补全 WS 帧协议与回执账本（2026-12-10 完成）；S0b 已于 2026-12-09 冻结帧协议与 IPC 事件，S2 已完成（2026-12-10），进入 S3（S3 依赖 `keel-session` 与共享 UI，按顺序推进）。S0b 是 **S2/S3 的前置**。写入按目录互斥（2026-12-09 用户批准）：同一时刻一个会话只写同一批文件，四组泳道互不重叠——总架构师（`docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts`）、Cloudflare PM（`server/`）、Android PM（`packages/ui`、`client/android`）、iOS PM（`client/ios`）；共享构建清单仍由主 PM 单点修改。
 
@@ -224,7 +224,7 @@
 - 阶段 3 共享 UI `9a2083a`：灰色系统行 + 中英文案，非交互，unknown 不触发缩略图预加载；会话列表 preview 为空时沿用既有兜底规则，不新增短文案。
 - 单测（用户运行）：`keel-contracts` 46/46、`keel-session` 228/228（约 110s）、`@keel/ui` 161/161。
 - 阶段 3 iOS 验收（2026-12-12，模拟器 iPhone 17 / iOS 27.0，UDID `444E4F41…`）：用临时 `dev-tools` 注入 `{t:99}` 走真实入站链路。首轮 4/5 PASS，长按露出 WebKit 原生选择菜单；`3d9fd2f` 补 `-webkit-user-select`/`-webkit-touch-callout` 后文字不可选中、复制粘回无内容，残留菜单经空白处对照证实为 iOS 27 WKWebView 通用行为，按「实质通过」收口。临时注入 5 处改动已全部还原，`git grep dev-tools/dev_inject` 无命中。
-- 待做：Android 长按项在下次打包时于模拟器重验（同一 CSS 修复）。
+- Android 长按项（2026-12-12，emulator-5554 / API 36，新包）：CDP 注入同 class/结构合成节点（非真实入站），长按 1.6s 无选择/复制菜单、选区为空、点击无响应——PASS，结论仅对 CSS 交互有效。
 **验收**：构造 `Unsupported(99)` 内层消息 → 双端显示升级文案（en/zh-Hans 各一）、不崩溃、不下载、不误报失败；按 id 幂等重放后不重复；升级解析后同一行可正常展示（以解析映射单测覆盖）。
 
 
