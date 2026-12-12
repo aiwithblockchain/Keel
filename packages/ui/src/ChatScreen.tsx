@@ -25,6 +25,7 @@ import {
   chatNoticeState,
   composerLocked,
   formatMessageTime,
+  displayAddress,
   mergeMessages,
   mergeOlderMessages,
   messageBodyKind,
@@ -1020,7 +1021,7 @@ export function ChatScreen({
           </button>
           <div className="chat-title">
             <h1>{shortAddress(address)}</h1>
-            <div className="chat-address mono">{address}</div>
+            <div className="chat-address mono">{displayAddress(address)}</div>
           </div>
         </div>
 

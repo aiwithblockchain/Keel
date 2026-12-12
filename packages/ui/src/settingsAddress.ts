@@ -1,22 +1,7 @@
 /**
- * Helpers for the Settings "my address" block. The address itself is shown
- * verbatim; grouping is purely visual and never changes the copied text.
+ * Helpers for the Settings "my address" block. The address is displayed and
+ * copied as one uppercase run; nothing here transforms the stored value.
  */
-export const ADDRESS_GROUP_SIZE = 4;
-
-export function groupAddress(
-  address: string,
-  size = ADDRESS_GROUP_SIZE,
-): string[] {
-  if (!Number.isInteger(size) || size <= 0) {
-    return [address];
-  }
-  const groups: string[] = [];
-  for (let index = 0; index < address.length; index += size) {
-    groups.push(address.slice(index, index + size));
-  }
-  return groups;
-}
 
 export type CopyOutcome = "copied" | "failed";
 

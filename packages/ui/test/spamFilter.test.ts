@@ -18,7 +18,7 @@ test("domain entries match hostnames and their subdomains", () => {
 
 test("plain chat addresses and unrelated hosts are never filtered", () => {
   assert.equal(
-    isPossibleSpam({ preview: "keel1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n" }),
+    isPossibleSpam({ preview: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n" }),
     false,
   );
   assert.equal(isPossibleSpam({ preview: "my server is 192.168.1.5" }), false);

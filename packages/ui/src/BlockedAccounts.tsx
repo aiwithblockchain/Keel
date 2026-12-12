@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { BlockedAddress, CommandError } from "@keel/contracts";
 
-import { shortAddress } from "./chats.ts";
+import { displayAddress, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -194,7 +194,7 @@ export function BlockedAccounts({
                 </span>
                 <div className="req-main">
                   <div className="req-name">{shortAddress(row.address)}</div>
-                  <div className="req-addr mono">{row.address}</div>
+                  <div className="req-addr mono">{displayAddress(row.address)}</div>
                 </div>
                 <button
                   className="secondary blocked-unblock"

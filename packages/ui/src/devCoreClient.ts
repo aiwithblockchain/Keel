@@ -73,31 +73,33 @@ const FAKE_WORDS = [
   "lantern",
 ];
 
-const FAKE_ADDRESS = "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
+// Dev fixture addresses are short fake samples: only the `kl1` prefix and
+// the lowercase body mirror production.
+const FAKE_ADDRESS = "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
 
 /** Directory-only dev peer for the CH-03 success path (no fixtures yet). */
-const DEV_NEW_PEER = "keel1qdev0erin9t2v4x6z8b1d3f5h7j9k2m4n6p";
+const DEV_NEW_PEER = "kl1qdev0erin9t2v4x6z8b1d3f5h7j9k2m4n6p";
 
 /** Fake rows so the dev shell can render CH-00 without a core. */
 function devConversations(): ConversationSummary[] {
   const now = Date.now();
   return [
     {
-      address: "keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u",
+      address: "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u",
       unread: 2,
       lastMessageAt: now - 4 * 60_000,
       relation: "accepted",
       lastPreview: "See you at six?",
     },
     {
-      address: "keel1qdev0bob2x8m3n5p7r9s1t3v5w7y9z2a4b6",
+      address: "kl1qdev0bob2x8m3n5p7r9s1t3v5w7y9z2a4b6",
       unread: 0,
       lastMessageAt: now - 3 * 3600_000,
       relation: "accepted",
       lastPreview: "Sent the address.",
     },
     {
-      address: "keel1qdev0carol3y9n4p6r8s2t5v7w9x2z4a6b8c0d2",
+      address: "kl1qdev0carol3y9n4p6r8s2t5v7w9x2z4a6b8c0d2",
       unread: 0,
       lastMessageAt: now - 26 * 3600_000,
       relation: "requested",
@@ -105,7 +107,7 @@ function devConversations(): ConversationSummary[] {
       lastMessageStatus: "expired",
     },
     {
-      address: "keel1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
+      address: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
       unread: 0,
       lastMessageAt: now - 2 * 3600_000,
       relation: "requested",
@@ -123,13 +125,13 @@ function devRequests(): MessageRequest[] {
   return [
     {
       id: "dev-req-unknown",
-      peer: "keel1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
+      peer: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
       receivedAt: now - 20 * 60_000,
       preview: "Hey — is this the right address?",
     },
     {
       id: "dev-req-spam",
-      peer: "keel1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
+      peer: "kl1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
       receivedAt: now - 32 * 60_000,
       preview: "WIN a $500 gift card now — claim today",
     },
@@ -140,7 +142,7 @@ function devRequests(): MessageRequest[] {
 function devBlocked(): BlockedAddress[] {
   return [
     {
-      address: "keel1qdev0blocked8m2p4r6t8v1x3z5b7d9f2h4j6k",
+      address: "kl1qdev0blocked8m2p4r6t8v1x3z5b7d9f2h4j6k",
       blockedAt: Date.now() - 2 * 86_400_000,
     },
   ];
@@ -768,8 +770,15 @@ export function createDevCoreClient(): DevCoreClient {
     async directoryLookup(
       request: DirectoryLookupRequest,
     ): Promise<DirectoryLookupResponse> {
-      const address = request.address.trim();
-      if (!/^keel1[a-z0-9]{10,}$/i.test(address)) {
+      const raw = request.address.trim();
+      // The display layer uppercases addresses, so a pasted address may be
+      // all upper case; mixed case is never valid. Normalize like the server
+      // before the prefix check and comparison.
+      if (raw !== raw.toLowerCase() && raw !== raw.toUpperCase()) {
+        throw invalidInput();
+      }
+      const address = raw.toLowerCase();
+      if (!/^kl1[a-z0-9]{10,}$/.test(address)) {
         throw invalidInput();
       }
       const exists =

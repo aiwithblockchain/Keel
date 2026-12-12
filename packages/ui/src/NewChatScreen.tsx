@@ -89,7 +89,7 @@ export function NewChatScreen({
     if (busy || !ready) {
       return;
     }
-    const to = address.trim();
+    let to = address.trim();
     const body = text;
     setBusy("checking");
     setError("");
@@ -102,6 +102,9 @@ export function NewChatScreen({
         }
         return;
       }
+      // Everything after the lookup uses the directory's canonical form, so a
+      // pasted display-case (uppercase) address never creates a second key.
+      to = lookup.address;
     } catch (failure) {
       if (mounted.current) {
         setError(describe(failure));

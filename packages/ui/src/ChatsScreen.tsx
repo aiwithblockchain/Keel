@@ -9,6 +9,7 @@ import type {
 
 import {
   conversationSubtitle,
+  displayAddress,
   formatConversationTime,
   isRequestExpired,
   shortAddress,
@@ -429,7 +430,7 @@ export function ChatsScreen({
                   className={`convo${unread > 0 ? " unread" : ""}`}
                   type="button"
                   aria-label={label}
-                  title={conversation.address}
+                  title={displayAddress(conversation.address)}
                   onClick={() =>
                     onOpenConversation?.(conversation.address, conversation.relation)
                   }

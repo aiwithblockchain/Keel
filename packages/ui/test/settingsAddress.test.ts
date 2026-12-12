@@ -1,32 +1,37 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import {
-  copyAddressText,
-  groupAddress,
-  legacyCopyText,
-} from "../src/settingsAddress.ts";
+import { displayAddress } from "../src/chats.ts";
+import { copyAddressText, legacyCopyText } from "../src/settingsAddress.ts";
 
-const ADDRESS = "keel1qxyzero2f4h9k3m7n5p8r6t0v2w4x6y8z0abcdefg";
+const ADDRESS = "kl1qxyzero2f4h9k3m7n5p8r6t0v2w4x6y8z0abcdefg";
 
-test("address is grouped in fours without changing the text", () => {
-  const groups = groupAddress(ADDRESS);
-  assert.equal(groups.length, Math.ceil(ADDRESS.length / 4));
-  assert.ok(groups.every((group) => group.length <= 4));
-  assert.equal(groups.join(""), ADDRESS);
-  assert.equal(groups[0], ADDRESS.slice(0, 4));
+test("display and copy use the same uppercase continuous text", async () => {
+  const shown = displayAddress(ADDRESS);
+  assert.equal(shown, ADDRESS.toUpperCase());
+  assert.ok(!shown.includes(" "), "displayed address has no grouping spaces");
+
+  const written: string[] = [];
+  const outcome = await copyAddressText(displayAddress(ADDRESS), {
+    writeText: async (text) => {
+      written.push(text);
+    },
+  });
+  assert.equal(outcome, "copied");
+  assert.deepEqual(written, [shown]);
 });
 
-test("short and empty addresses yield the expected groups", () => {
-  assert.deepEqual(groupAddress("keel1abc"), ["keel", "1abc"]);
-  assert.deepEqual(groupAddress("abcde"), ["abcd", "e"]);
-  assert.deepEqual(groupAddress(""), []);
-});
-
-test("invalid group sizes fall back to the whole address", () => {
-  assert.deepEqual(groupAddress("abcdef", 0), ["abcdef"]);
-  assert.deepEqual(groupAddress("abcdef", -1), ["abcdef"]);
-  assert.deepEqual(groupAddress("abcdef", 2.5), ["abcdef"]);
+test("the settings page renders and copies the display form", () => {
+  // Source guard: node:test has no DOM renderer, so the page's two call
+  // sites are pinned directly.
+  const source = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /\{displayAddress\(address\)\}/);
+  assert.match(source, /copyAddressText\(displayAddress\(address\)\)/);
+  assert.ok(!source.includes("groupAddress"));
 });
 
 test("copy uses the async clipboard and reports success", async () => {
@@ -93,5 +98,5 @@ test("copy skips the clipboard entirely when it is unavailable", async () => {
 
 test("legacy copy is a no-op without a DOM", () => {
   // The unit tests run under node:test, where there is no document.
-  assert.equal(legacyCopyText("keel1abc"), false);
+  assert.equal(legacyCopyText("kl1abc"), false);
 });

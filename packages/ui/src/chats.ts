@@ -5,9 +5,12 @@ import {
   type Relation,
 } from "@keel/contracts";
 
-/** Brand-facing display form of a chat address (`keel1…` → `KL1…`). */
+/**
+ * Brand-facing display form: addresses render as one uppercase run. The
+ * kernel prefix (`kl1…`) uppercases to `KL1…` on its own; no mapping.
+ */
 export function displayAddress(address: string): string {
-  return address.replace(/^keel/, "KL");
+  return address.toUpperCase();
 }
 
 /**

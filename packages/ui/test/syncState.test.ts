@@ -50,7 +50,7 @@ test("a malformed nextCursor never regresses a valid cursor", () => {
 test("only changes or a resync ask data views to refresh", () => {
   assert.equal(requiresRefresh(pull({ resync: true })), true);
   assert.equal(
-    requiresRefresh(pull({ changes: [change("keel1a", 3)] })),
+    requiresRefresh(pull({ changes: [change("kl1a", 3)] })),
     true,
   );
   assert.equal(requiresRefresh(pull()), false);

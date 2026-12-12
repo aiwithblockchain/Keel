@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CommandError } from "@keel/contracts";
 
+import { displayAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { MnemonicKeyboard } from "./MnemonicKeyboard.tsx";
 import {
@@ -56,10 +57,6 @@ function buildConfirm(words: string[]): ConfirmItem[] {
     }
     return { pos, answer, options };
   });
-}
-
-function displayAddress(address: string): string {
-  return address.replace(/^keel/, "KL");
 }
 
 function splitWords(text: string): string[] {

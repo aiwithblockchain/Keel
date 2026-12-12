@@ -20,7 +20,8 @@ import {
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
-import { copyAddressText, groupAddress } from "./settingsAddress.ts";
+import { displayAddress } from "./chats.ts";
+import { copyAddressText } from "./settingsAddress.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import {
@@ -285,7 +286,7 @@ export function SettingsScreen({
     if (!address) {
       return;
     }
-    const outcome = await copyAddressText(address);
+    const outcome = await copyAddressText(displayAddress(address));
     const text =
       outcome === "copied"
         ? t.settings.address.copied
@@ -579,14 +580,7 @@ export function SettingsScreen({
                   </button>
                 </div>
                 <p className="settings-address-value mono">
-                  {groupAddress(address).map((group, index) => (
-                    <span
-                      className="settings-address-group"
-                      key={`${index}-${group}`}
-                    >
-                      {group}
-                    </span>
-                  ))}
+                  {displayAddress(address)}
                 </p>
                 {addressNotice ? (
                   <p className="hint" role="status" aria-live="polite">

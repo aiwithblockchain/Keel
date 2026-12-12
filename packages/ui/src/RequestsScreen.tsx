@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CommandError, MessageRequest, Relation } from "@keel/contracts";
 
-import { formatConversationTime, requestCardBody, shortAddress } from "./chats.ts";
+import {
+  displayAddress,
+  formatConversationTime,
+  requestCardBody,
+  shortAddress,
+} from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { isPossibleSpam } from "./spamFilter.ts";
@@ -289,7 +294,7 @@ export function RequestsScreen({
                     </span>
                     <div className="req-main">
                       <div className="req-name">{title}</div>
-                      <div className="req-addr mono">{request.peer}</div>
+                      <div className="req-addr mono">{displayAddress(request.peer)}</div>
                     </div>
                     {folded ? (
                       <span className="badge">{t.requests.filtered}</span>

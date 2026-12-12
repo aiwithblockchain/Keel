@@ -43,23 +43,26 @@ test("unread badges cap at 99+", () => {
 
 test("rows sort by most recent activity and keep order without timestamps", () => {
   const sorted = sortConversations([
-    row("keel1old", 100),
-    row("keel1none"),
-    row("keel1new", 300),
-    row("keel1mid", 200),
+    row("kl1old", 100),
+    row("kl1none"),
+    row("kl1new", 300),
+    row("kl1mid", 200),
   ]);
   assert.deepEqual(
     sorted.map((conversation) => conversation.address),
-    ["keel1new", "keel1mid", "keel1old", "keel1none"],
+    ["kl1new", "kl1mid", "kl1old", "kl1none"],
   );
 });
 
-test("the address fallback keeps the KL prefix and shortens long addresses", () => {
-  assert.equal(displayAddress("keel1abc"), "KL1abc");
-  assert.equal(shortAddress("short"), "short");
+test("addresses display as one uppercase run with the prefixed KL1", () => {
+  assert.equal(displayAddress("kl1abc"), "KL1ABC");
+});
+
+test("the address fallback uppercases then shortens long addresses", () => {
+  assert.equal(shortAddress("short"), "SHORT");
   assert.equal(
-    shortAddress("keel1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u"),
-    "KL1qdev0alic…r1y4u",
+    shortAddress("kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u2c6f8j0l2n4q6s8u0w2y4a6c8e0"),
+    "KL1QDEV0ALIC…6C8E0",
   );
 });
 
@@ -67,7 +70,7 @@ test("conversation rows show a fixed label only when unread, never content", () 
   assert.equal(conversationSubtitle(0, "New message"), "");
   assert.equal(conversationSubtitle(3, "New message"), "New message");
   // A row with a decrypted snippet still contributes no preview text.
-  const withContent = row("keel1a", 1, {
+  const withContent = row("kl1a", 1, {
     unread: 0,
     relation: "accepted",
     lastPreview: "secret text",
@@ -290,12 +293,12 @@ test("time renders nothing without a timestamp and dates for older rows", () => 
 
 test("rows with a NaN timestamp sort last", () => {
   const sorted = sortConversations([
-    row("keel1nan", Number.NaN),
-    row("keel1recent", 5),
+    row("kl1nan", Number.NaN),
+    row("kl1recent", 5),
   ]);
   assert.deepEqual(
     sorted.map((conversation) => conversation.address),
-    ["keel1recent", "keel1nan"],
+    ["kl1recent", "kl1nan"],
   );
 });
 
@@ -306,7 +309,7 @@ test("merging the newest page keeps history and takes fresh statuses", () => {
     sentAt = 1,
   ): Message => ({
     id,
-    address: "keel1peer",
+    address: "kl1peer",
     direction: "out",
     status,
     sentAt,
@@ -325,7 +328,7 @@ test("merging the newest page keeps history and takes fresh statuses", () => {
 test("older pages prepend and never replace loaded rows", () => {
   const message = (id: string, text: string, localSeq: number): Message => ({
     id,
-    address: "keel1peer",
+    address: "kl1peer",
     direction: "in",
     status: "delivered",
     sentAt: localSeq,
