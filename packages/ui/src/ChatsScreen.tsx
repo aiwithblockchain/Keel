@@ -13,6 +13,7 @@ import {
   isRequestExpired,
   shortAddress,
   sortConversations,
+  totalUnread,
   unreadLabel,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
@@ -33,6 +34,7 @@ export function ChatsScreen({
   onNewChat,
   onOpenRequests,
   onCountsChange,
+  readTick,
   syncTick,
 }: {
   core: VaultCoreClient;
@@ -43,6 +45,8 @@ export function ChatsScreen({
   onOpenRequests?: () => void;
   /** Total unread conversations plus pending requests, for the tab badge. */
   onCountsChange?: (total: number) => void;
+  /** Advances when an open chat cleared its unread count; refetch the list. */
+  readTick?: number;
   /** Advances when `sync_pull` found increments; refetch through the list. */
   syncTick?: number;
 }) {
@@ -224,6 +228,20 @@ export function ChatsScreen({
     };
   }, [core, refreshList, mounted]);
 
+  // An open chat that cleared its unread count bumps readTick; the list stays
+  // mounted while its page sits on top, so nothing else would reread it. The
+  // tab badge follows the same conversations state through onCountsChange.
+  const lastRead = useRef(readTick);
+  useEffect(() => {
+    if (readTick === undefined || readTick === lastRead.current) {
+      return;
+    }
+    lastRead.current = readTick;
+    if (signedIn.current) {
+      void refreshList();
+    }
+  }, [readTick, refreshList]);
+
   // A sync pull that found increments (or asked for a resync) refetches the
   // authoritative list once; the drain collapses any overlapping event work.
   const lastSync = useRef(syncTick);
@@ -274,10 +292,7 @@ export function ChatsScreen({
     if (phase !== "ready" && phase !== "empty") {
       return;
     }
-    onCountsChange?.(
-      requestCount +
-        conversations.reduce((total, conversation) => total + conversation.unread, 0),
-    );
+    onCountsChange?.(totalUnread(conversations, requestCount));
   }, [conversations, requestCount, phase, onCountsChange]);
 
   return (

@@ -30,6 +30,21 @@ export function unreadLabel(count: number): string {
 }
 
 /**
+ * The one source for the Chats tab badge: pending requests plus every
+ * conversation's unread count. The list rows read the same conversations, so
+ * a refresh clears both together.
+ */
+export function totalUnread(
+  conversations: readonly ConversationSummary[],
+  requestCount: number,
+): number {
+  return (
+    requestCount +
+    conversations.reduce((total, conversation) => total + conversation.unread, 0)
+  );
+}
+
+/**
  * Keyboard equivalent of the message context menu: the dedicated Context Menu
  * key, or Shift+F10. Enter is left alone for the media viewer.
  */

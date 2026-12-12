@@ -88,6 +88,9 @@ export function AppTabs({
   const desktop = useDesktopTabs();
   const [tabs, setTabs] = useState<TabsState>(() => initialTabsState());
   const [chatsUnread, setChatsUnread] = useState(0);
+  // Bumped when an open chat cleared its unread count, so the (hidden) Chats
+  // list and the tab badge reread the authoritative counts.
+  const [readTick, setReadTick] = useState(0);
   const [address, setAddress] = useState("");
   const [exitHint, setExitHint] = useState(false);
   // Remount keys reset roots the design says reset (New after a send,
@@ -281,6 +284,7 @@ export function AppTabs({
         address={page.address}
         initialRelation={page.relation}
         syncTick={syncTick}
+        onRead={() => setReadTick((tick) => tick + 1)}
         onBack={() => pop(tab)}
       />
     );
@@ -304,6 +308,7 @@ export function AppTabs({
               onOpenRequests={() => push("chats", { kind: "requests" })}
               onNewChat={() => openTab("new")}
               onCountsChange={setChatsUnread}
+              readTick={readTick}
             />
           ) : null}
           {tab === "new" ? (

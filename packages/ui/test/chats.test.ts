@@ -22,6 +22,7 @@ import {
   requestCardBody,
   shortAddress,
   sortConversations,
+  totalUnread,
   unreadLabel,
 } from "../src/chats.ts";
 import { STRINGS } from "../src/i18n.ts";
@@ -39,6 +40,27 @@ test("unread badges cap at 99+", () => {
   assert.equal(unreadLabel(7), "7");
   assert.equal(unreadLabel(99), "99");
   assert.equal(unreadLabel(100), "99+");
+});
+
+test("reading a conversation clears it from the list and badge total", () => {
+  // Unread → enter the chat (kernel clears the row) → return: the refetched
+  // list has unread 0, so the badge total drops by exactly that row while a
+  // pending request still counts.
+  let conversations = [row("kl1alice", undefined, { unread: 2 }), row("kl1bob")];
+  assert.equal(totalUnread(conversations, 2), 4);
+
+  conversations = [row("kl1alice"), row("kl1bob")];
+  assert.equal(totalUnread(conversations, 2), 2);
+
+  // Every conversation's unread adds up with the request count.
+  const many = [
+    row("kl1a", undefined, { unread: 1 }),
+    row("kl1b", undefined, { unread: 3 }),
+    row("kl1c"),
+  ];
+  assert.equal(totalUnread(many, 0), 4);
+  assert.equal(totalUnread(many, 5), 9);
+  assert.equal(totalUnread([], 0), 0);
 });
 
 test("rows sort by most recent activity and keep order without timestamps", () => {

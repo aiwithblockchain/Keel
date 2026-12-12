@@ -168,13 +168,47 @@ test("the chats header no longer carries New, Lock now or Settings", () => {
 
 test("the chats tab badge sums unread conversations and requests", () => {
   assert.match(chats, /onCountsChange\?\.\(/);
-  assert.match(chats, /reduce\(\(total, conversation\) => total \+ conversation\.unread, 0\)/);
+  // List rows and the badge share one total computed from the same rows.
+  assert.match(chats, /onCountsChange\?\.\(totalUnread\(conversations, requestCount\)\)/);
+  assert.match(
+    source("../src/chats.ts"),
+    /reduce\(\(total, conversation\) => total \+ conversation\.unread, 0\)/,
+  );
   assert.match(appTabs, /onCountsChange=\{setChatsUnread\}/);
   // One spoken label per tab; the badge number is visual only.
   assert.match(appTabs, /t\.tabs\.chatsUnread\(chatsUnread\)/);
   assert.match(appTabs, /aria-label=\{[\s\S]{0,120}t\.tabs\.chatsUnread/);
   assert.match(appTabs, /tab-badge" aria-hidden="true"/);
   assert.match(appTabs, /"99\+"/);
+});
+
+test("reading an open chat refreshes the list and the badge", () => {
+  const chatScreen = source("../src/ChatScreen.tsx");
+  // The unread clear is reported only after conversation_mark_read succeeded,
+  // and at most once per mount so bursts of refreshes do not refetch the list
+  // over and over.
+  assert.match(chatScreen, /onRead\?: \(\) => void/);
+  assert.match(
+    chatScreen,
+    /\.conversationMarkRead\(address\)\s*\.then\(\(\) => \{\s*if \(readNotified\.current\) \{/,
+  );
+  assert.match(chatScreen, /readNotified\.current = true;\s*onReadRef\.current\?\.\(\);/);
+
+  // The shell turns that into a tick the Chats list watches, next to the
+  // sync tick it already had.
+  assert.match(appTabs, /const \[readTick, setReadTick\] = useState\(0\)/);
+  assert.match(appTabs, /onRead=\{\(\) => setReadTick\(\(tick\) => tick \+ 1\)\}/);
+  assert.match(appTabs, /readTick=\{readTick\}/);
+
+  // The list stays mounted under the chat page, so the tick is the only thing
+  // that makes it reread; the badge shares that state via onCountsChange.
+  assert.match(chats, /readTick\?: number/);
+  assert.match(chats, /const lastRead = useRef\(readTick\)/);
+  assert.match(
+    chats,
+    /lastRead\.current = readTick;\s*if \(signedIn\.current\) \{\s*void refreshList\(\);/,
+  );
+  assert.match(chats, /onCountsChange\?\.\(totalUnread\(conversations, requestCount\)\)/);
 });
 
 test("desktop renders the sidebar before the content in DOM order", () => {

@@ -99,6 +99,7 @@ export function ChatScreen({
   address,
   initialRelation,
   onBack,
+  onRead,
   syncTick,
 }: {
   core: VaultCoreClient;
@@ -107,6 +108,8 @@ export function ChatScreen({
   address: string;
   initialRelation: Relation;
   onBack: () => void;
+  /** Fired once per mount after `conversation_mark_read` succeeded. */
+  onRead?: () => void;
   /** Advances when `sync_pull` found increments; refetch the open thread. */
   syncTick?: number;
 }) {
@@ -126,6 +129,12 @@ export function ChatScreen({
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
   const acked = useRef(new Set<string>());
+  // The list and its tab badge keep their own mount-only reads; one
+  // notification per mount is enough to make them refetch after this thread
+  // clears its unread count.
+  const readNotified = useRef(false);
+  const onReadRef = useRef(onRead);
+  onReadRef.current = onRead;
   const ticket = useRef<{ text: string; id: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -893,7 +902,16 @@ export function ChatScreen({
         // backgrounded chat must not clear unread for messages nobody saw.
         ackInbound(page.messages);
         if (appActive.current && isDocumentVisible()) {
-          void core.conversationMarkRead(address).catch(() => undefined);
+          void core
+            .conversationMarkRead(address)
+            .then(() => {
+              if (readNotified.current) {
+                return;
+              }
+              readNotified.current = true;
+              onReadRef.current?.();
+            })
+            .catch(() => undefined);
         }
         return next;
       } catch (failure) {
