@@ -7,7 +7,8 @@
 > 迁移、`keel-media` 桶与签名 secret；`MEDIA_MEMBERSHIP_ENFORCED` **临时改为 false**，
 > 会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true），预发
 > `keel-server-staging` 当前版本
-> `3de8d713-1894-4cd5-93d3-37a040fdd1af`（2026-12-12 开 observability 并含 b53dee0 修复）；
+> `0a77c671-e663-4801-8d0f-8ab5f52f17d0`（2026-12-12 与生产同步部署 kl 版并清空旧数据，
+> 见 §10.8；此前 `3de8d713` 为开 observability 并含 b53dee0 修复的版本）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
 > DNS/NS 变更、线上资源创建都需用户另行授权账号与操作。所有命令默认在 `server/`
@@ -163,40 +164,33 @@ npx wrangler deploy --env staging
 
 ## 6. 客户端 base URL（构建期注入，不写死）
 
-统一只配 HTTP base（`https://keel-api.dessage.org`），WS 地址由 `https` → `wss` 推导，
-不单独配置 `wss` 值。release 必须是 `https`；内核已强制远程只允许 https。
-两端变量名统一为 `KEEL_MESSAGING_BASE_URL`（构建期注入，不写死）。
+统一只配 HTTP base（staging `https://keel-dev-api.dessage.org`、release
+`https://keel-api.dessage.org`），WS 地址由 `https` → `wss` 推导，不单独配置 `wss`。
+**所有配置禁用远程明文 `http`**；本地回环（`http://127.0.0.1:8787`）只作为显式覆盖，
+不随构建默认注入。两端变量名统一为 `KEEL_MESSAGING_BASE_URL`。
 
 Android（`build-android.sh --profile` → Rust `option_env!` → `build.rs` 断言）：
 
-- 构建入口 `client/android/scripts/build-android.sh --profile <debug|staging|release>`：
-  debug 不注入（Rust 回退 `http://127.0.0.1:8787`），staging 注入
+- **debug 默认连 staging**：debug 与 staging profile 注入
   `https://keel-dev-api.dessage.org`，release 注入 `https://keel-api.dessage.org`；
-  脚本对非 debug profile 断言必须 `https://`。
-- `client/android/src-tauri/src/core.rs` 用 `option_env!("KEEL_MESSAGING_BASE_URL")`
-  编译期读取；`client/android/src-tauri/build.rs` 在 release 构建再次断言 `https://`，
-  不满足直接编译失败；运行时缺失/非法则 messaging 失败关闭。
-
-```bash
-bash client/android/scripts/build-android.sh --profile staging --target aarch64
-bash client/android/scripts/build-android.sh --profile release --target aarch64
-```
-
-本地 debug 联调统一 `adb reverse tcp:8787 tcp:8787`，真机与模拟器相同，不设变量
-即走默认 `http://127.0.0.1:8787`。不要用 `10.0.2.2`：内核 `http_base_url` 只放行
-回环（localhost/127.*/[::1]），`10.0.2.2` 会被拒绝。
+  生产地址只在 release 出现。
+- `build.rs` 与运行时对任何**非回环**地址断言 `https://`：不满足则构建失败/失败关闭；
+  远程明文 `http` 一律禁止。
+- 本地回环仅显式覆盖：`adb reverse tcp:8787 tcp:8787` 后显式指定
+  `http://127.0.0.1:8787`（真机与模拟器相同，不设变量不走回环）。不要用 `10.0.2.2`：
+  内核 `http_base_url` 只放行回环（localhost/127.*/[::1]）。
 
 iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 Bundle 读取）：
 
 - 基址来自入库的 `client/ios/src-tauri/ios-config/{Debug,Staging,Release}.xcconfig`：
-  Debug 显式 `http://127.0.0.1:8787`（空赋值会在 xcodebuild 解析中消失，必须显式写），
-  Staging `https://keel-dev-api.dessage.org`，Release `https://keel-api.dessage.org`。
+  **Debug 与 Staging 默认** `https://keel-dev-api.dessage.org`，Release
+  `https://keel-api.dessage.org`。
 - `client/ios/src-tauri/Info.ios.plist` 入库，含
   `KeelMessagingBaseURL = $(KEEL_MESSAGING_BASE_URL)`；壳
   `client/ios/src-tauri/src/messaging.rs` 从 Bundle 读该 key。
-- Xcode pre-build phase「Assert Messaging Base URL」在 Rust 编译前断言：非 Debug
-  配置必须 `https://`，否则构建失败。
-- Debug 本地仍走回环（模拟器共享宿主回环），配合服务端默认 8787 即可联调。
+- Xcode pre-build phase「Assert Messaging Base URL」在 Rust 编译前对**所有**配置断言：
+  远程地址必须 `https://`，远程明文 `http` 构建失败；回环仅允许显式覆盖时使用。
+- 本地回环仅作显式覆盖（模拟器共享宿主回环），不写进入库配置的默认值。
 - 不要再引入 stamp 脚本或手改 `Info.plist` 写死地址；ATS 不放开任意明文，仅保留
   `https` 远程。
 
@@ -496,3 +490,10 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - R2 桶不清，按生命周期自然过期。
 - **破坏性操作：每次执行前需用户在本会话确认。**
 - 本地历史备份文件（含账号/token 哈希）已在 `server/.gitignore` 排除；按开发阶段口径不再保留。
+
+### 10.8 开发阶段 staging 与 prod 同步规则（2026-12-12 用户定调）
+
+- 开发阶段（无真实用户）：**staging 与 prod 随时保持一致**——同一 HEAD 同时部署到两端（每次一起部署）；数据面可随时按 §10.7 整库清空。
+- 具体做法：`npx wrangler deploy --env staging` 与 `npx wrangler deploy --env=""` 使用同一提交；常规同步部署只换代码、不清数据（2026-12-12 的 kl 切换因地址格式变更清空过一次 `keel-staging`，属一次性迁移，不是常规步骤）。
+- **正式发布、有真实用户后改为先 staging 验证再切 prod**：先在 staging 部署、验证与验收，通过后再发布生产；同时恢复 §10.2/§10.3 的备份步骤（生产转正式后启用）。
+- 每次部署分别记录两端 version id 与回滚点。
