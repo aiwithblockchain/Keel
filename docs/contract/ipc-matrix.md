@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令后为 43 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令后为 45 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -17,10 +17,10 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-09 已同批对齐，43 条）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-09 已同批对齐 43 条；2026-12-12 增补 2 条缓存命令后 45 条）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令后为 43 条）
+## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令后为 43 条；2026-12-12 增补 2 条缓存命令后为 45 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -46,8 +46,10 @@
 | 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01 | 仅主私钥 |
 | 19 | `push_status` | `{}` | `PushState` | ST-00 | 响应 DTO 存在 |
 | 20 | `push_set_enabled` | `PushSetEnabledRequest { enabled }` | `PushState*` | ST-00 | 响应映射未冻结；权限拒绝返回 `NOTIFICATION_DENIED` |
-| 21 | `settings_get` | `{}` | `Settings` | ST-00 | 当前只有 3 个字段 |
-| 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；非法锁档位返回 `INVALID_INPUT` |
+| 21 | `settings_get` | `{}` | `Settings` | ST-00 | 含 `autoDecrypt`/`lockTimeoutSecs`/`messageExpirySecs`/`cacheCleanupInterval` |
+| 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；`cacheCleanupInterval` patch 宽收（字符串）、内核校验；非法锁档位或非法周期值返回 `INVALID_INPUT` |
+| 23 | `cache_stats_get` | `{}` | `CacheStatsResponse` | ST-00 | 不要求解锁；`totalBytes` 仅含缓存分类，用户数据单列 |
+| 24 | `cache_clear` | `CacheClearRequest { scopes? }` | `CacheClearResponse` | ST-00 | 不要求解锁；只删可再生产物，跳过在途任务，不碰草稿/消息/已收媒体 |
 
 > 14–16 三条图案命令已随产品移除（2026-12-07）；D11 已实现：命令与 DTO 已从 Rust/TS 契约层删除，不留兼容壳。
 

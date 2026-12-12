@@ -1,4 +1,6 @@
-use keel_contracts::{CONTRACT_VERSION, commands, error::ALL_ERROR_CODES, events, settings, ws};
+use keel_contracts::{
+    CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, settings, ws,
+};
 use serde_json::json;
 
 fn main() {
@@ -8,6 +10,8 @@ fn main() {
         "commands": commands::COMMANDS.as_slice(),
         "events": events::UI_EVENTS,
         "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
+        "cacheCategories": cache::CACHE_CATEGORIES,
+        "cacheCleanupIntervals": settings::CACHE_CLEANUP_INTERVALS,
         "errorCodes": error_codes,
         "bioInvalidatedCodes": [events::BioInvalidatedCode::KeyInvalidated.as_str()],
         "wsProtocolVersion": ws::WS_PROTOCOL_VERSION,

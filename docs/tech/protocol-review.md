@@ -72,6 +72,6 @@
 
 ## 收口（2026-12-09）
 
-- S0a/S0b 消息 MVP 契约经架构、Cloudflare 与服务端视角多轮评审后冻结：`CONTRACT_VERSION = 4`（43 命令 / 11 事件 / 21 错误码）。冻结文本见 [消息 MVP 契约](../contract/messaging-v1-draft.md)；S1 服务端已按 S0a 落地，WS 帧/连接登记/限流/回执账本/首帧 auth/error 帧归 S1b（3.5–4.5 天）。
+- S0a/S0b 消息 MVP 契约经架构、Cloudflare 与服务端视角多轮评审后冻结：`CONTRACT_VERSION = 4`（43 命令 / 11 事件 / 21 错误码）。冻结文本见 [消息 MVP 契约](../contract/messaging-v1-draft.md)；S1 服务端已按 S0a 落地，WS 帧/连接登记/限流/回执账本/首帧 auth/error 帧归 S1b（3.5–4.5 天）。（2026-12-12 增补：S7 缓存清理加入 `cache_stats_get` / `cache_clear` 两条命令与 `cacheCleanupInterval` 设置，命令 45 / 事件 12，版本保持 4；见 [缓存清理设计](cache-cleanup-design.md) §4.1。）
 - 本备忘 G1–G4 已于 2026-12-07 定稿并保持有效；G5（预密钥接口）不属 MVP；G6 小项按上表归实现文档。
 - S0b 已完成（2026-12-09）：WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量（6→11）已在版本 4 内冻结，不另升版；详见 [消息 MVP 契约](../contract/messaging-v1-draft.md) §9–§11。

@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   BIO_INVALIDATED_CODES,
+  CACHE_CATEGORIES,
+  CACHE_CLEANUP_INTERVALS,
   COMMANDS,
   CONTRACT_VERSION,
   ERROR_CODES,
@@ -35,6 +37,12 @@ const checks = [
   ["commands", rust.commands, Object.values(COMMANDS)],
   ["events", rust.events, Object.values(UI_EVENTS)],
   ["lockTimeouts", rust.lockTimeouts, [...LOCK_TIMEOUT_OPTIONS]],
+  ["cacheCategories", rust.cacheCategories, [...CACHE_CATEGORIES]],
+  [
+    "cacheCleanupIntervals",
+    rust.cacheCleanupIntervals,
+    [...CACHE_CLEANUP_INTERVALS],
+  ],
   ["errorCodes", rust.errorCodes, [...ERROR_CODES]],
   ["bioInvalidatedCodes", rust.bioInvalidatedCodes, [...BIO_INVALIDATED_CODES]],
   ["wsProtocolVersion", rust.wsProtocolVersion, WS_PROTOCOL_VERSION],
@@ -62,7 +70,7 @@ for (const [label, rustValue, tsValue] of checks) {
 
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
 const expectedCounts = [
-  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 43],
+  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 45],
   ["events", rust.events.length, Object.keys(UI_EVENTS).length, 12],
   ["errorCodes", rust.errorCodes.length, ERROR_CODES.length, 21],
   ["wsCloseCodes", rust.wsCloseCodes.length, WS_CLOSE_CODES.length, 10],

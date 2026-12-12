@@ -156,11 +156,11 @@ interface Settings {           // 追加字段
   cacheCleanupInterval: CacheCleanupInterval;   // 默认 "daily"
 }
 interface SettingsPatch {
-  cacheCleanupInterval?: CacheCleanupInterval;  // 缺省=不变
+  cacheCleanupInterval?: CacheCleanupInterval;  // 缺省=不变；wire 宽收，内核校验
 }
 ```
 
-- 取值白名单校验，非法返回 `INVALID_INPUT`。
+- **patch 宽收、内核校验**：请求侧 `SettingsPatch.cacheCleanupInterval` 按字符串接收（Rust `Option<String>`），内核用 `CacheCleanupInterval::parse` 做白名单校验，非法值返回 `INVALID_INPUT`；响应侧 `Settings.cacheCleanupInterval` 仍为严格枚举，TS 侧联合类型保留编译期约束。
 - 不提供“关闭自动清理”（已决，见 §13）。
 
 ### 5.2 持久化位置

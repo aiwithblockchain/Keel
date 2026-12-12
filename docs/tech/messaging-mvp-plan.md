@@ -62,6 +62,8 @@
 
 > 进度（2026-12-12）：**批次 1（设置页地址展示与复制）** 已提交 `482b067`；iOS 模拟器三项 PASS（干净构建 `cb84ca6`）；**Android 真机验收 PASS（2026-12-12，R3CRB0JSJPZ / API 35，新包 sha256 `0ba50efd…`）**：地址完整 17 组、复制 99–129ms 出提示并粘贴一致、zh-Hans 跟随系统、无破版。**传输韧性批次收口**：A1 传输失败分类与诊断日志 `98b9cc6`、A2 分档超时与失败后重建连接池 `0c785ee`、B 传输失败先查回执再同 id 幂等重发一次 `ee4a5b9`、C 失败行按 `network`/`terminal` 分类并 7 天回执自愈 `9b18518`；本地库升 v4（`failure_kind`）；单测 224/224 全绿（用户运行，约 120s）。**R0 基线（VPN 关闭）**：11/11 送达、0 失败 0 重放（图 1 操作交叉重复一次），逐图 1842–2642B、送达 1.3–2.5s；Cloudflare 侧对账一致。**查看器修复** `38e069f`/`58feb35`：Android 真机五项 PASS、iOS 模拟器 PASS。均仅本地提交，未推送。
 
+> 进度（2026-12-12）：**S7 本地缓存清理·阶段 1a（契约）**：新增 `cache_stats_get` / `cache_clear` 与缓存 DTO、`Settings.cacheCleanupInterval`（daily/weekly/monthly，默认 daily）；命令 43 → **45**，事件 12，`CONTRACT_VERSION` 保持 4。实现见 `docs/tech/cache-cleanup-design.md`。
+
 | 编号 | 状态 | 任务 | 负责人 | 写入范围 | 产出与出口 | 估 |
 |---|---|---|---|---|---|---|
 | S0a | 已完成 2026-12-09 | 契约冻结·第一批 | 总架构师（不改产品实现） | `docs/contract/`、`docs/tech/`、`packages/contracts/src`、`crates/keel-contracts/src`、`packages/contracts/scripts` | HTTP API 与错误体/状态码→错误码映射、信封固定向量文件（`docs/contract/vectors/`，TS 与 Rust 读同一份）、TTL/幂等口径、token 轮换与吊销触发点、账号首登语义；**冻结命令表**（含入参，见下文）；**契约落码**：TS 与 Rust 契约、`check-contracts.mjs`、目录断言同提交更新；同步 `ipc-matrix.md` 与 `v3-draft.md`；debug 日志字段与脱敏规范。经 alice 评审、用户与 Cloudflare PM 确认 | 1.5–2 天 |

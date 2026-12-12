@@ -25,6 +25,9 @@ pub const NETWORK_ENABLE: &str = "network_enable";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_UPDATE: &str = "settings_update";
 
+pub const CACHE_STATS_GET: &str = "cache_stats_get";
+pub const CACHE_CLEAR: &str = "cache_clear";
+
 pub const SESSION_STATUS: &str = "session_status";
 pub const SESSION_LOGIN: &str = "session_login";
 pub const SESSION_LOGOUT: &str = "session_logout";
@@ -52,7 +55,7 @@ pub const MEDIA_DOWNLOAD: &str = "media_download";
 pub const MEDIA_ACK: &str = "media_ack";
 pub const MEDIA_CANCEL: &str = "media_cancel";
 
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 45] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -75,6 +78,8 @@ pub const COMMANDS: [&str; 43] = [
     NETWORK_ENABLE,
     SETTINGS_GET,
     SETTINGS_UPDATE,
+    CACHE_STATS_GET,
+    CACHE_CLEAR,
     SESSION_STATUS,
     SESSION_LOGIN,
     SESSION_LOGOUT,

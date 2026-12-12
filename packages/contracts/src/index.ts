@@ -3,6 +3,7 @@ export * from "./errors.ts";
 export * from "./vault.ts";
 export * from "./push.ts";
 export * from "./settings.ts";
+export * from "./cache.ts";
 export * from "./media.ts";
 export * from "./messaging.ts";
 export * from "./ws.ts";
