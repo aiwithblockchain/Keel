@@ -318,3 +318,31 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 - **R2**：回滚代码不会删桶；桶内对象按生命周期自然过期。重新上线前无需清桶。
 - **secrets**：回滚不删除 `MEDIA_URL_SIGNING_KEY`/`REFRESH_SEAL_KEY`，保留以便再次上线。
 - **只关上传而不回滚**：无专门开关；如需临时停用媒体能力，只能整版本回滚。
+
+### 9.6 生产上线（参数已拍板，**待 S6 收口执行**，勿提前执行）
+
+> 2026-12-12 用户拍板：生产桶参数按建议通过；上线时间**延后到 S6 收口**。
+> 在此之前不建桶、不配 secret、不迁移、不部署。以下为届时按序执行的清单。
+
+已拍板参数：
+
+- 桶名 `keel-media`；R2 默认区域（不指定 jurisdiction）；生命周期 prefix `m/` **15 天**
+  过期 + multipart abort 7 天；公共访问关闭（不绑自定义域、不开 r2.dev）；不开版本控制。
+- `MEDIA_MEMBERSHIP_ENFORCED=true`（wrangler.jsonc 顶层已声明，部署前在
+  `wrangler deploy --dry-run` 输出里复核）。
+
+执行顺序（S6 收口后、用户再次确认上线时间时执行）：
+
+1. `npx wrangler r2 bucket create keel-media`
+2. `npx wrangler r2 bucket lifecycle add keel-media --name expire-m-15d --prefix m/ --expire-days 15`
+3. `npx wrangler secret put MEDIA_URL_SIGNING_KEY`（生产，32B base64url，值不打印）
+4. `npx wrangler d1 export keel --remote --output backup-$(date +%F).sql`
+5. `npx wrangler d1 migrations apply keel --remote`（0009 尚未在生产应用）
+6. `npx wrangler deploy` → 记录 version id 并回填本文头部状态
+7. 探针（生产）：`POST /v1/media` 无鉴权 401；签名 GET/206/Range；过期 410；ack 后 404；
+   kind=1 带 mediaIds 400；WS 4408。
+8. 生产回滚点：记录上线前 `wrangler deployments list` 最新版本；回滚用
+   `npx wrangler rollback`（不加 `--env`）。
+
+契约复核结论（2026-12-12）：契约冻结稿 0 项待改；「取消无服务端路由」属预期——取消是
+UI→core 的 `media_cancel`，服务端半成品由 abort + TTL/cron 清理，不需要服务端 cancel 端点。

@@ -2,11 +2,11 @@
 
 > 2026-12-11 主 PM 准备，供用户拍板后开工。依据：[媒体契约增量（已冻结）](../contract/media-v3-draft.md)、[产品需求 4.3](../product/requirements.md)、[技术要求 2.3.5](../tech/requirements.md)、[消息 MVP 计划](messaging-mvp-plan.md) S6 行。
 
-## 0. 现状
+## 0. 现状（2026-12-12 更新）
 
 - **契约已冻结**：`media_upload` / `media_download` / `media_ack` / `media_cancel` 四命令、`media-upload-progress` / `media-download-progress` 两事件已进 `CONTRACT_VERSION = 4`，DTO 在 `crates/keel-contracts` 与 `packages/contracts`。
-- **实现为零**：core 未实现媒体命令；`server/` 没有 R2 绑定与媒体路由；共享 UI 无媒体界面；相机/相册/麦克风权限未接入（按 P0 口径随功能请求）。
-- **会员仅有契约语义**：`kind=media` 非会员一律 403 `membership_required`；会员购买/权益本身未实现，S6 前必须定临时口径（见 1）。
+- **实现已在 main 落地**：内核 media 四命令（分片上传/下载、进度事件、本地持久化）、共享 UI 媒体界面、iOS/Android 壳的媒体能力、服务端 R2 路由与 cron 清理均已进 main；预发已上线，生产待 S6 收口随本项上线。
+- **会员**：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` + `memberships` 表校验上传；会员购买/权益本身仍未实现，按 §1 临时口径。
 
 ## 1. 拍板结果（2026-12-11）
 
@@ -23,21 +23,23 @@
 
 ## 2. 工作拆分（预计 4–5 人天）
 
-| 块 | 负责人 | 内容 |
-|---|---|---|
-| 契约 + 内核 | 总架构师（david 评审） | 契约补齐 `media_upload` 的 `to`、上传头部名与错误码（`CONTRACT_VERSION` 保持 4）；media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
-| 服务端 / R2 | Cloudflare PM（elon 评审） | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB 与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
-| 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
-| iOS 壳 | iOS PM（clark 评审） | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
-| 设备操作 | Merria / kavin | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |
-| 文档原型 | frank | 本 checkpoint、`ui.md` §2.10 与原型媒体状态对齐 |
-| 主 PM | keel项目经理 | 协调、评审、提交与对外口径 |
+| 块 | 负责人 | 状态（2026-12-12） | 内容 |
+|---|---|---|---|
+| 契约 + 内核 | 总架构师（david 评审） | 已落地（main） | 契约补齐 `media_upload` 的 `to`、上传头部名与错误码（`CONTRACT_VERSION` 保持 4）；media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
+| 服务端 / R2 | Cloudflare PM（elon 评审） | 已落地（main）；预发已上线，生产待 S6 收口 | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB 与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
+| 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 已落地（main）；待双端验收 | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
+| iOS 壳 | iOS PM（clark 评审） | 已落地（main）；待验收 | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
+| 设备操作 | Merria / kavin | 待执行（S6 验收） | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |
+| 文档原型 | frank | 已落地（本次同步） | 本 checkpoint、`ui.md` §2.10 与原型媒体状态对齐 |
+| 主 PM | keel项目经理 | 进行中（收口协调） | 协调、评审、提交与对外口径 |
 
-内核第二步必须一并处理（2026-12-11 david 复查）：
+状态口径：**已落地** = 代码在 main；**待验收/待执行** = 已落地但双端验收或生产上线未完成；**真缺口** = 未实现或与契约不符。已知非缺口：全屏查看已接 `media_download`（仅 `MediaViewer.tsx` 头注释过期，属注释修正）；「取消无服务端路由」属预期——cancel 为 UI→core，服务端靠 abort + TTL 兜底。截至本次核对无真缺口。
 
-- `message_list`（`messages.rs` 的 `kind = KIND_TEXT` 过滤）与 `conversation_list`（`conversations.rs` 同）改为 `TEXT | MEDIA`。
+内核第二步（2026-12-11 david 复查）已落地：
+
+- `message_list`（`messages.rs` 的 `kind = KIND_TEXT` 过滤）与 `conversation_list`（`conversations.rs` 同）已改为 `TEXT | MEDIA`。
 - 会话行最新一条是媒体时的口径：`preview` 为空或固定文案（不渲染内容）；`lastMessageStatus` 照旧取该消息状态。
-- 补内核测试：media send 在第二步落地前 fail-closed 返回 `INVALID_INPUT`（当前实现），落地后删除该断言并换成正常媒体发送用例。
+- 第二步落地前的 fail-closed 断言（media send 返回 `INVALID_INPUT`）已删除，换成正常媒体发送用例。
 
 ## 3. 验收矩阵（S6 出口）
 
@@ -66,3 +68,4 @@
 - 服务端 1.5–2 天、内核 1.5 天、共享 UI 1 天、双端壳 0.5–1 天、验收 0.5–1 天；共享 UI 先 Android 验收再交 iOS。
 - **开工顺序**：契约补齐（`media_upload` 增 `to` 字段、上传头部名、错误码；`CONTRACT_VERSION` 保持 4）→ 服务端与内核并行 → 共享 UI（Android 先实现验收）→ iOS 同步 → 验收。
 - 用户已对第 1 节拍板（2026-12-11）；R2 方案给出并经用户确认后即可开工。S6 收口后本计划归档，会员/IAP、推送联调、多设备另立计划。
+- 生产桶参数已拍板（`keel-media`、默认区域、15 天过期、不开公共访问）；生产上线延后到 S6 收口执行（见 [`server/DEPLOYMENT.md` §9.6](../../server/DEPLOYMENT.md)）。
