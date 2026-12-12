@@ -31,11 +31,11 @@ await runScenario("09-legacy-ime", async ({ dir, summary, step, device }) => {
   const conn = ensured.conn;
 
   const clicked = await conn.evaluate(`(() => {
-    const button = document.querySelector(".home-placeholder button.secondary");
+    const button = document.querySelector(".chats .chats-head button:nth-of-type(2), .home-placeholder button.secondary");
     if (!button) {
       return {
         ok: false,
-        buttons: [...document.querySelectorAll(".home-placeholder button")].map((b) => b.textContent),
+        buttons: [...document.querySelectorAll(".chats .chats-head button, .home-placeholder button")].map((b) => b.textContent),
       };
     }
     button.click();

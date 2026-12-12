@@ -663,7 +663,7 @@ export async function clearEvents(conn) {
 
 export async function uiState(conn) {
   return conn.evaluate(`({
-    home: !!document.querySelector(".home-placeholder"),
+    home: !!document.querySelector(".chats, .home-placeholder"),
     lock: !!document.querySelector(".lock-screen"),
     lockInput: !!document.querySelector(".lock-main input"),
     soft: !!document.querySelector(".lock-main.soft"),
@@ -700,7 +700,7 @@ export async function uiUnlock(conn) {
     if (!button) return { ok: false, reason: "no primary button" };
     button.click();
     for (let i = 0; i < 300; i++) {
-      if (document.querySelector(".home-placeholder")) return { ok: true };
+      if (document.querySelector(".chats, .home-placeholder")) return { ok: true };
       const error = document.querySelector(".lock-error")?.textContent;
       if (error) return { ok: false, error };
       await wait(100);
@@ -724,7 +724,7 @@ export async function reloadPage(conn, timeoutMs = 120000) {
   while (Date.now() - start < timeoutMs) {
     const state = await conn
       .evaluate(
-        `({ ready: document.readyState, home: !!document.querySelector(".home-placeholder"), lock: !!document.querySelector(".lock-screen") })`,
+        `({ ready: document.readyState, home: !!document.querySelector(".chats, .home-placeholder"), lock: !!document.querySelector(".lock-screen") })`,
       )
       .catch(() => null);
     if (state?.ready === "complete" && (state.home || state.lock)) return conn;
@@ -744,7 +744,7 @@ export async function seedVault(conn) {
     throw new Error(`vault_import failed: ${JSON.stringify(imported?.error)}`);
   }
   const next = await reloadPage(conn);
-  if (!(await waitForSelector(next, ".home-placeholder", 60000))) {
+  if (!(await waitForSelector(next, ".chats, .home-placeholder", 60000))) {
     throw new Error("home did not render after seeding a vault");
   }
   return { conn: next, imported };
@@ -779,7 +779,7 @@ export async function ensureHome(conn) {
       throw new Error(`vault_unlock failed: ${JSON.stringify(unlocked)}`);
     }
     const next = await reloadPage(conn);
-    if (!(await waitForSelector(next, ".home-placeholder", 60000))) {
+    if (!(await waitForSelector(next, ".chats, .home-placeholder", 60000))) {
       throw new Error("Home did not render after direct unlock");
     }
     return { conn: next, state: await uiState(next), created: false };

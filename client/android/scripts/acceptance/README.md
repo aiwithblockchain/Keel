@@ -124,6 +124,8 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 - 确需保留截图时，在证据里注明「FLAG_SECURE 导致应用区域不可截」。
 - 冷启动后 logcat 没有 TLS panic 属正常：panic 只在该进程首次构造 HTTPS/WSS 客户端（点登录、发请求）时触发；探针会主动发起请求覆盖该路径。
 
+UI 选择器约定：Home 就绪统一按 `.chats, .home-placeholder` 判定（真实 Home 是 `.chats`，旧占位页仅作兼容）；Home 头部三个 ghost 按钮顺序为「新会话 / 立即锁定 / 设置」，脚本用 `.chats-head button:nth-of-type(2|3)` 定位锁定与设置。
+
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
 
 14 需要**未初始化**的 vault，因此不在 `run.sh all` 的既有序列里（`00-setup` 会先建库）。单独运行：

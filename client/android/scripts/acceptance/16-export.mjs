@@ -314,7 +314,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     120000,
   );
   const next = await reloadPage(conn);
-  const homeReady = await waitForSelector(next, ".home-placeholder", 60000);
+  const homeReady = await waitForSelector(next, ".chats, .home-placeholder", 60000);
   const finalStatus = await statusReady(next);
   step(
     "the vault is left unlocked and Home is reachable",

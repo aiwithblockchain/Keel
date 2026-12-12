@@ -109,7 +109,7 @@ async function importOnboarding(conn, { mnemonic, password }) {
     conn,
     `document.querySelector(".identity-card + .primary").click()`,
   );
-  const homeReady = await waitForSelector(conn, ".home-placeholder", 30000);
+  const homeReady = await waitForSelector(conn, ".chats, .home-placeholder", 30000);
   return { homeReady: homeReady === true };
 }
 
@@ -317,7 +317,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   // Lock through the real Home button, then confirm the lock screen.
-  await evalValue(conn, `document.querySelector(".home-placeholder button.secondary").click()`);
+  await evalValue(conn, `document.querySelector(".chats .chats-head button:nth-of-type(2), .home-placeholder button.secondary").click()`);
   const lockedReady = await waitForSelector(conn, ".lock-screen", 30000);
   step("the lock screen renders", true, lockedReady, lockedReady === true);
   const lockedStatus = await status(conn);
@@ -444,11 +444,11 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   // Prove the normal password still opens the rebuilt vault.
-  await evalValue(conn, `document.querySelector(".home-placeholder button.secondary").click()`);
+  await evalValue(conn, `document.querySelector(".chats .chats-head button:nth-of-type(2), .home-placeholder button.secondary").click()`);
   const relockReady = await waitForSelector(conn, ".lock-screen", 30000);
   step("the rebuilt vault locks", true, relockReady, relockReady === true);
   const relogin = await submitLockPassword(conn, TEST_PASSWORD);
-  const homeAgain = await waitForSelector(conn, ".home-placeholder", 90000);
+  const homeAgain = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
   step(
     "the normal password unlocks the rebuilt vault",
     true,

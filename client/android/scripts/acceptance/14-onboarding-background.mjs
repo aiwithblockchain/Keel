@@ -398,6 +398,6 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
 
   await evalValue(conn, `document.querySelector(".identity-addr")?.closest(".content")
     ?.querySelector(".primary")?.click()`);
-  const homeReady = await waitForSelector(conn, ".home-placeholder", 30000);
+  const homeReady = await waitForSelector(conn, ".chats, .home-placeholder", 30000);
   step("the flow lands on Home", true, homeReady, homeReady === true);
 });

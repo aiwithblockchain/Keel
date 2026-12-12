@@ -122,7 +122,7 @@ async function statusReady(conn, timeoutMs = 30000) {
 
 /** Home → Settings root → Security & Privacy. */
 async function openSecurity(conn) {
-  const opened = await click(conn, ".home-placeholder button.ghost");
+  const opened = await click(conn, ".chats .chats-head button:nth-of-type(3), .home-placeholder button.ghost");
   if (!opened?.ok) return { ok: false, reason: "no settings button on Home" };
   const root = await waitForSelector(conn, ".settings-row", 30000);
   if (!root) return { ok: false, reason: "settings root did not render" };
@@ -223,7 +223,7 @@ async function submitDuressDisable(conn, current) {
 
 /** Lock from Home and submit one password attempt on the real lock screen. */
 async function lockAndSubmit(conn, password) {
-  const locked = await click(conn, ".home-placeholder button.secondary");
+  const locked = await click(conn, ".chats .chats-head button:nth-of-type(2), .home-placeholder button.secondary");
   const screen = await waitForSelector(conn, ".lock-screen", 30000);
   if (!locked?.ok || !screen) return { ok: false, reason: "lock screen" };
   const submitted = await evalValue(
@@ -254,7 +254,7 @@ async function backToHome(conn) {
   await click(conn, ".settings-head .icon-btn");
   await sleep(200);
   await click(conn, ".ghost.settings-back");
-  const home = await waitForSelector(conn, ".home-placeholder", 30000);
+  const home = await waitForSelector(conn, ".chats, .home-placeholder", 30000);
   return { ok: home === true };
 }
 
@@ -434,7 +434,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
       })()`,
       15000,
     );
-    const homeWithNew = await waitForSelector(conn, ".home-placeholder", 90000);
+    const homeWithNew = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
     timings.unlockNewPasswordMs = Date.now() - after;
     step(
       "the new password unlocks and Home is reachable",
@@ -472,7 +472,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     const restoreHome = await backToHome(conn);
     step("Settings returns to Home after the restore", true, restoreHome, restoreHome.ok);
     await lockAndSubmit(conn, TEST_PASSWORD);
-    const homeRestored = await waitForSelector(conn, ".home-placeholder", 90000);
+    const homeRestored = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
     step(
       "the fixed password unlocks again",
       true,

@@ -90,7 +90,7 @@ async function lockThenBackKeepsApp(dir, step, conn) {
   // Leave the app on Home so the original Home BACK scenario can run.
   const unlocked = await uiUnlock(conn);
   step("cleanup: unlock after lock-screen BACK", true, unlocked, unlocked?.ok === true);
-  await waitForSelector(conn, ".home-placeholder", 15000);
+  await waitForSelector(conn, ".chats, .home-placeholder", 15000);
 }
 
 await runScenario("06-recreate-back", async ({ dir, summary, step }) => {
