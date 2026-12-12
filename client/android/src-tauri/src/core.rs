@@ -171,9 +171,19 @@ fn set_private_file(path: &std::path::Path) {
     let _ = path;
 }
 
-/// Debug build default for `KEEL_MESSAGING_BASE_URL`; real devices reach it
-/// through `adb reverse`. Shared with the tests that pin the kernel rules.
-const DEBUG_MESSAGING_BASE_URL: &str = "http://127.0.0.1:8787";
+/// Default relay when `KEEL_MESSAGING_BASE_URL` is not injected at compile
+/// time: debug builds target staging, release builds production. Only the
+/// build's own literal is compiled in, so a debug binary never carries the
+/// production host (and vice versa).
+#[cfg(debug_assertions)]
+const DEFAULT_MESSAGING_BASE_URL: &str = "https://keel-dev-api.dessage.org";
+#[cfg(not(debug_assertions))]
+const DEFAULT_MESSAGING_BASE_URL: &str = "https://keel-api.dessage.org";
+
+#[cfg(test)]
+const STAGING_MESSAGING_BASE_URL: &str = "https://keel-dev-api.dessage.org";
+#[cfg(test)]
+const PROD_MESSAGING_BASE_URL: &str = "https://keel-api.dessage.org";
 
 /// Reason used when a failed unlock credential takes a previously unlocked
 /// session to locked. The contract's four reasons do not cover an auth
@@ -1635,26 +1645,18 @@ impl CoreInner {
         Ok(dir.join(MESSAGES_DB_FILE))
     }
 
-    /// Debug: compile-time `KEEL_MESSAGING_BASE_URL`, loopback by default
-    /// (real devices reach it through `adb reverse`). Release: compile-time
-    /// only, https required. Plain `http://` is accepted in debug builds only
-    /// and only for a loopback host, matching the kernel WS guard, so a
+    /// Compile-time `KEEL_MESSAGING_BASE_URL`; debug builds default to the
+    /// staging relay and release builds to production. Plain `http://` is
+    /// accepted in debug builds only and only for a loopback host (an
+    /// explicit `adb reverse` override), matching the kernel WS guard, so a
     /// misconfigured base cannot send credentials in the clear to a remote
-    /// host. A missing or invalid value fails closed with a code-only warning.
+    /// host. An invalid value fails closed with a code-only warning.
     fn messaging_base_url(&self) -> Result<String, CommandError> {
-        let mut configured = option_env!("KEEL_MESSAGING_BASE_URL").map(str::to_owned);
-        #[cfg(debug_assertions)]
-        {
-            configured = configured.or_else(|| Some(DEBUG_MESSAGING_BASE_URL.to_owned()));
-        }
-        let Some(url) = configured else {
-            log_warn("messaging base URL is not configured; messaging stays closed");
-            return Err(error::internal());
-        };
+        let url = option_env!("KEEL_MESSAGING_BASE_URL").unwrap_or(DEFAULT_MESSAGING_BASE_URL);
         // The kernel owns the URL rules (https/wss, debug loopback http, port
         // and userinfo checks); the shell only picks the value and fails
         // closed on rejection.
-        match http_base_url(&url, cfg!(debug_assertions)) {
+        match http_base_url(url, cfg!(debug_assertions)) {
             Ok(url) => Ok(url),
             Err(_) => {
                 log_warn("messaging base URL is invalid; messaging stays closed");
@@ -3433,26 +3435,48 @@ mod tests {
     }
 
     #[test]
-    fn the_debug_default_base_url_survives_kernel_validation() {
-        // Keep the literal built into `messaging_base_url` fetchable under the
-        // kernel's own rules; the host set itself is covered by kernel tests.
-        let url = http_base_url(DEBUG_MESSAGING_BASE_URL, true);
-        assert!(
-            url.is_ok(),
-            "debug default must pass kernel validation: {url:?}"
+    fn default_base_url_follows_the_build_profile() {
+        // Each profile compiles only its own literal; the two branch values
+        // stay pinned here so a swap or typo fails the test.
+        assert_eq!(
+            STAGING_MESSAGING_BASE_URL,
+            "https://keel-dev-api.dessage.org"
+        );
+        assert_eq!(PROD_MESSAGING_BASE_URL, "https://keel-api.dessage.org");
+        assert_eq!(
+            DEFAULT_MESSAGING_BASE_URL,
+            if cfg!(debug_assertions) {
+                STAGING_MESSAGING_BASE_URL
+            } else {
+                PROD_MESSAGING_BASE_URL
+            }
         );
     }
 
     #[test]
+    fn the_default_base_urls_are_https_relays() {
+        // Debug defaults to staging and release to production; both must pass
+        // the kernel's https-only rule regardless of build profile.
+        for url in [STAGING_MESSAGING_BASE_URL, PROD_MESSAGING_BASE_URL] {
+            let checked = http_base_url(url, true);
+            assert!(checked.is_ok(), "default must pass kernel validation: {checked:?}");
+            assert!(http_base_url(url, false).is_ok(), "{url} is https");
+        }
+    }
+
+    #[test]
     fn the_shell_opens_plain_http_only_in_debug() {
-        // messaging_base_url passes cfg!(debug_assertions) as the allowance.
+        // Only an explicit loopback override may use plaintext, and only in
+        // debug; messaging_base_url passes cfg!(debug_assertions) as the
+        // allowance.
+        const LOOPBACK: &str = "http://127.0.0.1:8787";
         assert_eq!(
-            http_base_url(DEBUG_MESSAGING_BASE_URL, cfg!(debug_assertions)).is_ok(),
+            http_base_url(LOOPBACK, cfg!(debug_assertions)).is_ok(),
             cfg!(debug_assertions)
         );
         // Release builds refuse the same plaintext base; this is the rule the
         // config flag above is meant to exercise.
-        assert!(http_base_url(DEBUG_MESSAGING_BASE_URL, false).is_err());
+        assert!(http_base_url(LOOPBACK, false).is_err());
     }
 
     #[test]

@@ -9,17 +9,19 @@
 
 ## 构建 profile（messaging 基址）
 
-生产与预发地址在编译期注入 Rust（`option_env!("KEEL_MESSAGING_BASE_URL")`）。Tauri 先编 Rust 再打包，gradle flavor 无法向 `option_env!` 提供值，因此由脚本设置环境变量后调用构建：
+生产与预发地址在编译期注入 Rust（`option_env!("KEEL_MESSAGING_BASE_URL")`）。Tauri 先编 Rust 再打包，gradle flavor 无法向 `option_env!` 提供值，因此由脚本设置环境变量后调用构建。默认口径：**debug 构建连 staging，release 构建连 prod**。
 
 | profile | 命令 | messaging 基址 | 用途 |
 | --- | --- | --- | --- |
-| debug | `bash scripts/build-android.sh --profile debug` | 不注入；Rust 回退 `http://127.0.0.1:8787` | 本地联调，真机先 `adb reverse tcp:8787 tcp:8787` |
+| debug | `bash scripts/build-android.sh --profile debug` | 默认 `https://keel-dev-api.dessage.org` | 调试构建，连预发 |
 | staging | `bash scripts/build-android.sh --profile staging` | `https://keel-dev-api.dessage.org` | 预发，release 构建 |
+| staging-debug | `bash scripts/build-android.sh --profile staging-debug` | `https://keel-dev-api.dessage.org` | 预发联调，debug 构建 |
 | release | `bash scripts/build-android.sh --profile release` | `https://keel-api.dessage.org` | 生产，release 构建 |
 
 - 其余参数原样透传给 `tauri android build`：`bash scripts/build-android.sh --profile release --target aarch64`。
-- staging/release 只接受 `https://` 基址：脚本先拒绝 `http://`，`src-tauri/build.rs` 在 release profile 下再断言一次。
-- 域名常量只在脚本里维护，Rust 不写死地址。
+- 显式覆盖：构建前设置 `KEEL_MESSAGING_BASE_URL`，脚本会优先采用并打印 `explicit override`。调试构建允许本地回环 `KEEL_MESSAGING_BASE_URL=http://127.0.0.1:8787 bash scripts/build-android.sh --profile debug`（端口须为数字，空/非数字端口直接拒绝），真机需先 `adb reverse tcp:8787 tcp:8787`；其余 profile 只接受 `https://`。
+- release 只接受 `https://`；debug 允许显式 `http://127.0.0.1:<数字端口>` 覆盖（其他形态由脚本与 `src-tauri/build.rs` 拒绝）。
+- 默认基址写在 `src-tauri/src/core.rs` 的单个 `DEFAULT_MESSAGING_BASE_URL`（按 `cfg(debug_assertions)` 选择：debug = 预发、release = 生产），供直接 `cargo`/Tauri 构建在未注入环境变量时回退；脚本 profile 与 core.rs 的默认值须保持一致。
 
 ## 媒体基础（S6 1a）
 
