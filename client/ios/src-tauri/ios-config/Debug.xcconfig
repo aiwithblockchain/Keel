@@ -1,5 +1,6 @@
-// Debug uses the kernel's loopback default explicitly. The value must be
-// non-empty: an empty assignment disappears from the resolved build settings,
-// which would leave the literal "$(KEEL_MESSAGING_BASE_URL)" in Info.plist and
-// the shell would fail closed. "//" starts a comment in xcconfig.
-KEEL_MESSAGING_BASE_URL = http:/$()/127.0.0.1:8787
+// Debug talks to staging by default. The value must be non-empty: an empty
+// assignment disappears from the resolved build settings, which would leave
+// the literal "$(KEEL_MESSAGING_BASE_URL)" in Info.plist and the shell would
+// fail closed. "//" starts a comment in xcconfig. Loopback is an explicit
+// local override only, never the default.
+KEEL_MESSAGING_BASE_URL = https:/$()/keel-dev-api.dessage.org

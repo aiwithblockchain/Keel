@@ -337,7 +337,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "case \"${CONFIGURATION:-}\" in\n  [Dd]ebug) ;;\n  *)\n    case \"${KEEL_MESSAGING_BASE_URL:-}\" in\n      https://*) ;;\n      *)\n        echo \"error: ${CONFIGURATION} build requires an https KEEL_MESSAGING_BASE_URL (see src-tauri/ios-config)\"\n        exit 1\n        ;;\n    esac\n    ;;\nesac\n";
+			shellScript = "case \"${KEEL_MESSAGING_BASE_URL:-}\" in\n  https://*) ;;\n  http://127.0.0.1:*|http://localhost:*)\n    case \"${CONFIGURATION:-}\" in\n      [Dd]ebug) ;;\n      *)\n        echo \"error: ${CONFIGURATION} build may only use loopback http in Debug; set an https base URL (see src-tauri/ios-config)\"\n        exit 1\n        ;;\n    esac\n    ;;\n  *)\n    echo \"error: ${CONFIGURATION} build requires an https KEEL_MESSAGING_BASE_URL or a Debug-only loopback http URL (see src-tauri/ios-config)\"\n    exit 1\n    ;;\nesac\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

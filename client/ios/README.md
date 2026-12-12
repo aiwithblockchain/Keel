@@ -37,9 +37,11 @@ xcrun simctl launch booted com.huaxia.keel
 
 也可以在已开机的模拟器上运行 `npm run tauri:ios:run`，构建、安装并启动 App；目标设备与 UI 测试共用同一套 UDID 解析（`KEEL_SIM_UDID` 优先，否则 `KEEL_SIM_DEVICE`，默认 `iPhone 18 Pro`），目标设备未开机时直接报错退出。`tauri ios run` 会按真机 SDK 构建并要求签名，本机不可用，脚本因此直接用 simctl 安装启动。
 
+debug 构建默认连预发（staging）服务（`Debug.xcconfig` → `https://keel-dev-api.dessage.org`）；连生产或本地回环都属于显式覆盖，见下文。
+
 ### 预发验收构建（staging）
 
-验收需要连预发服务时，在 debug 构建上再叠加一份 staging 配置：
+debug 构建默认已连预发服务。只有需要显式覆盖基址时，才在 debug 构建上再叠加一份 staging 配置：
 
 ```bash
 cd client/ios
@@ -47,7 +49,7 @@ CARGO_BUILD_JOBS=4 npm run tauri:ios:debug -- --config src-tauri/tauri.staging.c
 ```
 
 - `tauri:ios:debug` 本身已带 `--config src-tauri/tauri.debug.conf.json`（development 前端 + 构建闸门放行）；Tauri CLI 允许重复传 `--config`，按给出顺序合并，后给的 `tauri.staging.conf.json` 只把 `bundle.iOS.infoPlist` 覆盖为 `Info.staging.plist`，其余仍取 debug 配置。
-- `Info.staging.plist` 把 `KeelMessagingBaseURL` 固化为预发基址（当前为 `https://keel-dev-api.dessage.org`，以 `server/DEPLOYMENT.md` §9 为准，不要凭记忆手改或手打域名）。
+- `Info.staging.plist` 把 `KeelMessagingBaseURL` 固化为预发基址（当前为 `https://keel-dev-api.dessage.org`，以 `server/DEPLOYMENT.md` §9 为准，不要凭记忆手改或手打域名）；该变体仅用于显式覆盖，默认 debug 已是同一基址。
 - 构建会把具体 URL 展开写入生成工程 `src-tauri/gen/apple/keel-ios_iOS/Info.plist`，因此构建后必须还原并在证据里说明：
 
 ```bash
@@ -56,6 +58,24 @@ git status --short
 ```
 
 - 只传 `--config src-tauri/tauri.staging.conf.json` 而不经 `tauri:ios:debug`，会丢掉 debug 的 `beforeBuildCommand` 覆盖，生产前端会被构建闸门拒绝；不要这样跑。
+
+### 本地回环联调
+
+默认不连 loopback（`Debug.xcconfig` 指向 staging）。需要本机服务联调时显式覆盖：
+
+- 临时改 `src-tauri/ios-config/Debug.xcconfig` 的 `KEEL_MESSAGING_BASE_URL`（注意 `//` 在 xcconfig 里是注释，需写成 `http:/$()/127.0.0.1:8787`）；或
+- 在 Xcode 的 target Build Settings → User-Defined 增加 `KEEL_MESSAGING_BASE_URL = http://127.0.0.1:8787`；或直接给 xcodebuild 追加构建设置：
+
+```bash
+cd client/ios/src-tauri/gen/apple
+xcodebuild -project keel-ios.xcodeproj -scheme keel-ios_iOS -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' \
+  KEEL_MESSAGING_BASE_URL=http://127.0.0.1:8787 build
+```
+
+不要用环境变量前缀把它传给 `npm run tauri:ios:debug`——环境变量不会进入 Xcode build settings，不会生效。直连 xcodebuild 也不会执行前端构建，需先跑 `npm run build:dev` 产出 development 前端。
+
+pre-build 规则（`Assert Messaging Base URL`）只允许 `http://127.0.0.1:*` 与 `http://localhost:*`，且仅在 `CONFIGURATION=Debug` 时放行；远程明文 http 与其它非 https 地址一律构建失败。联调结束后把 `Debug.xcconfig` 改回 staging。
 
 ### 生产验收构建（production）
 
