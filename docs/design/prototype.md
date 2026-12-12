@@ -39,7 +39,7 @@
 | CH-10 | Media preview | 图片预览与发送 | CH-09 | Send → CH-02 发送中；Cancel → CH-02 | 预览 / 无选择；发送失败在 CH-02 |
 | CH-11 | Image viewer | 全屏查看图片 | CH-02 图片气泡 | 关闭 → CH-02 | 正常 / 图片不可用 |
 | ST-00 | Settings | 头像、昵称、会员等级 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
-| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（KL、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址显示 KL；Copy/QR 用完整 keel1 |
+| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（KL1…、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址显示大写 KL1；Copy/QR 用同一完整地址 |
 | ST-02 | Delete account | 密码、后果确认、范围选择 | ST-01 | 确认 → ST-03 | 默认只清本地；在线可选删服务端；离线只清本地；密码错误 |
 | ST-03 | Delete progress | 本地擦除进度；服务端任务后台继续 | ST-02 | 本地擦除完成 → OB-01 | 进行中；服务端状态不阻塞 |
 | ST-04 | Security & Privacy | 锁、生物识别、改密码、自毁、黑名单、系统权限入口 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
@@ -126,7 +126,7 @@ flowchart TD
 - 生物识别不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启；图案已移除（**2026-12-07 已确认**），设备不支持生物识别时只保留密码。
 - 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core。
 - Done 页只保留昵称与地址；不显示二维码。二维码在 Settings → Account 查看。
-- 地址展示前缀为 `KL`（品牌显示），二维码与复制仍使用完整 bech32m `keel1…` 地址；协议不变。
+- 地址展示为完整 `kl1…` 地址的大写形式 `KL1…`（品牌前缀与协议前缀均为 kl、连续等宽不分组），二维码与复制使用同一地址。
 - 导入分支不展示助记词抄写，直接进入密码。
 
 ### 4.2 添加联系人并发第一条消息
@@ -265,7 +265,7 @@ flowchart TD
 ```
 
 - Account 身份卡：头像 + 昵称并排；本期只显示头像与昵称，不提供修改入口；上传批次回归后再提供 Change photo / Add photo；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
-- 地址独立成块：KL 前缀 + Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
+- 地址独立成块：完整地址（界面大写 `KL1…`）+ Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
 - 默认头像用昵称首字素 + 地址确定性 8 色；无昵称用通用人形剪影；未设置不阻塞任何功能。
 - 修改头像 4 次点击 + 预览确认（上传批次：Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
 - 昵称与头像由中继明文存储（**2026-12-07 已确认**）：WS/HTTPS 传输加密，不做 E2E 与逐次签名；已接受联系人与消息请求方可见，联系人打开会话时拉取；账号页文案为 “Name and photo are shared with your contacts.”。

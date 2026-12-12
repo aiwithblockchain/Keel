@@ -12,7 +12,8 @@
 
 - 所有请求与响应 JSON；`Authorization: Bearer <access>`；`content-type: application/json`。
 - 二进制字段（pk、challenge、sig、id、信封）一律 base64url 无填充。
-- 地址一律为完整 bech32m 字符串（`keel1…`）。
+- 地址一律为完整 bech32m 字符串（`kl1…`，测试网 `klt1…`）：canonical 小写，输入接受全大写，界面统一大写展示（`KL1…`）。主网 64 字符、测试网 65 字符（2026-12-12 用户拍板：bech32m 不变，仅换 HRP；内核与服务端严格只收 `kl`/`klt`）。
+- 例外：`vectors/suite1-envelope.json` 的 `from`/`to` 为不透明占位，其 AAD 内嵌 ASCII，改字符串会破坏 `ct` 自洽，本批保持不动。
 - 时间戳为毫秒整数（UTC）。
 
 | 方法 | 路径 | 鉴权 | 请求 | 成功响应 |
