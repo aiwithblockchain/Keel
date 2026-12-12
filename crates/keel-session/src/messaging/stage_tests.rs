@@ -962,6 +962,184 @@ async fn expired_receipt_settles_failed_row() {
     );
 }
 
+/// CBOR `{t: 99}`: an inner message type this client does not know.
+const UNSUPPORTED_INNER: [u8; 5] = [0xA1, 0x61, 0x74, 0x18, 0x63];
+
+fn seal_unsupported_inbound(harness: &Harness, peer: &KeyPair, address: &str, id: [u8; 16]) -> Vec<u8> {
+    let own = own_address(harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let sealed = envelope::seal(
+        peer,
+        address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_777_000,
+        envelope::KIND_TEXT,
+        &UNSUPPORTED_INNER,
+    )
+    .expect("seal");
+    envelope::encode(&sealed)
+}
+
+#[tokio::test]
+async fn unsupported_inner_kind_maps_to_unknown() {
+    let harness = harness("unknown-inner", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0x5Au8; 16];
+    let bytes = seal_unsupported_inbound(&harness, &peer_key, &peer_address, id);
+
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 11)
+        .expect("apply")
+        .expect("inserted");
+    assert_eq!(applied.message_id, http::base64url_encode(&id));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(
+        listed.messages[0].kind,
+        MessageKind::Unknown { inner_kind: 99 }
+    );
+    // The row and its raw envelope are kept, but nothing is rendered or
+    // downloaded for a type this client cannot parse.
+    assert_eq!(listed.messages[0].text, None);
+    assert_eq!(listed.messages[0].attachments, None);
+    let media_rows: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media rows");
+    assert_eq!(media_rows, 0);
+    assert!(harness.mock.requests().is_empty(), "listing must not fetch");
+}
+
+#[tokio::test]
+async fn unknown_kind_row_lists_and_acks_like_text() {
+    let harness = harness("unknown-ack", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    let id = [0x5Bu8; 16];
+    let bytes = seal_unsupported_inbound(&harness, &peer_key, &peer_address, id);
+    harness
+        .service
+        .apply_inbound(&bytes, 12)
+        .expect("apply");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    let id_text = http::base64url_encode(&id);
+    harness.mock.push(
+        200,
+        json!({ "acked": [id_text] }).to_string().into_bytes(),
+    );
+    let acked = harness
+        .service
+        .message_ack(MessageAckRequest {
+            ids: vec![id_text.clone()],
+        })
+        .await
+        .expect("ack");
+    assert_eq!(acked.acked, vec![id_text.clone()]);
+    let requests = harness.mock.requests();
+    assert!(requests[2].url.ends_with("/v1/ack"));
+
+    // Delivery states are terminal: an inbound row is stored `delivered` and a
+    // later ledger answer cannot move it — exactly like an inbound text row.
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": id_text, "status": "expired"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    let applied = harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&id_text))
+        .await
+        .expect("receipts");
+    assert!(applied.is_empty(), "a delivered inbound row never downgrades");
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages[0].kind, MessageKind::Unknown { inner_kind: 99 });
+    assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
+}
+
+#[tokio::test]
+async fn unknown_kind_rows_produce_no_preview() {
+    let harness = harness("unknown-preview", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    let bytes = seal_unsupported_inbound(&harness, &peer_key, &peer_address, [0x5Cu8; 16]);
+    harness.service.apply_inbound(&bytes, 13).expect("apply");
+
+    // A first-contact request for the unknown kind carries no preview.
+    harness.mock.push(
+        200,
+        json!({ "requests": [{ "id": "req-1", "peer": peer_address, "receivedAt": 1 }] })
+            .to_string()
+            .into_bytes(),
+    );
+    let requests = harness.service.request_list().await.expect("requests");
+    assert_eq!(requests.requests.len(), 1);
+    assert!(requests.requests[0].preview.is_none());
+
+    // Accepted, the conversation row still has no preview text.
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert!(conversations[0].last_preview.is_none());
+}
+
+#[tokio::test]
+async fn message_send_rejects_unknown_kind() {
+    let harness = harness("send-unknown-kind", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let mut request = send_request(&peer_address, "client-unknown", "hello");
+    request.kind = MessageKind::Unknown { inner_kind: 99 };
+
+    let error = harness
+        .service
+        .message_send(request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        harness.mock.requests().len(),
+        2,
+        "login only: the send must not reach the network"
+    );
+}
+
 #[tokio::test]
 async fn inbound_messages_dedupe_increment_unread_and_advance_sync() {
     let harness = harness("inbound", false);

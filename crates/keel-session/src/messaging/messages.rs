@@ -172,6 +172,11 @@ impl MessagingService {
         request: MessageSendRequest,
     ) -> Result<MessageSendResponse, CommandError> {
         self.require_network()?;
+        // `Unknown` is an inbound-only value; a request may only carry the
+        // kinds this client can actually produce.
+        if !request.kind.is_sendable() {
+            return Err(invalid());
+        }
         if request.client_id.is_empty() || request.client_id.len() > MAX_CLIENT_ID_BYTES {
             return Err(invalid());
         }
@@ -205,7 +210,10 @@ impl MessagingService {
                     Vec::new(),
                 )
             }
-            _ => {
+            // `Unknown` was rejected by the `is_sendable` check above. The
+            // wildcard is required because the enum is `#[non_exhaustive]`; a
+            // future kind lands here and is refused rather than sent.
+            MessageKind::Media => {
                 if self.relation_of(&peer)? != Relation::Accepted {
                     return Err(invalid());
                 }
@@ -220,6 +228,7 @@ impl MessagingService {
                     media_ids,
                 )
             }
+            _ => return Err(invalid()),
         };
         let now = self.clock.now_ms();
         let id_bytes = keel_core::envelope::random_message_id().map_err(|_| internal_error())?;
@@ -435,7 +444,7 @@ impl MessagingService {
         let messages = stored
             .iter()
             .map(|row| {
-                let (text, attachments) = self.message_content(row);
+                let (kind, text, attachments) = self.message_content(row);
                 Ok(Message {
                     id: row.id.clone(),
                     address: row.peer.clone(),
@@ -445,11 +454,7 @@ impl MessagingService {
                         MessageDirection::Out
                     },
                     status: rows::parse_status(&row.status),
-                    kind: if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
-                        MessageKind::Media
-                    } else {
-                        MessageKind::Text
-                    },
+                    kind,
                     sent_at: row.sent_at,
                     server_seq: row.server_seq,
                     local_seq: Some(row.local_seq),
@@ -461,21 +466,44 @@ impl MessagingService {
         Ok(MessageListResponse { messages, has_more })
     }
 
-    /// Text body/caption and attachment metadata for one stored row.
+    /// Kind, text body/caption and attachment metadata for one stored row.
+    ///
+    /// The kind comes from the inner payload: the stored column holds the
+    /// *outer* envelope kind (1/2), so an inner type this client does not know
+    /// (`t: 99`) is only visible here. Unknown rows keep their envelope and row
+    /// but expose no content and never trigger a download.
     fn message_content(
         &self,
         row: &StoredMessage,
-    ) -> (Option<String>, Option<Vec<MessageAttachment>>) {
-        let Some(inner) = self.open_row_inner(row) else {
-            return (None, None);
-        };
-        match &*inner {
-            keel_core::envelope::InnerPayload::Text(text) => (Some(text.clone()), None),
-            keel_core::envelope::InnerPayload::Media(media) => {
-                let attachments = attachments_from_media(media);
-                (media.caption.clone(), Some(attachments))
+    ) -> (MessageKind, Option<String>, Option<Vec<MessageAttachment>>) {
+        let inner = self.open_row_inner(row);
+        let kind = match inner.as_deref() {
+            Some(keel_core::envelope::InnerPayload::Text(_)) => MessageKind::Text,
+            Some(keel_core::envelope::InnerPayload::Media(_)) => MessageKind::Media,
+            Some(keel_core::envelope::InnerPayload::Unsupported(inner_kind)) => {
+                MessageKind::Unknown {
+                    inner_kind: *inner_kind,
+                }
             }
-            _ => (None, None),
+            // An undecryptable row falls back to its stored outer kind.
+            _ => {
+                if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+                    MessageKind::Media
+                } else {
+                    MessageKind::Text
+                }
+            }
+        };
+        match inner.as_deref() {
+            Some(keel_core::envelope::InnerPayload::Text(text)) => {
+                (kind, Some(text.clone()), None)
+            }
+            Some(keel_core::envelope::InnerPayload::Media(media)) => (
+                kind,
+                media.caption.clone(),
+                Some(attachments_from_media(media)),
+            ),
+            _ => (kind, None, None),
         }
     }
 
