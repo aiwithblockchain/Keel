@@ -28,6 +28,8 @@
 
 实现：`apply_inbound` 返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor 只认内部枚举。
 
+注意：现有 `Internal` 错误码同时覆盖加密失败与 DB 失败，不能拿它直接判终态——必须在源头分类（`DbError::is_transient`），否则 SQLite Busy 之类会被误判成终态占位。
+
 ## 2. 占位模型
 
 可归属（from 合法）：
@@ -39,7 +41,7 @@
 不可归属（decode / id 失败、from 非法）：
 
 - 新表 `inbound_quarantine(id, server_seq, frame BLOB, reason, created_at)`
-- 不建会话行、不进 UI；日志记录 reason
+- 不建会话行、不进 UI；日志记录 reason；不参与游标与 `sync_pull`
 - 保留 7 天，登出时清空；设置页计数列为后续可选
 
 DTO：
@@ -90,7 +92,8 @@ UI：
 - keel-session（`supervisor.rs`、`messages.rs`、`db.rs` v5 + `DbError::is_transient`、`sync.rs` 视需要）1.5–2 天
 - contracts（可选 `undecodable` + TS）0.25 天
 - UI（系统行 + 文案 + 测试，先 Android 验收再同步 iOS）0.5 天
-- 合计 2.5–3 天含评审
+- 阶段 2（重复/控制帧游标持久化）约 0.5 天
+- 合计 3–3.5 天含评审
 
 ## 6. 主 PM 定案（2026-12-12）
 
