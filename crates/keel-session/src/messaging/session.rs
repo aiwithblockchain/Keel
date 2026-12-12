@@ -462,7 +462,7 @@ mod tests {
     const IAT: u64 = 1_700_000_000;
     const FAR_FUTURE: u64 = 4_000_000_000_000;
     /// Canonical address from the keel-core reference vectors.
-    const PEER_ADDRESS: &str = "keel1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqlf6v2z";
+    const PEER_ADDRESS: &str = "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
 
     struct Env;
 
@@ -568,7 +568,7 @@ mod tests {
 
     fn credentials_body(access: &str, refresh: &str) -> Vec<u8> {
         json!({
-            "address": "keel1me",
+            "address": "kl1me",
             "accessToken": access,
             "accessExpiresAt": FAR_FUTURE,
             "refreshToken": refresh,
@@ -604,7 +604,7 @@ mod tests {
             .await
             .expect("login");
         assert!(status.logged_in);
-        assert_eq!(status.address.as_deref(), Some("keel1me"));
+        assert_eq!(status.address.as_deref(), Some("kl1me"));
         assert_eq!(status.access_expires_at, Some(FAR_FUTURE));
         assert_eq!(status.refresh_expires_at, Some(FAR_FUTURE));
 

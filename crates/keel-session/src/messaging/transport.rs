@@ -568,14 +568,14 @@ mod tests {
             url: "https://example.test/v1/requests".into(),
             bearer: Some(Zeroizing::new("super-secret-token".to_owned())),
             body: None,
-            headers: vec![("X-Keel-To".into(), "keel1secret".into())],
+            headers: vec![("X-Keel-To".into(), "kl1secret".into())],
             content_type: None,
             class: RequestClass::Json,
             deadline: None,
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
-        assert!(!debug.contains("keel1secret"));
+        assert!(!debug.contains("kl1secret"));
         assert!(debug.contains("<redacted>"));
     }
 

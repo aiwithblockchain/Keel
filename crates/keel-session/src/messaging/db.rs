@@ -756,7 +756,7 @@ mod tests {
                      (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
                       plaintext_size, key_sealed, key_nonce, header, ciphertext_size, chunk_bytes, \
                       chunks, direction, created_at) \
-                     VALUES ('legacy', 'media-old', 'm1', 'keel1peer', 'att-1', 'media', 'image', \
+                     VALUES ('legacy', 'media-old', 'm1', 'kl1peer', 'att-1', 'media', 'image', \
                       'image/jpeg', 3, x'00', x'00', x'00', 43, 1048576, 1, 1, 1)",
                     [],
                 )
@@ -795,8 +795,8 @@ mod tests {
         let id = [0x42u8; envelope::MESSAGE_ID_BYTES];
         let envelope = envelope::seal(
             &sender,
-            "keel1sender",
-            "keel1recipient",
+            "kl1sender",
+            "kl1recipient",
             recipient.public_key(),
             id,
             1_700_000_000_000,
@@ -810,7 +810,7 @@ mod tests {
             connection.execute(
                 "INSERT INTO messages \
                  (id, direction, peer, kind, status, sent_at, created_at, local_seq, server_seq, envelope, unread) \
-                 VALUES (?1, 1, 'keel1sender', 1, 'received', 1, 1, 1, 7, ?2, 0)",
+                 VALUES (?1, 1, 'kl1sender', 1, 'received', 1, 1, 1, 7, ?2, 0)",
                 rusqlite::params![hex::encode(id), &bytes],
             )?;
             Ok(())

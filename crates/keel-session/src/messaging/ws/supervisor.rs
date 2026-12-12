@@ -1111,7 +1111,7 @@ mod tests {
 
     fn credentials(access: &str, refresh: &str) -> Vec<u8> {
         json!({
-            "address": "keel1me",
+            "address": "kl1me",
             "accessToken": access,
             "accessExpiresAt": FAR_FUTURE,
             "refreshToken": refresh,

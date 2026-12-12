@@ -1651,7 +1651,7 @@ mod tests {
                 confirm,
             })
             .expect("commit");
-        assert!(created.address.starts_with("keel1"));
+        assert!(created.address.starts_with("kl1"));
         assert_eq!(
             session.status().expect("status").state,
             VaultState::Unlocked
@@ -1795,7 +1795,7 @@ mod tests {
                 confirm,
             })
             .expect("retry commit");
-        assert!(created.address.starts_with("keel1"));
+        assert!(created.address.starts_with("kl1"));
     }
 
     #[cfg(unix)]
@@ -1839,7 +1839,7 @@ mod tests {
                 confirm: confirm(),
             })
             .expect("retry commit");
-        assert!(created.address.starts_with("keel1"));
+        assert!(created.address.starts_with("kl1"));
     }
 
     #[test]
@@ -2175,7 +2175,7 @@ mod tests {
         // The import's generation snapshot is taken after the lock completed,
         // so the (no-op) lock does not invalidate it.
         let created = import_words(&session, PASSWORD);
-        assert!(created.address.starts_with("keel1"));
+        assert!(created.address.starts_with("kl1"));
         assert_eq!(
             session.status().expect("status").state,
             VaultState::Unlocked
@@ -3586,7 +3586,7 @@ mod tests {
         // Uninitialized vault: local state, never a frame verdict.
         assert_eq!(
             session
-                .open_envelope_classified("keel1peer", &key, &bytes)
+                .open_envelope_classified("kl1peer", &key, &bytes)
                 .map(|_| ()),
             Err(OpenEnvelopeFailure::Transient)
         );
@@ -3595,7 +3595,7 @@ mod tests {
         // An unlocked vault decides this one on the bytes alone.
         assert_eq!(
             session
-                .open_envelope_classified("keel1peer", &key, &bytes)
+                .open_envelope_classified("kl1peer", &key, &bytes)
                 .map(|_| ()),
             Err(OpenEnvelopeFailure::Malformed)
         );
@@ -3604,7 +3604,7 @@ mod tests {
         let _ = session.lock();
         assert_eq!(
             session
-                .open_envelope_classified("keel1peer", &key, &bytes)
+                .open_envelope_classified("kl1peer", &key, &bytes)
                 .map(|_| ()),
             Err(OpenEnvelopeFailure::Transient)
         );
