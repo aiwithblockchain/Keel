@@ -18,8 +18,10 @@
     "DEV_MESSAGE_TTL_SECONDS": "604800",
     // 请求（消息请求）7 天过期，独立于消息 TTL（冻结稿 §3.5）。
     "DEV_REQUEST_TTL_SECONDS": "604800",
-    // S6 媒体：生产强制会员校验（只作用于上传；sign/ack 只做归属鉴权）。
-    "MEDIA_MEMBERSHIP_ENFORCED": "true"
+    // S6 媒体：会员强制校验（只作用于上传；sign/ack 只做归属鉴权）。
+    // 2026-12-12 用户决定：会员功能暂缓期间生产临时放开，媒体对所有用户可用；
+    // 会员/IAP 落地后再改回 "true"。上传已有账号级限流（30/min、300/day）。
+    "MEDIA_MEMBERSHIP_ENFORCED": "false"
   },
   "d1_databases": [
     {

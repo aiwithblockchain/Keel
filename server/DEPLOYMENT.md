@@ -334,6 +334,12 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 - `MEDIA_MEMBERSHIP_ENFORCED=true`（wrangler.jsonc 顶层已声明，部署前在
   `wrangler deploy --dry-run` 输出里复核）。
 
+> **2026-12-12 更新（用户决定）**：会员/IAP 暂缓，生产 `MEDIA_MEMBERSHIP_ENFORCED` 已改为
+> `false`——媒体对所有用户开放；会员落地后改回 `true` 并随下一次生产部署生效。上传侧已有
+> 账号级限流（`media_upload_sender` 30 次/分钟、`media_upload_sender_day` 300 次/天）。
+> 因此第 9 步「完整媒体链路探针需要会员」不再成立：用任一已完成请求验收的测试账号即可跑
+> 签名 GET/206/Range、过期 410、ack 后 404 全链路，无需手工 `INSERT INTO memberships`。
+
 执行顺序（S6 收口后、用户再次确认上线时间时执行）：
 
 1. 记录回滚点：`npx wrangler deployments list` 最新版本 id 与时间先落档（回滚用
@@ -343,16 +349,14 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
    multipart abort 7 天为 R2 默认规则，用 `npx wrangler r2 bucket lifecycle list keel-media`
    核对两条规则都在（缺 abort 时补 `--name abort-multipart-7d --abort-multipart-days 7`）。
 4. `npx wrangler secret put MEDIA_URL_SIGNING_KEY`（生产，32B base64url，值不打印）
-5. `npx wrangler deploy --dry-run`：核对绑定 `MEDIA → keel-media`、
-   `MEDIA_MEMBERSHIP_ENFORCED=true`、迁移目录与 cron。
+5. `npx wrangler deploy --dry-run`：核对绑定 `MEDIA → keel-media`、迁移目录与 cron，
+   以及 `MEDIA_MEMBERSHIP_ENFORCED`（按当前口径，见上方 2026-12-12 更新）。
 6. `npx wrangler d1 export keel --remote --output backup-$(date +%F).sql`
 7. `npx wrangler d1 migrations apply keel --remote`（0009 尚未在生产应用）
 8. `npx wrangler deploy` → 记录 version id 并回填本文头部状态
 9. 探针（生产）：`POST /v1/media` 无鉴权 401；`POST /v1/messages` kind=1 带 mediaIds 400；
-   WS 4408。**完整媒体链路探针需要会员**：生产 `MEDIA_MEMBERSHIP_ENFORCED=true`，而代码
-   里没有任何写 `memberships` 的入口——先对测试账号手工
-   `INSERT INTO memberships`（验收后删除），再跑签名 GET/206/Range、过期 410、ack 后 404；
-   若届时仍无会员口径，则把生产探针收窄为 401/400/4408 三项，完整链路留到有会员时补。
+   WS 4408。完整媒体链路（签名 GET/206/Range、过期 410、ack 后 404）用任一已完成请求验收的
+   测试账号执行——按 2026-12-12 更新不再需要会员记录。
 10. 生产回滚点已在第 1 步落档；回滚用 `npx wrangler rollback`（不加 `--env`）。
 
 契约复核结论（2026-12-12）：契约冻结稿 0 项待改；「取消无服务端路由」属预期——取消是
