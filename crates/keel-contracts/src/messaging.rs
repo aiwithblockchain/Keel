@@ -362,6 +362,11 @@ pub struct Message {
     /// headers or ciphertext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
+    /// True on an inbound row whose frame bytes failed terminally: the core
+    /// keeps a placeholder row so the stream advances, and the client renders
+    /// a system row instead of content. IPC only; absent everywhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undecodable: Option<bool>,
 }
 
 impl fmt::Debug for Message {
@@ -377,6 +382,7 @@ impl fmt::Debug for Message {
             .field("local_seq", &self.local_seq)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .field("undecodable", &self.undecodable)
             .finish()
     }
 }
@@ -762,6 +768,7 @@ mod tests {
             local_seq: Some(3),
             text: Some("secret text".to_string()),
             attachments: None,
+            undecodable: None,
         };
         let debug = format!("{message:?}");
         assert!(!debug.contains("secret text"));
@@ -1049,6 +1056,7 @@ mod tests {
             local_seq: Some(3),
             text: None,
             attachments: None,
+            undecodable: None,
         };
         let value = serde_json::to_value(&message).expect("serialize");
         assert_eq!(
@@ -1073,6 +1081,37 @@ mod tests {
         }))
         .expect("legacy message");
         assert_eq!(message.kind, MessageKind::Media);
+    }
+
+    #[test]
+    fn undecodable_is_absent_unless_true() {
+        let base = Message {
+            id: "m-1".into(),
+            address: "keel1peer".into(),
+            direction: MessageDirection::In,
+            status: MessageStatus::Delivered,
+            kind: MessageKind::Text,
+            sent_at: 1,
+            server_seq: Some(2),
+            local_seq: Some(3),
+            text: None,
+            attachments: None,
+            undecodable: None,
+        };
+        let plain = serde_json::to_value(&base).expect("serialize");
+        assert!(plain.get("undecodable").is_none(), "{plain}");
+        // Payloads from before the field existed keep deserializing.
+        let legacy: Message = serde_json::from_value(plain).expect("legacy");
+        assert_eq!(legacy.undecodable, None);
+
+        let placeholder = Message {
+            undecodable: Some(true),
+            ..base
+        };
+        let value = serde_json::to_value(&placeholder).expect("serialize");
+        assert_eq!(value["undecodable"], json!(true));
+        let decoded: Message = serde_json::from_value(value).expect("decode");
+        assert_eq!(decoded, placeholder);
     }
 
     #[test]

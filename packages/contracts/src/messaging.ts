@@ -163,6 +163,11 @@ export interface Message {
   text?: string;
   /** Ordered attachment metadata for media messages; no keys or ciphertext. */
   attachments?: MessageAttachment[];
+  /**
+   * Core sets this on inbound placeholder rows whose frame could not be
+   * decoded; the UI renders a system row and never exposes content.
+   */
+  undecodable?: boolean;
 }
 
 export interface MessageListResponse {

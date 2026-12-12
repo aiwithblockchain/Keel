@@ -460,6 +460,7 @@ impl MessagingService {
                     local_seq: Some(row.local_seq),
                     text,
                     attachments,
+                    undecodable: None,
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
