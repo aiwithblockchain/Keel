@@ -361,3 +361,15 @@ UI→core 的 `media_cancel`，服务端半成品由 abort + TTL/cron 清理，�
 已接受风险（2026-12-12，主 PM 拍板）：`POST /v1/media/ack` 与 `GET /m/*` 不加限流。
 ack 仅 owner/recipient 可操作、单次 ≤200 id 且幂等；`/m/*` 以签名 URL 为唯一门槛
 （HMAC + 1h 有效期 + 常量时间比较），IP 桶与 ack 桶暂不加，后续如出现滥用再评估。
+
+已接受风险（2026-12-12，用户批准）：`observability.enabled=true` 时 Workers Logs 会记录
+`/m/*` 的完整 URL（含 `exp/kid/sig`），与契约 v3 §2.11.4「路径/query 从 logs 排除或只记
+哈希」不一致；Workers Logs 不支持字段级脱敏。接受理由：签名仅 1h 有效、日志仅账号内可见、
+保留期短；不为此牺牲生产 observability。架构师将在契约侧备注该例外。**重评条件**：出现签名
+URL 滥用、日志访问范围扩大或日志外泄事件时，立即评估关闭/收窄 observability 或改造下载
+鉴权形态。staging 命名环境未继承 observability，当前不涉及。
+
+评审 nit 记录不修（2026-12-12，b53dee0 复审）：`/m/*` 错误出口不带 referrer-policy/
+nosniff（契约文本只约束对象响应）；ack 的 SELECT 与 DELETE 之间存在毫秒级过期窗；Range
+`5-2`/`size-`/`-0` 三个边角未覆盖；缺 key 的 500 用例建议加同路径 200 自检防假绿。
+以上均为记录项，后续如逐字合规或补充测试时再处理。
