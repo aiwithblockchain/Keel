@@ -135,6 +135,40 @@ p {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.settings-address {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-address-head {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-address-head .secondary {
+  width: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+.settings-address-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  /* The address is meant to be selected and checked by hand. */
+  user-select: text;
+  -webkit-user-select: text;
+  word-break: break-all;
+}
+
+.settings-address-group {
+  white-space: nowrap;
+}
+
 .brand-mark {
   width: 26px;
   height: 26px;

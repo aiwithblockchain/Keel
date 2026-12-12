@@ -283,6 +283,12 @@ export interface Strings {
 
   settings: {
     title: string;
+    address: {
+      title: string;
+      copy: string;
+      copied: string;
+      copyFailed: string;
+    };
     security: string;
     securityLede: string;
     biometrics: string;
@@ -623,6 +629,12 @@ const en: Strings = {
   },
   settings: {
     title: "Settings",
+    address: {
+      title: "My address",
+      copy: "Copy",
+      copied: "Copied",
+      copyFailed: "Couldn't copy. Select the text manually.",
+    },
     security: "Security & Privacy",
     securityLede: "Local lock, biometrics and password.",
     biometrics: "Biometrics",
@@ -963,6 +975,12 @@ const zhHans: Strings = {
   },
   settings: {
     title: "设置",
+    address: {
+      title: "我的地址",
+      copy: "复制",
+      copied: "已复制",
+      copyFailed: "复制失败，请手动选择文本。",
+    },
     security: "安全与隐私",
     securityLede: "本地锁定、生物识别与密码。",
     biometrics: "生物识别",

@@ -20,6 +20,7 @@ import {
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
+import { copyAddressText, groupAddress } from "./settingsAddress.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
   validateDuressEnable,
@@ -74,6 +75,11 @@ export function SettingsScreen({
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [loggedIn, setLoggedIn] = useState(false);
+  const [address, setAddress] = useState("");
+  const [addressNotice, setAddressNotice] = useState<{
+    text: string;
+    seq: number;
+  } | null>(null);
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
     confirmingLogoutRef.current = confirmingLogout;
@@ -81,7 +87,8 @@ export function SettingsScreen({
   const permissionReading = useRef(false);
 
   // The logout row exists only while a session is active. Keep it in step with
-  // token expiry/logout events while this page stays open.
+  // token expiry/logout events while this page stays open. The same session
+  // carries the account address shown in the "my address" block.
   useEffect(() => {
     let alive = true;
     void core
@@ -89,21 +96,48 @@ export function SettingsScreen({
       .then((session) => {
         if (alive) {
           setLoggedIn(session.loggedIn);
+          setAddress(session.loggedIn ? (session.address ?? "") : "");
         }
       })
       .catch(() => {
         if (alive) {
           setLoggedIn(false);
+          setAddress("");
         }
       });
     const stop = core.subscribeUiEvent("session-updated", (payload) => {
       setLoggedIn(payload.loggedIn);
+      if (!payload.loggedIn) {
+        setAddress("");
+        return;
+      }
+      // `session-updated` carries no address; refetch it after a new login.
+      void core
+        .sessionStatus()
+        .then((session) => {
+          if (alive) {
+            setAddress(session.address ?? "");
+          }
+        })
+        .catch(() => {
+          if (alive) {
+            setAddress("");
+          }
+        });
     });
     return () => {
       alive = false;
       stop();
     };
   }, [core]);
+
+  useEffect(() => {
+    if (!addressNotice) {
+      return;
+    }
+    const timer = setTimeout(() => setAddressNotice(null), 2400);
+    return () => clearTimeout(timer);
+  }, [addressNotice]);
 
   // Reading status never prompts; only an explicit row tap does.
   const refreshPermissions = useCallback(async () => {
@@ -239,6 +273,23 @@ export function SettingsScreen({
     setDuressPassword("");
     setDuressConfirm("");
     setError("");
+  }
+
+  async function copyMyAddress() {
+    if (!address) {
+      return;
+    }
+    const outcome = await copyAddressText(address);
+    const text =
+      outcome === "copied"
+        ? t.settings.address.copied
+        : t.settings.address.copyFailed;
+    // A fresh object on every click restarts the dismiss timer even when the
+    // text is unchanged (a second failed copy within 2.4 s).
+    setAddressNotice((previous) => ({
+      text,
+      seq: (previous?.seq ?? 0) + 1,
+    }));
   }
 
   function openPassword() {
@@ -498,6 +549,38 @@ export function SettingsScreen({
 
         {page === "root" ? (
           <>
+            {loggedIn && address ? (
+              <section
+                className="settings-address"
+                aria-label={t.settings.address.title}
+              >
+                <div className="settings-row settings-address-head">
+                  <span>{t.settings.address.title}</span>
+                  <button
+                    className="secondary"
+                    type="button"
+                    onClick={() => void copyMyAddress()}
+                  >
+                    {t.settings.address.copy}
+                  </button>
+                </div>
+                <p className="settings-address-value mono">
+                  {groupAddress(address).map((group, index) => (
+                    <span
+                      className="settings-address-group"
+                      key={`${index}-${group}`}
+                    >
+                      {group}
+                    </span>
+                  ))}
+                </p>
+                {addressNotice ? (
+                  <p className="hint" role="status" aria-live="polite">
+                    {addressNotice.text}
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
             <button
               className="settings-row"
               type="button"
