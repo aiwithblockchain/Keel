@@ -311,6 +311,7 @@ interface PlatformAdapter {
 - 签名输入：`UTF-8("keel/media/v1") || 0x00 || key_bytes || 0x00 || exp_ascii`；`sig` base64url 无填充。
 - `/m/*` 响应头：`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Type: application/octet-stream`；不开 CORS。
 - `/m/*` 与 `/v1/media/{key}/sign` 的路径、query、请求体从 logs/analytics/error reporting 排除，或只记哈希；不得记录 key 明文、完整 URL、query 或 `sig`。
+- **例外（2026-12-12，用户书面接受）**：Workers Logs 在 `observability.enabled=true` 时会记录含 `exp`/`kid`/`sig` 的完整 `/m/*` URL，Cloudflare 不支持字段级脱敏，与上一条冲突。经用户拍板按例外处理：接受该记录——`sig` 仅 1 小时有效、日志仅账号内可见、保留期短，因此不关闭 observability 以保留排障能力；出现签名滥用或日志外泄时重评（关闭 observability、改为 Header 签名或自建日志过滤）。
 
 ### 2.12 导入短语校验（v3 内追加，2026-12-07 已定）
 

@@ -815,6 +815,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 密钥轮换：双密钥重叠 ≥1 小时 + 时钟偏差容忍；验签常量时间比较；未知/过期 `kid` 拒绝。
 - `/m/{key}?exp=&kid=&sig=` 响应头：`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Content-Type: application/octet-stream`；不开 CORS。
 - `/m/*` 与 `POST /v1/media/{key}/sign` 的路径、query、请求体均从 Workers/zone 日志、分析、错误上报中排除，或只记录哈希；不得记录 key 明文、完整 URL、query 或 `sig`。
+- **例外（2026-12-12，用户书面接受）**：Workers Logs 在 `observability.enabled=true` 时会记录含 `exp`/`kid`/`sig` 的完整 `/m/*` URL，Cloudflare 不支持字段级脱敏。经用户拍板接受该记录（`sig` 仅 1 小时有效、日志仅账号内可见、保留期短），不关闭 observability；出现签名滥用或日志外泄时重评。
 - 过期/签名错误返回通用拒绝，不泄露 key 是否存在；1 小时后重新签名。
 
 ## 3. 客户端工程参数
