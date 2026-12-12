@@ -69,6 +69,7 @@ import {
 import { enforceRateLimit } from "./ratelimit";
 import { deliverMailboxEvent } from "./push";
 import { requireMediaMembership } from "./media";
+import { sha256Hex } from "./tokens";
 import {
   evaluateSendGate,
   requestExpiresAt,
@@ -260,6 +261,8 @@ export interface MessageInsert {
   kind: number;
   size: number;
   envelope: Uint8Array;
+  /** 外层信封原始字节 sha256（小写 hex）；缺省时落 NULL（仅测试直调可能省略）。 */
+  envelopeSha256?: string;
   /** 未建立已接受关系时走请求路径，批内额外守卫冷却与请求唯一性。 */
   requestPath: boolean;
   now: number;
@@ -330,8 +333,8 @@ export function messageInsertStatement(
 
   return env.DB.prepare(
     `INSERT INTO messages
-       (sender, id, recipient, server_seq, received_at, expire_at, kind, size, envelope)
-     SELECT ?, ?, ?, c.next_seq, ?, ?, ?, ?, ?
+       (sender, id, recipient, server_seq, received_at, expire_at, kind, size, envelope, envelope_sha256)
+     SELECT ?, ?, ?, c.next_seq, ?, ?, ?, ?, ?, ?
        FROM seq_counters c
       WHERE c.address = ? AND c.next_seq <= ?
         AND ${conditions.join(" AND ")}
@@ -345,6 +348,7 @@ export function messageInsertStatement(
     input.kind,
     input.size,
     input.envelope,
+    input.envelopeSha256 ?? null,
     input.recipient,
     MAX_SERVER_SEQ,
     ...guards,
@@ -777,6 +781,7 @@ export async function handleSendMessage(
   const receivedAt = now;
   const expireAtMs = receivedAt + messageTtlSeconds(env) * 1000;
   const envelopeBytes = base64UrlDecode(envelopeB64);
+  const envelopeSha256 = await sha256Hex(envelopeBytes);
 
   const statements: D1PreparedStatement[] = [
     // id 复用（旧消息已过期/已删）：清掉旧账本行，避免新消息继承 expired/delivered。
@@ -805,6 +810,7 @@ export async function handleSendMessage(
       kind: header.kind,
       size: header.envelopeBytes,
       envelope: envelopeBytes,
+      envelopeSha256,
       requestPath,
       now,
     }),

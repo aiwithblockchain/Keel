@@ -112,6 +112,16 @@ export const MEDIA_UPLOAD_DAILY_RATE_LIMIT = 300;
 /** 签名（下载 URL）限流：60 次/分钟（初始值）。 */
 export const MEDIA_SIGN_RATE_LIMIT = 60;
 
+/** 举报限流：每举报人 10 次/分钟、50 次/天（`csam` 不受日限）。 */
+export const REPORT_RATE_LIMIT = 10;
+export const REPORT_DAILY_RATE_LIMIT = 50;
+
+/** 举报可选明文：解码后上限 16 KiB（base64url 编码后约 21.9 KiB）。 */
+export const REPORT_PLAINTEXT_MAX_BYTES = 16 * 1024;
+
+/** 举报请求体上限：万不得已的客户端信封（≤64 KiB 原始）+ 明文 base64url，留足余量。 */
+export const REPORT_JSON_BODY_LIMIT_BYTES = 160 * 1024;
+
 /** 下载 URL 有效期：1 小时。 */
 export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;
 
