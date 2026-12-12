@@ -2,16 +2,21 @@
 //!
 //! The committed `Info.ios.plist` carries `KeelMessagingBaseURL` as the
 //! `$(KEEL_MESSAGING_BASE_URL)` placeholder; Xcode expands it from the
-//! `.xcconfig` selected by the build configuration, and the shell reads the
-//! value back from the app bundle. Debug builds fall back to the simulator's
-//! host loopback; release builds fail closed without an https value.
+//! `.xcconfig` selected by the build configuration (Debug defaults to staging,
+//! `https://keel-dev-api.dessage.org`; release uses production), and the shell
+//! reads the value back from the app bundle. When the bundle is not stamped,
+//! Debug falls back to the simulator's host loopback; release builds fail
+//! closed without an https value. Remote plaintext http is rejected by the
+//! pre-build rule.
 
 use keel_contracts::error::CommandError;
 use keel_session::messaging::http_base_url;
 
-/// Debug-build default for `KeelMessagingBaseURL`. The iOS simulator shares
-/// the host loopback, so `wrangler dev` on the default port is reachable
-/// without any forwarding.
+/// Fallback for `KeelMessagingBaseURL` when the bundle is not stamped (host and
+/// simulator checks), and the explicit local-loopback override for debugging.
+/// It is not the Debug default: Debug builds take the staging https URL from
+/// `Debug.xcconfig`. The iOS simulator shares the host loopback, so `wrangler
+/// dev` on the default port is reachable without any forwarding.
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub(crate) const DEBUG_MESSAGING_BASE_URL: &str = "http://127.0.0.1:8787";
 
