@@ -261,7 +261,7 @@ interface Message {
   address: string;
   direction: "in" | "out";
   status: MessageStatus;
-  kind?: "text" | "media";       // core 总是发送；TS 类型暂为可选，缺省按 text 解码
+  kind?: "text" | "media" | { kind: "unknown"; innerKind: number };   // core 总是发送；TS 类型暂为可选，缺省按 text 解码
   sentAt: number;
   serverSeq?: number;
   localSeq?: number;
@@ -300,6 +300,8 @@ interface MessageAttachment {
 - 入站门禁不变：只有 `relation == accepted` 才返回入站媒体；未接受请求里不可能有媒体（服务端拒绝）。
 - 消息 ack 与媒体 ack 分离：消息行持久化后按既有规则 `message_ack`；每个媒体对象在下载并持久化明文后单独 `media_ack`。未下载的媒体随 7 天 TTL 过期，不可恢复。
 - `ConversationSummary.lastMessageStatus` 对媒体消息同样取最新一条的状态；caption 可参与 `lastPreview` 的本地摘要（与文字同一隐私规则），但会话列表 UI 仍不渲染内容；请求页 `MessageRequest.preview` 不变（媒体不能成为首条请求）。
+
+**未知内层类型（S6.5，2026-12-12）**：core 只对入站行产生 `{kind:"unknown", innerKind:N}`，N 为内层 `t` 原值（u64，JSON number）；未知行不解密内容、不触发下载，ack/过期语义与文字一致；`message_send` 输入拒绝该值；升级后同一行按新解析逻辑重新展示，无需重新下载。`CONTRACT_VERSION` 仍为 4（新增值属前向兼容）。
 
 #### 6.2.3 `POST /v1/messages` 的媒体外层
 
