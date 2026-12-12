@@ -51,6 +51,7 @@
 - 两处既有 UI 差异（大小/格式无专属文案；上传无取消入口、下载离页不取消）已定为后续小批 backlog，不进本批、不阻塞验收。
 - 转码核验证据局限：q80 无法从产物直接读取，只能以代码常量 + 体积/目视佐证，验收报告须标注。
 - Android 模拟器验收：item 3（全屏查看）功能 PASS；preview 变体机制本批未实现、不适用；`.viewer-notice` 失败路径未覆盖（入站图均已本地化且设备受限），记为未覆盖。
+- 用户已跑 Android 壳 `cargo test -j 4 --manifest-path client/android/src-tauri/Cargo.toml -- --test-threads=4`：57/57 通过（30.84 s，2026-12-12）；workspace 256/256 早前已由用户跑过。
 - 测试归属：`cargo test`（workspace 与 Android 壳）及 `cd server && npm test` 由用户运行；`npm test -w @keel/ui` 秒级自跑。
 
 ## 3. 验收矩阵（S6 出口）
