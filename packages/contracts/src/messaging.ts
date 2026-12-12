@@ -7,7 +7,18 @@ export type MessageDirection = "in" | "out";
 
 export type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
-export type MessageKind = "text" | "media";
+/**
+ * Message kind. `"text"` and `"media"` are this client's known kinds; a newer
+ * client's inner kind arrives as `{ kind: "unknown", innerKind: N }` so an
+ * older client can render an "update the app" row instead of an empty bubble.
+ * Only inbound rows carry the unknown form; `message_send` inputs never do.
+ */
+export type MessageKind = "text" | "media" | { kind: "unknown"; innerKind: number };
+
+/** Narrows to a kind this client can render content for. */
+export function isKnownMessageKind(kind: MessageKind): kind is "text" | "media" {
+  return kind === "text" || kind === "media";
+}
 
 /**
  * One media attachment. The same shape is used by `message_send` (references

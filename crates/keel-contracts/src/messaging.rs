@@ -44,9 +44,36 @@ pub enum MessageStatus {
     Failed,
 }
 
+impl MessageKind {
+    /// Kinds this client may put into a request; `Unknown` exists only on
+    /// inbound message DTOs and must never be sent.
+    pub const fn is_sendable(self) -> bool {
+        matches!(self, Self::Text | Self::Media)
+    }
+}
+
+/// Rejects `Unknown` at the `message_send` input boundary. The command table
+/// is unchanged; only the payload vocabulary narrows.
+fn deserialize_sendable_kind<'de, D>(deserializer: D) -> Result<MessageKind, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kind = MessageKind::deserialize(deserializer)?;
+    if !kind.is_sendable() {
+        return Err(serde::de::Error::custom(
+            "message_send accepts only the text and media kinds",
+        ));
+    }
+    Ok(kind)
+}
+
 /// Message kind accepted by `message_send` in this phase.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// The wire form for known kinds is a bare string, `"text"` / `"media"`. An
+/// inner kind this client does not know travels as
+/// `{ "kind": "unknown", "innerKind": N }`, so an older client can render an
+/// "update the app" row instead of an empty bubble.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MessageKind {
     #[default]
@@ -54,6 +81,68 @@ pub enum MessageKind {
     /// Outer envelope `kind=2`; image/voice is only visible in the encrypted
     /// inner payload.
     Media,
+    /// An inner kind this client cannot render. Produced only for inbound
+    /// rows; never accepted as a `message_send` input.
+    Unknown { inner_kind: u64 },
+}
+
+impl Serialize for MessageKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match *self {
+            Self::Text => serializer.serialize_str("text"),
+            Self::Media => serializer.serialize_str("media"),
+            Self::Unknown { inner_kind } => {
+                use serde::ser::SerializeStruct;
+                let mut state = serializer.serialize_struct("MessageKind", 2)?;
+                state.serialize_field("kind", "unknown")?;
+                state.serialize_field("innerKind", &inner_kind)?;
+                state.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MessageKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Known(String),
+            Unknown(UnknownRepr),
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct UnknownRepr {
+            kind: String,
+            inner_kind: u64,
+        }
+
+        match Repr::deserialize(deserializer)? {
+            Repr::Known(name) => match name.as_str() {
+                "text" => Ok(Self::Text),
+                "media" => Ok(Self::Media),
+                other => Err(serde::de::Error::unknown_variant(other, &["text", "media"])),
+            },
+            Repr::Unknown(repr) => {
+                if repr.kind != "unknown" {
+                    return Err(serde::de::Error::unknown_variant(
+                        &repr.kind,
+                        &["text", "media", "unknown"],
+                    ));
+                }
+                Ok(Self::Unknown {
+                    inner_kind: repr.inner_kind,
+                })
+            }
+        }
+    }
 }
 
 /// Server-authoritative delivery state for outgoing messages.
@@ -172,6 +261,7 @@ pub struct MessageSendRequest {
     pub to: String,
     pub client_id: String,
     #[zeroize(skip)]
+    #[serde(deserialize_with = "deserialize_sendable_kind")]
     pub kind: MessageKind,
     /// Text body for `kind:"text"` (required, 1..=MAX_TEXT_BYTES); caption for
     /// `kind:"media"` (optional, same byte cap).
@@ -901,5 +991,131 @@ mod tests {
             DeliveryStatus::Expired.to_message_status(),
             MessageStatus::Expired
         );
+    }
+
+    #[test]
+    fn message_kind_round_trips_known_strings() {
+        for (kind, name) in [(MessageKind::Text, "text"), (MessageKind::Media, "media")] {
+            assert_eq!(serde_json::to_value(kind).expect("serialize"), json!(name));
+            assert_eq!(
+                serde_json::from_value::<MessageKind>(json!(name)).expect("deserialize"),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn message_kind_round_trips_unknown_object() {
+        let kind = MessageKind::Unknown { inner_kind: 99 };
+        assert_eq!(
+            serde_json::to_value(kind).expect("serialize"),
+            json!({ "kind": "unknown", "innerKind": 99 })
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageKind>(json!({
+                "kind": "unknown",
+                "innerKind": 99
+            }))
+            .expect("deserialize"),
+            kind
+        );
+    }
+
+    #[test]
+    fn message_kind_untagged_boundary() {
+        // `inner_kind` mirrors the core's `Unsupported(u64)`. JSON numbers are
+        // exact up to 2^53-1; both ends must round-trip without truncation.
+        for inner_kind in [0u64, (1u64 << 53) - 1] {
+            let kind = MessageKind::Unknown { inner_kind };
+            let value = serde_json::to_value(kind).expect("serialize");
+            assert_eq!(value, json!({ "kind": "unknown", "innerKind": inner_kind }));
+            assert_eq!(
+                serde_json::from_value::<MessageKind>(value).expect("deserialize"),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn message_kind_round_trips_inside_message_dto() {
+        let message = Message {
+            id: "m-unknown".into(),
+            address: "keel1peer".into(),
+            direction: MessageDirection::In,
+            status: MessageStatus::Delivered,
+            kind: MessageKind::Unknown { inner_kind: 99 },
+            sent_at: 1,
+            server_seq: Some(7),
+            local_seq: Some(3),
+            text: None,
+            attachments: None,
+        };
+        let value = serde_json::to_value(&message).expect("serialize");
+        assert_eq!(
+            value["kind"],
+            json!({ "kind": "unknown", "innerKind": 99 })
+        );
+        let decoded: Message = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(decoded, message);
+    }
+
+    #[test]
+    fn message_kind_accepts_legacy_json() {
+        // Before S6.5 every DTO carried the kind as a bare string; old
+        // persisted/serialized payloads must keep deserializing.
+        let message: Message = serde_json::from_value(json!({
+            "id": "m-1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "kind": "media",
+            "sentAt": 1,
+        }))
+        .expect("legacy message");
+        assert_eq!(message.kind, MessageKind::Media);
+    }
+
+    #[test]
+    fn message_kind_rejects_malformed_unknown() {
+        for value in [
+            // Missing innerKind.
+            json!({ "kind": "unknown" }),
+            // innerKind of the wrong type.
+            json!({ "kind": "unknown", "innerKind": "99" }),
+            // Unknown-shaped object with a known discriminator.
+            json!({ "kind": "media", "innerKind": 1 }),
+            // Neither a known string nor an unknown object.
+            json!(42),
+        ] {
+            assert!(
+                serde_json::from_value::<MessageKind>(value.clone()).is_err(),
+                "{value} must not deserialize"
+            );
+        }
+    }
+
+    #[test]
+    fn message_send_request_rejects_unknown_kind() {
+        // `Unknown` is an inbound-only value: the send input must refuse it.
+        let request = json!({
+            "to": "keel1peer",
+            "clientId": "c1",
+            "kind": { "kind": "unknown", "innerKind": 99 },
+            "text": "hello",
+        });
+        assert!(serde_json::from_value::<MessageSendRequest>(request).is_err());
+
+        for kind in [json!("text"), json!("media")] {
+            let request = json!({
+                "to": "keel1peer",
+                "clientId": "c1",
+                "kind": kind,
+                "text": "hello",
+            });
+            assert!(
+                serde_json::from_value::<MessageSendRequest>(request).is_ok(),
+                "{kind} must stay sendable"
+            );
+        }
     }
 }
