@@ -3231,71 +3231,229 @@ async fn ack_requires_persistence_and_keeps_the_local_copy() {
     );
 }
 
-#[tokio::test]
-async fn logout_keeps_undownloaded_media_and_drops_persisted_copies() {
-    let harness = harness("media-logout", true);
-    login(&harness).await;
-    let (downloaded_envelope, ciphertext) = inbound_media_object(&harness);
-    let (kept_envelope, kept_ciphertext) = inbound_media_object_for(&harness, "media-keep", 0x78);
-    harness
-        .service
-        .apply_inbound(&downloaded_envelope, 5)
-        .expect("inbound");
-    harness
-        .service
-        .apply_inbound(&kept_envelope, 6)
-        .expect("inbound");
-    serve_inbound_download(&harness, ciphertext);
-    harness
-        .service
-        .media_download(inbound_download_request("task-l"))
-        .await
-        .expect("download");
+fn downloaded_handle(response: &keel_contracts::media::MediaDownloadResponse) -> &str {
+    let keel_contracts::media::MediaPayload::Handle { handle } = &response.payload else {
+        panic!("expected a handle");
+    };
+    handle
+}
 
-    harness.service.session_logout().expect("logout");
-    let (persisted, kept): (i64, i64) = harness
+fn media_download_for(task_id: &str, media_id: &str) -> MediaDownloadRequest {
+    MediaDownloadRequest {
+        task_id: task_id.into(),
+        media_id: media_id.into(),
+    }
+}
+
+fn media_row(harness: &Harness, media_id: &str) -> (Option<Vec<u8>>, Option<i64>) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext, acked_at FROM media_objects WHERE media_id = ?1",
+                [media_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("media row")
+}
+
+fn stored_counts(harness: &Harness) -> (i64, i64) {
+    harness
         .service
         .db()
         .with_connection(|connection| {
             Ok((
-                connection.query_row(
-                    "SELECT count(*) FROM media_objects WHERE media_id = 'media-in'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                connection.query_row(
-                    "SELECT count(*) FROM media_objects WHERE media_id = 'media-keep'",
-                    [],
-                    |row| row.get(0),
-                )?,
+                connection.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?,
+                connection.query_row("SELECT count(*) FROM relations", [], |row| row.get(0))?,
             ))
         })
-        .expect("count");
-    assert_eq!(persisted, 0, "persisted copies go with the session");
-    assert_eq!(kept, 1, "undownloaded metadata rows stay");
+        .expect("counts")
+}
 
-    let error = harness
-        .service
-        .media_download(inbound_download_request("task-m"))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
+fn kernel_temp_dir(harness: &Harness) -> PathBuf {
+    harness._dir.path().join("media-tmp").join("kernel")
+}
 
-    // Logging back in still allows the undownloaded object to be fetched.
+#[tokio::test]
+async fn logout_keeps_media_rows_and_only_clears_session() {
+    let harness = harness("media-logout", true);
     login(&harness).await;
-    serve_inbound_download(&harness, kept_ciphertext);
-    let downloaded = harness
+    let (acked_envelope, acked_ciphertext) =
+        inbound_media_object_for(&harness, "media-acked", 0x71);
+    let (saved_envelope, saved_ciphertext) =
+        inbound_media_object_for(&harness, "media-saved", 0x72);
+    let (meta_envelope, meta_ciphertext) = inbound_media_object_for(&harness, "media-meta", 0x73);
+    for (envelope, seq) in [
+        (&acked_envelope, 5),
+        (&saved_envelope, 6),
+        (&meta_envelope, 7),
+    ] {
+        harness
+            .service
+            .apply_inbound(envelope, seq)
+            .expect("inbound");
+    }
+
+    // A was downloaded and acknowledged; B was downloaded only.
+    serve_inbound_download(&harness, acked_ciphertext);
+    harness
         .service
-        .media_download(MediaDownloadRequest {
-            task_id: "task-n".into(),
-            media_id: "media-keep".into(),
+        .media_download(media_download_for("task-a", "media-acked"))
+        .await
+        .expect("download acked");
+    harness.mock.push(
+        200,
+        json!({"acked": ["media-acked"]}).to_string().into_bytes(),
+    );
+    harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-acked".into(),
         })
         .await
-        .expect("download after relogin");
-    let keel_contracts::media::MediaPayload::Handle { handle } = &downloaded.payload else {
-        panic!("expected a handle");
+        .expect("ack");
+    serve_inbound_download(&harness, saved_ciphertext);
+    harness
+        .service
+        .media_download(media_download_for("task-b", "media-saved"))
+        .await
+        .expect("download saved");
+
+    let temp_dir = kernel_temp_dir(&harness);
+    assert!(
+        std::fs::read_dir(&temp_dir).expect("temp").count() > 0,
+        "the decrypted view exists before logout"
+    );
+    let counts_before = stored_counts(&harness);
+
+    harness.service.session_logout().expect("logout");
+
+    let status = harness.service.session_status().expect("status");
+    assert!(!status.logged_in, "logout ends the session");
+    assert!(harness.service.tokens().load().expect("tokens").is_none());
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).expect("temp").count(),
+        0,
+        "decrypted views are regenerable and go with the session"
+    );
+
+    let (row_acked_ciphertext, row_acked_at) = media_row(&harness, "media-acked");
+    assert!(row_acked_ciphertext.is_some(), "acked ciphertext stays");
+    assert!(row_acked_at.is_some(), "the ack marker stays");
+    let (row_saved_ciphertext, row_saved_acked) = media_row(&harness, "media-saved");
+    assert!(row_saved_ciphertext.is_some(), "unacked ciphertext stays");
+    assert!(row_saved_acked.is_none());
+    let (row_meta_ciphertext, row_meta_acked) = media_row(&harness, "media-meta");
+    assert!(
+        row_meta_ciphertext.is_none(),
+        "never-downloaded metadata stays"
+    );
+    assert!(row_meta_acked.is_none());
+    assert_eq!(
+        stored_counts(&harness),
+        counts_before,
+        "messages and relations stay"
+    );
+
+    // Logging back in materializes acknowledged and saved copies locally,
+    // without any HTTP; the never-downloaded object still needs the server.
+    login(&harness).await;
+    let before = harness.mock.requests().len();
+    for media_id in ["media-acked", "media-saved"] {
+        let downloaded = harness
+            .service
+            .media_download(media_download_for("task-relogin", media_id))
+            .await
+            .expect("local materialization");
+        assert_eq!(
+            std::fs::read(downloaded_handle(&downloaded)).expect("plaintext"),
+            vec![9u8; 5]
+        );
+    }
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "local copies never touch the network"
+    );
+    serve_inbound_download(&harness, meta_ciphertext);
+    let fetched = harness
+        .service
+        .media_download(media_download_for("task-meta", "media-meta"))
+        .await
+        .expect("server fetch after relogin");
+    assert_eq!(
+        std::fs::read(downloaded_handle(&fetched)).expect("plaintext"),
+        vec![9u8; 5]
+    );
+}
+
+#[tokio::test]
+async fn end_session_keeps_media_rows() {
+    let harness = harness("media-end", true);
+    login(&harness).await;
+    let (envelope, ciphertext) = inbound_media_object_for(&harness, "media-acked", 0x74);
+    let (meta_envelope, _) = inbound_media_object_for(&harness, "media-meta", 0x75);
+    harness
+        .service
+        .apply_inbound(&envelope, 5)
+        .expect("inbound");
+    harness
+        .service
+        .apply_inbound(&meta_envelope, 6)
+        .expect("inbound");
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(media_download_for("task-end", "media-acked"))
+        .await
+        .expect("download");
+
+    let temp_dir = kernel_temp_dir(&harness);
+    assert!(std::fs::read_dir(&temp_dir).expect("temp").count() > 0);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO inbound_quarantine (id, server_seq, frame, reason, created_at) \
+                 VALUES ('', 99, X'00', 'malformed', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed quarantine");
+    let quarantine_count = |harness: &Harness| -> i64 {
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(
+                    connection.query_row("SELECT count(*) FROM inbound_quarantine", [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .expect("quarantine count")
     };
-    assert_eq!(std::fs::read(handle).expect("plaintext"), vec![9u8; 5]);
+    assert_eq!(quarantine_count(&harness), 1);
+
+    harness.service.end_session();
+
+    assert!(!harness.service.session_status().expect("status").logged_in);
+    assert!(harness.service.tokens().load().expect("tokens").is_none());
+    assert_eq!(std::fs::read_dir(&temp_dir).expect("temp").count(), 0);
+    assert_eq!(
+        quarantine_count(&harness),
+        0,
+        "quarantine rows clear with the session"
+    );
+    assert!(media_row(&harness, "media-acked").0.is_some());
+    assert!(
+        media_row(&harness, "media-meta").0.is_none(),
+        "undownloaded metadata row stays"
+    );
 }
 
 #[tokio::test]

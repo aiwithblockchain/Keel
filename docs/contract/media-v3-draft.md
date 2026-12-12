@@ -279,7 +279,7 @@ interface MediaAckResponse {
 
 - 小文件可用 `payload.kind:"bytes"` 直接返回（建议 ≤256 KiB）；是否走 handle 由 core 按大小决定，UI 必须同时支持两种形态。
 - 上传侧 `MediaPlaintextSource.handle`：由壳在 `media-tmp/shell/` 内产生明文文件（壳负责其生命周期；Android 统一单根，FileProvider 仍映射壳自有兼容目录，相机产物搬一次进 `shell/`），交给 `media_upload` 后由 core 校验文件类型与长度；core 不删除该文件。
-- 接收侧持久化（2026-12-11 定稿）：`media_download` 解密成功后把密文写入本地库（LSK 封存的内容密钥与 header 已在库中），临时 handle 只是查看缓存。顺序为「拉取 → 长度校验 → AEAD 解密 → 持久化（UPDATE 影响 1 行）→ 写 handle」；坏/截断密文不落库，持久化失败则整体失败（fail-closed）、不返回 handle，壳因此不会 ack。锁屏只清 `kernel/` 缓存，**不清持久副本**；登出、强制结束删除已持久化的接收副本（含已 ack 行），保留未下载的元数据行（无明文），重新登录后仍可继续下载；删号删除全部本地数据。
+- 接收侧持久化（2026-12-11 定稿）：`media_download` 解密成功后把密文写入本地库（LSK 封存的内容密钥与 header 已在库中），临时 handle 只是查看缓存。顺序为「拉取 → 长度校验 → AEAD 解密 → 持久化（UPDATE 影响 1 行）→ 写 handle」；坏/截断密文不落库，持久化失败则整体失败（fail-closed）、不返回 handle，壳因此不会 ack。锁屏只清 `kernel/` 缓存，**不清持久副本**；登出、强制结束**保留已持久化的接收副本（含已 ack 行）与未下载的元数据行（无明文），只清临时查看缓存**；重新登录后已持久副本仍可本地物化，未下载对象可继续下载；删号删除全部本地数据。
 - 查看路径：有持久副本时本地解密物化，**不联网**；无副本且未 ack 才走服务端；已 ack 且无副本返回 `MEDIA_EXPIRED`。持久化失败则下载失败（fail-closed）、不返回 handle，壳因此不会 ack。
 - 同一 `mediaId` 重复下载可返回同一路径或新路径，以最近一次响应为准；旧路径由 core 清理。
 - iOS 在设备锁定时文件因 FileProtection 不可读，与 vault 锁定清理叠加；Android 依赖应用私有目录加 vault 锁定清理。

@@ -23,7 +23,6 @@ use zeroize::Zeroizing;
 use super::error::TransportError;
 use super::events::MessagingEvent;
 use super::http;
-use super::rows;
 use super::tokens::AccessToken;
 use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, auth_failed, internal_error};
@@ -138,10 +137,11 @@ impl MessagingService {
     /// the session intact so the user can retry.
     pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         self.clear_session()?;
+        // Only the regenerable decrypted views go; persisted messages, media
+        // ciphertext and drafts stay with the device.
         self.clear_media_temp();
-        self.clear_media_persistence();
-        // Best effort like media persistence: a closed database (locked vault)
-        // must not make logout fail; the frames stay encrypted at rest.
+        // Best effort: a closed database (locked vault) must not make logout
+        // fail; the frames stay encrypted at rest.
         let _ = self.db.clear_quarantine();
         Ok(SessionLogoutResponse { logged_out: true })
     }
@@ -166,14 +166,14 @@ impl MessagingService {
         self.refresh_inner(true).await.map(|_| ())
     }
 
-    /// Drops the login state without touching local message data. Best effort:
-    /// used where the credential is already dead (4401, 401) or the vault
-    /// locked mid-flight, so a storage failure cannot be surfaced to anyone.
+    /// Drops the login state without touching local message or media data.
+    /// Best effort: used where the credential is already dead (4401, 401) or
+    /// the vault locked mid-flight, so a storage failure cannot be surfaced to
+    /// anyone.
     pub(crate) fn end_session(&self) {
         let _ = self.tokens.clear();
         // A forced end survives the process: decrypted temp media must not.
         self.clear_media_temp();
-        self.clear_media_persistence();
         let _ = self.db.clear_quarantine();
         self.forget_session();
     }
@@ -186,20 +186,6 @@ impl MessagingService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
-    }
-
-    /// Logout removes persisted receive copies but keeps undownloaded inbound
-    /// metadata rows (media id, sealed key, header — no plaintext), so history
-    /// can still fetch them after logging back in.
-    fn clear_media_persistence(&self) {
-        let _ = self.db.with_connection(|connection| {
-            connection.execute(
-                "DELETE FROM media_objects WHERE direction = ?1 \
-                 AND (ciphertext IS NOT NULL OR acked_at IS NOT NULL)",
-                [rows::DIRECTION_IN],
-            )?;
-            Ok(())
-        });
     }
 
     /// Sends an authenticated request, refreshing once on a 401 and replaying.
