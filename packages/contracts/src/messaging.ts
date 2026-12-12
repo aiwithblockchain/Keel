@@ -24,7 +24,8 @@ export function isKnownMessageKind(kind: MessageKind): kind is "text" | "media" 
  * One media attachment. The same shape is used by `message_send` (references
  * to already-uploaded objects) and on `Message` (bubble metadata). Content
  * keys, secretstream headers, ciphertext hashes and plaintext never appear
- * here. `mediaId` / `previewMediaId` are the `media_upload` responses.
+ * here. `mediaId` / `previewMediaId` are the `media_upload` responses;
+ * `previewMediaId` is reserved — this client does not produce it.
  */
 export interface MessageAttachment {
   attachmentId: string;
@@ -33,7 +34,7 @@ export interface MessageAttachment {
   plaintextSize: number;
   /** Main object's mediaId; also the inner envelope `obj`. */
   mediaId: string;
-  /** Preview object's mediaId (image only). */
+  /** Preview object's mediaId (image only). Reserved; this client does not produce it. */
   previewMediaId?: string;
   durationMs?: number;
   width?: number;

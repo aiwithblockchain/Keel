@@ -13,6 +13,8 @@ pub enum MediaKind {
 }
 
 /// Whether an upload is the main media object or its preview image.
+/// The preview variant is reserved for compatibility; this client only
+/// uploads `Media` and never references `Preview`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

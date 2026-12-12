@@ -225,7 +225,7 @@ pub struct MessageAttachment {
     /// Main object's `mediaId` from `media_upload`; also the inner `obj`.
     pub media_id: String,
     /// Preview object's `mediaId` (image only), from a `variant:"preview"`
-    /// upload.
+    /// upload. Reserved for compatibility; this client never sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_media_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

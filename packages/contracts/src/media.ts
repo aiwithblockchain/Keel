@@ -1,4 +1,5 @@
 export type MediaKind = "image" | "voice";
+/** `"preview"` is reserved for compatibility; this client only produces `"media"`. */
 export type MediaVariant = "media" | "preview";
 export type MediaTaskPhase = "running" | "completed" | "failed" | "cancelled";
 

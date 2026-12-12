@@ -289,7 +289,7 @@ interface MediaAckResponse {
 - 上传阶段 `POST /v1/media` 只记录 `{ owner, recipient, uploadId, sha256, size, expiresAt }`，不接收 `messageId`、`variant`、`kind`、`mime`；服务端不知道对象属于哪条消息。
 - 发送媒体消息时，`POST /v1/messages` 在 `kind=media` 下携带 `{ envelope, mediaIds }`：`mediaIds` 为该消息使用的已上传对象（主媒体与预览图都列出），至少 1 项。字段与校验见 [消息 MVP 契约](messaging-v1-draft.md) §6.2.3。
 - 服务端只接受 `owner=from`、`recipient=to`、仍在 live 且未被其它消息认领的对象；受理后把这些对象的 `expiresAt` 重锚为消息 `receivedAt + 7d`，未列出的对象保持上传时间 + 7d 的孤儿 TTL。已被其它消息认领返回 409 `CONFLICT`，其余非法项返回 400（不区分原因），见 [消息 MVP 契约](messaging-v1-draft.md) §6.2.3。
-- 关联表只暴露附件数量与分组，不暴露 image/voice、mime、尺寸或时长；但附件数为 2 时可推断该消息含预览图（主媒体 + 预览），为 1 时无预览——对外不承诺对媒体内容的零推断，只承诺不读取类型、mime、尺寸与时长。
+- 关联表只暴露附件数量与分组，不暴露 image/voice、mime、尺寸或时长；但附件数为 2 时可推断该消息含预览图（主媒体 + 预览），为 1 时无预览——对外不承诺对媒体内容的零推断，只承诺不读取类型、mime、尺寸与时长。（2026-12-12 首期口径：客户端不产生预览对象，附件数恒为 1；该推断只在对端兼容场景下可能成立。）
 - 重试复用同一消息 `id` 与同一组 `mediaIds`；`(from,id)` 去重命中时不重复认领或重锚。
 
 ## 3. 进度事件与取消
@@ -373,13 +373,13 @@ interface MediaCancelResponse {
 
 - **密钥边界**：UI 只传明文 handle/bytes；core 生成每个附件独立的随机 32 字节内容密钥并加密。内容密钥不返回 UI；消息发送时写入加密的内层 payload。
 - **纯 E2E**：服务端只存密文，不做转码、缩略图、格式转换或内容分析；不依赖 Cloudflare Stream / Images 等需要明文的服务。
-- **外层类型**：外层信封只 `kind=media`；内层 payload 用 `t` 区分 image/voice。服务端看不到 `image`/`voice`、`mime`、时长、尺寸或缩略图，只看到 `kind=media` 与密文大小。上传 API 只接收 `uploadId`、密文与密文大小等不透明字段，不接收 `kind`/`mime`/`variant`/`extraMeta`；消息受理时额外携带不透明 `mediaIds`，只暴露附件数量与分组（附件数为 2 可推断含预览图），仍不暴露媒体类型（§2.5）。
+- **外层类型**：外层信封只 `kind=media`；内层 payload 用 `t` 区分 image/voice。服务端看不到 `image`/`voice`、`mime`、时长、尺寸或缩略图，只看到 `kind=media` 与密文大小。上传 API 只接收 `uploadId`、密文与密文大小等不透明字段，不接收 `kind`/`mime`/`variant`/`extraMeta`；消息受理时额外携带不透明 `mediaIds`，只暴露附件数量与分组（附件数为 2 可推断含预览图），仍不暴露媒体类型（§2.5）。客户端首期只上传 `variant:"media"` 对象；`variant:"preview"` 保留能力、首期不产生（§2.2）。
 - **对象名**：服务端对象 key 为 256 位随机串，不含地址、时间、类型；key 不出现在日志/错误上报。
 - **TTL 锚点**：媒体对象上传后先按“上传时间 + 7 天”作为孤儿 TTL；`/v1/messages` 受理消息后，被该消息列出的对象改为“消息服务端接收时间 + 7 天”（只延长，不缩短）。客户端展示以消息 TTL/`expiresAt` 为准；未发送或被遗漏的孤儿对象按上传时间 + 7 天清理。
 - **ack 即删与 tombstone**：`media_ack` 后立即删除对象；`media_tombstones` 只保留 `{mediaId, state, ackedAt?, expiresAt}`，`acked` 至原 TTL、`expired` 再保留 7 天（最长 14 天），不含内容，用于区分 acked/expired/unknown；隐私政策需披露该保留期，不存内容密钥、密文或地址。
 - **明文边界**：core 解密后的明文只在内存或受保护临时文件；大文件只返回 handle，路径、生命周期与清理责任见 §2.4；锁屏、登录过期、退出应用时清除。
 - **取消无半成品**：上传取消不得留下可下载对象；有 abort API 时删除，无 abort API 时按 TTL 清理；下载取消删除半成品临时文件。
-- **消息侧关联**：`mediaId`、`attachmentId`、`variant` 与每个附件的内容密钥必须放在加密的内层消息 payload；`message_send` 的 `kind:"media"`、`Message.attachments` 与内层 `atts` 的映射见 [消息 MVP 契约](messaging-v1-draft.md) §6.2，外层 `mediaIds` 关联见 §2.5。
+- **消息侧关联**：`mediaId`、`attachmentId`、`variant` 与每个附件的内容密钥必须放在加密的内层消息 payload（`variant` 保留能力、首期只出现 `media`；`previewMediaId` 预留不用）；`message_send` 的 `kind:"media"`、`Message.attachments` 与内层 `atts` 的映射见 [消息 MVP 契约](messaging-v1-draft.md) §6.2，外层 `mediaIds` 关联见 §2.5。
 - **接收方不受会员限制**：会员限制只作用于发送；接收方可以下载非会员发来的媒体。
 
 ## 6. 明确不写入契约的部分

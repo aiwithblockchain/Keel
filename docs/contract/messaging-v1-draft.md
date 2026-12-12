@@ -246,7 +246,7 @@ type MessageSendRequest =
 
 - `kind:"text"` 与冻结时相同：`text` 必填，1..=16 KiB 明文上限（core 的 `MAX_TEXT_BYTES`）；带 `attachments` 的 text 请求一律 `INVALID_INPUT`。
 - `kind:"media"`：`text` 为可选 caption（同一字节上限；空串按无 caption 处理）；`attachments` 至少 1 项，顺序即气泡展示顺序。MVP 客户端每条消息发送 1 个附件；契约形状允许 N 个，上限只由 64 KiB 信封与上传配额约束，不另设数值。
-- 附件只引用**已上传对象**：`mediaId` / `previewMediaId` 取 `media_upload` 响应的 `mediaId`（对应 `variant` 为 `media` / `preview`）；`uploadId` 只是传输幂等键，不进入 `message_send`。
+- 附件只引用**已上传对象**：`mediaId` / `previewMediaId` 取 `media_upload` 响应的 `mediaId`（对应 `variant` 为 `media` / `preview`）；`uploadId` 只是传输幂等键，不进入 `message_send`。（2026-12-12 首期口径：客户端只产生并引用 `variant:"media"`，不填 `previewMediaId`，见 [媒体契约](media-v3-draft.md) §2.2。）
 - 附件元数据（`kind`、`mime`、`plaintextSize`、`durationMs`、`width`/`height`）随请求带上，core 必须与本地 `media_upload` 记录逐项核对：缺少记录、`to` 不一致、variant 不对应、元数据不一致、`attachmentId`/`mediaId` 重复 → `INVALID_INPUT`，不得静默纠正。
 - 关系非 `accepted`、非会员、附件校验失败都在本地失败关闭（`INVALID_INPUT` / `MEMBERSHIP_REQUIRED`），不发 HTTP；服务端仍按 §1 与 §6.2.3 重复校验。
 - 幂等：`clientId` 语义不变；重复 `clientId` 返回已有消息，不重复加密。媒体对象本身以 `(owner, uploadId)` 幂等（不同 owner 互不影响）。
@@ -275,7 +275,7 @@ interface MessageAttachment {
   mime: string;
   plaintextSize: number;
   mediaId: string;               // 主媒体对象；= 内层 obj
-  previewMediaId?: string;       // 预览图对象（图片）
+  previewMediaId?: string;       // 预留：首期客户端不产生、不引用（仅兼容旧对端入站）
   durationMs?: number;
   width?: number;
   height?: number;
@@ -290,12 +290,13 @@ interface MessageAttachment {
   | `attachmentId` | `aid` |
   | `kind`（image/voice） | 内层 `t`（2=image，3=voice），覆盖外层 `MediaKind`；外层 `kind=media` 不区分类型 |
   | `mediaId` | 主对象 `obj`（`v=0`） |
-  | `previewMediaId` | 预览对象 `obj`（`v=1`） |
+  | `previewMediaId`（预留，首期不产生） | 预览对象 `obj`（`v=1`） |
   | `mime`、`width`、`height`、`durationMs` | `mime`、`w`、`h`、`dur` |
   | `plaintextSize` | 主对象明文大小（= 上传时的 `plaintextSize`） |
   | `text` | `b`（文字正文或 caption） |
 
-- 每个附件的 `k`/`hdr`/`sz`/`sha`/`chunk`/`chunks` 只留在 core 本地（LSK 加密存储），用于下载、校验与重试，不出 IPC、不进 UI 状态。预览对象自身的 `mime`/`sz`/`sha` 同样只在内层与本地记录中；DTO 只给 `previewMediaId`，其 `meta` 由该对象的 `media_download` 返回。
+- 入站兼容：若旧对端仍发送 `v=1` 预览对象与 `previewMediaId`，按契约解析并容忍——二者都是对端兼容输入，本方首期不产生；不增加拒绝路径。
+- 每个附件的 `k`/`hdr`/`sz`/`sha`/`chunk`/`chunks` 只留在 core 本地（LSK 加密存储），用于下载、校验与重试，不出 IPC、不进 UI 状态。预览对象自身的 `mime`/`sz`/`sha` 同样只在内层与本地记录中；DTO 只给 `previewMediaId`，其 `meta` 由该对象的 `media_download` 返回（预览对象属首期不产生的预留能力，仅在兼容旧对端入站时出现）。
 - `message_list`：媒体与文字共用同一条命令、同一分页；媒体行同样带 `localSeq`。返回前 core 解密内层并组装 `attachments`，**不触发下载**；UI 在气泡可见时再调 `media_download`。
 - 入站门禁不变：只有 `relation == accepted` 才返回入站媒体；未接受请求里不可能有媒体（服务端拒绝）。
 - 消息 ack 与媒体 ack 分离：消息行持久化后按既有规则 `message_ack`；每个媒体对象在下载并持久化明文后单独 `media_ack`。未下载的媒体随 7 天 TTL 过期，不可恢复。
