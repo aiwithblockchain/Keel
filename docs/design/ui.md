@@ -776,7 +776,7 @@
 | 图片消息（阶段一） | 已实现 | ≤10 MB（按明文）；JPEG/PNG/WebP；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
 | 拉黑/解除/黑名单 | 部分 | 请求阶段拒绝即拉黑、BlockedAccounts 解除已实现；会话顶部菜单与 Block 入口缺失 |
-| 删除账号流程 | 进行中 | UI-B；`account_delete` / `account_delete_status` 契约已落地，UI 删除页与进度页未完成 |
+| 删除账号流程 | 进行中 | UI-B；`account_delete` 契约已落地（`account_delete_status` 已于 2026-12-12 移除），UI 删除页未完成 |
 | 恢复购买/管理订阅 | 未开始 | 依赖 membership 契约与 StoreKit/Play Billing 适配 |
 | 条款/隐私/社区准则页面 | 部分 | 首启文档查看器已实现（正文占位）；Settings → About 三页缺失 |
 | 设置六组 + 账号卡 | 部分 | 现有 Security & Privacy、Storage、Log out、地址块；账号卡、六组、昵称/头像/会员/通知/帮助/关于缺失 |

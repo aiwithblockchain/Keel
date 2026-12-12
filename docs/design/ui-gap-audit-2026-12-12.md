@@ -33,7 +33,7 @@
 | §2.2 消息请求 | 接近完成 | accept、reject-and-block 确认、过滤折叠、preview 均有；Report 未接线（`RequestsScreen.tsx:21-23` 自注等契约，契约已在工作区） |
 | §2.3 会话内举报 ≤3 点击 | 进行中（UI-A） | `ReportSheet.tsx` 已存在但无任何引用；ChatScreen 无长按消息菜单，无 Reply / Copy / Report；只有底部附件菜单 |
 | §2.4 拉黑 | 部分 | 请求阶段拒绝即拉黑、`BlockedAccounts` 解除已有；会话顶部菜单（CH-08）与 Block（CH-06）缺失 |
-| §2.5 删除账号 | 进行中（UI-B） | `account_delete` / `account_delete_status` 契约已在；packages/ui 无删除页面与进度页 |
+| §2.5 删除账号 | 进行中（UI-B） | `account_delete` 契约已在（`account_delete_status` 已移除）；packages/ui 无删除页面 |
 | §2.6 会员 | 缺失 | 无会员页、升级/恢复/管理；契约只有 `MEMBERSHIP_REQUIRED` 错误码，无 membership 状态与购买命令 |
 | §2.7 语言 | 已实现 | i18n en/zh，跟随 OS，无应用内切换 |
 | §2.8 条款 / 隐私 / 社区准则 | 部分 | 首启文档查看器已实现（正文占位）；Settings → About 三页缺失 |
