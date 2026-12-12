@@ -53,6 +53,8 @@
 - Android 模拟器验收：item 3（全屏查看）功能 PASS；preview 变体机制本批未实现、不适用；`.viewer-notice` 失败路径未覆盖（入站图均已本地化且设备受限），记为未覆盖。
 - 用户已跑 Android 壳 `cargo test -j 4 --manifest-path client/android/src-tauri/Cargo.toml -- --test-threads=4`：57/57 通过（30.84 s，2026-12-12）；workspace 256/256 早前已由用户跑过。
 - 用户已跑 `cd server && npm test`：29 个测试文件、299 用例全通过（12.37 s，2026-12-12）；stderr 中的 internal error 行均为故意注入失败的负向用例日志。
+- 用户已跑 `cd server && npm run typecheck`：`tsc --noEmit` 无输出，通过。
+- 共享 UI 秒级测试主 PM 自跑 `npm test -w @keel/ui`：162/162 通过（257 ms，2026-12-12）。
 - 测试归属：`cargo test`（workspace 与 Android 壳）及 `cd server && npm test` 由用户运行；`npm test -w @keel/ui` 秒级自跑。
 
 ## 3. 验收矩阵（S6 出口）
