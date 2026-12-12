@@ -411,11 +411,14 @@ npx wrangler d1 execute keel-staging --remote --env staging --command "DELETE FR
 - `keel-media-staging` 桶内 `m/` 对象不随 D1 删除；按 8 天生命周期自然过期，无需手工清桶。
 - 清库后按 §9.3 重新 `migrations apply` 不需要（表结构在），只清数据。
 
-### 10.3 生产：清 token（**须用户本人确认后执行**）
+### 10.3 生产：清 token（**开发阶段口径**）
+
+> 2026-12-12 用户定调：开发阶段无真实用户，旧数据/账号/备份不必保留；生产 D1 允许整库
+> 清空（见 §10.7），**不做备份**。备份步骤暂缓，**生产转正式后再启用**
+> （`npx wrangler d1 export keel --remote --output backup-$(date +%F-%H%M).sql`）。
 
 ```bash
 cd server
-npx wrangler d1 export keel --remote --output backup-$(date +%F-%H%M).sql
 npx wrangler d1 execute keel --remote --command "DELETE FROM refresh_tokens;"
 npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 ```
@@ -473,3 +476,23 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
    （**备注：kl1 探针，一次性**，密钥即弃，不删）。R2 未触碰；`challenges` /
    `refresh_rotations` 未手删，按 TTL 自清。
 7. 回滚点：`c0444a6a`；回滚后 token 已删、需全员重新登录（见 10.5）。
+
+### 10.7 开发阶段整库清空口径（2026-12-12 用户定调）
+
+- 开发阶段无真实用户；生产 D1 业务数据可整库清空重来，**不备份**（备份在生产转正式后启用）。
+- 保留 schema 与 `d1_migrations` 记录，逐表 `DELETE`（不 drop、不重建库）：
+
+  ```bash
+  for t in access_tokens accounts blocks challenges deletion_jobs devices \
+    media_objects media_tombstones memberships message_receipts messages \
+    rate_counters refresh_rotations refresh_tokens requests seq_counters; do
+    npx wrangler d1 execute keel --remote --command "DELETE FROM $t;"
+  done
+  ```
+
+- 表清单以 `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE
+  'sqlite_%' AND name <> 'd1_migrations'` 为准（2026-12-12 核对为 16 张）。
+- 清空后逐表计数应为 0；`seq_counters` 清空意味着序号从 1 重新开始（开发期可接受）。
+- R2 桶不清，按生命周期自然过期。
+- **破坏性操作：每次执行前需用户在本会话确认。**
+- 本地历史备份文件（含账号/token 哈希）已在 `server/.gitignore` 排除；按开发阶段口径不再保留。
