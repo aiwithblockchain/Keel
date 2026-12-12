@@ -5,6 +5,9 @@ import type {
   BlockRemoveResponse,
   BlockRequest,
   BlockedAddress,
+  CacheClearRequest,
+  CacheClearResponse,
+  CacheStatsResponse,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
@@ -35,6 +38,8 @@ import type {
   SessionLogoutResponse,
   SessionStatus,
   SessionUpdatedPayload,
+  Settings,
+  SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
   UiEventName,
@@ -97,6 +102,14 @@ export interface AndroidCoreClient extends CoreClient {
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
+  /**
+   * S7 cache stats/cleanup and settings. All four work while the vault is
+   * locked; the Rust core validates the settings patch.
+   */
+  cacheStatsGet(): Promise<CacheStatsResponse>;
+  cacheClear(request: CacheClearRequest): Promise<CacheClearResponse>;
+  settingsGet(): Promise<Settings>;
+  settingsUpdate(request: SettingsUpdateRequest): Promise<Settings>;
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
@@ -294,6 +307,22 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     sessionLogout() {
       return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    cacheStatsGet() {
+      return invoke<CacheStatsResponse>("cache_stats_get");
+    },
+
+    cacheClear(request) {
+      return invoke<CacheClearResponse>("cache_clear", { request });
+    },
+
+    settingsGet() {
+      return invoke<Settings>("settings_get");
+    },
+
+    settingsUpdate(request) {
+      return invoke<Settings>("settings_update", { request });
     },
 
     directoryLookup(request) {

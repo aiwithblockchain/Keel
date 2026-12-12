@@ -110,9 +110,36 @@ fn call_static_void(
 }
 
 pub fn app_data_dir() -> Result<PathBuf, PlatformError> {
+    data_dir_method("getDataDir")
+}
+
+/// `Context.getFilesDir()` — the FileProvider root the camera stages into
+/// (`filesDir/camera-staging`) and the legacy media tree lived under.
+pub fn files_dir() -> Result<PathBuf, PlatformError> {
+    data_dir_method("getFilesDir")
+}
+
+/// Re-arms the unique periodic cache job (`cancelUniqueWork` + REPLACE).
+/// Called at startup and whenever the cleanup interval changes.
+pub fn schedule_cache_cleanup(interval: &str) -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, "com.huaxia.keel.KeelCache")?;
+        let interval = env.new_string(interval).map_err(|_| jni_failure())?;
+        env.call_static_method(
+            &class,
+            "schedule",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(&context), JValue::Object(&interval)],
+        )
+        .map(|_| ())
+        .map_err(|_| jni_failure())
+    })
+}
+
+fn data_dir_method(method: &str) -> Result<PathBuf, PlatformError> {
     with_env(|env, context| {
         let file = env
-            .call_method(&context, "getDataDir", "()Ljava/io/File;", &[])
+            .call_method(&context, method, "()Ljava/io/File;", &[])
             .and_then(|value| value.l())
             .map_err(|_| jni_failure())?;
         let path = env

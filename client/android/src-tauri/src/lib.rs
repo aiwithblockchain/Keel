@@ -1,3 +1,4 @@
+mod cache;
 mod clock;
 mod commands;
 mod core;
@@ -36,7 +37,10 @@ pub fn run() {
             state.attach_app(app.handle().clone());
             platform.set_sink(Some(state.lifecycle_bridge()));
             platform.dispatch(keel_platform::LifecycleEvent::ProcessStarted);
-            app.manage(state);
+            app.manage(state.clone());
+            // Startup cache sweep and WorkManager arming run off the main
+            // thread; neither needs an unlocked vault (design §6.1).
+            state.spawn_startup_tasks();
             Ok(())
         });
 
@@ -67,6 +71,10 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::cache_stats_get,
+        commands::cache_clear,
+        commands::settings_get,
+        commands::settings_update,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,
@@ -123,6 +131,10 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::cache_stats_get,
+        commands::cache_clear,
+        commands::settings_get,
+        commands::settings_update,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,

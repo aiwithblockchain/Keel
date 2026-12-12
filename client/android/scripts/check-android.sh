@@ -962,6 +962,68 @@ print("OK: asset protocol scope and CSP wired for media")
 PY
 ok "asset protocol scope and CSP for media"
 
+# S7 周期缓存清理：Kotlin Worker/调度器、Rust JNI 导出与桥接签名必须同源；
+# WorkManager 依赖必须是精确版本（无 + / 范围），清单变更需主 PM 登记。
+CACHE_KOTLIN="$APP/src/main/java/com/huaxia/keel/KeelCache.kt"
+CACHE_RUST="$ROOT/src-tauri/src/cache.rs"
+[[ -f "$CACHE_KOTLIN" ]] || fail "missing $CACHE_KOTLIN"
+python3 -I - "$GRADLE" "$CACHE_KOTLIN" "$CACHE_RUST" "$BRIDGE_SOURCE" <<'PY'
+import re
+import sys
+
+gradle = open(sys.argv[1], encoding="utf-8").read()
+kotlin = open(sys.argv[2], encoding="utf-8").read()
+rust = open(sys.argv[3], encoding="utf-8").read()
+bridge = open(sys.argv[4], encoding="utf-8").read()
+
+
+def fail(message):
+    print("FAIL: " + message, file=sys.stderr)
+    sys.exit(1)
+
+
+def strip_comments(source):
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"//[^\n]*", "", source)
+
+
+for needle, why in [
+    ("class KeelCacheWorker", "worker class"),
+    ("external fun nativeRunKernelCleanup(context: Context): Boolean", "native signature"),
+    ('System.loadLibrary("keel_android_lib")', "library load fallback"),
+    ("cancelUniqueWork(WORK_NAME)", "cancel before re-arm"),
+    ("ExistingPeriodicWorkPolicy.REPLACE", "REPLACE re-arm"),
+    ("object KeelCache", "scheduler object"),
+    ("fun schedule(context: Context, interval: String)", "schedule entry"),
+]:
+    if needle not in kotlin:
+        fail(f"KeelCache.kt missing {why}: {needle}")
+
+if not re.search(r"@JvmStatic\s+external fun nativeRunKernelCleanup", kotlin):
+    fail(
+        "nativeRunKernelCleanup must be @JvmStatic, otherwise the JNI symbol "
+        "becomes Java_..._00024Companion_... and the worker crashes at runtime"
+    )
+
+export = "Java_com_huaxia_keel_KeelCacheWorker_nativeRunKernelCleanup"
+if export not in strip_comments(rust):
+    fail(f"cache.rs must export {export}")
+if "cache_view_clear" not in strip_comments(rust):
+    fail("the worker must clear through the kernel's cache_view_clear")
+
+if '"com.huaxia.keel.KeelCache"' not in bridge:
+    fail("bridge.rs must call com.huaxia.keel.KeelCache")
+if '"(Landroid/content/Context;Ljava/lang/String;)V"' not in bridge:
+    fail("KeelCache.schedule bridge signature drifted")
+
+if not re.search(
+    r'implementation\("androidx\.work:work-runtime:\d+\.\d+\.\d+"\)', gradle
+):
+    fail("androidx.work:work-runtime must be pinned to an exact version")
+print("OK: cache scheduling wiring (worker, JNI, REPLACE, pinned WorkManager)")
+PY
+ok "cache scheduling wiring"
+
 if [[ "$STATIC" -eq 1 ]]; then
   ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"
   exit 0

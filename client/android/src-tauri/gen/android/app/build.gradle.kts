@@ -76,6 +76,9 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // Periodic cache cleanup (S7 §6.1): Doze-aware scheduling that survives
+    // process death; the worker itself does not touch the vault.
+    implementation("androidx.work:work-runtime:2.10.0")
     // Runtime component of rustls-platform-verifier; version comes from the
     // resolution rule in the root build script (Cargo.lock).
     implementation("org.rustls:rustls-platform-verifier")

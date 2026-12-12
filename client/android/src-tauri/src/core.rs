@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 
+use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
@@ -28,6 +29,9 @@ use keel_contracts::messaging::{
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
+#[cfg(any(target_os = "android", test))]
+use keel_contracts::settings::CacheCleanupInterval;
+use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -38,7 +42,7 @@ use keel_platform::{
     evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
     PlatformError, PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, SecureScreen,
 };
-use keel_session::messaging::clock::SystemClock;
+use keel_session::messaging::clock::{Clock as _, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
 #[cfg(not(target_os = "android"))]
 use keel_session::messaging::tokens::MemoryTokenStore;
@@ -47,7 +51,10 @@ use keel_session::messaging::tokens::TokenError;
 use keel_session::messaging::tokens::RefreshTokenStore;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::messaging::{http_base_url, MessagingService};
-use keel_session::{BiometricSnapshot, BiometricTicket, FileStore, SessionEnv, VaultSession};
+use keel_session::{
+    BiometricSnapshot, BiometricTicket, CleanupResult, FileStore, SessionEnv, SettingsStore,
+    VaultSession,
+};
 use tauri::Emitter;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -61,7 +68,45 @@ use crate::platform::{AndroidPlatform, BIO_BLOB_REF};
 pub use keel_platform::{DEFAULT_HARD_LOCK_MS, SOFT_LOCK_AFTER_MS};
 
 const KEYSTORE_FILE: &str = "keystore.v1";
-const MESSAGES_DB_FILE: &str = "messages.db";
+pub(crate) const MESSAGES_DB_FILE: &str = "messages.db";
+/// Settings live beside the message database in the app data root (Android
+/// path in cache-cleanup design §5.2) and must be readable before any unlock.
+const SETTINGS_FILE: &str = "settings.json";
+/// First-run mobile default; an existing settings file always wins.
+const MOBILE_LOCK_TIMEOUT_SECS: u32 = 3600;
+/// Failed periodic cleanups stay due; retry at most this many times per
+/// process so a broken directory cannot spin on every foreground event.
+const MAX_CLEANUP_RETRIES: u32 = 3;
+
+#[cfg(any(target_os = "android", test))]
+fn interval_wire(interval: CacheCleanupInterval) -> &'static str {
+    match interval {
+        CacheCleanupInterval::Daily => "daily",
+        CacheCleanupInterval::Weekly => "weekly",
+        CacheCleanupInterval::Monthly => "monthly",
+        // `non_exhaustive`: an unknown future value schedules as the default.
+        _ => "daily",
+    }
+}
+
+/// Records periodic-job arming on host test builds, where the Android bridge
+/// does not exist; the Android path arms WorkManager directly.
+#[cfg(test)]
+pub(crate) mod schedule_probe {
+    use std::sync::Mutex;
+
+    use super::lock;
+
+    static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(interval: &str) {
+        lock(&CALLS).push(interval.to_owned());
+    }
+
+    pub(crate) fn take() -> Vec<String> {
+        lock(&CALLS).drain(..).collect()
+    }
+}
 /// Shared media root under the app data dir. Single point for the shell's
 /// base path: `media-tmp/shell`. The kernel owns the root's files; the shell
 /// owns only the `shell` subtree. Must stay in sync with KeelMedia.kt
@@ -70,8 +115,21 @@ const MEDIA_ROOT_DIR: &str = "media-tmp";
 const MEDIA_SHELL_DIR: &str = "shell";
 /// Decrypted receive-side files handed to the UI. The shell's draft cleanup
 /// (`media_cleanup_temp`) never touches this subtree; only lock/exit/startup/
-/// fail-closed do.
+/// fail-closed do. Cache cleanup also treats it as view cache (S7 §3).
 const MEDIA_RECEIVED_DIR: &str = "received";
+/// Runtime drafts: user data for cache purposes, measured but never cleared
+/// by `cache_clear`. Must stay in sync with KeelMedia.kt.
+const MEDIA_DRAFTS_DIR: &str = "drafts";
+/// Camera captures stage here through FileProvider; startup maintenance
+/// treats leftover files as orphan temp.
+const CAMERA_STAGING_DIR: &str = "camera-staging";
+/// Legacy shell media root from before the dataDir/shell split; the whole
+/// subtree is orphan temp.
+const LEGACY_FILES_MEDIA_DIR: &str = "media-tmp";
+/// Host-only stand-in for the platform's files directory (`getFilesDir()`
+/// on Android).
+#[cfg_attr(target_os = "android", allow(dead_code))]
+const FILES_DIR: &str = "files";
 
 /// Deterministic receive-cache name: repeated views of one object overwrite
 /// the same file instead of accumulating copies. The kernel validates media
@@ -398,6 +456,11 @@ struct CoreInner {
     /// Command semantics shared with the other shells; built lazily because
     /// construction needs the data directory, which may be unavailable.
     session: OnceLock<Arc<VaultSession>>,
+    /// Kernel settings file (`settings.json`), built lazily for the same
+    /// reason; the kernel store serializes every read-modify-write.
+    settings: OnceLock<Arc<SettingsStore>>,
+    /// Failed periodic attempts in this process; reset by a success.
+    cleanup_failures: AtomicU32,
     /// Messaging service, rebuilt after every lock: the kernel lock hook closes
     /// its database permanently, so a locked instance is only usable for reads
     /// that already fail closed. Shell-local mutex: the kernel lock hook never
@@ -596,6 +659,73 @@ impl CoreState {
             cleanup_after_logout();
         }
         result
+    }
+
+    /// Starts the startup sweep and arms the periodic job off the main
+    /// thread; the first screen never waits on either. Safe while locked.
+    pub fn spawn_startup_tasks(&self) {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.startup_maintenance();
+            inner.schedule_periodic_cleanup();
+        });
+    }
+
+    /// Message-count-free cache measurement (S7 §4.2). Works while locked:
+    /// the kernel view cache and database files are sized without opening the
+    /// database or the vault.
+    pub async fn cache_stats_get(&self) -> Result<CacheStatsResponse, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let db_path = inner.messaging_db_path()?;
+            let dirs = inner.shell_cache_dirs()?;
+            Ok(crate::cache::stats(
+                &db_path,
+                &dirs,
+                SystemClock::new().now_ms(),
+            ))
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    /// Clears regenerable cache only; user data is never touched (§4.1).
+    pub async fn cache_clear(
+        &self,
+        request: CacheClearRequest,
+    ) -> Result<CacheClearResponse, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let db_path = inner.messaging_db_path()?;
+            let dirs = inner.shell_cache_dirs()?;
+            let _guard = crate::cache::lock_cleanup();
+            Ok(crate::cache::clear(&db_path, &dirs, &request))
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    /// Reads `settings.json`. Available before an unlock so startup
+    /// maintenance can consult the cleanup interval.
+    pub async fn settings_get(&self) -> Result<Settings, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || Ok(inner.settings_store()?.settings_get()))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Applies a settings patch through the kernel's validating store; an
+    /// unsupported `cacheCleanupInterval` comes back as `INVALID_INPUT`.
+    /// Changing the interval re-arms the periodic job and runs the due check
+    /// once (design §6.3).
+    pub async fn settings_update(
+        &self,
+        request: SettingsUpdateRequest,
+    ) -> Result<Settings, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.settings_update(request))
+            .await
+            .map_err(|_| error::internal())?
     }
 
     pub async fn directory_lookup(
@@ -1112,6 +1242,8 @@ impl CoreInner {
             #[cfg(debug_assertions)]
             debug_offset_ms: AtomicI64::new(0),
             session: OnceLock::new(),
+            settings: OnceLock::new(),
+            cleanup_failures: AtomicU32::new(0),
             messaging: Mutex::new(None),
             ws: Mutex::new(None),
             messaging_events: Arc::new(TauriMessagingSink {
@@ -1250,6 +1382,127 @@ impl CoreInner {
             .get()
             .map(Arc::clone)
             .ok_or_else(error::internal)
+    }
+
+    /// Opens the settings file on first use. Missing, unreadable or corrupt
+    /// files fall back to the mobile defaults inside `SettingsStore::open`;
+    /// this never touches the vault or the database.
+    fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
+        if let Some(store) = self.settings.get() {
+            return Ok(Arc::clone(store));
+        }
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        let store = SettingsStore::open(dir.join(SETTINGS_FILE), MOBILE_LOCK_TIMEOUT_SECS)
+            .map_err(|_| error::internal())?;
+        let _ = self.settings.set(Arc::new(store));
+        self.settings
+            .get()
+            .map(Arc::clone)
+            .ok_or_else(error::internal)
+    }
+
+    /// `getFilesDir()` on Android; host builds derive the framework's
+    /// `<data>/files` layout so tests stay self-contained.
+    fn files_dir(&self) -> Result<PathBuf, CommandError> {
+        #[cfg(target_os = "android")]
+        {
+            crate::platform::android::bridge::files_dir().map_err(|_| error::internal())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.data_dir
+                .as_ref()
+                .map(|dir| dir.join(FILES_DIR))
+                .map_err(|_| error::internal())
+        }
+    }
+
+    /// Shell-owned cache roots, all under the app-private data/files roots.
+    fn shell_cache_dirs(&self) -> Result<crate::cache::ShellCacheDirs, CommandError> {
+        let data = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        let shell = data.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR);
+        let files = self.files_dir()?;
+        Ok(crate::cache::ShellCacheDirs {
+            received: shell.join(MEDIA_RECEIVED_DIR),
+            drafts: shell.join(MEDIA_DRAFTS_DIR),
+            shell_root: shell,
+            camera_staging: files.join(CAMERA_STAGING_DIR),
+            legacy: files.join(LEGACY_FILES_MEDIA_DIR),
+            files_root: files,
+        })
+    }
+
+    /// Applies a settings patch and, when the cleanup interval changed,
+    /// re-arms the periodic job and runs the due check once (design §6.3).
+    fn settings_update(&self, request: SettingsUpdateRequest) -> Result<Settings, CommandError> {
+        let interval_changed = request.patch.cache_cleanup_interval.is_some();
+        let store = self.settings_store()?;
+        let settings = store.settings_update(request)?;
+        if interval_changed {
+            self.schedule_periodic_cleanup();
+            self.cleanup_if_due();
+        }
+        Ok(settings)
+    }
+
+    /// The one startup sweep (design §6.1): view cache and orphan temp,
+    /// without a vault or database. Best-effort; failures only warn.
+    fn startup_maintenance(&self) {
+        let _guard = crate::cache::lock_cleanup();
+        let (Ok(db_path), Ok(dirs)) = (self.messaging_db_path(), self.shell_cache_dirs()) else {
+            return;
+        };
+        let outcome = crate::cache::startup_maintenance(&db_path, &dirs);
+        if !outcome.ok {
+            log_warn("cache startup maintenance incomplete");
+        }
+    }
+
+    /// Re-arms the periodic job with the persisted interval. Android only;
+    /// other targets have no OS scheduler (design §9).
+    fn schedule_periodic_cleanup(&self) {
+        let Ok(store) = self.settings_store() else {
+            return;
+        };
+        let interval = store.settings_get().cache_cleanup_interval;
+        #[cfg(target_os = "android")]
+        if crate::platform::android::bridge::schedule_cache_cleanup(interval_wire(interval))
+            .is_err()
+        {
+            log_warn("cache cleanup scheduling unavailable");
+        }
+        #[cfg(test)]
+        schedule_probe::record(interval_wire(interval));
+        #[cfg(not(target_os = "android"))]
+        let _ = interval;
+    }
+
+    /// Foreground/resume check (design §6.1/§6.2): when the stored interval
+    /// is due, clear the kernel view cache and shell received copies, then
+    /// record the run. A partial failure stays due for later, capped per
+    /// process so a broken directory cannot loop.
+    fn cleanup_if_due(&self) {
+        let _guard = crate::cache::lock_cleanup();
+        if self.cleanup_failures.load(Ordering::Relaxed) >= MAX_CLEANUP_RETRIES {
+            return;
+        }
+        let Ok(store) = self.settings_store() else {
+            return;
+        };
+        let now = SystemClock::new().now_ms();
+        if !store.cleanup_due(now) {
+            return;
+        }
+        let (Ok(db_path), Ok(dirs)) = (self.messaging_db_path(), self.shell_cache_dirs()) else {
+            return;
+        };
+        let response = crate::cache::clear(&db_path, &dirs, &CacheClearRequest::default());
+        if response.results.iter().all(|result| result.ok) {
+            self.cleanup_failures.store(0, Ordering::Relaxed);
+            let _ = store.record_cleanup_run(now, CleanupResult::Succeeded);
+        } else {
+            self.cleanup_failures.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn keystore_path(&self) -> Result<PathBuf, CommandError> {
@@ -1883,6 +2136,8 @@ impl LifecycleSink for LifecycleBridge {
                     return;
                 };
                 let inner = inner.clone();
+                let maintenance = Arc::clone(&inner);
+                tauri::async_runtime::spawn_blocking(move || maintenance.cleanup_if_due());
                 tauri::async_runtime::spawn_blocking(move || inner.apply_resume(elapsed));
             }
             // `ManualLock` currently has no producer: the UI's manual lock goes
@@ -3218,5 +3473,114 @@ mod tests {
         ] {
             assert!(!is_https_url(url), "{url} must not be treated as https");
         }
+    }
+
+    /// The schedule probe is process-wide; tests asserting on it must not
+    /// interleave.
+    static SCHEDULE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn cache_settings(interval: Option<&str>) -> SettingsUpdateRequest {
+        SettingsUpdateRequest {
+            patch: keel_contracts::settings::SettingsPatch {
+                auto_decrypt: None,
+                lock_timeout_secs: None,
+                message_expiry_secs: None,
+                cache_cleanup_interval: interval.map(str::to_owned),
+            },
+        }
+    }
+
+    #[test]
+    fn interval_change_reschedules_and_runs_the_due_check_once() {
+        let _guard = lock(&SCHEDULE_TEST_LOCK);
+        let _ = schedule_probe::take();
+        let dir = temp_dir("cache-interval");
+        let inner = test_core(dir.clone());
+        let kernel = dir.join(MEDIA_ROOT_DIR).join("kernel");
+        std::fs::create_dir_all(&kernel).unwrap();
+        std::fs::write(kernel.join("view.bin"), b"view").unwrap();
+
+        let settings = inner
+            .settings_update(cache_settings(Some("weekly")))
+            .expect("update");
+        assert_eq!(
+            settings.cache_cleanup_interval,
+            CacheCleanupInterval::Weekly
+        );
+        assert_eq!(schedule_probe::take(), vec!["weekly".to_owned()]);
+
+        // The immediate due check cleared the view cache and recorded the
+        // run, so the same moment is no longer due.
+        assert!(!kernel.join("view.bin").exists());
+        let store = inner.settings_store().unwrap();
+        assert!(!store.cleanup_due(SystemClock::new().now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_invalid_interval_is_rejected_without_rescheduling() {
+        let _guard = lock(&SCHEDULE_TEST_LOCK);
+        let _ = schedule_probe::take();
+        let dir = temp_dir("cache-invalid-interval");
+        let inner = test_core(dir.clone());
+        let error = inner
+            .settings_update(cache_settings(Some("yearly")))
+            .expect_err("reject");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(
+            schedule_probe::take().is_empty(),
+            "no reschedule on rejection"
+        );
+        assert_eq!(
+            inner
+                .settings_store()
+                .unwrap()
+                .settings_get()
+                .cache_cleanup_interval,
+            CacheCleanupInterval::Daily
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_maintenance_sweeps_cache_but_keeps_drafts() {
+        let dir = temp_dir("cache-startup");
+        let inner = test_core(dir.clone());
+        let kernel = dir.join(MEDIA_ROOT_DIR).join("kernel");
+        let received = dir
+            .join(MEDIA_ROOT_DIR)
+            .join(MEDIA_SHELL_DIR)
+            .join(MEDIA_RECEIVED_DIR);
+        let drafts = dir
+            .join(MEDIA_ROOT_DIR)
+            .join(MEDIA_SHELL_DIR)
+            .join(MEDIA_DRAFTS_DIR);
+        let camera = dir.join(FILES_DIR).join(CAMERA_STAGING_DIR);
+        let legacy = dir.join(FILES_DIR).join(LEGACY_FILES_MEDIA_DIR);
+        for (path, name) in [
+            (&kernel, "view.bin"),
+            (&received, "received.jpg"),
+            (&drafts, "draft.jpg"),
+            (&camera, "capture.jpg"),
+            (&legacy, "old.jpg"),
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join(name), b"x").unwrap();
+        }
+
+        inner.startup_maintenance();
+
+        assert!(
+            !kernel.join("view.bin").exists(),
+            "kernel view cache cleared"
+        );
+        assert!(!received.join("received.jpg").exists(), "received cleared");
+        assert!(!camera.join("capture.jpg").exists(), "camera staging swept");
+        assert!(!legacy.join("old.jpg").exists(), "legacy tree swept");
+        assert!(
+            drafts.join("draft.jpg").exists(),
+            "runtime drafts are user data and must survive the sweep"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
