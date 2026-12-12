@@ -1268,7 +1268,7 @@ mod tests {
 
     const PASSWORD: &str = "correct horse battery staple";
     const DURESS: &str = "a different secret phrase";
-    const COMM_ADDRESS: &str = "keel1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqlf6v2z";
+    const COMM_ADDRESS: &str = "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
 
     fn test_mnemonic() -> Mnemonic {
         Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic")

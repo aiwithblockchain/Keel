@@ -28,7 +28,7 @@ function forbidDevCore(): Plugin {
         }
         if (
           output.code.includes("keel:dev-event") ||
-          output.code.includes("keel1qdev0alice")
+          output.code.includes("kl1qdev0alice")
         ) {
           this.error(
             `Refusing to emit ${fileName}: it contains the in-memory dev core.`,

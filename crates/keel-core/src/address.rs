@@ -14,7 +14,7 @@ use bech32::{Bech32m, Hrp};
 use crate::keys::KeyPair;
 
 /// Human-readable part for mainnet addresses.
-pub const HRP: &str = "keel";
+pub const HRP: &str = "kl";
 /// Version byte for a secp256k1 compressed public key.
 pub const VERSION_SECP256K1: u8 = 0x01;
 /// Version byte and compressed key.
@@ -286,10 +286,10 @@ mod tests {
         let address = sample_address();
         assert_eq!(
             address,
-            "keel1qyp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhkzpzr"
+            "kl1qyp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xq7hfd9w"
         );
-        assert_eq!(address.len(), 66);
-        assert!(address.starts_with("keel1"));
+        assert_eq!(address.len(), 64);
+        assert!(address.starts_with("kl1"));
         assert!(address.chars().all(|c| !c.is_ascii_uppercase()));
 
         let decoded = decode(&address).expect("decode");
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn reports_the_invalid_character_position_in_the_data_part() {
-        let hrp = Hrp::parse("keelb").expect("hrp");
+        let hrp = Hrp::parse("klb").expect("hrp");
         let mut data = [0u8; ADDRESS_BYTES];
         data[0] = VERSION_SECP256K1;
         data[1..].copy_from_slice(&GENERATOR_KEY);
@@ -395,24 +395,36 @@ mod tests {
 
     #[test]
     fn rejects_other_networks_and_unknown_versions() {
-        let hrp = Hrp::parse("keelt").expect("hrp");
+        let hrp = Hrp::parse("klt").expect("hrp");
         let mut data = [0u8; ADDRESS_BYTES];
         data[0] = VERSION_SECP256K1;
         data[1..].copy_from_slice(&GENERATOR_KEY);
         let testnet = bech32::encode_lower::<Bech32m>(hrp, &data).expect("encode");
+        assert_eq!(testnet.len(), 65);
         assert_eq!(
             decode(&testnet).unwrap_err(),
             AddressError::WrongHrp {
-                found: "keelt".to_string()
+                found: "klt".to_string()
             }
         );
 
         data[0] = 0x02;
-        let keel = Hrp::parse(HRP).expect("hrp");
-        let future = bech32::encode_lower::<Bech32m>(keel, &data).expect("encode");
+        let mainnet = Hrp::parse(HRP).expect("hrp");
+        let future = bech32::encode_lower::<Bech32m>(mainnet, &data).expect("encode");
         assert_eq!(
             decode(&future).unwrap_err(),
             AddressError::UnknownVersion { version: 2 }
+        );
+    }
+
+    #[test]
+    fn rejects_the_legacy_keel_prefix() {
+        let legacy = "keel1qyp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xqhkzpzr";
+        assert_eq!(
+            decode(legacy).unwrap_err(),
+            AddressError::WrongHrp {
+                found: "keel".to_string()
+            }
         );
     }
 
@@ -432,7 +444,7 @@ mod tests {
     fn rejects_empty_and_missing_separator() {
         assert_eq!(decode("   ").unwrap_err(), AddressError::Empty);
         assert_eq!(
-            decode("keel9qqqqqq").unwrap_err(),
+            decode("kl9qqqqqq").unwrap_err(),
             AddressError::MissingSeparator
         );
     }

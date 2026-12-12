@@ -181,7 +181,7 @@ mod tests {
         );
         assert_eq!(
             crate::address::of_key(&comm).expect("address"),
-            "keel1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqlf6v2z"
+            "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0"
         );
     }
 
