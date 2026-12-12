@@ -60,6 +60,7 @@
 - 测试归属：`cargo test`（workspace 与 Android 壳）及 `cd server && npm test` 由用户运行；`npm test -w @keel/ui` 秒级自跑。
 - **S6 收口（2026-12-12，跨端模拟器终版合并报告）**：iOS 444E4F41（iPhone 17 / iOS 27.0，身份 225d）A/D/G/J/H PASS；Android emulator-5554（API 36，身份 4p，staging-debug sha 0ba50efd）发送侧 seq3–8 全 delivered。C N/A（单档无 preview）；单条多附件 BLOCKED（共享 UI 单附件/条，J 以连发 3 条作并发证据）；F BLOCKED（不新建关系）；登出跳过（缺陷另批）；E 双口径（修复前 UI 可构造、修复后以内核用例为准）；B 收侧本轮无样本，记未覆盖。8v 首投为执行侧在旧测试会话误发，非客户端 bug；225d 重测 seq7/seq8 通过。代码基线 main @ 67f44c1（其后仅文档）。iOS 证据 `/tmp/keel-ios-s6-media-ev/`（已要求转存 `_meta/staging-20261211/cross-ios-20261212-ios/`），Android 证据 `_meta/staging-20261211/cross-ios-20261212/`。观察/缺陷：permission_get 与 OS 授权不一致（缺陷候选）、iOS 网络层无 os_log、delivered 回写依赖对端在线（非缺陷）。
 - 收口结论：S6 媒体主体与跨端链路验收通过；生产 R2 按用户 2026-12-12 决定进入执行（§9.6）。
+- 请求丢失排查（2026-12-12）：用户决定「先不管，当前测试没有问题即可」——排查暂停；staging 观测保留（3de8d713），内核分段计时诊断暂不排期，已有证据保留在 `_meta/staging-20261211/login-timeout-diag/`。
 
 ## 3. 验收矩阵（S6 出口）
 
