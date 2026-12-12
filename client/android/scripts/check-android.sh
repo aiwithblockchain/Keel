@@ -599,6 +599,15 @@ MAIN_NSC_SHA=$({ if command -v shasum >/dev/null 2>&1; then shasum -a 256; else 
 grep -Fq '<base-config cleartextTrafficPermitted="false" />' \
   "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml" \
   || fail "debug networkSecurityConfig must keep cleartext disabled by default"
+# Debug must keep the AAR's CRL/OCSP allowlist (the platform verifier fetches
+# those over http) and only add the loopback hosts on top of it.
+MAIN_DOMAINS=$(grep -c '<domain ' "$ROOT/src-tauri/gen/android/app/src/main/res/xml/network_security_config.xml")
+DEBUG_DOMAINS=$(grep -c '<domain ' "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml")
+[[ "$DEBUG_DOMAINS" -ge $((MAIN_DOMAINS + 4)) ]] \
+  || fail "debug networkSecurityConfig must keep the AAR allowlist ($MAIN_DOMAINS domains) plus 4 loopback entries (found $DEBUG_DOMAINS)"
+grep -Fq '>c.pki.goog</domain>' \
+  "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml" \
+  || fail "debug networkSecurityConfig must keep the AAR CRL allowlist (c.pki.goog)"
 for loopback in 127.0.0.1 localhost ::1 10.0.2.2; do
   grep -Fq ">$loopback</domain>" \
     "$ROOT/src-tauri/gen/android/app/src/debug/res/xml/network_security_config.xml" \

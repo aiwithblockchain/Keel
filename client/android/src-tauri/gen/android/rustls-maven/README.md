@@ -74,5 +74,5 @@ license/notice 文件；再分发时请保留本说明。
    - `app/build.gradle.kts`：无版本 `org.rustls:rustls-platform-verifier` 依赖；
    - `app/proguard-rules.pro`：`org.rustls.platformverifier.**` 的 keep 规则；
    - `app/src/main|debug/res/xml/network_security_config.xml`（含 main 与 AAR 同名
-     资源 sha256 一致）。
+     资源 sha256 一致；debug 版 = main 原版 + 仅 loopback 的放行块）。
 
