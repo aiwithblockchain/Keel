@@ -17,7 +17,6 @@ import {
   visiblePermissionRows,
 } from "./permissionCenter.ts";
 import {
-  applySettingsBack,
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
@@ -45,15 +44,24 @@ export function SettingsScreen({
   status,
   onStatus,
   onBack,
+  onBackAtRoot,
   onAccountDeleted,
+  onLocked,
 }: {
   core: VaultCoreClient;
   t: Strings;
   status: VaultStatus | null;
   onStatus: (status: VaultStatus) => void;
   onBack: () => void;
+  /**
+   * System back at the Settings root. The tab shell returns false on the
+   * second press so the native side can exit; a standalone host omits it.
+   */
+  onBackAtRoot?: () => boolean;
   /** The account was erased; the app resets to onboarding. */
   onAccountDeleted: () => void;
+  /** Lock now succeeded; show the lock screen even if no event arrives. */
+  onLocked?: () => void;
 }) {
   const [page, setPage] = useState<SettingsPage>("root");
   const [current, setCurrent] = useState<VaultStatus | null>(status);
@@ -206,22 +214,28 @@ export function SettingsScreen({
           return handler();
         }),
       () => pageRef.current,
-      (action) =>
-        applySettingsBack(action, {
-          home: onBack,
-          page: (target) => {
-            if (target === "root") {
-              setPage("root");
-              setAskingPassword(false);
-              setPassword("");
-              setError("");
-            } else {
-              backToSecurity();
-            }
-          },
-        }),
+      (action) => {
+        // Root: the tab shell decides (double-press to exit). A page press
+        // is always consumed here.
+        if (action.type === "home") {
+          if (onBackAtRoot) {
+            return onBackAtRoot();
+          }
+          onBack();
+          return true;
+        }
+        if (action.page === "root") {
+          setPage("root");
+          setAskingPassword(false);
+          setPassword("");
+          setError("");
+        } else {
+          backToSecurity();
+        }
+        return true;
+      },
     );
-  }, [platform, onBack]);
+  }, [platform, onBack, onBackAtRoot]);
 
   useEffect(() => {
     setCurrent(status);
@@ -667,6 +681,7 @@ export function SettingsScreen({
             backRef={accountBackRef}
             onExit={() => setPage("root")}
             onDeleted={onAccountDeleted}
+            onLocked={onLocked}
           />
         ) : null}
 

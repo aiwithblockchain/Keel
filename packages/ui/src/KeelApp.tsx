@@ -7,17 +7,13 @@ import {
   useState,
 } from "react";
 
-import type { Relation, VaultStatus } from "@keel/contracts";
+import type { VaultStatus } from "@keel/contracts";
 
-import { ChatScreen } from "./ChatScreen.tsx";
+import { AppTabs } from "./AppTabs.tsx";
 import { useCore } from "./CoreProvider.tsx";
-import { ChatsScreen } from "./ChatsScreen.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
-import { NewChatScreen } from "./NewChatScreen.tsx";
-import { RequestsScreen } from "./RequestsScreen.tsx";
-import { SettingsScreen } from "./SettingsScreen.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { syncCursor } from "./syncState.ts";
@@ -100,13 +96,6 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-  const [screen, setScreen] = useState<
-    "home" | "settings" | "chat" | "requests" | "new"
-  >("home");
-  const [chat, setChat] = useState<{
-    address: string;
-    relation: Relation;
-  } | null>(null);
 
   // The gate opens on every Home visit; the core closes it on lock, so the UI
   // never disables it. Onboarding, the lock screen and core_init never call.
@@ -178,15 +167,12 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       core.subscribeUiEvent("app-locked", (payload) => {
         // Lock now so the UI cannot flash unlocked, then reconcile with the
         // authoritative status (which may carry a different reason/timeout).
-        setScreen("home");
-        setChat(null);
+        // Unmounting the tab shell resets every tab stack on lock.
         syncCursor.clear();
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
-        setScreen("home");
-        setChat(null);
         syncCursor.clear();
         dispatch({ type: "soft-locked" });
         void reconcile();
@@ -232,7 +218,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     bootReady: boot === "ready",
     vaultState: vaultUi.vault,
     locked: vaultUi.lock !== null,
-    screen,
+    screen: "home",
   });
 
   useEffect(() => {
@@ -393,11 +379,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
             dispatch({ type: "harden", fallback: "background" })
           }
           onUnlocked={() => {
-            setScreen("home");
             dispatch({ type: "explicit-unlock" });
           }}
           onResetToOnboarding={() => {
-            setScreen("home");
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
@@ -411,74 +395,22 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           t={t}
           onComplete={() => dispatch({ type: "explicit-unlock" })}
         />
-      ) : screen === "settings" ? (
-        <SettingsScreen
+      ) : (
+        <AppTabs
           core={core}
           t={t}
+          locale={resolvedLocale}
           status={vaultStatus}
           onStatus={applyVaultStatus}
-          onBack={() => setScreen("home")}
+          syncTick={syncTick}
           onAccountDeleted={() => {
-            setScreen("home");
-            setChat(null);
             syncCursor.clear();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
-        />
-      ) : screen === "requests" ? (
-        <RequestsScreen
-          core={core}
-          t={t}
-          locale={resolvedLocale}
-          syncTick={syncTick}
-          onBack={() => setScreen("home")}
-          onOpenConversation={(address, relation) => {
-            setChat({ address, relation });
-            setScreen("chat");
-          }}
-        />
-      ) : screen === "new" ? (
-        <NewChatScreen
-          core={core}
-          t={t}
-          onBack={() => setScreen("home")}
-          onOpenConversation={(address, relation) => {
-            setChat({ address, relation });
-            setScreen("chat");
-          }}
-        />
-      ) : screen === "chat" && chat ? (
-        <ChatScreen
-          core={core}
-          t={t}
-          locale={resolvedLocale}
-          address={chat.address}
-          initialRelation={chat.relation}
-          syncTick={syncTick}
-          onBack={() => {
-            setChat(null);
-            setScreen("home");
-          }}
-        />
-      ) : (
-        <ChatsScreen
-          core={core}
-          t={t}
-          locale={resolvedLocale}
-          syncTick={syncTick}
-          onOpenSettings={() => setScreen("settings")}
-          onOpenConversation={(address, relation) => {
-            setChat({ address, relation });
-            setScreen("chat");
-          }}
-          onOpenRequests={() => setScreen("requests")}
-          onNewChat={() => setScreen("new")}
-          onLocked={(reason, failed) => {
-            setScreen("home");
-            setChat(null);
-            dispatch({ type: "lock-self", reason, failed });
-          }}
+          onLocked={() =>
+            dispatch({ type: "lock-self", reason: "manual", failed: false })
+          }
         />
       )}
     </div>

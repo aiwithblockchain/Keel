@@ -1,0 +1,426 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+
+import type { PlatformAdapter, VaultStatus } from "@keel/contracts";
+
+import {
+  TAB_IDS,
+  atTabRoot,
+  initialTabsState,
+  popPage,
+  pushPage,
+  resetStack,
+  selectTab,
+  type TabId,
+  type TabPage,
+  type TabsState,
+} from "./backRouter.ts";
+import { ChatScreen } from "./ChatScreen.tsx";
+import { ChatsScreen } from "./ChatsScreen.tsx";
+import { displayAddress } from "./chats.ts";
+import { NewChatScreen } from "./NewChatScreen.tsx";
+import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
+import { RequestsScreen } from "./RequestsScreen.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
+import type { Strings } from "./i18n.ts";
+import type { VaultCoreClient } from "./types.ts";
+
+/** Second press within this window leaves the app (§1.1 root back rule). */
+export const EXIT_PRESS_WINDOW_MS = 2000;
+export const DESKTOP_TABS_QUERY = "(min-width: 900px)";
+
+/** Inactive tabs must not see the system back key. */
+function withoutBack(platform: PlatformAdapter): PlatformAdapter {
+  return {
+    ...platform,
+    subscribeBackButton: () => () => undefined,
+  };
+}
+
+function useDesktopTabs(): boolean {
+  const [desktop, setDesktop] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(DESKTOP_TABS_QUERY).matches,
+  );
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const query = window.matchMedia(DESKTOP_TABS_QUERY);
+    const update = () => setDesktop(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return desktop;
+}
+
+/**
+ * Navigation shell (§1.1/1.2/1.3): three tabs, each with its own stack.
+ * Every tab root and every stacked page stays mounted so drafts, scroll
+ * offsets and history survive tab switches; inactive panels are hidden and
+ * inactive tabs get a platform adapter that ignores the system back key.
+ */
+export function AppTabs({
+  core,
+  t,
+  locale,
+  status,
+  onStatus,
+  syncTick,
+  onAccountDeleted,
+  onLocked,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  locale: string;
+  status: VaultStatus | null;
+  onStatus: (status: VaultStatus) => void;
+  syncTick?: number;
+  onAccountDeleted: () => void;
+  onLocked: () => void;
+}) {
+  const platform = usePlatform();
+  const desktop = useDesktopTabs();
+  const [tabs, setTabs] = useState<TabsState>(() => initialTabsState());
+  const [chatsUnread, setChatsUnread] = useState(0);
+  const [address, setAddress] = useState("");
+  const [exitHint, setExitHint] = useState(false);
+  // Remount keys reset roots the design says reset (New after a send,
+  // Settings on re-tap); the stacks themselves live in `tabs`.
+  const [newKey, setNewKey] = useState(0);
+  const [settingsKey, setSettingsKey] = useState(0);
+
+  const tabsRef = useRef(tabs);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
+  useEffect(() => {
+    let alive = true;
+    const read = () => {
+      void core
+        .sessionStatus()
+        .then((session) => {
+          if (alive) {
+            setAddress(session.loggedIn ? (session.address ?? "") : "");
+          }
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const stop = core.subscribeUiEvent("session-updated", (payload) => {
+      if (payload.loggedIn) {
+        read();
+      } else if (alive) {
+        setAddress("");
+      }
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [core]);
+
+  // Each inactive tab gets its own adapter that drops back subscriptions, so
+  // hidden pages never consume a press meant for the active tab.
+  const inactivePlatforms = useMemo(
+    () => ({
+      chats: withoutBack(platform),
+      new: withoutBack(platform),
+      settings: withoutBack(platform),
+    }),
+    [platform],
+  );
+
+  const exitAt = useRef(0);
+  const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (hintTimer.current !== null) {
+        clearTimeout(hintTimer.current);
+      }
+    },
+    [],
+  );
+
+  /** First press shows the hint; a second press within the window exits. */
+  function promptExit(): boolean {
+    const now = Date.now();
+    if (now - exitAt.current <= EXIT_PRESS_WINDOW_MS) {
+      exitAt.current = 0;
+      setExitHint(false);
+      return false;
+    }
+    exitAt.current = now;
+    setExitHint(true);
+    if (hintTimer.current !== null) {
+      clearTimeout(hintTimer.current);
+    }
+    hintTimer.current = setTimeout(() => {
+      hintTimer.current = null;
+      setExitHint(false);
+    }, EXIT_PRESS_WINDOW_MS);
+    return true;
+  }
+
+  /** Roots own their own back handler; only the active one may prompt. */
+  function promptExitFor(tab: TabId): boolean {
+    return tabsRef.current.active === tab ? promptExit() : false;
+  }
+
+  /** New's root declines while its own chat page is on top. */
+  function newRootBack(): boolean {
+    if (tabsRef.current.stacks.new.length > 0) {
+      return false;
+    }
+    return promptExitFor("new");
+  }
+
+  useEffect(() => {
+    return platform.subscribeBackButton(() => {
+      const current = tabsRef.current;
+      if (!atTabRoot(current)) {
+        // The page on top consumes it through its own onBack.
+        return false;
+      }
+      if (current.active !== "chats") {
+        // New and Settings roots own the press (see promptExitFor).
+        return false;
+      }
+      return promptExit();
+    });
+  }, [platform]);
+
+  function push(tab: TabId, page: TabPage) {
+    setTabs((current) => pushPage(current, tab, page));
+  }
+
+  function pop(tab: TabId) {
+    setTabs((current) => {
+      const next = popPage(current, tab);
+      // Returning from a chat sent from New leaves a fresh form.
+      if (tab === "new" && next.stacks.new.length === 0) {
+        setNewKey((key) => key + 1);
+      }
+      return next;
+    });
+  }
+
+  function openTab(tab: TabId) {
+    setTabs((current) => {
+      const next = selectTab(current, tab);
+      if (current.active === tab) {
+        // Re-tapping the active tab returns it to its root.
+        if (tab === "new") {
+          setNewKey((key) => key + 1);
+        } else if (tab === "settings") {
+          setSettingsKey((key) => key + 1);
+        }
+      }
+      return next;
+    });
+  }
+
+  function onTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const index = TAB_IDS.indexOf(tabs.active);
+    let next: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = (index + 1) % TAB_IDS.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = (index - 1 + TAB_IDS.length) % TAB_IDS.length;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = TAB_IDS.length - 1;
+    }
+    if (next === null) {
+      return;
+    }
+    event.preventDefault();
+    const target = TAB_IDS[next];
+    openTab(target);
+    document.getElementById(`tab-${target}`)?.focus();
+  }
+
+  const label = (tab: TabId): string => {
+    switch (tab) {
+      case "chats":
+        return t.tabs.chats;
+      case "new":
+        return t.tabs.new;
+      case "settings":
+        return t.tabs.settings;
+    }
+  };
+
+  function pageFor(tab: TabId, page: TabPage) {
+    if (page.kind === "requests") {
+      return (
+        <RequestsScreen
+          core={core}
+          t={t}
+          locale={locale}
+          syncTick={syncTick}
+          onBack={() => pop("chats")}
+          onOpenConversation={(address, relation) => {
+            push("chats", { kind: "chat", address, relation });
+          }}
+        />
+      );
+    }
+    return (
+      <ChatScreen
+        core={core}
+        t={t}
+        locale={locale}
+        address={page.address}
+        initialRelation={page.relation}
+        syncTick={syncTick}
+        onBack={() => pop(tab)}
+      />
+    );
+  }
+
+  function renderStack(tab: TabId) {
+    const stack = tabs.stacks[tab];
+    const top = stack.length - 1;
+    return (
+      <>
+        <div className="tab-root" inert={stack.length > 0}>
+          {tab === "chats" ? (
+            <ChatsScreen
+              core={core}
+              t={t}
+              locale={locale}
+              syncTick={syncTick}
+              onOpenConversation={(address, relation) => {
+                push("chats", { kind: "chat", address, relation });
+              }}
+              onOpenRequests={() => push("chats", { kind: "requests" })}
+              onNewChat={() => openTab("new")}
+              onCountsChange={setChatsUnread}
+            />
+          ) : null}
+          {tab === "new" ? (
+            <NewChatScreen
+              key={`new-${newKey}`}
+              core={core}
+              t={t}
+              onBack={newRootBack}
+              onOpenConversation={(address, relation) => {
+                // §1.3: sending from New lands in Chats with the new chat
+                // open, as the only page above the Chats list; any older chat
+                // is dropped so back returns to the list. New resets too.
+                setNewKey((key) => key + 1);
+                setTabs((current) =>
+                  pushPage(
+                    resetStack(selectTab(current, "chats"), "chats"),
+                    "chats",
+                    { kind: "chat", address, relation },
+                  ),
+                );
+              }}
+            />
+          ) : null}
+          {tab === "settings" ? (
+            <SettingsScreen
+              key={`settings-${settingsKey}`}
+              core={core}
+              t={t}
+              status={status}
+              onStatus={onStatus}
+              onBack={() => openTab("chats")}
+              onBackAtRoot={() => promptExitFor("settings")}
+              onAccountDeleted={onAccountDeleted}
+              onLocked={onLocked}
+            />
+          ) : null}
+        </div>
+        {stack.map((page, index) => (
+          <div
+            className="tab-overlay"
+            key={`${page.kind}-${index}`}
+            inert={index < top}
+          >
+            {pageFor(tab, page)}
+          </div>
+        ))}
+      </>
+    );
+  }
+
+  const tabbar = (
+    <nav className="tabbar" role="tablist" aria-label={t.tabs.label}>
+      <div className="tabbar-brand" aria-hidden="true">
+        {t.brand}
+      </div>
+      {TAB_IDS.map((tab) => (
+        <button
+          key={tab}
+          id={`tab-${tab}`}
+          className="tab"
+          role="tab"
+          type="button"
+          aria-selected={tabs.active === tab}
+          aria-controls={`panel-${tab}`}
+          aria-label={
+            tab === "chats" && chatsUnread > 0
+              ? t.tabs.chatsUnread(chatsUnread)
+              : label(tab)
+          }
+          tabIndex={tabs.active === tab ? 0 : -1}
+          onClick={() => openTab(tab)}
+          onKeyDown={onTabKeyDown}
+        >
+          <span className="tab-label">{label(tab)}</span>
+          {tab === "chats" && chatsUnread > 0 ? (
+            <span className="badge signal tab-badge" aria-hidden="true">
+              {chatsUnread > 99 ? "99+" : String(chatsUnread)}
+            </span>
+          ) : null}
+        </button>
+      ))}
+      {address ? (
+        <div className="tabbar-address mono">{displayAddress(address)}</div>
+      ) : null}
+    </nav>
+  );
+
+  return (
+    <div className="app-tabs">
+      {desktop ? tabbar : null}
+      <div className="tab-panels">
+        {TAB_IDS.map((tab) => (
+          <div
+            className="tab-panel"
+            role="tabpanel"
+            id={`panel-${tab}`}
+            aria-labelledby={`tab-${tab}`}
+            key={tab}
+            hidden={tabs.active !== tab}
+          >
+            <PlatformProvider
+              adapter={
+                tabs.active === tab ? platform : inactivePlatforms[tab]
+              }
+            >
+              {renderStack(tab)}
+            </PlatformProvider>
+          </div>
+        ))}
+      </div>
+      {!desktop ? tabbar : null}
+
+      {exitHint ? (
+        <div className="tab-exit-hint" role="status" aria-live="assertive">
+          {t.tabs.exitHint}
+        </div>
+      ) : null}
+    </div>
+  );
+}

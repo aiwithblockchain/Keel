@@ -4,7 +4,6 @@ import type {
   CommandError,
   ConversationSummary,
   Relation,
-  VaultLockReason,
 } from "@keel/contracts";
 
 import {
@@ -30,21 +29,20 @@ export function ChatsScreen({
   core,
   t,
   locale,
-  onOpenSettings,
-  onLocked,
   onOpenConversation,
   onNewChat,
   onOpenRequests,
+  onCountsChange,
   syncTick,
 }: {
   core: VaultCoreClient;
   t: Strings;
   locale: string;
-  onOpenSettings: () => void;
-  onLocked: (reason: VaultLockReason, failed: boolean) => void;
   onOpenConversation?: (address: string, relation: Relation) => void;
   onNewChat?: () => void;
   onOpenRequests?: () => void;
+  /** Total unread conversations plus pending requests, for the tab badge. */
+  onCountsChange?: (total: number) => void;
   /** Advances when `sync_pull` found increments; refetch through the list. */
   syncTick?: number;
 }) {
@@ -55,7 +53,6 @@ export function ChatsScreen({
   const [checking, setChecking] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [signInError, setSignInError] = useState("");
-  const [busyLock, setBusyLock] = useState(false);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -266,47 +263,28 @@ export function ChatsScreen({
     }
   }
 
-  function lockNow() {
-    if (busyLock) {
-      return;
-    }
-    setBusyLock(true);
-    const attempt = () => core.vaultLock("manual");
-    // One retry, then a dedicated failure screen; never fall back to the
-    // password page because the vault may still be unlocked in memory.
-    attempt()
-      .catch(() => attempt())
-      .then(() => onLocked("manual", false))
-      .catch(() => onLocked("manual", true))
-      .finally(() => {
-        if (mounted.current) {
-          setBusyLock(false);
-        }
-      });
-  }
-
   const showRequests =
     requestCount > 0 && (phase === "ready" || phase === "empty");
+
+  useEffect(() => {
+    if (phase === "signedOut" || phase === "error") {
+      onCountsChange?.(0);
+      return;
+    }
+    if (phase !== "ready" && phase !== "empty") {
+      return;
+    }
+    onCountsChange?.(
+      requestCount +
+        conversations.reduce((total, conversation) => total + conversation.unread, 0),
+    );
+  }, [conversations, requestCount, phase, onCountsChange]);
 
   return (
     <div className="page">
       <div className="content chats">
         <div className="chats-head">
           <h1>{t.chats.title}</h1>
-          <button className="ghost" type="button" onClick={() => onNewChat?.()}>
-            {t.chats.new}
-          </button>
-          <button
-            className="ghost"
-            type="button"
-            disabled={busyLock}
-            onClick={lockNow}
-          >
-            {t.home.lockNow}
-          </button>
-          <button className="ghost" type="button" onClick={onOpenSettings}>
-            {t.home.settings}
-          </button>
         </div>
 
         {phase === "session" || phase === "loading" ? (

@@ -22,7 +22,8 @@ export function NewChatScreen({
 }: {
   core: VaultCoreClient;
   t: Strings;
-  onBack: () => void;
+  /** Returns false to decline the press (the tab shell then prompts to exit). */
+  onBack: () => boolean | void;
   onOpenConversation: (address: string, relation: Relation) => void;
 }) {
   const [address, setAddress] = useState("");
@@ -46,8 +47,7 @@ export function NewChatScreen({
   useEffect(
     () =>
       platform.subscribeBackButton(() => {
-        onBackRef.current();
-        return true;
+        return onBackRef.current() !== false;
       }),
     [platform],
   );

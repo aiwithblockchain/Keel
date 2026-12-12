@@ -3,27 +3,28 @@ import test from "node:test";
 
 import { createBackRouter } from "../src/backRouter.ts";
 
-test("a later handler still consumes when an earlier one declines", () => {
+test("the most recently mounted handler sees the press first", () => {
   const fallbackCalls: boolean[] = [];
   const router = createBackRouter((canGoBack) => fallbackCalls.push(canGoBack));
   const calls: string[] = [];
 
+  // The tab root mounts first; a chat page on top subscribes later.
   router.subscribe(() => {
-    calls.push("first");
+    calls.push("root");
     return false;
   });
   router.subscribe(() => {
-    calls.push("second");
+    calls.push("page");
     return true;
   });
 
   router.dispatch(false);
 
-  assert.deepEqual(calls, ["first", "second"]);
+  assert.deepEqual(calls, ["page"]);
   assert.deepEqual(fallbackCalls, []);
 });
 
-test("the first consuming handler stops the fan-out", () => {
+test("the newest consumer short-circuits older handlers", () => {
   const router = createBackRouter(() => assert.fail("fallback must not run"));
   const calls: string[] = [];
 
@@ -38,7 +39,24 @@ test("the first consuming handler stops the fan-out", () => {
 
   router.dispatch(true);
 
-  assert.deepEqual(calls, ["first"]);
+  assert.deepEqual(calls, ["second"]);
+});
+
+test("declining handlers fall through to the next newest", () => {
+  const router = createBackRouter(() => undefined);
+  const calls: string[] = [];
+
+  router.subscribe(() => {
+    calls.push("root");
+    return true;
+  });
+  router.subscribe(() => {
+    calls.push("dialog");
+    return false;
+  });
+
+  assert.equal(router.tryDispatch(), true);
+  assert.deepEqual(calls, ["dialog", "root"]);
 });
 
 test("the fallback keeps canGoBack when nobody consumes", () => {
@@ -81,7 +99,7 @@ test("tryDispatch runs handlers and reports consumption without the fallback", (
   });
 
   assert.equal(router.tryDispatch(), true);
-  assert.deepEqual(calls, ["first", "second"]);
+  assert.deepEqual(calls, ["second"]);
   assert.deepEqual(fallbackCalls, []);
 });
 

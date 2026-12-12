@@ -27,6 +27,15 @@ export interface Strings {
 
   stepOf: (step: number, total: number) => string;
 
+  tabs: {
+    label: string;
+    chats: string;
+    new: string;
+    settings: string;
+    chatsUnread: (count: number) => string;
+    exitHint: string;
+  };
+
   onboarding: {
     title: string;
     lede: string;
@@ -313,6 +322,8 @@ export interface Strings {
     title: string;
     lede: string;
     addressTitle: string;
+    lockNow: string;
+    lockFailed: string;
     deleteEntry: string;
     deleteTitle: string;
     consequences: string[];
@@ -450,6 +461,14 @@ const en: Strings = {
   continue: "Continue",
   retry: "Retry",
   stepOf: (step, total) => `${step} / ${total}`,
+  tabs: {
+    label: "Navigation",
+    chats: "Chats",
+    new: "New",
+    settings: "Settings",
+    chatsUnread: (count) => `Chats, ${count} unread`,
+    exitHint: "Press back again to exit",
+  },
   onboarding: {
     title: "Create or import",
     lede: "Your identity is created on this device.",
@@ -757,6 +776,8 @@ const en: Strings = {
     title: "Account",
     lede: "Your identity on this device.",
     addressTitle: "My address",
+    lockNow: "Lock now",
+    lockFailed: "Couldn’t lock. Try again.",
     deleteEntry: "Delete account",
     deleteTitle: "Delete account",
     consequences: [
@@ -909,6 +930,14 @@ const zhHans: Strings = {
   continue: "继续",
   retry: "重试",
   stepOf: (step, total) => `${step} / ${total}`,
+  tabs: {
+    label: "导航",
+    chats: "聊天",
+    new: "新建",
+    settings: "设置",
+    chatsUnread: (count) => `聊天，${count} 条未读`,
+    exitHint: "再按一次返回退出",
+  },
   onboarding: {
     title: "创建或导入",
     lede: "你的身份将在此设备上创建。",
@@ -1208,6 +1237,8 @@ const zhHans: Strings = {
     title: "账号",
     lede: "查看此设备上的身份并删除账号。",
     addressTitle: "我的地址",
+    lockNow: "立即锁定",
+    lockFailed: "锁定失败，请重试。",
     deleteEntry: "删除账号",
     deleteTitle: "删除账号",
     consequences: [

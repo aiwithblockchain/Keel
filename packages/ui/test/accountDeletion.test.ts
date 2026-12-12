@@ -164,7 +164,7 @@ test("deletion dialogs share Escape and focus with the rest of the app", () => {
   assert.match(app, /onAccountDeleted=\{\(\) => \{/);
   assert.match(
     app,
-    /setChat\(null\);\s*\n\s*syncCursor\.clear\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\)/,
+    /onAccountDeleted=\{\(\) => \{\s*\n\s*syncCursor\.clear\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\)/,
   );
 });
 

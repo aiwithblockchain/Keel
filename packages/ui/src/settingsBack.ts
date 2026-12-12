@@ -37,35 +37,18 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
   }
 }
 
-export interface SettingsBackTargets {
-  home: () => void;
-  page: (page: SettingsPage) => void;
-}
-
-/** Root leaves Settings; every other page only moves within Settings. */
-export function applySettingsBack(
-  action: SettingsBackAction,
-  targets: SettingsBackTargets,
-): void {
-  if (action.type === "home") {
-    targets.home();
-  } else {
-    targets.page(action.page);
-  }
-}
-
 /**
- * Binds the shared back router to Settings. The handler always returns true,
- * so the native side never falls through to closing the app.
+ * Binds the shared back router to Settings. `navigate` returns false to
+ * decline the press (a tab shell then prompts to exit at the root); anything
+ * else keeps the native side from falling through to closing the app.
  */
 export function subscribeSettingsBack(
   subscribe: (handler: () => boolean) => () => void,
   getPage: () => SettingsPage,
-  navigate: (action: SettingsBackAction) => void,
+  navigate: (action: SettingsBackAction) => boolean | void,
 ): () => void {
   const unsubscribe = subscribe(() => {
-    navigate(settingsBackAction(getPage()));
-    return true;
+    return navigate(settingsBackAction(getPage())) !== false;
   });
   return () => unsubscribe();
 }

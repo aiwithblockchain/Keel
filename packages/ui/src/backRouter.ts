@@ -1,10 +1,14 @@
+import type { Relation } from "@keel/contracts";
+
 /**
  * Back-press fan-out shared by the Android and dev adapters.
  *
- * Handlers run in subscription order and the first one that returns true
- * consumes the press. Registering one native listener per subscriber let a
- * second subscriber exit the app after an earlier one had already consumed
- * the same press.
+ * Handlers run newest-first (LIFO), like view controllers on a stack: the
+ * page or sheet mounted last — a chat page over a tab root, a dialog over its
+ * page — sees the press before whatever was mounted earlier. The first
+ * handler that returns true consumes it. Registering one native listener per
+ * subscriber let a second subscriber exit the app after an earlier one had
+ * already consumed the same press.
  */
 export function createBackRouter(fallback: (canGoBack: boolean) => void) {
   const handlers = new Set<() => boolean>();
@@ -12,7 +16,7 @@ export function createBackRouter(fallback: (canGoBack: boolean) => void) {
   // native side calls this directly (window.__keelBack) so back stays in the
   // app for whatever screen owns it.
   const tryDispatch = (): boolean => {
-    for (const handler of handlers) {
+    for (const handler of [...handlers].reverse()) {
       if (handler()) {
         return true;
       }
@@ -36,4 +40,73 @@ export function createBackRouter(fallback: (canGoBack: boolean) => void) {
       }
     },
   };
+}
+
+/** The three top-level destinations (§1.1); each keeps its own stack. */
+export type TabId = "chats" | "new" | "settings";
+
+export type TabPage =
+  | { kind: "requests" }
+  | { kind: "chat"; address: string; relation: Relation };
+
+export interface TabsState {
+  active: TabId;
+  stacks: Record<TabId, TabPage[]>;
+}
+
+export const TAB_IDS: readonly TabId[] = ["chats", "new", "settings"];
+
+export function initialTabsState(active: TabId = "chats"): TabsState {
+  return {
+    active,
+    stacks: { chats: [], new: [], settings: [] },
+  };
+}
+
+/** Tapping the active tab returns it to its root; another tab keeps stacks. */
+export function selectTab(state: TabsState, tab: TabId): TabsState {
+  if (state.active === tab) {
+    return { ...state, stacks: { ...state.stacks, [tab]: [] } };
+  }
+  return { ...state, active: tab };
+}
+
+export function pushPage(
+  state: TabsState,
+  tab: TabId,
+  page: TabPage,
+): TabsState {
+  return {
+    ...state,
+    stacks: { ...state.stacks, [tab]: [...state.stacks[tab], page] },
+  };
+}
+
+export function popPage(state: TabsState, tab: TabId): TabsState {
+  const stack = state.stacks[tab];
+  if (stack.length === 0) {
+    return state;
+  }
+  return {
+    ...state,
+    stacks: { ...state.stacks, [tab]: stack.slice(0, -1) },
+  };
+}
+
+/** Drops every stacked page, leaving just the tab's root. */
+export function resetStack(state: TabsState, tab: TabId): TabsState {
+  return {
+    ...state,
+    stacks: { ...state.stacks, [tab]: [] },
+  };
+}
+
+export function topPage(state: TabsState, tab: TabId): TabPage | null {
+  const stack = state.stacks[tab];
+  return stack.length > 0 ? stack[stack.length - 1] : null;
+}
+
+/** Tab roots are the only place the system back key may leave the app. */
+export function atTabRoot(state: TabsState): boolean {
+  return state.stacks[state.active].length === 0;
 }

@@ -16,6 +16,7 @@ export function AccountPage({
   backRef,
   onExit,
   onDeleted,
+  onLocked,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -25,10 +26,34 @@ export function AccountPage({
   onExit: () => void;
   /** The vault was erased; the app resets to onboarding. */
   onDeleted: () => void;
+  /** The vault locked; the app shows the lock screen even without an event. */
+  onLocked?: () => void;
 }) {
   const [address, setAddress] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [locking, setLocking] = useState(false);
+  const [lockError, setLockError] = useState("");
   const deletionBackRef = useRef<(() => boolean) | null>(null);
+
+  async function lockNow() {
+    if (locking) {
+      return;
+    }
+    setLocking(true);
+    setLockError("");
+    const attempt = () => core.vaultLock("manual");
+    try {
+      // One retry, then report inline; the lock event normally swaps in the
+      // lock screen, but a dropped event (or a shell without one) must not
+      // leave the account page looking unlocked.
+      await attempt().catch(() => attempt());
+      onLocked?.();
+    } catch {
+      setLockError(t.account.lockFailed);
+    } finally {
+      setLocking(false);
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -102,6 +127,19 @@ export function AccountPage({
               {displayAddress(address)}
             </p>
           </section>
+          <button
+            className="settings-row"
+            type="button"
+            disabled={locking}
+            onClick={() => void lockNow()}
+          >
+            <span>{t.account.lockNow}</span>
+          </button>
+          {lockError ? (
+            <p className="lock-error" role="alert">
+              {lockError}
+            </p>
+          ) : null}
           <button
             className="settings-row"
             type="button"
