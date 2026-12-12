@@ -33,6 +33,10 @@ pub fn run() {
                     Ok(dir)
                 });
             let state = crate::core::CoreState::new(data_dir);
+            // A previous account erase may have died after the keystore went
+            // but before the database, media or settings did. Clear that
+            // whitelisted residue before the first paint.
+            state.cleanup_residual_account_data();
             // Snapshot the draft leftovers before the first paint so a runtime
             // draft can never be mistaken for one; the removal itself runs on
             // the background thread below and never blocks the first paint.

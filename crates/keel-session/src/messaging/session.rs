@@ -9,6 +9,7 @@
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
 //! Nothing caller-supplied is ever trusted.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use keel_contracts::error::CommandError;
@@ -144,6 +145,29 @@ impl MessagingService {
         // fail; the frames stay encrypted at rest.
         let _ = self.db.clear_quarantine();
         Ok(SessionLogoutResponse { logged_out: true })
+    }
+
+    /// Erases in-memory credentials and decrypted media for account deletion:
+    /// cancels in-flight media tasks, drops the temp files and handles, clears
+    /// the refresh token and the login state. The shell owns the WS supervisor
+    /// and persisted data; it calls this before dropping the service. Best
+    /// effort and idempotent: a token-store failure is only logged by the
+    /// caller's own explicit Keychain clear.
+    pub fn erase_credentials(&self) {
+        {
+            let mut tasks = self
+                .media_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for flag in tasks.values() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            tasks.clear();
+        }
+        // Also clears the handle map and the kernel temp directory.
+        self.clear_media_temp();
+        let _ = self.tokens.clear();
+        self.forget_session();
     }
 
     /// A fresh access token for the WS handshake, refreshing if needed.

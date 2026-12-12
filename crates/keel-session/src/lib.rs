@@ -613,6 +613,85 @@ impl VaultSession {
         Ok(())
     }
 
+    /// Explicit account-deletion erase of the local credentials.
+    ///
+    /// This is the only force-delete entry. Only the account-delete flow and
+    /// the startup residual cleanup of a persisted wipe marker may call it;
+    /// unlock, create, import and login never reach it and keep reporting a
+    /// parse failure instead of deleting the keystore.
+    ///
+    /// Mirrors the duress path: the network gate closes first, then the
+    /// keystore, the biometric Keychain item and the mnemonic preview are
+    /// destroyed and the vault reads `Absent`. A store wipe that fails latches
+    /// `wipe_failed` so an unlock can never fall back to the old password.
+    /// Unlike the duress path this is an ordinary user action; it does not
+    /// touch persisted messages, media or settings, which the shell erases.
+    /// A failed pre-load (a leftover marker beside a live keystore, or a
+    /// corrupt keystore) does not abort the erase: the biometric blob is
+    /// simply unavailable and the file is still wiped.
+    /// With the marker persisted the biometric blob goes first; when the
+    /// marker could not be written the keystore is removed first and the blob
+    /// only afterwards, so a failure never leaves a partially destroyed vault
+    /// without a marker.
+    /// Idempotent once the vault is absent.
+    pub fn erase_vault_credentials(&self) -> Result<(), CommandError> {
+        self.network.disable();
+        let removed_bio = {
+            let mut slot = self.lock_vault();
+            let loaded = self.ensure_loaded(&mut slot).is_ok();
+            let removed = if loaded {
+                match &mut *slot {
+                    Loaded::Absent => None,
+                    Loaded::Ready(vault) => {
+                        let removed = vault.take_biometric_blob();
+                        vault.wipe();
+                        removed
+                    }
+                    Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                }
+            } else {
+                None
+            };
+            *slot = Loaded::Absent;
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+            removed
+        };
+        self.fire_lock_hook(LockSignal::Wiped);
+        *self.lock_preview() = None;
+        // Persist the fail-closed marker before anything is removed, exactly
+        // like the duress path: a restart must not load a half-erased vault.
+        let marked = self.store.mark_wipe_pending().is_ok();
+        if marked {
+            let bio_cleared = match removed_bio {
+                Some(blob) => self.env.delete_biometric(&blob),
+                None => true,
+            };
+            let store_cleared = self.store.wipe();
+            if !bio_cleared || !store_cleared {
+                self.wipe_failed.store(true, Ordering::SeqCst);
+                return Err(internal());
+            }
+        } else {
+            // Without a marker, a surviving keystore must keep its biometric
+            // credential: remove the file first and only then the blob, so
+            // no restart can find a partially destroyed vault with no marker.
+            if !self.store.wipe() {
+                self.wipe_failed.store(true, Ordering::SeqCst);
+                return Err(internal());
+            }
+            let bio_cleared = match removed_bio {
+                Some(blob) => self.env.delete_biometric(&blob),
+                None => true,
+            };
+            if !bio_cleared {
+                self.wipe_failed.store(true, Ordering::SeqCst);
+                return Err(internal());
+            }
+        }
+        self.store.clear_wipe_marker();
+        Ok(())
+    }
+
     pub fn lock(&self) -> Result<VaultStatus, CommandError> {
         self.lock_with_transition().map(|(status, _)| status)
     }
@@ -1670,6 +1749,126 @@ mod tests {
         assert_eq!(
             reloaded.unlock(PASSWORD).expect("unlock").state,
             VaultState::Unlocked
+        );
+    }
+
+    #[test]
+    fn erase_vault_credentials_removes_the_keystore_and_is_idempotent() {
+        let dir = TestDir::new("erase-credentials");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        assert!(session.network_enable().expect("enable").enabled);
+        assert!(dir.path().join("keystore.v1").exists());
+
+        session.erase_vault_credentials().expect("erase");
+        assert!(!dir.path().join("keystore.v1").exists());
+        assert!(
+            !session.network_enabled(),
+            "the erase closes the network gate"
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized
+        );
+
+        session
+            .erase_vault_credentials()
+            .expect("a second erase is a no-op");
+        let restarted = open_session(&dir);
+        assert_eq!(
+            restarted.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+    }
+
+    #[test]
+    fn erase_removes_the_keystore_even_when_it_cannot_be_loaded() {
+        let dir = TestDir::new("erase-unloadable");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.store.mark_wipe_pending().expect("marker");
+        drop(session);
+
+        // The marker beside a live keystore makes ensure_loaded fail; the
+        // erase must still remove the file instead of returning early.
+        let restarted = open_session(&dir);
+        assert_eq!(restarted.status().unwrap_err().code, ErrorCode::Internal);
+
+        restarted.erase_vault_credentials().expect("erase");
+        assert!(!dir.path().join("keystore.v1").exists());
+        assert!(
+            !dir.path().join("keystore.v1.wipe-pending").exists(),
+            "a completed erase clears the marker"
+        );
+        assert_eq!(
+            restarted.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        restarted
+            .erase_vault_credentials()
+            .expect("a second erase is a no-op");
+    }
+
+    #[test]
+    fn a_failed_keystore_wipe_latches_the_session_closed() {
+        let dir = TestDir::new("erase-failure");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        let keystore = dir.path().join("keystore.v1");
+        std::fs::remove_file(&keystore).expect("remove fixture file");
+        std::fs::create_dir(&keystore).expect("make the wipe fail");
+
+        assert_eq!(
+            session.erase_vault_credentials().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal,
+            "a failed erase must never fall back to the normal password"
+        );
+        assert!(
+            dir.path().join("keystore.v1.wipe-pending").exists(),
+            "the fail-closed marker stays beside the unusable path"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unmarkable_erase_keeps_the_biometric_blob_when_the_wipe_fails() {
+        let dir = TestDir::new("erase-unmarkable");
+        let env = StrongRecordingEnv::new(false);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        assert_eq!(
+            session.biometric_blob().expect("blob"),
+            Some(BIO_BLOB.to_vec())
+        );
+
+        // Neither the marker nor the keystore can be created or removed.
+        set_dir_mode(dir.path(), 0o500);
+        let error = session.erase_vault_credentials().unwrap_err();
+        set_dir_mode(dir.path(), 0o700);
+
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(dir.path().join("keystore.v1").exists());
+        assert!(
+            !dir.path().join("keystore.v1.wipe-pending").exists(),
+            "the marker could not be written"
+        );
+        assert!(
+            env.calls().is_empty(),
+            "without a marker the blob must survive the failed wipe"
+        );
+        assert_eq!(
+            session.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal,
+            "the failed erase still latches the session closed"
         );
     }
 

@@ -55,6 +55,7 @@ use keel_session::{
     VaultSession, cache_view_clear, cache_view_stats,
 };
 use tauri::Emitter;
+use tauri::Manager;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
@@ -94,7 +95,57 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// `db + -wal + -shm` and whether every existing file could be statted.
+/// Removes one whitelisted file; `true` when it is gone (absent counts as
+/// gone). Logs no path.
+fn remove_file_best_effort(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => {
+            log_warn("account erase: a whitelisted data file could not be removed");
+            false
+        }
+    }
+}
+
+/// Removes stale settings temp files (`.settings-<pid>-<n>.tmp`) from the
+/// secure directory. Regular files only: directories and symlinks are left
+/// alone, and nothing is followed. Returns the removal count and whether
+/// every match could be removed; a missing directory counts as success.
+fn remove_settings_temp_files(secure: &Path) -> (u32, bool) {
+    let Ok(entries) = std::fs::read_dir(secure) else {
+        return match secure.metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, true),
+            _ => (0, false),
+        };
+    };
+    let mut removed = 0u32;
+    let mut all_removed = true;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with(".settings-") && name.ends_with(".tmp")) {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            all_removed = false;
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        if remove_file_best_effort(&entry.path()) {
+            removed += 1;
+        } else {
+            all_removed = false;
+        }
+    }
+    (removed, all_removed)
+}
+
+
 fn database_measure(db_path: &Path) -> (u64, bool) {
     let mut bytes = 0u64;
     let mut precise = true;
@@ -481,6 +532,15 @@ struct CoreInner {
     /// Serializes automatic/startup cleanup so a background pass and a
     /// foreground due-check never interleave their deletes.
     cleanup_ops: Mutex<()>,
+    /// Serializes account-erase attempts; a second call must never interleave
+    /// with an erase that is still removing files.
+    // Wired to the account_delete command in S2.
+    #[allow(dead_code)]
+    erase_ops: Mutex<()>,
+    /// Set when an erase left residue behind in this process. While set no
+    /// new vault may be created or imported; only a complete erase (or the
+    /// next startup's residual cleanup) clears the block.
+    erase_failed: AtomicBool,
     /// Failed automatic attempts in this process; resets on success.
     cleanup_attempts: AtomicU8,
     /// WS supervisor for the current messaging generation; a rebuilt service
@@ -557,6 +617,8 @@ impl CoreState {
                 settings_store: Mutex::new(None),
                 startup_orphans: Mutex::new(DraftOrphans::default()),
                 cleanup_ops: Mutex::new(()),
+                erase_ops: Mutex::new(()),
+                erase_failed: AtomicBool::new(false),
                 cleanup_attempts: AtomicU8::new(0),
                 ws: Mutex::new(None),
                 messaging_events,
@@ -1028,6 +1090,20 @@ impl CoreState {
     /// runs in [`startup_maintenance`](Self::startup_maintenance).
     pub fn capture_startup_orphans(&self) {
         self.inner.capture_startup_orphans();
+    }
+
+    /// Removes data an interrupted account erase left behind. Call before the
+    /// first paint; it never touches a live keystore.
+    pub fn cleanup_residual_account_data(&self) {
+        self.inner.cleanup_residual_account_data();
+    }
+
+    /// Account-deletion erase of the local data. Password verification and the
+    /// optional signed server request belong to the command layer (S2).
+    // Wired to the account_delete command in S2.
+    #[allow(dead_code)]
+    pub fn erase_local_data(&self) -> Result<(), CommandError> {
+        self.inner.erase_local_data()
     }
 
     /// Startup pass for the background thread: never blocks the first paint.
@@ -1508,7 +1584,17 @@ impl CoreInner {
         });
     }
 
+    /// An account erase that left residue behind must not be followed by a
+    /// new vault in the same process: the leftovers would attach to it.
+    fn ensure_erase_settled(&self) -> Result<(), CommandError> {
+        if self.erase_failed.load(Ordering::SeqCst) {
+            return Err(error::internal());
+        }
+        Ok(())
+    }
+
     fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        self.ensure_erase_settled()?;
         let result = self.session()?.commit(request);
         if result.is_ok() {
             // The kernel drops the preview on a successful commit.
@@ -1520,6 +1606,7 @@ impl CoreInner {
     }
 
     fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
+        self.ensure_erase_settled()?;
         let result = self.session()?.import(request);
         if result.is_ok() {
             // Import can follow a preview attempt too; a successful import
@@ -1858,6 +1945,212 @@ impl CoreInner {
         let _guard = lock(&self.cleanup_ops);
         let mut orphans = lock(&self.startup_orphans);
         cache_clear_response(&db, dir, &mut orphans, request.scopes)
+    }
+
+    /// Account-deletion erase, shell side. The caller must have verified the
+    /// password and, when requested, submitted the signed server request.
+    ///
+    /// The kernel destroys the keystore, biometric Keychain item and preview;
+    /// this function then drops every cached service and removes the remaining
+    /// whitelisted data. A keystore failure latches the session closed; other
+    /// failures are logged and retried by the startup residual cleanup. The
+    /// WebView clear is best effort and never blocks the erase.
+    // Wired to the account_delete command in S2; the tests call it directly.
+    #[allow(dead_code)]
+    fn erase_local_data(&self) -> Result<(), CommandError> {
+        let _guard = lock(&self.erase_ops);
+        // Stay blocked from the first step; only a fully complete erase may
+        // lift the block (and a restart retries whatever failed).
+        self.erase_failed.store(true, Ordering::SeqCst);
+        let session = self.session_arc()?;
+        // Close the gate first: no new request may start, and the kernel
+        // discards anything that was already in flight.
+        session.network_gate().disable();
+        self.stop_messaging_ws();
+        if let Some(service) = lock(&self.messaging).as_ref() {
+            service.erase_credentials();
+            // Close the SQLite handle explicitly before the file disappears:
+            // an open connection could recreate -wal/-shm during removal.
+            service.db().close();
+        }
+        let kernel = session.erase_vault_credentials();
+        if kernel.is_err() {
+            log_warn("account erase: keystore wipe failed; unlock stays closed");
+        }
+        *lock(&self.messaging) = None;
+        *lock(&self.settings_store) = None;
+        *lock(&self.startup_orphans) = DraftOrphans::default();
+        *lock(&self.background_at_ms) = None;
+        self.cleanup_attempts.store(0, Ordering::SeqCst);
+        self.soft_locked.store(false, Ordering::SeqCst);
+        self.previewing.store(false, Ordering::SeqCst);
+        self.app_locked_reported.store(false, Ordering::SeqCst);
+
+        let mut complete = kernel.is_ok();
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return Err(error::internal());
+        };
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        if dir.join(SECURE_DIR).exists() && cache_view_clear(&db).is_err() {
+            log_warn("account erase: kernel view cache could not be cleared");
+            complete = false;
+        }
+        if crate::media::cleanup_all(dir).is_err() {
+            log_warn("account erase: shell media could not be cleared");
+            complete = false;
+        }
+        for path in [
+            db.clone(),
+            with_suffix(&db, "-wal"),
+            with_suffix(&db, "-shm"),
+            with_suffix(&db, "-journal"),
+            dir.join(SECURE_DIR).join(SETTINGS_FILE),
+        ] {
+            if !remove_file_best_effort(&path) {
+                complete = false;
+            }
+        }
+        let (removed_temps, temps_ok) = remove_settings_temp_files(&dir.join(SECURE_DIR));
+        if !temps_ok {
+            log_warn("account erase: a stale settings temp file could not be removed");
+            complete = false;
+        } else if removed_temps > 0 {
+            log_warn("account erase: stale settings temp files removed");
+        }
+        // The session already tried; these are explicit idempotent retries so
+        // the erase also covers a session that was never built in this process.
+        if crate::keychain::refresh_token_store().clear().is_err() {
+            log_warn("account erase: refresh token Keychain item could not be cleared");
+            complete = false;
+        }
+        // Host builds have no biometric Keychain port (a NotConfigured stub),
+        // so only a device failure counts here.
+        #[cfg(target_os = "ios")]
+        if self.platform.delete_biometric_key().is_err() {
+            log_warn("account erase: biometric Keychain item could not be cleared");
+            complete = false;
+        }
+        self.clear_webview_data();
+        // A failure anywhere above keeps this process fail-closed: a new
+        // vault must not be minted on top of the residue.
+        self.erase_failed.store(!complete, Ordering::SeqCst);
+        if complete {
+            Ok(())
+        } else {
+            Err(error::internal())
+        }
+    }
+
+    /// Best-effort WebView storage clear; a missing app handle (host tests) or
+    /// a platform failure is logged, never fatal.
+    #[allow(dead_code)]
+    fn clear_webview_data(&self) {
+        let Some(app) = self.messaging_events.app.get() else {
+            return;
+        };
+        let Some(window) = app.get_webview_window("main") else {
+            log_warn("account erase: no webview window for browsing-data clear");
+            return;
+        };
+        if window.clear_all_browsing_data().is_err() {
+            log_warn("account erase: WebView browsing data could not be cleared");
+        }
+    }
+
+    /// Startup pass for an interrupted erase: when the keystore file is
+    /// **absent**, remove the whitelisted account data an earlier erase may
+    /// have left behind. Runs before the first paint.
+    ///
+    /// Only `NotFound` triggers this: an unreadable, truncated, zero-length or
+    /// otherwise suspicious keystore keeps every file for the user to resolve,
+    /// so a damaged vault can never silently lose messages.
+    fn cleanup_residual_account_data(&self) {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return;
+        };
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        // A persisted wipe marker proves an erase started and did not finish.
+        // Retrying it here is the only force-delete entry outside the account
+        // flow; regular vault operations keep refusing to load that keystore.
+        if with_suffix(&keystore, ".wipe-pending").exists() {
+            let retried = match self.session_arc() {
+                Ok(session) => session.erase_vault_credentials().is_ok(),
+                Err(_) => false,
+            };
+            if !retried {
+                log_warn("residual cleanup: keystore wipe retry failed; staying fail-closed");
+                self.erase_failed.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+        match std::fs::symlink_metadata(&keystore) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    log_warn("residual cleanup skipped: keystore path is a symlink");
+                } else if metadata.is_dir() {
+                    log_warn("residual cleanup skipped: keystore path is not a file");
+                } else if metadata.len() == 0 {
+                    log_warn("residual cleanup skipped: keystore is empty");
+                }
+                return;
+            }
+            Err(_) => {
+                log_warn("residual cleanup skipped: keystore could not be inspected");
+                return;
+            }
+        }
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        let mut complete = true;
+        if cache_view_clear(&db).is_err() {
+            complete = false;
+        }
+        if crate::media::cleanup_all(dir).is_err() {
+            complete = false;
+        }
+        let mut removed = 0u32;
+        for path in [
+            db.clone(),
+            with_suffix(&db, "-wal"),
+            with_suffix(&db, "-shm"),
+            with_suffix(&db, "-journal"),
+            dir.join(SECURE_DIR).join(SETTINGS_FILE),
+        ] {
+            let existed = path.exists();
+            if remove_file_best_effort(&path) {
+                if existed {
+                    removed += 1;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        // A failed settings rewrite can leave a stale `.settings-*.tmp`; the
+        // sweep is idempotent and only touches regular files.
+        let (removed_temps, temps_ok) = remove_settings_temp_files(&dir.join(SECURE_DIR));
+        removed += removed_temps;
+        if !temps_ok {
+            complete = false;
+        }
+        // Idempotent credential retries: no session was built in this process,
+        // but a previous one may have left the Keychain items behind.
+        if crate::keychain::refresh_token_store().clear().is_err() {
+            log_warn("residual cleanup: refresh token Keychain item could not be cleared");
+            complete = false;
+        }
+        #[cfg(target_os = "ios")]
+        if self.platform.delete_biometric_key().is_err() {
+            log_warn("residual cleanup: biometric Keychain item could not be cleared");
+            complete = false;
+        }
+        if removed > 0 {
+            log_warn(&format!("residual account data removed ({removed} entries)"));
+        }
+        if !complete {
+            // Residue is still reachable: no new vault may be created on it.
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn("residual cleanup incomplete; account creation stays blocked");
+        }
     }
 
     /// Captures the draft leftovers present before the first paint. Must run
@@ -2351,6 +2644,8 @@ mod tests {
             settings_store: Mutex::new(None),
             startup_orphans: Mutex::new(DraftOrphans::default()),
             cleanup_ops: Mutex::new(()),
+            erase_ops: Mutex::new(()),
+            erase_failed: AtomicBool::new(false),
             cleanup_attempts: AtomicU8::new(0),
             ws: Mutex::new(None),
             messaging_events: Arc::new(TauriMessagingSink {
@@ -3002,6 +3297,162 @@ mod tests {
                 .code,
             ErrorCode::VaultUninitialized,
             "the normal password must not open a wiped vault"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_account_data_removes_every_listed_path_and_is_idempotent() {
+        let (dir, inner, _clock, _events) = imported_core("account-erase");
+        let secure = dir.join(SECURE_DIR);
+        let db = secure.join(MESSAGES_DB_FILE);
+        let wal = with_suffix(&db, "-wal");
+        let shm = with_suffix(&db, "-shm");
+        let settings = secure.join(SETTINGS_FILE);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let kernel = write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1, 2, 3]);
+        let received = write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[4]);
+        let draft = write_file(&secure.join("media-tmp/shell/drafts/c.jpg"), &[5]);
+        let service = MessagingService::with_stores(
+            inner.session_arc().expect("session"),
+            db.clone(),
+            "https://keel-dev-api.dessage.org",
+            Arc::new(ReqwestTransport::new().expect("transport")),
+            crate::keychain::refresh_token_store(),
+            Arc::new(SystemClock::new()),
+        )
+        .expect("messaging service");
+        let cached = Arc::new(service);
+        *lock(&inner.messaging) = Some(Arc::clone(&cached));
+        assert!(cached.db().is_open());
+        let journal = with_suffix(&db, "-journal");
+        write_file(&wal, &[7; 4]);
+        write_file(&shm, &[8; 4]);
+        write_file(&journal, &[9; 4]);
+        let temp = write_file(&secure.join(".settings-4242-1.tmp"), b"{}");
+        write_file(&settings, b"{}");
+        assert!(keystore.exists());
+        assert!(inner.session().expect("session").network_enable().expect("enable").enabled);
+
+        inner.erase_local_data().expect("erase");
+        assert!(!keystore.exists(), "the keystore must be gone");
+        assert!(
+            !cached.db().is_open(),
+            "the erase closes the cached SQLite handle before deleting it"
+        );
+        for path in [&db, &wal, &shm, &journal, &settings, &temp, &kernel, &received, &draft] {
+            assert!(!path.exists(), "{} must be gone", path.display());
+        }
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(
+            !inner.session().expect("session").network_enabled(),
+            "the erase keeps the gate closed"
+        );
+        assert!(lock(&inner.settings_store).is_none());
+        assert!(lock(&inner.messaging).is_none());
+
+        // A second call is a no-op (the keystore is already absent).
+        inner.erase_local_data().expect("idempotent erase");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_residual_cleanup_only_removes_data_without_a_keystore() {
+        let dir = temp_dir("residual-erase");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let db = secure.join(MESSAGES_DB_FILE);
+        let settings = secure.join(SETTINGS_FILE);
+        let kernel = write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1]);
+        let received = write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[2]);
+        write_file(&db, &[3]);
+        write_file(&with_suffix(&db, "-wal"), &[4]);
+        write_file(&with_suffix(&db, "-shm"), &[5]);
+        write_file(&with_suffix(&db, "-journal"), &[6]);
+        write_file(&settings, b"{}");
+        // Only regular `.settings-*.tmp` files are swept; a symlink or a
+        // directory with the same prefix is left alone.
+        let temp = write_file(&secure.join(".settings-321-1.tmp"), b"{}");
+        std::fs::create_dir(secure.join(".settings-dir.tmp")).unwrap();
+        let sentinel = write_file(&dir.join("sentinel.bin"), b"keep");
+        std::os::unix::fs::symlink(&sentinel, secure.join(".settings-link.tmp")).unwrap();
+
+        let inner = test_core(dir.clone());
+        inner.cleanup_residual_account_data();
+        assert!(!db.exists());
+        assert!(!with_suffix(&db, "-wal").exists());
+        assert!(!with_suffix(&db, "-shm").exists());
+        assert!(!with_suffix(&db, "-journal").exists());
+        assert!(!settings.exists());
+        assert!(!kernel.exists());
+        assert!(!received.exists());
+        assert!(!temp.exists(), "a stale settings temp is swept");
+        assert!(
+            secure.join(".settings-link.tmp").exists(),
+            "the sweep never follows or removes symlinks"
+        );
+        assert!(secure.join(".settings-dir.tmp").exists());
+        assert!(sentinel.exists(), "a symlink target is untouched");
+
+        // A live keystore means a real account: nothing is touched.
+        write_file(&db, &[6]);
+        write_file(&settings, b"{}");
+        let keystore = write_file(&secure.join(KEYSTORE_FILE), &[7]);
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists());
+        assert!(db.exists());
+        assert!(settings.exists());
+
+        // A zero-length keystore is damage, not an erased account: keep data.
+        std::fs::write(&keystore, b"").unwrap();
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists(), "an empty keystore is not treated as absent");
+        assert!(db.exists(), "a damaged vault must not lose its messages");
+        assert!(settings.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_residual_cleanup_retries_a_persisted_wipe_marker() {
+        let (dir, inner, _clock, _events) = imported_core("residual-marker-retry");
+        let secure = dir.join(SECURE_DIR);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let db = secure.join(MESSAGES_DB_FILE);
+        write_file(&db, &[1]);
+        write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+        assert!(keystore.exists());
+
+        inner.cleanup_residual_account_data();
+        assert!(!keystore.exists(), "the startup retry force-deletes it");
+        assert!(!with_suffix(&keystore, ".wipe-pending").exists());
+        assert!(!db.exists());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_incomplete_erase_blocks_a_new_vault() {
+        let dir = temp_dir("erase-blocks-import");
+        let inner = test_core(dir.clone());
+        inner.erase_failed.store(true, Ordering::SeqCst);
+
+        assert_eq!(
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "residue from a failed erase must not accept a new account"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
