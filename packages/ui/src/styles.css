@@ -1355,6 +1355,8 @@ p {
   text-align: center;
   color: var(--muted-2);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   pointer-events: none;
 }
 
