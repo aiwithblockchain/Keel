@@ -1,6 +1,6 @@
 # 入站毒丸帧降级设计（2026-12-12）
 
-依据：`messaging-mvp-plan.md`「风险与待决·入站毒丸帧停流」；2026-12-11 S6 验收在 seq=17 遇到 kind=2 畸形信封（317B、无 `media_objects` 行），原始日志为 `reason=apply Internal`，apply 恒失败导致 supervisor 达 `MAX_FAILED_SESSIONS` 后停机。设计由 alice 出稿，主 PM 审批定案。
+依据：`docs/tech/messaging-mvp-plan.md`「风险与待决·入站毒丸帧停流」；2026-12-11 S6 验收在 seq=17 遇到 kind=2 畸形信封（317B、无 `media_objects` 行），原始日志为 `reason=apply Internal`，apply 恒失败导致 supervisor 达 `MAX_FAILED_SESSIONS`（`ws/supervisor.rs:49`）后停机。设计由 iris（核查检索）出稿，主 PM 审批定案。
 
 ## 原则
 
@@ -18,15 +18,15 @@
 终态（占位/隔离 + 推进 + ack）：
 
 - base64 / `envelope::decode` 失败
-- frame id ≠ envelope id（`supervisor.rs` 现有校验）
+- frame id ≠ envelope id（`ws/supervisor.rs:600-620` 现有校验）
 - from 地址非法（peer_key → InvalidInput）
 - to ≠ own
 - AEAD / 填充 / 头不匹配
 - 外层 kind=1/2 但 `parse_inner` 结构性失败
-- 媒体元数据非法（如 outer=2 但媒体引用不可恢复）
-- 特例：DB `UnsupportedSchema` / `Corrupt` → Stop（写不了行，不占位）
+- 媒体元数据非法（外层 kind=2 且内层解析为 Media、但附件/字段校验失败）；注意内层 `Unsupported(k)` 不属此类
+- 特例：DB `UnsupportedSchema` / `Sqlite(Corrupt)` → Stop（写不了行，不占位）
 
-实现：`apply_inbound` 返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor 只认内部枚举。
+实现：`apply_inbound`（`messaging/messages.rs:534-655`）返回内部 `InboundFailure{Transient|Terminal(reason)}`；保留 `CommandError` 包装给现有测试；supervisor（`ws/supervisor.rs:596-654`）只认内部枚举。
 
 注意：现有 `Internal` 错误码同时覆盖加密失败与 DB 失败，不能拿它直接判终态——必须在源头分类（`DbError::is_transient`），否则 SQLite Busy 之类会被误判成终态占位。
 
@@ -60,8 +60,8 @@ UI：
 
 - 占位/隔离写入与 `sync_state = MAX(cursor, server_seq)` 同事务，提交成功后才 ack；写失败按暂时性重试，绝不先 ack
 - 重放按 id 幂等（changed=0 不重复事件、仍 ack）
-- 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`
-- `reset_inbound_cursor` 只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
+- 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`（`ws/supervisor.rs:49`）
+- `reset_inbound_cursor`（`messaging/sync.rs:37-58`）只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
 - 7 天回执自愈只涉出站，无交互
 - 既有缺口（同批单列）：`apply_inbound` 仅在 INSERT 成功时推进 `sync_state`，重复帧/控制帧消费后游标不落库，重启会重复 replay；另阶段修复
 
