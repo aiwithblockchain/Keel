@@ -18,7 +18,7 @@ use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
 use super::MessagingService;
-use super::error::TransportError;
+use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
@@ -218,6 +218,42 @@ fn send_request(peer_address: &str, client_id: &str, text: &str) -> MessageSendR
     }
 }
 
+fn unanswered_timeout() -> TransportError {
+    TransportError::Unanswered {
+        kind: UnansweredKind::Timeout,
+    }
+}
+
+/// Answers a receipt query by echoing every requested id with `status`, so the
+/// generated message id does not have to be known before the send.
+fn statuses_echo(
+    status: &'static str,
+) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static {
+    move |request| {
+        let body: Value =
+            serde_json::from_slice(request.body.as_deref().expect("body")).expect("json");
+        let statuses: Vec<Value> = body["ids"]
+            .as_array()
+            .expect("ids")
+            .iter()
+            .map(|id| json!({"id": id, "status": status}))
+            .collect();
+        HttpResponse {
+            status: 200,
+            body: json!({"statuses": statuses}).to_string().into_bytes(),
+            retry_after_ms: None,
+        }
+    }
+}
+
+fn statuses_empty() -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        body: json!({"statuses": []}).to_string().into_bytes(),
+        retry_after_ms: None,
+    }
+}
+
 fn wire_envelope(request: &HttpRequest) -> envelope::Envelope {
     let body: Value = serde_json::from_slice(request.body.as_deref().expect("body")).expect("json");
     let wire =
@@ -408,14 +444,263 @@ async fn a_failed_send_stays_retryable_with_the_same_id() {
     assert_eq!(retried.status, MessageStatus::Sent);
 
     let requests = harness.mock.requests();
-    assert_eq!(requests.len(), 4);
-    let envelope = wire_envelope(&requests[3]);
+    assert_eq!(requests.len(), 5);
+    // The failed send is followed by the receipt query, then the retry.
+    assert!(requests[3].url.ends_with("/v1/messages/status"));
+    let envelope = wire_envelope(&requests[4]);
     assert_eq!(http::base64url_encode(&envelope.header.id), id);
     let sender_public = harness.vault.comm_public_key().expect("own key");
     let (_, inner) = envelope::open(&peer_key, &sender_public, &envelope).expect("open");
     assert_eq!(
         envelope::parse_inner(&inner).expect("inner"),
         envelope::InnerPayload::Text("retry me".into())
+    );
+}
+
+#[tokio::test]
+async fn timeout_then_delivered_returns_delivered_without_resend() {
+    let harness = harness("reconcile-delivered", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_fn(statuses_echo("delivered"));
+
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("reconciled send");
+    assert_eq!(sent.status, MessageStatus::Delivered);
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
+    assert_eq!(listed.messages[0].server_seq, None);
+
+    // login (2) + the timed-out POST + one receipt query; no resend.
+    let requests = harness.mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[3].url.ends_with("/v1/messages/status"));
+}
+
+#[tokio::test]
+async fn timeout_then_absent_resends_once_and_returns_sent() {
+    let harness = harness("reconcile-resend", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_response(statuses_empty());
+    harness.mock.push_fn(accepted(9));
+
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("resent send");
+    assert_eq!(sent.status, MessageStatus::Sent);
+
+    let requests = harness.mock.requests();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[3].url.ends_with("/v1/messages/status"));
+    // The resend repeats the exact envelope, so the id cannot change.
+    assert_eq!(
+        wire_envelope(&requests[4]).header.id,
+        wire_envelope(&requests[2]).header.id
+    );
+}
+
+#[tokio::test]
+async fn resend_timeout_marks_failed() {
+    let harness = harness("reconcile-resend-timeout", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_response(statuses_empty());
+    harness.mock.push_error(unanswered_timeout());
+
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+    // One resend, then no further attempts.
+    assert_eq!(harness.mock.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn status_query_failure_marks_failed_without_resend() {
+    let harness = harness("reconcile-query-failure", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    // The receipt query finds the mock exhausted and fails as offline.
+
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+
+    let requests = harness.mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[3].url.ends_with("/v1/messages/status"));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.ends_with("/v1/messages"))
+            .count(),
+        1,
+        "an unreachable status query must not resend"
+    );
+}
+
+#[tokio::test]
+async fn server_refusal_never_reconciles() {
+    let harness = harness("reconcile-refusal", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(|_| HttpResponse {
+        status: 403,
+        body: json!({ "error": { "code": "membership_required" } })
+            .to_string()
+            .into_bytes(),
+        retry_after_ms: None,
+    });
+
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MembershipRequired);
+    assert_eq!(
+        harness.mock.requests().len(),
+        3,
+        "a server refusal must not trigger a receipt query"
+    );
+}
+
+#[tokio::test]
+async fn delivered_reconcile_on_first_message_sets_relation_accepted() {
+    let harness = harness("reconcile-first-accepted", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_fn(statuses_echo("delivered"));
+
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("reconciled send");
+    assert_eq!(sent.status, MessageStatus::Delivered);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Accepted,
+        "a delivered receipt proves the request was accepted"
+    );
+}
+
+#[tokio::test]
+async fn undelivered_receipt_settles_relation_rejected() {
+    let harness = harness("reconcile-undelivered", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_fn(statuses_echo("undelivered"));
+
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Rejected
+    );
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+}
+
+#[tokio::test]
+async fn retry_reconcile_path_returns_delivered() {
+    let harness = harness("reconcile-retry-delivered", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Sent);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Requested
+    );
+
+    harness.mock.push_error(unanswered_timeout());
+    harness.mock.push_fn(statuses_echo("delivered"));
+    let retried = harness
+        .service
+        .message_retry(MessageRetryRequest {
+            id: sent.id.clone(),
+        })
+        .await
+        .expect("retry");
+    assert_eq!(retried.status, MessageStatus::Delivered);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        keel_contracts::messaging::Relation::Accepted
     );
 }
 

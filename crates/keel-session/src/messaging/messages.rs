@@ -102,6 +102,25 @@ struct SendAccepted {
     received_at: u64,
 }
 
+/// Outcome of one delivery attempt, after transport-error reconciliation.
+enum Delivery {
+    /// The server accepted the envelope (`202`).
+    Accepted { seq: u64, received_at: u64 },
+    /// The receipt ledger already knows this id; no resend was needed.
+    Settled { status: DeliveryStatus },
+}
+
+fn parse_send_accepted(bytes: &[u8], id_text: &str) -> Result<Delivery, CommandError> {
+    let accepted: SendAccepted = http::decode_json(bytes).map_err(CommandError::from)?;
+    if accepted.id != id_text {
+        return Err(internal_error());
+    }
+    Ok(Delivery::Accepted {
+        seq: accepted.server_seq,
+        received_at: accepted.received_at,
+    })
+}
+
 #[derive(Deserialize)]
 struct AckAccepted {
     acked: Vec<String>,
@@ -191,16 +210,13 @@ impl MessagingService {
         match self
             .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
             .await
+            .and_then(|delivery| self.settle_delivery(&id, &peer, delivery))
         {
-            Ok((server_seq, received_at)) => {
-                self.mark_sent(&id, server_seq, received_at)?;
-                self.mark_request_if_new(&peer)?;
-                Ok(MessageSendResponse {
-                    id,
-                    status: MessageStatus::Sent,
-                    sent_at: Some(now),
-                })
-            }
+            Ok(status) => Ok(MessageSendResponse {
+                id,
+                status,
+                sent_at: Some(now),
+            }),
             Err(error) => {
                 let _ = self.mark_failed(&id);
                 Err(error)
@@ -259,19 +275,40 @@ impl MessagingService {
         match self
             .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
             .await
+            .and_then(|delivery| self.settle_delivery(&row.id, &peer, delivery))
         {
-            Ok((server_seq, received_at)) => {
-                self.mark_sent(&row.id, server_seq, received_at)?;
-                self.mark_request_if_new(&peer)?;
-                Ok(MessageRetryResponse {
-                    id: row.id,
-                    status: MessageStatus::Sent,
-                })
-            }
+            Ok(status) => Ok(MessageRetryResponse {
+                id: row.id,
+                status,
+            }),
             Err(error) => {
                 let _ = self.mark_failed(&row.id);
                 Err(error)
             }
+        }
+    }
+
+    /// Applies a delivery outcome to the row and its request relation; returns
+    /// the sender-facing status. A terminal receipt that is not `delivered`
+    /// stays an error so the bubble never flips to a success it did not get.
+    fn settle_delivery(
+        &self,
+        id: &str,
+        peer: &str,
+        delivery: Delivery,
+    ) -> Result<MessageStatus, CommandError> {
+        match delivery {
+            Delivery::Accepted { seq, received_at } => {
+                self.mark_sent(id, seq, received_at)?;
+                self.mark_request_if_new(peer)?;
+                Ok(MessageStatus::Sent)
+            }
+            // `apply_receipt` already wrote the terminal row state and, for a
+            // first message, the relation.
+            Delivery::Settled { status } => match status {
+                DeliveryStatus::Delivered => Ok(MessageStatus::Delivered),
+                _ => Err(CommandError::new(ErrorCode::Network)),
+            },
         }
     }
 
@@ -608,7 +645,9 @@ impl MessagingService {
 
     /// The server answers the first message with `delivered` once the peer
     /// accepts the request (contract §9); mirror that in the local relation so
-    /// the sender's UI stops showing a pending request.
+    /// the sender's UI stops showing a pending request. `none` also qualifies:
+    /// a receipt proves the server took a first message even when the failed
+    /// send never got to mark the request locally.
     fn promote_request_accepted(&self, id: &str) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
@@ -627,7 +666,10 @@ impl MessagingService {
         let Some(peer) = peer else {
             return Ok(());
         };
-        if self.relation_of(&peer)? != Relation::Requested {
+        if !matches!(
+            self.relation_of(&peer)?,
+            Relation::Requested | Relation::None
+        ) {
             return Ok(());
         }
         self.set_relation(&peer, "accepted", None, None)?;
@@ -640,7 +682,8 @@ impl MessagingService {
     /// An `undelivered` first request is terminal: the server will never
     /// deliver it. Settle the local relation so the list stops showing a
     /// pending request; the generic "not delivered" copy keeps a rejection
-    /// indistinguishable from any other non-delivery.
+    /// indistinguishable from any other non-delivery. `none` also qualifies,
+    /// for the same reason as [`Self::promote_request_accepted`].
     fn settle_request_undelivered(&self, id: &str) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
@@ -659,7 +702,10 @@ impl MessagingService {
         let Some(peer) = peer else {
             return Ok(());
         };
-        if self.relation_of(&peer)? != Relation::Requested {
+        if !matches!(
+            self.relation_of(&peer)?,
+            Relation::Requested | Relation::None
+        ) {
             return Ok(());
         }
         self.set_relation(&peer, "rejected", None, None)?;
@@ -694,6 +740,22 @@ impl MessagingService {
         &self,
         ids: &[String],
     ) -> Result<Vec<(String, DeliveryStatus)>, CommandError> {
+        let statuses = self.fetch_statuses(ids).await?;
+        let mut applied = Vec::new();
+        for (id, status) in statuses {
+            if self.apply_receipt(&id, status)? {
+                applied.push((id, status));
+            }
+        }
+        Ok(applied)
+    }
+
+    /// Queries the receipt ledger for `ids`. Success also proves the server is
+    /// reachable right now, which the send reconcile relies on.
+    async fn fetch_statuses(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<(String, DeliveryStatus)>, CommandError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -708,14 +770,11 @@ impl MessagingService {
             )
             .await?;
         let response: StatusResponse = http::decode_json(&bytes).map_err(CommandError::from)?;
-
-        let mut applied = Vec::new();
-        for entry in response.statuses {
-            if self.apply_receipt(&entry.id, entry.status)? {
-                applied.push((entry.id, entry.status));
-            }
-        }
-        Ok(applied)
+        Ok(response
+            .statuses
+            .into_iter()
+            .map(|entry| (entry.id, entry.status))
+            .collect())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -728,7 +787,7 @@ impl MessagingService {
         kind: u8,
         inner: &[u8],
         media_ids: &[String],
-    ) -> Result<(u64, u64), CommandError> {
+    ) -> Result<Delivery, CommandError> {
         let wire = self
             .vault
             .seal_envelope(peer, peer_key, *id, ts, kind, inner)?;
@@ -736,14 +795,41 @@ impl MessagingService {
         if kind == keel_core::envelope::KIND_MEDIA {
             body["mediaIds"] = json!(media_ids);
         }
-        let bytes = self
+        let id_text = rows::message_id_text(id);
+        let send_error = match self
             .authorized_json(HttpMethod::Post, "/v1/messages", Some(&body))
-            .await?;
-        let accepted: SendAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
-        if accepted.id != rows::message_id_text(id) {
-            return Err(internal_error());
+            .await
+        {
+            Ok(bytes) => return parse_send_accepted(&bytes, &id_text),
+            // Only transport-class failures (mapped to NETWORK) may have left
+            // the server with an accepted envelope and no answer. A server
+            // refusal is final and must never trigger a reconcile.
+            Err(error) if error.code == ErrorCode::Network => error,
+            Err(error) => return Err(error),
+        };
+
+        // The envelope may have been taken even though no answer came back:
+        // ask the receipt ledger before failing the row.
+        match self.fetch_statuses(std::slice::from_ref(&id_text)).await {
+            Ok(statuses) => {
+                if let Some(status) = statuses
+                    .into_iter()
+                    .find(|(entry_id, _)| entry_id == &id_text)
+                    .map(|(_, status)| status)
+                {
+                    self.apply_receipt(&id_text, status)?;
+                    return Ok(Delivery::Settled { status });
+                }
+                // Reachable and absent: resend the same envelope once. The
+                // server dedupes by message id, so this cannot double-deliver.
+                let bytes = self
+                    .authorized_json(HttpMethod::Post, "/v1/messages", Some(&body))
+                    .await?;
+                parse_send_accepted(&bytes, &id_text)
+            }
+            // Still unreachable: fail without spending a resend.
+            Err(_) => Err(send_error),
         }
-        Ok((accepted.server_seq, accepted.received_at))
     }
 
     #[allow(clippy::too_many_arguments)]
