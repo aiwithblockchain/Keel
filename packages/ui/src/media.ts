@@ -1,6 +1,7 @@
 import type {
   CommandError,
   MediaDownloadProgressPayload,
+  MediaTaskStage,
   MediaUploadProgressPayload,
   MessageSendResponse,
 } from "@keel/contracts";
@@ -60,7 +61,7 @@ export interface MediaAdapter {
   /** Downloads and decrypts one media object into the local temp dir. */
   download(
     mediaId: string,
-    onProgress?: (fraction: number | null) => void,
+    onProgress?: (fraction: number | null, stage?: MediaTaskStage) => void,
   ): Promise<DownloadedMedia>;
   /** "Persisted locally" receipt: the relay drops its copy, the kernel keeps
    * the encrypted object for offline materialization. Idempotent. */
@@ -125,7 +126,7 @@ export interface DownloadedMedia {
 
 /** UI state of one media object's bytes. */
 export type MediaDownloadState =
-  | { phase: "downloading"; progress: number | null }
+  | { phase: "downloading"; progress: number | null; stage?: MediaTaskStage }
   | {
       phase: "ready";
       url: string;
@@ -300,7 +301,7 @@ export function isMediaGone(code: string): boolean {
 export function downloadForView(
   adapter: MediaAdapter,
   mediaId: string,
-  onProgress?: (fraction: number | null) => void,
+  onProgress?: (fraction: number | null, stage?: MediaTaskStage) => void,
 ): Promise<DownloadedMedia> {
   return adapter.download(mediaId, onProgress);
 }
@@ -314,7 +315,7 @@ export function downloadForView(
 export async function downloadAndAck(
   adapter: MediaAdapter,
   mediaId: string,
-  onProgress?: (fraction: number | null) => void,
+  onProgress?: (fraction: number | null, stage?: MediaTaskStage) => void,
 ): Promise<DownloadedMedia> {
   const downloaded = await adapter.download(mediaId, onProgress);
   try {
@@ -358,6 +359,8 @@ export interface MediaSessionCallbacks {
   onMembershipRequired?: () => void;
   /** Upload progress of the current send, 0..1; null clears the bar. */
   onSendProgress?: (fraction: number | null) => void;
+  /** What the send is doing; null once the upload leg is over. */
+  onSendStage?: (stage: "encrypting" | "uploading" | null) => void;
   /** A recorded clip failed to send; Retry can resend the same clip. */
   onVoiceFailed?: (code: string) => void;
 }
@@ -449,13 +452,21 @@ export class MediaSession {
           return;
         }
         if (payload.phase === "running") {
-          const total = payload.totalBytes;
-          this.callbacks.onSendProgress?.(
-            total && total > 0 ? payload.uploadedBytes / total : null,
-          );
+          if (payload.stage === "encrypting" || payload.stage === "uploading") {
+            this.callbacks.onSendStage?.(payload.stage);
+          }
+          // Encryption bytes are not upload progress, and the network leg has
+          // no byte callbacks: a fraction here would misread "encryption
+          // finished" as "upload finished". The UI stages the copy instead.
+          this.callbacks.onSendProgress?.(null);
         } else if (payload.phase === "completed") {
+          this.callbacks.onSendStage?.(null);
           this.callbacks.onSendProgress?.(1);
         } else if (payload.phase === "cancelled") {
+          this.callbacks.onSendStage?.(null);
+          this.callbacks.onSendProgress?.(null);
+        } else if (payload.phase === "failed") {
+          this.callbacks.onSendStage?.(null);
           this.callbacks.onSendProgress?.(null);
         }
       });
@@ -562,6 +573,8 @@ export class MediaSession {
     }
     this.imageIds ??= this.newSendIds();
     if (!this.imageIds) {
+      this.callbacks.onSendStage?.(null);
+      this.callbacks.onSendProgress?.(null);
       this.callbacks.onError?.("INTERNAL");
       this.set(mediaFlowReduce(this.flowState, { type: "failed", code: "INTERNAL" }));
       return;
@@ -569,6 +582,9 @@ export class MediaSession {
     const ids = this.imageIds;
     this.activeUploadId = ids.uploadId ?? null;
     this.callbacks.onSendProgress?.(0);
+    // A failure before any running event must not leave the previous send's
+    // stage behind, or the next send flashes "Uploading…" on its first frame.
+    this.callbacks.onSendStage?.(null);
     this.set(mediaFlowReduce(this.flowState, { type: "send" }));
     let converted = this.imageConverted;
     if (!converted) {
@@ -579,6 +595,7 @@ export class MediaSession {
           return;
         }
         this.callbacks.onSendProgress?.(null);
+        this.callbacks.onSendStage?.(null);
         this.activeUploadId = null;
         const code = mediaErrorCode(failure);
         this.callbacks.onError?.(code);
@@ -640,6 +657,7 @@ export class MediaSession {
         return;
       }
       this.callbacks.onSendProgress?.(null);
+      this.callbacks.onSendStage?.(null);
       const code = mediaErrorCode(failure);
       if (code === "MEMBERSHIP_REQUIRED") {
         // Retrying cannot help a membership refusal; drop the draft so the
@@ -647,8 +665,11 @@ export class MediaSession {
         this.imageIds = null;
         this.imageConverted = null;
         this.sendContext = null;
-        await this.cleanupDrafts();
+        // The request already returned; nothing reads the drafts any more.
+        this.activeTaskId = null;
+        this.activeUploadId = null;
         this.set(mediaFlowReduce(this.flowState, { type: "cancelled" }));
+        await this.cleanupDrafts();
         this.callbacks.onMembershipRequired?.();
       } else {
         this.callbacks.onImageFailed?.(code);
@@ -674,8 +695,34 @@ export class MediaSession {
     return true;
   }
 
+  /**
+   * True while the draft root still holds something the UI needs: an in-flight
+   * send, an image preview the user has not confirmed, or a clip waiting for
+   * Retry. A whole-root cleanup in these states breaks the upload or the image.
+   */
+  private draftsStillNeeded(): boolean {
+    return (
+      this.activeTaskId !== null ||
+      this.activeUploadId !== null ||
+      this.voice !== null ||
+      this.flowState.phase === "sending" ||
+      this.flowState.phase === "preview"
+    );
+  }
+
   private async cleanupDrafts(): Promise<void> {
     if (!this.draftsDirty) {
+      return;
+    }
+    if (
+      this.activeTaskId !== null ||
+      this.activeUploadId !== null ||
+      this.flowState.phase === "sending"
+    ) {
+      // An in-flight send still reads its draft from the temp root (the kernel
+      // may not have opened it yet, or is mid-`message_send`). A whole-root
+      // cleanup here breaks that upload or the bubble preview; keep the dirty
+      // flag so clearDrafts/dispose cleans once the send has settled.
       return;
     }
     this.draftsDirty = false;
@@ -765,13 +812,17 @@ export class MediaSession {
       }
       this.draftsDirty = true;
       if (isVoiceTooShort(clip.durationMs) || !context) {
-        await this.cleanupDrafts();
+        if (!this.draftsStillNeeded()) {
+          await this.cleanupDrafts();
+        }
         return;
       }
       const ids = this.newSendIds();
       if (!ids) {
         this.callbacks.onError?.("INTERNAL");
-        await this.cleanupDrafts();
+        if (!this.draftsStillNeeded()) {
+          await this.cleanupDrafts();
+        }
         return;
       }
       this.voice = {
@@ -791,7 +842,9 @@ export class MediaSession {
       // report through the shared failure copy.
       this.callbacks.onError?.(mediaErrorCode(failure));
       await quiet(() => this.adapter.recordCancel());
-      await this.cleanupDrafts();
+      if (!this.draftsStillNeeded()) {
+        await this.cleanupDrafts();
+      }
     }
   }
 
@@ -802,6 +855,7 @@ export class MediaSession {
     }
     this.activeUploadId = pending.ids.uploadId ?? null;
     this.callbacks.onSendProgress?.(0);
+    this.callbacks.onSendStage?.(null);
     try {
       const sent = await this.adapter.sendMedia({
         to: pending.context.to,
@@ -838,10 +892,14 @@ export class MediaSession {
         return;
       }
       this.callbacks.onSendProgress?.(null);
+      this.callbacks.onSendStage?.(null);
       const code = mediaErrorCode(failure);
       if (code === "MEMBERSHIP_REQUIRED") {
         // Retrying cannot help a membership refusal; drop the clip.
         this.voice = null;
+        // The request already returned; nothing reads the clip any more.
+        this.activeTaskId = null;
+        this.activeUploadId = null;
         await this.cleanupDrafts();
         this.callbacks.onMembershipRequired?.();
       } else {
@@ -874,6 +932,9 @@ export class MediaSession {
     }
     this.recording = null;
     await quiet(() => this.adapter.recordCancel());
+    if (this.draftsStillNeeded()) {
+      return;
+    }
     await this.cleanupDrafts();
   }
 

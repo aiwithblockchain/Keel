@@ -8,6 +8,7 @@ import type {
   MediaDownloadProgressPayload,
   MediaDownloadRequest,
   MediaDownloadResponse,
+  MediaTaskStage,
   MediaUploadProgressPayload,
   MediaUploadRequest,
   MediaUploadResponse,
@@ -220,7 +221,7 @@ export async function sendMediaMessage(
  */
 export async function downloadWithProgress(
   mediaId: string,
-  onProgress?: (fraction: number | null) => void,
+  onProgress?: (fraction: number | null, stage?: MediaTaskStage) => void,
 ): Promise<DownloadedMedia> {
   const taskId = newId("download");
   let unlisten: UnlistenFn | null = null;
@@ -236,6 +237,7 @@ export async function downloadWithProgress(
           const total = payload.totalBytes;
           onProgress?.(
             total && total > 0 ? payload.downloadedBytes / total : null,
+            payload.stage,
           );
         } else if (payload.phase === "completed") {
           onProgress?.(1);

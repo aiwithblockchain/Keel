@@ -3,6 +3,14 @@ export type MediaKind = "image" | "voice";
 export type MediaVariant = "media" | "preview";
 export type MediaTaskPhase = "running" | "completed" | "failed" | "cancelled";
 
+/** What a running task is doing; shells that predate the field omit it. */
+export type MediaTaskStage =
+  | "encrypting"
+  | "uploading"
+  | "downloading"
+  | "decrypting"
+  | "writing";
+
 /** Bytes are only for small payloads (recommended ≤256 KiB); larger media must use a handle. Each element is 0–255 and the core validates the range. */
 export type MediaPlaintextSource =
   | { kind: "bytes"; bytes: number[] }

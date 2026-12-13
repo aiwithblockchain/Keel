@@ -199,6 +199,12 @@ export interface Strings {
     photo: string;
     photoPreview: string;
     sendingPhoto: string;
+    mediaEncrypting: string;
+    mediaUploadedWaiting: string;
+    mediaUploading: string;
+    mediaDownloading: string;
+    mediaDecrypting: string;
+    mediaWriting: string;
     attachFailed: string;
     recordVoice: string;
     recordBusy: string;
@@ -687,6 +693,12 @@ const en: Strings = {
     photo: "Photo",
     photoPreview: "Photo preview",
     sendingPhoto: "Sending photo…",
+    mediaEncrypting: "Encrypting…",
+    mediaUploadedWaiting: "Uploaded, waiting for confirmation",
+    mediaUploading: "Uploading…",
+    mediaDownloading: "Downloading…",
+    mediaDecrypting: "Decrypting…",
+    mediaWriting: "Writing…",
     attachFailed: "Couldn’t attach the photo. Try again.",
     recordVoice: "Hold to record a voice message",
     recordBusy: "Recording isn’t available right now. Try again.",
@@ -1182,6 +1194,12 @@ const zhHans: Strings = {
     photo: "图片",
     photoPreview: "图片预览",
     sendingPhoto: "正在发送图片…",
+    mediaEncrypting: "加密中…",
+    mediaUploadedWaiting: "已上传，等待确认",
+    mediaUploading: "上传中…",
+    mediaDownloading: "下载中…",
+    mediaDecrypting: "解密中…",
+    mediaWriting: "写入中…",
     attachFailed: "图片添加失败，请重试。",
     recordVoice: "按住录制语音",
     recordBusy: "暂时无法录音，请稍后再试。",
@@ -1480,3 +1498,39 @@ export const STRINGS: Record<Locale, Strings> = {
   en,
   "zh-Hans": zhHans,
 };
+
+/** Copy consumed by the staged media-send status line. */
+export interface MediaSendCopy {
+  mediaEncrypting: string;
+  mediaUploadedWaiting: string;
+  mediaUploading: string;
+}
+
+export type MediaSendStage = "encrypting" | "uploading" | null;
+
+/**
+ * The shell reports three stages: encrypting (no byte callback), uploading
+ * (the network leg also has no byte callback) and the completed upload
+ * waiting for confirmation (progress 1 with no stage). No percentage is ever
+ * shown: the only fraction that exists is the encryption byte count, and
+ * reading its `last_done == total` as "uploaded" would be a lie.
+ *
+ * Returns null before the first stage arrives so the caller keeps its own
+ * fallback copy.
+ */
+export function mediaSendLabel(
+  stage: MediaSendStage,
+  progress: number | null,
+  copy: MediaSendCopy,
+): string | null {
+  if (stage === "encrypting") {
+    return copy.mediaEncrypting;
+  }
+  if (stage === "uploading") {
+    return copy.mediaUploading;
+  }
+  if (progress !== null && progress >= 1) {
+    return copy.mediaUploadedWaiting;
+  }
+  return null;
+}

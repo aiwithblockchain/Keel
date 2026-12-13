@@ -10,6 +10,7 @@ import {
 import {
   deliveryStatusToMessageStatus,
   type CommandError,
+  type MediaTaskStage,
   type Message,
   type MessageAttachment,
   type MessageStatus,
@@ -46,7 +47,7 @@ import {
 } from "./chats.ts";
 import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
-import type { Strings } from "./i18n.ts";
+import { mediaSendLabel, type Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
 import {
@@ -195,6 +196,9 @@ export function ChatScreen({
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
   const [sendProgress, setSendProgress] = useState<number | null>(null);
+  const [sendStage, setSendStage] = useState<
+    "encrypting" | "uploading" | null
+  >(null);
   const [membersOnly, setMembersOnly] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
@@ -349,6 +353,11 @@ export function ChatScreen({
           setSendProgress(fraction);
         }
       },
+      onSendStage: (stage) => {
+        if (mounted.current) {
+          setSendStage(stage);
+        }
+      },
       onVoiceFailed: () => {
         if (mounted.current) {
           setVoiceError(t.chat.voiceSendFailed);
@@ -492,18 +501,23 @@ export function ChatScreen({
       return;
     }
     const mode = downloadModes.current.get(mediaId) ?? "ack";
-    const transfer = (onProgress?: (fraction: number | null) => void) =>
+    const transfer = (
+      onProgress?: (fraction: number | null, stage?: MediaTaskStage) => void,
+    ) =>
       mode === "view"
         ? downloadForView(media, mediaId, onProgress)
         : downloadAndAck(media, mediaId, onProgress);
     activeDownloads.current += 1;
-    void transfer((fraction) => {
+    void transfer((fraction, stage) => {
       if (!mounted.current) {
         return;
       }
       setDownloads((current) =>
         current[mediaId]?.phase === "downloading"
-          ? { ...current, [mediaId]: { phase: "downloading", progress: fraction } }
+          ? {
+              ...current,
+              [mediaId]: { phase: "downloading", progress: fraction, stage },
+            }
           : current,
       );
     })
@@ -1687,9 +1701,10 @@ export function ChatScreen({
           </p>
         ) : null}
 
-        {sendProgress !== null && mediaFlow.phase === "idle" ? (
+        {(sendProgress !== null || sendStage !== null) &&
+        mediaFlow.phase === "idle" ? (
           <p className="hint chat-send-progress" role="status">
-            {`${t.chat.sending} ${Math.round(sendProgress * 100)}%`}
+            {mediaSendLabel(sendStage, sendProgress, t.chat) ?? t.chat.sending}
           </p>
         ) : null}
 
@@ -1705,6 +1720,15 @@ export function ChatScreen({
                 className="media-draft-image"
                 src={media.displayUrl(mediaFlow.image.previewPath)}
                 alt={t.chat.photoPreview}
+                onClick={(event) => {
+                  // Tapping the draft dismisses it exactly like Cancel; stop
+                  // the click so nothing underneath treats it as a fresh tap.
+                  event.stopPropagation();
+                  if (mediaFlow.phase === "sending") {
+                    return;
+                  }
+                  void sessionRef.current?.cancel();
+                }}
               />
             ) : null}
             {mediaFlow.phase === "failed" ? (
@@ -1726,9 +1750,8 @@ export function ChatScreen({
               ) : null}
               {mediaFlow.phase === "sending" ? (
                 <span className="hint" role="status">
-                  {sendProgress !== null
-                    ? `${t.chat.sendingPhoto} ${Math.round(sendProgress * 100)}%`
-                    : t.chat.sendingPhoto}
+                  {mediaSendLabel(sendStage, sendProgress, t.chat) ??
+                    t.chat.sendingPhoto}
                 </span>
               ) : null}
               {mediaFlow.phase === "failed" ? (
@@ -1877,9 +1900,7 @@ export function ChatScreen({
               className={`composer-icon mic${recording ? " active" : ""}`}
               type="button"
               aria-label={t.chat.recordVoice}
-              disabled={
-                sending || mediaFlow.phase !== "idle" || attachMenu || membersOnly
-              }
+              disabled={sending || attachMenu || membersOnly}
               onPointerDown={(event) => {
                 if (
                   !media ||
@@ -2158,6 +2179,12 @@ function MediaImageBubble({
             bubble.width > 0 && bubble.height > 0
               ? `${bubble.width} / ${bubble.height}`
               : undefined,
+          // Small shots keep their natural width; larger ones stop at the
+          // bubble limit set in CSS (68vw / 260px) and crop at 320px height.
+          width:
+            bubble.width > 0
+              ? `min(${bubble.width}px, 68vw, 260px)`
+              : undefined,
         }}
         onLoad={() => setState("ready")}
         onError={() => setState("failed")}
@@ -2231,6 +2258,16 @@ function IncomingImage({
       state?.phase === "downloading" && state.progress !== null
         ? `${Math.round(state.progress * 100)}%`
         : null;
+    const stageLabel =
+      state?.phase === "downloading"
+        ? state.stage === "downloading"
+          ? t.chat.mediaDownloading
+          : state.stage === "decrypting"
+            ? t.chat.mediaDecrypting
+            : state.stage === "writing"
+              ? t.chat.mediaWriting
+              : null
+        : null;
     return (
       <button
         className="msg-media msg-media-pending"
@@ -2240,7 +2277,9 @@ function IncomingImage({
       >
         <span className="msg-media-skeleton" />
         <span className="hint">
-          {percent ? t.chat.downloadProgress(percent) : t.chat.photo}
+          {percent
+            ? t.chat.downloadProgress(percent)
+            : (stageLabel ?? t.chat.photo)}
         </span>
       </button>
     );
@@ -2270,6 +2309,12 @@ function IncomingImage({
           aspectRatio:
             state.width && state.height
               ? `${state.width} / ${state.height}`
+              : undefined,
+          // Same cap as the sender's copy: natural size for small shots,
+          // 68vw/260px for large ones, 320px height crop for long portraits.
+          width:
+            state.width && state.width > 0
+              ? `min(${state.width}px, 68vw, 260px)`
               : undefined,
         }}
         onError={() => onLoadError?.()}
@@ -2304,6 +2349,16 @@ function IncomingVoice({
       state?.phase === "downloading" && state.progress !== null
         ? `${Math.round(state.progress * 100)}%`
         : null;
+    const stageLabel =
+      state?.phase === "downloading"
+        ? state.stage === "downloading"
+          ? t.chat.mediaDownloading
+          : state.stage === "decrypting"
+            ? t.chat.mediaDecrypting
+            : state.stage === "writing"
+              ? t.chat.mediaWriting
+              : null
+        : null;
     return (
       <button
         className="msg-voice"
@@ -2321,7 +2376,9 @@ function IncomingVoice({
           {formatVoiceDuration(durationMs)}
         </span>
         <span className="hint">
-          {percent ? t.chat.downloadProgress(percent) : t.chat.voiceMessage}
+          {percent
+            ? t.chat.downloadProgress(percent)
+            : (stageLabel ?? t.chat.voiceMessage)}
         </span>
       </button>
     );

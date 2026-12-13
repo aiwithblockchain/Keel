@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Strings } from "./i18n.ts";
-import { shouldCloseOnStageTap, type StageGesture } from "./viewerGestures.ts";
+import {
+  VIEWER_TAP_CLOSE_DELAY_MS,
+  shouldCloseOnImageTap,
+  shouldCloseOnStageTap,
+  type StageGesture,
+} from "./viewerGestures.ts";
 
 /**
  * Full-screen local image viewer (batch 1b: local files only, no download).
  * Pinch or wheel zooms, one finger pans while zoomed, double-click toggles,
- * Escape/close button or a single tap on the backdrop dismisses.
+ * Escape/close button or a single tap on the backdrop or the image at 1x
+ * dismisses (the image tap waits briefly so a double-tap zoom can cancel it).
  */
 export function MediaViewer({
   url,
@@ -31,8 +37,20 @@ export function MediaViewer({
   // be told apart from image taps, pans and pinches.
   const gesture = useRef<StageGesture | null>(null);
   const gestureStart = useRef<{ x: number; y: number } | null>(null);
+  // Image taps close after a short delay so the first click of a double-tap
+  // zoom does not dismiss the viewer before the dblclick arrives.
+  const closeTimer = useRef<number | null>(null);
 
   const clampScale = (value: number) => Math.min(4, Math.max(1, value));
+
+  const clearPendingClose = useCallback(() => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPendingClose, [clearPendingClose]);
 
   const reset = useCallback(() => {
     setScale(1);
@@ -102,6 +120,9 @@ export function MediaViewer({
         className="viewer-stage"
         ref={stageRef}
         onDoubleClick={() => {
+          // The first click of this double-tap already queued an image-tap
+          // close; the gesture is a zoom, not a dismiss.
+          clearPendingClose();
           if (scale > 1) {
             reset();
           } else {
@@ -110,6 +131,9 @@ export function MediaViewer({
         }}
         onPointerDown={(event) => {
           if (pointers.current.size === 0) {
+            // A new gesture (second tap of a double-tap, or a pinch) invalidates
+            // a pending image-tap close.
+            clearPendingClose();
             gestureStart.current = { x: event.clientX, y: event.clientY };
             gesture.current = {
               // Pointer capture retargets later events to the stage, so the
@@ -201,21 +225,33 @@ export function MediaViewer({
           const history = gesture.current;
           gesture.current = null;
           gestureStart.current = null;
-          const backdropTap = shouldCloseOnStageTap({
+          const info = {
             targetIsStage: history
               ? history.targetIsStage
               : event.target === event.currentTarget,
             movedPx: history?.movedPx ?? 0,
             maxPointers: history?.maxPointers ?? 1,
-          });
-          if (!backdropTap) {
+          };
+          // Keep a dismissing tap out of the chat underneath; a leaked click
+          // there would immediately reopen the viewer.
+          if (shouldCloseOnStageTap(info)) {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
             return;
           }
-          // Keep the dismissing tap out of the chat underneath; a leaked
-          // click there would immediately reopen the viewer.
+          if (!shouldCloseOnImageTap({ scale, gesture: info })) {
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
-          onClose();
+          // The image tap may be the first half of a double-tap zoom; the
+          // dblclick (or a new gesture) cancels this timer.
+          clearPendingClose();
+          closeTimer.current = window.setTimeout(() => {
+            closeTimer.current = null;
+            onClose();
+          }, VIEWER_TAP_CLOSE_DELAY_MS);
         }}
       >
         <img

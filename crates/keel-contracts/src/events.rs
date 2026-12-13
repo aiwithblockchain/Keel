@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorCode;
-use crate::media::MediaTaskPhase;
+use crate::media::{MediaTaskPhase, MediaTaskStage};
 use crate::messaging::DeliveryStatus;
 use crate::vault::VaultLockReason;
 
@@ -114,6 +114,8 @@ pub struct MediaUploadProgressPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_id: Option<String>,
     pub phase: MediaTaskPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<MediaTaskStage>,
     pub uploaded_bytes: u64,
     pub total_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,6 +128,8 @@ pub struct MediaDownloadProgressPayload {
     pub task_id: String,
     pub media_id: String,
     pub phase: MediaTaskPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<MediaTaskStage>,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

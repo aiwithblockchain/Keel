@@ -17,7 +17,8 @@ use keel_contracts::events::{MediaDownloadProgressPayload, MediaUploadProgressPa
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
     MediaDownloadRequest, MediaDownloadResponse, MediaKind, MediaMeta, MediaPayload,
-    MediaPlaintextSource, MediaTaskPhase, MediaUploadRequest, MediaUploadResponse, MediaVariant,
+    MediaPlaintextSource, MediaTaskPhase, MediaTaskStage, MediaUploadRequest, MediaUploadResponse,
+    MediaVariant,
 };
 use keel_contracts::messaging::MessageAttachment;
 use keel_core::envelope::InnerAttachment;
@@ -147,6 +148,23 @@ impl StoredMedia {
         })
     }
 }
+
+/// Stage timings for the media pipeline. Debug builds only; a single JSON line
+/// on stderr so a device run can be aggregated with `media.prof`.
+#[cfg(debug_assertions)]
+fn profile_stage(op: &str, stage: &str, ms: f64, bytes: Option<u64>) {
+    let line = serde_json::json!({
+        "m": "media.prof",
+        "op": op,
+        "stage": stage,
+        "ms": (ms * 10.0).round() / 10.0,
+        "bytes": bytes,
+    });
+    eprintln!("{line}");
+}
+
+#[cfg(not(debug_assertions))]
+fn profile_stage(_op: &str, _stage: &str, _ms: f64, _bytes: Option<u64>) {}
 
 fn invalid() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
@@ -314,6 +332,7 @@ impl MessagingService {
         request: &MediaUploadRequest,
         media_id: Option<String>,
         phase: MediaTaskPhase,
+        stage: Option<MediaTaskStage>,
         done: u64,
         total: Option<u64>,
         error: Option<CommandError>,
@@ -325,6 +344,7 @@ impl MessagingService {
                 message_id: Some(request.message_id.clone()),
                 media_id,
                 phase,
+                stage,
                 uploaded_bytes: done,
                 total_bytes: total,
                 error,
@@ -336,6 +356,7 @@ impl MessagingService {
         &self,
         request: &MediaDownloadRequest,
         phase: MediaTaskPhase,
+        stage: Option<MediaTaskStage>,
         done: u64,
         total: Option<u64>,
         error: Option<CommandError>,
@@ -345,6 +366,7 @@ impl MessagingService {
                 task_id: request.task_id.clone(),
                 media_id: request.media_id.clone(),
                 phase,
+                stage,
                 downloaded_bytes: done,
                 total_bytes: total,
                 error,
@@ -386,7 +408,15 @@ impl MessagingService {
         self.end_task(&request.task_id);
         match result {
             Ok(_) if cancelled => {
-                self.emit_upload(&request, None, MediaTaskPhase::Cancelled, 0, None, None);
+                self.emit_upload(
+                    &request,
+                    None,
+                    MediaTaskPhase::Cancelled,
+                    None,
+                    0,
+                    None,
+                    None,
+                );
                 Err(cancelled_error())
             }
             Ok(response) => {
@@ -394,6 +424,7 @@ impl MessagingService {
                     &request,
                     Some(response.media_id.clone()),
                     MediaTaskPhase::Completed,
+                    None,
                     response.ciphertext_size,
                     Some(response.ciphertext_size),
                     None,
@@ -402,12 +433,21 @@ impl MessagingService {
             }
             Err(error) => {
                 if cancelled {
-                    self.emit_upload(&request, None, MediaTaskPhase::Cancelled, 0, None, None);
+                    self.emit_upload(
+                        &request,
+                        None,
+                        MediaTaskPhase::Cancelled,
+                        None,
+                        0,
+                        None,
+                        None,
+                    );
                 } else {
                     self.emit_upload(
                         &request,
                         None,
                         MediaTaskPhase::Failed,
+                        None,
                         0,
                         None,
                         Some(error.clone()),
@@ -421,8 +461,9 @@ impl MessagingService {
     async fn media_upload_inner(
         &self,
         request: &MediaUploadRequest,
-        flag: &AtomicBool,
+        flag: &Arc<AtomicBool>,
     ) -> Result<MediaUploadResponse, CommandError> {
+        let total_started = std::time::Instant::now();
         self.require_network()?;
         validate_id(&request.upload_id)?;
         validate_id(&request.message_id)?;
@@ -477,7 +518,7 @@ impl MessagingService {
             }
         }
 
-        self.emit_upload(request, None, MediaTaskPhase::Running, 0, None, None);
+        self.emit_upload(request, None, MediaTaskPhase::Running, None, 0, None, None);
         let (ciphertext, ciphertext_sha256) = if let Some(stored) = &existing {
             // Retry must reuse the exact ciphertext; never re-encrypt.
             let ciphertext = stored.ciphertext.clone().ok_or_else(internal_error)?;
@@ -487,21 +528,52 @@ impl MessagingService {
                 .ok_or_else(internal_error)?;
             (ciphertext, sha)
         } else {
-            let plaintext = self.read_plaintext(&request.plaintext, request.plaintext_size)?;
-            if Self::task_cancelled(flag) {
-                return Err(cancelled_error());
-            }
-            let key = media_stream::random_key().map_err(|_| internal_error())?;
-            let mut last_done = 0u64;
-            let sealed = media_stream::encrypt(&key, &plaintext, |done, _| {
-                last_done = done;
-            })
-            .map_err(|_| internal_error())?;
-            drop(plaintext);
             self.emit_upload(
                 request,
                 None,
                 MediaTaskPhase::Running,
+                Some(MediaTaskStage::Encrypting),
+                0,
+                Some(request.plaintext_size),
+                None,
+            );
+            // File read and chunked encryption are CPU/IO work: keep them off
+            // the async workers. Progress is only recorded here and emitted
+            // from the async side after the join.
+            let source = request.plaintext.clone();
+            let expected = request.plaintext_size;
+            let key = media_stream::random_key().map_err(|_| internal_error())?;
+            let encrypt_key = key.clone();
+            let task_flag = Arc::clone(flag);
+            let (read_ms, encrypt_ms, sealed, last_done) = tokio::task::spawn_blocking(move || {
+                if task_flag.load(Ordering::SeqCst) {
+                    return Err(cancelled_error());
+                }
+                let read_started = std::time::Instant::now();
+                let plaintext = Self::read_plaintext(&source, expected)?;
+                let read_ms = read_started.elapsed().as_secs_f64() * 1000.0;
+                if task_flag.load(Ordering::SeqCst) {
+                    return Err(cancelled_error());
+                }
+                let encrypt_started = std::time::Instant::now();
+                let mut last_done = 0u64;
+                let sealed = media_stream::encrypt(&encrypt_key, &plaintext, |done, _| {
+                    last_done = done;
+                })
+                .map_err(|_| internal_error())?;
+                let encrypt_ms = encrypt_started.elapsed().as_secs_f64() * 1000.0;
+                drop(plaintext);
+                Ok((read_ms, encrypt_ms, sealed, last_done))
+            })
+            .await
+            .map_err(|_| internal_error())??;
+            profile_stage("upload", "read", read_ms, Some(expected));
+            profile_stage("upload", "encrypt", encrypt_ms, Some(expected));
+            self.emit_upload(
+                request,
+                None,
+                MediaTaskPhase::Running,
+                Some(MediaTaskStage::Encrypting),
                 last_done,
                 Some(request.plaintext_size),
                 None,
@@ -509,9 +581,23 @@ impl MessagingService {
             if Self::task_cancelled(flag) {
                 return Err(cancelled_error());
             }
+            let seal_started = std::time::Instant::now();
             let (key_sealed, key_nonce) = self.lsk_seal(&key[..])?;
+            profile_stage(
+                "upload",
+                "lsk_seal",
+                seal_started.elapsed().as_secs_f64() * 1000.0,
+                None,
+            );
             let now = self.clock.now_ms();
+            let store_started = std::time::Instant::now();
             self.store_pending_media(request, &peer, &sealed, key_sealed, key_nonce.to_vec(), now)?;
+            profile_stage(
+                "upload",
+                "db_store",
+                store_started.elapsed().as_secs_f64() * 1000.0,
+                Some(sealed.ciphertext.len() as u64),
+            );
             (
                 sealed.ciphertext.to_vec(),
                 hex_lower(&sealed.ciphertext_sha256),
@@ -527,16 +613,38 @@ impl MessagingService {
             ),
             ("X-Keel-To".to_owned(), peer.clone()),
         ];
-        let bytes = self
-            .authorized_raw(
-                HttpMethod::Post,
-                "/v1/media",
-                Some(ciphertext),
-                headers,
-                Some("application/octet-stream".to_owned()),
-                RequestClass::Upload,
-            )
-            .await?;
+        let bytes = {
+            // Encrypting is done; the network leg has no byte progress, so the
+            // UI switches to an indeterminate "uploading" state instead of a
+            // fake 100%.
+            self.emit_upload(
+                request,
+                None,
+                MediaTaskPhase::Running,
+                Some(MediaTaskStage::Uploading),
+                0,
+                None,
+                None,
+            );
+            let http_started = std::time::Instant::now();
+            let bytes = self
+                .authorized_raw(
+                    HttpMethod::Post,
+                    "/v1/media",
+                    Some(ciphertext),
+                    headers,
+                    Some("application/octet-stream".to_owned()),
+                    RequestClass::Upload,
+                )
+                .await?;
+            profile_stage(
+                "upload",
+                "http",
+                http_started.elapsed().as_secs_f64() * 1000.0,
+                Some(ciphertext_size),
+            );
+            bytes
+        };
         if Self::task_cancelled(flag) {
             return Err(cancelled_error());
         }
@@ -555,6 +663,12 @@ impl MessagingService {
             accepted.accepted_at,
             accepted.expires_at,
         )?;
+        profile_stage(
+            "upload",
+            "total",
+            total_started.elapsed().as_secs_f64() * 1000.0,
+            Some(ciphertext_size),
+        );
         Ok(MediaUploadResponse {
             task_id: request.task_id.clone(),
             upload_id: request.upload_id.clone(),
@@ -569,7 +683,6 @@ impl MessagingService {
     }
 
     fn read_plaintext(
-        &self,
         source: &MediaPlaintextSource,
         expected: u64,
     ) -> Result<Zeroizing<Vec<u8>>, CommandError> {
@@ -851,22 +964,30 @@ impl MessagingService {
         match result {
             Ok(response) if cancelled => {
                 release_temp_handle(&response);
-                self.emit_download(&request, MediaTaskPhase::Cancelled, 0, None, None);
+                self.emit_download(&request, MediaTaskPhase::Cancelled, None, 0, None, None);
                 Err(cancelled_error())
             }
             Ok(response) => {
                 release_temp_handle(&response);
                 let size = response.ciphertext_size;
-                self.emit_download(&request, MediaTaskPhase::Completed, size, Some(size), None);
+                self.emit_download(
+                    &request,
+                    MediaTaskPhase::Completed,
+                    None,
+                    size,
+                    Some(size),
+                    None,
+                );
                 Ok(response)
             }
             Err(error) => {
                 if cancelled {
-                    self.emit_download(&request, MediaTaskPhase::Cancelled, 0, None, None);
+                    self.emit_download(&request, MediaTaskPhase::Cancelled, None, 0, None, None);
                 } else {
                     self.emit_download(
                         &request,
                         MediaTaskPhase::Failed,
+                        None,
                         0,
                         None,
                         Some(error.clone()),
@@ -880,8 +1001,9 @@ impl MessagingService {
     async fn media_download_inner(
         &self,
         request: &MediaDownloadRequest,
-        flag: &AtomicBool,
+        flag: &Arc<AtomicBool>,
     ) -> Result<MediaDownloadResponse, CommandError> {
+        let total_started = std::time::Instant::now();
         validate_id(&request.media_id)?;
         if !request
             .media_id
@@ -890,7 +1012,7 @@ impl MessagingService {
         {
             return Err(invalid());
         }
-        self.emit_download(request, MediaTaskPhase::Running, 0, None, None);
+        self.emit_download(request, MediaTaskPhase::Running, None, 0, None, None);
         let stored = self
             .load_media_by_id(&request.media_id)?
             .ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
@@ -911,6 +1033,15 @@ impl MessagingService {
             return Err(CommandError::new(ErrorCode::MediaExpired));
         } else {
             self.require_network()?;
+            self.emit_download(
+                request,
+                MediaTaskPhase::Running,
+                Some(MediaTaskStage::Downloading),
+                0,
+                None,
+                None,
+            );
+            let http_started = std::time::Instant::now();
             let sign_bytes = self
                 .authorized_json(
                     HttpMethod::Post,
@@ -936,6 +1067,12 @@ impl MessagingService {
             )
             .await
             .map_err(CommandError::from)?;
+            profile_stage(
+                "download",
+                "http",
+                http_started.elapsed().as_secs_f64() * 1000.0,
+                Some(stored.ciphertext_size),
+            );
             self.require_network()?;
             if Self::task_cancelled(flag) {
                 return Err(cancelled_error());
@@ -951,19 +1088,46 @@ impl MessagingService {
             return Err(cancelled_error());
         }
 
-        let plaintext = media_stream::decrypt(
-            &key,
-            &stored.header,
-            &ciphertext,
-            Some(stored.ciphertext_size),
-            expected_sha.as_ref(),
-            |_, _| {},
-        )
-        .map_err(|error| match error {
-            media_stream::MediaStreamError::ShaMismatch
-            | media_stream::MediaStreamError::Crypto => CommandError::new(ErrorCode::Internal),
-            _ => CommandError::new(ErrorCode::Internal),
-        })?;
+        self.emit_download(
+            request,
+            MediaTaskPhase::Running,
+            Some(MediaTaskStage::Decrypting),
+            0,
+            None,
+            None,
+        );
+        // Chunked AEAD decryption is CPU work: keep it off the async workers.
+        let header = stored.header.clone();
+        let expected_size = Some(stored.ciphertext_size);
+        let task_flag = Arc::clone(flag);
+        let decrypt_started = std::time::Instant::now();
+        let (plaintext, ciphertext) = tokio::task::spawn_blocking(move || {
+            if task_flag.load(Ordering::SeqCst) {
+                return Err(cancelled_error());
+            }
+            let plaintext = media_stream::decrypt(
+                &key,
+                &header,
+                &ciphertext,
+                expected_size,
+                expected_sha.as_ref(),
+                |_, _| {},
+            )
+            .map_err(|error| match error {
+                media_stream::MediaStreamError::ShaMismatch
+                | media_stream::MediaStreamError::Crypto => CommandError::new(ErrorCode::Internal),
+                _ => CommandError::new(ErrorCode::Internal),
+            })?;
+            Ok((plaintext, ciphertext))
+        })
+        .await
+        .map_err(|_| internal_error())??;
+        profile_stage(
+            "download",
+            "decrypt",
+            decrypt_started.elapsed().as_secs_f64() * 1000.0,
+            Some(plaintext.len() as u64),
+        );
         if Self::task_cancelled(flag) {
             return Err(cancelled_error());
         }
@@ -972,15 +1136,43 @@ impl MessagingService {
         // successful download, so the object survives a persistence failure.
         let ciphertext_sha256 = if fetched {
             let sha = hex_lower(&media_stream::ciphertext_sha256(&ciphertext));
+            let persist_started = std::time::Instant::now();
             self.persist_downloaded_ciphertext(&request.media_id, &ciphertext, &sha)?;
+            profile_stage(
+                "download",
+                "db_persist",
+                persist_started.elapsed().as_secs_f64() * 1000.0,
+                Some(ciphertext.len() as u64),
+            );
             sha
         } else {
             stored.ciphertext_sha256.clone().unwrap_or_default()
         };
 
         let kind = parse_kind(&stored.kind).ok_or_else(internal_error)?;
+        self.emit_download(
+            request,
+            MediaTaskPhase::Running,
+            Some(MediaTaskStage::Writing),
+            0,
+            None,
+            None,
+        );
+        let write_started = std::time::Instant::now();
         let handle = self.write_temp_media(&stored, &plaintext)?;
+        profile_stage(
+            "download",
+            "fs_write",
+            write_started.elapsed().as_secs_f64() * 1000.0,
+            Some(plaintext.len() as u64),
+        );
         let plaintext_size = plaintext.len() as u64;
+        profile_stage(
+            "download",
+            "total",
+            total_started.elapsed().as_secs_f64() * 1000.0,
+            Some(stored.ciphertext_size),
+        );
         Ok(MediaDownloadResponse {
             task_id: request.task_id.clone(),
             media_id: request.media_id.clone(),

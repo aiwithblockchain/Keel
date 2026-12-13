@@ -303,6 +303,12 @@ interface MediaAckResponse {
 
 ```ts
 type MediaTaskPhase = "running" | "completed" | "failed" | "cancelled";
+type MediaTaskStage =
+  | "encrypting"
+  | "uploading"
+  | "downloading"
+  | "decrypting"
+  | "writing";
 
 interface MediaUploadProgressPayload {
   taskId: string;
@@ -310,6 +316,7 @@ interface MediaUploadProgressPayload {
   messageId?: string;
   mediaId?: string;        // 服务端受理后出现
   phase: MediaTaskPhase;
+  stage?: MediaTaskStage;  // 2026-12-13 增量字段；旧 payload 无此项
   uploadedBytes: number;
   totalBytes: number | null;
   error?: CommandError;    // phase = failed
@@ -319,11 +326,19 @@ interface MediaDownloadProgressPayload {
   taskId: string;
   mediaId: string;
   phase: MediaTaskPhase;
+  stage?: MediaTaskStage;  // 同上
   downloadedBytes: number;
   totalBytes: number | null;
   error?: CommandError;    // phase = failed
 }
 ```
+
+`stage` 语义：
+
+- 增量可选字段，旧版 payload 缺失时按“无阶段”解析；终止事件（`completed`/`failed`/`cancelled`）一律不带 `stage`。
+- 上传：`encrypting` 阶段的 `uploadedBytes` 表示**已处理的明文字节**、`totalBytes` 为明文总大小；进入 `uploading` 时重置为 `uploadedBytes = 0`、`totalBytes = null`（传输进度以下游 HTTP 实际为准）；重试复用既有密文时不再发 `encrypting`，直接 `uploading`。
+- 下载：`downloading`（密文传输，`totalBytes = null`；本地已有密文离线物化时不发）→ `decrypting` → `writing`（写解密后的展示副本）。
+- 契约测试覆盖两侧：带 `stage` 的序列化断言，以及无 `stage` 旧 payload（上传/下载各一例）可正常解析且 `stage` 为空。
 
 约束：
 

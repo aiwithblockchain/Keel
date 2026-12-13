@@ -20,6 +20,15 @@ use tauri::Manager;
 pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
+            // Debug-only: the async runtime worker count follows the cores
+            // available, which the media timing probe reports alongside.
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "{{\"m\":\"media.prof\",\"op\":\"runtime\",\"stage\":\"startup\",\"cores\":{}}}",
+                std::thread::available_parallelism()
+                    .map(|cores| cores.get())
+                    .unwrap_or(0)
+            );
             // Resolve the data directory once. If it cannot be resolved or its
             // directories cannot be created, keep the failure in the state so
             // every command fails closed with INTERNAL instead of panicking.

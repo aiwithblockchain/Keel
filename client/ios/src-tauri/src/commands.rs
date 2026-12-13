@@ -83,12 +83,27 @@ pub async fn directory_lookup(
     state.directory_lookup(request).await
 }
 
+/// Debug-only command boundary timing; one JSON line on stderr.
+#[cfg(debug_assertions)]
+fn profile_command(name: &str, started: std::time::Instant, ok: bool) {
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "{{\"m\":\"media.prof\",\"op\":\"command\",\"stage\":\"{name}\",\"ms\":{ms:.1},\"ok\":{ok}}}"
+    );
+}
+
+#[cfg(not(debug_assertions))]
+fn profile_command(_name: &str, _started: std::time::Instant, _ok: bool) {}
+
 #[tauri::command]
 pub async fn message_send(
     state: State<'_, CoreState>,
     request: MessageSendRequest,
 ) -> Result<MessageSendResponse, CommandError> {
-    state.message_send(request).await
+    let started = std::time::Instant::now();
+    let result = state.message_send(request).await;
+    profile_command("message_send", started, result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -429,13 +444,17 @@ pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,
     path: String,
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
+    let started = std::time::Instant::now();
     let data_dir = state.media_data_dir()?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::media::image_to_jpeg(&data_dir, &path).map(|file| file.into_tuple())
     })
     .await
     .map_err(|_| crate::error::internal())?;
-    state.guard_unlocked(result)
+    // Record the outcome the caller sees, not a result a lock gate may reject.
+    let result = state.guard_unlocked(result);
+    profile_command("media_image_to_jpeg", started, result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -486,7 +505,10 @@ pub async fn media_upload(
     state: State<'_, CoreState>,
     request: MediaUploadRequest,
 ) -> Result<MediaUploadResponse, CommandError> {
-    state.media_upload(request).await
+    let started = std::time::Instant::now();
+    let result = state.media_upload(request).await;
+    profile_command("media_upload", started, result.is_ok());
+    result
 }
 
 /// Downloads, verifies and decrypts into a core-owned temp file, then moves
@@ -496,7 +518,10 @@ pub async fn media_download(
     state: State<'_, CoreState>,
     request: MediaDownloadRequest,
 ) -> Result<MediaDownloadResponse, CommandError> {
-    state.media_download(request).await
+    let started = std::time::Instant::now();
+    let result = state.media_download(request).await;
+    profile_command("media_download", started, result.is_ok());
+    result
 }
 
 #[tauri::command]

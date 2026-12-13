@@ -208,8 +208,11 @@ pub async fn media_ack(
     state.media_ack(request).await
 }
 
+/// Flips the upload/download task's cancel flag. Async so the command body
+/// (including the messaging-service lookup, which can touch the DB lock) runs
+/// on the async runtime instead of the main thread.
 #[tauri::command]
-pub fn media_cancel(
+pub async fn media_cancel(
     state: State<'_, CoreState>,
     request: MediaCancelRequest,
 ) -> Result<MediaCancelResponse, CommandError> {

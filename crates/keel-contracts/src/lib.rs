@@ -42,7 +42,7 @@ mod tests {
         SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT, SessionUpdatedPayload, SoftLockedPayload,
         UI_EVENTS,
     };
-    use crate::media::MediaTaskPhase;
+    use crate::media::{MediaTaskPhase, MediaTaskStage};
     use crate::messaging::DeliveryStatus;
     use crate::push::{NotificationPermission, PushState};
     use crate::settings::{self, SettingsPatch};
@@ -159,6 +159,7 @@ mod tests {
             message_id: Some("msg-1".into()),
             media_id: None,
             phase: MediaTaskPhase::Running,
+            stage: None,
             uploaded_bytes: 10,
             total_bytes: Some(100),
             error: None,
@@ -179,6 +180,7 @@ mod tests {
             task_id: "task-2".into(),
             media_id: "media-1".into(),
             phase: MediaTaskPhase::Completed,
+            stage: None,
             downloaded_bytes: 100,
             total_bytes: None,
             error: None,
@@ -193,6 +195,58 @@ mod tests {
                 "totalBytes": null
             })
         );
+    }
+
+    #[test]
+    fn media_progress_stage_adds_without_breaking_old_payloads() {
+        let upload = MediaUploadProgressPayload {
+            task_id: "task-3".into(),
+            upload_id: "upload-3".into(),
+            message_id: None,
+            media_id: None,
+            phase: MediaTaskPhase::Running,
+            stage: Some(MediaTaskStage::Uploading),
+            uploaded_bytes: 0,
+            total_bytes: None,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&upload).unwrap()["stage"],
+            json!("uploading")
+        );
+        // A payload from a shell that predates the field still parses.
+        let legacy: MediaUploadProgressPayload = serde_json::from_value(json!({
+            "taskId": "task-4",
+            "uploadId": "upload-4",
+            "phase": "running",
+            "uploadedBytes": 0,
+            "totalBytes": null
+        }))
+        .unwrap();
+        assert_eq!(legacy.stage, None);
+
+        let download = MediaDownloadProgressPayload {
+            task_id: "task-5".into(),
+            media_id: "media-5".into(),
+            phase: MediaTaskPhase::Running,
+            stage: Some(MediaTaskStage::Decrypting),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&download).unwrap()["stage"],
+            json!("decrypting")
+        );
+        let legacy_download: MediaDownloadProgressPayload = serde_json::from_value(json!({
+            "taskId": "task-6",
+            "mediaId": "media-6",
+            "phase": "running",
+            "downloadedBytes": 0,
+            "totalBytes": null
+        }))
+        .unwrap();
+        assert_eq!(legacy_download.stage, None);
     }
 
     #[test]

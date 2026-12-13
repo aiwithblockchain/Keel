@@ -362,6 +362,49 @@ test("a forbidden picker asks for the photo permission", async () => {
   assert.deepEqual(denied, ["photos"]);
 });
 
+test("upload stages report uploading without a fake 100%", async () => {
+  const { adapter, sent, state, emitUpload, release } = fakeMedia();
+  state.holdSend = true;
+  const progress: (number | null)[] = [];
+  const stages: (string | null)[] = [];
+  const session = new MediaSession(adapter, {
+    onSendProgress: (fraction) => progress.push(fraction),
+    onSendStage: (stage) => stages.push(stage),
+  });
+  await session.pick("library");
+  const sending = session.sendImage({ to: "alice" });
+  for (let tick = 0; tick < 20 && sent.length === 0; tick += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(sent.length, 1);
+  const uploadId = sent[0].ids.uploadId;
+  assert.ok(uploadId, "the send minted an upload id");
+  const event = (
+    phase: "running" | "completed",
+    stage?: "encrypting" | "uploading",
+    uploadedBytes = 0,
+    totalBytes: number | null = null,
+  ) => ({
+    taskId: "task-1",
+    uploadId,
+    phase,
+    stage,
+    uploadedBytes,
+    totalBytes,
+  });
+  emitUpload(event("running", "encrypting", 30, 100));
+  emitUpload(event("running", "uploading"));
+  emitUpload(event("completed", undefined, 100, 100));
+  release();
+  await sending;
+  // The send starts by clearing any stale stage, then follows the events.
+  assert.deepEqual(stages, [null, "encrypting", "uploading", null]);
+  // Encryption bytes and the network leg report no fraction; only completion
+  // sets 1 (the "waiting for confirmation" stage), and the tail null clears
+  // the bar when the send returns.
+  assert.deepEqual(progress, [0, null, null, 1, null]);
+});
+
 test("a confirmed send converts, uploads and emits a bubble", async () => {
   const { adapter, calls, sent } = fakeMedia();
   const bubbles: LocalImageBubble[] = [];
@@ -549,6 +592,132 @@ test("cancelling a recording deletes the clip", async () => {
   await session.cancelRecording();
   assert.equal(calls.cancel, 1);
   assert.equal(calls.cleanup, 1);
+});
+
+test("cancelling a recording during an image upload keeps the drafts", async () => {
+  const { adapter, calls, state, release } = fakeMedia();
+  state.holdSend = true;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  const sending = session.sendImage({ to: "alice" });
+  for (let tick = 0; tick < 20 && calls.send === 0; tick += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(calls.send, 1);
+  await session.cancelRecording();
+  assert.equal(calls.cancel, 1);
+  // The in-flight image still reads its converted draft; a whole-root cleanup
+  // here would break the upload.
+  assert.equal(calls.cleanup, 0);
+  release();
+  await sending;
+  assert.equal(calls.cleanup, 0);
+});
+
+test("cancelling a recording during a voice upload keeps its file", async () => {
+  const { adapter, calls, state, release } = fakeMedia();
+  state.holdSend = true;
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  const stopping = session.stopRecording({ to: "alice" });
+  for (let tick = 0; tick < 20 && calls.send === 0; tick += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(calls.send, 1);
+  await session.cancelRecording();
+  assert.equal(calls.cleanup, 0);
+  release();
+  await stopping;
+  assert.equal(calls.cleanup, 0);
+});
+
+test("a too-short recording during an image upload keeps the drafts", async () => {
+  const { adapter, calls, state, release } = fakeMedia();
+  state.holdSend = true;
+  state.stopDuration = 300;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  const sending = session.sendImage({ to: "alice" });
+  for (let tick = 0; tick < 20 && calls.send === 0; tick += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(calls.send, 1);
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(calls.stop, 1);
+  assert.equal(calls.cleanup, 0);
+  release();
+  await sending;
+  assert.equal(calls.cleanup, 0);
+});
+
+test("cancelling a recording while an image preview is open keeps the draft", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  await session.startRecording();
+  await session.cancelRecording();
+  assert.equal(calls.cancel, 1);
+  assert.equal(calls.cleanup, 0);
+});
+
+test("a too-short recording keeps an open image preview", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.stopDuration = 300;
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(calls.cleanup, 0);
+});
+
+test("cancelling a recording keeps a failed voice clip awaiting retry", async () => {
+  const { adapter, calls, state } = fakeMedia();
+  state.sendError = "NETWORK";
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(calls.cleanup, 0);
+  state.sendError = "";
+  await session.startRecording();
+  await session.cancelRecording();
+  // The kept clip's file is what Retry re-uploads; a recording cancel must not
+  // wipe it.
+  assert.equal(calls.cleanup, 0);
+});
+
+test("a failed send clears the progress bar and the stage", async () => {
+  const { adapter, sent, state, emitUpload, release } = fakeMedia();
+  state.holdSend = true;
+  const stages: (string | null)[] = [];
+  const progress: (number | null)[] = [];
+  const session = new MediaSession(adapter, {
+    onSendStage: (stage) => stages.push(stage),
+    onSendProgress: (fraction) => progress.push(fraction),
+  });
+  await session.pick("library");
+  const sending = session.sendImage({ to: "alice" });
+  for (let tick = 0; tick < 20 && sent.length === 0; tick += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(sent.length, 1);
+  const uploadId = sent[0].ids.uploadId;
+  assert.ok(uploadId, "the send minted an upload id");
+  emitUpload({
+    taskId: "task-1",
+    uploadId,
+    phase: "running",
+    stage: "uploading",
+    uploadedBytes: 0,
+    totalBytes: null,
+  });
+  assert.equal(stages.at(-1), "uploading");
+  state.sendError = "NETWORK";
+  release();
+  await sending;
+  assert.equal(stages.at(-1), null);
+  assert.equal(progress.at(-1), null);
+  assert.equal(session.flow.phase, "failed");
 });
 
 test("leaving the chat disposes the recorder and temp files", async () => {
@@ -739,7 +908,8 @@ test("upload progress reaches the send bar only for the current upload", async (
   assert.equal(calls.send, 1);
   release();
   await pending;
-  assert.deepEqual(progress, [0, 0.5, null]);
+  // Byte counts never reach the bar; only the final clear does.
+  assert.deepEqual(progress, [0, null, null]);
   assert.deepEqual(session.flow, { phase: "idle" });
 });
 

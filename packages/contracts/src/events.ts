@@ -1,5 +1,5 @@
 import type { CommandError } from "./errors.ts";
-import type { MediaTaskPhase } from "./media.ts";
+import type { MediaTaskPhase, MediaTaskStage } from "./media.ts";
 import type { ConnectionError, DeliveryStatus } from "./messaging.ts";
 import type { VaultLockReason } from "./vault.ts";
 
@@ -41,6 +41,7 @@ export interface MediaUploadProgressPayload {
   messageId?: string;
   mediaId?: string;
   phase: MediaTaskPhase;
+  stage?: MediaTaskStage;
   uploadedBytes: number;
   totalBytes: number | null;
   error?: CommandError;
@@ -50,6 +51,7 @@ export interface MediaDownloadProgressPayload {
   taskId: string;
   mediaId: string;
   phase: MediaTaskPhase;
+  stage?: MediaTaskStage;
   downloadedBytes: number;
   totalBytes: number | null;
   error?: CommandError;

@@ -34,6 +34,19 @@ pub enum MediaTaskPhase {
     Cancelled,
 }
 
+/// What a running media task is doing. Older shells omit it, so the UI must
+/// fall back to the phase and byte counts alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MediaTaskStage {
+    Encrypting,
+    Uploading,
+    Downloading,
+    Decrypting,
+    Writing,
+}
+
 /// Local plaintext source; the core reads and encrypts it, the UI never sees
 /// the content key.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]

@@ -966,9 +966,14 @@ impl CoreState {
     ) -> Result<MediaDownloadResponse, CommandError> {
         let result = async {
             let service = self.inner.messaging()?;
-            let mut response = service.media_download(request).await?;
-            self.adopt_downloaded(&mut response)?;
-            Ok(response)
+            let response = service.media_download(request).await?;
+            let dir = self.shell_media_dir()?.join(MEDIA_RECEIVED_DIR);
+            // Moving the decrypted copy is blocking file IO (rename, or copy
+            // across filesystems); keep it on the blocking pool so it cannot
+            // stall other async commands.
+            tauri::async_runtime::spawn_blocking(move || Self::adopt_downloaded(response, dir))
+                .await
+                .map_err(|_| error::internal())?
         }
         .await;
         self.guard_unlocked(result)
@@ -978,12 +983,14 @@ impl CoreState {
     /// shell subtree. `media_ack` deletes the kernel's copy, so the bubble
     /// must display the shell-owned file; those files fall to the shell's
     /// lock/exit cleanup like every other draft.
-    fn adopt_downloaded(&self, response: &mut MediaDownloadResponse) -> Result<(), CommandError> {
+    fn adopt_downloaded(
+        mut response: MediaDownloadResponse,
+        dir: PathBuf,
+    ) -> Result<MediaDownloadResponse, CommandError> {
         let MediaPayload::Handle { handle } = &response.payload else {
-            return Ok(());
+            return Ok(response);
         };
         let source = PathBuf::from(handle);
-        let dir = self.shell_media_dir()?.join(MEDIA_RECEIVED_DIR);
         std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
         let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
         // Overwrite the previous view of this object (rename replaces it).
@@ -995,7 +1002,7 @@ impl CoreState {
         response.payload = MediaPayload::Handle {
             handle: target.to_string_lossy().into_owned(),
         };
-        Ok(())
+        Ok(response)
     }
 
     pub async fn media_ack(

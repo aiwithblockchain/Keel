@@ -1896,7 +1896,10 @@ html.keel-keyboard-open .composer {
 /* Local image and voice bubbles (batch 1b placeholder send). */
 .msg-media {
   position: relative;
-  max-width: 220px;
+  /* Image bubbles: up to 68% of the screen, capped at 260px. A percentage
+     here would be relative to the shrink-to-fit bubble and circular, so the
+     viewport unit is what makes the 68% limit definite. */
+  max-width: min(68vw, 260px);
 }
 
 .msg-media-pending {
@@ -1904,6 +1907,8 @@ html.keel-keyboard-open .composer {
   flex-direction: column;
   gap: 6px;
   width: 220px;
+  /* The download placeholder keeps its own fixed width at every viewport. */
+  max-width: none;
   padding: 0;
   border: none;
   background: none;
@@ -1922,6 +1927,12 @@ html.keel-keyboard-open .composer {
 .media-bubble-image {
   display: block;
   width: 100%;
+  /* Height cap for very tall shots. The combo of an explicit width, a capped
+     height and object-fit keeps the ratio for normal images while a long
+     portrait shot center-crops into the capped box (tap opens the full image),
+     so one bubble can never take most of the thread. */
+  max-height: 320px;
+  object-fit: cover;
   border-radius: 12px;
   background: var(--card-2);
   cursor: zoom-in;
