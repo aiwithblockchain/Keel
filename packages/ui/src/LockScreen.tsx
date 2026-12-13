@@ -243,6 +243,10 @@ export function LockScreen({
               className={`primary${busy ? " disabled" : ""}`}
               type="button"
               disabled={busy}
+              // Keep the password field focused: letting the button take focus
+              // blurs the input, the IME closes, the layout shifts, and the
+              // first tap never reaches this click.
+              onPointerDown={(event) => event.preventDefault()}
               onClick={unlock}
             >
               {busy ? copy.unlocking : copy.unlock}

@@ -14,6 +14,7 @@ function source(path: string): string {
 }
 
 const dismiss = source("../src/keyboardDismiss.ts");
+const lockScreen = source("../src/LockScreen.tsx");
 const keelApp = source("../src/KeelApp.tsx");
 const appTabs = source("../src/AppTabs.tsx");
 
@@ -164,6 +165,16 @@ test("KeelApp installs the listener once for the app lifetime", () => {
     keelApp,
     /useEffect\(\(\) => dismissKeyboardOnBackgroundTap\(\), \[\]\)/,
   );
+});
+
+test("the lock screen unlock button keeps the password field focused", () => {
+  assert.match(
+    lockScreen,
+    /<button[\s\S]{0,500}onPointerDown=\{\(event\) => event\.preventDefault\(\)\}[\s\S]{0,80}onClick=\{unlock\}/,
+    "preventing the button's focus keeps the IME and layout still for the first tap",
+  );
+  assert.match(lockScreen, /type="button"[\s\S]{0,120}disabled=\{busy\}/);
+  assert.match(lockScreen, /\{busy \? copy\.unlocking : copy\.unlock\}/);
 });
 
 test("AppTabs leaves keyboard handling to KeelApp", () => {
