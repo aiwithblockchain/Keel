@@ -76,9 +76,10 @@
   .proto-btn{display:none;font-size:10px;border:1px solid var(--line-strong);border-radius:999px;padding:3px 8px;color:var(--muted)}
   .screen{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;position:relative}
   .tabs{height:58px;flex:0 0 58px;display:flex;border-top:1px solid var(--line);background:var(--navy)}
-  .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);font-size:11px}
+  .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;color:var(--muted);font-size:11px}
   .tab.active{color:var(--signal)}
-  .tab .glyph{font-size:16px;line-height:1;position:relative;display:inline-flex;align-items:center;justify-content:center}
+  .tab .glyph{font-size:24px;line-height:1;position:relative;display:inline-flex;align-items:center;justify-content:center}
+  .tab .glyph svg{width:24px;height:24px;display:block}
   .tab-badge{
     position:absolute;top:-7px;left:calc(50% + 3px);
     min-width:15px;height:15px;padding:0 4px;border-radius:999px;
@@ -224,8 +225,11 @@
   .msg .foot .msg-status.failed{color:#f4a3a3}
   .msg .foot .msg-status.expired{color:var(--muted)}
   .msg-retry{display:block;margin:5px 0 0 auto;font-size:11px;color:var(--signal)}
-  .composer{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--navy)}
-  .composer input{flex:1;padding:11px 13px;border-radius:999px}
+  .composer{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--navy)}
+  .composer input,.composer textarea{flex:1;padding:11px 13px;border-radius:22px}
+  .composer textarea{resize:none;min-height:44px;max-height:140px;line-height:1.4;overflow-y:hidden;overflow-x:hidden}
+  .compose-hint{flex-basis:100%;order:-1;font-size:11px;color:var(--muted);padding:0 6px 2px}
+  .compose-hint.over{color:var(--signal)}
   .composer .send{width:38px;height:38px;border-radius:999px;background:var(--signal);color:var(--navy);font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
   .composer .send.disabled{background:var(--card-2);color:var(--muted);pointer-events:none}
   .icon-btn.disabled{color:var(--muted);opacity:.4;pointer-events:none}
@@ -949,14 +953,14 @@
     const active = tabForView();
     const attention = attentionCount();
     tabs.innerHTML = [
-      {id:"chats", icon:"◫", label:"Chats"},
-      {id:"new", icon:"＋", label:"New"},
-      {id:"settings", icon:"◎", label:"Settings"}
+      {id:"chats", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.1 9.1 0 0 1-3.8-.9L3 21l1.9-4.6A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4Z"/></svg>', label:"Chats"},
+      {id:"new", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>', label:"New"},
+      {id:"settings", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>', label:"Settings"}
     ].map(function(t){
       const badge = t.id === "chats" && attention
         ? '<span class="tab-badge" aria-hidden="true">' + capCount(attention) + '</span>'
         : "";
-      const label = t.id === "chats" && attention ? "Chats, " + attention + " unread or pending" : t.label;
+      const label = t.id === "chats" && attention ? "Chats, " + attention + " unread" : t.label;
       return '<button class="tab ' + (active === t.id ? "active" : "") + '" data-action="tab" data-tab="' + t.id + '" aria-label="' + esc(label) + '">' +
         '<span class="glyph" aria-hidden="true">' + t.icon + badge + '</span><span>' + t.label + '</span></button>';
     }).join("");
@@ -990,8 +994,36 @@
       const key = el.getAttribute("data-field");
       if(Object.prototype.hasOwnProperty.call(S, key)){
         el.value = S[key] == null ? "" : S[key];
+        if(key === "draft" && el.tagName === "TEXTAREA"){
+          autoGrowDraft(el);
+          updateDraftMeter();
+        }
       }
     });
+  }
+
+  function draftByteLength(text){
+    return new TextEncoder().encode(text || "").length;
+  }
+
+  function autoGrowDraft(el){
+    el.style.height = "auto";
+    const max = 140;
+    const next = Math.min(el.scrollHeight || 0, max);
+    el.style.height = next + "px";
+    el.style.overflowY = (el.scrollHeight || 0) > max ? "auto" : "hidden";
+  }
+
+  function updateDraftMeter(){
+    const hint = document.querySelector("[data-draft-hint]");
+    if(!hint) return;
+    const bytes = draftByteLength(S.draft);
+    const near = Math.floor(15360 * 0.9);
+    hint.hidden = bytes < near;
+    hint.textContent = hint.hidden ? "" : bytes + " / 15360 B";
+    hint.classList.toggle("over", bytes > 15360);
+    const send = document.querySelector(".composer .send");
+    if(send) send.classList.toggle("disabled", !S.online || bytes > 15360);
   }
 
   function bindLongPress(){
@@ -1324,7 +1356,8 @@
         ? '<div class="composer recording"><span class="rec-dot"></span><span class="rec-time">' + formatDur(S.voice.seconds) + '</span>' +
           '<span class="rec-hint' + (S.voice.cancel ? " cancel" : "") + '">' + (S.voice.cancel ? "Release to cancel" : "Release to send · up to 1:00<br>Slide up to cancel") + '</span>' +
           '<button class="ghost" data-action="voice-cancel">Cancel</button></div>'
-        : '<div class="composer"><input data-field="draft" placeholder="Message" ' + (S.online ? "" : "disabled") + ' />' +
+        : '<div class="composer"><div class="compose-hint" data-draft-hint hidden aria-live="polite"></div>' +
+          '<textarea data-field="draft" rows="1" placeholder="Message" ' + (S.online ? "" : "disabled") + '></textarea>' +
           '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="attachment" aria-label="Attach photo' + memberTitle + '" title="Attach photo' + memberTitle + '">＋</button>' +
           '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="voice-hold" aria-label="Hold to record voice message' + memberTitle + '" title="Hold to record' + memberTitle + '">' + micIcon() + '</button>' +
           '<button class="send ' + (S.online ? "" : "disabled") + '" data-action="send" aria-label="Send">↑</button></div>';
@@ -2283,6 +2316,7 @@
     if(c.pending){ toast("Waiting for acceptance"); return; }
     const text = (S.draft || "").trim();
     if(!text) return;
+    if(draftByteLength(S.draft) > 15360){ toast("Message is too long"); return; }
     c.messages.push({ id: "m-" + Date.now(), from: "me", text: text, time: nowTime(), status: "sent" });
     S.draft = "";
     if(c.relation !== "accepted"){
@@ -2394,6 +2428,19 @@
     const field = ev.target.getAttribute && ev.target.getAttribute("data-field");
     if(!field) return;
     S[field] = ev.target.value;
+    if(field === "draft" && ev.target.tagName === "TEXTAREA"){
+      autoGrowDraft(ev.target);
+      updateDraftMeter();
+    }
+  });
+
+  document.addEventListener("keydown", function(ev){
+    const el = ev.target;
+    if(!el || !el.getAttribute || el.getAttribute("data-field") !== "draft") return;
+    if(ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229){
+      ev.preventDefault();
+      sendMessage();
+    }
   });
 
   document.addEventListener("pointerdown", function(ev){
