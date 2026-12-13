@@ -245,8 +245,9 @@ export function LockScreen({
               disabled={busy}
               // Keep the password field focused: letting the button take focus
               // blurs the input, the IME closes, the layout shifts, and the
-              // first tap never reaches this click.
-              onPointerDown={(event) => event.preventDefault()}
+              // first tap never reaches this click. mousedown, not pointerdown:
+              // WebKit can drop the click after a cancelled pointerdown.
+              onMouseDown={(event) => event.preventDefault()}
               onClick={unlock}
             >
               {busy ? copy.unlocking : copy.unlock}
