@@ -52,6 +52,7 @@ interface FakeState {
   pickError: string;
   convertError: boolean;
   startError: string;
+  holdStart: boolean;
   stopError: boolean;
   stopDuration: number;
   sendError: string;
@@ -78,6 +79,7 @@ function fakeMedia() {
     pickError: "",
     convertError: false,
     startError: "",
+    holdStart: false,
     stopError: false,
     stopDuration: 4_200,
     sendError: "",
@@ -96,6 +98,7 @@ function fakeMedia() {
     (payload: MediaDownloadProgressPayload) => void
   >();
   let releaseSend: (() => void) | null = null;
+  let releaseStart: (() => void) | null = null;
 
   function emitUpload(payload: MediaUploadProgressPayload): void {
     for (const handler of uploadHandlers) {
@@ -112,6 +115,8 @@ function fakeMedia() {
   function release(): void {
     releaseSend?.();
     releaseSend = null;
+    releaseStart?.();
+    releaseStart = null;
   }
 
   const adapter: MediaAdapter = {
@@ -133,6 +138,11 @@ function fakeMedia() {
       calls.start += 1;
       if (state.startError) {
         throw { code: state.startError };
+      }
+      if (state.holdStart) {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
       }
     },
     async recordStop(): Promise<Recording> {
@@ -467,6 +477,33 @@ test("a busy or already-stopped recorder reports the recording callback", async 
   assert.equal(await session.startRecording(), false);
   assert.deepEqual(busy, ["BUSY", "INVALID_INPUT"]);
   assert.deepEqual(errors, []);
+});
+
+test("a cancel during the microphone prompt stays silent and unrecorded", async () => {
+  const { adapter, calls, state, release } = fakeMedia();
+  state.holdStart = true;
+  const busy: string[] = [];
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onRecordingBusy: (code) => busy.push(code),
+    onError: (code) => errors.push(code),
+  });
+  const starting = session.startRecording();
+  // Let the start reach the shell (the permission prompt is up) before the
+  // finger lifts.
+  await Promise.resolve();
+  assert.equal(calls.start, 1);
+  await session.cancelRecording();
+  release();
+  assert.equal(await starting, false);
+  // The shell still returned success; the recorder is cancelled, not kept.
+  assert.equal(calls.cancel, 1);
+  assert.equal(calls.stop, 0);
+  assert.deepEqual(busy, []);
+  assert.deepEqual(errors, []);
+  // The next hold starts normally.
+  state.holdStart = false;
+  assert.equal(await session.startRecording(), true);
 });
 
 test("an unexpected recorder failure reuses the shared error copy", async () => {

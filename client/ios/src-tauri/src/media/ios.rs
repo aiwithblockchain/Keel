@@ -39,6 +39,7 @@ use objc2_ui_kit::{
     UIImagePickerControllerSourceType, UIViewController, UIWindow,
 };
 
+use super::recorder::{Cancel, FinishStart, Slot};
 use super::{
     ImageFile, ImageFormat, PickedImage, Recording, JPEG_QUALITY, MAX_RECORD_MS, PREVIEW_MAX_EDGE,
     VOICE_MIME_M4A,
@@ -426,15 +427,12 @@ struct RecorderState {
 }
 
 /// The slot is reserved before the permission prompt, so a second start
-/// cannot pass the empty check while the first one is still being set up.
-enum RecorderSlot {
-    Starting,
-    Recording(RecorderState),
-}
+/// cannot pass the empty check while the first one is still being set up; a
+/// cancel during the prompt is recorded on the reservation instead of taking
+/// it away (see `recorder`).
+static RECORDER: Mutex<Slot<RecorderState>> = Mutex::new(Slot::empty());
 
-static RECORDER: Mutex<Option<RecorderSlot>> = Mutex::new(None);
-
-fn recorder() -> std::sync::MutexGuard<'static, Option<RecorderSlot>> {
+fn recorder() -> std::sync::MutexGuard<'static, Slot<RecorderState>> {
     RECORDER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -492,30 +490,34 @@ fn audio_settings() -> Result<Retained<NSDictionary<NSString, AnyObject>>, Comma
 }
 
 pub(super) fn record_start(data_dir: &Path) -> Result<(), CommandError> {
-    {
-        // Reserve the slot before the permission prompt: a concurrent start
-        // must see it occupied, not two recorders racing for one session.
-        let mut slot = recorder();
-        if slot.is_some() {
-            return Err(error::invalid_input());
-        }
-        *slot = Some(RecorderSlot::Starting);
+    // Reserve the slot before the permission prompt: a concurrent start must
+    // see it occupied, not two recorders racing for one session.
+    if !recorder().reserve() {
+        return Err(error::invalid_input());
     }
     match build_recorder(data_dir) {
         Ok(state) => {
             let mut slot = recorder();
-            if matches!(*slot, Some(RecorderSlot::Starting)) {
-                *slot = Some(RecorderSlot::Recording(state));
-                Ok(())
-            } else {
-                // Cancelled while starting; the recorder never became visible.
-                drop(slot);
-                stop_and_remove(state);
-                Err(error::invalid_input())
+            match slot.finish_start(state) {
+                FinishStart::Recording => Ok(()),
+                // Cancelled while the prompt was up: the recorder never
+                // became visible. Clean it up and report a silent cancel —
+                // the UI released the microphone button, so this is not an
+                // error.
+                FinishStart::Canceled(state) => {
+                    drop(slot);
+                    stop_and_remove(state);
+                    Ok(())
+                }
+                FinishStart::Unexpected(state) => {
+                    drop(slot);
+                    stop_and_remove(state);
+                    Err(error::invalid_input())
+                }
             }
         }
         Err(failure) => {
-            *recorder() = None;
+            recorder().fail_start();
             Err(failure)
         }
     }
@@ -574,11 +576,11 @@ fn stop_and_remove(state: RecorderState) {
 }
 
 pub(super) fn record_stop() -> Result<Recording, CommandError> {
-    let state = match recorder().take() {
-        Some(RecorderSlot::Recording(state)) => state,
+    let state = match recorder().take_recording() {
+        Some(state) => state,
         // A start is still in flight and owns cleanup; a stop has nothing to
-        // finalize.
-        Some(RecorderSlot::Starting) | None => return Err(error::invalid_input()),
+        // finalize. The reservation is left intact.
+        None => return Err(error::invalid_input()),
     };
     // SAFETY: this recorder was created and started by this module.
     unsafe {
@@ -606,10 +608,16 @@ pub(super) fn record_stop() -> Result<Recording, CommandError> {
 }
 
 pub(super) fn record_cancel() -> Result<(), CommandError> {
-    match recorder().take() {
-        Some(RecorderSlot::Recording(state)) => stop_and_remove(state),
-        // Cancelled while starting: the start call stops and removes it.
-        Some(RecorderSlot::Starting) | None => {}
+    let recording = match recorder().cancel() {
+        Cancel::Recording(state) => Some(state),
+        // A start is in flight: mark the reservation, the start stops and
+        // removes its recorder and reports a silent cancel.
+        Cancel::Starting | Cancel::Idle => None,
+    };
+    // The slot guard is gone here; cleanup never runs under the recorder
+    // lock, so a future lock inside `stop_and_remove` cannot self-deadlock.
+    if let Some(state) = recording {
+        stop_and_remove(state);
     }
     Ok(())
 }

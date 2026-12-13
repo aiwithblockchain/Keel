@@ -402,6 +402,10 @@ export class MediaSession {
   private now: () => number;
   private flowState: MediaFlow = { phase: "idle" };
   private recording: { startedAt: number } | null = null;
+  /** A recordStart is in flight (the microphone permission prompt). */
+  private startInFlight = false;
+  /** The press that owns the pending start was released; cancel silently. */
+  private startCanceled = false;
   private disposed = false;
   /** Context (peer) of the current image draft. */
   private sendContext: MediaSendContext | null = null;
@@ -704,10 +708,19 @@ export class MediaSession {
 
   /** False means the microphone was refused or the recorder failed. */
   async startRecording(): Promise<boolean> {
-    await this.cleanupInFlight;
+    // Marked before the wait so a release during cleanup is still a cancel of
+    // this start, not of a recording that does not exist yet.
+    this.startInFlight = true;
+    this.startCanceled = false;
     try {
+      await this.cleanupInFlight;
+      if (this.startCanceled) {
+        return false;
+      }
       await this.adapter.recordStart();
-      if (this.disposed) {
+      // The shell reports a start cancelled during the permission prompt as
+      // success without a recorder. Never treat either case as recording.
+      if (this.disposed || this.startCanceled) {
         await quiet(() => this.adapter.recordCancel());
         return false;
       }
@@ -715,6 +728,11 @@ export class MediaSession {
       this.draftsDirty = true;
       return true;
     } catch (failure) {
+      // A release during the prompt already cancelled this gesture; the
+      // refusal or failure has nothing left to report.
+      if (this.startCanceled) {
+        return false;
+      }
       const code = mediaErrorCode(failure);
       if (code === "FORBIDDEN") {
         this.callbacks.onPermissionDenied?.("microphone");
@@ -724,6 +742,9 @@ export class MediaSession {
         this.callbacks.onError?.(code);
       }
       return false;
+    } finally {
+      this.startInFlight = false;
+      this.startCanceled = false;
     }
   }
 
@@ -845,6 +866,12 @@ export class MediaSession {
 
   /** Slide-up cancel: delete the clip without emitting a bubble. */
   async cancelRecording(): Promise<void> {
+    if (this.startInFlight) {
+      // The pending start owns the recorder it is building; the shell marks
+      // the reservation and the start cancels silently when it resolves.
+      this.startCanceled = true;
+      return;
+    }
     this.recording = null;
     await quiet(() => this.adapter.recordCancel());
     await this.cleanupDrafts();

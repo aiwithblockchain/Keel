@@ -18,6 +18,8 @@ use keel_contracts::error::CommandError;
 use crate::error;
 
 pub(crate) mod cache;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) mod recorder;
 
 #[cfg(target_os = "ios")]
 mod ios;
