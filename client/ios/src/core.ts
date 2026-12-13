@@ -27,6 +27,7 @@ import type {
   MessageSendResponse,
   MnemonicPreviewResponse,
   NetworkEnableResponse,
+  NetworkProbeResponse,
   PasswordRequest,
   ReportSubmitRequest,
   ReportSubmitResponse,
@@ -72,6 +73,8 @@ export interface IosCoreClient extends VaultCoreClient {
    * nothing before that (init, onboarding, locked) may reach the network.
    */
   networkEnable(): Promise<void>;
+  /** Read-only reachability probe; never opens the gate or touches the vault. */
+  networkProbe(): Promise<NetworkProbeResponse>;
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
@@ -206,6 +209,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     async networkEnable(): Promise<void> {
       await invoke<NetworkEnableResponse>("network_enable");
+    },
+
+    networkProbe() {
+      return invoke<NetworkProbeResponse>("network_probe");
     },
 
     sessionStatus() {
