@@ -33,6 +33,9 @@ pub fn run() {
                     Ok(dir)
                 });
             let state = crate::core::CoreState::new(data_dir);
+            // Attach first: an accepted account-delete erase during residual
+            // cleanup also clears WebView storage when a window exists.
+            state.attach_app(app.handle().clone());
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
             // whitelisted residue before the first paint.
@@ -41,7 +44,6 @@ pub fn run() {
             // draft can never be mistaken for one; the removal itself runs on
             // the background thread below and never blocks the first paint.
             state.capture_startup_orphans();
-            state.attach_app(app.handle().clone());
             // Snapshot shield plus capture blocking while the recovery phrase
             // is on screen. The probe only reads an atomic flag.
             crate::screen_guard::install({
@@ -90,6 +92,7 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::account_delete,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,
@@ -148,6 +151,7 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::account_delete,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,

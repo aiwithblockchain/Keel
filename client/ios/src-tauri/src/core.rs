@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
+use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::cache::{
     CacheCategory, CacheCategoryResult, CacheCategoryStats, CacheClearRequest, CacheClearResponse,
     CacheStatsResponse, CacheUserDataStats,
@@ -49,10 +50,11 @@ use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup}
 use keel_session::messaging::MessagingService;
 use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
+use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::{
-    BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv, SettingsStore,
-    VaultSession, cache_view_clear, cache_view_stats,
+    AccountDeleteMarker, BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv,
+    SettingsStore, VaultSession, cache_view_clear, cache_view_stats,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -71,6 +73,34 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 /// Settings file next to the keystore; tagged `FileProtectionComplete` on
 /// every create and atomic replacement.
 const SETTINGS_FILE: &str = "settings.json";
+/// Account-delete breakpoint next to the keystore (see [`AccountDeleteMarker`]).
+const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
+
+/// Tri-state read of the account-delete breakpoint. `Suspicious` covers every
+/// marker that exists but cannot be trusted (non-regular file, directory,
+/// symlink, zero bytes, read failure, unparsable content, unknown state).
+#[derive(Debug, PartialEq, Eq)]
+enum AccountDeleteMarkerState {
+    Missing,
+    Suspicious,
+    Valid(AccountDeleteMarker),
+}
+
+/// Result of the synchronous preflight: either the erase already happened
+/// (local-only or offline), or the caller must attempt the server request.
+enum AccountDeleteOutcome {
+    Local(AccountDeleteResponse),
+    Online(Arc<MessagingService>),
+}
+
+impl std::fmt::Debug for AccountDeleteOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(response) => f.debug_tuple("Local").field(response).finish(),
+            Self::Online(_) => f.write_str("Online(<service>)"),
+        }
+    }
+}
 /// Mobile default injected when the settings file is first created. Derived
 /// from the platform hard-lock interval so the two never drift.
 const MOBILE_LOCK_TIMEOUT_SECS: u32 = (DEFAULT_HARD_LOCK_MS / 1000) as u32;
@@ -108,11 +138,12 @@ fn remove_file_best_effort(path: &Path) -> bool {
     }
 }
 
-/// Removes stale settings temp files (`.settings-<pid>-<n>.tmp`) from the
-/// secure directory. Regular files only: directories and symlinks are left
-/// alone, and nothing is followed. Returns the removal count and whether
-/// every match could be removed; a missing directory counts as success.
-fn remove_settings_temp_files(secure: &Path) -> (u32, bool) {
+/// Removes stale temp files with `prefix` and a `.tmp` suffix (for example
+/// `.settings-<pid>-<n>.tmp`) from the secure directory. Regular files only:
+/// directories and symlinks are left alone, and nothing is followed. Returns
+/// the removal count and whether every match could be removed; a missing
+/// directory counts as success.
+fn remove_temp_files(secure: &Path, prefix: &str) -> (u32, bool) {
     let Ok(entries) = std::fs::read_dir(secure) else {
         return match secure.metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, true),
@@ -126,7 +157,7 @@ fn remove_settings_temp_files(secure: &Path) -> (u32, bool) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !(name.starts_with(".settings-") && name.ends_with(".tmp")) {
+        if !(name.starts_with(prefix) && name.ends_with(".tmp")) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -534,8 +565,6 @@ struct CoreInner {
     cleanup_ops: Mutex<()>,
     /// Serializes account-erase attempts; a second call must never interleave
     /// with an erase that is still removing files.
-    // Wired to the account_delete command in S2.
-    #[allow(dead_code)]
     erase_ops: Mutex<()>,
     /// Set when an erase left residue behind in this process. While set no
     /// new vault may be created or imported; only a complete erase (or the
@@ -1098,12 +1127,28 @@ impl CoreState {
         self.inner.cleanup_residual_account_data();
     }
 
-    /// Account-deletion erase of the local data. Password verification and the
-    /// optional signed server request belong to the command layer (S2).
-    // Wired to the account_delete command in S2.
-    #[allow(dead_code)]
-    pub fn erase_local_data(&self) -> Result<(), CommandError> {
-        self.inner.erase_local_data()
+    /// `account_delete`: verify the password, optionally submit the signed G3
+    /// deletion (only then), and erase locally. A server request that fails
+    /// never falls back to a local-only delete.
+    pub async fn account_delete(
+        &self,
+        request: AccountDeleteRequest,
+    ) -> Result<AccountDeleteResponse, CommandError> {
+        let inner = self.inner.clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            inner.account_delete_begin(request)
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        let service = match outcome {
+            AccountDeleteOutcome::Local(response) => return Ok(response),
+            AccountDeleteOutcome::Online(service) => service,
+        };
+        let accepted = service.delete_account().await?;
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.account_delete_finish(accepted))
+            .await
+            .map_err(|_| error::internal())?
     }
 
     /// Startup pass for the background thread: never blocks the first paint.
@@ -1778,6 +1823,14 @@ impl CoreInner {
     /// database. While the vault stays locked a cached instance is reused:
     /// every command fails closed on the vault check without reopening the DB.
     fn messaging(&self) -> Result<Arc<MessagingService>, CommandError> {
+        self.ensure_erase_settled()?;
+        self.messaging_for_remediation()
+    }
+
+    /// Gate-free service access used only by the account-delete command. That
+    /// command is itself the remediation for an incomplete or suspicious
+    /// erase, so the normal fail-closed gate must not trap the user inside it.
+    fn messaging_for_remediation(&self) -> Result<Arc<MessagingService>, CommandError> {
         let unlocked = self.is_unlocked();
         let mut slot = lock(&self.messaging);
         if let Some(service) = slot.as_ref() {
@@ -1902,6 +1955,7 @@ impl CoreInner {
     /// protect files created later, so the file is tagged explicitly after a
     /// create and after every atomic replacement.
     fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
+        self.ensure_erase_settled()?;
         let mut guard = lock(&self.settings_store);
         if let Some(store) = guard.as_ref() {
             return Ok(Arc::clone(store));
@@ -1947,6 +2001,209 @@ impl CoreInner {
         cache_clear_response(&db, dir, &mut orphans, request.scopes)
     }
 
+    fn account_delete_marker_path(&self) -> Result<PathBuf, CommandError> {
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        Ok(dir.join(SECURE_DIR).join(ACCOUNT_DELETE_MARKER_FILE))
+    }
+
+    /// Reads the breakpoint marker as three states. A marker that exists but
+    /// cannot be trusted is neither followed nor ignored: treating it as
+    /// absent could lose the only record that the server accepted a deletion,
+    /// so it reads as `Suspicious` and blocks new vaults.
+    fn read_account_delete_marker(&self) -> AccountDeleteMarkerState {
+        let Ok(path) = self.account_delete_marker_path() else {
+            return AccountDeleteMarkerState::Missing;
+        };
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {}
+            Ok(_) => {
+                log_warn("account delete marker suspicious: not a regular file");
+                return AccountDeleteMarkerState::Suspicious;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return AccountDeleteMarkerState::Missing;
+            }
+            Err(_) => {
+                log_warn("account delete marker suspicious: metadata unavailable");
+                return AccountDeleteMarkerState::Suspicious;
+            }
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes.is_empty() => {
+                log_warn("account delete marker suspicious: empty");
+                AccountDeleteMarkerState::Suspicious
+            }
+            Ok(bytes) => match AccountDeleteMarker::from_bytes(&bytes) {
+                Some(marker) => AccountDeleteMarkerState::Valid(marker),
+                None => {
+                    log_warn("account delete marker suspicious: unreadable content");
+                    AccountDeleteMarkerState::Suspicious
+                }
+            },
+            Err(_) => {
+                log_warn("account delete marker suspicious: read failed");
+                AccountDeleteMarkerState::Suspicious
+            }
+        }
+    }
+
+    /// Atomically publishes the marker (tmp + rename) with owner-only mode and
+    /// `FileProtectionComplete`.
+    fn write_account_delete_marker(
+        &self,
+        marker: &AccountDeleteMarker,
+    ) -> Result<(), CommandError> {
+        use std::io::Write;
+
+        let path = self.account_delete_marker_path()?;
+        let secure = path.parent().ok_or_else(error::internal)?;
+        std::fs::create_dir_all(secure).map_err(|_| error::internal())?;
+        let tmp = secure.join(format!(".account-delete-{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|_| error::internal())?;
+        file.write_all(&marker.to_bytes())
+            .map_err(|_| error::internal())?;
+        file.sync_all().map_err(|_| error::internal())?;
+        drop(file);
+        // Tag the temp before publishing so the final name is never visible
+        // without FileProtectionComplete.
+        if crate::storage::set_file_protection_complete(&tmp).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error::internal());
+        }
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error::internal());
+        }
+        Ok(())
+    }
+
+    /// Removes the marker so the remediation entry can unblock the app. A
+    /// regular file or symlink is unlinked (never followed); a directory is
+    /// removed only when empty, so a non-empty or failing path stays latched.
+    /// Absent counts as success.
+    fn remove_account_delete_marker(&self) -> bool {
+        let Ok(path) = self.account_delete_marker_path() else {
+            return false;
+        };
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir(&path).is_ok(),
+            Ok(_) => match std::fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            },
+        }
+    }
+
+    /// Synchronous preflight: verify the password (duress is rejected like a
+    /// wrong one inside the kernel), then either erase locally (deleteServer
+    /// false, or the network gate is already closed) or write the `intent`
+    /// marker and hand back the service for the signed request.
+    fn account_delete_begin(
+        &self,
+        request: AccountDeleteRequest,
+    ) -> Result<AccountDeleteOutcome, CommandError> {
+        // Deliberately no `ensure_erase_settled` here: this command is the
+        // remediation entry, and an incomplete or suspicious erase is exactly
+        // what it repairs. Every other entry stays behind the gate.
+        let session = self.session_arc()?;
+        session.verify_delete_password(&request.password)?;
+        // An accepted marker means the server already took the deletion and
+        // only the local erase is owed. Finish that here and never resend:
+        // clearing the marker first and then failing on the network would
+        // lose the only evidence that the account is gone server-side.
+        if let AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+            task_id,
+            accepted_at,
+        }) = self.read_account_delete_marker()
+        {
+            self.erase_local_data()?;
+            if !self.remove_account_delete_marker() {
+                log_warn(
+                    "account delete: accepted marker removal failed; new vaults stay blocked",
+                );
+                self.erase_failed.store(true, Ordering::SeqCst);
+                return Err(error::internal());
+            }
+            return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse {
+                task_id: Some(task_id),
+                accepted_at: Some(accepted_at),
+                already_accepted: Some(true),
+            }));
+        }
+        if !request.delete_server || !session.network_enabled() {
+            self.erase_local_data()?;
+            // A stale intent from an earlier failed attempt must not outlive
+            // the local erase; an accepted marker would erase a future
+            // account's data at the next startup. A marker that survives the
+            // erase means the app is not actually clean, so the command must
+            // report failure instead of letting the UI claim success.
+            if !self.remove_account_delete_marker() {
+                log_warn("account delete: stale marker removal failed; new vaults stay blocked");
+                self.erase_failed.store(true, Ordering::SeqCst);
+                return Err(error::internal());
+            }
+            return Ok(AccountDeleteOutcome::Local(
+                AccountDeleteResponse::default(),
+            ));
+        }
+        // The server path needs the signing key; surface VAULT_LOCKED before
+        // any marker exists (contract §2.4).
+        session.comm_public_key()?;
+        // A marker left as a directory (or any other shape) would make the
+        // rename below fail, so an online retry could never get past the
+        // preflight. Clear whatever the safe rules allow first, before the
+        // service opens the database; a non-empty directory or a failing
+        // unlink keeps the app latched and sends no request. The accepted
+        // marker was already handled above and never reaches this point.
+        if !self.remove_account_delete_marker() {
+            log_warn("account delete: marker could not be cleared; online retry stays blocked");
+            self.erase_failed.store(true, Ordering::SeqCst);
+            return Err(error::internal());
+        }
+        // The service must exist before the marker: a build failure means no
+        // request was sent, so no breakpoint is left behind. The delete path
+        // uses the remediation accessor for the same reason as above.
+        let service = self.messaging_for_remediation()?;
+        self.write_account_delete_marker(&AccountDeleteMarker::Intent)?;
+        Ok(AccountDeleteOutcome::Online(service))
+    }
+
+    /// Runs after a 2xx. The accepted marker is published before the erase and
+    /// only removed once the erase completed; a removal failure blocks new
+    /// vaults and fails the command (the marker would otherwise erase a future
+    /// account's data).
+    fn account_delete_finish(
+        &self,
+        accepted: AccountDeleteAccepted,
+    ) -> Result<AccountDeleteResponse, CommandError> {
+        self.write_account_delete_marker(&AccountDeleteMarker::Accepted {
+            task_id: accepted.task_id.clone(),
+            accepted_at: accepted.accepted_at,
+        })?;
+        self.erase_local_data()?;
+        if !self.remove_account_delete_marker() {
+            log_warn("account delete: marker removal failed; new vaults stay blocked");
+            self.erase_failed.store(true, Ordering::SeqCst);
+            return Err(error::internal());
+        }
+        Ok(AccountDeleteResponse {
+            task_id: Some(accepted.task_id),
+            accepted_at: Some(accepted.accepted_at),
+            already_accepted: accepted.already_accepted,
+        })
+    }
+
     /// Account-deletion erase, shell side. The caller must have verified the
     /// password and, when requested, submitted the signed server request.
     ///
@@ -1955,8 +2212,6 @@ impl CoreInner {
     /// whitelisted data. A keystore failure latches the session closed; other
     /// failures are logged and retried by the startup residual cleanup. The
     /// WebView clear is best effort and never blocks the erase.
-    // Wired to the account_delete command in S2; the tests call it directly.
-    #[allow(dead_code)]
     fn erase_local_data(&self) -> Result<(), CommandError> {
         let _guard = lock(&self.erase_ops);
         // Stay blocked from the first step; only a fully complete erase may
@@ -2010,12 +2265,20 @@ impl CoreInner {
                 complete = false;
             }
         }
-        let (removed_temps, temps_ok) = remove_settings_temp_files(&dir.join(SECURE_DIR));
+        let (removed_temps, temps_ok) = remove_temp_files(&dir.join(SECURE_DIR), ".settings-");
         if !temps_ok {
             log_warn("account erase: a stale settings temp file could not be removed");
             complete = false;
         } else if removed_temps > 0 {
             log_warn("account erase: stale settings temp files removed");
+        }
+        let (removed_marker_temps, marker_temps_ok) =
+            remove_temp_files(&dir.join(SECURE_DIR), ".account-delete-");
+        if !marker_temps_ok {
+            log_warn("account erase: a stale account-delete temp file could not be removed");
+            complete = false;
+        } else if removed_marker_temps > 0 {
+            log_warn("account erase: stale account-delete temp files removed");
         }
         // The session already tried; these are explicit idempotent retries so
         // the erase also covers a session that was never built in this process.
@@ -2043,7 +2306,6 @@ impl CoreInner {
 
     /// Best-effort WebView storage clear; a missing app handle (host tests) or
     /// a platform failure is logged, never fatal.
-    #[allow(dead_code)]
     fn clear_webview_data(&self) {
         let Some(app) = self.messaging_events.app.get() else {
             return;
@@ -2069,6 +2331,47 @@ impl CoreInner {
             return;
         };
         let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        // A server-accepted deletion is completed locally exactly once; the
+        // marker is removed only after the erase finished, and startup never
+        // resends the request. An `intent` marker is left untouched: the UI
+        // offers retry or "clear this device only". A suspicious marker is
+        // latched and stops cleanup: it may be the only record that the server
+        // accepted, so it must never be silently ignored. The one exception is
+        // a marker with no keystore left to protect: the account is already
+        // gone, so the residual cleanup below finishes the job and then
+        // removes the marker, which is otherwise a permanent deadlock (the
+        // delete command cannot verify a password for a missing vault).
+        let mut clear_marker_after_cleanup = false;
+        match self.read_account_delete_marker() {
+            AccountDeleteMarkerState::Suspicious => {
+                match std::fs::symlink_metadata(&keystore) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        clear_marker_after_cleanup = true;
+                    }
+                    _ => {
+                        self.erase_failed.store(true, Ordering::SeqCst);
+                        log_warn(
+                            "account delete marker suspicious; account creation stays blocked",
+                        );
+                        return;
+                    }
+                }
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. }) => {
+                if self.erase_local_data().is_err() {
+                    log_warn("accepted account delete: local erase incomplete; staying fail-closed");
+                    return;
+                }
+                if !self.remove_account_delete_marker() {
+                    log_warn(
+                        "accepted account delete: marker removal failed; new vaults stay blocked",
+                    );
+                    self.erase_failed.store(true, Ordering::SeqCst);
+                }
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+            | AccountDeleteMarkerState::Missing => {}
+        }
         // A persisted wipe marker proves an erase started and did not finish.
         // Retrying it here is the only force-delete entry outside the account
         // flow; regular vault operations keep refusing to load that keystore.
@@ -2125,11 +2428,17 @@ impl CoreInner {
                 complete = false;
             }
         }
-        // A failed settings rewrite can leave a stale `.settings-*.tmp`; the
+        // A failed settings or marker rewrite can leave a stale `.tmp`; the
         // sweep is idempotent and only touches regular files.
-        let (removed_temps, temps_ok) = remove_settings_temp_files(&dir.join(SECURE_DIR));
+        let (removed_temps, temps_ok) = remove_temp_files(&dir.join(SECURE_DIR), ".settings-");
         removed += removed_temps;
         if !temps_ok {
+            complete = false;
+        }
+        let (removed_marker_temps, marker_temps_ok) =
+            remove_temp_files(&dir.join(SECURE_DIR), ".account-delete-");
+        removed += removed_marker_temps;
+        if !marker_temps_ok {
             complete = false;
         }
         // Idempotent credential retries: no session was built in this process,
@@ -2145,6 +2454,21 @@ impl CoreInner {
         }
         if removed > 0 {
             log_warn(&format!("residual account data removed ({removed} entries)"));
+        }
+        if clear_marker_after_cleanup {
+            // No keystore protects this marker: a complete residual cleanup
+            // plus a clearable marker means the account is gone. Anything
+            // short of that stays fail-closed.
+            if complete && self.remove_account_delete_marker() {
+                self.erase_failed.store(false, Ordering::SeqCst);
+                log_warn("suspicious account delete marker cleared after residual cleanup");
+            } else {
+                self.erase_failed.store(true, Ordering::SeqCst);
+                log_warn(
+                    "suspicious marker remediation incomplete; account creation stays blocked",
+                );
+            }
+            return;
         }
         if !complete {
             // Residue is still reachable: no new vault may be created on it.
@@ -3434,6 +3758,689 @@ mod tests {
             VaultState::Uninitialized
         );
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_marker_round_trips_on_disk_with_owner_only_mode() {
+        let dir = temp_dir("account-delete-marker");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let inner = test_core(dir.clone());
+        let path = inner.account_delete_marker_path().expect("path");
+
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .expect("intent");
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let accepted = AccountDeleteMarker::Accepted {
+            task_id: "task-1".into(),
+            accepted_at: 7,
+        };
+        inner
+            .write_account_delete_marker(&accepted)
+            .expect("accepted");
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(accepted)
+        );
+        assert!(inner.remove_account_delete_marker());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+
+        // A directory or symlink at the marker path is suspicious, never
+        // followed; removal unlinks the path itself.
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(inner.remove_account_delete_marker(), "an empty directory is removed");
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        let sentinel = write_file(&dir.join("sentinel.bin"), b"keep");
+        std::os::unix::fs::symlink(&sentinel, &path).unwrap();
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(
+            inner.remove_account_delete_marker(),
+            "a symlink is unlinked without following it"
+        );
+        assert!(sentinel.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_local_only_erases_and_returns_an_empty_response() {
+        let (dir, inner, _clock, _events) = imported_core("delete-local");
+        // A stale intent from an earlier failed online attempt must not
+        // outlive the local-only choice.
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .expect("stale intent");
+        let outcome = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: false,
+            })
+            .expect("delete");
+        let response = match outcome {
+            AccountDeleteOutcome::Local(response) => response,
+            AccountDeleteOutcome::Online(_) => panic!("local delete must not go online"),
+        };
+        assert_eq!(response, AccountDeleteResponse::default());
+        assert!(!dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_with_a_closed_network_gate_erases_locally() {
+        let (dir, inner, _clock, _events) = imported_core("delete-offline");
+        assert!(!inner.session().expect("session").network_enabled());
+        let outcome = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("delete");
+        assert!(matches!(outcome, AccountDeleteOutcome::Local(_)));
+        assert!(!dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_rejects_the_duress_password_without_side_effects() {
+        let (dir, inner, _clock, _events) = imported_core("delete-duress");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("duress");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: DURESS.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(keystore.exists(), "duress must never erase");
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: "wrong password".to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(keystore.exists());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_finish_writes_accepted_erases_and_clears_the_marker() {
+        let (dir, inner, _clock, _events) = imported_core("delete-finish");
+        let response = inner
+            .account_delete_finish(AccountDeleteAccepted {
+                task_id: "task-1".into(),
+                accepted_at: 7,
+                already_accepted: Some(true),
+            })
+            .expect("finish");
+        assert_eq!(
+            response,
+            AccountDeleteResponse {
+                task_id: Some("task-1".into()),
+                accepted_at: Some(7),
+                already_accepted: Some(true),
+            }
+        );
+        assert!(!dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+
+        // A repeated accepted branch (crash-recovery replay) is idempotent.
+        let replay = inner
+            .account_delete_finish(AccountDeleteAccepted {
+                task_id: "task-1".into(),
+                accepted_at: 7,
+                already_accepted: Some(true),
+            })
+            .expect("replay");
+        assert_eq!(replay.task_id.as_deref(), Some("task-1"));
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_finish_keeps_the_accepted_marker_when_the_erase_fails() {
+        let (dir, inner, _clock, _events) = imported_core("delete-finish-fail");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        std::fs::remove_file(&keystore).unwrap();
+        std::fs::create_dir(&keystore).unwrap();
+
+        assert_eq!(
+            inner
+                .account_delete_finish(AccountDeleteAccepted {
+                    task_id: "task-1".into(),
+                    accepted_at: 7,
+                    already_accepted: None,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                task_id: "task-1".into(),
+                accepted_at: 7,
+            }),
+            "the accepted marker survives so the next startup retries the erase"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_accepted_marker_finishes_locally_without_a_request() {
+        let (dir, inner, _clock, _events) = imported_core("delete-accepted-local");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                task_id: "task-9".into(),
+                accepted_at: 42,
+            })
+            .expect("accepted");
+        // The gate is open, so only the accepted branch can keep this local.
+        inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network gate");
+
+        let outcome = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("the accepted marker finishes locally");
+        let response = match outcome {
+            AccountDeleteOutcome::Local(response) => response,
+            AccountDeleteOutcome::Online(_) => {
+                panic!("an accepted deletion must never be resent")
+            }
+        };
+        assert_eq!(
+            response,
+            AccountDeleteResponse {
+                task_id: Some("task-9".into()),
+                accepted_at: Some(42),
+                already_accepted: Some(true),
+            }
+        );
+        assert!(!dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "no messaging service was built, so no request could have been sent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_accepted_marker_with_a_failing_erase_keeps_the_marker_and_stays_latched() {
+        let (dir, inner, _clock, _events) = imported_core("delete-accepted-fail");
+        let secure = dir.join(SECURE_DIR);
+        // A directory at the database path makes the erase incomplete while
+        // the keystore still loads, so password verification succeeds.
+        std::fs::create_dir(secure.join(MESSAGES_DB_FILE)).unwrap();
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                task_id: "task-9".into(),
+                accepted_at: 42,
+            })
+            .expect("accepted");
+
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                task_id: "task-9".into(),
+                accepted_at: 42,
+            }),
+            "the accepted marker survives so the next startup finishes the erase"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_residual_cleanup_honours_account_delete_markers() {
+        let (dir, inner, _clock, _events) = imported_core("delete-startup-marker");
+        let secure = dir.join(SECURE_DIR);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let db = secure.join(MESSAGES_DB_FILE);
+        write_file(&db, &[1]);
+
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .expect("intent");
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists(), "an intent marker never erases by itself");
+        assert!(db.exists());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+        );
+
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                task_id: "task-1".into(),
+                accepted_at: 7,
+            })
+            .expect("accepted");
+        inner.cleanup_residual_account_data();
+        assert!(!keystore.exists(), "accepted erases at startup");
+        assert!(!db.exists());
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        // A second startup pass finds no marker and does nothing.
+        inner.cleanup_residual_account_data();
+        assert_eq!(inner.read_account_delete_marker(), AccountDeleteMarkerState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Marker shapes that exist but cannot be parsed as a breakpoint.
+    #[derive(Clone, Copy)]
+    enum SuspiciousMarker {
+        Directory,
+        Symlink,
+        EmptyFile,
+        BadJson,
+    }
+
+    fn plant_suspicious_marker(
+        inner: &CoreInner,
+        dir: &std::path::Path,
+        variant: SuspiciousMarker,
+    ) {
+        let marker = inner.account_delete_marker_path().expect("marker path");
+        match variant {
+            SuspiciousMarker::Directory => std::fs::create_dir(&marker).unwrap(),
+            SuspiciousMarker::Symlink => {
+                let sentinel = write_file(&dir.join("sentinel.bin"), b"keep");
+                std::os::unix::fs::symlink(&sentinel, &marker).unwrap();
+            }
+            SuspiciousMarker::EmptyFile => {
+                write_file(&marker, b"");
+            }
+            SuspiciousMarker::BadJson => {
+                write_file(&marker, b"{not a marker");
+            }
+        }
+    }
+
+    #[test]
+    fn startup_residual_cleanup_latches_on_a_suspicious_marker() {
+        for (name, variant) in [
+            ("dir", SuspiciousMarker::Directory),
+            ("link", SuspiciousMarker::Symlink),
+            ("empty", SuspiciousMarker::EmptyFile),
+            ("bad-json", SuspiciousMarker::BadJson),
+        ] {
+            let (dir, inner, _clock, _events) = imported_core(&format!("delete-suspicious-{name}"));
+            let secure = dir.join(SECURE_DIR);
+            let keystore = secure.join(KEYSTORE_FILE);
+            let db = write_file(&secure.join(MESSAGES_DB_FILE), &[1]);
+            plant_suspicious_marker(&inner, &dir, variant);
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Suspicious,
+                "{name}"
+            );
+
+            inner.cleanup_residual_account_data();
+            assert!(
+                inner.erase_failed.load(Ordering::SeqCst),
+                "{name}: a suspicious marker must latch"
+            );
+            assert!(keystore.exists(), "{name}: a live keystore is untouched");
+            assert!(
+                db.exists(),
+                "{name}: cleanup stops instead of removing residue"
+            );
+            assert_eq!(
+                inner
+                    .import(VaultImportRequest {
+                        words: phrase_words(),
+                        password: NEW_PASSWORD.to_string(),
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Internal,
+                "{name}: new vaults stay blocked"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_local_only_delete_clears_a_suspicious_marker_and_unblocks() {
+        for (name, variant) in [
+            ("dir", SuspiciousMarker::Directory),
+            ("link", SuspiciousMarker::Symlink),
+            ("empty", SuspiciousMarker::EmptyFile),
+            ("bad-json", SuspiciousMarker::BadJson),
+        ] {
+            let (dir, inner, _clock, _events) = imported_core(&format!("delete-remediate-{name}"));
+            let secure = dir.join(SECURE_DIR);
+            let keystore = secure.join(KEYSTORE_FILE);
+            plant_suspicious_marker(&inner, &dir, variant);
+            inner.cleanup_residual_account_data();
+            assert!(inner.erase_failed.load(Ordering::SeqCst), "{name}: latched");
+
+            let outcome = inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: false,
+                })
+                .expect("the delete command is the remediation entry");
+            assert!(matches!(outcome, AccountDeleteOutcome::Local(_)), "{name}");
+            assert!(!keystore.exists(), "{name}: the vault is erased");
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing,
+                "{name}: the suspicious marker is cleared"
+            );
+            assert!(
+                !inner.erase_failed.load(Ordering::SeqCst),
+                "{name}: a complete erase lifts the latch"
+            );
+            if matches!(variant, SuspiciousMarker::Symlink) {
+                assert!(
+                    dir.join("sentinel.bin").exists(),
+                    "{name}: a symlink target is never followed"
+                );
+            }
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: NEW_PASSWORD.to_string(),
+                })
+                .expect("a new vault is accepted after remediation");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_non_empty_marker_directory_stays_latched_after_a_local_delete() {
+        let (dir, inner, _clock, _events) = imported_core("delete-remediate-nonempty");
+        let secure = dir.join(SECURE_DIR);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let marker = inner.account_delete_marker_path().expect("marker path");
+        std::fs::create_dir(&marker).unwrap();
+        write_file(&marker.join("leftover.bin"), b"x");
+
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: false,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "an unclearable marker must fail the command, not report success"
+        );
+        assert!(!keystore.exists(), "the erase itself still succeeded");
+        assert!(marker.exists(), "only an empty directory may be removed");
+        assert!(
+            inner.erase_failed.load(Ordering::SeqCst),
+            "an unclearable marker keeps new vaults blocked"
+        );
+        assert_eq!(
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: NEW_PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_account_delete_path_bypasses_the_erase_failed_gate() {
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-exempt");
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            inner.messaging().err().map(|error| error.code),
+            Some(ErrorCode::Internal),
+            "normal commands stay behind the gate"
+        );
+        drop(inner.messaging_for_remediation().expect("remediation access"));
+
+        inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network gate");
+        let outcome = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("the online preflight reaches the service");
+        assert!(matches!(outcome, AccountDeleteOutcome::Online(_)));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_online_retry_clears_a_directory_marker_and_writes_intent() {
+        let (dir, inner, _clock, _events) = imported_core("delete-online-dir-marker");
+        let marker = inner.account_delete_marker_path().expect("marker path");
+        std::fs::create_dir(&marker).unwrap();
+        // A keystore still exists, so startup latches instead of recovering.
+        inner.cleanup_residual_account_data();
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network gate");
+
+        let outcome = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("an online retry must get past the preflight");
+        assert!(matches!(outcome, AccountDeleteOutcome::Online(_)));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+        );
+        assert!(marker.is_file(), "the directory was replaced by the intent file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_online_retry_with_a_non_empty_marker_directory_stays_blocked() {
+        let (dir, inner, _clock, _events) = imported_core("delete-online-nonempty");
+        let secure = dir.join(SECURE_DIR);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let marker = inner.account_delete_marker_path().expect("marker path");
+        std::fs::create_dir(&marker).unwrap();
+        write_file(&marker.join("leftover.bin"), b"x");
+        inner.cleanup_residual_account_data();
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network gate");
+
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(marker.is_dir(), "an unclearable marker is left alone");
+        assert!(keystore.exists(), "no request is sent and nothing is erased");
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "the preflight fails before the database is opened"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_residual_cleanup_recovers_a_suspicious_marker_without_a_keystore() {
+        for (name, variant) in [
+            ("dir", SuspiciousMarker::Directory),
+            ("link", SuspiciousMarker::Symlink),
+            ("bad-json", SuspiciousMarker::BadJson),
+        ] {
+            let dir = temp_dir(&format!("delete-recover-{name}"));
+            let secure = dir.join(SECURE_DIR);
+            std::fs::create_dir_all(&secure).unwrap();
+            let inner = test_core(dir.clone());
+            let db = write_file(&secure.join(MESSAGES_DB_FILE), &[1]);
+            let settings = write_file(&secure.join(SETTINGS_FILE), b"{}");
+            plant_suspicious_marker(&inner, &dir, variant);
+
+            inner.cleanup_residual_account_data();
+            assert!(
+                !inner.erase_failed.load(Ordering::SeqCst),
+                "{name}: a complete residual cleanup lifts the deadlock"
+            );
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing,
+                "{name}: the marker is cleared"
+            );
+            assert!(!db.exists(), "{name}: residual data is removed");
+            assert!(!settings.exists());
+            if matches!(variant, SuspiciousMarker::Symlink) {
+                assert!(dir.join("sentinel.bin").exists(), "{name}: target untouched");
+            }
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .expect("a new vault can be created again");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn startup_residual_cleanup_stays_latched_when_cleanup_is_incomplete() {
+        let dir = temp_dir("delete-recover-incomplete");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let inner = test_core(dir.clone());
+        // A directory at the database path makes the whitelist sweep incomplete.
+        std::fs::create_dir(secure.join(MESSAGES_DB_FILE)).unwrap();
+        std::fs::create_dir(inner.account_delete_marker_path().expect("path")).unwrap();
+
+        inner.cleanup_residual_account_data();
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert_eq!(
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_residual_cleanup_stays_latched_when_the_marker_cannot_be_cleared() {
+        let dir = temp_dir("delete-recover-nonempty");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let inner = test_core(dir.clone());
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        write_file(&marker.join("leftover.bin"), b"x");
+
+        inner.cleanup_residual_account_data();
+        assert!(
+            inner.erase_failed.load(Ordering::SeqCst),
+            "a non-empty marker directory keeps the app latched"
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

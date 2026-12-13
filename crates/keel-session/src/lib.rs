@@ -29,7 +29,65 @@ use keel_contracts::vault::{
     VaultValidateMnemonicResponse,
 };
 use keel_core::{BiometricUnlockOutcome, KeystoreError, Mnemonic, UnlockOutcome, Vault};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+
+/// Breakpoint file for the account-delete flow (`secure/account-delete.json`).
+///
+/// The shell writes `intent` before contacting the server, rewrites it to
+/// `accepted` after a 2xx, and only removes it once the local erase finished.
+/// Wire form: `{"state":"intent"}` or
+/// `{"state":"accepted","taskId":"…","acceptedAt":123}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountDeleteMarker {
+    Intent,
+    Accepted { task_id: String, accepted_at: u64 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountDeleteMarkerWire {
+    state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_at: Option<u64>,
+}
+
+impl AccountDeleteMarker {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let wire = match self {
+            Self::Intent => AccountDeleteMarkerWire {
+                state: "intent".to_owned(),
+                task_id: None,
+                accepted_at: None,
+            },
+            Self::Accepted {
+                task_id,
+                accepted_at,
+            } => AccountDeleteMarkerWire {
+                state: "accepted".to_owned(),
+                task_id: Some(task_id.clone()),
+                accepted_at: Some(*accepted_at),
+            },
+        };
+        serde_json::to_vec(&wire).expect("marker serialization cannot fail")
+    }
+
+    /// Parses the marker bytes; an unknown state or a missing accepted field
+    /// yields `None` so the caller can stay fail-closed.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let wire: AccountDeleteMarkerWire = serde_json::from_slice(bytes).ok()?;
+        match wire.state.as_str() {
+            "intent" => Some(Self::Intent),
+            "accepted" => Some(Self::Accepted {
+                task_id: wire.task_id?,
+                accepted_at: wire.accepted_at?,
+            }),
+            _ => None,
+        }
+    }
+}
 
 pub use cache::{
     CacheViewClear, CacheViewStats, cache_database_bytes, cache_view_clear, cache_view_stats,
@@ -302,6 +360,19 @@ impl VaultSession {
         self.with_unlocked_vault(|vault| {
             let key = vault.comm_key().map_err(map_keystore)?;
             keel_core::sign::sign_login(key, challenge, iat).map_err(|_| internal())
+        })
+    }
+
+    /// Signs the account-deletion payload with the communication key
+    /// (contract §2.11.3, G3).
+    pub fn sign_account_delete(
+        &self,
+        challenge: &[u8],
+        nonce: &[u8],
+    ) -> Result<[u8; 64], CommandError> {
+        self.with_unlocked_vault(|vault| {
+            let key = vault.comm_key().map_err(map_keystore)?;
+            keel_core::sign::sign_account_delete(key, challenge, nonce).map_err(|_| internal())
         })
     }
 
@@ -690,6 +761,31 @@ impl VaultSession {
         }
         self.store.clear_wipe_marker();
         Ok(())
+    }
+
+    /// Verifies the password for the account-delete flow without changing any
+    /// state. The duress password is rejected exactly like a wrong password:
+    /// this is the single duress decision point for deletion, and it must never
+    /// trigger the duress wipe or return anything but `AUTH_FAILED`.
+    pub fn verify_delete_password(&self, password: &str) -> Result<(), CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let mut slot = self.lock_vault();
+        self.ensure_loaded(&mut slot)?;
+        match &*slot {
+            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+            // `verify_password` only attempts the normal password wraps
+            // (AAD_PASSWORD); the duress wrap opens under a different AAD, so
+            // the duress password falls through to `WrongPassword` here.
+            Loaded::Ready(vault) => vault
+                .verify_password(password)
+                .map_err(|error| match error {
+                    KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
+                    other => map_keystore(other),
+                }),
+        }
     }
 
     pub fn lock(&self) -> Result<VaultStatus, CommandError> {
@@ -1870,6 +1966,79 @@ mod tests {
             ErrorCode::Internal,
             "the failed erase still latches the session closed"
         );
+    }
+
+    #[test]
+    fn delete_password_check_rejects_duress_without_erasing() {
+        let dir = TestDir::new("delete-duress");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("duress");
+        let keystore = dir.path().join("keystore.v1");
+
+        assert_eq!(
+            session.verify_delete_password(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed,
+            "the duress password must be treated exactly like a wrong one"
+        );
+        assert!(keystore.exists(), "the delete check never erases");
+        assert!(
+            !dir.path().join("keystore.v1.wipe-pending").exists(),
+            "the delete check never writes a wipe marker"
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked,
+            "the rejected duress password does not lock or wipe the vault"
+        );
+
+        session
+            .verify_delete_password(PASSWORD)
+            .expect("the normal password passes");
+        assert_eq!(
+            session
+                .verify_delete_password("wrong password")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+
+        // The duress wipe still belongs to the unlock path alone.
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+        let _ = session.unlock(DURESS);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+    }
+
+    #[test]
+    fn account_delete_marker_round_trips_and_rejects_unknown_states() {
+        for marker in [
+            AccountDeleteMarker::Intent,
+            AccountDeleteMarker::Accepted {
+                task_id: "task-1".to_owned(),
+                accepted_at: 1_700_000_000_000,
+            },
+        ] {
+            assert_eq!(
+                AccountDeleteMarker::from_bytes(&marker.to_bytes()),
+                Some(marker)
+            );
+        }
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(br#"{"state":"bogus"}"#),
+            None
+        );
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(br#"{"state":"accepted","taskId":"t"}"#),
+            None,
+            "accepted without acceptedAt is not a valid marker"
+        );
+        assert_eq!(AccountDeleteMarker::from_bytes(b"not json"), None);
     }
 
     #[test]

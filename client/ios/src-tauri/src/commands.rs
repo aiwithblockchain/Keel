@@ -1,3 +1,4 @@
+use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
@@ -63,6 +64,14 @@ pub async fn session_logout(
     state: State<'_, CoreState>,
 ) -> Result<SessionLogoutResponse, CommandError> {
     state.session_logout().await
+}
+
+#[tauri::command]
+pub async fn account_delete(
+    state: State<'_, CoreState>,
+    request: AccountDeleteRequest,
+) -> Result<AccountDeleteResponse, CommandError> {
+    state.account_delete(request).await
 }
 
 #[tauri::command]
