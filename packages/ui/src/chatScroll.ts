@@ -67,3 +67,40 @@ export function followHeightChange(args: {
 }): boolean {
   return args.following && !args.restoringOlderPage;
 }
+
+/** A vertical move this large is a scroll gesture, not a tap or jitter. */
+export const SCROLL_DISMISS_THRESHOLD_PX = 8;
+
+export type ScrollInputSource = "touch" | "wheel" | "programmatic";
+
+/**
+ * Pure: dragging or wheeling the thread with an editor focused puts the
+ * keyboard away. A programmatic scrollTop write never counts as a gesture, and
+ * a mouse wheel on a fine pointer (desktop) is not a touch-initiated keyboard
+ * dismissal. Touch gestures only exist on coarse pointers, so they stay as-is.
+ */
+export function scrollGestureDismissesKeyboard(args: {
+  source: ScrollInputSource;
+  deltaY: number;
+  editableFocused: boolean;
+  coarsePointer: boolean;
+}): boolean {
+  if (args.source === "programmatic") {
+    return false;
+  }
+  if (args.source === "wheel" && !args.coarsePointer) {
+    return false;
+  }
+  return (
+    args.editableFocused &&
+    Math.abs(args.deltaY) > SCROLL_DISMISS_THRESHOLD_PX
+  );
+}
+
+/**
+ * Pure: a viewport height change (keyboard opening or closing) re-pins the
+ * thread only while the reader is following the newest row.
+ */
+export function pinOnViewportResize(following: boolean): boolean {
+  return following;
+}

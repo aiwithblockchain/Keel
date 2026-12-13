@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  SCROLL_DISMISS_THRESHOLD_PX,
   STICK_TO_BOTTOM_PX,
   arrivalDecision,
   distanceFromBottom,
   followHeightChange,
   isFollowingBottom,
   newMessagesAfterScroll,
+  pinOnViewportResize,
+  scrollGestureDismissesKeyboard,
 } from "../src/chatScroll.ts";
+
+const chatScreen = readFileSync(
+  new URL("../src/ChatScreen.tsx", import.meta.url),
+  "utf8",
+);
 
 /** Metrics whose distance from the bottom is `distance` px. */
 function viewport(distance: number) {
@@ -121,5 +130,106 @@ test("media height growth follows only while at the bottom", () => {
   assert.equal(
     followHeightChange({ following: true, restoringOlderPage: true }),
     false,
+  );
+});
+
+test("a viewport resize re-pins only while the reader is following", () => {
+  assert.equal(pinOnViewportResize(true), true);
+  assert.equal(pinOnViewportResize(false), false);
+});
+
+test("a user scroll with an editor focused dismisses the keyboard past 8px", () => {
+  assert.equal(SCROLL_DISMISS_THRESHOLD_PX, 8);
+  const touch = (deltaY: number, editableFocused = true) =>
+    scrollGestureDismissesKeyboard({
+      source: "touch",
+      deltaY,
+      editableFocused,
+      coarsePointer: true,
+    });
+  assert.equal(touch(9), true);
+  assert.equal(touch(-9), true);
+  assert.equal(touch(8), false);
+  assert.equal(touch(3), false);
+  assert.equal(touch(80, false), false);
+  assert.equal(
+    scrollGestureDismissesKeyboard({
+      source: "wheel",
+      deltaY: 40,
+      editableFocused: true,
+      coarsePointer: true,
+    }),
+    true,
+  );
+});
+
+test("wheel dismissal needs a coarse pointer; touch is unchanged", () => {
+  const wheel = (coarsePointer: boolean) =>
+    scrollGestureDismissesKeyboard({
+      source: "wheel",
+      deltaY: 40,
+      editableFocused: true,
+      coarsePointer,
+    });
+  assert.equal(wheel(false), false, "desktop wheel keeps the keyboard");
+  assert.equal(wheel(true), true, "touchscreen wheel still dismisses");
+  assert.equal(
+    scrollGestureDismissesKeyboard({
+      source: "touch",
+      deltaY: 40,
+      editableFocused: true,
+      coarsePointer: false,
+    }),
+    true,
+    "touch stays as-is",
+  );
+});
+
+test("programmatic scrollTop never dismisses the keyboard", () => {
+  assert.equal(
+    scrollGestureDismissesKeyboard({
+      source: "programmatic",
+      deltaY: 400,
+      editableFocused: true,
+      coarsePointer: true,
+    }),
+    false,
+  );
+});
+
+test("ChatScreen wires the scroll dismissal and the viewport pin", () => {
+  assert.match(chatScreen, /onScroll=\{onMessagesScroll\}/);
+  // Touch and wheel handlers reach the shared decision, and a cancelled touch
+  // drops the recorded origin.
+  assert.match(chatScreen, /onTouchStart=\{\(event\) => \{/);
+  assert.match(chatScreen, /onTouchMove=\{\(event\) => \{/);
+  assert.match(
+    chatScreen,
+    /dismissKeyboardForUserScroll\("touch", current - start\)/,
+  );
+  assert.match(chatScreen, /onTouchEnd=\{\(\) => \{/);
+  assert.match(chatScreen, /onTouchCancel=\{\(\) => \{/);
+  assert.match(
+    chatScreen,
+    /onWheel=\{\(event\) =>[\s\S]{0,60}dismissKeyboardForUserScroll\("wheel", event\.deltaY\)/,
+  );
+  // Wheel dismissal is gated by the cached coarse-pointer query.
+  assert.match(chatScreen, /matchMedia\("\(pointer: coarse\)"\)\.matches/);
+  assert.match(chatScreen, /coarsePointer: COARSE_POINTER/);
+  // Dismissal stops following before blurring, so the IME resize cannot pull
+  // the thread back to the bottom.
+  assert.match(
+    chatScreen,
+    /stickToBottom\.current = false;\s*followSuppressedUntil\.current = performance\.now\(\) \+ FOLLOW_SUPPRESSION_MS;\s*const active = document\.activeElement;/,
+  );
+  // The viewport pin listens to both keyboard signals and is gated by the
+  // shared following decision.
+  assert.match(chatScreen, /window\.addEventListener\("resize", pin\)/);
+  assert.match(chatScreen, /viewport\?\.addEventListener\("resize", pin\)/);
+  assert.match(chatScreen, /pinOnViewportResize\(stickToBottom\.current\)/);
+  // A scroll event inside the suppression window must not resume following.
+  assert.match(
+    chatScreen,
+    /stickToBottom\.current =\s*following && performance\.now\(\) >= followSuppressedUntil\.current;/,
   );
 });

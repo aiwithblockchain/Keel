@@ -65,6 +65,53 @@ export const MAX_FIRST_REQUEST_TEXT_BYTES = (() => {
 
 export type ComposerEnterAction = "ignore" | "send" | "newline";
 
+/**
+ * How long after compositionend an Enter is still treated as the IME commit
+ * rather than a send. Some IMEs (observed on iOS, 2026-12-13) dispatch
+ * compositionend first and the committing Enter keydown a few milliseconds
+ * later; without the window that Enter sends the just-committed candidate.
+ */
+export const COMPOSITION_END_GUARD_MS = 80;
+
+function defaultComposerClock(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+let composerClock: () => number = defaultComposerClock;
+let compositionEndedAt: number | null = null;
+
+/**
+ * Test seam: swap the composer clock (call with no argument to restore it).
+ * Returns the clock it replaced.
+ */
+export function __setComposerClock(clock?: () => number): () => number {
+  const previous = composerClock;
+  composerClock = clock ?? defaultComposerClock;
+  return previous;
+}
+
+/** Test seam: stamp (or forget, with null) the last compositionend time. */
+export function __setCompositionEndedAt(at: number | null): void {
+  compositionEndedAt = at;
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "compositionend",
+    () => {
+      compositionEndedAt = composerClock();
+    },
+    true,
+  );
+}
+
+function compositionJustEnded(): boolean {
+  return (
+    compositionEndedAt !== null &&
+    composerClock() - compositionEndedAt < COMPOSITION_END_GUARD_MS
+  );
+}
+
 /** The keydown fields the composer needs; plain data so it can be unit tested. */
 export interface ComposerKeyEvent {
   key: string;
@@ -105,6 +152,10 @@ export function composerEnterAction(
     return "newline";
   }
   if (composing) {
+    return "ignore";
+  }
+  // The Enter that commits an IME candidate arrives just after compositionend.
+  if (compositionJustEnded()) {
     return "ignore";
   }
   return "send";

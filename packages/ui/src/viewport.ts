@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 
+import { isEditableElement } from "./keyboardDismiss.ts";
+
 /**
  * Visual-viewport tracking for the app shell.
  *
@@ -14,10 +16,80 @@ import { useEffect } from "react";
  * top come from these variables, and a keyboard-open class removes the
  * home-indicator inset that would otherwise add a second bottom gap. Desktop
  * keeps the 100dvh fallback: its visual viewport can shrink without a keyboard.
+ *
+ * Android's adjustResize shrinks the layout viewport and the visual viewport
+ * together (probe on emulator-5554: both 915 -> 578), so that gap stays zero
+ * and the class never turned on. On coarse pointers the class therefore also
+ * compares `window.innerHeight` with a resting baseline taken while no editor
+ * is focused; the two signals are OR'ed.
  */
 
 /** A visual shrink this large is the keyboard, not browser chrome. */
 export const KEYBOARD_MIN_INSET_PX = 120;
+
+/**
+ * After focus leaves an editor the IME animates shut; sampling innerHeight
+ * before it settles would record the shrunken height as the resting baseline
+ * and break the next keyboard detection. Wait this long before refreshing.
+ */
+export const BASELINE_SETTLE_MS = 300;
+
+export interface KeyboardBaselineInput {
+  /** Resting innerHeight sampled while no editor had focus. */
+  baselineHeight: number;
+  /** Current window.innerHeight. */
+  innerHeight: number;
+  /** Whether document.activeElement is an input, textarea or contenteditable. */
+  editableFocused: boolean;
+  /** ms since the last focusout, or null when no focus loss is pending. */
+  sinceFocusLostMs: number | null;
+}
+
+/**
+ * Android resize mode shrinks innerHeight with the keyboard, so a resting
+ * baseline is only taken while nothing editable owns the keyboard: focusing an
+ * editor must not overwrite it with the shrunken height, and a rotation during
+ * an open keyboard therefore keeps the pre-keyboard baseline. Right after a
+ * focusout the IME may still be closing, so the shrunken height is ignored
+ * until the settle window has passed; rotations without focus refresh normally.
+ */
+export function nextKeyboardBaseline(
+  input: KeyboardBaselineInput,
+): number {
+  if (input.editableFocused) {
+    return input.baselineHeight;
+  }
+  if (
+    input.sinceFocusLostMs !== null &&
+    input.sinceFocusLostMs < BASELINE_SETTLE_MS
+  ) {
+    return input.baselineHeight;
+  }
+  return input.innerHeight;
+}
+
+export interface KeyboardOpenInput {
+  layoutHeight: number;
+  visualHeight: number;
+  innerHeight: number;
+  baselineHeight: number;
+  coarsePointer: boolean;
+}
+
+/**
+ * Touch platforms only: the keyboard is either the iOS layout/visual gap or
+ * the Android innerHeight drop below the resting baseline. Desktop keeps the
+ * CSS fallback and never turns the class on.
+ */
+export function keyboardOpenFor(input: KeyboardOpenInput): boolean {
+  if (!input.coarsePointer) {
+    return false;
+  }
+  return (
+    input.layoutHeight - input.visualHeight >= KEYBOARD_MIN_INSET_PX ||
+    input.baselineHeight - input.innerHeight >= KEYBOARD_MIN_INSET_PX
+  );
+}
 
 export interface ViewportMetrics {
   /**
@@ -90,7 +162,19 @@ export function useVisualViewportLayout(): void {
       return;
     }
     const root = document.documentElement;
+    let baselineHeight = Math.round(window.innerHeight);
+    let focusLostAt: number | null = null;
+    let focusTimer = 0;
+    let settleTimer = 0;
     const apply = () => {
+      const innerHeight = Math.round(window.innerHeight);
+      baselineHeight = nextKeyboardBaseline({
+        baselineHeight,
+        innerHeight,
+        editableFocused: isEditableElement(document.activeElement),
+        sinceFocusLostMs:
+          focusLostAt === null ? null : performance.now() - focusLostAt,
+      });
       const layout = viewportLayout({
         layoutHeight: document.documentElement.clientHeight,
         visualHeight: viewport.height,
@@ -108,7 +192,34 @@ export function useVisualViewportLayout(): void {
       }
       root.style.setProperty("--keel-vv-height", `${layout.height}px`);
       root.style.setProperty("--keel-vv-top", `${layout.offsetTop}px`);
-      root.classList.toggle("keel-keyboard-open", layout.keyboardOpen);
+      root.classList.toggle(
+        "keel-keyboard-open",
+        keyboardOpenFor({
+          layoutHeight: document.documentElement.clientHeight,
+          visualHeight: viewport.height,
+          innerHeight,
+          baselineHeight,
+          coarsePointer: coarse,
+        }),
+      );
+    };
+    // focusout fires before activeElement settles and before the IME resizes
+    // the viewport, so re-apply on the next task; the baseline itself waits for
+    // the settle window (or a later resize) before adopting a smaller height.
+    const scheduleApply = () => {
+      clearTimeout(focusTimer);
+      focusTimer = window.setTimeout(apply, 0);
+    };
+    const onFocusIn = () => {
+      focusLostAt = null;
+      clearTimeout(settleTimer);
+      scheduleApply();
+    };
+    const onFocusOut = () => {
+      focusLostAt = performance.now();
+      clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(apply, BASELINE_SETTLE_MS);
+      scheduleApply();
     };
     apply();
     viewport.addEventListener("resize", apply);
@@ -117,13 +228,19 @@ export function useVisualViewportLayout(): void {
     window.addEventListener("orientationchange", apply);
     window.addEventListener("pageshow", apply);
     document.addEventListener("visibilitychange", apply);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
     return () => {
+      clearTimeout(focusTimer);
+      clearTimeout(settleTimer);
       viewport.removeEventListener("resize", apply);
       viewport.removeEventListener("scroll", apply);
       window.removeEventListener("resize", apply);
       window.removeEventListener("orientationchange", apply);
       window.removeEventListener("pageshow", apply);
       document.removeEventListener("visibilitychange", apply);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
       root.classList.remove("keel-keyboard-open");
       root.style.removeProperty("--keel-vv-height");
       root.style.removeProperty("--keel-vv-top");

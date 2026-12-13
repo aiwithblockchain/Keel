@@ -97,23 +97,24 @@ p {
   padding-bottom: max(env(safe-area-inset-bottom), var(--keel-safe-bottom, 0px));
 }
 
-/* With the keyboard open the shell already ends at the keyboard, so the
-   home-indicator inset would be a second bottom gap. */
+/* With the keyboard open the shell already ends at the keyboard, so the home
+   indicator inset would be a second bottom gap, and the tab bar would sit on
+   top of the keyboard. The bar is only reachable again once the keyboard is
+   gone. */
 html.keel-keyboard-open .keel-app {
   padding-bottom: 0;
 }
 
 html.keel-keyboard-open .tabbar {
-  padding-bottom: 6px;
+  display: none;
 }
 
-/* Keyboard open on the New page: the last action ("start chat") must be able
-   to scroll fully above the tab bar. 24px is the normal content spacing; the
-   extra 66px is the 48px button plus the 18px overlap measured against the
-   old shell. */
+/* Keyboard open on the New page: the tab bar is hidden, so the shell bottom
+   is the keyboard top and the normal 24px content spacing is all the last
+   action needs; scroll-into-view keeps the same clearance. */
 html.keel-keyboard-open .content.new-chat {
-  padding-bottom: calc(24px + 66px);
-  scroll-padding-bottom: 66px;
+  padding-bottom: 24px;
+  scroll-padding-bottom: 24px;
 }
 
 .network-notice {

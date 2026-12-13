@@ -3,8 +3,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  BASELINE_SETTLE_MS,
   KEYBOARD_MIN_INSET_PX,
   MOBILE_POINTER_QUERY,
+  keyboardOpenFor,
+  nextKeyboardBaseline,
   shouldAnchorViewport,
   viewportLayout,
 } from "../src/viewport.ts";
@@ -90,6 +93,134 @@ test("the iOS keyboard is measured against clientHeight, not innerHeight", () =>
     viewport,
     /layoutHeight: window\.innerHeight/,
     "innerHeight shrinks with the keyboard, so it cannot be the layout height",
+  );
+});
+
+test("an Android resize-mode keyboard is detected against the resting baseline", () => {
+  // Probe on emulator-5554 (2026-12-13): adjustResize drops both clientHeight
+  // and the visual viewport 915 -> 578, so the iOS gap stays 0. The resting
+  // innerHeight baseline still sees the 337px drop.
+  const resting = 915;
+  assert.equal(
+    keyboardOpenFor({
+      layoutHeight: 578,
+      visualHeight: 578,
+      innerHeight: 578,
+      baselineHeight: resting,
+      coarsePointer: true,
+    }),
+    true,
+  );
+  assert.equal(
+    keyboardOpenFor({
+      layoutHeight: 915,
+      visualHeight: 915,
+      innerHeight: 915,
+      baselineHeight: resting,
+      coarsePointer: true,
+    }),
+    false,
+  );
+});
+
+test("the iOS gap and the desktop gate keep their existing behaviour", () => {
+  // iOS: clientHeight stays 874 while the visual viewport drops to 478.
+  assert.equal(
+    keyboardOpenFor({
+      layoutHeight: 874,
+      visualHeight: 478,
+      innerHeight: 478,
+      baselineHeight: 874,
+      coarsePointer: true,
+    }),
+    true,
+  );
+  // Desktop chrome that looks like a keyboard never turns the class on.
+  assert.equal(
+    keyboardOpenFor({
+      layoutHeight: 1376,
+      visualHeight: 1206,
+      innerHeight: 1206,
+      baselineHeight: 1206,
+      coarsePointer: false,
+    }),
+    false,
+  );
+});
+
+test("the baseline follows a settled focus loss and rotates without one", () => {
+  const opened = nextKeyboardBaseline({
+    baselineHeight: 915,
+    innerHeight: 578,
+    editableFocused: true,
+    sinceFocusLostMs: null,
+  });
+  assert.equal(opened, 915, "focusing an editor must not sample the shrunken height");
+  const rotatedOpen = nextKeyboardBaseline({
+    baselineHeight: opened,
+    innerHeight: 520,
+    editableFocused: true,
+    sinceFocusLostMs: 800,
+  });
+  assert.equal(rotatedOpen, 915, "a rotation with the keyboard open keeps the baseline");
+  // focusout: the IME is still closing and innerHeight is still 578. Sampling
+  // it now would lock the baseline at the shrunken height and break the next
+  // keyboard detection (tab hides on the lock screen would stop working).
+  const justLost = nextKeyboardBaseline({
+    baselineHeight: rotatedOpen,
+    innerHeight: 578,
+    editableFocused: false,
+    sinceFocusLostMs: 40,
+  });
+  assert.equal(justLost, 915, "a focusout inside the settle window keeps the baseline");
+  assert.equal(
+    keyboardOpenFor({
+      layoutHeight: 578,
+      visualHeight: 578,
+      innerHeight: 578,
+      baselineHeight: justLost,
+      coarsePointer: true,
+    }),
+    true,
+    "refocusing right after a focusout still detects the keyboard",
+  );
+  const settled = nextKeyboardBaseline({
+    baselineHeight: justLost,
+    innerHeight: 915,
+    editableFocused: false,
+    sinceFocusLostMs: BASELINE_SETTLE_MS,
+  });
+  assert.equal(settled, 915, "after the settle window the resting height is adopted");
+  const rotatedClosed = nextKeyboardBaseline({
+    baselineHeight: settled,
+    innerHeight: 520,
+    editableFocused: false,
+    sinceFocusLostMs: null,
+  });
+  assert.equal(rotatedClosed, 520, "a rotation without focus refreshes the baseline");
+  // The sync schedules the settle sample on focusout and cancels it on focus.
+  assert.match(viewport, /BASELINE_SETTLE_MS/);
+  assert.match(viewport, /setTimeout\(apply, BASELINE_SETTLE_MS\)/);
+  assert.match(viewport, /addEventListener\("focusin", onFocusIn\)/);
+  assert.match(viewport, /addEventListener\("focusout", onFocusOut\)/);
+});
+
+test("the keyboard class hides the tab bar and keeps the keyboard spacing", () => {
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.keel-app \{[^}]*padding-bottom: 0;/,
+  );
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.tabbar \{[^}]*display: none;/,
+  );
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*padding-bottom: 24px/,
+  );
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*scroll-padding-bottom: 24px/,
   );
 });
 
@@ -188,7 +319,7 @@ test("the open keyboard leaves exactly one bottom inset", () => {
   );
   assert.match(
     styles,
-    /html\.keel-keyboard-open \.tabbar \{[^}]*padding-bottom: 6px;/,
+    /html\.keel-keyboard-open \.tabbar \{[^}]*display: none;/,
   );
 });
 
@@ -205,7 +336,7 @@ test("the tab bar stays after the panels, so it anchors to the shell bottom", ()
   assert.ok(barAt > panelsAt, "the mobile tab bar follows the panels in flow");
 });
 
-test("the New page CTA can clear the tab bar while the keyboard is open", () => {
+test("the New page CTA clears the keyboard after the tab bar is hidden", () => {
   // The New page scrolls; the CTA is the last action before the hint.
   assert.match(newChatScreen, /<div className="content new-chat">/);
   const ctaAt = newChatScreen.indexOf("className={`primary");
@@ -214,16 +345,22 @@ test("the New page CTA can clear the tab bar while the keyboard is open", () => 
     ctaAt,
   );
   assert.ok(ctaAt >= 0 && hintAt > ctaAt);
-  // Keyboard open: 24px normal spacing + 48px button + the measured 18px
-  // overlap, and scroll-into-view leaves the same clearance.
+  // Keyboard open: the tab bar is gone, the shell ends at the keyboard, so
+  // only the normal 24px content spacing is needed and scroll-into-view keeps
+  // the same clearance. No leftover tab-bar allowance.
   assert.match(
     styles,
-    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*padding-bottom: calc\(24px \+ 66px\)/,
+    /html\.keel-keyboard-open \.tabbar \{[^}]*display: none;/,
   );
   assert.match(
     styles,
-    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*scroll-padding-bottom: 66px/,
+    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*padding-bottom: 24px/,
   );
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.content\.new-chat \{[^}]*scroll-padding-bottom: 24px/,
+  );
+  assert.doesNotMatch(styles, /calc\(24px \+ 66px\)/);
   // Closed-keyboard spacing and the in-flow layout stay as they were.
   assert.match(styles, /\.content \{[^}]*padding: 16px 16px 24px/);
 });

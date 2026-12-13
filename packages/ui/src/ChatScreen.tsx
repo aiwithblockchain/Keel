@@ -22,6 +22,8 @@ import {
   followHeightChange,
   isFollowingBottom,
   newMessagesAfterScroll,
+  pinOnViewportResize,
+  scrollGestureDismissesKeyboard,
 } from "./chatScroll.ts";
 import {
   MAX_MESSAGE_TEXT_BYTES,
@@ -42,6 +44,7 @@ import {
   outgoingRequestExpired,
   shortAddress,
 } from "./chats.ts";
+import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
@@ -80,6 +83,19 @@ const MESSAGE_LONG_PRESS_MS = 450;
 const PRESS_MOVE_CANCEL_PX = 10;
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
+
+/**
+ * After a scroll gesture dismisses the keyboard, the IME close and its
+ * viewport resize land within this window; following stays off so the resize
+ * cannot pull the thread back to the bottom.
+ */
+const FOLLOW_SUPPRESSION_MS = 700;
+
+/** Cached once: wheel-to-dismiss is a touch-platform gesture only. */
+const COARSE_POINTER =
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(pointer: coarse)").matches;
 
 type LocalBubble =
   | ({ id: string; kind: "image" } & LocalImageBubble)
@@ -150,6 +166,8 @@ export function ChatScreen({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
+  const touchStartY = useRef<number | null>(null);
+  const followSuppressedUntil = useRef(0);
   const lastMessageId = useRef("");
   const [newMessages, setNewMessages] = useState(false);
   // Set before prepending older rows so the effect below can hold the reader's
@@ -784,7 +802,8 @@ export function ChatScreen({
       return;
     }
     const following = isFollowingBottom(element);
-    stickToBottom.current = following;
+    stickToBottom.current =
+      following && performance.now() >= followSuppressedUntil.current;
     setNewMessages((current) => newMessagesAfterScroll(following, current));
   }
 
@@ -792,9 +811,38 @@ export function ChatScreen({
   function scrollToLatest() {
     const element = scrollRef.current;
     stickToBottom.current = true;
+    followSuppressedUntil.current = 0;
     setNewMessages(false);
     if (element) {
       element.scrollTop = element.scrollHeight;
+    }
+  }
+
+  /**
+   * A finger or wheel scroll puts the keyboard away. Stop following first: the
+   * blur resizes the viewport, and the rAF pin must not pull the thread back
+   * to the bottom the reader just left. Programmatic scrollTop writes never
+   * reach this path (no touchmove/wheel event).
+   */
+  function dismissKeyboardForUserScroll(
+    source: "touch" | "wheel",
+    deltaY: number,
+  ) {
+    if (
+      !scrollGestureDismissesKeyboard({
+        source,
+        deltaY,
+        editableFocused: isEditableElement(document.activeElement),
+        coarsePointer: COARSE_POINTER,
+      })
+    ) {
+      return;
+    }
+    stickToBottom.current = false;
+    followSuppressedUntil.current = performance.now() + FOLLOW_SUPPRESSION_MS;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      active.blur();
     }
   }
 
@@ -863,6 +911,34 @@ export function ChatScreen({
     observer.observe(content);
     return () => observer.disconnect();
   }, [phase]);
+
+  // The keyboard opening or closing changes the viewport height (iOS
+  // visualViewport, Android innerHeight). While the reader is following the
+  // newest row, re-pin it against the composer; a manual scroll-up has already
+  // cleared the flag and is never overridden. rAF coalesces the resize burst.
+  useEffect(() => {
+    let frame = 0;
+    const pin = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!pinOnViewportResize(stickToBottom.current)) {
+          return;
+        }
+        const element = scrollRef.current;
+        if (element) {
+          element.scrollTop = element.scrollHeight;
+        }
+      });
+    };
+    const viewport = window.visualViewport;
+    window.addEventListener("resize", pin);
+    viewport?.addEventListener("resize", pin);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", pin);
+      viewport?.removeEventListener("resize", pin);
+    };
+  }, []);
 
   // The composer is one line at rest and grows with the draft up to the cap;
   // past that the textarea scrolls instead of pushing the thread off screen.
@@ -1146,6 +1222,7 @@ export function ChatScreen({
       }
       ticket.current = null;
       stickToBottom.current = true;
+      followSuppressedUntil.current = 0;
       // The first successful send turns a `none` relation into `requested`
       // (kernel does the same locally); the composer locks until acceptance.
       setRelation((current) => (current === "none" ? "requested" : current));
@@ -1350,6 +1427,26 @@ export function ChatScreen({
               className="messages"
               ref={scrollRef}
               onScroll={onMessagesScroll}
+              onTouchStart={(event) => {
+                touchStartY.current = event.touches[0]?.clientY ?? null;
+              }}
+              onTouchMove={(event) => {
+                const start = touchStartY.current;
+                const current = event.touches[0]?.clientY;
+                if (start === null || current === undefined) {
+                  return;
+                }
+                dismissKeyboardForUserScroll("touch", current - start);
+              }}
+              onTouchEnd={() => {
+                touchStartY.current = null;
+              }}
+              onTouchCancel={() => {
+                touchStartY.current = null;
+              }}
+              onWheel={(event) =>
+                dismissKeyboardForUserScroll("wheel", event.deltaY)
+              }
             >
               <div className="messages-inner" ref={contentRef}>
             {typeof messages[0]?.localSeq === "number" && hasMore ? (

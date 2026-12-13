@@ -3,10 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  COMPOSITION_END_GUARD_MS,
   FIRST_REQUEST_MAX_CIPHERTEXT_BYTES,
   MAX_FIRST_REQUEST_TEXT_BYTES,
   MAX_MESSAGE_TEXT_BYTES,
   TEXT_NEAR_LIMIT_RATIO,
+  __setComposerClock,
+  __setCompositionEndedAt,
   composerEnterAction,
   composerTextState,
   firstRequestCiphertextBytes,
@@ -135,12 +138,87 @@ test("an active IME composition never sends; the next Enter sends", () => {
     composerEnterAction(keyEvent({ keyCode: 13, isComposing: true }), true),
     "ignore",
   );
-  // compositionend already fired: this Enter is a new keypress, not the
-  // candidate commit.
+  // compositionend fired long ago (outside the guard window): this Enter is a
+  // new keypress, not the candidate commit.
   assert.equal(
     composerEnterAction(keyEvent({ keyCode: 13, isComposing: false }), false),
     "send",
   );
+});
+
+// 2b) Some IMEs dispatch compositionend first and the committing Enter a few
+// milliseconds later (iOS, 2026-12-13: seq63 sent by the candidate commit).
+// An Enter inside the guard window belongs to the commit, not the composer.
+test("Enter within 80ms of compositionend is ignored, later sends", () => {
+  let clock = 1000;
+  __setComposerClock(() => clock);
+  try {
+    __setCompositionEndedAt(clock);
+    clock += 30;
+    assert.equal(
+      composerEnterAction(keyEvent({ keyCode: 13 }), false),
+      "ignore",
+    );
+    clock += 120; // 150ms after compositionend
+    assert.equal(
+      composerEnterAction(keyEvent({ keyCode: 13 }), false),
+      "send",
+    );
+  } finally {
+    __setCompositionEndedAt(null);
+    __setComposerClock();
+  }
+});
+
+test("the guard window is 80ms and closes on the boundary", () => {
+  assert.equal(COMPOSITION_END_GUARD_MS, 80);
+  let clock = 0;
+  __setComposerClock(() => clock);
+  try {
+    __setCompositionEndedAt(0);
+    clock = COMPOSITION_END_GUARD_MS - 1;
+    assert.equal(composerEnterAction(keyEvent({}), false), "ignore");
+    clock = COMPOSITION_END_GUARD_MS;
+    assert.equal(composerEnterAction(keyEvent({}), false), "send");
+  } finally {
+    __setCompositionEndedAt(null);
+    __setComposerClock();
+  }
+});
+
+test("Shift+Enter stays a newline inside the guard window", () => {
+  let clock = 500;
+  __setComposerClock(() => clock);
+  try {
+    __setCompositionEndedAt(clock);
+    clock += 10;
+    assert.equal(
+      composerEnterAction(keyEvent({ shiftKey: true }), false),
+      "newline",
+    );
+  } finally {
+    __setCompositionEndedAt(null);
+    __setComposerClock();
+  }
+});
+
+test("an active composition still wins inside the guard window", () => {
+  let clock = 500;
+  __setComposerClock(() => clock);
+  try {
+    __setCompositionEndedAt(clock);
+    clock += 10;
+    assert.equal(composerEnterAction(keyEvent({}), true), "ignore");
+  } finally {
+    __setCompositionEndedAt(null);
+    __setComposerClock();
+  }
+});
+
+test("chatText tracks compositionend behind a DOM guard", () => {
+  assert.match(text, /typeof document !== "undefined"/);
+  assert.match(text, /addEventListener\(\s*"compositionend"/);
+  assert.match(text, /composerClock\(\)/);
 });
 
 test("the iOS software Return sends with keyCode 229 and no composition", () => {
