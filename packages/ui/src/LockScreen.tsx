@@ -1,8 +1,19 @@
-import { useEffect, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 import type { CommandError, VaultLockReason, VaultStatus } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import {
+  shouldUnlockOnClick,
+  shouldUnlockOnPointerUp,
+  startUnlockGesture,
+  type UnlockGesture,
+} from "./lockGesture.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -35,6 +46,8 @@ export function LockScreen({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
+  const unlockGesture = useRef<UnlockGesture | null>(null);
+  const lastUnlockPointerUp = useRef<number | null>(null);
   // Only the soft lock offers biometrics; a hard lock stays password-only.
   const canBiometric =
     mode === "soft" &&
@@ -160,6 +173,59 @@ export function LockScreen({
       .finally(() => setBusy(false));
   }
 
+  // Keep the password field focused: cancelling pointerdown stops the button
+  // from taking focus and closing the keyboard under the finger. The iOS shell
+  // (build 43dff04f, 2026-12-13) was measured to drop the click that follows
+  // such a cancelled pointerdown, so the unlock fires from pointerup; click
+  // stays as the keyboard/VoiceOver fallback.
+  function onUnlockPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (busy) {
+      return;
+    }
+    event.preventDefault();
+    unlockGesture.current = startUnlockGesture(event.pointerId);
+  }
+
+  function onUnlockPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (busy) {
+      unlockGesture.current = null;
+      return;
+    }
+    // One gesture, one activation: the record is consumed either way.
+    const gesture = unlockGesture.current;
+    unlockGesture.current = null;
+    if (
+      !gesture ||
+      !shouldUnlockOnPointerUp(
+        gesture,
+        event.pointerId,
+        event.currentTarget.getBoundingClientRect(),
+        event.clientX,
+        event.clientY,
+      )
+    ) {
+      return;
+    }
+    lastUnlockPointerUp.current = performance.now();
+    unlock();
+  }
+
+  function clearUnlockGesture() {
+    unlockGesture.current = null;
+  }
+
+  function onUnlockClick() {
+    if (busy) {
+      return;
+    }
+    if (
+      !shouldUnlockOnClick(lastUnlockPointerUp.current, performance.now())
+    ) {
+      return;
+    }
+    unlock();
+  }
+
   return (
     <div className="lock-screen">
       <div className="lock-brand">
@@ -243,12 +309,11 @@ export function LockScreen({
               className={`primary${busy ? " disabled" : ""}`}
               type="button"
               disabled={busy}
-              // Keep the password field focused: letting the button take focus
-              // blurs the input, the IME closes, the layout shifts, and the
-              // first tap never reaches this click. mousedown, not pointerdown:
-              // WebKit can drop the click after a cancelled pointerdown.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={unlock}
+              onPointerDown={onUnlockPointerDown}
+              onPointerUp={onUnlockPointerUp}
+              onPointerCancel={clearUnlockGesture}
+              onPointerLeave={clearUnlockGesture}
+              onClick={onUnlockClick}
             >
               {busy ? copy.unlocking : copy.unlock}
             </button>

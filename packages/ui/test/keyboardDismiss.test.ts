@@ -170,7 +170,12 @@ test("KeelApp installs the listener once for the app lifetime", () => {
 test("the lock screen unlock button keeps the password field focused", () => {
   assert.match(
     lockScreen,
-    /<button[\s\S]{0,500}onMouseDown=\{\(event\) => event\.preventDefault\(\)\}[\s\S]{0,80}onClick=\{unlock\}/,
+    /onPointerDown=\{onUnlockPointerDown\}[\s\S]{0,160}onPointerUp=\{onUnlockPointerUp\}[\s\S]{0,160}onClick=\{onUnlockClick\}/,
+    "cancelling pointerdown keeps the field focused; pointerup fires the unlock",
+  );
+  assert.match(
+    lockScreen,
+    /function onUnlockPointerDown[\s\S]{0,200}event\.preventDefault\(\)/,
     "preventing the button's focus keeps the IME and layout still for the first tap",
   );
   assert.match(lockScreen, /type="button"[\s\S]{0,120}disabled=\{busy\}/);
