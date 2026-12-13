@@ -1,0 +1,850 @@
+import type {
+  MediaUploadProgressPayload,
+  Message,
+  MessageRetryResponse,
+  MessageSendResponse,
+} from "@keel/contracts";
+
+import { newClientId } from "./chats.ts";
+import {
+  mediaErrorCode,
+  type ConvertedImage,
+  type MediaAdapter,
+  type MediaFileSource,
+} from "./media.ts";
+
+/**
+ * Outbound send queue: every text, image and voice message is rendered as an
+ * optimistic bubble first and delivered in the background, so the composer is
+ * never blocked by an upload. Ordering, slots and retry rules follow the Q1
+ * design (docs: send-queue design v6):
+ * - display order = enqueue `createdAt`;
+ * - images send serially per conversation (next one only after the previous
+ *   `sendMedia` promise settles); text and voice overtake in-flight images;
+ * - media slots (images + voice together) default to 2 per process and drop to
+ *   1 for the rest of the session after any INTERNAL;
+ * - failures keep the bubble with Retry; never claim success, never drop.
+ */
+
+export type SendKind = "text" | "image" | "voice";
+
+export type SendState =
+  | "waiting"
+  | "sending"
+  | "encrypting"
+  | "uploading"
+  | "sent"
+  | "failed"
+  | "expired"
+  | "canceled";
+
+export interface OutboxItem {
+  /** Local queue id (UI key). */
+  id: string;
+  /** Conversation address (bucket key). */
+  to: string;
+  kind: SendKind;
+  /** Text body for `kind === "text"`. */
+  text?: string;
+  /** message_send idempotency key; minted at enqueue and reused on retry. */
+  clientId: string;
+  attachmentId: string | null;
+  uploadId: string | null;
+  /** Kernel message id: filled once the kernel accepts the send (Ok + id). */
+  messageId: string | null;
+  /** Persisted row id, backfilled when a refresh matches a stored row. */
+  rowId: string | null;
+  /** Main object mediaId cached from the Completed upload event. */
+  mediaId: string | null;
+  source: MediaFileSource | null;
+  previewPath: string | null;
+  /** Enqueue time; the bubble's sentAt sort key. Retry moves it to the tail. */
+  createdAt: number;
+  sentAt: number | null;
+  state: SendState;
+  stage: "encrypting" | "uploading" | null;
+  /** 0..1; the uploading leg has no byte callbacks, so it stays null. */
+  progress: number | null;
+  errorCode: string | null;
+  taskId: string | null;
+  attempts: number;
+  /** Internal tie-breaker when two items share a timestamp. */
+  seq: number;
+}
+
+export interface SendQueueOptions {
+  /**
+   * Media slots (images + voice together), default 2, capped at 2. Any
+   * INTERNAL drops the process to 1 for good.
+   */
+  concurrency?: number;
+  now?: () => number;
+  /** UUID source; defaults to `newClientId`. */
+  newId?: () => string | null;
+  /** Paused-at-network probe (N2); resolves true once the gate reopens. */
+  probeNetwork?: () => Promise<boolean>;
+  /** N1 cleanup gate: a pick/preview draft still holds files in the temp root. */
+  draftActive?: () => boolean;
+  /** Text sender; ChatScreen injects `core.messageSend`. */
+  sendText?: (input: {
+    to: string;
+    clientId: string;
+    text: string;
+  }) => Promise<MessageSendResponse>;
+  /** Retry hop 1 for a row that already exists: `core.messageRetry({ id })`. */
+  retryStored?: (rowId: string) => Promise<MessageRetryResponse>;
+  /** Refresh message_list for row matching on retry hop 2. */
+  loadMessages?: (to: string) => Promise<readonly Message[] | null>;
+}
+
+export interface SendQueueCallbacks {
+  onItemsChanged?: (to: string, items: readonly OutboxItem[]) => void;
+  /** Membership refusal: this one item is dropped, the rest continue. */
+  onMembershipRequired?: (item: OutboxItem) => void;
+  /** An item was accepted (Ok + id); the screen should refresh the list. */
+  onAccepted?: (to: string) => void;
+  /** The queue went fully idle and is about to run one cleanupTemp pass. */
+  onAllIdle?: () => void;
+}
+
+/** Text row matching: |row.sentAt - item.createdAt| within this window. */
+export const TEXT_MATCH_WINDOW_MS = 2_000;
+
+const byQueueOrder = (a: OutboxItem, b: OutboxItem): number =>
+  a.createdAt - b.createdAt || a.seq - b.seq;
+
+export class SendQueue {
+  private readonly adapter: MediaAdapter;
+  private readonly callbacks: SendQueueCallbacks;
+  private readonly now: () => number;
+  private readonly newId: () => string | null;
+  private readonly probeNetwork: (() => Promise<boolean>) | null;
+  private readonly draftActive: () => boolean;
+  private readonly sendText:
+    | SendQueueOptions["sendText"]
+    | undefined;
+  private readonly retryStored: SendQueueOptions["retryStored"];
+  private readonly loadMessages: SendQueueOptions["loadMessages"];
+
+  private readonly items = new Map<string, OutboxItem>();
+  private readonly converted = new Map<string, ConvertedImage>();
+  private readonly uploadIndex = new Map<string, string>();
+  private readonly activeMedia = new Set<string>();
+  /** Conversation → the one image currently allowed to send there. */
+  private readonly imageActive = new Map<string, string>();
+  private readonly idleActions: (() => void)[] = [];
+
+  private mediaSlotsMax: number;
+  private paused: "network" | null = null;
+  private seqCounter = 0;
+  private pumping = false;
+  private wasBusy = false;
+  private idleScheduled = false;
+  private idleCleaned = false;
+
+  constructor(
+    adapter: MediaAdapter,
+    callbacks: SendQueueCallbacks = {},
+    options: SendQueueOptions = {},
+  ) {
+    this.adapter = adapter;
+    this.callbacks = callbacks;
+    this.now = options.now ?? Date.now;
+    this.newId = options.newId ?? newClientId;
+    this.probeNetwork = options.probeNetwork ?? null;
+    this.draftActive = options.draftActive ?? (() => false);
+    this.sendText = options.sendText;
+    this.retryStored = options.retryStored;
+    this.loadMessages = options.loadMessages;
+    const requested = options.concurrency ?? 2;
+    this.mediaSlotsMax = Math.max(1, Math.min(2, Math.floor(requested)));
+    void this.adapter
+      .onUploadProgress((payload) => this.onUploadProgress(payload))
+      .catch(() => {});
+  }
+
+  enqueueText(input: { to: string; text: string }): OutboxItem {
+    const clientId = this.newId();
+    const item = this.makeItem({
+      to: input.to,
+      kind: "text",
+      text: input.text,
+      clientId: clientId ?? "",
+      attachmentId: null,
+      uploadId: null,
+      mediaId: null,
+      source: null,
+      previewPath: null,
+    });
+    if (!clientId) {
+      this.fail(item, "INTERNAL");
+    }
+    this.add(item);
+    return item;
+  }
+
+  enqueueImage(input: {
+    to: string;
+    path: string;
+    previewPath?: string;
+    mime: string;
+    width: number;
+    height: number;
+    sizeBytes: number;
+  }): OutboxItem {
+    const clientId = this.newId();
+    const attachmentId = this.newId();
+    const uploadId = this.newId();
+    const item = this.makeItem({
+      to: input.to,
+      kind: "image",
+      clientId: clientId ?? "",
+      attachmentId,
+      uploadId,
+      mediaId: null,
+      source: {
+        path: input.path,
+        sizeBytes: input.sizeBytes,
+        mime: input.mime,
+        kind: "image",
+        width: input.width,
+        height: input.height,
+      },
+      previewPath: input.previewPath ?? null,
+    });
+    if (!clientId || !attachmentId || !uploadId) {
+      this.fail(item, "INTERNAL");
+    }
+    this.add(item);
+    return item;
+  }
+
+  enqueueVoice(input: {
+    to: string;
+    path: string;
+    mime: string;
+    durationMs: number;
+    sizeBytes: number;
+  }): OutboxItem {
+    const clientId = this.newId();
+    const attachmentId = this.newId();
+    const uploadId = this.newId();
+    const item = this.makeItem({
+      to: input.to,
+      kind: "voice",
+      clientId: clientId ?? "",
+      attachmentId,
+      uploadId,
+      mediaId: null,
+      source: {
+        path: input.path,
+        sizeBytes: input.sizeBytes,
+        mime: input.mime,
+        kind: "voice",
+        durationMs: input.durationMs,
+      },
+      previewPath: null,
+    });
+    if (!clientId || !attachmentId || !uploadId) {
+      this.fail(item, "INTERNAL");
+    }
+    this.add(item);
+    return item;
+  }
+
+  itemsFor(to: string): readonly OutboxItem[] {
+    return [...this.items.values()]
+      .filter((item) => item.to === to)
+      .sort(byQueueOrder);
+  }
+
+  allItems(): readonly OutboxItem[] {
+    return [...this.items.values()].sort(byQueueOrder);
+  }
+
+  /**
+   * Retry a failed item. A known `rowId` replays the stored row; otherwise the
+   * item returns to the conversation tail and resends with the same ids. A
+   * resend that comes back failed/expired means the row exists: refresh, match
+   * it, then replay it (second hop).
+   */
+  async retry(itemId: string): Promise<void> {
+    const item = this.items.get(itemId);
+    if (!item) {
+      return;
+    }
+    if (item.state !== "failed" && item.state !== "expired") {
+      return;
+    }
+    if (item.rowId) {
+      await this.retryPersisted(item, item.rowId);
+      return;
+    }
+    // A refresh may already show the stored row (matched by the original
+    // createdAt window before anything resets it); replay it instead of
+    // resending.
+    const row = await this.matchRow(item);
+    if (row) {
+      item.rowId = row.id;
+      await this.retryPersisted(item, row.id);
+      return;
+    }
+    if (!item.clientId) {
+      return;
+    }
+    item.rowId = null;
+    item.messageId = null;
+    item.state = "waiting";
+    item.stage = null;
+    item.progress = null;
+    item.errorCode = null;
+    item.sentAt = null;
+    item.createdAt = this.now();
+    item.seq = ++this.seqCounter;
+    this.notify(item.to);
+    this.pump();
+  }
+
+  resume(): void {
+    this.paused = null;
+    this.pump();
+  }
+
+  /** N2: on a paused network, probe once; success resumes, failure stays put. */
+  resumeProbe(): void {
+    if (this.paused !== "network" || !this.probeNetwork) {
+      return;
+    }
+    void this.probeNetwork()
+      .then((online) => {
+        if (online) {
+          this.resume();
+        }
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * ChatScreen hands over the latest page after every refresh: accepted bubbles
+   * leave once their row is on screen, and failed bubbles learn their rowId so
+   * Retry can replay the stored row.
+   */
+  syncMessages(to: string, messages: readonly Message[]): void {
+    const rows = new Map(messages.map((row) => [row.id, row]));
+    let changed = false;
+    for (const item of [...this.items.values()]) {
+      if (item.to !== to) {
+        continue;
+      }
+      if (
+        (item.messageId && rows.has(item.messageId)) ||
+        (item.rowId && rows.has(item.rowId))
+      ) {
+        this.removeItem(item.id);
+        changed = true;
+        continue;
+      }
+      if (item.state === "failed" || item.state === "expired") {
+        // A matching persisted row owns rendering and Retry from here; the
+        // bubble must yield so no double failure shows.
+        if (this.findFailedRow(item, messages)) {
+          this.removeItem(item.id);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.notify(to);
+      this.maybeIdle();
+    }
+  }
+
+  /** Locks the vault or logs out: in-flight sends are cancelled and dropped. */
+  async abortAll(reason: "lock" | "logout" | "startup"): Promise<void> {
+    this.paused = null;
+    const cancels: Promise<void>[] = [];
+    const touched = new Set<string>();
+    for (const item of [...this.items.values()]) {
+      touched.add(item.to);
+      const finished =
+        item.state === "failed" ||
+        item.state === "expired" ||
+        item.state === "sent";
+      if (item.taskId) {
+        const taskId = item.taskId;
+        cancels.push(this.adapter.cancelTask(taskId).catch(() => {}));
+      }
+      this.removeItem(item.id);
+      if (reason !== "logout" && finished) {
+        this.items.set(item.id, item);
+      }
+    }
+    for (const to of touched) {
+      this.notify(to);
+    }
+    this.maybeIdle();
+    await Promise.all(cancels);
+  }
+
+  /** Run `action` when the queue is globally idle and no draft is open. */
+  whenAllIdle(action: () => void): void {
+    this.idleActions.push(action);
+    this.maybeIdle();
+  }
+
+  private makeItem(
+    base: Pick<
+      OutboxItem,
+      | "to"
+      | "kind"
+      | "clientId"
+      | "attachmentId"
+      | "uploadId"
+      | "mediaId"
+      | "source"
+      | "previewPath"
+    > & { text?: string },
+  ): OutboxItem {
+    return {
+      ...base,
+      id: `q-${++this.seqCounter}`,
+      messageId: null,
+      rowId: null,
+      createdAt: this.now(),
+      sentAt: null,
+      state: "waiting",
+      stage: null,
+      progress: null,
+      errorCode: null,
+      taskId: null,
+      attempts: 0,
+      seq: this.seqCounter,
+    };
+  }
+
+  private add(item: OutboxItem): void {
+    this.items.set(item.id, item);
+    this.wasBusy = true;
+    this.notify(item.to);
+    if (item.state === "waiting") {
+      this.pump();
+    }
+  }
+
+  private notify(to: string): void {
+    this.callbacks.onItemsChanged?.(to, this.itemsFor(to));
+  }
+
+  private pump(): void {
+    if (this.paused || this.pumping) {
+      return;
+    }
+    this.pumping = true;
+    try {
+      const texts = [...this.items.values()]
+        .filter((item) => item.kind === "text" && item.state === "waiting")
+        .sort(byQueueOrder);
+      for (const item of texts) {
+        this.dispatchText(item);
+      }
+      while (this.activeMedia.size < this.mediaSlotsMax) {
+        const next = [...this.items.values()]
+          .filter(
+            (item) =>
+              (item.kind === "image" || item.kind === "voice") &&
+              item.state === "waiting",
+          )
+          .sort(byQueueOrder)
+          .find(
+            (item) =>
+              item.kind === "voice" || !this.imageActive.has(item.to),
+          );
+        if (!next) {
+          break;
+        }
+        this.dispatchMedia(next);
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  private dispatchText(item: OutboxItem): void {
+    item.state = "sending";
+    item.stage = null;
+    item.progress = null;
+    item.errorCode = null;
+    item.attempts += 1;
+    this.notify(item.to);
+    void this.runTextSend(item);
+  }
+
+  private async runTextSend(item: OutboxItem): Promise<void> {
+    try {
+      if (!this.sendText) {
+        this.fail(item, "INTERNAL");
+        return;
+      }
+      const response = await this.sendText({
+        to: item.to,
+        clientId: item.clientId,
+        text: item.text ?? "",
+      });
+      await this.handleResponse(item, response);
+    } catch (failure) {
+      this.handleSendError(item, mediaErrorCode(failure));
+    } finally {
+      this.pump();
+      this.maybeIdle();
+    }
+  }
+
+  private dispatchMedia(item: OutboxItem): void {
+    this.activeMedia.add(item.id);
+    if (item.kind === "image") {
+      this.imageActive.set(item.to, item.id);
+    }
+    item.state = "encrypting";
+    item.stage = "encrypting";
+    item.progress = null;
+    item.errorCode = null;
+    item.attempts += 1;
+    if (item.uploadId) {
+      this.uploadIndex.set(item.uploadId, item.id);
+    }
+    this.notify(item.to);
+    void this.runMediaSend(item);
+  }
+
+  private async runMediaSend(item: OutboxItem): Promise<void> {
+    try {
+      const main = await this.mediaMain(item);
+      if (!main || !this.items.has(item.id)) {
+        return;
+      }
+      const sent = await this.adapter.sendMedia({
+        to: item.to,
+        clientId: item.clientId,
+        ids: {
+          messageId: item.clientId,
+          attachmentId: item.attachmentId ?? item.clientId,
+          uploadId: item.uploadId ?? undefined,
+        },
+        main,
+        onTask: (taskId) => {
+          item.taskId = taskId;
+        },
+      });
+      if (!this.items.has(item.id)) {
+        return;
+      }
+      this.setUploadId(item, sent.uploadId);
+      if (sent.mediaId && !item.mediaId) {
+        item.mediaId = sent.mediaId;
+      }
+      await this.handleResponse(item, sent.response);
+    } catch (failure) {
+      if (this.items.has(item.id)) {
+        this.handleSendError(item, mediaErrorCode(failure));
+      }
+    } finally {
+      this.activeMedia.delete(item.id);
+      if (this.imageActive.get(item.to) === item.id) {
+        this.imageActive.delete(item.to);
+      }
+      item.taskId = null;
+      this.pump();
+      this.maybeIdle();
+    }
+  }
+
+  private async mediaMain(item: OutboxItem): Promise<MediaFileSource | null> {
+    if (!item.source) {
+      this.fail(item, "INTERNAL");
+      return null;
+    }
+    if (item.kind === "voice") {
+      return item.source;
+    }
+    const cached = this.converted.get(item.id);
+    if (cached) {
+      return {
+        path: cached.path,
+        sizeBytes: cached.sizeBytes,
+        mime: cached.mime,
+        kind: "image",
+        width: cached.width,
+        height: cached.height,
+      };
+    }
+    try {
+      const converted = await this.adapter.imageToJpeg(item.source.path);
+      this.converted.set(item.id, converted);
+      return {
+        path: converted.path,
+        sizeBytes: converted.sizeBytes,
+        mime: converted.mime,
+        kind: "image",
+        width: converted.width,
+        height: converted.height,
+      };
+    } catch (failure) {
+      if (this.items.has(item.id)) {
+        this.handleSendError(item, mediaErrorCode(failure));
+      }
+      return null;
+    }
+  }
+
+  private setUploadId(item: OutboxItem, uploadId: string): void {
+    if (uploadId === item.uploadId) {
+      return;
+    }
+    if (item.uploadId) {
+      this.uploadIndex.delete(item.uploadId);
+    }
+    item.uploadId = uploadId;
+    this.uploadIndex.set(uploadId, item.id);
+  }
+
+  private async handleResponse(
+    item: OutboxItem,
+    response: MessageSendResponse,
+  ): Promise<void> {
+    if (
+      response.status === "sent" ||
+      response.status === "delivered" ||
+      response.status === "sending"
+    ) {
+      this.accepted(item, response.id);
+      return;
+    }
+    item.state = response.status === "expired" ? "expired" : "failed";
+    item.errorCode = "SEND_FAILED";
+    item.stage = null;
+    item.progress = null;
+    if (response.id) {
+      // Only an idempotent resend answers Ok(failed/expired), so the row
+      // already exists and `id` is its id: bind it, refresh, and let the row
+      // own the retry. A retried send completes its second hop right here.
+      item.rowId = response.id;
+      item.messageId = response.id;
+      this.notify(item.to);
+      this.callbacks.onAccepted?.(item.to);
+      if (item.attempts > 1) {
+        await this.retryPersisted(item, response.id);
+      }
+      return;
+    }
+    this.notify(item.to);
+  }
+
+  private accepted(item: OutboxItem, messageId: string): void {
+    if (!this.items.has(item.id)) {
+      return;
+    }
+    item.messageId = messageId;
+    item.state = "sent";
+    item.stage = null;
+    item.progress = null;
+    item.errorCode = null;
+    item.sentAt = item.createdAt;
+    this.notify(item.to);
+    this.callbacks.onAccepted?.(item.to);
+  }
+
+  private fail(item: OutboxItem, code: string): void {
+    item.state = "failed";
+    item.errorCode = code;
+    item.stage = null;
+    item.progress = null;
+    this.notify(item.to);
+  }
+
+  private handleSendError(item: OutboxItem, code: string): void {
+    if (code === "MEMBERSHIP_REQUIRED") {
+      this.removeItem(item.id);
+      this.notify(item.to);
+      this.callbacks.onMembershipRequired?.({ ...item });
+      this.maybeIdle();
+      return;
+    }
+    this.noteInternal(code, item.id);
+    if (code === "NETWORK") {
+      this.paused = "network";
+    }
+    this.fail(item, code);
+  }
+
+  private noteInternal(code: string, itemId: string): void {
+    if (code !== "INTERNAL" || this.mediaSlotsMax <= 1) {
+      return;
+    }
+    this.mediaSlotsMax = 1;
+    console.warn(
+      `sendQueue: INTERNAL (${itemId}); media concurrency capped at 1`,
+    );
+  }
+
+  private async retryPersisted(
+    item: OutboxItem,
+    rowId: string,
+  ): Promise<void> {
+    if (!this.retryStored) {
+      this.fail(item, "INTERNAL");
+      return;
+    }
+    try {
+      const response = await this.retryStored(rowId);
+      if (
+        response.status === "sent" ||
+        response.status === "delivered" ||
+        response.status === "sending"
+      ) {
+        this.accepted(item, response.id);
+      } else {
+        this.fail(item, "SEND_FAILED");
+      }
+    } catch (failure) {
+      this.handleSendError(item, mediaErrorCode(failure));
+    } finally {
+      this.pump();
+      this.maybeIdle();
+    }
+  }
+
+  private async matchRow(item: OutboxItem): Promise<Message | null> {
+    if (!this.loadMessages) {
+      return null;
+    }
+    try {
+      const messages = await this.loadMessages(item.to);
+      if (!messages) {
+        return null;
+      }
+      return this.findFailedRow(item, messages);
+    } catch {
+      return null;
+    }
+  }
+
+  private findFailedRow(
+    item: OutboxItem,
+    messages: readonly Message[],
+  ): Message | null {
+    const claimed = new Set<string>();
+    for (const other of this.items.values()) {
+      if (other !== item && other.rowId) {
+        claimed.add(other.rowId);
+      }
+    }
+    const candidates = messages.filter(
+      (row) =>
+        row.direction === "out" &&
+        (row.status === "failed" || row.status === "expired") &&
+        !claimed.has(row.id),
+    );
+    if (item.kind === "text") {
+      const text = item.text ?? "";
+      return (
+        candidates.find(
+          (row) =>
+            (row.text ?? "") === text &&
+            Math.abs((row.sentAt ?? 0) - item.createdAt) <=
+              TEXT_MATCH_WINDOW_MS,
+        ) ?? null
+      );
+    }
+    if (item.mediaId) {
+      return (
+        candidates.find((row) =>
+          (row.attachments ?? []).some(
+            (attachment) => attachment.mediaId === item.mediaId,
+          ),
+        ) ?? null
+      );
+    }
+    // Without a cached mediaId there is no safe way to tell our row from
+    // another conversation's failure; never guess.
+    return null;
+  }
+
+  private removeItem(itemId: string): void {
+    const item = this.items.get(itemId);
+    if (!item) {
+      return;
+    }
+    this.items.delete(itemId);
+    this.converted.delete(itemId);
+    for (const [uploadId, owner] of this.uploadIndex) {
+      if (owner === itemId) {
+        this.uploadIndex.delete(uploadId);
+      }
+    }
+    this.activeMedia.delete(itemId);
+    if (this.imageActive.get(item.to) === itemId) {
+      this.imageActive.delete(item.to);
+    }
+  }
+
+  private onUploadProgress(payload: MediaUploadProgressPayload): void {
+    const itemId = this.uploadIndex.get(payload.uploadId);
+    if (!itemId) {
+      return;
+    }
+    const item = this.items.get(itemId);
+    if (!item) {
+      return;
+    }
+    if (payload.phase === "running") {
+      if (
+        payload.stage === "encrypting" ||
+        payload.stage === "uploading"
+      ) {
+        item.state = payload.stage;
+        item.stage = payload.stage;
+      }
+      item.progress = null;
+    } else if (payload.phase === "completed") {
+      item.stage = null;
+      item.progress = 1;
+      if (payload.mediaId) {
+        item.mediaId = payload.mediaId;
+      }
+    } else {
+      item.stage = null;
+      item.progress = null;
+    }
+    this.notify(item.to);
+  }
+
+  private maybeIdle(): void {
+    if (this.items.size > 0 || this.draftActive()) {
+      this.idleCleaned = false;
+      return;
+    }
+    if (this.idleScheduled) {
+      return;
+    }
+    this.idleScheduled = true;
+    queueMicrotask(() => {
+      this.idleScheduled = false;
+      if (this.items.size > 0 || this.draftActive()) {
+        this.idleCleaned = false;
+        return;
+      }
+      if (this.wasBusy) {
+        this.wasBusy = false;
+        if (!this.idleCleaned) {
+          this.idleCleaned = true;
+          void this.adapter.cleanupTemp().catch(() => 0);
+          this.callbacks.onAllIdle?.();
+        }
+      }
+      const actions = this.idleActions.splice(0);
+      for (const action of actions) {
+        action();
+      }
+    });
+  }
+}
