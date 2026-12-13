@@ -496,8 +496,13 @@ export function SettingsScreen({
         setLogoutError(t.settings.logoutFailed);
         return;
       }
+      // Unlocking the password is the sign-in, so ending the session must not
+      // leave a Sign in card behind. Lock the vault: the next unlock signs in
+      // silently with the vault keys.
+      const lock = () => core.vaultLock("manual");
+      await lock().catch(() => lock()).catch(() => undefined);
       setConfirmingLogout(false);
-      onBack();
+      onLocked?.();
     } catch {
       setLogoutError(t.settings.logoutFailed);
     } finally {

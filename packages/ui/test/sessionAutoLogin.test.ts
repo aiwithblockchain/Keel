@@ -138,30 +138,29 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   assert.match(chats, /autoLoginIfNeeded\(\{/);
   assert.match(chats, /singleFlight\(\(\) => core\.sessionLogin\(\)\)/);
   assert.match(chats, /if \(outcome === "signed-in"\)/);
-  assert.match(chats, /setPhase\("signedOut"\)/);
+  // The password unlock is the sign-in: no Sign in card or wording remains.
+  assert.doesNotMatch(chats, /signIn|Sign in/);
   assert.doesNotMatch(chats, /explicitlySignedOut|setExplicitlySignedOut/);
   assert.doesNotMatch(settings, /explicitlySignedOut|setExplicitlySignedOut/);
+  // Logging out ends the session and locks the vault, so the next unlock
+  // signs in silently instead of showing a Sign in card.
+  assert.match(
+    settings,
+    /core\.sessionLogout\(\)[\s\S]{0,500}vaultLock\("manual"\)/,
+  );
   // Unmount and a hidden page both suppress state updates, and becoming
   // visible re-runs the bootstrap.
   assert.match(chats, /const canApply = useCallback/);
-  assert.match(chats, /if \(!canApply\(\)\) \{\s*return;\s*\}/);
   assert.match(chats, /addEventListener\("visibilitychange", onVisibility\)/);
   // B1: the network gate opens before the automatic session_login, and a
-  // failed gate falls back to the Sign in card instead of the error page.
+  // failed gate falls back to the retryable error page, not to a Sign in card.
   assert.match(chats, /const gateOpen = await openGate\(\);/);
   assert.match(chats, /gateOpen[\s\S]{0,400}autoLoginIfNeeded\(\{/);
   assert.match(
     chats,
-    /if \(!gateOpen\) \{\s*signedIn\.current = false;\s*setPhase\("signedOut"\);\s*return;\s*\}/,
+    /if \(!gateOpen\) \{\s*signedIn\.current = false;\s*setErrorCode\("NETWORK"\);\s*setPhase\("error"\);\s*return;\s*\}/,
   );
-  // The manual Sign in tap opens the gate before its login too (it remains as
-  // the fallback when the silent login failed, e.g. offline).
-  assert.match(
-    chats,
-    /if \(!gateOpen\) \{\s*setSignInError\(t\.chats\.signInFailed\);\s*return;\s*\}\s*const status = await loginOnce\(\)/,
-  );
-  // Ordering, checked inside each function rather than across the whole file:
-  // both login paths open the gate first.
+  // Both login paths open the gate first.
   const bootstrapAt = chats.indexOf("const bootstrap = useCallback");
   const bootstrapEnd = chats.indexOf("useEffect(", bootstrapAt);
   assert.ok(bootstrapAt >= 0 && bootstrapEnd > bootstrapAt);
@@ -172,16 +171,6 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
         bootstrapBody.indexOf("autoLoginIfNeeded({"),
     "bootstrap opens the gate before the automatic login",
   );
-  const signInAt = chats.indexOf("async function signIn()");
-  const signInEnd = chats.indexOf("const showRequests", signInAt);
-  assert.ok(signInAt >= 0 && signInEnd > signInAt);
-  const signInBody = chats.slice(signInAt, signInEnd);
-  assert.ok(
-    signInBody.indexOf("await openGate()") >= 0 &&
-      signInBody.indexOf("await openGate()") <
-        signInBody.indexOf("await loginOnce()"),
-    "the manual Sign in opens the gate before its login",
-  );
   // N1: a hidden page does no status/login work until it becomes visible.
   assert.match(
     chats,
@@ -189,9 +178,6 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   );
   // A login that finished while hidden converges through the bootstrap on
   // return: status is consulted first, so no second login is sent.
-  assert.match(
-    chats,
-    /if \(signInPending\.current \|\| bootstrapPending\.current\)/,
-  );
+  assert.match(chats, /if \(bootstrapPending\.current\) \{/);
   assert.match(chats, /void bootstrap\(\);\s*return;/);
 });

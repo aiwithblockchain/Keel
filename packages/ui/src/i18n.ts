@@ -168,11 +168,6 @@ export interface Strings {
     errorNetwork: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
-    signInTitle: string;
-    signInBody: string;
-    signIn: string;
-    signingIn: string;
-    signInFailed: string;
   };
 
   chat: {
@@ -660,11 +655,6 @@ const en: Strings = {
     errorNetwork: "Network error. Nothing was marked as read.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
-    signInTitle: "Sign in",
-    signInBody: "Sign in to send and receive messages.",
-    signIn: "Sign in",
-    signingIn: "Signing in…",
-    signInFailed: "Couldn’t sign in. Try again.",
   },
   chat: {
     loading: "Loading messages…",
@@ -1162,11 +1152,6 @@ const zhHans: Strings = {
     errorNetwork: "网络错误，未标记任何已读。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
-    signInTitle: "登录",
-    signInBody: "登录后即可收发消息。",
-    signIn: "登录",
-    signingIn: "正在登录…",
-    signInFailed: "登录失败，请重试。",
   },
   chat: {
     loading: "正在加载消息…",

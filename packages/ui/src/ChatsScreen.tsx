@@ -23,7 +23,7 @@ import {
 } from "./sessionAutoLogin.ts";
 import type { VaultCoreClient } from "./types.ts";
 
-type Phase = "session" | "signedOut" | "loading" | "ready" | "empty" | "error";
+type Phase = "session" | "loading" | "ready" | "empty" | "error";
 
 /**
  * CH-00 conversation list. Rows are read-only except for opening; requests and
@@ -59,11 +59,7 @@ export function ChatsScreen({
   const [requestCount, setRequestCount] = useState(0);
   const [errorCode, setErrorCode] = useState("");
   const [checking, setChecking] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const signInBusy = useRef(false);
-  const signInPending = useRef(false);
   const bootstrapPending = useRef(false);
-  const [signInError, setSignInError] = useState("");
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -86,7 +82,7 @@ export function ChatsScreen({
   const rerun = useRef(false);
   const signedIn = useRef(false);
   const gateOpened = useRef(false);
-  // Bootstrap and the manual Sign in card share one login in flight.
+  // Bootstrap keeps a single login in flight even across remounts.
   const loginOnce = useMemo(
     () => singleFlight(() => core.sessionLogin()),
     [core],
@@ -147,7 +143,8 @@ export function ChatsScreen({
         signedIn.current = false;
         setConversations([]);
         setRequestCount(0);
-        setPhase("signedOut");
+        setErrorCode(code);
+        setPhase("error");
         return;
       }
       setErrorCode(code ?? "INTERNAL");
@@ -182,8 +179,7 @@ export function ChatsScreen({
         return;
       }
       // Unlocking the vault is the sign-in; a missing login token is just a
-      // fresh launch, so the session is established silently. Only a failed
-      // login leaves the Sign in card up.
+      // fresh launch, so the session is established silently.
       if (canApply()) {
         setPhase("session");
       }
@@ -196,7 +192,8 @@ export function ChatsScreen({
       }
       if (!gateOpen) {
         signedIn.current = false;
-        setPhase("signedOut");
+        setErrorCode("NETWORK");
+        setPhase("error");
         return;
       }
       const outcome = await autoLoginIfNeeded({
@@ -213,7 +210,8 @@ export function ChatsScreen({
         return;
       }
       signedIn.current = false;
-      setPhase("signedOut");
+      setErrorCode("AUTH_FAILED");
+      setPhase("error");
     } catch (failure) {
       if (!canApply()) {
         bootstrapPending.current = true;
@@ -230,17 +228,15 @@ export function ChatsScreen({
 
   // A login that finished while the page was hidden skipped state updates;
   // becoming visible re-runs the same bootstrap (status first, so a completed
-  // login does not send another request) and re-enables the Sign in card.
+  // login does not send another request).
   useEffect(() => {
     const onVisibility = () => {
       if (!document.hidden && mounted.current) {
-        if (signInPending.current || bootstrapPending.current) {
-          // A login/bootstrap that finished while hidden skipped its state
-          // updates. Run the bootstrap: status first, so a completed login
-          // is adopted (flag cleared, list read) without a second request.
-          signInPending.current = false;
+        if (bootstrapPending.current) {
+          // A bootstrap that finished while hidden skipped its state updates.
+          // Run it again: status first, so a completed login is adopted
+          // without a second request.
           bootstrapPending.current = false;
-          setSigningIn(false);
           void bootstrap();
           return;
         }
@@ -280,10 +276,13 @@ export function ChatsScreen({
       }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
+          // The vault is still unlocked, so the identity is intact: rebuild
+          // the session silently instead of asking the user to sign in.
           signedIn.current = false;
           setConversations([]);
           setRequestCount(0);
-          setPhase("signedOut");
+          setPhase("session");
+          void bootstrap();
           return;
         }
         signedIn.current = true;
@@ -335,57 +334,11 @@ export function ChatsScreen({
     }
   }, [syncTick, refreshList]);
 
-  async function signIn() {
-    if (signInBusy.current) {
-      return;
-    }
-    signInBusy.current = true;
-    setSigningIn(true);
-    setSignInError("");
-    try {
-      // session_login requires the network gate on both platforms; retry it
-      // here so a manual tap after a cold start cannot fail with NETWORK.
-      const gateOpen = await openGate();
-      if (!canApply()) {
-        return;
-      }
-      if (!gateOpen) {
-        setSignInError(t.chats.signInFailed);
-        return;
-      }
-      const status = await loginOnce();
-      if (!canApply()) {
-        return;
-      }
-      if (!status.loggedIn) {
-        setSignInError(t.chats.signInFailed);
-        return;
-      }
-      signedIn.current = true;
-      await refreshList();
-    } catch (failure) {
-      if (!canApply()) {
-        return;
-      }
-      const code = (failure as CommandError | null)?.code;
-      setSignInError(
-        code ? `${t.chats.signInFailed} (${code})` : t.chats.signInFailed,
-      );
-    } finally {
-      signInBusy.current = false;
-      if (canApply()) {
-        setSigningIn(false);
-      } else {
-        signInPending.current = true;
-      }
-    }
-  }
-
   const showRequests =
     requestCount > 0 && (phase === "ready" || phase === "empty");
 
   useEffect(() => {
-    if (phase === "signedOut" || phase === "error") {
+    if (phase === "error") {
       onCountsChange?.(0);
       return;
     }
@@ -410,22 +363,6 @@ export function ChatsScreen({
             <p className="hint" role="status">
               {t.chats.loading}
             </p>
-          </div>
-        ) : null}
-
-        {phase === "signedOut" ? (
-          <div className="chats-session">
-            <strong>{t.chats.signInTitle}</strong>
-            <p className="hint">{t.chats.signInBody}</p>
-            <button
-              className={`primary${signingIn ? " disabled" : ""}`}
-              type="button"
-              disabled={signingIn}
-              onClick={() => void signIn()}
-            >
-              {signingIn ? t.chats.signingIn : t.chats.signIn}
-            </button>
-            {signInError ? <p className="lock-error">{signInError}</p> : null}
           </div>
         ) : null}
 
