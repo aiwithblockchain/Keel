@@ -2164,6 +2164,82 @@ mod tests {
         );
     }
 
+    /// In slow-retry mode the cadence is the slow interval, but a server
+    /// `retryAfterMs` longer than it still wins. A 4429 close carries the
+    /// error frame's 1 s request, which is four test-slow intervals.
+    #[tokio::test]
+    async fn slow_retry_honors_a_longer_retry_after() {
+        let harness = harness("slow-retry-after", true);
+        login(&harness).await;
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let watch = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+            // Exhaust the no-progress limit first (connects 1–3 have no
+            // script and fail offline).
+            while harness.ws.connects() < 3 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the supervisor stopped before slow retry"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let limited = MockWs::new();
+            limited.queue_json(&auth_ok());
+            limited.queue_json(&resume_done(0));
+            limited.queue_json(&json!({
+                "type": "error", "v": 1,
+                "data": {"code": "RATE_LIMITED", "retryAfterMs": 1000u64},
+            }));
+            limited.queue_close(4429);
+            harness.ws.push(Arc::clone(&limited));
+
+            let next = MockWs::new();
+            next.queue_json(&auth_ok());
+            next.queue_json(&resume_done(0));
+            next.hold_open();
+            harness.ws.push(Arc::clone(&next));
+
+            while harness.ws.connects() < 4 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no slow-retry connect"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let rate_limited_at = tokio::time::Instant::now();
+            while harness.ws.connects() < 5 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no reconnect after the rate limit"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let elapsed = tokio::time::Instant::now() - rate_limited_at;
+            while resumes(&next).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no resume after the rate limit"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _ = sender.send(true);
+            (elapsed, next)
+        };
+        let ((), (elapsed, next)) = tokio::join!(run, watch);
+
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "tokio timers do not fire early; the server's 1 s wins over the 250 ms slow cadence: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(2_000),
+            "the reconnect happens once the server delay elapses: {elapsed:?}"
+        );
+        assert_eq!(resumes(&next), vec![0], "the recovered session resumes");
+    }
+
     /// A session that persisted a frame is progress: the next reconnect must
     /// use the first backoff step (1 s), not the escalated one.
     #[tokio::test]
