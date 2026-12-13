@@ -31,6 +31,7 @@ pub mod events;
 pub mod http;
 pub mod media;
 pub mod messages;
+pub mod probe;
 pub mod report;
 pub mod requests;
 pub mod rows;

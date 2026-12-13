@@ -177,6 +177,16 @@ pub struct NetworkEnableResponse {
     pub enabled: bool,
 }
 
+/// Read-only reachability result. Any HTTP response counts as reachable; the
+/// probe never decodes a body, so there is no status, code, or payload here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkProbeResponse {
+    pub reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+}
+
 /// Why the live WS connection stopped without ending the session.
 ///
 /// `closeCode` is the WS close code; close codes stay outside the IPC error

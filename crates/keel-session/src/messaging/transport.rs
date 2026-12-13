@@ -50,6 +50,9 @@ pub struct HttpRequest {
     pub class: RequestClass,
     /// Whole-request deadline override; `None` uses the class default.
     pub deadline: Option<Duration>,
+    /// Redirects are followed by default; the reachability probe turns this
+    /// off so a 3xx never leaves the configured API host.
+    pub follow_redirects: bool,
 }
 
 impl HttpRequest {
@@ -63,6 +66,7 @@ impl HttpRequest {
             content_type: None,
             class: RequestClass::Json,
             deadline: None,
+            follow_redirects: true,
         }
     }
 }
@@ -73,6 +77,7 @@ impl fmt::Debug for HttpRequest {
             .field("method", &self.method)
             .field("url", &self.url)
             .field("class", &self.class)
+            .field("follow_redirects", &self.follow_redirects)
             .field("bearer", &self.bearer.as_ref().map(|_| "<redacted>"))
             .field("body", &self.body.as_ref().map(Vec::len))
             .field(
@@ -111,9 +116,11 @@ pub trait HttpTransport: Send + Sync {
 
 /// Reqwest-backed transport with two clients: one for JSON API calls and one
 /// for media transfers. Each pool can be rebuilt after a transport failure.
+/// A third JSON client without redirects serves the reachability probe.
 pub struct ReqwestTransport {
     json: RwLock<ClientSlot>,
     transfer: RwLock<ClientSlot>,
+    probe: RwLock<ClientSlot>,
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -162,10 +169,18 @@ impl ClientSlot {
     }
 }
 
-fn build_client(class: RequestClass) -> Result<reqwest::Client, TransportError> {
+fn build_client(
+    class: RequestClass,
+    follow_redirects: bool,
+) -> Result<reqwest::Client, TransportError> {
     let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(TCP_KEEPALIVE);
+    let builder = if follow_redirects {
+        builder
+    } else {
+        builder.redirect(reqwest::redirect::Policy::none())
+    };
     let builder = match class {
         RequestClass::Json => builder
             .read_timeout(JSON_READ_TIMEOUT)
@@ -332,12 +347,19 @@ fn not_sent_stage(chain: &str) -> NotSentStage {
 impl ReqwestTransport {
     pub fn new() -> Result<Self, TransportError> {
         Ok(Self {
-            json: RwLock::new(ClientSlot::new(build_client(RequestClass::Json)?)),
-            transfer: RwLock::new(ClientSlot::new(build_client(RequestClass::Upload)?)),
+            json: RwLock::new(ClientSlot::new(build_client(RequestClass::Json, true)?)),
+            transfer: RwLock::new(ClientSlot::new(build_client(RequestClass::Upload, true)?)),
+            probe: RwLock::new(ClientSlot::new(build_client(RequestClass::Json, false)?)),
         })
     }
 
-    fn slot(&self, class: RequestClass) -> &RwLock<ClientSlot> {
+    fn slot(&self, class: RequestClass, follow_redirects: bool) -> &RwLock<ClientSlot> {
+        // The probe is the only caller that turns redirects off; it is always a
+        // JSON GET, so the probe slot is built from the JSON class.
+        if !follow_redirects {
+            debug_assert!(matches!(class, RequestClass::Json));
+            return &self.probe;
+        }
         match class {
             RequestClass::Json => &self.json,
             RequestClass::Upload | RequestClass::Download => &self.transfer,
@@ -345,8 +367,8 @@ impl ReqwestTransport {
     }
 
     /// Clones the handle so no lock is held across an await.
-    fn client(&self, class: RequestClass) -> reqwest::Client {
-        self.slot(class)
+    fn client(&self, class: RequestClass, follow_redirects: bool) -> reqwest::Client {
+        self.slot(class, follow_redirects)
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .client
@@ -356,7 +378,13 @@ impl ReqwestTransport {
     /// A transport failure means pooled connections may be dead: rebuild that
     /// class's client. Server and protocol errors keep the pool. A rebuild that
     /// itself fails keeps the old client rather than dropping the transport.
-    fn after_failure(&self, class: RequestClass, error: &TransportError, now: Instant) {
+    fn after_failure(
+        &self,
+        class: RequestClass,
+        follow_redirects: bool,
+        error: &TransportError,
+        now: Instant,
+    ) {
         if !matches!(
             error,
             TransportError::NotSent { .. } | TransportError::Unanswered { .. }
@@ -364,7 +392,7 @@ impl ReqwestTransport {
             return;
         }
         let mut slot = self
-            .slot(class)
+            .slot(class, follow_redirects)
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(last) = slot.last_rebuild
@@ -372,7 +400,7 @@ impl ReqwestTransport {
         {
             return;
         }
-        let Ok(client) = build_client(class) else {
+        let Ok(client) = build_client(class, follow_redirects) else {
             return;
         };
         slot.client = client;
@@ -381,8 +409,8 @@ impl ReqwestTransport {
     }
 
     #[cfg(test)]
-    fn generation(&self, class: RequestClass) -> u64 {
-        self.slot(class)
+    fn generation(&self, class: RequestClass, follow_redirects: bool) -> u64 {
+        self.slot(class, follow_redirects)
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .generation
@@ -397,7 +425,9 @@ impl HttpTransport for ReqwestTransport {
                 HttpMethod::Post => reqwest::Method::POST,
                 HttpMethod::Delete => reqwest::Method::DELETE,
             };
-            let mut builder = self.client(request.class).request(method, &request.url);
+            let mut builder = self
+                .client(request.class, request.follow_redirects)
+                .request(method, &request.url);
             if let Some(bearer) = &request.bearer {
                 builder = builder.bearer_auth(bearer.as_str());
             }
@@ -421,7 +451,12 @@ impl HttpTransport for ReqwestTransport {
                 log_transport_error("send", &error);
                 let error =
                     classify_request_failure(failure_flags(&error), &failure_chain_text(&error));
-                self.after_failure(request.class, &error, Instant::now());
+                self.after_failure(
+                    request.class,
+                    request.follow_redirects,
+                    &error,
+                    Instant::now(),
+                );
                 error
             })?;
             let status = response.status().as_u16();
@@ -439,7 +474,12 @@ impl HttpTransport for ReqwestTransport {
                         failure_flags(&error),
                         &failure_chain_text(&error),
                     );
-                    self.after_failure(request.class, &error, Instant::now());
+                    self.after_failure(
+                        request.class,
+                        request.follow_redirects,
+                        &error,
+                        Instant::now(),
+                    );
                     error
                 })?
                 .to_vec();
@@ -572,6 +612,7 @@ mod tests {
             content_type: None,
             class: RequestClass::Json,
             deadline: None,
+            follow_redirects: true,
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
@@ -769,14 +810,15 @@ mod tests {
         let t0 = Instant::now();
         transport.after_failure(
             RequestClass::Json,
+            true,
             &TransportError::NotSent {
                 stage: NotSentStage::Tcp,
             },
             t0,
         );
-        assert_eq!(transport.generation(RequestClass::Json), 1);
+        assert_eq!(transport.generation(RequestClass::Json, true), 1);
         // The transfer pool is independent.
-        assert_eq!(transport.generation(RequestClass::Download), 0);
+        assert_eq!(transport.generation(RequestClass::Download, true), 0);
     }
 
     #[test]
@@ -786,11 +828,21 @@ mod tests {
         let failure = TransportError::Unanswered {
             kind: UnansweredKind::Timeout,
         };
-        transport.after_failure(RequestClass::Upload, &failure, t0);
-        transport.after_failure(RequestClass::Upload, &failure, t0 + Duration::from_secs(1));
-        assert_eq!(transport.generation(RequestClass::Upload), 1);
-        transport.after_failure(RequestClass::Upload, &failure, t0 + Duration::from_secs(6));
-        assert_eq!(transport.generation(RequestClass::Upload), 2);
+        transport.after_failure(RequestClass::Upload, true, &failure, t0);
+        transport.after_failure(
+            RequestClass::Upload,
+            true,
+            &failure,
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(transport.generation(RequestClass::Upload, true), 1);
+        transport.after_failure(
+            RequestClass::Upload,
+            true,
+            &failure,
+            t0 + Duration::from_secs(6),
+        );
+        assert_eq!(transport.generation(RequestClass::Upload, true), 2);
     }
 
     #[test]
@@ -802,8 +854,8 @@ mod tests {
             TransportError::Protocol,
             TransportError::Client,
         ] {
-            transport.after_failure(RequestClass::Json, &error, t0);
+            transport.after_failure(RequestClass::Json, true, &error, t0);
         }
-        assert_eq!(transport.generation(RequestClass::Json), 0);
+        assert_eq!(transport.generation(RequestClass::Json, true), 0);
     }
 }

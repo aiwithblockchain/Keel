@@ -78,6 +78,7 @@ async fn request_json_with(
         content_type: None,
         class: RequestClass::Json,
         deadline,
+        follow_redirects: true,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
@@ -112,6 +113,7 @@ pub async fn request_raw(
         content_type,
         class,
         deadline: None,
+        follow_redirects: true,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {

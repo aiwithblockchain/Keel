@@ -77,6 +77,13 @@ export interface NetworkEnableResponse {
   enabled: boolean;
 }
 
+/** Read-only reachability result; any HTTP response counts as reachable. */
+export interface NetworkProbeResponse {
+  reachable: boolean;
+  /** Debug diagnostics only; never shown in the UI. */
+  latencyMs?: number;
+}
+
 /** Why the live WS connection stopped without ending the session; close codes stay outside the IPC error codes. */
 export interface ConnectionError {
   closeCode: number;
