@@ -74,8 +74,9 @@ pub fn request_permission(kind: &str, biometric: BioStatus) -> PermissionState {
 }
 
 /// Opens the app's page in Settings. The first batch has no per-permission
-/// deep link on iOS, so both targets land on the app settings page, which
-/// lists Notifications; callers re-read state on resume.
+/// deep link on iOS, so every target lands on the app settings page, which
+/// lists Notifications; callers re-read state on resume. `true` means the
+/// system accepted the open request, as reported by its completion handler.
 pub fn open_settings(_target: Option<&str>) -> bool {
     imp::open_settings()
 }
@@ -129,8 +130,10 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
-    use objc2_foundation::{NSOperationQueue, NSURL};
-    use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
+    use objc2_foundation::{NSDictionary, NSOperationQueue, NSURL};
+    use objc2_ui_kit::{
+        UIApplication, UIApplicationOpenExternalURLOptionsKey, UIApplicationOpenSettingsURLString,
+    };
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
     };
@@ -189,16 +192,22 @@ mod imp {
     pub(super) fn open_settings() -> bool {
         let (tx, rx) = mpsc::channel();
         let block = RcBlock::new(move || {
-            let _ = tx.send(open_on_main());
+            if !open_on_main(&tx) {
+                let _ = tx.send(false);
+            }
         });
         // SAFETY: only the main queue may touch UIKit; the block owns its
         // channel sender and borrows nothing else.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
-        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+        // The system reports back through its completion handler on the main
+        // queue, so the wait happens on this worker thread, never on main.
+        rx.recv_timeout(STATUS_TIMEOUT).unwrap_or(false)
     }
 
-    #[allow(deprecated)] // openURL: is the one-call synchronous API.
-    fn open_on_main() -> bool {
+    /// Makes the open call on the main thread; its completion handler sends
+    /// whether the system accepted the URL. Returns false when the call could
+    /// not be made at all (no main-thread marker or no URL).
+    fn open_on_main(tx: &mpsc::Sender<bool>) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
             return false;
         };
@@ -208,7 +217,18 @@ mod imp {
         let Some(url) = NSURL::URLWithString(raw) else {
             return false;
         };
-        app.openURL(&url)
+        let options = NSDictionary::<UIApplicationOpenExternalURLOptionsKey, AnyObject>::new();
+        let tx = tx.clone();
+        let completion = RcBlock::new(move |success: Bool| {
+            let _ = tx.send(success.as_bool());
+        });
+        // SAFETY: called on the main thread with an immutable URL and an
+        // empty, correctly typed options dictionary; the block owns its
+        // sender and is copied by the system for the duration of the call.
+        unsafe {
+            app.openURL_options_completionHandler(&url, &options, Some(&completion));
+        }
+        true
     }
 }
 
