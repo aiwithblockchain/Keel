@@ -119,6 +119,8 @@ git status --short
 client/ios/scripts/ios-ui-test.sh
 ```
 
+UI 测试口令没有默认值，运行前必须由操作员经环境注入三项：`KEEL_TEST_PASSWORD`（主口令）、`KEEL_TEST_NEW_PASSWORD`（改密用，需不同于主口令）、`KEEL_TEST_DURESS`（胁迫口令，需不同于主口令）。脚本缺任一项直接退出，并把值以 `TEST_RUNNER_` 前缀转交测试进程；口令只存在于本次命令环境，不写入文件、不进入截图或日志。直接调用 `xcodebuild test` 时同样需要导出 `TEST_RUNNER_KEEL_TEST_PASSWORD` 等三项。
+
 脚本用 `npm run tauri:ios:debug` 构建 debug App、启动并安装到模拟器，运行 XCUITest 后将命名截图导出到 `screenshots/phase1/`。目标模拟器先解析成唯一 UDID 再操作：优先 `KEEL_SIM_UDID`，否则按 `KEEL_SIM_DEVICE`（默认 `iPhone 18 Pro`）在可用设备里取最新 iOS runtime 的同名设备；解析不唯一或找不到会直接报错。脚本启动的模拟器在测试结束后自动关闭，原本已开机的保持不动。脚本与 `tauri:ios:run` 共用 `tests/ui/.ui-test.lock` 加锁，同一工作区同一时刻只跑一个，并行调用会直接报错退出；锁是 per-worktree 的，跨 worktree 不互斥，系统级同一台模拟器同一时刻也只应跑一个脚本。等价的完整命令（`SIM_UDID` 按上述规则解析）：
 
 ```bash
