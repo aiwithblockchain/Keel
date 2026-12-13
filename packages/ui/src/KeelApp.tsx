@@ -5,6 +5,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import type { VaultStatus } from "@keel/contracts";
@@ -12,8 +13,15 @@ import type { VaultStatus } from "@keel/contracts";
 import { AppTabs } from "./AppTabs.tsx";
 import { useCore } from "./CoreProvider.tsx";
 import { LockScreen } from "./LockScreen.tsx";
+import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
+import {
+  createNetworkPermission,
+  notifyNetworkReady,
+  registerNetworkPermission,
+  subscribeNetworkFailure,
+} from "./networkPermission.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
@@ -136,6 +144,67 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     );
   }, [core]);
 
+  // The neutral "can't connect" machine. Its probe decides only how a failed
+  // network need is presented; login results, error codes and the outbox keep
+  // their own paths. iOS exposes a restricted snapshot as an internal hint;
+  // Android has none, so a failed probe is a plain unreachable.
+  const networkPermission = useMemo(
+    () =>
+      createNetworkPermission({
+        probe: async () => {
+          const probe = core.networkProbe;
+          if (typeof probe !== "function") {
+            return null;
+          }
+          try {
+            return (await probe.call(core)).reachable;
+          } catch {
+            // A command error is "no conclusion", not "unreachable".
+            return null;
+          }
+        },
+        readRestricted: async () => {
+          try {
+            const state = await platform.getPermission("cellularData");
+            if (!state.supported) {
+              return null;
+            }
+            if (state.status === "restricted" || state.status === "denied") {
+              return true;
+            }
+            return state.status === "granted" ? false : null;
+          } catch {
+            return null;
+          }
+        },
+        onReady: notifyNetworkReady,
+      }),
+    [core, platform],
+  );
+  const networkPermissionView = useSyncExternalStore(
+    networkPermission.subscribe,
+    networkPermission.getView,
+    networkPermission.getView,
+  );
+
+  // A screen that sees a real NETWORK failure lets the machine re-judge once;
+  // the screen keeps presenting its own error code.
+  // Screens reach this instance through the module helpers (retry, ready).
+  useEffect(() => {
+    registerNetworkPermission(networkPermission);
+    return () => {
+      registerNetworkPermission(null);
+    };
+  }, [networkPermission]);
+
+  useEffect(
+    () =>
+      subscribeNetworkFailure(() => {
+        void networkPermission.noteNetworkFailure();
+      }),
+    [networkPermission],
+  );
+
   // A successful enable (including re-enabling from Settings) makes the dead
   // wrap's marker obsolete. Clearing it here also restores the soft-lock
   // biometric button; the onboarding reset path only covers a fresh flow.
@@ -192,6 +261,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // A hard lock hides the vault; its address must not linger in the
         // shared session view (soft locks keep it).
         clearSessionView();
+        // The lock closes any "can't connect" dialog and forgets the current
+        // judgment; the once-per-process prompt stays spent.
+        networkPermission.reset();
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
@@ -212,7 +284,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
           abortOutbox("logout");
+          return;
         }
+        // A real signed-in session is the strongest "network works" signal.
+        networkPermission.markReady();
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
         setBioInvalid(true);
@@ -224,7 +299,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         stop();
       }
     };
-  }, [core, reconcile]);
+  }, [core, reconcile, networkPermission]);
 
   // Single source for the signed-in address: boot read, every session event
   // (its payload carries no address), and the unlock effect below. Pages only
@@ -295,8 +370,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     if (unlockedNow) {
       void networkGate.enterHome();
       void refreshSessionView(core);
+      // Trigger ① runs beside the first login, never before or instead of it.
+      void networkPermission.start();
     }
-  }, [unlockedNow, networkGate, core]);
+  }, [unlockedNow, networkGate, core, networkPermission]);
 
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window
@@ -348,6 +425,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     }
     const stop = platform.subscribeAppState((state) => {
       if (state === "active") {
+        // Trigger ③: after returning from the system settings, a failed
+        // judgment rechecks once, silently (no dialog).
+        void networkPermission.onAppActive();
         schedule();
       } else {
         clear();
@@ -360,7 +440,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       stop();
       clear();
     };
-  }, [platform, reconcile]);
+  }, [platform, reconcile, networkPermission]);
 
   if (boot === "failed") {
     return (
@@ -473,6 +553,13 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           }
         />
       )}
+      {!locked && vault === "unlocked" && networkPermissionView.dialogOpen ? (
+        <NetworkUnreachableDialog
+          t={t}
+          onRetry={() => void networkPermission.retry()}
+          onLater={() => networkPermission.dismiss()}
+        />
+      ) : null}
     </div>
   );
 }

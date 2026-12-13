@@ -28,6 +28,7 @@ import type {
   MessageSendRequest,
   MessageSendResponse,
   MnemonicPreviewResponse,
+  NetworkProbeResponse,
   PasswordRequest,
   PushState,
   ReceiptUpdatedPayload,
@@ -102,6 +103,9 @@ export interface AndroidCoreClient extends CoreClient {
    * gate closed and reports no error.
    */
   networkEnable(): Promise<void>;
+
+  /** Read-only reachability probe; forwarded to the kernel, no shell logic. */
+  networkProbe(): Promise<NetworkProbeResponse>;
 
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
@@ -301,6 +305,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     networkEnable() {
       return invoke<unknown>("network_enable").then(() => undefined);
+    },
+
+    networkProbe() {
+      return invoke<NetworkProbeResponse>("network_probe");
     },
 
     sessionStatus() {

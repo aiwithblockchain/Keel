@@ -148,6 +148,19 @@ export interface Strings {
     networkFailed: string;
   };
 
+  /** Neutral "can't connect" dialog; never says a permission was denied. */
+  network: {
+    unreachable: {
+      title: string;
+      body: string;
+      iosPath: string;
+      androidPath: string;
+    };
+    openSettings: string;
+    retry: string;
+    later: string;
+  };
+
   chats: {
     title: string;
     loading: string;
@@ -642,6 +655,19 @@ const en: Strings = {
     lockNow: "Lock now",
     settings: "Settings",
     networkFailed: "Couldn't connect. Check the network and try again.",
+  },
+  network: {
+    unreachable: {
+      title: "Can't connect",
+      body: "Check your connection and try again. If wireless data is turned off for Keel, allow it in Settings. On first use, allow Keel to use wireless data in the system prompt.",
+      iosPath:
+        "Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data",
+      androidPath:
+        "Settings → Apps → Keel → Data usage / Network permission (varies by device)",
+    },
+    openSettings: "Open Settings",
+    retry: "Retry",
+    later: "Later",
   },
   chats: {
     title: "Chats",
@@ -1147,6 +1173,17 @@ const zhHans: Strings = {
     lockNow: "立即锁定",
     settings: "设置",
     networkFailed: "网络连接失败，请检查网络后重试。",
+  },
+  network: {
+    unreachable: {
+      title: "无法连接网络",
+      body: "请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。首次使用时请在系统弹窗中允许 Keel 使用无线数据。",
+      iosPath: "设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络",
+      androidPath: "设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）",
+    },
+    openSettings: "前往设置",
+    retry: "重试",
+    later: "稍后",
   },
   chats: {
     title: "聊天",

@@ -25,6 +25,7 @@ import type {
   MessageSendRequest,
   MessageSendResponse,
   MnemonicPreviewResponse,
+  NetworkProbeResponse,
   PasswordRequest,
   RequestAcceptRequest,
   RequestListResponse,
@@ -94,6 +95,14 @@ export interface VaultCoreClient extends CoreClient {
    * Optional until a shell wires the command.
    */
   networkEnable?(): Promise<void>;
+
+  /**
+   * Read-only reachability probe for the "can't connect" state machine: any
+   * HTTP answer counts as reachable, a transport failure does not. It never
+   * touches the vault, the network gate, the database or the outbox. Optional
+   * until a shell forwards the command.
+   */
+  networkProbe?(): Promise<NetworkProbeResponse>;
 
   /**
    * Messaging session and conversation reads (CH-00). The core owns the

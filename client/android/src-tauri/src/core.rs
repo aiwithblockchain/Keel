@@ -25,7 +25,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, RequestAcceptRequest, RequestListResponse,
+    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RequestAcceptRequest,
+    RequestListResponse,
     RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
@@ -732,6 +733,14 @@ impl CoreState {
             self.inner.resume_messaging();
         }
         Ok(response)
+    }
+
+    /// Read-only reachability probe for the "can't connect" UI. It never
+    /// touches the vault, the messaging database, the gate or the event sink;
+    /// the shared UI calls it only from its three unlocked triggers.
+    pub async fn network_probe(&self) -> Result<NetworkProbeResponse, CommandError> {
+        let base_url = self.inner.messaging_base_url()?;
+        Ok(keel_session::messaging::probe::network_probe(&base_url).await)
     }
 
     pub async fn status(&self) -> Result<VaultStatus, CommandError> {

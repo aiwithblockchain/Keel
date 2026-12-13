@@ -18,6 +18,12 @@ import {
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import {
+  markNetworkReady,
+  notifyNetworkFailure,
+  retryNetworkPermission,
+  subscribeNetworkReady,
+} from "./networkPermission.ts";
+import {
   autoLoginIfNeeded,
   singleFlight,
 } from "./sessionAutoLogin.ts";
@@ -197,6 +203,7 @@ export function ChatsScreen({
       if (!gateOpen) {
         signedIn.current = false;
         setErrorCode("NETWORK");
+        notifyNetworkFailure();
         setPhase("error");
         return;
       }
@@ -213,10 +220,15 @@ export function ChatsScreen({
         // Login carries the address; publish it at once so a page mounted
         // before the session existed (account page) shows it immediately.
         updateSessionView(outcome.status);
+        // Write straight through: the kernel's session event may be missing.
+        markNetworkReady();
         await refreshList();
         return;
       }
       signedIn.current = false;
+      if (outcome.code === "NETWORK") {
+        notifyNetworkFailure();
+      }
       setErrorCode(outcome.code ?? "AUTH_FAILED");
       setPhase("error");
     } catch (failure) {
@@ -224,7 +236,11 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
-      setErrorCode((failure as CommandError | null)?.code ?? "INTERNAL");
+      const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+      if (code === "NETWORK") {
+        notifyNetworkFailure();
+      }
+      setErrorCode(code);
       setPhase("error");
     }
   }, [core, refreshList, canApply, openGate, loginOnce]);
@@ -232,6 +248,19 @@ export function ChatsScreen({
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // A successful probe (Retry in the neutral dialog, or the silent recheck
+  // after Settings) reruns the same bootstrap; the probe never logs in by
+  // itself, so the real request keeps its own result and error code.
+  useEffect(
+    () =>
+      subscribeNetworkReady(() => {
+        if (mounted.current && !document.hidden) {
+          void bootstrap();
+        }
+      }),
+    [bootstrap, mounted],
+  );
 
   // A login that finished while the page was hidden skipped state updates;
   // becoming visible re-runs the same bootstrap (status first, so a completed
@@ -387,7 +416,16 @@ export function ChatsScreen({
             <button
               className="secondary"
               type="button"
-              onClick={() => void bootstrap()}
+              onClick={() => {
+                // A network failure retries through the shared state machine,
+                // so the probe runs first and can show the neutral dialog; any
+                // other code keeps its own retry.
+                if (errorCode === "NETWORK") {
+                  retryNetworkPermission();
+                  return;
+                }
+                void bootstrap();
+              }}
             >
               {t.retry}
             </button>

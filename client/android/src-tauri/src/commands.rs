@@ -11,7 +11,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, RequestAcceptRequest, RequestListResponse,
+    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RequestAcceptRequest,
+    RequestListResponse,
     RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse, SessionStatus,
     SyncPullRequest, SyncPullResponse,
 };
@@ -224,6 +225,14 @@ pub async fn network_enable(
     state: State<'_, CoreState>,
 ) -> Result<NetworkEnableResponse, CommandError> {
     state.network_enable().await
+}
+
+/// Read-only reachability probe; the shell only forwards it to the kernel.
+#[tauri::command]
+pub async fn network_probe(
+    state: State<'_, CoreState>,
+) -> Result<NetworkProbeResponse, CommandError> {
+    state.network_probe().await
 }
 
 #[tauri::command]

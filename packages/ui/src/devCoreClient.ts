@@ -591,6 +591,11 @@ export function createDevCoreClient(): DevCoreClient {
       return undefined;
     },
 
+    // The dev shell has no network layer, so the probe always "reaches".
+    async networkProbe() {
+      return { reachable: true };
+    },
+
     async settingsGet(): Promise<Settings> {
       return {
         autoDecrypt: false,

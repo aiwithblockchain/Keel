@@ -175,7 +175,7 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   assert.match(chats, /gateOpen[\s\S]{0,400}autoLoginIfNeeded\(\{/);
   assert.match(
     chats,
-    /if \(!gateOpen\) \{\s*signedIn\.current = false;\s*setErrorCode\("NETWORK"\);\s*setPhase\("error"\);\s*return;\s*\}/,
+    /if \(!gateOpen\) \{\s*signedIn\.current = false;\s*setErrorCode\("NETWORK"\);\s*notifyNetworkFailure\(\);\s*setPhase\("error"\);\s*return;\s*\}/,
   );
   // Both login paths open the gate first.
   const bootstrapAt = chats.indexOf("const bootstrap = useCallback");
