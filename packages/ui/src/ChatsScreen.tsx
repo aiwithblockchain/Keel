@@ -19,9 +19,6 @@ import {
 import type { Strings } from "./i18n.ts";
 import {
   autoLoginIfNeeded,
-  browserSessionStorage,
-  explicitlySignedOut,
-  setExplicitlySignedOut,
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -89,7 +86,6 @@ export function ChatsScreen({
   const rerun = useRef(false);
   const signedIn = useRef(false);
   const gateOpened = useRef(false);
-  const storage = useMemo(() => browserSessionStorage(), []);
   // Bootstrap and the manual Sign in card share one login in flight.
   const loginOnce = useMemo(
     () => singleFlight(() => core.sessionLogin()),
@@ -185,9 +181,9 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
-      // Unlocking the vault is what makes the app usable; a missing login
-      // token is not a user decision. Only an explicit Log out keeps the Sign
-      // in card, and that choice survives restarts in local storage.
+      // Unlocking the vault is the sign-in; a missing login token is just a
+      // fresh launch, so the session is established silently. Only a failed
+      // login leaves the Sign in card up.
       if (canApply()) {
         setPhase("session");
       }
@@ -205,7 +201,6 @@ export function ChatsScreen({
       }
       const outcome = await autoLoginIfNeeded({
         status: () => core.sessionStatus(),
-        explicitlySignedOut: explicitlySignedOut(storage),
         login: loginOnce,
       });
       if (!canApply()) {
@@ -214,7 +209,6 @@ export function ChatsScreen({
       }
       if (outcome === "signed-in") {
         signedIn.current = true;
-        setExplicitlySignedOut(storage, false);
         await refreshList();
         return;
       }
@@ -228,7 +222,7 @@ export function ChatsScreen({
       setErrorCode((failure as CommandError | null)?.code ?? "INTERNAL");
       setPhase("error");
     }
-  }, [core, refreshList, canApply, openGate, storage, loginOnce]);
+  }, [core, refreshList, canApply, openGate, loginOnce]);
 
   useEffect(() => {
     void bootstrap();
@@ -368,7 +362,6 @@ export function ChatsScreen({
         return;
       }
       signedIn.current = true;
-      setExplicitlySignedOut(storage, false);
       await refreshList();
     } catch (failure) {
       if (!canApply()) {

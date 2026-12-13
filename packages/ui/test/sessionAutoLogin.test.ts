@@ -3,76 +3,20 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  EXPLICIT_SIGN_OUT_KEY,
   autoLoginIfNeeded,
-  explicitlySignedOut,
-  setExplicitlySignedOut,
   shouldAutoLogin,
   singleFlight,
-  type SessionStorage,
 } from "../src/sessionAutoLogin.ts";
 
-function fakeStorage(initial: Record<string, string> = {}): SessionStorage {
-  const map = new Map(Object.entries(initial));
-  return {
-    getItem: (key) => (map.has(key) ? (map.get(key) as string) : null),
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
-
-test("the explicit logout flag survives a round trip", () => {
-  const storage = fakeStorage();
-  assert.equal(explicitlySignedOut(storage), false);
-  setExplicitlySignedOut(storage, true);
-  assert.equal(explicitlySignedOut(storage), true);
-  assert.equal(storage.getItem(EXPLICIT_SIGN_OUT_KEY), "1");
-  setExplicitlySignedOut(storage, false);
-  assert.equal(explicitlySignedOut(storage), false);
-});
-
-test("a broken storage reads as not signed out and never throws", () => {
-  const broken: SessionStorage = {
-    getItem: () => {
-      throw new Error("denied");
-    },
-    setItem: () => {
-      throw new Error("denied");
-    },
-    removeItem: () => {
-      throw new Error("denied");
-    },
-  };
-  assert.equal(explicitlySignedOut(broken), false);
-  assert.doesNotThrow(() => setExplicitlySignedOut(broken, true));
-  assert.equal(explicitlySignedOut(null), false);
-  assert.doesNotThrow(() => setExplicitlySignedOut(null, true));
-});
-
-test("only a logged-out session without an explicit logout auto-logs-in", () => {
-  assert.equal(
-    shouldAutoLogin({ loggedIn: false, explicitlySignedOut: false }),
-    true,
-  );
-  assert.equal(
-    shouldAutoLogin({ loggedIn: false, explicitlySignedOut: true }),
-    false,
-  );
-  assert.equal(
-    shouldAutoLogin({ loggedIn: true, explicitlySignedOut: false }),
-    false,
-  );
+test("a logged-out session auto-logs-in", () => {
+  assert.equal(shouldAutoLogin({ loggedIn: false }), true);
+  assert.equal(shouldAutoLogin({ loggedIn: true }), false);
 });
 
 test("an unlocked session logs in automatically after the vault opens", async () => {
   let logins = 0;
   const outcome = await autoLoginIfNeeded({
     status: async () => ({ loggedIn: false }),
-    explicitlySignedOut: false,
     login: async () => {
       logins += 1;
       return { loggedIn: true };
@@ -82,25 +26,10 @@ test("an unlocked session logs in automatically after the vault opens", async ()
   assert.equal(logins, 1);
 });
 
-test("an explicit logout is never overridden by the bootstrap", async () => {
-  let logins = 0;
-  const outcome = await autoLoginIfNeeded({
-    status: async () => ({ loggedIn: false }),
-    explicitlySignedOut: true,
-    login: async () => {
-      logins += 1;
-      return { loggedIn: true };
-    },
-  });
-  assert.equal(outcome, "signed-out");
-  assert.equal(logins, 0);
-});
-
 test("an already signed-in session sends no login", async () => {
   let logins = 0;
   const outcome = await autoLoginIfNeeded({
     status: async () => ({ loggedIn: true }),
-    explicitlySignedOut: false,
     login: async () => {
       logins += 1;
       return { loggedIn: true };
@@ -111,13 +40,12 @@ test("an already signed-in session sends no login", async () => {
 });
 
 test("a login completed while hidden converges on return without a second request", async () => {
-  // The Sign in tap succeeded while the page was hidden, so it skipped state
+  // The login succeeded while the page was hidden, so it skipped state
   // updates. The visibility bootstrap now sees a logged-in status and adopts
-  // it (the flag is cleared by the caller) instead of leaving the card up.
+  // it instead of leaving the card up.
   let logins = 0;
   const outcome = await autoLoginIfNeeded({
     status: async () => ({ loggedIn: true }),
-    explicitlySignedOut: false,
     login: async () => {
       logins += 1;
       return { loggedIn: true };
@@ -131,7 +59,6 @@ test("a refused or failed login falls back to the Sign in card", async () => {
   assert.equal(
     await autoLoginIfNeeded({
       status: async () => ({ loggedIn: false }),
-      explicitlySignedOut: false,
       login: async () => ({ loggedIn: false }),
     }),
     "failed",
@@ -139,7 +66,6 @@ test("a refused or failed login falls back to the Sign in card", async () => {
   assert.equal(
     await autoLoginIfNeeded({
       status: async () => ({ loggedIn: false }),
-      explicitlySignedOut: false,
       login: async () => {
         throw new Error("offline");
       },
@@ -192,14 +118,13 @@ test("a failing session status propagates to the bootstrap error state", async (
       status: async () => {
         throw new Error("status failed");
       },
-      explicitlySignedOut: false,
       login: async () => ({ loggedIn: true }),
     }),
     /status failed/,
   );
 });
 
-test("ChatsScreen and SettingsScreen wire the bootstrap and the flag", () => {
+test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   const chats = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
@@ -208,13 +133,14 @@ test("ChatsScreen and SettingsScreen wire the bootstrap and the flag", () => {
     new URL("../src/SettingsScreen.tsx", import.meta.url),
     "utf8",
   );
-  // Bootstrap: status + login through the shared decision, and a successful
-  // login clears the explicit logout flag.
+  // Bootstrap: status + login through the shared decision. The password
+  // unlock is the sign-in, so no logout flag may suppress the login.
   assert.match(chats, /autoLoginIfNeeded\(\{/);
   assert.match(chats, /singleFlight\(\(\) => core\.sessionLogin\(\)\)/);
-  assert.match(chats, /setExplicitlySignedOut\(storage, false\)/);
   assert.match(chats, /if \(outcome === "signed-in"\)/);
   assert.match(chats, /setPhase\("signedOut"\)/);
+  assert.doesNotMatch(chats, /explicitlySignedOut|setExplicitlySignedOut/);
+  assert.doesNotMatch(settings, /explicitlySignedOut|setExplicitlySignedOut/);
   // Unmount and a hidden page both suppress state updates, and becoming
   // visible re-runs the bootstrap.
   assert.match(chats, /const canApply = useCallback/);
@@ -228,7 +154,8 @@ test("ChatsScreen and SettingsScreen wire the bootstrap and the flag", () => {
     chats,
     /if \(!gateOpen\) \{\s*signedIn\.current = false;\s*setPhase\("signedOut"\);\s*return;\s*\}/,
   );
-  // The manual Sign in tap opens the gate before its login too.
+  // The manual Sign in tap opens the gate before its login too (it remains as
+  // the fallback when the silent login failed, e.g. offline).
   assert.match(
     chats,
     /if \(!gateOpen\) \{\s*setSignInError\(t\.chats\.signInFailed\);\s*return;\s*\}\s*const status = await loginOnce\(\)/,
@@ -267,9 +194,4 @@ test("ChatsScreen and SettingsScreen wire the bootstrap and the flag", () => {
     /if \(signInPending\.current \|\| bootstrapPending\.current\)/,
   );
   assert.match(chats, /void bootstrap\(\);\s*return;/);
-  // A completed logout persists the choice before leaving the page.
-  assert.match(
-    settings,
-    /setExplicitlySignedOut\(browserSessionStorage\(\), true\)/,
-  );
 });
