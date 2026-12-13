@@ -1084,3 +1084,35 @@ test("the receiver has no seed and keeps its download state", () => {
   assert.deepEqual(viewWithLocalCopy(failed, undefined), failed);
   assert.equal(viewWithLocalCopy(undefined, undefined), undefined);
 });
+
+test("takeImageDraft hands off the preview without cleaning its files", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  assert.equal(session.flow.phase, "preview");
+  assert.deepEqual(session.takeImageDraft(), PICKED);
+  assert.deepEqual(session.flow, { phase: "idle" });
+  assert.equal(calls.cleanup, 0);
+  assert.equal(session.takeImageDraft(), null, "the draft is taken once");
+});
+
+test("takeImageDraft returns null without a preview", async () => {
+  const { adapter } = fakeMedia();
+  const session = new MediaSession(adapter);
+  assert.equal(session.takeImageDraft(), null);
+});
+
+test("stopRecordingForQueue returns the full clip without sending", async () => {
+  const { adapter, calls } = fakeMedia();
+  const session = new MediaSession(adapter);
+  assert.equal(await session.startRecording(), true);
+  const clip = await session.stopRecordingForQueue();
+  assert.deepEqual(clip, {
+    path: "voice.m4a",
+    mime: "audio/mp4",
+    durationMs: 4_200,
+    sizeBytes: 680,
+  });
+  assert.equal(calls.send, 0);
+  assert.equal(calls.cleanup, 0);
+});

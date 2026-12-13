@@ -484,6 +484,24 @@ export class MediaSession {
     return this.flowState;
   }
 
+  /**
+   * Hands the previewed image to the send queue. The draft leaves the session
+   * (flow returns to idle) but its files stay on disk until the queue is done
+   * with them; unlike {@link cancel}, this never triggers a temp cleanup.
+   */
+  takeImageDraft(): PickedImage | null {
+    const flow = this.flowState;
+    if (flow.phase !== "preview") {
+      return null;
+    }
+    const image = flow.image;
+    this.imageIds = null;
+    this.imageConverted = null;
+    this.sendContext = null;
+    this.set(mediaFlowReduce(flow, { type: "cancelled" }));
+    return image;
+  }
+
   private set(flow: MediaFlow): void {
     this.flowState = flow;
     this.callbacks.onChange?.(flow);
@@ -845,6 +863,42 @@ export class MediaSession {
       if (!this.draftsStillNeeded()) {
         await this.cleanupDrafts();
       }
+    }
+  }
+
+  /**
+   * Stops the held recording and returns the clip to the caller (the send
+   * queue), which owns upload/retry from there. Too-short or unusable clips
+   * are discarded exactly like {@link stopRecording}.
+   */
+  async stopRecordingForQueue(): Promise<Recording | null> {
+    if (!this.recording) {
+      return null;
+    }
+    this.recording = null;
+    try {
+      const clip = await this.adapter.recordStop();
+      if (this.disposed) {
+        return null;
+      }
+      this.draftsDirty = true;
+      if (isVoiceTooShort(clip.durationMs)) {
+        if (!this.draftsStillNeeded()) {
+          await this.cleanupDrafts();
+        }
+        return null;
+      }
+      return clip;
+    } catch (failure) {
+      if (this.disposed) {
+        return null;
+      }
+      this.callbacks.onError?.(mediaErrorCode(failure));
+      await quiet(() => this.adapter.recordCancel());
+      if (!this.draftsStillNeeded()) {
+        await this.cleanupDrafts();
+      }
+      return null;
     }
   }
 

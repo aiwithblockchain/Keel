@@ -41,18 +41,17 @@ import {
   mergeMessages,
   mergeOlderMessages,
   messageBodyKind,
-  newClientId,
   outgoingRequestExpired,
   shortAddress,
 } from "./chats.ts";
 import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
-import { mediaSendLabel, type Strings } from "./i18n.ts";
+import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
   MediaSession,
-  cleanupDraftsSerialized,
   downloadAndAck,
   downloadForView,
   formatVoiceDuration,
@@ -62,9 +61,7 @@ import {
   mediaErrorCode,
   viewWithLocalCopy,
   voiceElapsedMs,
-  type LocalImageBubble,
   type LocalMediaSeed,
-  type LocalVoiceBubble,
   type MediaDownloadState,
   type MediaFlow,
   type MediaSource,
@@ -72,6 +69,18 @@ import {
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ReportSheet } from "./ReportSheet.tsx";
 import { reportEvidenceAvailable } from "./reportText.ts";
+import {
+  createOutboxStubAdapter,
+  getOutboxQueue,
+  isDraftActiveAnywhere,
+  registerOutboxDraftSource,
+  subscribeOutboxAccepted,
+  subscribeOutboxItems,
+  subscribeOutboxMembership,
+  withDraftGate,
+} from "./sharedQueue.ts";
+import type { OutboxItem } from "./sendQueue.ts";
+import { submitTextToQueue } from "./sendQueue.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
@@ -98,9 +107,8 @@ const COARSE_POINTER =
   typeof window.matchMedia === "function" &&
   window.matchMedia("(pointer: coarse)").matches;
 
-type LocalBubble =
-  | ({ id: string; kind: "image" } & LocalImageBubble)
-  | ({ id: string; kind: "voice" } & LocalVoiceBubble);
+/** Stand-in adapter for runtimes that mount no MediaProvider. */
+const OUTBOX_STUB = createOutboxStubAdapter();
 
 /** `ack` is the recipient's receipt; the sender only materializes a view. */
 type DownloadMode = "ack" | "view";
@@ -143,7 +151,6 @@ export function ChatScreen({
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [errorCode, setErrorCode] = useState("");
   const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
   const [hasMore, setHasMore] = useState(false);
@@ -153,6 +160,9 @@ export function ChatScreen({
   const platform = usePlatform();
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
+  const addressRef = useRef(address);
+  addressRef.current = address;
+  const textInFlight = useRef(false);
   const acked = useRef(new Set<string>());
   // The list and its tab badge keep their own mount-only reads; one
   // notification per mount is enough to make them refetch after this thread
@@ -160,7 +170,6 @@ export function ChatScreen({
   const readNotified = useRef(false);
   const onReadRef = useRef(onRead);
   onReadRef.current = onRead;
-  const ticket = useRef<{ text: string; id: string } | null>(null);
   const draftRef = useRef<HTMLTextAreaElement | null>(null);
   /** Active IME composition; WKWebView's isComposing flag alone is unreliable. */
   const composingRef = useRef(false);
@@ -185,7 +194,7 @@ export function ChatScreen({
   const [permissionDenied, setPermissionDenied] = useState<
     "microphone" | "photos" | null
   >(null);
-  const [localBubbles, setLocalBubbles] = useState<LocalBubble[]>([]);
+  const [outboxItems, setOutboxItems] = useState<readonly OutboxItem[]>([]);
   const [viewer, setViewer] = useState<{
     mediaId: string;
     url: string;
@@ -195,12 +204,7 @@ export function ChatScreen({
   } | null>(null);
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
-  const [sendProgress, setSendProgress] = useState<number | null>(null);
-  const [sendStage, setSendStage] = useState<
-    "encrypting" | "uploading" | null
-  >(null);
   const [membersOnly, setMembersOnly] = useState(false);
-  const [voiceError, setVoiceError] = useState("");
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
@@ -223,10 +227,9 @@ export function ChatScreen({
   const downloadQueue = useRef<string[]>([]);
   const activeDownloads = useRef(0);
   const refreshMessagesRef = useRef<() => void>(() => undefined);
-  const confirmedClears = useRef(new Set<string>());
-  const clearingRef = useRef(false);
   const sessionRef = useRef<MediaSession | null>(null);
-  const localSequence = useRef(1);
+  const mediaFlowRef = useRef<MediaFlow>({ phase: "idle" });
+  mediaFlowRef.current = mediaFlow;
   const recordingRef = useRef<RecordingState | null>(null);
   const recordStartingRef = useRef(false);
   const recordStartY = useRef(0);
@@ -241,6 +244,50 @@ export function ChatScreen({
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const openedMenuAt = useRef(0);
+
+  // The queue exists from the first render: Send/enqueue paths must never
+  // fall back to an optional call that silently drops a message. Without a
+  // media provider the attachment entries are hidden; the stub's counting
+  // throw marks any accidental media call.
+  const outboxAdapter = media ?? OUTBOX_STUB.adapter;
+  const enableNetwork = core.networkEnable;
+  const outboxQueue = getOutboxQueue({
+    media: outboxAdapter,
+    probeNetwork:
+      typeof enableNetwork === "function"
+        ? async () => {
+            try {
+              await enableNetwork.call(core);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        : undefined,
+    sendText: (input) =>
+      core.messageSend({
+        to: input.to,
+        clientId: input.clientId,
+        kind: "text",
+        text: input.text,
+      }),
+    retryStored: (rowId) => core.messageRetry({ id: rowId }),
+    loadMessages: async (to) =>
+      (await core.messageList({ address: to, limit: MESSAGE_PAGE_SIZE }))
+        .messages,
+  });
+
+  // The queue's own idle cleanup must see every mounted page's draft, not just
+  // the page that created the singleton. Registration is per page and removed
+  // on unmount; `withDraftGate` consults the same registry.
+  useEffect(() => {
+    return registerOutboxDraftSource(
+      () =>
+        mediaFlowRef.current.phase === "picking" ||
+        mediaFlowRef.current.phase === "preview" ||
+        recordingRef.current !== null,
+    );
+  }, []);
 
   // Escape, initial focus and Tab trapping for both chat menus.
   useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
@@ -266,62 +313,59 @@ export function ChatScreen({
     reportTargetRef.current = reportTarget;
   }, [reportTarget]);
 
+  // Queue events fan out by address: this page only sees its own bucket, and
+  // unmounting removes just its listeners. Accepted events always refresh
+  // through the ref so the callback never captures a stale loadInitial.
+  useEffect(() => {
+    setOutboxItems(outboxQueue.itemsFor(address));
+    const stops = [
+      subscribeOutboxItems(address, (items) => {
+        if (mounted.current) {
+          setOutboxItems(items);
+        }
+      }),
+      subscribeOutboxAccepted(address, () => {
+        setRelation((current) => (current === "none" ? "requested" : current));
+        refreshMessagesRef.current();
+      }),
+      subscribeOutboxMembership(address, () => {
+        if (mounted.current) {
+          setMembersOnly(true);
+        }
+      }),
+    ];
+    return () => {
+      for (const stop of stops) {
+        stop();
+      }
+    };
+  }, [address, outboxQueue]);
+
   useEffect(() => {
     recordingRef.current = recording;
   }, [recording]);
 
-  // One session per adapter; unmounting the chat disposes it, which drops
-  // every unfinished temp file.
+  // One session per adapter. Its cleanupTemp is gated by the queue: a whole-
+  // root wipe while an outbox item still needs its source file would break
+  // that upload forever. The queue keeps the bare adapter, so its own idle
+  // cleanup is not gated. Unmounting closes the microphone at once and defers
+  // dispose (and the gated cleanup) until the queue is globally idle.
   useEffect(() => {
     if (!media) {
       sessionRef.current = null;
       setMediaFlow({ phase: "idle" });
       return;
     }
-    const session = new MediaSession(media, {
+    const sessionAdapter = withDraftGate(
+      media,
+      () =>
+        outboxQueue.allItems().length > 0 || isDraftActiveAnywhere(),
+    );
+    const session = new MediaSession(sessionAdapter, {
       onChange: (flow) => {
         if (mounted.current) {
           setMediaFlow(flow);
         }
-      },
-      onImageSent: (bubble: LocalImageBubble) => {
-        if (!mounted.current) {
-          return;
-        }
-        stickToBottom.current = true;
-        setLocalBubbles((current) => [
-          ...current,
-          { id: `local-${localSequence.current++}`, kind: "image", ...bubble },
-        ]);
-        if (bubble.messageId) {
-          localMedia.current.set(bubble.messageId, {
-            url: bubble.url,
-            mime: "image/jpeg",
-            width: bubble.width,
-            height: bubble.height,
-          });
-        }
-        // The draft files go away after a successful send; pull the persisted
-        // row so the local bubble is replaced by it.
-        refreshMessagesRef.current();
-      },
-      onVoiceSent: (bubble: LocalVoiceBubble) => {
-        if (!mounted.current) {
-          return;
-        }
-        stickToBottom.current = true;
-        setLocalBubbles((current) => [
-          ...current,
-          { id: `local-${localSequence.current++}`, kind: "voice", ...bubble },
-        ]);
-        if (bubble.messageId) {
-          localMedia.current.set(bubble.messageId, {
-            url: bubble.url,
-            mime: "audio/mp4",
-            durationMs: bubble.durationMs,
-          });
-        }
-        refreshMessagesRef.current();
       },
       onPermissionDenied: (kind) => {
         if (mounted.current) {
@@ -338,48 +382,17 @@ export function ChatScreen({
           setSendError(t.chat.attachFailed);
         }
       },
-      onImageFailed: () => {
-        if (mounted.current) {
-          setSendError(t.chat.mediaSendFailed);
-        }
-      },
-      onMembershipRequired: () => {
-        if (mounted.current) {
-          setMembersOnly(true);
-        }
-      },
-      onSendProgress: (fraction) => {
-        if (mounted.current) {
-          setSendProgress(fraction);
-        }
-      },
-      onSendStage: (stage) => {
-        if (mounted.current) {
-          setSendStage(stage);
-        }
-      },
-      onVoiceFailed: () => {
-        if (mounted.current) {
-          setVoiceError(t.chat.voiceSendFailed);
-        }
-      },
     });
     sessionRef.current = session;
     return () => {
       sessionRef.current = null;
-      void session.dispose();
+      if (recordingRef.current) {
+        recordingRef.current = null;
+        void sessionAdapter.recordCancel();
+      }
+      outboxQueue.whenAllIdle(() => void session.dispose());
     };
-  }, [media, t]);
-
-  // Orphans from an earlier visit (drafts only; received copies live beside
-  // them and survive) are never referenced again. Serialized with a previous
-  // session's dispose so the two cleanups cannot interleave.
-  useEffect(() => {
-    if (!media) {
-      return;
-    }
-    void cleanupDraftsSerialized(media);
-  }, [media]);
+  }, [media, outboxQueue, t]);
 
   // Ticks the recording banner and auto-sends at the 60 s limit, where the
   // shell has already stopped the recorder.
@@ -455,7 +468,24 @@ export function ChatScreen({
       await session.cancelRecording();
       return;
     }
-    await session.stopRecording({ to: address });
+    const clip = await session.stopRecordingForQueue();
+    if (!clip) {
+      return;
+    }
+    const item = outboxQueue.enqueueVoice({
+      to: addressRef.current,
+      path: clip.path,
+      mime: clip.mime,
+      durationMs: clip.durationMs,
+      sizeBytes: clip.sizeBytes,
+    });
+    if (item.state === "failed") {
+      outboxQueue.discard(item.id);
+      setSendError(t.chat.voiceSendFailed);
+      return;
+    }
+    stickToBottom.current = true;
+    outboxQueue.resumeProbe();
   }
 
   function chooseSource(source: MediaSource) {
@@ -681,51 +711,6 @@ export function ChatScreen({
     }
   }
 
-  function retryVoiceSend() {
-    setVoiceError("");
-    void sessionRef.current?.retryVoice({ to: address });
-  }
-
-  // Draft files (including the JPEG/clip a local bubble shows) are cleared
-  // only once every sent row is on screen; a failed refresh must not leave a
-  // bubble pointing at a deleted file.
-  useEffect(() => {
-    const session = sessionRef.current;
-    if (!session || localBubbles.length === 0 || clearingRef.current) {
-      return;
-    }
-    const onScreen = new Set(messages.map((message) => message.id));
-    if (
-      localBubbles.some(
-        (bubble) => !bubble.messageId || !onScreen.has(bubble.messageId),
-      )
-    ) {
-      return;
-    }
-    const pending = localBubbles.filter(
-      (bubble) =>
-        bubble.messageId && !confirmedClears.current.has(bubble.messageId),
-    );
-    if (pending.length === 0) {
-      return;
-    }
-    if (mediaFlow.phase !== "idle" || recordingRef.current) {
-      // A new draft is in progress; clear after it settles.
-      return;
-    }
-    clearingRef.current = true;
-    void session.clearDrafts().then((cleared) => {
-      clearingRef.current = false;
-      if (!cleared) {
-        return;
-      }
-      for (const bubble of pending) {
-        if (bubble.messageId) {
-          confirmedClears.current.add(bubble.messageId);
-        }
-      }
-    });
-  }, [localBubbles, messages, mediaFlow.phase]);
 
   // Thumbnails load as soon as the thread shows them; the full-size object
   // is fetched only when the reader opens the viewer.
@@ -878,7 +863,7 @@ export function ChatScreen({
     if (stickToBottom.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages.length, localBubbles.length, phase]);
+  }, [messages.length, outboxItems.length, phase]);
 
   // A row appended at the newest end either follows the bottom or raises the
   // jump pill; the first load and older-page prepends leave the newest id
@@ -994,6 +979,22 @@ export function ChatScreen({
     [core],
   );
 
+  /**
+   * The only way this screen lands a message list: state, the ref used by
+   * retries, and the queue's row matching always move together. The refs keep
+   * it stable across renders; the address is read live so a page that stays
+   * mounted across a prop change never syncs the old conversation.
+   */
+  const applyMessages = useCallback(
+    (next: Message[]) => {
+      messagesRef.current = next;
+      setMessages(next);
+      outboxQueue.syncMessages(addressRef.current, next);
+      outboxQueue.resumeProbe();
+    },
+    [outboxQueue],
+  );
+
   const refreshMessages = useCallback(
     async (initial = false): Promise<Message[] | null> => {
       try {
@@ -1007,8 +1008,7 @@ export function ChatScreen({
         const next = initial
           ? page.messages
           : mergeMessages(messagesRef.current, page.messages);
-        messagesRef.current = next;
-        setMessages(next);
+        applyMessages(next);
         setErrorCode("");
         if (!historyComplete.current) {
           setHasMore(page.hasMore);
@@ -1040,7 +1040,7 @@ export function ChatScreen({
         return null;
       }
     },
-    [address, ackInbound, core],
+    [address, ackInbound, applyMessages, core],
   );
   // The session effect above runs before this callback during render, so the
   // callbacks reach the latest refresh through this ref.
@@ -1095,8 +1095,7 @@ export function ChatScreen({
       } else {
         scrollAnchor.current = null;
       }
-      messagesRef.current = next;
-      setMessages(next);
+      applyMessages(next);
       historyComplete.current = !page.hasMore;
       setHasMore(page.hasMore);
     } catch {
@@ -1161,8 +1160,8 @@ export function ChatScreen({
         const status: MessageStatus = deliveryStatusToMessageStatus(
           payload.status,
         );
-        setMessages((current) =>
-          current.map((message) =>
+        applyMessages(
+          messagesRef.current.map((message) =>
             message.id === payload.messageId
               ? { ...message, status }
               : message,
@@ -1188,7 +1187,7 @@ export function ChatScreen({
         stop();
       }
     };
-  }, [address, core, refreshMessages]);
+  }, [address, applyMessages, core, refreshMessages]);
 
   const requestExpired = outgoingRequestExpired(relation, messages);
   const notice = chatNoticeState(relation, requestExpired);
@@ -1196,73 +1195,31 @@ export function ChatScreen({
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
 
-  async function send() {
-    if (sending || locked || overLimit) {
+  function send() {
+    // Synchronous ref guard: the state update from clearing the draft may not
+    // have rendered yet when a second Enter arrives.
+    if (textInFlight.current || locked || overLimit) {
       return;
     }
     const text = draft;
     if (!text.trim()) {
       return;
     }
+    textInFlight.current = true;
     setSendError("");
-    // Reuse the idempotency key when the same draft is sent again after a
-    // failure; a different text is a different logical message.
-    let clientId: string;
-    if (ticket.current && ticket.current.text === text) {
-      clientId = ticket.current.id;
-    } else {
-      const generated = newClientId();
-      if (!generated) {
-        setSendError(t.chat.sendFailed);
-        return;
-      }
-      clientId = generated;
-      ticket.current = { text, id: clientId };
+    // The queue always exists; a failure to mint ids must keep the draft and
+    // never silently drop the message.
+    if (!submitTextToQueue(outboxQueue, addressRef.current, text)) {
+      textInFlight.current = false;
+      setDraft(text);
+      setSendError(t.chat.sendFailed);
+      return;
     }
-    const startedAt = Date.now();
-    setSending(true);
     setDraft("");
-    try {
-      const response = await core.messageSend({
-        to: address,
-        clientId,
-        kind: "text",
-        text,
-      });
-      // A retried clientId returns the stored row; a terminal failure is not
-      // a successful send.
-      if (response.status === "failed" || response.status === "expired") {
-        throw { code: "SEND_FAILED" };
-      }
-      ticket.current = null;
-      stickToBottom.current = true;
-      followSuppressedUntil.current = 0;
-      // The first successful send turns a `none` relation into `requested`
-      // (kernel does the same locally); the composer locks until acceptance.
-      setRelation((current) => (current === "none" ? "requested" : current));
-      await refreshMessages();
-    } catch {
-      const list = await refreshMessages();
-      const persisted = (list ?? []).some(
-        (message) =>
-          message.direction === "out" &&
-          message.text === text &&
-          (message.sentAt ?? 0) >= startedAt - 1_000,
-      );
-      if (persisted) {
-        // A failed row is on screen and retries by id from here.
-        ticket.current = null;
-      } else {
-        // Nothing was stored (the gate closed before persistence). Keep the
-        // same key and give the text back; the next Send is not a duplicate.
-        setDraft((current) => (current === "" ? text : current));
-        setSendError(t.chat.sendFailed);
-      }
-    } finally {
-      if (mounted.current) {
-        setSending(false);
-      }
-    }
+    stickToBottom.current = true;
+    followSuppressedUntil.current = 0;
+    outboxQueue.resumeProbe();
+    textInFlight.current = false;
   }
 
   async function retry(id: string) {
@@ -1397,27 +1354,6 @@ export function ChatScreen({
             </div>
           </div>
         ) : null}
-        {voiceError ? (
-          <div className="notice blocked" role="alert">
-            <span>{voiceError}</span>
-            <div className="dialog-actions">
-              <button
-                className="secondary"
-                type="button"
-                onClick={retryVoiceSend}
-              >
-                {t.retry}
-              </button>
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => setVoiceError("")}
-              >
-                {t.close}
-              </button>
-            </div>
-          </div>
-        ) : null}
 
         {phase === "error" ? (
           <div className="chat-error">
@@ -1487,7 +1423,7 @@ export function ChatScreen({
             ) : null}
             {phase === "ready" &&
             messages.length === 0 &&
-            localBubbles.length === 0 ? (
+            outboxItems.length === 0 ? (
               <p className="hint chat-empty">{t.chats.noMessages}</p>
             ) : null}
             {messages.map((message) => {
@@ -1647,40 +1583,28 @@ export function ChatScreen({
                 </div>
               );
             })}
-            {localBubbles
-              .filter(
-                (bubble) =>
-                  !bubble.messageId ||
-                  !messages.some((message) => message.id === bubble.messageId),
-              )
-              .map((bubble) => (
-                <div className="msg me" key={bubble.id}>
-                  {bubble.kind === "image" ? (
-                    <MediaImageBubble
-                      bubble={bubble}
-                      t={t}
-                      onOpen={() =>
-                        setViewer({
-                          mediaId: "",
-                          url: bubble.url,
-                          alt: t.chat.photo,
-                          retryable: false,
-                        })
-                      }
-                    />
-                  ) : (
-                    <VoicePlayer
-                      url={bubble.url}
-                      durationMs={bubble.durationMs}
-                      t={t}
-                    />
-                  )}
-                  <div className="foot">
-                    <span>{formatMessageTime(bubble.sentAt, locale)}</span>
-                    <span className="msg-status">{t.chat.sent}</span>
-                  </div>
-                </div>
-              ))}
+            {visibleOutboxItems(outboxItems, messages).map((item) => (
+              <OutboxBubble
+                key={item.id}
+                item={item}
+                t={t}
+                locale={locale}
+                urlFor={(path) => media?.displayUrl(path) ?? path}
+                onRetry={(itemId) => void outboxQueue.retry(itemId)}
+                onOpenImage={(entry) => {
+                  const path = entry.previewPath ?? entry.source?.path;
+                  if (!path) {
+                    return;
+                  }
+                  setViewer({
+                    mediaId: entry.mediaId ?? "",
+                    url: media?.displayUrl(path) ?? path,
+                    alt: t.chat.photo,
+                    retryable: false,
+                  });
+                }}
+              />
+            ))}
               </div>
             </div>
             {newMessages ? (
@@ -1701,13 +1625,6 @@ export function ChatScreen({
           </p>
         ) : null}
 
-        {(sendProgress !== null || sendStage !== null) &&
-        mediaFlow.phase === "idle" ? (
-          <p className="hint chat-send-progress" role="status">
-            {mediaSendLabel(sendStage, sendProgress, t.chat) ?? t.chat.sending}
-          </p>
-        ) : null}
-
         {mediaFlow.phase !== "idle" && media ? (
           <div className="media-draft">
             {mediaFlow.phase === "picking" ? (
@@ -1724,9 +1641,6 @@ export function ChatScreen({
                   // Tapping the draft dismisses it exactly like Cancel; stop
                   // the click so nothing underneath treats it as a fresh tap.
                   event.stopPropagation();
-                  if (mediaFlow.phase === "sending") {
-                    return;
-                  }
                   void sessionRef.current?.cancel();
                 }}
               />
@@ -1741,18 +1655,39 @@ export function ChatScreen({
                 <button
                   className="primary"
                   type="button"
-                  onClick={() =>
-                    void sessionRef.current?.sendImage({ to: address })
-                  }
+                  onClick={() => {
+                    // The queue exists before the draft is taken, and the
+                    // handoff + enqueue are one synchronous step.
+                    const session = sessionRef.current;
+                    if (!session) {
+                      return;
+                    }
+                    const image = session.takeImageDraft();
+                    if (!image) {
+                      return;
+                    }
+                    const item = outboxQueue.enqueueImage({
+                      to: addressRef.current,
+                      path: image.path,
+                      previewPath: image.previewPath,
+                      mime: image.mime,
+                      width: image.width,
+                      height: image.height,
+                      // PickedImage carries no byte size; the converted file
+                      // supplies it before upload.
+                      sizeBytes: 0,
+                    });
+                    if (item.state === "failed") {
+                      outboxQueue.discard(item.id);
+                      setSendError(t.chat.attachFailed);
+                      return;
+                    }
+                    stickToBottom.current = true;
+                    outboxQueue.resumeProbe();
+                  }}
                 >
                   {t.chat.send}
                 </button>
-              ) : null}
-              {mediaFlow.phase === "sending" ? (
-                <span className="hint" role="status">
-                  {mediaSendLabel(sendStage, sendProgress, t.chat) ??
-                    t.chat.sendingPhoto}
-                </span>
               ) : null}
               {mediaFlow.phase === "failed" ? (
                 <button
@@ -1763,8 +1698,7 @@ export function ChatScreen({
                   {t.retry}
                 </button>
               ) : null}
-              {mediaFlow.phase !== "picking" &&
-              mediaFlow.phase !== "sending" ? (
+              {mediaFlow.phase !== "picking" ? (
                 <button
                   className="ghost"
                   type="button"
@@ -1842,11 +1776,7 @@ export function ChatScreen({
               type="button"
               aria-label={t.chat.attach}
               disabled={
-                sending ||
-                recordStarting ||
-                recording !== null ||
-                mediaFlow.phase !== "idle" ||
-                membersOnly
+                recordStarting || recording !== null || membersOnly
               }
               onClick={() => setAttachMenu((open) => !open)}
             >
@@ -1865,7 +1795,7 @@ export function ChatScreen({
                   ? t.chat.blockedPlaceholder
                   : t.chat.inputPlaceholder
             }
-            disabled={locked || sending}
+            disabled={locked}
             onChange={(event) => setDraft(event.target.value)}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -1900,7 +1830,7 @@ export function ChatScreen({
               className={`composer-icon mic${recording ? " active" : ""}`}
               type="button"
               aria-label={t.chat.recordVoice}
-              disabled={sending || attachMenu || membersOnly}
+              disabled={attachMenu || membersOnly}
               onPointerDown={(event) => {
                 if (
                   !media ||
@@ -1957,11 +1887,11 @@ export function ChatScreen({
             </button>
           ) : null}
           <button
-            className={`send${!draft.trim() || locked || sending || overLimit ? " disabled" : ""}`}
+            className={`send${!draft.trim() || locked || overLimit ? " disabled" : ""}`}
             type="button"
             aria-label={t.chat.send}
-            disabled={!draft.trim() || locked || sending || overLimit}
-            onClick={() => void send()}
+            disabled={!draft.trim() || locked || overLimit}
+            onClick={() => send()}
           >
             ↑
           </button>
@@ -2133,68 +2063,6 @@ function MicIcon() {
         fill="currentColor"
       />
     </svg>
-  );
-}
-
-/** Local image bubble: skeleton while loading, retry on error, tap to zoom. */
-function MediaImageBubble({
-  bubble,
-  t,
-  onOpen,
-}: {
-  bubble: { url: string; width: number; height: number };
-  t: Strings;
-  onOpen: () => void;
-}) {
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <div className="msg-media">
-      {state === "loading" ? (
-        <div className="msg-media-skeleton" aria-busy="true" />
-      ) : null}
-      {state === "failed" ? (
-        <div className="msg-media-failed">
-          <span className="hint">{t.chat.mediaLoadFailed}</span>
-          <button
-            className="ghost"
-            type="button"
-            onClick={() => {
-              setState("loading");
-              setAttempt((current) => current + 1);
-            }}
-          >
-            {t.retry}
-          </button>
-        </div>
-      ) : null}
-      <img
-        // Remounting on Retry gives the browser another load attempt.
-        key={attempt}
-        className={`media-bubble-image${state === "ready" ? "" : " pending"}`}
-        src={bubble.url}
-        alt={t.chat.photo}
-        style={{
-          aspectRatio:
-            bubble.width > 0 && bubble.height > 0
-              ? `${bubble.width} / ${bubble.height}`
-              : undefined,
-          // Small shots keep their natural width; larger ones stop at the
-          // bubble limit set in CSS (68vw / 260px) and crop at 320px height.
-          width:
-            bubble.width > 0
-              ? `min(${bubble.width}px, 68vw, 260px)`
-              : undefined,
-        }}
-        onLoad={() => setState("ready")}
-        onError={() => setState("failed")}
-        onClick={() => {
-          if (state === "ready") {
-            onOpen();
-          }
-        }}
-      />
-    </div>
   );
 }
 

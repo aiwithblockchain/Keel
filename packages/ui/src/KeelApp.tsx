@@ -18,6 +18,12 @@ import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
 import { syncCursor } from "./syncState.ts";
+import {
+  abortOutbox,
+  beginOutboxSoftLock,
+  discardOutbox,
+  finishOutboxUnlock,
+} from "./sharedQueue.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
@@ -178,13 +184,28 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // authoritative status (which may carry a different reason/timeout).
         // Unmounting the tab shell resets every tab stack on lock.
         syncCursor.clear();
+        abortOutbox("lock");
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
         syncCursor.clear();
+        // A soft lock keeps the network open (in-flight sends finish); new
+        // sends wait until the same account unlocks. The capture is awaited
+        // by the unlock path, so an early unlock cannot look like a mismatch.
+        beginOutboxSoftLock(() =>
+          core
+            .sessionStatus()
+            .then((session) => session.address ?? null)
+            .catch(() => null),
+        );
         dispatch({ type: "soft-locked" });
         void reconcile();
+      }),
+      core.subscribeUiEvent("session-updated", (payload) => {
+        if (!payload.loggedIn) {
+          abortOutbox("logout");
+        }
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
         setBioInvalid(true);
@@ -388,6 +409,12 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
             dispatch({ type: "harden", fallback: "background" })
           }
           onUnlocked={() => {
+            // Resume only on the same account; a different vault (wipe or
+            // account restart) drops the queue instead of carrying bubbles.
+            void core
+              .sessionStatus()
+              .then((session) => finishOutboxUnlock(session.address ?? null))
+              .catch(() => finishOutboxUnlock(null));
             dispatch({ type: "explicit-unlock" });
           }}
           onResetToOnboarding={() => {
@@ -402,7 +429,11 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         <Onboarding
           core={core}
           t={t}
-          onComplete={() => dispatch({ type: "explicit-unlock" })}
+          onComplete={() => {
+            // A brand-new vault never inherits an in-process outbox.
+            discardOutbox();
+            dispatch({ type: "explicit-unlock" });
+          }}
         />
       ) : (
         <AppTabs
@@ -414,6 +445,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           syncTick={syncTick}
           onAccountDeleted={() => {
             syncCursor.clear();
+            discardOutbox();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}

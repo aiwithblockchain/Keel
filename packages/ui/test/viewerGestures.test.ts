@@ -139,5 +139,4 @@ test("a tap on the draft thumbnail cancels the attachment", () => {
   assert.match(image![0], /onClick=\{\(event\) => \{/);
   assert.match(image![0], /event\.stopPropagation\(\)/);
   assert.match(image![0], /sessionRef\.current\?\.cancel\(\)/);
-  assert.match(image![0], /mediaFlow\.phase === "sending"/);
 });

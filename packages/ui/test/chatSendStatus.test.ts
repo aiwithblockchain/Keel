@@ -48,11 +48,9 @@ test("no stage and no completed send renders no label", () => {
 test("no percentage copy survives anywhere", () => {
   assert.doesNotMatch(chatScreen, /Math\.round\(sendProgress \* 100\)/);
   assert.doesNotMatch(chatScreen, /mediaSendStatus|mediaUploadingPercent/);
-  assert.equal(
-    chatScreen.match(/mediaSendLabel\(sendStage, sendProgress, t\.chat\)/g)
-      ?.length,
-    2,
-  );
+  // Q1-3 moved per-item status into the outbox bubble; the chat screen no
+  // longer renders a send label of its own.
+  assert.doesNotMatch(chatScreen, /mediaSendLabel/);
 });
 
 test("an image send no longer blocks the microphone", () => {
@@ -61,8 +59,8 @@ test("an image send no longer blocks the microphone", () => {
     "aria-label={t.chat.recordVoice}",
     "onPointerDown",
   );
-  assert.match(mic, /disabled=\{sending \|\| attachMenu \|\| membersOnly\}/);
-  assert.doesNotMatch(mic, /mediaFlow/);
+  assert.match(mic, /disabled=\{attachMenu \|\| membersOnly\}/);
+  assert.doesNotMatch(mic, /mediaFlow|sending/);
 
   // The recording chain itself is not gated on the image flow either.
   const startVoice = slice(
@@ -74,12 +72,8 @@ test("an image send no longer blocks the microphone", () => {
 });
 
 test("the text send path stays independent of the media flow", () => {
-  const send = slice(
-    chatScreen,
-    "async function send()",
-    "async function retry(",
-  );
-  assert.match(send, /if \(sending \|\| locked \|\| overLimit\) \{/);
+  const send = slice(chatScreen, "function send()", "async function retry(");
+  assert.match(send, /if \(textInFlight\.current \|\| locked \|\| overLimit\) \{/);
   assert.doesNotMatch(send, /mediaFlow/);
 
   const textarea = slice(
@@ -87,5 +81,5 @@ test("the text send path stays independent of the media flow", () => {
     "className=\"composer-input\"",
     "onCompositionStart",
   );
-  assert.match(textarea, /disabled=\{locked \|\| sending\}/);
+  assert.match(textarea, /disabled=\{locked\}/);
 });

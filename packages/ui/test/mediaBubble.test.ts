@@ -10,6 +10,10 @@ const chatScreen = readFileSync(
   new URL("../src/ChatScreen.tsx", import.meta.url),
   "utf8",
 );
+const outboxBubble = readFileSync(
+  new URL("../src/OutboxBubble.tsx", import.meta.url),
+  "utf8",
+);
 
 function cssRule(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -30,13 +34,15 @@ test("image bubbles cap at 68vw / 260px and 320px height", () => {
   assert.match(cssRule(".media-bubble-image.pending"), /visibility: hidden/);
 });
 
-test("both bubble sites cap the width by the natural size", () => {
+test("the outbox bubble caps the width by the natural size", () => {
   // `width: min(Npx, 68vw, 260px)` is what keeps a small shot at its own size
-  // instead of stretching it to the bubble maximum.
-  const widths = chatScreen.match(/min\(\$\{[^}]+\}px, 68vw, 260px\)/g) ?? [];
-  assert.equal(widths.length, 2);
+  // instead of stretching it to the bubble maximum. Q1-3 moved the optimistic
+  // image bubble to OutboxBubble; a sent row still gets the width from the
+  // shared `.media-bubble-image` rule.
+  const widths = outboxBubble.match(/min\(\$\{[^}]+\}px, 68vw, 260px\)/g) ?? [];
+  assert.equal(widths.length, 1);
   // The inline aspect ratio that preserves the original proportion stays.
-  assert.equal(chatScreen.match(/aspectRatio:/g)?.length, 2);
+  assert.equal(outboxBubble.match(/aspectRatio:/g)?.length, 1);
 });
 
 test("the download placeholder and its skeleton keep their layout", () => {
@@ -48,8 +54,10 @@ test("the download placeholder and its skeleton keep their layout", () => {
 
 test("tapping an image still opens the full-screen viewer", () => {
   assert.match(
-    chatScreen,
-    /if \(state === "ready"\) \{\s*onOpen\(\);/,
+    outboxBubble,
+    /onClick=\{\(\) => \{\s*onOpenImage\?\.\(item\);/,
   );
   assert.match(chatScreen, /onClick=\{\(\) => onOpen\(state\.url\)\}/);
+  assert.match(chatScreen, /onOpenImage=\{\(entry\) => \{/);
+  assert.match(chatScreen, /setViewer\(\{/);
 });

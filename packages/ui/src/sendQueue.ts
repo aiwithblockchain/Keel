@@ -110,8 +110,33 @@ export interface SendQueueCallbacks {
 /** Text row matching: |row.sentAt - item.createdAt| within this window. */
 export const TEXT_MATCH_WINDOW_MS = 2_000;
 
+/** Plaintext media limit, matching the kernel (`media.rs` MAX_PLAINTEXT_BYTES). */
+export const MAX_MEDIA_PLAINTEXT_BYTES = 10 * 1024 * 1024;
+
 const byQueueOrder = (a: OutboxItem, b: OutboxItem): number =>
   a.createdAt - b.createdAt || a.seq - b.seq;
+
+/**
+ * Fail-closed text submit for the composer. Returns false without leaving a
+ * bubble when the queue cannot mint ids; the caller must keep the draft.
+ */
+export function submitTextToQueue(
+  queue: SendQueue,
+  to: string,
+  text: string,
+): boolean {
+  let item: OutboxItem;
+  try {
+    item = queue.enqueueText({ to, text });
+  } catch {
+    return false;
+  }
+  if (item.state === "failed") {
+    queue.discard(item.id);
+    return false;
+  }
+  return true;
+}
 
 export class SendQueue {
   private readonly adapter: MediaAdapter;
@@ -135,7 +160,17 @@ export class SendQueue {
   private readonly idleActions: (() => void)[] = [];
 
   private mediaSlotsMax: number;
-  private paused: "network" | null = null;
+  /**
+   * Reasons that stop new work from being handed out. They stack: a soft lock
+   * during a network outage clears one at a time, and pumping resumes only
+   * once none remain. In-flight sends are never cancelled by these.
+   */
+  private readonly pausedReasons = new Set<"network" | "soft-lock">();
+  /**
+   * Account captured when a soft lock paused the queue. `undefined` means no
+   * capture (yet); unlocking only resumes when the same account comes back.
+   */
+  private lockIdentity: string | null | undefined = undefined;
   private seqCounter = 0;
   private pumping = false;
   private wasBusy = false;
@@ -305,14 +340,97 @@ export class SendQueue {
     this.pump();
   }
 
-  resume(): void {
-    this.paused = null;
+  /** Stops handing out new work for one reason; in-flight sends finish. */
+  pause(reason: "network" | "soft-lock"): void {
+    this.pausedReasons.add(reason);
+  }
+
+  /**
+   * A soft lock just started: drop any stale capture and hold the queue. The
+   * reason name covers "locked / hard-lock race, waiting for the unlock",
+   * which resumes uniformly once the same account unlocks.
+   */
+  beginSoftLock(): void {
+    this.lockIdentity = undefined;
+    this.pausedReasons.add("soft-lock");
+  }
+
+  /**
+   * Records the account that was paused by a soft lock (or null when the
+   * read failed). The unlock path compares it before resuming.
+   */
+  noteLockIdentity(address: string | null): void {
+    this.lockIdentity = address;
+  }
+
+  /**
+   * Unlock success. Resumes only when the same account is back; any other
+   * outcome (different account, wipe, failed capture) drops the queue so no
+   * bubble or send survives into a different vault.
+   */
+  unlock(address: string | null): boolean {
+    if (!this.pausedReasons.has("soft-lock")) {
+      return true;
+    }
+    const same =
+      this.lockIdentity !== undefined &&
+      this.lockIdentity !== null &&
+      this.lockIdentity === address;
+    this.lockIdentity = undefined;
+    if (same) {
+      this.resume("soft-lock");
+      return true;
+    }
+    this.dropAll();
+    return false;
+  }
+
+  /**
+   * Clears one pause reason. Pumping resumes only when every reason is gone,
+   * so unlocking during an outage keeps the network pause in place.
+   */
+  resume(reason: "network" | "soft-lock" = "network"): void {
+    this.pausedReasons.delete(reason);
+    if (reason === "soft-lock") {
+      this.lockIdentity = undefined;
+    }
     this.pump();
+  }
+
+  /** Discards every item, pause reason and capture without sending anything. */
+  dropAll(): void {
+    const cancels: Promise<void>[] = [];
+    const touched = new Set<string>();
+    for (const item of [...this.items.values()]) {
+      touched.add(item.to);
+      if (item.taskId) {
+        cancels.push(this.adapter.cancelTask(item.taskId).catch(() => {}));
+      }
+      this.removeItem(item.id);
+    }
+    this.pausedReasons.clear();
+    this.lockIdentity = undefined;
+    for (const to of touched) {
+      this.notify(to);
+    }
+    this.maybeIdle();
+    void Promise.all(cancels);
+  }
+
+  /** Drops an item that never reached the screen (enqueue fail-closed). */
+  discard(itemId: string): void {
+    const item = this.items.get(itemId);
+    if (!item) {
+      return;
+    }
+    this.removeItem(itemId);
+    this.notify(item.to);
+    this.maybeIdle();
   }
 
   /** N2: on a paused network, probe once; success resumes, failure stays put. */
   resumeProbe(): void {
-    if (this.paused !== "network" || !this.probeNetwork) {
+    if (!this.pausedReasons.has("network") || !this.probeNetwork) {
       return;
     }
     void this.probeNetwork()
@@ -361,7 +479,8 @@ export class SendQueue {
 
   /** Locks the vault or logs out: in-flight sends are cancelled and dropped. */
   async abortAll(reason: "lock" | "logout" | "startup"): Promise<void> {
-    this.paused = null;
+    this.pausedReasons.clear();
+    this.lockIdentity = undefined;
     const cancels: Promise<void>[] = [];
     const touched = new Set<string>();
     for (const item of [...this.items.values()]) {
@@ -436,7 +555,7 @@ export class SendQueue {
   }
 
   private pump(): void {
-    if (this.paused || this.pumping) {
+    if (this.pausedReasons.size > 0 || this.pumping) {
       return;
     }
     this.pumping = true;
@@ -520,6 +639,13 @@ export class SendQueue {
     try {
       const main = await this.mediaMain(item);
       if (!main || !this.items.has(item.id)) {
+        return;
+      }
+      // The composer enqueues images with sizeBytes 0 (PickedImage has none),
+      // so the plaintext cap is enforced here on the real converted size; a
+      // 0 must never bypass the 10 MiB limit.
+      if (main.sizeBytes > MAX_MEDIA_PLAINTEXT_BYTES) {
+        this.fail(item, "MEDIA_TOO_LARGE");
         return;
       }
       const sent = await this.adapter.sendMedia({
@@ -662,6 +788,24 @@ export class SendQueue {
   }
 
   private handleSendError(item: OutboxItem, code: string): void {
+    // The item may have been aborted (hard lock/logout) while its command was
+    // in flight; a late error must not resurrect or mutate it.
+    if (!this.items.has(item.id)) {
+      return;
+    }
+    if (code === "VAULT_LOCKED") {
+      // A hard lock landed between the gate check and the send. Keep the item
+      // queued instead of failing it, and hold new work until the unlock
+      // clears this reason; the unlock path resumes it with the same order.
+      item.state = "waiting";
+      item.stage = null;
+      item.progress = null;
+      item.errorCode = null;
+      this.notify(item.to);
+      this.pause("soft-lock");
+      this.maybeIdle();
+      return;
+    }
     if (code === "MEMBERSHIP_REQUIRED") {
       this.removeItem(item.id);
       this.notify(item.to);
@@ -671,7 +815,7 @@ export class SendQueue {
     }
     this.noteInternal(code, item.id);
     if (code === "NETWORK") {
-      this.paused = "network";
+      this.pause("network");
     }
     this.fail(item, code);
   }
@@ -794,6 +938,11 @@ export class SendQueue {
     }
     const item = this.items.get(itemId);
     if (!item) {
+      return;
+    }
+    // A late event from the upload that preceded a lock requeue must not flip
+    // a waiting item back into a transfer state.
+    if (item.state !== "encrypting" && item.state !== "uploading") {
       return;
     }
     if (payload.phase === "running") {

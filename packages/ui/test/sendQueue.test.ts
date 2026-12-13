@@ -9,7 +9,7 @@ import type {
 } from "@keel/contracts";
 
 import type { MediaAdapter, MediaSendOptions, SentMedia } from "../src/media.ts";
-import { SendQueue, type OutboxItem } from "../src/sendQueue.ts";
+import { SendQueue, submitTextToQueue, type OutboxItem } from "../src/sendQueue.ts";
 
 interface PendingSend {
   options: MediaSendOptions;
@@ -34,6 +34,7 @@ function harness(
     probeNetwork?: () => Promise<boolean>;
     draftActive?: () => boolean;
     retryStored?: boolean;
+    newId?: () => string | null;
   } = {},
 ) {
   let tick = 0;
@@ -140,7 +141,7 @@ function harness(
         tick += 1;
         return 1_000 + tick;
       },
-      newId: () => `id-${++ids}`,
+      newId: config.newId ?? (() => `id-${++ids}`),
       probeNetwork: config.probeNetwork,
       draftActive: config.draftActive,
       sendText: (input) =>
@@ -602,4 +603,241 @@ test("a conversion failure fails the bubble and frees the media slot", async () 
   await flush();
   assert.equal(h.calls.send, 1);
   assert.equal(retried.state, "encrypting");
+});
+
+test("pausing stops new work; resuming sends it in queue order", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  const text = h.queue.enqueueText({ to: "x", text: "held" });
+  await flush();
+  assert.equal(h.textSends.length, 0);
+  assert.equal(text.state, "waiting");
+  h.queue.resume("soft-lock");
+  await flush();
+  assert.equal(h.textSends.length, 1);
+  assert.equal(text.state, "sending");
+});
+
+test("a pause keeps in-flight media running and blocks the next one until resume", async () => {
+  const h = harness();
+  const first = h.queue.enqueueImage(img("x"));
+  const second = h.queue.enqueueImage(img("x"));
+  await flush();
+  assert.equal(h.calls.send, 1);
+  h.queue.pause("soft-lock");
+  h.sendFor(first.clientId).settle("sent", "m1");
+  await flush();
+  assert.equal(h.calls.cancelTask, 0, "in-flight send is never cancelled");
+  assert.equal(h.calls.send, 1, "the next image waits for release");
+  assert.equal(second.state, "waiting");
+  h.queue.resume("soft-lock");
+  await flush();
+  assert.equal(h.calls.send, 2);
+  assert.equal(h.sendFor(second.clientId).options.clientId, second.clientId);
+});
+
+test("items enqueued while paused stay queued and send nothing", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  const image = h.queue.enqueueImage(img("x"));
+  const clip = h.queue.enqueueVoice(voiceClip("y"));
+  await flush();
+  assert.equal(h.calls.send, 0);
+  assert.equal(image.state, "waiting");
+  assert.equal(clip.state, "waiting");
+});
+
+test("pause reasons clear one at a time and stay independent", async () => {
+  const h = harness();
+  const failed = h.queue.enqueueText({ to: "x", text: "offline" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  assert.equal(failed.state, "failed");
+  h.queue.pause("soft-lock");
+  h.queue.resume("soft-lock");
+  const held = h.queue.enqueueText({ to: "x", text: "still offline" });
+  await flush();
+  assert.equal(h.textSends.length, 1, "network pause outlives the soft lock");
+  assert.equal(held.state, "waiting");
+  h.queue.resume("network");
+  await flush();
+  assert.equal(h.textSends.length, 2);
+});
+
+test("releasing one reason does not resume while another is still held", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  h.queue.resume("network");
+  const held = h.queue.enqueueText({ to: "x", text: "held" });
+  await flush();
+  assert.equal(h.textSends.length, 0);
+  assert.equal(held.state, "waiting");
+  h.queue.resume("soft-lock");
+  await flush();
+  assert.equal(h.textSends.length, 1);
+});
+
+test("abortAll clears pause reasons so later enqueues send again", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  await h.queue.abortAll("lock");
+  const text = h.queue.enqueueText({ to: "x", text: "after abort" });
+  await flush();
+  assert.equal(h.textSends.length, 1);
+  assert.equal(text.state, "sending");
+});
+
+test("a paused queue with waiting items is not idle; clearing sends then idles", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  const text = h.queue.enqueueText({ to: "x", text: "held" });
+  const actions: number[] = [];
+  h.queue.whenAllIdle(() => actions.push(1));
+  await flush();
+  assert.deepEqual(actions, []);
+  h.queue.resume("soft-lock");
+  await flush();
+  h.textSends[0].settle("sent", "m1");
+  await flush();
+  assert.deepEqual(actions, []);
+  h.queue.syncMessages("x", [
+    { id: "m1", address: "x", direction: "out", status: "sent", sentAt: 1 },
+  ]);
+  await flush();
+  assert.deepEqual(actions, [1]);
+  assert.ok(!h.queue.allItems().some((item) => item.id === text.id));
+});
+
+test("VAULT_LOCKED during a text send requeues it without a failure bubble", async () => {
+  const h = harness();
+  const first = h.queue.enqueueText({ to: "x", text: "one" });
+  h.textSends[0].reject("VAULT_LOCKED");
+  await flush();
+  assert.equal(first.state, "waiting");
+  assert.equal(first.errorCode, null);
+  const second = h.queue.enqueueText({ to: "x", text: "two" });
+  await flush();
+  assert.equal(h.textSends.length, 1, "the lock reason holds new work");
+  assert.equal(second.state, "waiting");
+  h.queue.noteLockIdentity("kl1same");
+  h.queue.unlock("kl1same");
+  await flush();
+  assert.equal(h.textSends.length, 3);
+  assert.equal(h.textSends[1].input.text, "one");
+  assert.equal(h.textSends[2].input.text, "two");
+});
+
+test("VAULT_LOCKED during a media send requeues it with its ids and ignores stale progress", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage(img("x"));
+  await flush();
+  const uploadId = image.uploadId;
+  assert.ok(uploadId);
+  const path = image.source?.path;
+  h.sendFor(image.clientId).reject("VAULT_LOCKED");
+  await flush();
+  assert.equal(image.state, "waiting");
+  assert.equal(image.uploadId, uploadId);
+  assert.equal(image.source?.path, path);
+  h.emitUpload({
+    taskId: "task-1",
+    uploadId,
+    phase: "completed",
+    uploadedBytes: 100,
+    totalBytes: 100,
+  });
+  assert.equal(image.state, "waiting", "a stale upload event cannot revive it");
+  h.queue.noteLockIdentity("kl1same");
+  h.queue.unlock("kl1same");
+  await flush();
+  assert.equal(h.calls.send, 2);
+  assert.equal(h.sendFor(image.clientId).options.ids.uploadId, uploadId);
+});
+
+test("a late VAULT_LOCKED after abort changes nothing and does not pause", async () => {
+  const h = harness();
+  h.queue.enqueueText({ to: "x", text: "a" });
+  await flush();
+  await h.queue.abortAll("lock");
+  h.textSends[0].reject("VAULT_LOCKED");
+  await flush();
+  assert.equal(h.queue.allItems().length, 0);
+  const after = h.queue.enqueueText({ to: "x", text: "b" });
+  await flush();
+  assert.equal(h.textSends.length, 2);
+  assert.equal(after.state, "sending");
+});
+
+test("unlock only resumes the account that was paused", async () => {
+  const h = harness();
+  h.queue.pause("soft-lock");
+  h.queue.noteLockIdentity("kl1vault-a");
+  h.queue.enqueueText({ to: "x", text: "held" });
+  h.queue.unlock("kl1vault-b");
+  assert.equal(h.queue.allItems().length, 0, "a different account drops the queue");
+  const fresh = h.queue.enqueueText({ to: "x", text: "fresh" });
+  await flush();
+  assert.equal(h.textSends.length, 1);
+  assert.equal(h.textSends[0].input.text, "fresh");
+  assert.equal(fresh.state, "sending");
+});
+
+test("the converted plaintext size is capped even when enqueue carried zero", async () => {
+  const h = harness();
+  h.adapter.imageToJpeg = async (path: string) => ({
+    path: `${path}.jpg`,
+    mime: "image/jpeg",
+    width: 1,
+    height: 1,
+    sizeBytes: 10 * 1024 * 1024 + 1,
+  });
+  const image = h.queue.enqueueImage({ ...img("x"), sizeBytes: 0 });
+  await flush();
+  assert.equal(image.state, "failed");
+  assert.equal(image.errorCode, "MEDIA_TOO_LARGE");
+  assert.equal(h.calls.send, 0, "nothing reaches the shell");
+});
+
+test("a pre-persist auth failure keeps a retryable local bubble", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].reject("AUTH_FAILED");
+  await flush();
+  assert.equal(text.state, "failed");
+  assert.equal(h.membership.length, 0);
+  await h.queue.retry(text.id);
+  await flush();
+  assert.equal(h.textSends.length, 2);
+  assert.equal(h.textSends[1].input.clientId, text.clientId);
+});
+
+test("a terminal failed response with an id yields to the persisted row", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+  assert.equal(text.rowId, "row-1");
+  assert.deepEqual(h.accepted, ["x"]);
+  h.queue.syncMessages("x", [failedRow("x", "row-1", "hi", text.createdAt)]);
+  assert.equal(h.queue.allItems().length, 0, "the row owns Retry; no double");
+});
+
+test("submitTextToQueue fails closed when ids cannot be minted", () => {
+  const h = harness({ newId: () => null });
+  assert.equal(submitTextToQueue(h.queue, "x", "kept"), false);
+  assert.equal(h.queue.allItems().length, 0);
+  assert.equal(h.textSends.length, 0);
+});
+
+test("a late VAULT_LOCKED pause keeps the soft-lock capture", async () => {
+  const h = harness();
+  h.queue.beginSoftLock();
+  h.queue.noteLockIdentity("kl1same");
+  // VAULT_LOCKED calls pause("soft-lock"); it must not erase the capture.
+  h.queue.pause("soft-lock");
+  const held = h.queue.enqueueText({ to: "x", text: "held" });
+  h.queue.unlock("kl1same");
+  await flush();
+  assert.equal(h.textSends.length, 1);
+  assert.equal(held.state, "sending");
 });

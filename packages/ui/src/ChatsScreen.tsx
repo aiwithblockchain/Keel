@@ -21,6 +21,7 @@ import {
   autoLoginIfNeeded,
   singleFlight,
 } from "./sessionAutoLogin.ts";
+import { resumeOutbox } from "./sharedQueue.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
@@ -98,6 +99,8 @@ export function ChatsScreen({
     try {
       await core.networkEnable();
       gateOpened.current = true;
+      // The gate reopening is the proof that the NETWORK pause can lift.
+      resumeOutbox("network");
       return true;
     } catch {
       // Leave it closed; the read below reports NETWORK and Retry reopens it.

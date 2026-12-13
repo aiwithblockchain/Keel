@@ -317,16 +317,16 @@ test("the new-chat composer shares the same decision and reset path", () => {
 // 7) The send button keeps its own path and never consults the key decision.
 test("the send button bypasses the Enter decision", () => {
   assert.match(chatScreen, /aria-label=\{t\.chat\.send\}/);
-  assert.match(chatScreen, /onClick=\{\(\) => void send\(\)\}/);
+  assert.match(chatScreen, /onClick=\{\(\) => send\(\)\}/);
   assert.doesNotMatch(chatScreen, /onClick=\{[^}]*composerEnterAction/);
 });
 
 test("over the limit the send button is disabled and a hint shows", () => {
   assert.match(chatScreen, /const overLimit = draftState === "over"/);
-  assert.match(chatScreen, /if \(sending \|\| locked \|\| overLimit\) \{/);
+  assert.match(chatScreen, /if \(textInFlight\.current \|\| locked \|\| overLimit\) \{/);
   assert.match(
     chatScreen,
-    /disabled=\{!draft\.trim\(\) \|\| locked \|\| sending \|\| overLimit\}/,
+    /disabled=\{!draft\.trim\(\) \|\| locked \|\| overLimit\}/,
   );
   assert.match(chatScreen, /t\.chat\.textNearLimit/);
   assert.match(chatScreen, /t\.chat\.textTooLong/);
