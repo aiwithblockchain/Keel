@@ -464,6 +464,27 @@ impl MessagingService {
     }
 
     fn apply_credentials(&self, credentials: CredentialsResponse) -> Result<(), CommandError> {
+        // Bind the server's answer to the unlocked vault before persisting
+        // anything. A refresh token left in the Keychain by another install or
+        // another account must not silently resurrect a different identity.
+        // A rejection is a "logout + drop the invalid token": only credentials
+        // are cleared. Local messages, media, drafts and the quarantine area
+        // stay; sending resumes only after a fresh login.
+        let expected = match self.vault.chat_address() {
+            Ok(address) => address,
+            Err(_) => {
+                self.forget_session();
+                let _ = self.tokens.clear();
+                return Err(auth_failed());
+            }
+        };
+        // Both sides are canonical lowercase `kl1…`; compare exactly. Do not
+        // add trim/uppercase tolerance, or two identities could compare equal.
+        if credentials.address != expected {
+            self.forget_session();
+            let _ = self.tokens.clear();
+            return Err(auth_failed());
+        }
         self.tokens
             .store(&credentials.refresh_token)
             .map_err(|_| internal_error())?;
@@ -571,6 +592,13 @@ mod tests {
     /// Canonical address from the keel-core reference vectors.
     const PEER_ADDRESS: &str = "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
 
+    /// A valid address that belongs to no vault in these tests.
+    fn foreign_address() -> String {
+        let mnemonic = Mnemonic::from_entropy(&[0x11; 16]).expect("mnemonic");
+        let key = keel_core::keys::comm_key(&mnemonic).expect("comm");
+        keel_core::address::of_key(&key).expect("address")
+    }
+
     struct Env;
 
     impl SessionEnv for Env {
@@ -620,6 +648,7 @@ mod tests {
         vault: Arc<VaultSession>,
         service: MessagingService,
         mock: Arc<MockHttp>,
+        address: String,
         _dir: TestDir,
     }
 
@@ -645,6 +674,7 @@ mod tests {
         if enable_network {
             assert!(vault.network_enable().expect("enable").enabled);
         }
+        let address = vault.chat_address().expect("address");
         let mock = Arc::new(MockHttp::new());
         let service = MessagingService::with_transport(
             Arc::clone(&vault),
@@ -657,6 +687,7 @@ mod tests {
             vault,
             service,
             mock,
+            address,
             _dir: dir,
         }
     }
@@ -673,9 +704,9 @@ mod tests {
         .into_bytes()
     }
 
-    fn credentials_body(access: &str, refresh: &str) -> Vec<u8> {
+    fn credentials_body(address: &str, access: &str, refresh: &str) -> Vec<u8> {
         json!({
-            "address": "kl1me",
+            "address": address,
             "accessToken": access,
             "accessExpiresAt": FAR_FUTURE,
             "refreshToken": refresh,
@@ -701,9 +732,10 @@ mod tests {
     async fn login_fetches_the_challenge_signs_it_and_stores_tokens() {
         let harness = harness("login", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
 
         let status = harness
             .service
@@ -711,7 +743,7 @@ mod tests {
             .await
             .expect("login");
         assert!(status.logged_in);
-        assert_eq!(status.address.as_deref(), Some("kl1me"));
+        assert_eq!(status.address.as_deref(), Some(harness.address.as_str()));
         assert_eq!(status.access_expires_at, Some(FAR_FUTURE));
         assert_eq!(status.refresh_expires_at, Some(FAR_FUTURE));
 
@@ -753,14 +785,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_foreign_credentials_address_fails_closed() {
+        let harness = harness("login-address-mismatch", true);
+        harness.mock.push(200, challenge_body());
+        harness.mock.push(
+            200,
+            credentials_body(&foreign_address(), "access-1", "refresh-1"),
+        );
+
+        let error = harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect_err("a foreign address must be rejected");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.service.tokens().load().expect("load").is_none());
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(status.access_expires_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_refresh_clears_the_existing_token_first() {
+        let harness = harness("refresh-address-mismatch", true);
+        harness
+            .service
+            .tokens()
+            .store("stale-refresh")
+            .expect("store stale token");
+
+        let error = harness
+            .service
+            .apply_credentials(CredentialsResponse {
+                address: foreign_address(),
+                access_token: "access-x".into(),
+                access_expires_at: FAR_FUTURE,
+                refresh_token: "foreign-refresh".into(),
+                refresh_expires_at: FAR_FUTURE,
+                is_new_account: None,
+            })
+            .expect_err("a foreign address must be rejected");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        // The stale token is gone and the rejected one was never stored.
+        assert!(harness.service.tokens().load().expect("load").is_none());
+        assert!(!harness.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn credentials_are_rejected_when_the_vault_is_locked() {
+        let harness = harness("credentials-locked", true);
+        harness
+            .service
+            .tokens()
+            .store("stale-refresh")
+            .expect("store stale token");
+        harness.vault.lock().expect("lock");
+
+        let error = harness
+            .service
+            .apply_credentials(CredentialsResponse {
+                address: harness.address.clone(),
+                access_token: "access-x".into(),
+                access_expires_at: FAR_FUTURE,
+                refresh_token: "foreign-refresh".into(),
+                refresh_expires_at: FAR_FUTURE,
+                is_new_account: None,
+            })
+            .expect_err("a locked vault must not accept credentials");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.service.tokens().load().expect("load").is_none());
+    }
+
+    #[tokio::test]
     async fn login_signs_the_challenge_the_server_returned() {
         // The request is empty; the kernel must sign the challenge it fetched
         // itself, never a caller-supplied one.
         let harness = harness("login-untrusted", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         let request = SessionLoginRequest {};
         harness.service.session_login(request).await.expect("login");
         let body: Value =
@@ -773,9 +878,10 @@ mod tests {
     async fn delete_account_signs_the_delete_challenge_and_returns_acceptance() {
         let harness = harness("delete-account", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -837,9 +943,10 @@ mod tests {
     async fn delete_account_network_failure_returns_network_and_keeps_the_session() {
         let harness = harness("delete-network", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -891,9 +998,10 @@ mod tests {
     async fn directory_refreshes_once_after_a_401_and_replays() {
         let harness = harness("directory", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -903,9 +1011,10 @@ mod tests {
         harness
             .mock
             .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
-        harness
-            .mock
-            .push(200, credentials_body("access-2", "refresh-2"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-2", "refresh-2"),
+        );
         harness.mock.push(
             200,
             format!(r#"{{"address":"{PEER_ADDRESS}","exists":true,"suites":[1]}}"#).into_bytes(),
@@ -947,9 +1056,10 @@ mod tests {
     async fn a_failed_refresh_logs_out_and_clears_tokens() {
         let harness = harness("refresh-fail", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -975,9 +1085,10 @@ mod tests {
     async fn logout_clears_the_login_state() {
         let harness = harness("logout", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -1000,9 +1111,10 @@ mod tests {
     async fn logout_clears_media_temp_files_and_keeps_token_semantics() {
         let harness = harness("logout-media", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -1039,9 +1151,10 @@ mod tests {
     async fn forced_session_end_clears_media_temp_files() {
         let harness = harness("end-media", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())
@@ -1139,7 +1252,8 @@ mod tests {
         .expect("service");
 
         mock.push(200, challenge_body());
-        mock.push(200, credentials_body("access-1", "refresh-1"));
+        let address = vault.chat_address().expect("address");
+        mock.push(200, credentials_body(&address, "access-1", "refresh-1"));
         service.session_login(login_request()).await.expect("login");
 
         let error = match service.session_logout() {
@@ -1165,9 +1279,10 @@ mod tests {
     async fn a_locked_vault_closes_the_session() {
         let harness = harness("lock-session", true);
         harness.mock.push(200, challenge_body());
-        harness
-            .mock
-            .push(200, credentials_body("access-1", "refresh-1"));
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(login_request())

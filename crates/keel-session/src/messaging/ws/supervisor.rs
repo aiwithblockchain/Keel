@@ -1116,7 +1116,10 @@ mod tests {
         let http = Arc::new(MockHttp::new());
         // The new process has no in-memory access token; the surviving refresh
         // token mints one before the first WS handshake.
-        http.push(200, credentials("access-restarted", "refresh-1"));
+        http.push(
+            200,
+            credentials(&own_address(harness), "access-restarted", "refresh-1"),
+        );
         let ws = MockWsConnector::new();
         let events = Collector::new();
         let service = MessagingService::with_stores(
@@ -1146,9 +1149,13 @@ mod tests {
         (key, address)
     }
 
-    fn credentials(access: &str, refresh: &str) -> Vec<u8> {
+    fn own_address(harness: &Harness) -> String {
+        harness.vault.chat_address().expect("own address")
+    }
+
+    fn credentials(address: &str, access: &str, refresh: &str) -> Vec<u8> {
         json!({
-            "address": "kl1me",
+            "address": address,
             "accessToken": access,
             "accessExpiresAt": FAR_FUTURE,
             "refreshToken": refresh,
@@ -1172,7 +1179,10 @@ mod tests {
             .to_string()
             .into_bytes(),
         );
-        harness.http.push(200, credentials("access-1", "refresh-1"));
+        harness.http.push(
+            200,
+            credentials(&own_address(harness), "access-1", "refresh-1"),
+        );
         harness
             .service
             .session_login(SessionLoginRequest {})
@@ -2322,7 +2332,10 @@ mod tests {
     async fn a_4401_close_refreshes_once_and_reconnects() {
         let harness = harness("4401", true);
         login(&harness).await;
-        harness.http.push(200, credentials("access-2", "refresh-2"));
+        harness.http.push(
+            200,
+            credentials(&own_address(&harness), "access-2", "refresh-2"),
+        );
 
         let first = MockWs::new();
         // The server sends `error{AUTH_FAILED}` first, then closes 4401.
@@ -2373,7 +2386,10 @@ mod tests {
         let harness = harness("4401-twice", true);
         login(&harness).await;
         // The first 4401 refreshes once; the second has no retry left.
-        harness.http.push(200, credentials("access-2", "refresh-2"));
+        harness.http.push(
+            200,
+            credentials(&own_address(&harness), "access-2", "refresh-2"),
+        );
 
         let first = MockWs::new();
         first.queue_close(4401);
