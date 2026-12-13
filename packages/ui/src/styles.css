@@ -81,13 +81,39 @@ p {
 }
 
 .keel-app {
+  /* Track the visual viewport: the iOS keyboard shrinks it without shrinking
+     the layout viewport, so a 100dvh shell would leave the tab bar under the
+     keyboard with a gap above it. */
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--keel-vv-top, 0px);
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: var(--keel-vv-height, 100dvh);
   overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
   padding-bottom: max(env(safe-area-inset-bottom), var(--keel-safe-bottom, 0px));
+}
+
+/* With the keyboard open the shell already ends at the keyboard, so the
+   home-indicator inset would be a second bottom gap. */
+html.keel-keyboard-open .keel-app {
+  padding-bottom: 0;
+}
+
+html.keel-keyboard-open .tabbar {
+  padding-bottom: 6px;
+}
+
+/* Keyboard open on the New page: the last action ("start chat") must be able
+   to scroll fully above the tab bar. 24px is the normal content spacing; the
+   extra 66px is the 48px button plus the 18px overlap measured against the
+   old shell. */
+html.keel-keyboard-open .content.new-chat {
+  padding-bottom: calc(24px + 66px);
+  scroll-padding-bottom: 66px;
 }
 
 .network-notice {
@@ -2217,8 +2243,7 @@ p {
   gap: 4px;
   border-top: 1px solid var(--line);
   background: var(--card);
-  padding: 6px env(safe-area-inset-right) max(env(safe-area-inset-bottom), 6px)
-    env(safe-area-inset-left);
+  padding: 6px 0;
 }
 
 .tabbar-brand {

@@ -276,11 +276,19 @@ test("reading an open chat refreshes the list and the badge", () => {
   assert.doesNotMatch(updaters, /setReadTick/);
 });
 
+test("a conversation page hides the mobile tab bar until the list returns", () => {
+  // §1.1 (2026-12-13): mobile chat pages fill the screen; Chats/New/Settings
+  // roots and their subpages — including the requests page — keep the bar.
+  assert.match(appTabs, /const chatOpen = activePage\(tabs\)\?\.kind === "chat"/);
+  assert.match(appTabs, /\{!desktop && !chatOpen \? tabbar : null\}/);
+  assert.match(appTabs, /\{desktop \? tabbar : null\}/);
+});
+
 test("desktop renders the sidebar before the content in DOM order", () => {
   assert.match(appTabs, /DESKTOP_TABS_QUERY = "\(min-width: 900px\)"/);
   assert.match(appTabs, /matchMedia\(DESKTOP_TABS_QUERY\)/);
   assert.match(appTabs, /\{desktop \? tabbar : null\}/);
-  assert.match(appTabs, /\{!desktop \? tabbar : null\}/);
+  assert.match(appTabs, /\{!desktop && !chatOpen \? tabbar : null\}/);
   // The address sits at the bottom of the sidebar (§1.2).
   assert.match(appTabs, /tabbar-address mono/);
   assert.match(appTabs, /displayAddress\(address\)/);

@@ -20,6 +20,7 @@ import { syncCursor } from "./syncState.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
+import { useVisualViewportLayout } from "./viewport.ts";
 import "./styles.css";
 
 type Boot = "loading" | "ready" | "failed";
@@ -84,6 +85,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       : "en");
   const resolvedLocale = resolveLocale(osLocale);
   const t = useMemo(() => STRINGS[resolvedLocale], [resolvedLocale]);
+  // The shell is fixed to the visual viewport so the keyboard cannot push the
+  // tab bar off-screen or leave a gap under it.
+  useVisualViewportLayout();
 
   useEffect(() => {
     if (typeof document !== "undefined") {

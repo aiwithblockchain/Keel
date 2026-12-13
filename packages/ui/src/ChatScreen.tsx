@@ -25,6 +25,7 @@ import {
 } from "./chatScroll.ts";
 import {
   MAX_MESSAGE_TEXT_BYTES,
+  composerEnterAction,
   composerTextState,
   textByteLength,
 } from "./chatText.ts";
@@ -144,6 +145,8 @@ export function ChatScreen({
   onReadRef.current = onRead;
   const ticket = useRef<{ text: string; id: string } | null>(null);
   const draftRef = useRef<HTMLTextAreaElement | null>(null);
+  /** Active IME composition; WKWebView's isComposing flag alone is unreliable. */
+  const composingRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
@@ -1744,13 +1747,28 @@ export function ChatScreen({
             }
             disabled={locked || sending}
             onChange={(event) => setDraft(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              // A compositionend lost to focus changes must not strand the flag.
+              composingRef.current = false;
+            }}
             onKeyDown={(event) => {
-              if (event.key !== "Enter") {
-                return;
-              }
-              // Shift+Enter inserts a newline; IME composition (pinyin
-              // candidates) must not send on Enter either.
-              if (event.shiftKey || event.nativeEvent.isComposing) {
+              const action = composerEnterAction(
+                {
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  keyCode: event.keyCode,
+                  isComposing: event.nativeEvent.isComposing,
+                },
+                composingRef.current,
+              );
+              if (action !== "send") {
+                // Shift+Enter and IME composition keep the browser's newline.
                 return;
               }
               event.preventDefault();

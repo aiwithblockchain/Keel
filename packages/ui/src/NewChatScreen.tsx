@@ -5,6 +5,7 @@ import type { CommandError, Relation } from "@keel/contracts";
 import { newClientId } from "./chats.ts";
 import {
   MAX_FIRST_REQUEST_TEXT_BYTES,
+  composerEnterAction,
   composerTextState,
   textByteLength,
 } from "./chatText.ts";
@@ -60,6 +61,8 @@ export function NewChatScreen({
   const ticket = useRef<{ address: string; text: string; id: string } | null>(
     null,
   );
+  /** Active IME composition; WKWebView's isComposing flag alone is unreliable. */
+  const composingRef = useRef(false);
 
   const canPaste = typeof platform.readClipboardText === "function";
   // The first message to a stranger is a request: the server caps its
@@ -240,8 +243,27 @@ export function NewChatScreen({
             value={text}
             placeholder={t.newChat.messagePlaceholder}
             onChange={(event) => setText(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              // A compositionend lost to focus changes must not strand the flag.
+              composingRef.current = false;
+            }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              const action = composerEnterAction(
+                {
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  keyCode: event.keyCode,
+                  isComposing: event.nativeEvent.isComposing,
+                },
+                composingRef.current,
+              );
+              if (action === "send") {
                 void start();
               }
             }}

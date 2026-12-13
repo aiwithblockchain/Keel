@@ -7,14 +7,20 @@ import {
   MAX_FIRST_REQUEST_TEXT_BYTES,
   MAX_MESSAGE_TEXT_BYTES,
   TEXT_NEAR_LIMIT_RATIO,
+  composerEnterAction,
   composerTextState,
   firstRequestCiphertextBytes,
   textByteLength,
+  type ComposerKeyEvent,
 } from "../src/chatText.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 const chatScreen = readFileSync(
   new URL("../src/ChatScreen.tsx", import.meta.url),
+  "utf8",
+);
+const newChatScreen = readFileSync(
+  new URL("../src/NewChatScreen.tsx", import.meta.url),
   "utf8",
 );
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
@@ -91,14 +97,150 @@ test("the composer is a one-row textarea that grows to a cap", () => {
   assert.match(rule![0], /overflow-x: hidden/);
 });
 
-test("Enter sends, Shift+Enter and IME composition keep the newline", () => {
+function keyEvent(overrides: Partial<ComposerKeyEvent>): ComposerKeyEvent {
+  return { key: "Enter", shiftKey: false, ...overrides };
+}
+
+// 0) Any other key leaves the composer untouched.
+test("non-Enter keys return ignore", () => {
+  for (const key of ["a", "Backspace", "Escape", "Tab", " "]) {
+    assert.equal(composerEnterAction(keyEvent({ key }), false), "ignore");
+  }
+});
+
+// 1) Plain Enter sends. The draft is cleared inside `send()` before the
+// command runs, so the send button and the keyboard share one path. The real
+// software keyboard is verified by kavin on the simulator.
+test("Enter sends and the shared send path clears the draft", () => {
+  assert.equal(composerEnterAction(keyEvent({}), false), "send");
+  assert.match(chatScreen, /if \(action !== "send"\) \{/);
+  assert.match(chatScreen, /event\.preventDefault\(\);\s*void send\(\);/);
   assert.match(
     chatScreen,
-    /if \(event\.shiftKey \|\| event\.nativeEvent\.isComposing\) \{/,
+    /const text = draft;[\s\S]*?setDraft\(""\);/,
+    "the draft is cleared by send(), not by the key handler",
   );
+});
+
+// 2) IME composition: Enter commits the candidate instead of sending, and the
+// next Enter after compositionend sends. Real IMEs: kavin on the simulator.
+test("an active IME composition never sends; the next Enter sends", () => {
+  // Only the tracked composition gates; the key code and isComposing fields
+  // vary between platforms and are recorded, never compared.
+  assert.equal(
+    composerEnterAction(keyEvent({ keyCode: 229, isComposing: true }), true),
+    "ignore",
+  );
+  assert.equal(
+    composerEnterAction(keyEvent({ keyCode: 13, isComposing: true }), true),
+    "ignore",
+  );
+  // compositionend already fired: this Enter is a new keypress, not the
+  // candidate commit.
+  assert.equal(
+    composerEnterAction(keyEvent({ keyCode: 13, isComposing: false }), false),
+    "send",
+  );
+});
+
+test("the iOS software Return sends with keyCode 229 and no composition", () => {
+  // kavin 2026-12-13: on iOS the on-screen Return arrives with keyCode 229
+  // and isComposing=false even when no IME is composing. 229 is not an IME
+  // marker there and must never gate the send.
+  assert.equal(
+    composerEnterAction(keyEvent({ keyCode: 229, isComposing: false }), false),
+    "send",
+  );
+});
+
+test("Android Gboard's plain Enter keeps sending", () => {
+  // Gboard has been verified with the old predicate; the new one must not
+  // regress it. The key code is not part of the decision.
+  for (const keyCode of [13, 0, undefined]) {
+    assert.equal(composerEnterAction(keyEvent({ keyCode }), false), "send");
+  }
+});
+
+// 3) A composition ended by blur/page switch must not strand the composer.
+test("a lost compositionend cannot strand Enter", () => {
+  // onCompositionEnd can be lost to a focus change or an aborted IME session.
+  // The onBlur reset must let the next Enter send again even though WebKit
+  // still reports isComposing=true on the key event.
+  let composing = true;
+  composing = false; // onBlur
+  assert.equal(
+    composerEnterAction(keyEvent({ keyCode: 13, isComposing: true }), composing),
+    "send",
+  );
+});
+
+// 4) Pasting multiline text inserts it: paste produces an input event, not a
+// keydown Enter, and neither composer calls send from a paste handler.
+test("pasted text with line breaks is inserted, never sent", () => {
+  assert.doesNotMatch(chatScreen, /onPaste=/);
+  assert.doesNotMatch(newChatScreen, /onPaste=/);
+});
+
+// 5) Desktop hardware keyboard: Enter sends, Shift+Enter is a newline. Both
+// fields reach the shared decision unchanged.
+test("the desktop keyboard mapping is passed through to the decision", () => {
+  assert.equal(composerEnterAction(keyEvent({ shiftKey: false }), false), "send");
+  assert.equal(composerEnterAction(keyEvent({ shiftKey: true }), false), "newline");
+  assert.match(chatScreen, /shiftKey: event\.shiftKey/);
+  assert.match(chatScreen, /keyCode: event\.keyCode/);
+});
+
+test("the WKWebView software Return still sends despite isComposing", () => {
+  // WebKit sets isComposing=true for the iOS software keyboard's Return with
+  // no composition running (WebKit bug 165004 class). No compositionstart
+  // fired, so this is the send key.
+  assert.equal(
+    composerEnterAction(
+      keyEvent({ keyCode: 13, isComposing: true }),
+      false,
+    ),
+    "send",
+  );
+});
+
+test("ChatScreen wires the composer through the shared decision", () => {
+  assert.match(chatScreen, /composerEnterAction\(/);
+  assert.match(chatScreen, /onCompositionStart=\{/);
+  assert.match(chatScreen, /onCompositionEnd=\{/);
+  assert.match(
+    chatScreen,
+    /onBlur=\{[\s\S]*?composingRef\.current = false;/,
+    "a lost compositionend must not strand the composer",
+  );
+  assert.match(chatScreen, /if \(action !== "send"\) \{/);
   assert.match(chatScreen, /event\.preventDefault\(\);\s*void send\(\);/);
-  // Still no send while composing, and only Enter is handled.
-  assert.match(chatScreen, /if \(event\.key !== "Enter"\) \{/);
+});
+
+// 6) NewChat's first-message input uses the same decision; Enter submits.
+// The real software keyboard is verified by kavin on the simulator.
+test("the new-chat composer shares the same decision and reset path", () => {
+  assert.match(newChatScreen, /composerEnterAction\(/);
+  assert.match(newChatScreen, /shiftKey: event\.shiftKey/);
+  assert.match(newChatScreen, /keyCode: event\.keyCode/);
+  assert.match(newChatScreen, /onCompositionStart=\{/);
+  assert.match(newChatScreen, /onCompositionEnd=\{/);
+  assert.match(
+    newChatScreen,
+    /onBlur=\{[\s\S]*?composingRef\.current = false;/,
+  );
+  assert.match(newChatScreen, /if \(action === "send"\) \{\s*void start\(\);/);
+  assert.doesNotMatch(
+    newChatScreen,
+    /event\.key === "Enter" && !event\.nativeEvent\.isComposing/,
+    "the old isComposing guard is what ate the software Return",
+  );
+});
+
+// 7) The send button keeps its own path and never consults the key decision.
+test("the send button bypasses the Enter decision", () => {
+  assert.match(chatScreen, /aria-label=\{t\.chat\.send\}/);
+  assert.match(chatScreen, /onClick=\{\(\) => void send\(\)\}/);
+  assert.doesNotMatch(chatScreen, /onClick=\{[^}]*composerEnterAction/);
 });
 
 test("over the limit the send button is disabled and a hint shows", () => {

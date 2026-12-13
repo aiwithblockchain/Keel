@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  activePage,
   createBackRouter,
   initialTabsState,
   popPage,
@@ -16,6 +17,20 @@ const chatPage = {
   address: "kl1peer",
   relation: "accepted" as const,
 };
+
+test("the active page is the top of the active tab's stack", () => {
+  const root = initialTabsState();
+  assert.equal(activePage(root), null);
+
+  const chat = pushPage(root, "chats", chatPage);
+  assert.equal(activePage(chat)?.kind, "chat");
+
+  const requests = pushPage(chat, "chats", { kind: "requests" });
+  assert.equal(activePage(requests)?.kind, "requests");
+  // Another tab's stack never wins.
+  const onNew = selectTab(requests, "new");
+  assert.equal(activePage(onNew), null);
+});
 
 test("closing the last Chats page onto the root is a list-refresh transition", () => {
   const root = initialTabsState();

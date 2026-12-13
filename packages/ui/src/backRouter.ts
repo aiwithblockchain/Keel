@@ -106,6 +106,11 @@ export function topPage(state: TabsState, tab: TabId): TabPage | null {
   return stack.length > 0 ? stack[stack.length - 1] : null;
 }
 
+/** The active tab's top page; null at a tab root. */
+export function activePage(state: TabsState): TabPage | null {
+  return topPage(state, state.active);
+}
+
 /** Tab roots are the only place the system back key may leave the app. */
 export function atTabRoot(state: TabsState): boolean {
   return state.stacks[state.active].length === 0;

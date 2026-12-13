@@ -4,6 +4,7 @@ import type { PlatformAdapter, VaultStatus } from "@keel/contracts";
 
 import {
   TAB_IDS,
+  activePage,
   atTabRoot,
   initialTabsState,
   popPage,
@@ -119,6 +120,10 @@ export function AppTabs({
   // Settings on re-tap); the stacks themselves live in `tabs`.
   const [newKey, setNewKey] = useState(0);
   const [settingsKey, setSettingsKey] = useState(0);
+
+  // §1.1: a conversation page fills the screen; the mobile tab bar returns
+  // with the list. Requests and every other page keep it.
+  const chatOpen = activePage(tabs)?.kind === "chat";
 
   const tabsRef = useRef(tabs);
   useEffect(() => {
@@ -455,7 +460,7 @@ export function AppTabs({
           </div>
         ))}
       </div>
-      {!desktop ? tabbar : null}
+      {!desktop && !chatOpen ? tabbar : null}
 
       {exitHint ? (
         <div className="tab-exit-hint" role="status" aria-live="assertive">

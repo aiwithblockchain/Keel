@@ -62,3 +62,50 @@ export const MAX_FIRST_REQUEST_TEXT_BYTES = (() => {
   }
   return bytes;
 })();
+
+export type ComposerEnterAction = "ignore" | "send" | "newline";
+
+/** The keydown fields the composer needs; plain data so it can be unit tested. */
+export interface ComposerKeyEvent {
+  key: string;
+  shiftKey: boolean;
+  /**
+   * Recorded so tests can express platform behaviour; **it does not gate the
+   * send**. iOS reports keyCode 229 for a normal software-keyboard Return
+   * (kavin, 2026-12-13), so 229 is not an IME marker there.
+   */
+  keyCode?: number;
+  /**
+   * Recorded so tests can express platform behaviour; **it does not gate the
+   * send**. WKWebView sets it on the software keyboard's Return with no
+   * composition running (WebKit bug 165004 class).
+   */
+  isComposing?: boolean;
+}
+
+/**
+ * Decides what the composer does with one keydown.
+ *
+ * Only the composition tracked from compositionstart/compositionend gates the
+ * send. Neither `isComposing` nor keyCode 229 can be trusted on iOS: the
+ * software keyboard's Return arrives with keyCode 229 and/or isComposing=true
+ * even when no IME is composing (kavin, 2026-12-13), which is exactly what
+ * made the old check eat the send.
+ *
+ * Shift+Enter stays a newline for desktop hardware keyboards.
+ */
+export function composerEnterAction(
+  event: ComposerKeyEvent,
+  composing: boolean,
+): ComposerEnterAction {
+  if (event.key !== "Enter") {
+    return "ignore";
+  }
+  if (event.shiftKey) {
+    return "newline";
+  }
+  if (composing) {
+    return "ignore";
+  }
+  return "send";
+}
