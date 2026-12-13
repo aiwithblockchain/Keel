@@ -202,6 +202,8 @@ export interface Strings {
     mediaEncrypting: string;
     mediaUploadedWaiting: string;
     mediaUploading: string;
+    outboxQueued: string;
+    outboxSyncing: string;
     mediaDownloading: string;
     mediaDecrypting: string;
     mediaWriting: string;
@@ -696,6 +698,8 @@ const en: Strings = {
     mediaEncrypting: "Encrypting…",
     mediaUploadedWaiting: "Uploaded, waiting for confirmation",
     mediaUploading: "Uploading…",
+    outboxQueued: "Queued",
+    outboxSyncing: "Syncing…",
     mediaDownloading: "Downloading…",
     mediaDecrypting: "Decrypting…",
     mediaWriting: "Writing…",
@@ -1197,6 +1201,8 @@ const zhHans: Strings = {
     mediaEncrypting: "加密中…",
     mediaUploadedWaiting: "已上传，等待确认",
     mediaUploading: "上传中…",
+    outboxQueued: "排队中",
+    outboxSyncing: "同步中…",
     mediaDownloading: "下载中…",
     mediaDecrypting: "解密中…",
     mediaWriting: "写入中…",

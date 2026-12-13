@@ -1,0 +1,99 @@
+import { formatMessageTime } from "./chats.ts";
+import type { Strings } from "./i18n.ts";
+import { formatVoiceDuration } from "./media.ts";
+import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
+import type { OutboxItem } from "./sendQueue.ts";
+
+export { visibleOutboxItems };
+
+/**
+ * Optimistic bubble for an outbound queued message. Purely presentational:
+ * the queue owns state, this component renders text/image/voice with the
+ * shared message and media bubble classes and exposes Retry / image preview.
+ * The bubble stays until its persisted row is on screen (accepted copy reads
+ * "waiting for confirmation", never "sent").
+ */
+export function OutboxBubble({
+  item,
+  t,
+  locale,
+  urlFor,
+  onRetry,
+  onOpenImage,
+}: {
+  item: OutboxItem;
+  t: Strings;
+  locale: string;
+  /** Map a local draft path to a URL this runtime can render. */
+  urlFor?: (path: string) => string;
+  onRetry?: (itemId: string) => void;
+  onOpenImage?: (item: OutboxItem) => void;
+}) {
+  const model = outboxBubbleModel(item, t.chat);
+  const imageSource =
+    item.kind === "image" ? (item.previewPath ?? item.source?.path ?? null) : null;
+  const imageUrl = imageSource
+    ? (urlFor ? urlFor(imageSource) : imageSource)
+    : null;
+  const width = item.source?.width ?? 0;
+  const height = item.source?.height ?? 0;
+  return (
+    <div
+      className={`msg me outbox-bubble outbox-${item.kind}`}
+      data-outbox-state={item.state}
+    >
+      {item.kind === "text" ? (
+        <div className="body">{item.text ?? ""}</div>
+      ) : item.kind === "image" ? (
+        <div className="msg-media">
+          {imageUrl ? (
+            <img
+              className="media-bubble-image"
+              src={imageUrl}
+              alt={t.chat.photo}
+              style={{
+                aspectRatio:
+                  width > 0 && height > 0 ? `${width} / ${height}` : undefined,
+                // Same natural-size cap as the sent bubble: small shots keep
+                // their own width, large ones stop at 68vw / 260px.
+                width:
+                  width > 0 ? `min(${width}px, 68vw, 260px)` : undefined,
+              }}
+              onClick={() => {
+                onOpenImage?.(item);
+              }}
+            />
+          ) : (
+            <div className="msg-media-skeleton" aria-busy="true" />
+          )}
+        </div>
+      ) : (
+        <div className="msg-voice">
+          <span className="msg-voice-play" aria-hidden="true">
+            ▶
+          </span>
+          <span className="msg-voice-time mono">
+            {formatVoiceDuration(item.source?.durationMs ?? 0)}
+          </span>
+        </div>
+      )}
+      <div className="foot">
+        <span>{formatMessageTime(item.createdAt, locale)}</span>
+        <span className={`msg-status${model.failed ? " failed" : ""}`}>
+          {model.label}
+        </span>
+      </div>
+      {model.retryable && onRetry ? (
+        <button
+          className="ghost msg-retry"
+          type="button"
+          onClick={() => {
+            onRetry(item.id);
+          }}
+        >
+          {t.retry}
+        </button>
+      ) : null}
+    </div>
+  );
+}

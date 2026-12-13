@@ -1,0 +1,110 @@
+import type { Message } from "@keel/contracts";
+
+import type { OutboxItem } from "./sendQueue.ts";
+
+/** The status copy an outbox bubble needs; `Strings["chat"]` satisfies it. */
+export interface OutboxCopy {
+  outboxQueued: string;
+  outboxSyncing: string;
+  sending: string;
+  mediaEncrypting: string;
+  mediaUploading: string;
+  mediaUploadedWaiting: string;
+  sendFailed: string;
+  mediaSendFailed: string;
+  voiceSendFailed: string;
+  expired: string;
+}
+
+export interface OutboxBubbleModel {
+  /** Status line under the bubble; empty only for a canceled item. */
+  label: string;
+  /** Render the status line with the failure color. */
+  failed: boolean;
+  /** Show the Retry affordance (failed/expired, never canceled). */
+  retryable: boolean;
+}
+
+/**
+ * Status copy for one outbox item. The waiting line is the single "queued"
+ * string for every kind (media slots full or an earlier image still sending).
+ * Text and media share the send/failure wording rules fixed in the design.
+ */
+export function outboxBubbleModel(
+  item: OutboxItem,
+  copy: OutboxCopy,
+): OutboxBubbleModel {
+  switch (item.state) {
+    case "waiting":
+      return { label: copy.outboxQueued, failed: false, retryable: false };
+    case "sending":
+      return { label: copy.sending, failed: false, retryable: false };
+    case "encrypting":
+      return { label: copy.mediaEncrypting, failed: false, retryable: false };
+    case "uploading":
+      return { label: copy.mediaUploading, failed: false, retryable: false };
+    case "sent":
+      // Accepted, still waiting for its row to land on screen.
+      return {
+        label:
+          item.kind === "text"
+            ? copy.outboxSyncing
+            : copy.mediaUploadedWaiting,
+        failed: false,
+        retryable: false,
+      };
+    case "failed":
+      return {
+        label:
+          item.kind === "text"
+            ? copy.sendFailed
+            : item.kind === "image"
+              ? copy.mediaSendFailed
+              : copy.voiceSendFailed,
+        failed: true,
+        retryable: true,
+      };
+    case "expired":
+      return { label: copy.expired, failed: true, retryable: true };
+    case "canceled":
+      return { label: "", failed: false, retryable: false };
+  }
+}
+
+/**
+ * Items still worth showing under the thread: everything the queue holds for
+ * this conversation except canceled entries and entries whose persisted row is
+ * already on screen. A row claims an item by message id, backfilled row id, or
+ * the cached media object id (row arrived before the send response). Rows from
+ * another conversation never hide an item.
+ */
+export function visibleOutboxItems(
+  items: readonly OutboxItem[],
+  messages: readonly Message[],
+): readonly OutboxItem[] {
+  return items.filter((item) => {
+    if (item.state === "canceled") {
+      return false;
+    }
+    for (const row of messages) {
+      if (row.address !== item.to) {
+        continue;
+      }
+      if (item.messageId && row.id === item.messageId) {
+        return false;
+      }
+      if (item.rowId && row.id === item.rowId) {
+        return false;
+      }
+      if (
+        item.mediaId &&
+        (row.attachments ?? []).some(
+          (attachment) => attachment.mediaId === item.mediaId,
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+}

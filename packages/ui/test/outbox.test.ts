@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import type { Message } from "@keel/contracts";
+
+import { STRINGS } from "../src/i18n.ts";
+import {
+  outboxBubbleModel,
+  visibleOutboxItems,
+} from "../src/outbox.ts";
+import type { OutboxItem } from "../src/sendQueue.ts";
+
+const bubbleSource = readFileSync(
+  new URL("../src/OutboxBubble.tsx", import.meta.url),
+  "utf8",
+);
+const styles = readFileSync(
+  new URL("../src/styles.css", import.meta.url),
+  "utf8",
+);
+
+function outboxItem(
+  overrides: Partial<OutboxItem> & Pick<OutboxItem, "to" | "kind">,
+): OutboxItem {
+  return {
+    id: "q-1",
+    clientId: "client-1",
+    attachmentId: null,
+    uploadId: null,
+    messageId: null,
+    rowId: null,
+    mediaId: null,
+    source: null,
+    previewPath: null,
+    createdAt: 1_000,
+    sentAt: null,
+    state: "waiting",
+    stage: null,
+    progress: null,
+    errorCode: null,
+    taskId: null,
+    attempts: 0,
+    seq: 1,
+    ...overrides,
+  };
+}
+
+function messageRow(
+  overrides: Partial<Message> & Pick<Message, "id" | "address">,
+): Message {
+  return {
+    direction: "out",
+    status: "sent",
+    sentAt: 1_000,
+    ...overrides,
+  };
+}
+
+const kinds = ["text", "image", "voice"] as const;
+
+test("visibleOutboxItems keeps unclaimed items and drops claimed ones", () => {
+  const pending = outboxItem({ to: "kl1a", kind: "text" });
+  const accepted = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    id: "q-2",
+    clientId: "client-2",
+    messageId: "m-2",
+    state: "sent",
+  });
+  const boundFailure = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    id: "q-3",
+    clientId: "client-3",
+    rowId: "m-3",
+    state: "failed",
+    errorCode: "SEND_FAILED",
+  });
+  const messages = [
+    messageRow({ id: "m-2", address: "kl1a" }),
+    messageRow({ id: "m-3", address: "kl1a", status: "failed" }),
+  ];
+  const visible = visibleOutboxItems([pending, accepted, boundFailure], messages);
+  assert.deepEqual(
+    visible.map((item) => item.id),
+    [pending.id],
+  );
+});
+
+test("a row that arrived before the response claims the item by mediaId", () => {
+  const image = outboxItem({
+    to: "kl1a",
+    kind: "image",
+    mediaId: "media-7",
+    state: "sent",
+  });
+  const messages = [
+    messageRow({
+      id: "row-7",
+      address: "kl1a",
+      kind: "media",
+      attachments: [
+        {
+          attachmentId: "attachment-7",
+          kind: "image",
+          mime: "image/jpeg",
+          plaintextSize: 10,
+          mediaId: "media-7",
+        },
+      ],
+    }),
+  ];
+  assert.equal(visibleOutboxItems([image], messages).length, 0);
+});
+
+test("rows from another conversation never hide an item", () => {
+  const text = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    messageId: "m-9",
+    state: "sent",
+  });
+  const messages = [messageRow({ id: "m-9", address: "kl1b" })];
+  assert.equal(visibleOutboxItems([text], messages).length, 1);
+});
+
+test("canceled items are never rendered", () => {
+  const canceled = outboxItem({ to: "kl1a", kind: "image", state: "canceled" });
+  assert.equal(visibleOutboxItems([canceled], []).length, 0);
+});
+
+test("waiting shows the queued copy for every kind", () => {
+  for (const kind of kinds) {
+    const model = outboxBubbleModel(
+      outboxItem({ to: "kl1a", kind, state: "waiting" }),
+      STRINGS.en.chat,
+    );
+    assert.equal(model.label, STRINGS.en.chat.outboxQueued);
+    assert.equal(model.failed, false);
+    assert.equal(model.retryable, false);
+  }
+});
+
+test("media stages use the encryption and upload copy", () => {
+  const encrypting = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "image", state: "encrypting" }),
+    STRINGS.en.chat,
+  );
+  assert.equal(encrypting.label, STRINGS.en.chat.mediaEncrypting);
+  const uploading = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "voice", state: "uploading" }),
+    STRINGS.en.chat,
+  );
+  assert.equal(uploading.label, STRINGS.en.chat.mediaUploading);
+});
+
+test("accepted items wait for their row without claiming success", () => {
+  const text = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "text", state: "sent" }),
+    STRINGS.en.chat,
+  );
+  assert.equal(text.label, STRINGS.en.chat.outboxSyncing);
+  for (const kind of ["image", "voice"] as const) {
+    const media = outboxBubbleModel(
+      outboxItem({ to: "kl1a", kind, state: "sent" }),
+      STRINGS.en.chat,
+    );
+    assert.equal(media.label, STRINGS.en.chat.mediaUploadedWaiting);
+  }
+});
+
+test("failures use per-kind copy and offer Retry", () => {
+  const expected = {
+    text: STRINGS.en.chat.sendFailed,
+    image: STRINGS.en.chat.mediaSendFailed,
+    voice: STRINGS.en.chat.voiceSendFailed,
+  };
+  for (const kind of kinds) {
+    const model = outboxBubbleModel(
+      outboxItem({ to: "kl1a", kind, state: "failed" }),
+      STRINGS.en.chat,
+    );
+    assert.equal(model.label, expected[kind]);
+    assert.equal(model.failed, true);
+    assert.equal(model.retryable, true);
+  }
+  const expired = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "text", state: "expired" }),
+    STRINGS.en.chat,
+  );
+  assert.equal(expired.label, STRINGS.en.chat.expired);
+  assert.equal(expired.failed, true);
+  assert.equal(expired.retryable, true);
+});
+
+test("the Chinese copy follows the same states", () => {
+  const zh = STRINGS["zh-Hans"].chat;
+  const queued = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "image", state: "waiting" }),
+    zh,
+  );
+  assert.equal(queued.label, "排队中");
+  const syncing = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "text", state: "sent" }),
+    zh,
+  );
+  assert.equal(syncing.label, "同步中…");
+  const failed = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "voice", state: "failed" }),
+    zh,
+  );
+  assert.equal(failed.label, "语音发送失败，请重试。");
+});
+
+test("OutboxBubble renders each kind through the shared bubble classes", () => {
+  assert.match(
+    bubbleSource,
+    /msg me outbox-bubble outbox-\$\{item\.kind\}/,
+  );
+  assert.match(bubbleSource, /<div className="body">\{item\.text \?\? ""\}<\/div>/);
+  assert.match(bubbleSource, /className="msg-media"/);
+  assert.match(bubbleSource, /className="media-bubble-image"/);
+  assert.match(bubbleSource, /className="msg-voice"/);
+  assert.match(bubbleSource, /formatVoiceDuration\(item\.source\?\.durationMs/);
+  // Natural-size cap identical to the committed bubble sites.
+  assert.match(bubbleSource, /min\(\$\{width\}px, 68vw, 260px\)/);
+  assert.match(bubbleSource, /outboxBubbleModel\(item, t\.chat\)/);
+});
+
+test("OutboxBubble wires status, retry and the image preview callback", () => {
+  assert.match(bubbleSource, /model\.failed \? " failed" : ""/);
+  assert.match(bubbleSource, /\{model\.label\}/);
+  assert.match(bubbleSource, /model\.retryable && onRetry/);
+  assert.match(bubbleSource, /onRetry\(item\.id\)/);
+  assert.match(bubbleSource, /onOpenImage\?\.\(item\)/);
+  assert.match(bubbleSource, /formatMessageTime\(item\.createdAt, locale\)/);
+});
+
+test("outbox styles reuse the media bubble sizes and add no new width rule", () => {
+  const rule = styles.match(/^\.outbox-bubble \{[^}]*\}/m);
+  assert.ok(rule, "the outbox-bubble rule exists");
+  const skeleton = styles.match(/^\.outbox-bubble \.msg-media-skeleton \{[^}]*\}/m);
+  assert.ok(skeleton, "the outbox skeleton rule exists");
+  assert.match(skeleton[0], /width: 220px/);
+  assert.match(skeleton[0], /max-width: min\(68vw, 260px\)/);
+  assert.doesNotMatch(styles, /^\.outbox-bubble \.msg-media \{/m);
+  assert.doesNotMatch(styles, /^\.outbox-bubble \.media-bubble-image \{[^}]*width:/m);
+});

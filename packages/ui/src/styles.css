@@ -2416,3 +2416,22 @@ html.keel-keyboard-open .composer {
     bottom: 24px;
   }
 }
+
+/* Outbound queue bubble (Q1): an optimistic bubble reusing the committed
+   message/media bubble sizing. These rules only cover the outbox extras. */
+.outbox-bubble {
+  gap: 4px;
+}
+
+.outbox-bubble .msg-status {
+  white-space: nowrap;
+}
+
+.outbox-bubble .msg-retry {
+  margin-top: 2px;
+}
+
+.outbox-bubble .msg-media-skeleton {
+  width: 220px;
+  max-width: min(68vw, 260px);
+}
