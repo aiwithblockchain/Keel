@@ -110,3 +110,15 @@ export function topPage(state: TabsState, tab: TabId): TabPage | null {
 export function atTabRoot(state: TabsState): boolean {
   return state.stacks[state.active].length === 0;
 }
+
+/**
+ * True when an update leaves the Chats tab at its root after a page was open.
+ * The list stays mounted under the chat page, so returning to the root must
+ * make it reread even when the mark-read notification never ran.
+ */
+export function returnedToChatsRoot(
+  previous: TabsState,
+  next: TabsState,
+): boolean {
+  return previous.stacks.chats.length > 0 && next.stacks.chats.length === 0;
+}

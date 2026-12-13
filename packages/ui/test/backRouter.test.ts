@@ -1,7 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createBackRouter } from "../src/backRouter.ts";
+import {
+  createBackRouter,
+  initialTabsState,
+  popPage,
+  pushPage,
+  resetStack,
+  returnedToChatsRoot,
+  selectTab,
+} from "../src/backRouter.ts";
+
+const chatPage = {
+  kind: "chat" as const,
+  address: "kl1peer",
+  relation: "accepted" as const,
+};
+
+test("closing the last Chats page onto the root is a list-refresh transition", () => {
+  const root = initialTabsState();
+  const one = pushPage(root, "chats", chatPage);
+  const two = pushPage(one, "chats", { kind: "requests" });
+
+  // Back, root reset and a re-tap of the active tab all return to the list.
+  assert.equal(returnedToChatsRoot(one, popPage(one, "chats")), true);
+  assert.equal(returnedToChatsRoot(one, resetStack(one, "chats")), true);
+  assert.equal(returnedToChatsRoot(one, selectTab(one, "chats")), true);
+
+  // Opening a page, staying inside the stack, or an unchanged root is not.
+  assert.equal(returnedToChatsRoot(root, one), false);
+  assert.equal(returnedToChatsRoot(root, root), false);
+  assert.equal(returnedToChatsRoot(two, popPage(two, "chats")), false);
+  assert.equal(returnedToChatsRoot(two, popPage(popPage(two, "chats"), "chats")), true);
+
+  // Only the Chats stack drives this transition.
+  const otherTab = pushPage(root, "new", chatPage);
+  assert.equal(returnedToChatsRoot(otherTab, resetStack(otherTab, "new")), false);
+});
 
 test("the most recently mounted handler sees the press first", () => {
   const fallbackCalls: boolean[] = [];

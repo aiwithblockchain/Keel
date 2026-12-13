@@ -255,6 +255,25 @@ test("reading an open chat refreshes the list and the badge", () => {
     /lastRead\.current = readTick;\s*if \(signedIn\.current\) \{\s*void refreshList\(\);/,
   );
   assert.match(chats, /onCountsChange\?\.\(totalUnread\(conversations, requestCount\)\)/);
+
+  // Returning to the list (back, the active tab re-tap, a root reset) bumps
+  // the same tick, so a missed mark-read notification cannot strand the count.
+  assert.match(
+    appTabs,
+    /import \{[\s\S]*?returnedToChatsRoot,[\s\S]*?\} from "\.\/backRouter\.ts"/,
+  );
+  assert.match(
+    appTabs,
+    /if \(returnedToChatsRoot\(previousTabs\.current, tabs\)\) \{\s*setReadTick\(\(tick\) => tick \+ 1\);\s*\}\s*previousTabs\.current = tabs;/,
+  );
+  // The navigation updates stay pure: the bump lives in the effect, never
+  // inside a setTabs callback.
+  const updaters = appTabs.slice(
+    appTabs.indexOf("function push("),
+    appTabs.indexOf("function onTabKeyDown("),
+  );
+  assert.ok(updaters.includes("function pop("));
+  assert.doesNotMatch(updaters, /setReadTick/);
 });
 
 test("desktop renders the sidebar before the content in DOM order", () => {

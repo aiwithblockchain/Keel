@@ -9,6 +9,7 @@ import {
   popPage,
   pushPage,
   resetStack,
+  returnedToChatsRoot,
   selectTab,
   type TabId,
   type TabPage,
@@ -122,6 +123,17 @@ export function AppTabs({
   const tabsRef = useRef(tabs);
   useEffect(() => {
     tabsRef.current = tabs;
+  }, [tabs]);
+
+  // Back on the Chats list after a chat or the requests page: the list stayed
+  // mounted underneath, so bump the read tick to reread counts now. This also
+  // covers a mark-read notification that never reached the list.
+  const previousTabs = useRef(tabs);
+  useEffect(() => {
+    if (returnedToChatsRoot(previousTabs.current, tabs)) {
+      setReadTick((tick) => tick + 1);
+    }
+    previousTabs.current = tabs;
   }, [tabs]);
 
   useEffect(() => {
