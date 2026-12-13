@@ -1326,7 +1326,7 @@ impl MessagingService {
             .map_err(CommandError::from)
     }
 
-    fn message_row(&self, id: &str) -> Result<Option<StoredMessage>, CommandError> {
+    pub(crate) fn message_row(&self, id: &str) -> Result<Option<StoredMessage>, CommandError> {
         self.stored_by("id", id)
     }
 

@@ -15,6 +15,7 @@ use keel_contracts::messaging::{
     RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse, SessionStatus,
     SyncPullRequest, SyncPullResponse,
 };
+use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
@@ -127,6 +128,14 @@ pub async fn conversation_mark_read(
     address: String,
 ) -> Result<ConversationMarkReadResponse, CommandError> {
     state.conversation_mark_read(address).await
+}
+
+#[tauri::command]
+pub async fn report_submit(
+    state: State<'_, CoreState>,
+    request: ReportSubmitRequest,
+) -> Result<ReportSubmitResponse, CommandError> {
+    state.report_submit(request).await
 }
 
 #[tauri::command]

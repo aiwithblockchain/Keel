@@ -32,6 +32,7 @@ use keel_contracts::messaging::{
     RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
+use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
@@ -263,12 +264,8 @@ fn cache_clear_response(
     scopes: Option<Vec<CacheCategory>>,
 ) -> Result<CacheClearResponse, CommandError> {
     let scopes = dedupe_scopes(scopes.unwrap_or_else(all_cache_categories));
-    let wants_view = scopes
-        .iter()
-        .any(|scope| *scope == CacheCategory::ViewCache);
-    let wants_orphans = scopes
-        .iter()
-        .any(|scope| *scope == CacheCategory::OrphanTemp);
+    let wants_view = scopes.contains(&CacheCategory::ViewCache);
+    let wants_orphans = scopes.contains(&CacheCategory::OrphanTemp);
     let (kernel_ok, kernel) = if wants_view {
         match cache_view_clear(db_path) {
             Ok(cleared) => (true, cleared),
@@ -1037,6 +1034,14 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || service.sync_pull(request))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    pub async fn report_submit(
+        &self,
+        request: ReportSubmitRequest,
+    ) -> Result<ReportSubmitResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.report_submit(request).await
     }
 
     pub async fn request_list(&self) -> Result<RequestListResponse, CommandError> {
@@ -4528,5 +4533,26 @@ mod tests {
         );
         assert_eq!(received_file_name("m_1", "audio/mp4"), "received-m_1.m4a");
         assert_eq!(received_file_name("x", "application/pdf"), "received-x.bin");
+    }
+
+    #[tokio::test]
+    async fn report_submit_reaches_the_kernel_network_gate() {
+        let dir = temp_dir("report-gate");
+        let state = CoreState::new(Ok(dir.clone()));
+        // The shell must forward the typed request to the kernel, whose
+        // fail-closed gate answers before any network work when connectivity
+        // is off (a fresh core never enabled it).
+        let error = state
+            .report_submit(keel_contracts::report::ReportSubmitRequest {
+                target: keel_contracts::report::ReportTarget::Peer {
+                    peer: "kl1not-a-real-address".to_string(),
+                },
+                category: keel_contracts::report::ReportCategory::Spam,
+                include_plaintext: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
