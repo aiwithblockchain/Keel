@@ -532,3 +532,16 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
   不要手改表。
 - 绑定与配置未变：D1、R2、DO、cron `*/5` 原样；无新增 secret/vars；
   `MEDIA_MEMBERSHIP_ENFORCED=false` 保持。
+
+## 10.10 健康探针 `/v1/health`（2026-12-13，仅 staging）
+
+- 用途：客户端网络授权引导的连通性探针（未登录可访问）。`GET`/`HEAD` 返回 200
+  `{"ok":true}`，`content-type: application/json`，`Cache-Control: no-store`；其他方法
+  405 + `Allow: GET, HEAD`。不读写 D1/R2/DO，不含版本、环境、用户信息。
+- 提交 `ac9982e`；staging 于 2026-12-13 14:00 CST 部署，版本
+  `1a726d4e-0521-4187-9777-3cd8c0cc2cd8`（回滚点 `37183724-3e50-4104-87ab-4a3e01e3e466`）。
+  验证：GET 200 + `{"ok":true}`、HEAD 200 空 body、POST 405 `Allow: GET, HEAD`。
+- 生产：暂不单独上线，随下一批服务端变更同版本部署。
+- **已接受风险**：该端点**不做限流**（有意设计：零 D1/R2 成本、固定小响应，D1 故障时
+  仍可用）。若后续在 Cloudflare 层加 WAF/机器人限速规则，须确认健康检查源不被误伤
+  （例如给探针路径放行或独立规则）。

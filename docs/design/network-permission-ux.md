@@ -192,7 +192,7 @@ type NetworkBannerState =
   - iOS `network.unreachable.iosPath`：「设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络」
   - Android `network.unreachable.androidPath`：「设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）」
 - 按钮（两平台一致，写死）：
-  - 主 `network.openSettings`「前往设置」→ `platform.openAppSettings("network")`
+  - 主 `network.openSettings`「前往设置」→ `platform.openAppSettings("network")`（`AppSettingsTarget` additive 新增 `network`；iOS 忽略 target 打开本 App 设置页；Android 非 notifications 的 target 打开 App 详情页，均无需新分支）
   - 次 `network.retry`「重试」→ 重新发一次真实请求（触发点②）
   - 弱 `network.later`「稍后」→ 关闭弹框
 - 触发点：仅 §4.1 / §4.5 / 用户点「重试」；聊天内发送失败不弹。
@@ -262,7 +262,7 @@ type NetworkBannerState =
   - `open_app_settings` 已存在，直接复用：
     - iOS `commands.rs:391` → `permissions::open_settings`（`UIApplication.openSettingsURLString`；`target` 被忽略，打开本应用设置页）。
     - Android `bridge.rs:352` / `commands.rs:96` → `ACTION_APPLICATION_DETAILS_SETTINGS`。
-    - UI 侧 `platform.openAppSettings(target)` 已在用（`SettingsScreen.tsx:447`、`ChatScreen.tsx:1330`）；传 `target: "network"`，壳端无需新分支。
+    - UI 侧 `platform.openAppSettings(target)` 已在用（`SettingsScreen.tsx:447`、`ChatScreen.tsx:1330`）；传 `target: "network"`（契约 additive 新增值），两端壳无需新分支。
 
 ### 7.1 边界用例
 

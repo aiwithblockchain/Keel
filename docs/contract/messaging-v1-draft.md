@@ -18,6 +18,7 @@
 
 | 方法 | 路径 | 鉴权 | 请求 | 成功响应 |
 |---|---|---|---|---|
+| GET / HEAD | `/v1/health` | 无（公开只读探针） | — | `200 {"ok":true}`，`cache-control: no-store`；`HEAD` 仅回头部；其他方法 `405` + `Allow`；不触 D1/R2，不含版本或环境信息。2026-12-13 staging 上线验证（提交 `ac9982e`，部署版本 `1a726d4e-0521-4187-9777-3cd8c0cc2cd8`），prod 随下批服务端变更 |
 | POST | `/v1/auth/challenge` | 无 | `{ pk }`（33B 压缩公钥） | `{ challengeId, challenge, iat, expiresAt, purpose:"login" }`；`iat` 为 Unix 秒整数，客户端原样签入 |
 | POST | `/v1/auth/verify` | 挑战签名 | `{ challengeId, sig }`（64B `r‖s`，低 S） | `{ address, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt, isNewAccount }` |
 | POST | `/v1/auth/refresh` | refresh | `{ refreshToken }` | 同 verify 的 token 字段（不含 `isNewAccount`） |
