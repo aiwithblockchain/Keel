@@ -20,6 +20,10 @@ import {
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
+import {
+  browserSessionStorage,
+  setExplicitlySignedOut,
+} from "./sessionAutoLogin.ts";
 import { SETTINGS_SECTIONS } from "./settingsSections.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
@@ -496,6 +500,9 @@ export function SettingsScreen({
         setLogoutError(t.settings.logoutFailed);
         return;
       }
+      // A deliberate logout must survive the next unlock/restart: the Chats
+      // bootstrap reads this before its automatic session_login.
+      setExplicitlySignedOut(browserSessionStorage(), true);
       setConfirmingLogout(false);
       onBack();
     } catch {

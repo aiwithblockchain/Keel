@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   CommandError,
@@ -17,6 +17,13 @@ import {
   unreadLabel,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import {
+  autoLoginIfNeeded,
+  browserSessionStorage,
+  explicitlySignedOut,
+  setExplicitlySignedOut,
+  singleFlight,
+} from "./sessionAutoLogin.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type Phase = "session" | "signedOut" | "loading" | "ready" | "empty" | "error";
@@ -56,6 +63,9 @@ export function ChatsScreen({
   const [errorCode, setErrorCode] = useState("");
   const [checking, setChecking] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const signInBusy = useRef(false);
+  const signInPending = useRef(false);
+  const bootstrapPending = useRef(false);
   const [signInError, setSignInError] = useState("");
 
   const mounted = useRef(true);
@@ -66,23 +76,40 @@ export function ChatsScreen({
     };
   }, []);
 
+  // Locking the vault unmounts this screen; backgrounding only hides it. Both
+  // must keep async login results out of React state until the app is visible.
+  const canApply = useCallback(
+    () =>
+      mounted.current &&
+      (typeof document === "undefined" || !document.hidden),
+    [mounted],
+  );
+
   const drain = useRef<Promise<void> | null>(null);
   const rerun = useRef(false);
   const signedIn = useRef(false);
   const gateOpened = useRef(false);
+  const storage = useMemo(() => browserSessionStorage(), []);
+  // Bootstrap and the manual Sign in card share one login in flight.
+  const loginOnce = useMemo(
+    () => singleFlight(() => core.sessionLogin()),
+    [core],
+  );
 
   // conversation_list fails closed on the network gate; make sure the gate is
   // open before the first read (the Home mount effect also does this; the
   // kernel is idempotent).
-  const openGate = useCallback(async () => {
+  const openGate = useCallback(async (): Promise<boolean> => {
     if (gateOpened.current || typeof core.networkEnable !== "function") {
-      return;
+      return true;
     }
     try {
       await core.networkEnable();
       gateOpened.current = true;
+      return true;
     } catch {
       // Leave it closed; the read below reports NETWORK and Retry reopens it.
+      return false;
     }
   }, [core]);
 
@@ -92,7 +119,7 @@ export function ChatsScreen({
     if (!signedIn.current) {
       return;
     }
-    if (mounted.current) {
+    if (mounted.current && !document.hidden) {
       setPhase((current) => (current === "ready" ? "ready" : "loading"));
     }
     try {
@@ -103,7 +130,7 @@ export function ChatsScreen({
         // clearing it.
         core.requestList().catch(() => null),
       ]);
-      if (!mounted.current || !signedIn.current) {
+      if (!mounted.current || document.hidden || !signedIn.current) {
         return;
       }
       setConversations(list.conversations);
@@ -116,7 +143,7 @@ export function ChatsScreen({
       // entry above the empty state (empty-with-requests).
       setPhase(list.conversations.length > 0 ? "ready" : "empty");
     } catch (failure) {
-      if (!mounted.current || !signedIn.current) {
+      if (!mounted.current || document.hidden || !signedIn.current) {
         return;
       }
       const code = (failure as CommandError | null)?.code;
@@ -153,29 +180,88 @@ export function ChatsScreen({
 
   const bootstrap = useCallback(async () => {
     try {
-      const status = await core.sessionStatus();
-      if (!mounted.current) {
+      // A hidden page runs no status/login work; becoming visible re-runs it.
+      if (document.hidden) {
+        bootstrapPending.current = true;
         return;
       }
-      if (!status.loggedIn) {
+      // Unlocking the vault is what makes the app usable; a missing login
+      // token is not a user decision. Only an explicit Log out keeps the Sign
+      // in card, and that choice survives restarts in local storage.
+      if (canApply()) {
+        setPhase("session");
+      }
+      // session_login requires the network gate; open it before asking for a
+      // session so a cold unlock cannot race KeelApp's own network_enable.
+      const gateOpen = await openGate();
+      if (!canApply()) {
+        bootstrapPending.current = true;
+        return;
+      }
+      if (!gateOpen) {
         signedIn.current = false;
         setPhase("signedOut");
         return;
       }
-      signedIn.current = true;
-      await refreshList();
+      const outcome = await autoLoginIfNeeded({
+        status: () => core.sessionStatus(),
+        explicitlySignedOut: explicitlySignedOut(storage),
+        login: loginOnce,
+      });
+      if (!canApply()) {
+        bootstrapPending.current = true;
+        return;
+      }
+      if (outcome === "signed-in") {
+        signedIn.current = true;
+        setExplicitlySignedOut(storage, false);
+        await refreshList();
+        return;
+      }
+      signedIn.current = false;
+      setPhase("signedOut");
     } catch (failure) {
-      if (!mounted.current) {
+      if (!canApply()) {
+        bootstrapPending.current = true;
         return;
       }
       setErrorCode((failure as CommandError | null)?.code ?? "INTERNAL");
       setPhase("error");
     }
-  }, [core, refreshList, mounted]);
+  }, [core, refreshList, canApply, openGate, storage, loginOnce]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // A login that finished while the page was hidden skipped state updates;
+  // becoming visible re-runs the same bootstrap (status first, so a completed
+  // login does not send another request) and re-enables the Sign in card.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden && mounted.current) {
+        if (signInPending.current || bootstrapPending.current) {
+          // A login/bootstrap that finished while hidden skipped its state
+          // updates. Run the bootstrap: status first, so a completed login
+          // is adopted (flag cleared, list read) without a second request.
+          signInPending.current = false;
+          bootstrapPending.current = false;
+          setSigningIn(false);
+          void bootstrap();
+          return;
+        }
+        if (signedIn.current) {
+          // A refresh that finished while hidden deliberately dropped its
+          // state update; re-read once on return.
+          void refreshList();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [bootstrap, mounted, refreshList]);
 
   // Everything that can change the list refreshes it; the in-flight dedupe
   // collapses a burst of events into at most one extra read.
@@ -256,27 +342,48 @@ export function ChatsScreen({
   }, [syncTick, refreshList]);
 
   async function signIn() {
-    if (signingIn) {
+    if (signInBusy.current) {
       return;
     }
+    signInBusy.current = true;
     setSigningIn(true);
     setSignInError("");
     try {
-      const status = await core.sessionLogin();
+      // session_login requires the network gate on both platforms; retry it
+      // here so a manual tap after a cold start cannot fail with NETWORK.
+      const gateOpen = await openGate();
+      if (!canApply()) {
+        return;
+      }
+      if (!gateOpen) {
+        setSignInError(t.chats.signInFailed);
+        return;
+      }
+      const status = await loginOnce();
+      if (!canApply()) {
+        return;
+      }
       if (!status.loggedIn) {
         setSignInError(t.chats.signInFailed);
         return;
       }
       signedIn.current = true;
+      setExplicitlySignedOut(storage, false);
       await refreshList();
     } catch (failure) {
+      if (!canApply()) {
+        return;
+      }
       const code = (failure as CommandError | null)?.code;
       setSignInError(
         code ? `${t.chats.signInFailed} (${code})` : t.chats.signInFailed,
       );
     } finally {
-      if (mounted.current) {
+      signInBusy.current = false;
+      if (canApply()) {
         setSigningIn(false);
+      } else {
+        signInPending.current = true;
       }
     }
   }
