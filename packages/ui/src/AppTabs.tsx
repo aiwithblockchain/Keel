@@ -65,6 +65,27 @@ function useDesktopTabs(): boolean {
  * offsets and history survive tab switches; inactive panels are hidden and
  * inactive tabs get a platform adapter that ignores the system back key.
  */
+/** Inline 24px tab glyphs; no icon dependency (§1.2 polish). */
+function TabIcon({ tab }: { tab: TabId }) {
+  return (
+    <svg viewBox="0 0 24 24" focusable="false">
+      {tab === "chats" ? (
+        <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L4 20l1-4.1a8.3 8.3 0 0 1-.9-3.8A8.4 8.4 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5z" />
+      ) : tab === "new" ? (
+        <>
+          <path d="M12 5v14" />
+          <path d="M5 12h14" />
+        </>
+      ) : (
+        <>
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export function AppTabs({
   core,
   t,
@@ -382,12 +403,15 @@ export function AppTabs({
           onClick={() => openTab(tab)}
           onKeyDown={onTabKeyDown}
         >
+          <span className="tab-icon" aria-hidden="true">
+            <TabIcon tab={tab} />
+            {tab === "chats" && chatsUnread > 0 ? (
+              <span className="badge signal tab-badge" aria-hidden="true">
+                {chatsUnread > 99 ? "99+" : String(chatsUnread)}
+              </span>
+            ) : null}
+          </span>
           <span className="tab-label">{label(tab)}</span>
-          {tab === "chats" && chatsUnread > 0 ? (
-            <span className="badge signal tab-badge" aria-hidden="true">
-              {chatsUnread > 99 ? "99+" : String(chatsUnread)}
-            </span>
-          ) : null}
         </button>
       ))}
       {address ? (

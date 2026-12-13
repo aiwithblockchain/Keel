@@ -186,6 +186,8 @@ export interface Strings {
     expiredRequestNotice: string;
     notDeliveredNotice: string;
     blockedPlaceholder: string;
+    textNearLimit: (limitKib: number) => string;
+    textTooLong: (limitKib: number) => string;
     sendFailed: string;
     sending: string;
     sent: string;
@@ -675,6 +677,10 @@ const en: Strings = {
     expiredRequestNotice: "Request expired. You can send again.",
     notDeliveredNotice: "Not delivered",
     blockedPlaceholder: "Sending unavailable",
+    textNearLimit: (limitKib) =>
+      `Approaching the ${limitKib} KiB text limit.`,
+    textTooLong: (limitKib) =>
+      `Message is over the ${limitKib} KiB limit. Shorten it to send.`,
     sendFailed: "Couldn’t send. Try again.",
     sending: "Sending…",
     sent: "Sent",
@@ -1173,6 +1179,8 @@ const zhHans: Strings = {
     expiredRequestNotice: "请求已过期，可重新发送",
     notDeliveredNotice: "消息未送达",
     blockedPlaceholder: "无法发送",
+    textNearLimit: (limitKib) => `已接近 ${limitKib} KiB 文字上限。`,
+    textTooLong: (limitKib) => `文字超出 ${limitKib} KiB 上限，请缩短后再发送。`,
     sendFailed: "发送失败，请重试。",
     sending: "发送中…",
     sent: "已发送",

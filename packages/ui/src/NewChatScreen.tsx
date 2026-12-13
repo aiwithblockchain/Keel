@@ -3,6 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import type { CommandError, Relation } from "@keel/contracts";
 
 import { newClientId } from "./chats.ts";
+import {
+  MAX_FIRST_REQUEST_TEXT_BYTES,
+  composerTextState,
+  textByteLength,
+} from "./chatText.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
@@ -57,7 +62,18 @@ export function NewChatScreen({
   );
 
   const canPaste = typeof platform.readClipboardText === "function";
-  const ready = address.trim().length > 0 && text.trim().length > 0;
+  // The first message to a stranger is a request: the server caps its
+  // ciphertext at 4 KiB, which is ~3.7 KiB of UTF-8 plaintext. That cap is
+  // stricter than the 15 KiB conversation limit, so it governs here.
+  const firstLimitKib =
+    Math.round((MAX_FIRST_REQUEST_TEXT_BYTES / 1024) * 10) / 10;
+  const textState = composerTextState(
+    textByteLength(text),
+    MAX_FIRST_REQUEST_TEXT_BYTES,
+  );
+  const overLimit = textState === "over";
+  const ready =
+    address.trim().length > 0 && text.trim().length > 0 && !overLimit;
 
   async function paste() {
     try {
@@ -86,7 +102,7 @@ export function NewChatScreen({
   }
 
   async function start() {
-    if (busy || !ready) {
+    if (busy || !ready || overLimit) {
       return;
     }
     let to = address.trim();
@@ -235,6 +251,18 @@ export function NewChatScreen({
         {error ? (
           <p className="lock-error" role="alert">
             {error}
+          </p>
+        ) : null}
+
+        {textState !== "normal" ? (
+          <p
+            className={`composer-limit${overLimit ? " over" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            {overLimit
+              ? t.chat.textTooLong(firstLimitKib)
+              : t.chat.textNearLimit(firstLimitKib)}
           </p>
         ) : null}
 

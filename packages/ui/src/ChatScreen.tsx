@@ -24,6 +24,11 @@ import {
   newMessagesAfterScroll,
 } from "./chatScroll.ts";
 import {
+  MAX_MESSAGE_TEXT_BYTES,
+  composerTextState,
+  textByteLength,
+} from "./chatText.ts";
+import {
   chatNoticeState,
   composerLocked,
   formatMessageTime,
@@ -72,6 +77,8 @@ const MAX_PARALLEL_DOWNLOADS = 2;
 const MESSAGE_LONG_PRESS_MS = 450;
 /** Moving further than this cancels the pending long press (scroll/pan). */
 const PRESS_MOVE_CANCEL_PX = 10;
+/** The composer grows to about six lines, then scrolls inside. */
+const COMPOSER_MAX_HEIGHT_PX = 132;
 
 type LocalBubble =
   | ({ id: string; kind: "image" } & LocalImageBubble)
@@ -136,6 +143,7 @@ export function ChatScreen({
   const onReadRef = useRef(onRead);
   onReadRef.current = onRead;
   const ticket = useRef<{ text: string; id: string } | null>(null);
+  const draftRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
@@ -853,6 +861,20 @@ export function ChatScreen({
     return () => observer.disconnect();
   }, [phase]);
 
+  // The composer is one line at rest and grows with the draft up to the cap;
+  // past that the textarea scrolls instead of pushing the thread off screen.
+  useEffect(() => {
+    const element = draftRef.current;
+    if (!element) {
+      return;
+    }
+    element.style.height = "auto";
+    element.style.height = `${Math.min(
+      element.scrollHeight,
+      COMPOSER_MAX_HEIGHT_PX,
+    )}px`;
+  }, [draft]);
+
   // Inbound envelopes are already persisted and auto-acked by the WS
   // supervisor; acking again after we show them is idempotent and covers rows
   // restored from disk. `message_ack` is separate from `conversation_mark_read`.
@@ -1078,9 +1100,11 @@ export function ChatScreen({
   const requestExpired = outgoingRequestExpired(relation, messages);
   const notice = chatNoticeState(relation, requestExpired);
   const locked = composerLocked(relation, requestExpired);
+  const draftState = composerTextState(textByteLength(draft));
+  const overLimit = draftState === "over";
 
   async function send() {
-    if (sending || locked) {
+    if (sending || locked || overLimit) {
       return;
     }
     const text = draft;
@@ -1676,6 +1700,18 @@ export function ChatScreen({
           </div>
         ) : null}
 
+        {draftState !== "normal" ? (
+          <p
+            className={`composer-limit${overLimit ? " over" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            {overLimit
+              ? t.chat.textTooLong(MAX_MESSAGE_TEXT_BYTES / 1024)
+              : t.chat.textNearLimit(MAX_MESSAGE_TEXT_BYTES / 1024)}
+          </p>
+        ) : null}
+
         <div className="composer">
           {media && !locked ? (
             <button
@@ -1694,7 +1730,10 @@ export function ChatScreen({
               +
             </button>
           ) : null}
-          <input
+          <textarea
+            ref={draftRef}
+            className="composer-input"
+            rows={1}
             value={draft}
             placeholder={
               notice === "pending"
@@ -1706,10 +1745,16 @@ export function ChatScreen({
             disabled={locked || sending}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
-              // IME composition (pinyin candidates) must not send on Enter.
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                void send();
+              if (event.key !== "Enter") {
+                return;
               }
+              // Shift+Enter inserts a newline; IME composition (pinyin
+              // candidates) must not send on Enter either.
+              if (event.shiftKey || event.nativeEvent.isComposing) {
+                return;
+              }
+              event.preventDefault();
+              void send();
             }}
           />
           {media && !locked ? (
@@ -1776,10 +1821,10 @@ export function ChatScreen({
             </button>
           ) : null}
           <button
-            className={`send${!draft.trim() || locked || sending ? " disabled" : ""}`}
+            className={`send${!draft.trim() || locked || sending || overLimit ? " disabled" : ""}`}
             type="button"
             aria-label={t.chat.send}
-            disabled={!draft.trim() || locked || sending}
+            disabled={!draft.trim() || locked || sending || overLimit}
             onClick={() => void send()}
           >
             ↑

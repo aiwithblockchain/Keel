@@ -75,6 +75,47 @@ test("the shell exposes a tablist and keeps every root and stack mounted", () =>
   assert.match(app, /<AppTabs/);
 });
 
+test("each tab draws a 24px inline icon and keeps its semantics", () => {
+  assert.match(appTabs, /function TabIcon/);
+  assert.match(appTabs, /<svg viewBox="0 0 24 24"/);
+  assert.match(appTabs, /<span className="tab-icon" aria-hidden="true">/);
+  assert.match(appTabs, /<TabIcon tab=\{tab\} \/>/);
+  // Bubble, plus and gear glyphs; still no icon library.
+  assert.match(appTabs, /M21 11\.5a8\.4/);
+  assert.match(appTabs, /M12 5v14/);
+  assert.match(appTabs, /M19\.4 15a1\.65/);
+  assert.ok(!appTabs.includes("lucide"));
+  assert.ok(!appTabs.includes("heroicons"));
+  // The badge hangs off the icon, not the row.
+  assert.match(
+    appTabs,
+    /className="tab-icon" aria-hidden="true">[\s\S]{0,160}tab-badge/,
+  );
+  // The spoken label stays on the button; the badge stays visual only.
+  assert.match(
+    appTabs,
+    /aria-label=\{\s*tab === "chats" && chatsUnread > 0/,
+  );
+});
+
+test("the mobile bar stacks icon over label without a card block", () => {
+  const css = source("../src/styles.css");
+  const base = css.match(/\.tab \{[^}]*\}/);
+  assert.ok(base);
+  assert.match(base![0], /min-height: 48px/);
+  assert.match(base![0], /flex-direction: column/);
+  const selected = css.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
+  assert.ok(selected);
+  assert.ok(!selected![0].includes("background"));
+  // Desktop switches to a row and keeps a shallow selected tint.
+  const desktop = css.slice(css.indexOf("@media (min-width: 900px)"));
+  assert.match(desktop, /\.tab \{[^}]*flex-direction: row/);
+  assert.match(
+    desktop,
+    /\.tab\[aria-selected="true"\] \{\s*background: var\(--card-2\)/,
+  );
+});
+
 test("hidden pages cannot take the back key or input focus", () => {
   // Inactive tabs get an adapter that drops back subscriptions.
   assert.match(appTabs, /withoutBack\(platform\)/);
@@ -85,6 +126,11 @@ test("hidden pages cannot take the back key or input focus", () => {
   // Covered surfaces are inert while a page sits on top of them.
   assert.match(appTabs, /inert=\{stack\.length > 0\}/);
   assert.match(appTabs, /inert=\{index < top\}/);
+  // A stacked page covers the root opaquely; `--bg` never existed.
+  assert.match(
+    source("../src/styles.css"),
+    /\.tab-overlay \{[^}]*background: var\(--navy\)/,
+  );
 });
 
 test("a chat opened in a tab lives in that tab's stack", () => {

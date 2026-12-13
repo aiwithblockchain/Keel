@@ -1673,14 +1673,32 @@ p {
 
 .composer {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   padding: 10px 12px;
   border-top: 1px solid var(--line);
 }
 
-.composer input {
+.composer-input {
   flex: 1;
+  min-height: 44px;
+  max-height: 132px;
+  padding: 11px 14px;
+  line-height: 20px;
+  resize: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Text-limit hint above the composer; never blocks typing. */
+.composer-limit {
+  margin: 0 16px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.composer-limit.over {
+  color: var(--brass);
 }
 
 .send {
@@ -2188,7 +2206,7 @@ p {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--navy);
   z-index: 5;
   overflow: hidden;
 }
@@ -2213,18 +2231,53 @@ p {
 
 .tab {
   flex: 1;
+  min-height: 48px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px 6px;
+  gap: 3px;
+  padding: 6px 4px;
   border-radius: 10px;
   color: var(--muted);
 }
 
+.tab:hover {
+  color: var(--ice);
+}
+
+/* The selected tab is told by icon and label colour, not a card block. */
 .tab[aria-selected="true"] {
   color: var(--ice);
-  background: var(--card-2);
+}
+
+.tab[aria-selected="true"] .tab-icon {
+  color: var(--signal);
+}
+
+.tab-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: inherit;
+}
+
+.tab-icon svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tab-label {
+  font-size: 11.5px;
+  line-height: 1.2;
 }
 
 .tab:focus-visible {
@@ -2232,10 +2285,15 @@ p {
   outline-offset: 2px;
 }
 
+/* The count sits on the icon's top-right; the spoken label carries it. */
 .tab-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
+  position: absolute;
+  top: -7px;
+  right: -12px;
+  min-width: 16px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .tab-exit-hint {
@@ -2276,8 +2334,19 @@ p {
 
   .tab {
     flex: 0 0 auto;
+    flex-direction: row;
     justify-content: flex-start;
+    gap: 10px;
     padding: 10px 12px;
+  }
+
+  /* The sidebar keeps a shallow selected-row tint next to the icon colour. */
+  .tab[aria-selected="true"] {
+    background: var(--card-2);
+  }
+
+  .tab-label {
+    font-size: 13px;
   }
 
   .tabbar-address {
