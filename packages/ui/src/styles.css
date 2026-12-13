@@ -720,7 +720,9 @@ html.keel-keyboard-open .content.new-chat {
 .ob-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(74px + env(safe-area-inset-bottom));
+  bottom: calc(
+    74px + max(env(safe-area-inset-bottom), var(--keel-nav-safe-bottom, 0px))
+  );
   transform: translateX(-50%);
   max-width: 320px;
   padding: 9px 13px;
@@ -1699,8 +1701,18 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 10px 12px;
+  /* Same Android navigation inset as the tab bar: env() is 0 for system bars
+     in the Android WebView, so the shell publishes it. The keyboard-open rule
+     below takes the plain 10px back, since the IME covers the nav area. */
+  padding: 10px 12px calc(10px + var(--keel-nav-safe-bottom, 0px));
   border-top: 1px solid var(--line);
+}
+
+/* The IME covers the navigation area and the shell already ends at its top,
+   so the bar inset must not stack under the composer while the keyboard is
+   open; only the composer's own 10px remains. */
+html.keel-keyboard-open .composer {
+  padding-bottom: 10px;
 }
 
 .composer-input {
@@ -2241,7 +2253,12 @@ html.keel-keyboard-open .content.new-chat {
   gap: 4px;
   border-top: 1px solid var(--line);
   background: var(--card);
-  padding: 6px 0;
+  /* Android's shell publishes the system navigation/gesture inset here
+     because env(safe-area-inset-bottom) is 0 for system bars in its WebView.
+     The bar background then reaches the screen edge while its buttons clear
+     the gesture area. iOS keeps the shell-level env() inset, so this variable
+     stays unset there and the padding is the plain 6px. */
+  padding: 6px 0 calc(6px + var(--keel-nav-safe-bottom, 0px));
 }
 
 .tabbar-brand {
@@ -2322,7 +2339,9 @@ html.keel-keyboard-open .content.new-chat {
 .tab-exit-hint {
   position: fixed;
   left: 50%;
-  bottom: calc(76px + env(safe-area-inset-bottom));
+  bottom: calc(
+    76px + max(env(safe-area-inset-bottom), var(--keel-nav-safe-bottom, 0px))
+  );
   transform: translateX(-50%);
   background: var(--card-2);
   color: var(--ice);

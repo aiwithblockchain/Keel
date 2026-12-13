@@ -21,6 +21,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.View
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -28,6 +29,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import androidx.fragment.app.FragmentActivity
@@ -81,6 +85,22 @@ object KeelPlatform {
     private var activePrompt: BiometricPrompt? = null
     @Volatile
     private var activeCallbackId: Long = 0
+
+    /**
+     * CSS variable the shell publishes the Android navigation/gesture inset
+     * under. `env(safe-area-inset-bottom)` stays 0 for system bars in Android
+     * WebView, and the window is edge-to-edge, so the page cannot see the nav
+     * area on its own.
+     */
+    private const val SAFE_BOTTOM_VAR = "--keel-nav-safe-bottom"
+    /** Latest inset in CSS px (= dp); -1 until the first insets dispatch. */
+    @Volatile
+    private var safeBottomCssPx = -1
+    /** The live WebView; only used to push the CSS variable. */
+    @Volatile
+    private var webViewRef: WeakReference<WebView>? = null
+    /** Handle of the document-start script, replaced when the inset changes. */
+    private var safeBottomScript: ScriptHandler? = null
 
     /** Longest a recreate/restore may swallow back before the user is let out. */
     private const val BACK_GUARD_TIMEOUT_MS = 5_000L
@@ -171,17 +191,89 @@ object KeelPlatform {
                 if (view.paddingBottom != imeBottom) {
                     view.updatePadding(bottom = imeBottom)
                 }
+                // Edge-to-edge also draws the WebView behind the system
+                // navigation bar, and Android WebView reports no safe-area
+                // env() for it. Publish the inset to CSS instead; the tab bar
+                // consumes it. Gesture navigation reports a 24dp
+                // navigationBars inset but reserves a larger 32dp mandatory
+                // gesture strip, so the larger of the two must win.
+                val navigation =
+                    insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                val gestures =
+                    insets
+                        .getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
+                        .bottom
+                updateSafeBottom(activity, maxOf(navigation, gestures))
                 insets
             }
             ViewCompat.requestApplyInsets(content)
         }
     }
 
+    /** MainActivity hands over the WebView Wry just created. */
+    @JvmStatic
+    fun bindWebView(webView: WebView) {
+        webViewRef = WeakReference(webView)
+        // A recreated Activity brings a new WebView; the old handler died
+        // with it.
+        safeBottomScript = null
+        applySafeBottom()
+    }
+
+    /**
+     * Publishes the system navigation inset to CSS in CSS px (= dp).
+     *
+     * A device that reports no navigation inset leaves the variable at 0,
+     * which is the previous behavior, so this can never regress a device that
+     * already lays out correctly.
+     */
+    private fun updateSafeBottom(activity: Activity, bottomPx: Int) {
+        val cssPx = Math.round(bottomPx / activity.resources.displayMetrics.density)
+        if (cssPx == safeBottomCssPx) {
+            return
+        }
+        safeBottomCssPx = cssPx
+        applySafeBottom()
+    }
+
+    /**
+     * Pushes the current inset to the live page and installs a document-start
+     * script so a reload, a cold start or an Activity recreate picks up the
+     * same value without waiting for the next insets dispatch.
+     */
+    private fun applySafeBottom() {
+        val view = webViewRef?.get() ?: return
+        val script = safeBottomScriptSource(safeBottomCssPx.coerceAtLeast(0))
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                safeBottomScript?.remove()
+                safeBottomScript =
+                    WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
+            } catch (_: Throwable) {
+                // The current-document push below still covers this load; the
+                // page guard already rejects WebViews older than Chrome 108.
+            }
+        }
+        view.evaluateJavascript(script, null)
+    }
+
+    private fun safeBottomScriptSource(cssPx: Int): String =
+        "(function(){" +
+            "var value='" + cssPx + "px';" +
+            "function apply(){if(document.documentElement){" +
+            "document.documentElement.style.setProperty('" + SAFE_BOTTOM_VAR + "',value);}};" +
+            "apply();" +
+            "if(document.readyState==='loading'){" +
+            "document.addEventListener('DOMContentLoaded',apply,{once:true});}" +
+            "})();"
+
     @JvmStatic
     fun detach(activity: Activity) {
         activity.runOnUiThread {
             if (activityRef?.get() === activity) {
                 activityRef = null
+                webViewRef = null
+                safeBottomScript = null
                 activePrompt?.cancelAuthentication()
                 activePrompt = null
                 activeCallbackId = 0

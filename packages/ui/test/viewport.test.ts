@@ -297,9 +297,9 @@ test("the shell is fixed to the visual viewport, not 100dvh", () => {
 });
 
 test("the open keyboard leaves exactly one bottom inset", () => {
-  // Closed: the shell owns every safe-area inset once; the bar only adds its
-  // own 6px pad, so portrait home indicators and landscape side insets are not
-  // counted twice.
+  // Closed: the shell owns every safe-area env() inset once; the bar adds its
+  // own 6px pad plus the Android-only navigation inset the shell publishes.
+  // iOS never sets that variable, so its env() inset is not counted twice.
   assert.match(
     styles,
     /\.keel-app \{[^}]*env\(safe-area-inset-top\)[^}]*env\(safe-area-inset-right\)/,
@@ -310,8 +310,14 @@ test("the open keyboard leaves exactly one bottom inset", () => {
   );
   const tabbar = styles.match(/^\.tabbar \{[^}]*\}/m);
   assert.ok(tabbar, "the base tab bar rule exists");
-  assert.match(tabbar![0], /padding: 6px 0;/);
-  assert.doesNotMatch(tabbar![0], /env\(safe-area-inset-/);
+  assert.match(
+    tabbar![0],
+    /padding: 6px 0 calc\(6px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
+  );
+  assert.doesNotMatch(
+    tabbar![0].replace(/\/\*[\s\S]*?\*\//g, ""),
+    /env\(safe-area-inset-/,
+  );
   // Open: the shell already ends at the keyboard; no second inset.
   assert.match(
     styles,

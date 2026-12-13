@@ -68,6 +68,9 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     lockWebViewZoom(webView)
+    // The shell publishes the navigation/gesture inset to CSS on this
+    // instance; a recreated Activity re-binds the new WebView here.
+    KeelPlatform.bindWebView(webView)
   }
 
   /**
