@@ -72,12 +72,36 @@ type Handler = (context: RouteContext) => Response | Promise<Response>;
 interface Route {
   method: string;
   pattern: RegExp;
-  /** 冻结稿 §1：除 auth 三条外均要求 access token。 */
+  /** 冻结稿 §1：除公开路由（auth 三条、`/m/*`、`/v1/ws`、`/v1/health`）外均要求 access token。 */
   requiresAccess: boolean;
   handler: Handler;
 }
 
+/**
+ * 网络授权引导探针（问题 11）：未登录可访问、不读写 D1/R2、不含版本/环境信息。
+ * `HEAD` 只回头部，供客户端低成本探测连通性。
+ */
+function healthResponse(headOnly: boolean): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  return new Response(headOnly ? null : '{"ok":true}', { status: 200, headers });
+}
+
 const routes: Route[] = [
+  {
+    method: "GET",
+    pattern: /^\/v1\/health$/,
+    requiresAccess: false,
+    handler: () => healthResponse(false),
+  },
+  {
+    method: "HEAD",
+    pattern: /^\/v1\/health$/,
+    requiresAccess: false,
+    handler: () => healthResponse(true),
+  },
   {
     method: "POST",
     pattern: /^\/v1\/auth\/challenge$/,
