@@ -21,6 +21,7 @@ import {
   type SettingsPage,
 } from "./settingsBack.ts";
 import { SETTINGS_SECTIONS } from "./settingsSections.ts";
+import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import {
@@ -91,37 +92,12 @@ export function SettingsScreen({
   const [lockError, setLockError] = useState("");
   const storageBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
-  const [loggedIn, setLoggedIn] = useState(false);
+  const { loggedIn } = useSessionView();
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
     confirmingLogoutRef.current = confirmingLogout;
   }, [confirmingLogout]);
   const permissionReading = useRef(false);
-
-  // The logout row exists only while a session is active. Keep it in step with
-  // token expiry/logout events while this page stays open.
-  useEffect(() => {
-    let alive = true;
-    void core
-      .sessionStatus()
-      .then((session) => {
-        if (alive) {
-          setLoggedIn(session.loggedIn);
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setLoggedIn(false);
-        }
-      });
-    const stop = core.subscribeUiEvent("session-updated", (payload) => {
-      setLoggedIn(payload.loggedIn);
-    });
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, [core]);
 
   // Lock now is a one-tap hard lock; it never opens the account page.
   async function lockNow() {

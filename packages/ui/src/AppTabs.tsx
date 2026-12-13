@@ -23,6 +23,7 @@ import { NewChatScreen } from "./NewChatScreen.tsx";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import { RequestsScreen } from "./RequestsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
+import { useSessionView } from "./sessionState.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -114,7 +115,7 @@ export function AppTabs({
   // Bumped when an open chat cleared its unread count, so the (hidden) Chats
   // list and the tab badge reread the authoritative counts.
   const [readTick, setReadTick] = useState(0);
-  const [address, setAddress] = useState("");
+  const { address } = useSessionView();
   const [exitHint, setExitHint] = useState(false);
   // Remount keys reset roots the design says reset (New after a send,
   // Settings on re-tap); the stacks themselves live in `tabs`.
@@ -140,32 +141,6 @@ export function AppTabs({
     }
     previousTabs.current = tabs;
   }, [tabs]);
-
-  useEffect(() => {
-    let alive = true;
-    const read = () => {
-      void core
-        .sessionStatus()
-        .then((session) => {
-          if (alive) {
-            setAddress(session.loggedIn ? (session.address ?? "") : "");
-          }
-        })
-        .catch(() => undefined);
-    };
-    read();
-    const stop = core.subscribeUiEvent("session-updated", (payload) => {
-      if (payload.loggedIn) {
-        read();
-      } else if (alive) {
-        setAddress("");
-      }
-    });
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, [core]);
 
   // Each inactive tab gets its own adapter that drops back subscriptions, so
   // hidden pages never consume a press meant for the active tab.

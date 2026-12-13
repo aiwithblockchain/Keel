@@ -19,6 +19,10 @@ import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
 import { syncCursor } from "./syncState.ts";
 import {
+  clearSessionView,
+  refreshSessionView,
+} from "./sessionState.ts";
+import {
   abortOutbox,
   beginOutboxSoftLock,
   discardOutbox,
@@ -185,6 +189,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // Unmounting the tab shell resets every tab stack on lock.
         syncCursor.clear();
         abortOutbox("lock");
+        // A hard lock hides the vault; its address must not linger in the
+        // shared session view (soft locks keep it).
+        clearSessionView();
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
       }),
@@ -219,6 +226,16 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     };
   }, [core, reconcile]);
 
+  // Single source for the signed-in address: boot read, every session event
+  // (its payload carries no address), and the unlock effect below. Pages only
+  // subscribe to this store; they never hold their own copy.
+  useEffect(() => {
+    void refreshSessionView(core);
+    return core.subscribeUiEvent("session-updated", () => {
+      void refreshSessionView(core);
+    });
+  }, [core]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -233,6 +250,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         applyVaultStatus(response.vault);
         dispatch({ type: "status", state: response.vault.state });
         setBoot("ready");
+        void refreshSessionView(core);
       })
       .catch(() => {
         if (!cancelled) {
@@ -276,8 +294,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   useEffect(() => {
     if (unlockedNow) {
       void networkGate.enterHome();
+      void refreshSessionView(core);
     }
-  }, [unlockedNow, networkGate]);
+  }, [unlockedNow, networkGate, core]);
 
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window

@@ -13,22 +13,32 @@ export function shouldAutoLogin(input: { loggedIn: boolean }): boolean {
   return !input.loggedIn;
 }
 
-export type AutoLoginOutcome = "signed-in" | "signed-out" | "failed";
+export interface AutoLoginStatus {
+  loggedIn: boolean;
+  address?: string;
+}
 
-/** Signs in a logged-out session; a failure falls back to the Sign in card. */
+export type AutoLoginOutcome =
+  | { outcome: "signed-in"; status: AutoLoginStatus }
+  | { outcome: "failed"; code?: string };
+
+/** Signs in a logged-out session; success carries the status, failure a code. */
 export async function autoLoginIfNeeded(args: {
-  status: () => Promise<{ loggedIn: boolean }>;
-  login: () => Promise<{ loggedIn: boolean }>;
+  status: () => Promise<AutoLoginStatus>;
+  login: () => Promise<AutoLoginStatus>;
 }): Promise<AutoLoginOutcome> {
   const current = await args.status();
   if (!shouldAutoLogin({ loggedIn: current.loggedIn })) {
-    return "signed-in";
+    return { outcome: "signed-in", status: current };
   }
   try {
     const result = await args.login();
-    return result.loggedIn ? "signed-in" : "failed";
-  } catch {
-    return "failed";
+    return result.loggedIn
+      ? { outcome: "signed-in", status: result }
+      : { outcome: "failed" };
+  } catch (failure) {
+    const code = (failure as { code?: string } | null)?.code;
+    return code ? { outcome: "failed", code } : { outcome: "failed" };
   }
 }
 

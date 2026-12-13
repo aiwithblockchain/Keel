@@ -22,6 +22,7 @@ import {
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { resumeOutbox } from "./sharedQueue.ts";
+import { updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
@@ -207,13 +208,16 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
-      if (outcome === "signed-in") {
+      if (outcome.outcome === "signed-in") {
         signedIn.current = true;
+        // Login carries the address; publish it at once so a page mounted
+        // before the session existed (account page) shows it immediately.
+        updateSessionView(outcome.status);
         await refreshList();
         return;
       }
       signedIn.current = false;
-      setErrorCode("AUTH_FAILED");
+      setErrorCode(outcome.code ?? "AUTH_FAILED");
       setPhase("error");
     } catch (failure) {
       if (!canApply()) {

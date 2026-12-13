@@ -4,6 +4,7 @@ import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { displayAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { copyAddressText } from "./settingsAddress.ts";
+import { useSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -27,7 +28,7 @@ export function AccountPage({
   /** The vault was erased; the app resets to onboarding. */
   onDeleted: () => void;
 }) {
-  const [address, setAddress] = useState("");
+  const { address } = useSessionView();
   const [deleting, setDeleting] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
   const deletionBackRef = useRef<(() => boolean) | null>(null);
@@ -51,21 +52,6 @@ export function AccountPage({
         : t.settings.address.copyFailed,
     );
   }
-
-  useEffect(() => {
-    let alive = true;
-    void core
-      .sessionStatus()
-      .then((session) => {
-        if (alive) {
-          setAddress(session.loggedIn ? (session.address ?? "") : "");
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [core]);
 
   function backFromDeletion(): boolean {
     if (!deleting) {

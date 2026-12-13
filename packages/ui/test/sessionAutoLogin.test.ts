@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -22,7 +22,10 @@ test("an unlocked session logs in automatically after the vault opens", async ()
       return { loggedIn: true };
     },
   });
-  assert.equal(outcome, "signed-in");
+  assert.deepEqual(outcome, {
+    outcome: "signed-in",
+    status: { loggedIn: true },
+  });
   assert.equal(logins, 1);
 });
 
@@ -35,7 +38,10 @@ test("an already signed-in session sends no login", async () => {
       return { loggedIn: true };
     },
   });
-  assert.equal(outcome, "signed-in");
+  assert.deepEqual(outcome, {
+    outcome: "signed-in",
+    status: { loggedIn: true },
+  });
   assert.equal(logins, 0);
 });
 
@@ -51,26 +57,29 @@ test("a login completed while hidden converges on return without a second reques
       return { loggedIn: true };
     },
   });
-  assert.equal(outcome, "signed-in");
+  assert.deepEqual(outcome, {
+    outcome: "signed-in",
+    status: { loggedIn: true },
+  });
   assert.equal(logins, 0);
 });
 
 test("a refused or failed login falls back to the Sign in card", async () => {
-  assert.equal(
+  assert.deepEqual(
     await autoLoginIfNeeded({
       status: async () => ({ loggedIn: false }),
       login: async () => ({ loggedIn: false }),
     }),
-    "failed",
+    { outcome: "failed" },
   );
-  assert.equal(
+  assert.deepEqual(
     await autoLoginIfNeeded({
       status: async () => ({ loggedIn: false }),
       login: async () => {
         throw new Error("offline");
       },
     }),
-    "failed",
+    { outcome: "failed" },
   );
 });
 
@@ -137,7 +146,7 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   // unlock is the sign-in, so no logout flag may suppress the login.
   assert.match(chats, /autoLoginIfNeeded\(\{/);
   assert.match(chats, /singleFlight\(\(\) => core\.sessionLogin\(\)\)/);
-  assert.match(chats, /if \(outcome === "signed-in"\)/);
+  assert.match(chats, /if \(outcome\.outcome === "signed-in"\)/);
   // The password unlock is the sign-in: no Sign in card or wording remains.
   assert.doesNotMatch(chats, /signIn|Sign in/);
   assert.doesNotMatch(chats, /explicitlySignedOut|setExplicitlySignedOut/);
@@ -188,4 +197,88 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   // return: status is consulted first, so no second login is sent.
   assert.match(chats, /if \(bootstrapPending\.current\) \{/);
   assert.match(chats, /void bootstrap\(\);\s*return;/);
+});
+
+test("a login failure carries the kernel code through", async () => {
+  const outcome = await autoLoginIfNeeded({
+    status: async () => ({ loggedIn: false }),
+    login: async () => {
+      throw { code: "NETWORK" };
+    },
+  });
+  assert.deepEqual(outcome, { outcome: "failed", code: "NETWORK" });
+});
+
+test("a signed-in result carries the login's address", async () => {
+  const outcome = await autoLoginIfNeeded({
+    status: async () => ({ loggedIn: false }),
+    login: async () => ({ loggedIn: true, address: "kl1signedin" }),
+  });
+  assert.deepEqual(outcome, {
+    outcome: "signed-in",
+    status: { loggedIn: true, address: "kl1signedin" },
+  });
+});
+
+test("problem 12: pages read one shared session store", () => {
+  const read = (file: string) =>
+    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const account = read("AccountPage.tsx");
+  const appTabs = read("AppTabs.tsx");
+  const settings = read("SettingsScreen.tsx");
+  const keel = read("KeelApp.tsx");
+  const chats = read("ChatsScreen.tsx");
+  const auto = read("sessionAutoLogin.ts");
+  // Pages hold no copy and do no reads of their own: they subscribe.
+  for (const page of [account, appTabs, settings]) {
+    assert.doesNotMatch(page, /sessionStatus\(/);
+    assert.match(page, /useSessionView\(\)/);
+  }
+  assert.doesNotMatch(account, /\[address, setAddress\]/);
+  assert.doesNotMatch(appTabs, /\[address, setAddress\]/);
+  assert.doesNotMatch(account, /subscribeUiEvent\("session-updated"/);
+  assert.doesNotMatch(appTabs, /subscribeUiEvent\("session-updated"/);
+  assert.doesNotMatch(account, /session\.loggedIn \?/);
+  assert.doesNotMatch(appTabs, /session\.loggedIn \?/);
+  // Writers: boot read, event re-read, unlock re-read, and login result.
+  assert.match(keel, /void refreshSessionView\(core\);/);
+  assert.match(
+    keel,
+    /subscribeUiEvent\("session-updated", \(\) => \{\s*void refreshSessionView\(core\);/,
+  );
+  assert.match(chats, /updateSessionView\(outcome\.status\)/);
+  // One update function, one direct caller: every other write goes through
+  // the re-read/clear helpers that live beside it.
+  const srcDir = new URL("../src/", import.meta.url);
+  const updateCallers = readdirSync(srcDir)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .filter((name) => name !== "sessionState.ts")
+    .filter((name) =>
+      /updateSessionView\(/.test(readFileSync(new URL(name, srcDir), "utf8")),
+    );
+  assert.deepEqual(updateCallers, ["ChatsScreen.tsx"]);
+  assert.equal(
+    (read("sessionState.ts").match(/function updateSessionView\(/g) ?? [])
+      .length,
+    1,
+  );
+  // A hard lock clears the address; a soft lock keeps it.
+  const hardLock = keel.slice(
+    keel.indexOf('subscribeUiEvent("app-locked"'),
+    keel.indexOf('subscribeUiEvent("soft-locked"'),
+  );
+  assert.match(hardLock, /clearSessionView\(\)/);
+  const softLock = keel.slice(
+    keel.indexOf('subscribeUiEvent("soft-locked"'),
+    keel.indexOf('subscribeUiEvent("session-updated"'),
+  );
+  assert.doesNotMatch(softLock, /clearSessionView\(\)/);
+  // NETWORK keeps its own error code; AUTH_FAILED is only the no-code fallback.
+  assert.match(chats, /setErrorCode\(outcome\.code \?\? "AUTH_FAILED"\)/);
+  assert.equal(
+    (chats.match(/setErrorCode\("AUTH_FAILED"\)/g) ?? []).length,
+    0,
+    "AUTH_FAILED is only the no-code fallback, never a fixed code",
+  );
+  assert.doesNotMatch(auto, /catch \{\s*return "failed";/);
 });
