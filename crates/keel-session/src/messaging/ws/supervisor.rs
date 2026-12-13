@@ -43,13 +43,26 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(120);
 #[cfg(test)]
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 /// Consecutive retryable sessions without progress before the supervisor
-/// gives up. Authentication alone is not progress: a frame that can never be
-/// applied would otherwise reconnect forever. The shell restarts the
-/// supervisor on the next Home visit or unlock.
+/// drops from the short backoff to a slow retry cadence. Authentication alone
+/// is not progress: a frame that can never be applied would otherwise
+/// reconnect forever at the short backoff. The supervisor never gives up on
+/// its own — an outage that outlives the short backoff (roughly two minutes
+/// across eight attempts) still
+/// recovers when the network returns, and a frame that can never be applied
+/// keeps hitting the upgrade limiter only at this bounded, low rate. Only the
+/// gate or a terminal close ends the run.
 #[cfg(not(test))]
 const MAX_FAILED_SESSIONS: usize = 8;
 #[cfg(test)]
 const MAX_FAILED_SESSIONS: usize = 3;
+/// Retry cadence once the short backoff is exhausted. Equal to the backoff
+/// cap, and pinned explicitly so the long-run rate stays bounded even if the
+/// backoff table changes; jitter keeps clients that went offline together
+/// from reconnecting in lockstep.
+#[cfg(not(test))]
+const SLOW_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const SLOW_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
@@ -124,6 +137,7 @@ impl MessagingService {
     pub async fn run_websocket(&self, mut shutdown: watch::Receiver<bool>) {
         let mut attempt = 0usize;
         let mut failed_sessions = 0usize;
+        let mut slow_retry = false;
         let mut auth_retry_used = false;
         loop {
             if *shutdown.borrow() || self.require_network().is_err() {
@@ -138,20 +152,36 @@ impl MessagingService {
                 // storm against the upgrade rate limiter.
                 attempt = 0;
                 failed_sessions = 0;
+                slow_retry = false;
             }
-            let delay = match end {
+            let mut delay = match end {
                 SessionEnd::Stop => return,
                 SessionEnd::Retry => backoff_delay(attempt),
                 SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
             };
             if !progressed {
                 failed_sessions = failed_sessions.saturating_add(1);
-                if failed_sessions >= MAX_FAILED_SESSIONS {
+                if failed_sessions >= MAX_FAILED_SESSIONS && !slow_retry {
+                    // The short backoff is exhausted (typical of an outage
+                    // longer than ~2 min). Keep retrying at a low rate instead
+                    // of stopping for good: the supervisor must recover on
+                    // its own once the network returns.
+                    slow_retry = true;
                     eprintln!(
-                        "keel-messaging: supervisor stops after {failed_sessions} sessions without progress"
+                        "keel-messaging: supervisor entering slow retry after {failed_sessions} sessions without progress"
                     );
-                    return;
                 }
+            }
+            if slow_retry {
+                // A fixed low-rate cadence, not `max(backoff, slow)`: the
+                // short backoff keeps escalating during the outage and must
+                // not stretch the interval past the cap. A server-requested
+                // longer delay is still honored.
+                let slow = slow_retry_delay();
+                delay = match end {
+                    SessionEnd::RetryAfter(ms) => slow.max(Duration::from_millis(ms)),
+                    _ => slow,
+                };
             }
             eprintln!(
                 "keel-messaging: reconnect attempt={attempt} delay_ms={} progressed={progressed}",
@@ -865,6 +895,13 @@ async fn send(connection: &mut dyn WsConnection, frame: &WsClientFrame) -> Resul
 fn backoff_delay(attempt: usize) -> Duration {
     let base_seconds = BACKOFF_SECONDS[attempt.min(BACKOFF_SECONDS.len() - 1)];
     let base_ms = base_seconds.saturating_mul(1_000);
+    Duration::from_millis(base_ms.saturating_add(jitter_ms(base_ms)))
+}
+
+/// Slow retry cadence, jittered like the backoff so supervisor instances that
+/// went offline together do not reconnect in lockstep.
+fn slow_retry_delay() -> Duration {
+    let base_ms = SLOW_RETRY_INTERVAL.as_millis() as u64;
     Duration::from_millis(base_ms.saturating_add(jitter_ms(base_ms)))
 }
 
@@ -2062,6 +2099,132 @@ mod tests {
         assert!(quarantine_rows(&harness.service).is_empty());
     }
 
+    /// An outage longer than the short backoff exhausts the no-progress limit
+    /// (3 under test, 8 in production). The supervisor must keep retrying at
+    /// the slow cadence and recover by itself when the network returns.
+    #[tokio::test]
+    async fn a_long_outage_still_reconnects_once_the_network_returns() {
+        let harness = harness("slow-retry", true);
+        login(&harness).await;
+        seed_inbound_state(&harness, 16);
+
+        // No scripts queued: every connect fails with Offline, exactly like a
+        // dead network, so the supervisor climbs the backoff into slow retry.
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let recovery = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            // One connect past the limit proves the slow cadence, not a stop.
+            while harness.ws.connects() < 4 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "supervisor stopped after the no-progress limit"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let script = MockWs::new();
+            script.queue_json(&auth_ok());
+            script.queue_json(&resume_done(16));
+            script.queue_json(&inbound_frame(&harness, [0xB1; 16], 17));
+            script.hold_open();
+            harness.ws.push(Arc::clone(&script));
+            while resumes(&script).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no resume after the network returned"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            while acks(&script).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no delivery after the network returned"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _ = sender.send(true);
+            script
+        };
+        let ((), script) = tokio::join!(run, recovery);
+
+        assert_eq!(
+            resumes(&script),
+            vec![16],
+            "the recovered session resumes from the persisted cursor"
+        );
+        assert_eq!(
+            acks(&script),
+            vec![http::base64url_encode(&[0xB1; 16])],
+            "the frame after the cursor is applied and acked once"
+        );
+        assert_eq!(
+            cursor(&harness.service),
+            Some(17),
+            "the cursor advances, never regresses"
+        );
+    }
+
+    /// A session that persisted a frame is progress: the next reconnect must
+    /// use the first backoff step (1 s), not the escalated one.
+    #[tokio::test]
+    async fn progress_resets_the_backoff() {
+        let harness = harness("backoff-reset", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.queue_json(&inbound_frame(&harness, [0xC1; 16], 1));
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(1));
+        second.hold_open();
+        harness.ws.push(Arc::clone(&second));
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let watch = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while harness.ws.connects() < 1 {
+                assert!(tokio::time::Instant::now() < deadline, "no first connect");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let first_connect = tokio::time::Instant::now();
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no reconnect after a session with progress"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let elapsed = tokio::time::Instant::now() - first_connect;
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no resume on the reset connection"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = sender.send(true);
+            elapsed
+        };
+        let ((), elapsed) = tokio::join!(run, watch);
+
+        assert_eq!(cursor(&harness.service), Some(1), "the frame made progress");
+        assert!(
+            elapsed < Duration::from_millis(1_800),
+            "progress resets the backoff to its first step, got {elapsed:?}"
+        );
+        assert_eq!(
+            resumes(&second),
+            vec![1],
+            "the reset connection resumes from the persisted cursor"
+        );
+    }
+
     #[test]
     fn quarantine_failures_map_to_retry_and_stop() {
         assert_eq!(
@@ -2127,6 +2290,39 @@ mod tests {
         let frames = sent_frames(&second);
         assert_eq!(frames[0]["data"]["accessToken"].as_str(), Some("access-2"));
         assert!(harness.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_second_4401_close_stops_and_logs_out() {
+        let harness = harness("4401-twice", true);
+        login(&harness).await;
+        // The first 4401 refreshes once; the second has no retry left.
+        harness.http.push(200, credentials("access-2", "refresh-2"));
+
+        let first = MockWs::new();
+        first.queue_close(4401);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_close(4401);
+        harness.ws.push(Arc::clone(&second));
+
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            harness.service.run_websocket(receiver),
+        )
+        .await
+        .expect("the supervisor must stop after the second 4401");
+
+        assert_eq!(harness.ws.connects(), 2, "the second 4401 never reconnects");
+        assert!(
+            !harness.service.session_status().expect("status").logged_in,
+            "the retry budget is spent and the session ends"
+        );
+        let requests = harness.http.requests();
+        assert_eq!(requests.len(), 3, "challenge, verify, exactly one refresh");
+        assert_eq!(requests[2].url, "https://api.test/v1/auth/refresh");
     }
 
     #[tokio::test]
@@ -3040,6 +3236,11 @@ mod tests {
         let harness = harness("gate", false);
         harness.service.run_websocket(shutdown()).await;
         assert!(harness.http.requests().is_empty());
+        assert_eq!(
+            harness.ws.connects(),
+            0,
+            "a closed gate (lock/duress/offline) must not dial"
+        );
     }
 
     #[test]

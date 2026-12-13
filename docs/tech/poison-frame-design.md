@@ -1,6 +1,6 @@
 # 入站毒丸帧降级设计（2026-12-12）
 
-依据：`docs/tech/messaging-mvp-plan.md`「风险与待决·入站毒丸帧停流」；2026-12-11 S6 验收在 seq=17 遇到 kind=2 畸形信封（317B、无 `media_objects` 行），原始日志为 `reason=apply Internal`，apply 恒失败导致 supervisor 达 `MAX_FAILED_SESSIONS`（`ws/supervisor.rs:49`）后停机。设计由 iris（核查检索）出稿，主 PM 审批定案。
+依据：`docs/tech/messaging-mvp-plan.md`「风险与待决·入站毒丸帧停流」；2026-12-11 S6 验收在 seq=17 遇到 kind=2 畸形信封（317B、无 `media_objects` 行），原始日志为 `reason=apply Internal`，apply 恒失败导致 supervisor 达 `MAX_FAILED_SESSIONS`（当时 8 次无进展即停机；2026-12-13 起改为转 30s+jitter 低频无限重试，永久停止仅剩 4400/4403/4409 与 4401 二次失败）。设计由 iris（核查检索）出稿，主 PM 审批定案。
 
 ## 原则
 
@@ -66,7 +66,7 @@ UI：
 - 重复帧（INSERT OR IGNORE changed=0）与占位帧重放同样是「已消费帧」：同一事务把 `sync_state` 无条件推到 `MAX(cursor, server_seq)`，外部回滚游标后重放可回填
 - 控制帧消费后在同一事务持久化 `sync_state = MAX(cursor, server_seq)`，不写消息行、不 ack；重启不再 replay
 - 控制帧可信度模型（既有语义）：不做 `to == own` 校验、不解密，envelope 可解码即消费。可接受的原因：控制帧来自已认证的服务端 WS 连接、只携带服务器侧 ack 元数据、不含用户内容；最坏后果只是游标前移（伪造帧最多让客户端跳过自己的历史，与恶意服务端直接丢弃消息同级的信任假设），且 supervisor 仍校验 frame id 与信封 id 一致
-- 终态不 close，避开 `MAX_FAILED_SESSIONS = 8`（`ws/supervisor.rs:49`）
+- 终态不 close，避免把坏帧变成无进展重连（2026-12-13 前 8 次无进展即停机，现为 30s+jitter 低频无限重试）
 - `reset_inbound_cursor`（`messaging/sync.rs:37-59`）只动 messages，隔离表不参与游标；占位行 server_seq 同普通历史被清空
 - 7 天回执自愈只涉出站，无交互
 - 隔离清理时机：服务构造打开库时 best-effort 删除 7 天前条目；登出与强制结束清空整表
