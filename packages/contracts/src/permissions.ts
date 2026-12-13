@@ -37,4 +37,4 @@ export interface PermissionState {
   canRequest: boolean;
 }
 
-export type AppSettingsTarget = "app" | "notifications";
+export type AppSettingsTarget = "app" | "notifications" | "network";
