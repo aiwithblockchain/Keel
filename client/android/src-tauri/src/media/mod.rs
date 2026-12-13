@@ -49,6 +49,25 @@ impl PickedImage {
     }
 }
 
+/// Ordered multi-select result; `failed` counts images whose read/copy failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedImages {
+    pub picks: Vec<PickedImage>,
+    pub failed: u32,
+}
+
+impl PickedImages {
+    pub fn into_tuple(self) -> (Vec<(String, String, String, u32, u32)>, u32) {
+        (
+            self.picks
+                .into_iter()
+                .map(PickedImage::into_tuple)
+                .collect(),
+            self.failed,
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     pub path: String,
@@ -93,6 +112,22 @@ pub fn pick_image(source: &str) -> Result<Option<PickedImage>, CommandError> {
     #[cfg(target_os = "android")]
     {
         android::pick_image(source)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        stub::unsupported()
+    }
+}
+
+/// Library multi-select; the camera and every other source stay on
+/// {@link pick_image}. A cancel comes back as zero picks and zero failures.
+pub fn pick_images(source: &str) -> Result<PickedImages, CommandError> {
+    if source != "library" {
+        return Err(error::invalid_input());
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::pick_images()
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -259,6 +294,45 @@ pub(crate) fn parse_picked_image(raw: &str) -> Result<Option<PickedImage>, Comma
     }
 }
 
+/// Decodes the multi-select envelope:
+/// `OK<SEP>failed<SEP>count<SEP>[path<SEP>preview<SEP>mime<SEP>w<SEP>h]*`.
+/// `CANCEL` is an empty, failure-free result.
+pub(crate) fn parse_picked_images(raw: &str) -> Result<PickedImages, CommandError> {
+    if raw == "CANCEL" {
+        return Ok(PickedImages {
+            picks: Vec::new(),
+            failed: 0,
+        });
+    }
+    if raw == "INVALID" {
+        return Err(error::invalid_input());
+    }
+    let all = fields(raw);
+    if all.first() != Some(&"OK") {
+        return Err(error::internal());
+    }
+    let failed = all.get(1).map(|v| parse_u32(v)).transpose()?.ok_or_else(error::internal)?;
+    let count = all
+        .get(2)
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or_else(error::internal)?;
+    if all.len() != 3 + count * 5 {
+        return Err(error::internal());
+    }
+    let mut picks = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = 3 + index * 5;
+        picks.push(PickedImage {
+            path: all[at].to_owned(),
+            preview_path: all[at + 1].to_owned(),
+            mime: all[at + 2].to_owned(),
+            width: parse_u32(all[at + 3])?,
+            height: parse_u32(all[at + 4])?,
+        });
+    }
+    Ok(PickedImages { picks, failed })
+}
+
 /// Decodes `OK|path|durationMs|size`.
 pub(crate) fn parse_recording(raw: &str) -> Result<Recording, CommandError> {
     let mut parts = fields(raw).into_iter();
@@ -375,6 +449,26 @@ mod tests {
             parse_image_file("INVALID").unwrap_err().code,
             ErrorCode::InvalidInput
         );
+    }
+
+    #[test]
+    fn multi_pick_decodes_order_and_failures() {
+        let raw = "OK\u{1f}2\u{1f}2\u{1f}/a.jpg\u{1f}/a-p.jpg\u{1f}image/jpeg\u{1f}10\u{1f}20\u{1f}/b.png\u{1f}/b-p.jpg\u{1f}image/png\u{1f}30\u{1f}40";
+        let result = parse_picked_images(raw).unwrap();
+        assert_eq!(result.failed, 2);
+        assert_eq!(result.picks.len(), 2);
+        assert_eq!(result.picks[0].path, "/a.jpg");
+        assert_eq!(result.picks[1].preview_path, "/b-p.jpg");
+        assert_eq!(result.picks[1].width, 30);
+        assert_eq!(
+            parse_picked_images("CANCEL").unwrap(),
+            PickedImages { picks: Vec::new(), failed: 0 }
+        );
+        assert_eq!(
+            parse_picked_images("INVALID").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert!(parse_picked_images("OK\u{1f}0\u{1f}2\u{1f}/only.jpg").is_err());
     }
 
     #[test]

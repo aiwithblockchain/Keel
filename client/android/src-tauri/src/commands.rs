@@ -136,6 +136,20 @@ pub async fn media_pick_image(
         .map(|picked| picked.map(crate::media::PickedImage::into_tuple))
 }
 
+/// Library multi-select (up to nine, in selection order). The camera and every
+/// other source stay on `media_pick_image`.
+#[tauri::command]
+pub async fn media_pick_images(
+    state: State<'_, CoreState>,
+    source: String,
+) -> Result<(Vec<(String, String, String, u32, u32)>, u32), CommandError> {
+    let result =
+        tauri::async_runtime::spawn_blocking(move || crate::media::pick_images(&source))
+            .await
+            .map_err(|_| crate::error::internal())?;
+    guard_unlocked(state.inner(), result).map(crate::media::PickedImages::into_tuple)
+}
+
 #[tauri::command]
 pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,

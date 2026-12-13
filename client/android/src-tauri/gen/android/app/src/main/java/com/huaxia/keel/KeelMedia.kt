@@ -49,6 +49,7 @@ object KeelMedia {
     private const val DRAFTS_DIR = "drafts"
     private const val RECEIVED_DIR = "received"
     private const val PICK_TIMEOUT_MS = 180_000L
+    private const val MAX_PICK_IMAGES = 9
     private const val PERMISSION_TIMEOUT_S = 120L
     private const val MAX_RECORD_MS = 60_000
     private const val PREVIEW_MAX_EDGE = 320
@@ -130,6 +131,94 @@ object KeelMedia {
             pickInFlight.set(false)
         }
         return result
+    }
+
+    /**
+     * Multi-select library picker (problem 14). `mediaPickImage` stays the
+     * single/camera path. Answers `OK<SEP>failed<SEP>count<SEP>` followed by
+     * `path,preview,mime,w,h` per successful pick in selection order, or
+     * `CANCEL`. A per-image read failure counts in `failed` without blocking
+     * the rest; picks beyond the ninth are dropped and never counted failed.
+     */
+    @JvmStatic
+    fun mediaPickImages(context: Context, source: String): String {
+        if (source != "library") return "INVALID"
+        val activity = KeelPlatform.activity() ?: return "ERROR"
+        if (!pickInFlight.compareAndSet(false, true)) {
+            return "ERROR"
+        }
+        val result = try {
+            val attempts = multiPickAttempts()
+            var encoded = "ERROR"
+            for (intent in attempts) {
+                when (val launched = launch(activity, intent)) {
+                    is LaunchResult.Failed -> continue
+                    is LaunchResult.TimedOut -> {
+                        encoded = "ERROR"
+                        break
+                    }
+                    is LaunchResult.Settled -> {
+                        encoded =
+                            if (launched.outcome.resultCode != Activity.RESULT_OK) {
+                                "CANCEL"
+                            } else {
+                                importPickedImages(context, launched.outcome.data)
+                            }
+                        break
+                    }
+                }
+            }
+            encoded
+        } catch (_: Throwable) {
+            "ERROR"
+        } finally {
+            pickInFlight.set(false)
+        }
+        return result
+    }
+
+    private fun multiPickAttempts(): List<Intent> =
+        multiPickPlan(Build.VERSION.SDK_INT).map { attempt ->
+            Intent(attempt.action).apply {
+                setType("image/*")
+                if (attempt.action == MediaStore.ACTION_PICK_IMAGES) {
+                    // The photo picker's filter has no OPENABLE category, so
+                    // adding it here would make the intent unresolvable. The
+                    // extra is a ceiling; the shell truncates again in case an
+                    // OEM ignores it.
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MAX_PICK_IMAGES)
+                } else {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    if (attempt.allowMultiple) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+            }
+        }
+
+    private fun importPickedImages(context: Context, data: Intent?): String {
+        val uris = ArrayList<Uri>()
+        val clip = data?.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                if (uris.size >= MAX_PICK_IMAGES) break
+                clip.getItemAt(index)?.uri?.let { uris.add(it) }
+            }
+        } else {
+            data?.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) return "ERROR"
+        var failed = 0
+        val entries = ArrayList<String>()
+        for (uri in uris) {
+            val encoded = importPicked(context, uri)
+            if (encoded.startsWith("OK$SEP")) {
+                entries.add(encoded.removePrefix("OK$SEP"))
+            } else {
+                failed += 1
+            }
+        }
+        return join("OK", failed.toString(), entries.size.toString(), *entries.toTypedArray())
     }
 
     private fun pickFromLibrary(context: Context, activity: Activity): String {
@@ -717,5 +806,29 @@ object KeelMedia {
         latch.await(PERMISSION_TIMEOUT_S, TimeUnit.SECONDS)
         return activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+    }
+}
+
+/**
+ * One step of the multi-pick launch chain, kept free of Intent construction so
+ * the version-dependent order can be unit-tested on the JVM.
+ */
+internal data class PickAttempt(val action: String, val allowMultiple: Boolean)
+
+/**
+ * API 33+ tries the native photo picker first and falls back to the document
+ * pickers when it does not resolve; API 30–32 uses those two directly. Every
+ * step must multi-select, so a device where none resolves reports an explicit
+ * failure instead of a silent single pick.
+ */
+internal fun multiPickPlan(sdkInt: Int): List<PickAttempt> {
+    val documents = listOf(
+        PickAttempt(Intent.ACTION_OPEN_DOCUMENT, allowMultiple = true),
+        PickAttempt(Intent.ACTION_GET_CONTENT, allowMultiple = true),
+    )
+    return if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        listOf(PickAttempt(MediaStore.ACTION_PICK_IMAGES, allowMultiple = false)) + documents
+    } else {
+        documents
     }
 }

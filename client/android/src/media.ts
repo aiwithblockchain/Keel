@@ -22,6 +22,7 @@ import type {
   MediaSendOptions,
   MediaSource,
   PickedImage,
+  PickedImages,
   Recording,
   SentMedia,
 } from "@keel/ui";
@@ -47,6 +48,26 @@ export async function pickImage(
   }
   const [path, previewPath, mime, width, height] = raw;
   return { path, previewPath, mime, width, height };
+}
+
+/** Library multi-select: ordered picks plus the failed-read count. */
+export async function pickImages(
+  source: MediaSource,
+): Promise<PickedImages> {
+  const raw = await invoke<
+    [[string, string, string, number, number][], number]
+  >("media_pick_images", { source });
+  const [entries, failed] = raw;
+  return {
+    picks: entries.map(([path, previewPath, mime, width, height]) => ({
+      path,
+      previewPath,
+      mime,
+      width,
+      height,
+    })),
+    failed,
+  };
 }
 
 /** Asks for the microphone on first use; a FORBIDDEN code means refused. */
@@ -271,6 +292,7 @@ export async function cancelMediaTask(taskId: string): Promise<void> {
 export function createAndroidMedia(): MediaAdapter {
   return {
     pickImage,
+    pickImages,
     imageToJpeg,
     recordStart,
     recordStop,

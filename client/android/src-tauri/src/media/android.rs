@@ -9,8 +9,8 @@ use keel_contracts::error::CommandError;
 use keel_platform::PlatformError;
 
 use super::{
-    parse_cleanup, parse_image_file, parse_picked_image, parse_recording, ImageFile, PickedImage,
-    Recording,
+    parse_cleanup, parse_image_file, parse_picked_image, parse_picked_images, parse_recording,
+    ImageFile, PickedImage, PickedImages, Recording,
 };
 use crate::error;
 use crate::platform::android::bridge::{class_by_name, with_env};
@@ -80,6 +80,15 @@ pub fn pick_image(source: &str) -> Result<Option<PickedImage>, CommandError> {
         Some(source),
     )?;
     parse_picked_image(&raw)
+}
+
+pub fn pick_images() -> Result<PickedImages, CommandError> {
+    let raw = call_string(
+        "mediaPickImages",
+        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+        Some("library"),
+    )?;
+    parse_picked_images(&raw)
 }
 
 pub fn record_start() -> Result<(), CommandError> {
