@@ -16,6 +16,7 @@ import { Onboarding } from "./Onboarding.tsx";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
+import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
 import { syncCursor } from "./syncState.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { useIncrementalSync } from "./useIncrementalSync.ts";
@@ -88,6 +89,10 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   // The shell is fixed to the visual viewport so the keyboard cannot push the
   // tab bar off-screen or leave a gap under it.
   useVisualViewportLayout();
+
+  // Tapping outside an editor puts the keyboard away on every screen; the iOS
+  // shell also removes WebKit's input accessory view.
+  useEffect(() => dismissKeyboardOnBackgroundTap(), []);
 
   useEffect(() => {
     if (typeof document !== "undefined") {

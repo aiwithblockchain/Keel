@@ -359,6 +359,14 @@
 - **长度上限**：单条消息的文字明文上限 **15 KiB（15,360 字节）**；输入达到 **13,824 字节（≈13.5 KiB，90%）** 起在输入区内显示轻提示或字符计数，不弹模态、不抖动布局；超过 15 KiB 时禁用发送并在输入区就地提示，不自动截断、不丢草稿。（口径说明：15 KiB 是明文上限，填充后密文 ≤16 KiB——16 KiB 是密文/传输口径；举报附明文的 ≤16 KiB 是另一个独立口径，不混写。）
 - **不回归**：锁定/未解锁时输入禁用；请求待接受时沿用现有禁用与说明；附件/录音按钮的可用性与会员限制不变；草稿保留、发送失败 Retry、iOS 安全区与键盘弹出（输入区随键盘上移、不遮挡最后一条消息）均保持不变。
 
+### 2.14 移动端视口与安全区（2026-12-13）
+
+- **键盘判据**：仅移动端（`(pointer: coarse)` 且存在 `visualViewport`）判定键盘开合，判据为 `document.documentElement.clientHeight − visualViewport.height ≥ 120px`；**不得用 `innerHeight`**——iOS 软键盘会同时缩小 `innerHeight` 与 visual viewport，二者差值恒为 0，键盘会被误当成浏览器 chrome。桌面端不做该判定，保持 `100dvh` 回退（桌面 visual viewport 变化可能来自浏览器 chrome，不当作键盘）。
+- **外壳跟随**：移动端外壳固定为 `position: fixed`，高度取 `visualViewport.height`（`--keel-vv-height`）、顶偏移取 `visualViewport.offsetTop`（`--keel-vv-top`），页面 pan 时整体跟随；无 `visualViewport` 或页面隐藏（尺寸为 0）时清除覆盖变量、回退 `100dvh`，不残留键盘样式。
+- **safe-area 单点**：常规页面布局的安全区内边距只由外壳 `.keel-app` 承担（上/右/下/左；底部取 `max(env(safe-area-inset-bottom), --keel-safe-bottom)`）。WKWebView 中 `env(safe-area-inset-bottom)` 解析为 0，故由 iOS 壳读取窗口真实底部 inset 并以整数像素注入 `--keel-safe-bottom`（启动与旋转后延时补写）。tab 栏自身**不叠加** safe-area，底部固定设计值 6px、左右 0；键盘打开时外壳底部 padding 为 0（外壳已止于键盘上缘，home indicator inset 会变成第二道空隙），tab 栏底仍保持 6px 设计值。脱离外壳流的全屏浮层与固定 toast（图片查看器提示、引导 toast）按自身定位单独取安全区，不属于本单点规则。
+- **会话页**：进入 CH-02 隐藏底部 tab（见 §1.1），输入区直接贴键盘或屏幕底缘；Chats / New / Settings 及其子页仍显示 tab。键盘打开时 New 页 CTA 需能完整滚动到 tab 栏之上，不被遮挡。
+- **iOS 键盘辅助条**：iOS 外壳窗口配置 `disableInputAccessoryView: true`，去掉 WKWebView 自带的「上一项 / 下一项 / Done」条；收起键盘靠点按背景（消息区等非交互区域）触发失焦，点按钮/输入框不收起。该配置仅 iOS 生效，Android/桌面不受影响（Android 点背景收起同样是标准行为）；中文/日文输入法的候选条不受影响。
+
 ---
 
 ## 3. 列表与行内操作
