@@ -1,0 +1,341 @@
+# 网络不可用与联网引导 UX 设计（问题 11 / fix4）
+
+状态：定稿候选（2026-12-13 v4，grace；评审对象 bob；实现口径经主 PM 与 clark 确认）
+范围：共享 UI（`packages/ui`，Lily 实施）+ iOS 壳（权限快照与命令转发，本会话实施）；内核只读探针（本会话实施，clark 审）。
+关联：问题 12（账号页地址解耦、保留 NETWORK 码）、问题 13（token↔vault 身份校验）、Q1 发送队列。
+
+## 0. 背景与结论
+
+- A1 真机事件：iOS 上 `com.huaxia.keel` 的 per-app「无线数据」被系统拦截，请求在 DNS 阶段失败（`NEPathEvent Wi-Fi Blocked … by PID` + `Query suppressed (blocked by policy)`）。表现是自动登录失败、地址空白、发送报 “Couldn't send”。
+- iOS **无法可靠区分**「per-app 无线数据被拒」与「无网络」：两者在请求层都表现为 connect/DNS 失败，均映射 `NETWORK`。文案与流程都不得声称能区分。
+- 方案分两层：
+  1. **判定**：iOS 用公共 API `CTCellularData.restrictedState` 作为「权限受限」的内部信号（只用于提示形态与复检时机，不进入「权限」文案）；其余情况 fail-closed 按普通断网处理。
+  2. **呈现**：双端使用**同一自有弹框组件的中性形态**——标题/正文「无法连接网络」，覆盖两种可能，不断言原因，底部引导到系统设置。
+
+## 1. 目标与非目标
+
+目标：
+
+- 用户能看懂「为什么连不上」，并一步到达正确的系统设置页。
+- 首次联网由真实请求触发 iOS 系统授权弹窗；App 不伪造、不重复触发系统弹窗。
+- 网络恢复后自动继续登录与发送，排队消息按原序续发，不丢、不重复。
+- 探针只做旁路诊断，**不阻断、不推迟、不以 false 结果否决** bootstrap 的登录。
+
+非目标：
+
+- 不在 iOS 上二次触发系统授权弹窗（系统不允许）。
+- 不声称能区分「权限被拒」与「无网络」；用户可见文案不出现「权限」字样。
+- 不新增错误码、不改内核业务错误语义（`NETWORK`、`AUTH_FAILED`、服务端错误码保持现状）。
+- 引导期（onboarding 零联网零权限）不触发本链路。
+
+## 2. 判定信号（内部使用，不进入文案）
+
+### 2.1 请求层信号
+
+`keel-session` 传输层把 connect/DNS/超时等失败统一映射为 `ErrorCode::NETWORK`；请求层不区分权限与断网。
+
+### 2.2 iOS 信号（读快照）
+
+- 复用 iOS 壳既有 `permissions.rs` 的 `get_permission("cellularData")`：返回 `CoreTelephony.CTCellularData.restrictedState` 的真实值（`restricted` / `notRestricted` / `unknown`）。Settings 权限行顺带显示真实值。
+- **不新增专用命令、不订阅变化、不推送事件**：状态机只在三个时刻读快照——① vault 解锁后、首笔联网需求前；② 用户点「重试」前；③ 从系统设置回前台时。
+- 局限（写进代码注释）：该 API 只对蜂窝数据路径有意义；Wi-Fi-only / 无 SIM 设备参考价值低，可能恒为 `unknown`。
+- `restricted` 只作为内部提示形态与复检门的依据；**不产生任何用户可见的「权限」文案**。
+
+### 2.3 Android 信号
+
+- 无正向信号（`ConnectivityManager` 只能判「有无默认网络」；厂商 per-app 数据/后台网络限制不可可靠查询）。
+- Android 与 iOS 使用**同一自有弹框组件与同一中性文案**；无「权限」字样，无额外错误码，不新增权限状态命令。
+
+### 2.4 判定与呈现矩阵
+
+| 平台 | 有默认网络 | 正向信号 | 请求结果 | 判定 | 呈现 |
+|---|---|---|---|---|---|
+| iOS | 有 | `restricted` | 失败 | 受限（内部） | 中性弹框 |
+| iOS | 有 | `notRestricted`/`unknown` | 失败 | 普通断网 | 中性弹框 |
+| iOS | 无 | 任意 | 失败 | 无网络 | 中性弹框 |
+| iOS | Wi-Fi-only/无 SIM | `unknown` | 失败 | 普通断网 | 中性弹框 |
+| Android | 有 | — | 失败 | 普通断网 | 中性弹框 |
+| Android | 无 | — | 失败 | 无网络 | 中性弹框 |
+
+原则（写死）：
+
+- **双端只出「无法连接网络」中性弹框**（同一组件）；按钮主「前往设置」、次「重试」、弱「稍后」。
+- **无「权限」字样；不新增权限专用错误码（不进任何契约）；不新增权限相关的队列暂停原因**。
+- **三个触发点（定死）**：
+  1. vault 解锁后、首笔需要网络的操作前（登录/bootstrap）——唯一自动弹出提示的触发点；
+  2. 用户在自有弹框或本地错误提示上主动点「重试」；
+  3. 从系统设置回前台时，仅当上次状态为 `restricted`/`blocked` 才复检一次（静默，不主动弹框）。
+- 引导期一律不触发；聊天内每次发送失败不自动弹。
+- 不确定一律 fail-closed；文案提示「若无线数据被关闭，请在设置中开启」，不断言。
+- 真实拒绝不得被折叠成 `AUTH_FAILED`（问题 12 同时修 ChatsScreen 的错误码保留）。
+
+## 3. 状态机（共享 UI）
+
+### 3.1 状态
+
+不新增错误码；状态机仅在共享 UI 内部使用：
+
+```ts
+type NetworkBannerState =
+  | "unknown"     // 尚未探测（冷启动初值）
+  | "ready"       // 网络可用（探针成功或业务请求成功）
+  | "prompting"   // 中性弹框展示中（用户尚未操作）
+  | "probing"     // 探针/重试请求进行中
+  | "restricted"  // 内部：快照受限或确认后探针失败且快照受限
+  | "blocked";    // 不确定的普通断网（fail-closed）
+```
+
+`restricted` 与 `blocked` 的**用户可见呈现相同**（中性弹框）；区别只在内部：`restricted` 时提示形态为「前往设置」，且允许设置返回后的自动复检。
+
+### 3.2 迁移
+
+| 事件 | 迁移 | 备注 |
+|---|---|---|
+| 解锁完成、首笔联网需求前（读快照①） | `unknown → probing` | 旁路启动；**不展示弹框**（§4.1） |
+| 探针成功 | `→ ready` | 打开内核网络门并触发 bootstrap 登录 |
+| 探针失败 + 快照 `restricted` | `→ restricted` | 提示形态为设置引导 |
+| 探针失败 + 快照非 `restricted` | `→ blocked` | 普通网络错误提示 |
+| 失败态后展示提示 | `restricted|blocked → prompting` | **显式边**；禁止「解锁即展示弹框」 |
+| 用户点「重试」（读快照②） | `prompting|restricted|blocked → probing` | 主动发真实请求（§6） |
+| 用户点「稍后」 | `prompting → restricted|blocked`（保持上次判定） | 关闭弹框，回到可用界面 |
+| 从设置回前台（app-active，读快照③） | `restricted|blocked → probing`（仅一次、去抖） | 仅上次失败态复检；静默（§4.5） |
+| 锁库 | 状态回 `unknown` | 「已弹过」generation 保留（§7.1） |
+
+约束：
+
+- **单飞**在状态机：`prompting`/`probing` 期间不重入；内核探针无状态、允许并发，不做去重。
+- **同一冷启动内不重复弹**：进程内 generation 记录「已弹过」；只有用户点「重试」且再次失败才允许再弹。
+- 登录成功或任意业务请求成功 → `ready`；权限信号只在三个时刻读快照。
+- **探针结果只进状态机**：不写库、不打诊断 payload、不进同步、不触发 outbox resume、不恢复发送；发送恢复只由既有 `resumeOutbox` 路径驱动。
+
+### 3.3 与 outbox 的关系
+
+- 权限弹框只是**提示层**：不新增队列状态、不直接 `pauseOutbox`/`resumeOutbox`。
+- 暂停只由真实 `NETWORK` 错误的既有路径自然触发（`sendQueue.ts:818`）；恢复只走既有网络门/探针后的 `resumeOutbox("network")`（`ChatsScreen` / `sendQueue.ts:433-439`）。
+- 探针结果只进权限状态机：不写库、不打诊断 payload、不进同步、不触发队列恢复、不恢复发送。
+
+### 3.4 依赖边界
+
+- 权限状态机模块**不得 import sessionState（共享会话 store）**；二者编排统一放在 `KeelApp`。
+- 依赖边保持为空：状态机只依赖 `platform` 与内核命令，不依赖账号/会话状态，避免与问题 12 的共享 store 耦合。
+
+## 4. 流程与时序
+
+### 4.1 触发时机与「不阻断」规则
+
+- **触发点①**：vault 解锁后、首笔需要网络的操作（登录/bootstrap）之前，旁路启动一次探针。
+- 「bootstrap 前探测」= **时间上先起、执行上旁路**，不是登录前置门。下列四条写死：
+  1. **探针是旁路诊断**：解锁后启动探针**同时**照常发起 bootstrap/登录，二者不串行、不 `await`；探针结果不得延迟或否决登录。
+  2. **探针结果只决定提示形态，不决定是否登录**：`restricted` → 自有弹框（前往设置）；普通不可达 → 本地网络错误提示；可达但登录失败 → 按登录失败提示。探针结论不得覆盖登录的真实错误码。
+  3. **登录请求照常发出**：系统权限弹窗出现时由 OS 接管，App 不得为此取消 bootstrap；返回后可按触发点③复检，不视为用户主动「重试」。
+  4. **探针失败/超时静默降级为「无结论」**：UI 一律按普通网络错误处理，fail-closed，不升格为权限弹窗。
+- **优先级**：业务真实结果优先于探针结论。已有登录/首笔操作失败码时按真实码提示；探针只决定「还没有业务结果时」的提示形态。
+- **触发点②**：用户在自有弹框或本地错误提示（如会话内网络错误页）上点「重试」。
+- **触发点③**：从系统设置回前台，仅当上次状态为 `restricted`/`blocked` 时复检一次；复检静默，不主动再弹框。
+- 判定顺序（旁路）：
+  1. iOS 读权限快照（快照①）；Android 无快照。
+  2. 同时发起 bootstrap/登录（不等待探针）与探针。
+  3. 探针成功 → `ready`；登录照常继续。
+  4. 探针失败：快照 `restricted` → `restricted`；否则 `blocked`。若登录也已失败，按真实错误码提示；探针只影响提示形态。
+- 引导期（onboarding、锁屏、boot）不触发：沿用 `networkGate.ts` 的 `isNetworkGateUnlocked` 判据（bootReady + unlocked + !locked）。
+
+### 4.2 首次联网（真实请求触发系统弹窗）
+
+1. 解锁后照常发出 bootstrap/登录请求；iOS 首次真实网络请求由系统弹出「允许 Keel 使用无线数据？」。
+2. 用户允许 → 登录成功 → `ready` → 队列按原序续发。
+3. 用户拒绝 → 登录失败（`NETWORK`）；旁路探针同时失败（快照 `restricted`）→ 进入 `restricted`，提示形态为「前往设置」。
+4. 非中国区 / Wi-Fi-only 无系统弹窗场景 → 登录照常；失败按快照走 `restricted` 或 `blocked`。
+5. 探针超时/失败不取消、不推迟登录；登录结果与探针结论冲突时以登录真实结果为准。
+
+### 4.3 系统拒绝后（不再弹）
+
+- iOS 一旦拒绝，系统不会再次弹窗；只能引导「设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络」。
+- 弹框主按钮为「前往设置」，不伪造二次授权。
+
+### 4.4 不重复弹与单飞
+
+- 冷启动内第一次联网需求最多弹一次（无论用户选择）。
+- `prompting` / `probing` 单飞；重复触发共用同一 in-flight。
+- 用户点「重试」且再次失败 → 允许再弹（用户主动行为）。
+
+### 4.5 从设置返回的检测
+
+- **不新增第三个 `visibilitychange` 监听**：复用 `KeelApp.tsx:330` 现有 `platform.subscribeAppState` 的 `active` 分支，调用 `networkProbe.onAppActive()`。
+- `onAppActive()` 内部：**只订阅「回到 active」** + 300 ms 去抖 + 单飞 + **仅当上次状态为 `restricted` 或 `blocked`** 时读快照③并复检一次（`probing`）。
+- 复检成功 → `ready`，触发一次 bootstrap；失败 → 保持原状态，只更新提示，**不自动再弹框**。
+- **复检只调探针**：结果只进权限状态机，不触发 outbox resume、不写库、不打诊断 payload、不进同步。
+- 探测期间（`probing`）忽略业务请求失败，避免误判。
+
+### 4.6 iOS 限制（如实）
+
+- 系统授权弹窗只在**首次**真实网络请求时出现一次；被拒后无法从 App 内再次触发。
+- 「重试」在 `restricted` 状态下等价于「重新探测一次并更新提示」；真正生效的路径是「前往设置」。
+- 不承诺「自动恢复」以外的能力。
+
+### 4.7 Android
+
+- 无系统级 per-app 授权弹窗，也不存在「先解释再触发系统弹窗」的流程。
+- 呈现：与 iOS 同一组件的**中性不可达弹框**（标题/正文「无法连接网络」，不称权限问题）。
+- 触发点：仅「解锁后首笔联网需求」或「用户点重试」；聊天内发送失败不自动弹。
+- 按钮主「前往设置」（应用详情/流量使用页）、次「重试」、弱「稍后」。
+- fail-closed：失败期间不发送；重试由「重试」按钮触发。
+
+## 5. 弹框与受限界面
+
+### 5.1 弹框（同一组件、单一中性形态，双端一致）
+
+- 组件：`packages/ui/src/NetworkPermissionDialog.tsx`（共享 UI，Lily 实施；建议重命名 `NetworkUnreachableDialog`，文件与组件名不出现 permission 字样亦可）；由状态机驱动，App 级挂载（`KeelApp`）。
+- 标题 `network.unreachable.title`：en「Can't connect」/ zh「无法连接网络」
+- 正文 `network.unreachable.body`：「请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。」（en 对应；覆盖两种可能，不断言）
+- iOS 专属首用提示 `network.unreachable.iosFirstUse`（仅 iOS 显示，Android 不显示该句/不取该键）：「首次使用时请在系统弹窗中允许 Keel 使用无线数据。」
+- 平台引导路径（正文内）：
+  - iOS `network.unreachable.iosPath`：「设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络」
+  - Android `network.unreachable.androidPath`：「设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）」
+- 按钮（两平台一致，写死）：
+  - 主 `network.openSettings`「前往设置」→ `platform.openAppSettings("network")`
+  - 次 `network.retry`「重试」→ 重新发一次真实请求（触发点②）
+  - 弱 `network.later`「稍后」→ 关闭弹框
+- 触发点：仅 §4.1 / §4.5 / 用户点「重试」；聊天内发送失败不弹。
+- 可访问性：焦点陷阱与返回键按既有 dialog 规范（`dialogFocus.ts`）；不使用系统 alert。
+
+### 5.2 「稍后」之后
+
+- 关闭弹框，回到可用界面：三个 tab 与设置完全可用；可浏览本地已存消息。
+- 发送照常尝试，失败以既有气泡/失败态呈现；**不自动再弹框**（等用户点「重试」或下次冷启动的首次联网需求）。
+- 不新增提示条、不新增队列暂停原因（§3.3）；如需提示条，文案必须中性（不得出现「权限」字样）。
+
+## 6. 探针（内核 `network_probe`，定稿 B）
+
+### 6.1 命令与 DTO
+
+- 内核新增 `network_probe() -> NetworkProbeResponse`：
+  ```rs
+  struct NetworkProbeResponse {
+      reachable: bool,
+      latency_ms: Option<u64>,
+  }
+  ```
+- DTO 以 additive 方式进 `keel-contracts` 与 `packages/contracts`（clark 审）；**不含状态码/响应头/响应体**。
+- 两端壳各注册一条同名命令，只转发内核实现；**壳内无 HTTP 实现、无新增 HTTP 依赖**；命令名与 DTO 两端同名同型。
+- 响应与延迟**不上屏、不外露**；`latency_ms` 只进 debug 诊断日志（仅 `reachable`/`latency`），不得落 URL 明文。release 构建 `latency_ms` 恒为 `None`（字段 additive，`skip_serializing_if` 省略）；仅 debug 返回 `Some`。
+
+### 6.2 行为（写死）
+
+- 直接 `ReqwestTransport::new()`；**单点绕门**：不经 session/网络门、不查 `network_enabled()`、不依赖 vault、不读库；构造无副作用（不注册 push、不 emit 事件）。
+- 仅 `GET {base}/v1/health`；`RequestClass::Json`；无 body、无 bearer、无鉴权头；5 s deadline 覆盖**连接 + 首响应**。
+- **单次尝试**：无业务重试、无退避。
+- **任意 HTTP 状态码 = `reachable: true`**（含 3xx/4xx/5xx）；**显式 `redirect(Policy::none())`，不跟随 3xx**，只打当前 API 域，不跨主机。
+- **可达判定只看 status，不解析 body/payload**（传输层仍会在 5s deadline 内读完响应字节）。
+- transport 错误 / 超时 / DNS 失败 / TLS 证书错误 → `reachable: false` + `latency_ms`；错误路径**不得经事件 sink 发 message/session 类事件**。
+- base URL/环境用 `messaging_base_url()` 与业务 session **同一配置入口**（壳不另取）；代理/TLS/user-agent 行为与业务一致；debug 日志可带配置来源标识，但不打 URL。
+- 内核探针**无状态、允许并发、不做去重**；单飞由共享 UI 状态机负责（§3.2）。
+
+### 6.3 可调用边界（锁态口径，写死）
+
+「内核 `network_probe` 不检查、不依赖 vault（锁定态调用也不报错、不读库）；共享 UI 只在保险库已解锁后的三个触发点调用：①首笔联网需求前；②从系统设置回前台且上次为 restricted/blocked 的 onAppActive 复检；③用户点「重试」。锁定态与引导期一律不调——引导期零网络是既有硬约束，同样覆盖本命令。内核无门 ≠ UI 可任意调。」
+
+实现侧硬约束：命令不读库 ≠ 可被任意后台调用；UI 的「锁定态/引导期一律不调」是强制口径，不是建议。
+
+### 6.4 部署口径
+
+- 探针打**当前构建配置的 API 域名**（debug → staging，release → prod；base URL 由 `messaging_base_url()` 统一决定，与业务请求一致），不做域内硬编码切换。
+- 发布前 prod 的 `/v1/health` 必须已上线（当前随下批服务端变更加入）；验收时对 staging 与 prod 两个域名各确认一次（GET/HEAD 200、`{"ok":true}`、no-store；POST 405 + `Allow`）。
+- `/v1/health` 已在 staging 上线并验证（server `ac9982e`，部署版本 `1a726d4e-0521-4187-9777-3cd8c0cc2cd8`），prod 随下批。
+
+### 6.5 测试
+
+- 核心 helper 接 `&dyn Transport` 注入；Rust 单测用 fake transport 覆盖：
+  - 4xx/5xx（及 3xx）= 可达；
+  - 超时 / 连接失败 / DNS / TLS = 不可达；
+  - 只读 status、不解析 body；不跟随重定向；错误路径无事件副作用。
+
+## 7. 与现有错误页 / 网络门的关系与复用
+
+- `KeelApp` 解锁时调用 `network_enable`（`KeelApp.tsx:120-125,261`）；本设计不改其语义，只在其前后插入状态机判定与提示。
+- `networkGate.ts`（Home 门）：保留 `enterHome/retry` 与退避（2s/5s/10s）；探针与权限状态机不接管队列恢复。
+- `ChatsScreen` 的 `openGate()` 与 `bootstrap()`：探针与登录**并发旁路**（§4.1）；`bootstrapPending` 语义复用，不因探针取消。
+- 错误页（`ChatsScreen.tsx:373` 的 `NETWORK` 分支）：保留用于会话内普通请求失败；提示形态由探针结论只在「无业务结果」时决定。
+- base URL 未配置时壳返回命令错误；UI 必须把**命令 error 映射为 `unknown`**，不得判为 `blocked`/不可达（clark P3）。
+- 问题 12：登录/引导失败**保留原始错误码**，`NETWORK` 不得折成 `AUTH_FAILED`（`ChatsScreen.tsx:211-213`）。
+- 壳命令面：
+  - **新增 `network_probe`**：两端壳各注册一条转发命令；DTO additive 进两套契约；无 HTTP 依赖。
+  - `open_app_settings` 已存在，直接复用：
+    - iOS `commands.rs:391` → `permissions::open_settings`（`UIApplication.openSettingsURLString`；`target` 被忽略，打开本应用设置页）。
+    - Android `bridge.rs:352` / `commands.rs:96` → `ACTION_APPLICATION_DETAILS_SETTINGS`。
+    - UI 侧 `platform.openAppSettings(target)` 已在用（`SettingsScreen.tsx:447`、`ChatScreen.tsx:1330`）；传 `target: "network"`，壳端无需新分支。
+
+### 7.1 边界用例
+
+1. `ready` 之后再失败：只有 bootstrap 级失败（解锁后的会话读取/登录）会重新判定——快照 `restricted` → `restricted`，否则 `blocked`；普通业务请求失败不翻转 `ready`。
+2. `blocked` 出口：用户「重试」→ `probing`；设置返回自动复检对 `restricted` 与 `blocked` 都生效，但只复检一次且不主动弹框。
+3. 锁库：状态回 `unknown`；「已弹过」的冷启动 generation 保留——再次解锁不重复弹，仅用户「重试」才再弹。
+4. `prompting` 期间锁库：立即关闭弹框、状态回 `unknown`；解锁后按 generation 决定是否再弹。
+5. `probing` 5 s 超时：按当时快照分裂——`restricted` → `restricted`；否则 → `blocked`；探针超时本身不升格为权限弹窗。
+
+## 8. 归属判据（问题 12 与内核的切分）
+
+网络恢复且登录成功后，取一次 `session_status` 原值；若分支上不能免构建拿到原值，用 kate 侧行为判据：
+
+1. 能成功发一条文字 ⇒ 已登录。
+2. 已登录，但 Account 页「My address」与 Copy 均为空 ⇒ `status.address` 为空 ⇒ **内核归属（本会话修）**。
+3. Account 页有值 ⇒ UI 消费问题 ⇒ **问题 12（Lily）**。
+
+## 9. i18n 键清单（en / zh-Hans）
+
+| 键 | en | zh-Hans |
+|---|---|---|
+| `network.unreachable.title` | Can't connect | 无法连接网络 |
+| `network.unreachable.body` | Check your connection and try again. If wireless data is turned off for Keel, allow it in Settings. | 请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。 |
+| `network.unreachable.iosFirstUse` | On first use, allow Keel to use wireless data in the system prompt. | 首次使用时请在系统弹窗中允许 Keel 使用无线数据。 |
+| `network.unreachable.iosPath` | Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data | 设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络 |
+| `network.unreachable.androidPath` | Settings → Apps → Keel → Data usage / Network permission (varies by device) | 设置 → 应用 → Keel → 流量使用/网络权限（因机型而异） |
+| `network.openSettings` | Open Settings | 前往设置 |
+| `network.retry` | Retry | 重试 |
+| `network.later` | Later | 稍后 |
+
+（若产品要保留「稍后」后的提示条，文案必须中性，不得出现「权限」字样。）
+
+## 10. 测试计划
+
+- 单元（共享 UI）：
+  - 状态机矩阵：快照（restricted / notRestricted / unknown）× 有网/无网 × 探针成功/失败 → 目标状态；`restricted` 与 `blocked` 呈现同一中性弹框。
+  - 单飞与冷启动一次：并发触发只弹一次；用户「重试」才允许再次进入 `prompting`。
+  - 触发点：仅 ①首笔联网需求 ②设置返回且上次失败态 ③用户「重试」；聊天内失败不弹；引导期不弹。
+  - **不阻断**：探针慢/失败/超时不延迟、不否决 bootstrap 登录；真实登录错误码不被探针覆盖。
+  - 队列：探针结果不改 outbox 状态、不新增暂停原因、不恢复发送、不写库、不进同步。
+- 单元（内核探针）：fake transport 覆盖 **4xx/5xx（含 3xx）= 可达**、**超时/连接失败/DNS/TLS = 不可达**；只看 status、不解析 body；不跟随 3xx；无事件副作用；请求只打 `/v1/health` 一次。
+- 组件/源码断言：弹框挂载于 `KeelApp`；按钮调用 `platform.openAppSettings("network")`；i18n en/zh 键齐全；`ChatsScreen` 不再把 `NETWORK` 折成 `AUTH_FAILED`。
+- 真机验收（问题 11 落地后）：
+  - **iOS（真机）**：
+    1. `CTCellularData` 取值：`restricted` / `notRestricted` / `unknown` 各采样一次（无线数据开、关、Wi-Fi-only/无 SIM）。
+    2. 首次联网：bootstrap 照常发出 → 系统弹窗 → 允许 → 自动登录；探针不延迟登录。
+    3. 系统弹窗拒绝 → 登录失败按真实错误码提示，弹框主按钮「前往设置」，无二次系统弹窗。
+    4. 从设置开启后返回 → app-active 单次复检 → 自动登录、地址显示、队列续发；复检不主动弹框。
+    5. Wi-Fi-only `unknown`：有网成功不弹；断网时中性弹框。
+    6. 飞行模式：触发点内中性弹框；探针超时按普通网络错误。
+  - **Android**：只验组件触发点——解锁后首笔联网需求显示中性弹框、用户点「重试」再次弹出；聊天内发送失败只显示气泡，不自动弹。
+
+## 11. bob 最终复核对照（七点）
+
+1. **同组件通用文案**：§2.4/§4.7/§5.1——双端只出「无法连接网络」中性弹框，按钮 前往设置/重试/稍后；无「权限」字样、无权限专用错误码、无权限相关队列暂停原因。
+2. **触发点（定死）**：①解锁后首笔联网需求前（唯一自动弹提示）；②用户在本弹框或本地错误提示点「重试」；③设置回前台、上次为 `restricted`/`blocked` 时静默复检一次。引导期与聊天内不自动弹（§4.1/§4.5）。
+3. **§11 与正文同步**：本表即对照。
+4. **§6 唯一方案 B**：仅 GET 当前构建 API 域 `/v1/health`、5 s、任意 HTTP 状态码（含 3xx）可达、显式不跟 3xx、host 用 `messaging_base_url()` 与业务同源、不写库/不触发同步/不诊断 payload、仅探针绕网络门、构造无副作用、只看 status、错误路径无事件。
+5. **锁态**：§6.3 写死口径——命令不依赖 vault；UI 只在三个触发点调用，锁定态/引导期不调；内核无门 ≠ UI 可任意调。
+6. **DTO**：`reachable: bool` + `latency_ms: Option<u64>`；进 keel-contracts 与 packages/contracts；壳只转发。
+7. **单飞与恢复**：状态机单飞（probing 不重入）；探针结果只进状态机，不进 outbox、不恢复发送（恢复只由 `resumeOutbox`）。
+8. **依赖边界**：权限状态机模块不得 import sessionState；编排统一放 `KeelApp`，依赖边保持为空（§3.4）。
+
+## 12. clark 预审并入项
+
+- 探针显式 `redirect(Policy::none())`，不跟随 3xx；任意状态码（含 3xx）按可达；只打当前 API 域，不跨主机。
+- 探测 host 与业务用同一份内核配置（`messaging_base_url()`，staging/prod 一致）；debug 日志可带配置来源标识，不落 URL 明文。
+- 锁库/未解锁时命令本身可调用（与 vault 无关），仅答「网络是否通」，不答「能否登录/收发」；TLS 证书错误、DNS 失败、超时都归不可达；DTO 只给布尔+延迟，不改既有 `CommandError` 语义。
+- 直接 `ReqwestTransport::new()`：base URL/环境与业务 session 同源；构造无代理/TLS/user-agent 差异、无副作用（不注册 push、不 emit 事件）。
+- 「任意 HTTP 状态码=可达」只看 status，不解析 body；错误路径不经事件 sink 发 message/session 类事件；debug 日志只记 reachable/latency（release 不返回 latency）。
+- 单次尝试：无业务重试/退避；5 s deadline 覆盖连接+首响应。
+
+## 13. 开放问题
+
+- **CTCellularData 硬性真机验证**：蜂窝开 → 期望 granted（NotRestricted）；设置中关闭 Keel 蜂窝 → 期望 restricted；Wi-Fi-only/模拟器 → unknown；全程不崩不卡。若前两项恒为 unknown（可能依赖先设 notifier），改为一次性 notifier 兜底（设 block → 短超时 ≤1 s 等首回调或读 restrictedState → 置 nil），再按真机结果校准注释。
+- 问题 13（token↔vault 身份校验）与本链路无耦合，单独排期。
