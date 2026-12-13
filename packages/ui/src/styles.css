@@ -653,6 +653,33 @@ html.keel-keyboard-open .content.new-chat {
   padding: 16px 16px 22px;
 }
 
+.network-dialog-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.network-dialog-actions > button {
+  width: 100%;
+  min-height: 48px;
+}
+
+.network-dialog.is-ios .network-dialog-actions > button {
+  min-height: 44px;
+}
+
+.sheet-wrap.network-modal {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.network-dialog.is-ios {
+  max-width: 320px;
+  border-radius: 16px;
+  border: 1px solid var(--line-strong);
+}
+
 .sheet-head {
   display: flex;
   align-items: center;

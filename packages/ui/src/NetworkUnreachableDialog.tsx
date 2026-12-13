@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
@@ -24,15 +24,34 @@ export function NetworkUnreachableDialog({
   const platform = usePlatform();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef, onLater);
+  const onLaterRef = useRef(onLater);
+  useEffect(() => {
+    onLaterRef.current = onLater;
+  }, [onLater]);
+  // Back dismisses the dialog as "Later": a user-initiated close, never a
+  // silent system dismissal.
+  useEffect(
+    () =>
+      platform.subscribeBackButton(() => {
+        onLaterRef.current();
+        return true;
+      }),
+    [platform],
+  );
+  const ios = platform.kind === "ios";
   const path =
     platform.kind === "android"
       ? t.network.unreachable.androidPath
       : t.network.unreachable.iosPath;
 
   return (
-    <div className="sheet-wrap show" role="dialog" aria-modal="true">
+    <div
+      className={`sheet-wrap show${ios ? " network-modal" : ""}`}
+      role="dialog"
+      aria-modal="true"
+    >
       <div
-        className="sheet network-dialog"
+        className={`sheet network-dialog${ios ? " is-ios" : ""}`}
         ref={dialogRef}
         aria-labelledby="network-dialog-title"
       >
@@ -42,19 +61,21 @@ export function NetworkUnreachableDialog({
         <p className="hint">{t.network.unreachable.body}</p>
         <p className="hint network-dialog-path">{path}</p>
         <div className="divider" />
-        <button
-          className="primary"
-          type="button"
-          onClick={() => void platform.openAppSettings("network")}
-        >
-          {t.network.openSettings}
-        </button>
-        <button className="ghost" type="button" onClick={onRetry}>
-          {t.network.retry}
-        </button>
-        <button className="ghost" type="button" onClick={onLater}>
-          {t.network.later}
-        </button>
+        <div className="network-dialog-actions">
+          <button
+            className="primary"
+            type="button"
+            onClick={() => void platform.openAppSettings("network")}
+          >
+            {t.network.openSettings}
+          </button>
+          <button className="secondary" type="button" onClick={onRetry}>
+            {t.network.retry}
+          </button>
+          <button className="secondary" type="button" onClick={onLater}>
+            {t.network.later}
+          </button>
+        </div>
       </div>
     </div>
   );

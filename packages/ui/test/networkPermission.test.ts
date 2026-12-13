@@ -229,6 +229,67 @@ test("the neutral dialog is mounted once and copies both locales", () => {
   assert.match(chats, /subscribeNetworkReady\(/);
 });
 
+test("the network dialog keeps platform shape, button order and back handling", () => {
+  const read = (file: string) =>
+    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const dialog = read("NetworkUnreachableDialog.tsx");
+  const styles = read("styles.css");
+  // iOS gets a centered modal; Android keeps the bottom sheet.
+  assert.match(dialog, /const ios = platform\.kind === "ios"/);
+  assert.match(dialog, /`sheet-wrap show\$\{ios \? " network-modal" : ""\}`/);
+  assert.match(dialog, /`sheet network-dialog\$\{ios \? " is-ios" : ""\}`/);
+  // One action group, primary → retry → later, no ghost buttons.
+  assert.match(dialog, /className="network-dialog-actions"/);
+  const settings = dialog.indexOf("openAppSettings");
+  const retry = dialog.indexOf("onClick={onRetry}");
+  const later = dialog.indexOf("onClick={onLater}");
+  assert.ok(settings >= 0 && settings < retry && retry < later);
+  assert.match(dialog, /className="secondary" type="button" onClick=\{onRetry\}/);
+  assert.match(dialog, /className="secondary" type="button" onClick=\{onLater\}/);
+  assert.doesNotMatch(dialog, /ghost/);
+  // Back consumes the press as "Later"; the API's unsubscribe cleans up.
+  assert.match(dialog, /platform\.subscribeBackButton\(\(\) => \{/);
+  assert.match(dialog, /onLaterRef\.current\(\);\s*return true;/);
+  // Accessibility attributes stay.
+  assert.match(dialog, /role="dialog"/);
+  assert.match(dialog, /aria-modal="true"/);
+  assert.match(dialog, /aria-labelledby="network-dialog-title"/);
+  // Styles: column layout, full-width 48px actions, 44px on iOS.
+  assert.match(
+    styles,
+    /\.network-dialog-actions\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*gap:\s*8px;/,
+  );
+  assert.match(
+    styles,
+    /\.network-dialog-actions > button\s*\{[^}]*width:\s*100%;[^}]*min-height:\s*48px;/,
+  );
+  assert.match(
+    styles,
+    /\.network-dialog\.is-ios \.network-dialog-actions > button\s*\{[^}]*min-height:\s*44px;/,
+  );
+  assert.match(
+    styles,
+    /\.sheet-wrap\.network-modal\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*center;[^}]*padding:\s*24px;/,
+  );
+  assert.match(
+    styles,
+    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;[^}]*border-radius:\s*16px;[^}]*border:\s*1px solid var\(--line-strong\);/,
+  );
+  // No new copy: the dialog uses only the existing network keys.
+  const used = [...dialog.matchAll(/t\.network(?:\.unreachable)?\.(\w+)/g)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual([...new Set(used)].sort(), [
+    "androidPath",
+    "body",
+    "iosPath",
+    "later",
+    "openSettings",
+    "retry",
+    "title",
+  ]);
+});
+
 test("the Android shell only registers and forwards network_probe", () => {
   const at = (path: string) =>
     readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");

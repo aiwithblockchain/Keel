@@ -185,14 +185,19 @@ type NetworkBannerState =
 
 ### 5.1 弹框（同一组件、单一中性形态，双端一致）
 
-- 组件：`packages/ui/src/NetworkPermissionDialog.tsx`（共享 UI，Lily 实施；建议重命名 `NetworkUnreachableDialog`，文件与组件名不出现 permission 字样亦可）；由状态机驱动，App 级挂载（`KeelApp`）。
+- 组件：`packages/ui/src/NetworkUnreachableDialog.tsx`（共享 UI，Lily 实施）；由状态机驱动，App 级挂载（`KeelApp`）。
+- **形态**：
+  - iOS：居中模态，`max-width: 320px`、圆角 16px；正文超长时随 `.sheet` 现有 `max-height`/`overflow-y` 滚动。
+  - Android：底部 sheet（沿用 `.sheet-wrap` 底对齐）。
+  - 两平台内容与按钮顺序一致；点击目标 iOS ≥44 CSS px、Android ≥48 CSS px（CSS px = pt = dp）。
+  - 返回键 = 「稍后」（用户主动关闭，非系统自动关）；遮罩点击不关闭。
 - 标题 `network.unreachable.title`：en「Can't connect」/ zh「无法连接网络」
 - 正文 `network.unreachable.body`：「请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。」（en 对应；覆盖两种可能，不断言）
 - iOS 专属首用提示 `network.unreachable.iosFirstUse`（仅 iOS 显示，Android 不显示该句/不取该键）：「首次使用时请在系统弹窗中允许 Keel 使用无线数据。」
 - 平台引导路径（正文内）：
   - iOS `network.unreachable.iosPath`：「设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络」
   - Android `network.unreachable.androidPath`：「设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）」
-- 按钮（两平台一致，写死）：
+- 按钮（内容/顺序一致，写死）：
   - 主 `network.openSettings`「前往设置」→ `platform.openAppSettings("network")`（`AppSettingsTarget` additive 新增 `network`；iOS 忽略 target 打开本 App 设置页；Android 非 notifications 的 target 打开 App 详情页，均无需新分支）
   - 次 `network.retry`「重试」→ 重新发一次真实请求（触发点②）
   - 弱 `network.later`「稍后」→ 关闭弹框
