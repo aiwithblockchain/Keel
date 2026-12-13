@@ -34,6 +34,16 @@ export interface Recording {
   sizeBytes: number;
 }
 
+/**
+ * Library multi-select result. The picks keep the user's selection order;
+ * a cancel is `{ picks: [], failed: 0 }`, and an all-failed read is
+ * `{ picks: [], failed: n }`, so the two stay distinguishable.
+ */
+export interface PickedImages {
+  picks: PickedImage[];
+  failed: number;
+}
+
 export interface ConvertedImage {
   path: string;
   mime: string;
@@ -45,6 +55,11 @@ export interface ConvertedImage {
 export interface MediaAdapter {
   /** Opens the system picker or camera; `null` means the user cancelled. */
   pickImage(source: MediaSource): Promise<PickedImage | null>;
+  /**
+   * Opens the library multi-select picker (the shell fixes the limit at 9).
+   * Optional: shells that have not wired it keep the single-image flow.
+   */
+  pickImages?(source: MediaSource): Promise<PickedImages>;
   /** Converts the picked original for sending (shell-side JPEG). */
   imageToJpeg(path: string): Promise<ConvertedImage>;
   /** Requests the microphone on first use; throws FORBIDDEN when refused. */
@@ -482,6 +497,22 @@ export class MediaSession {
 
   get flow(): MediaFlow {
     return this.flowState;
+  }
+
+  /**
+   * Adopts an image the multi-select command already returned into the same
+   * single-image preview; the picker is not reopened.
+   */
+  async adoptImage(image: PickedImage): Promise<void> {
+    await this.cleanupInFlight;
+    if (this.disposed) {
+      return;
+    }
+    this.imageIds = null;
+    this.imageConverted = null;
+    this.sendContext = null;
+    this.draftsDirty = true;
+    this.set({ phase: "preview", source: "library", image });
   }
 
   /**

@@ -15,6 +15,7 @@ export type {
   MediaSendOptions,
   MediaSource,
   PickedImage,
+  PickedImages,
   Recording,
   SentMedia,
 } from "./media.ts";

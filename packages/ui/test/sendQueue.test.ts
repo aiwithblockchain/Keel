@@ -296,6 +296,21 @@ test("voice overtakes an image but still occupies a media slot", async () => {
   assert.equal(h.calls.send, 3);
 });
 
+test("an image caption travels from enqueue to send_media", async () => {
+  const h = harness();
+  const item = h.queue.enqueueImage({ ...img("alice"), text: "first caption" });
+  await flush();
+  assert.equal(item.text, "first caption");
+  const pending = h.sendFor(item.clientId);
+  assert.equal(pending.options.text, "first caption");
+  const plain = h.queue.enqueueImage(img("alice"));
+  await flush();
+  pending.settle("sent", "m1");
+  await flush();
+  assert.equal(plain.text, undefined);
+  assert.equal(h.sendFor(plain.clientId).options.text, undefined);
+});
+
 test("retrying an image returns it to the conversation tail", async () => {
   const h = harness();
   const a = h.queue.enqueueImage(img("x"));

@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  MAX_PICK_IMAGES,
+  newDraftAfterEnqueue,
+  planPickedImages,
+} from "../src/imagePick.ts";
+
+function picked(index: number) {
+  return {
+    path: `pick-${index}.png`,
+    previewPath: `preview-${index}.jpg`,
+    mime: "image/png",
+    width: 640,
+    height: 480,
+  };
+}
+
+test("cancel and all-failed are distinct, silent vs prompted", () => {
+  assert.deepEqual(planPickedImages({ picks: [], failed: 0 }), {
+    kind: "cancelled",
+  });
+  assert.deepEqual(planPickedImages({ picks: [], failed: 3 }), {
+    kind: "all-failed",
+    failed: 3,
+  });
+});
+
+test("one image keeps the preview flow and still reports failures first", () => {
+  assert.deepEqual(
+    planPickedImages({ picks: [picked(1)], failed: 0 }),
+    {
+      kind: "preview",
+      image: picked(1),
+      failed: 0,
+      total: 1,
+    },
+  );
+  assert.deepEqual(
+    planPickedImages({ picks: [picked(1)], failed: 2 }),
+    {
+      kind: "preview",
+      image: picked(1),
+      failed: 2,
+      total: 3,
+    },
+  );
+});
+
+test("two or more images bypass the preview and keep selection order", () => {
+  const plan = planPickedImages({
+    picks: [picked(1), picked(2), picked(3)],
+    failed: 1,
+  });
+  assert.equal(plan.kind, "queue");
+  assert.deepEqual(
+    plan.kind === "queue" ? plan.images.map((image) => image.path) : [],
+    ["pick-1.png", "pick-2.png", "pick-3.png"],
+  );
+  assert.equal(plan.kind === "queue" ? plan.failed : -1, 1);
+  assert.equal(plan.kind === "queue" ? plan.total : -1, 4);
+});
+
+test("picks beyond the ninth are dropped, never counted failed", () => {
+  const picks = Array.from({ length: 12 }, (_value, index) => picked(index + 1));
+  const plan = planPickedImages({ picks, failed: 0 });
+  assert.equal(plan.kind, "queue");
+  assert.equal(plan.kind === "queue" ? plan.images.length : -1, MAX_PICK_IMAGES);
+  assert.equal(plan.kind === "queue" ? plan.failed : -1, 0);
+});
+
+test("the composer keeps its text only when the first image failed", () => {
+  assert.equal(newDraftAfterEnqueue(true, "hello"), "");
+  assert.equal(newDraftAfterEnqueue(false, "hello"), "hello");
+});
+
+test("screen wiring: multi-pick, caption and bubble caption", () => {
+  const read = (file: string) =>
+    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const chats = read("ChatScreen.tsx");
+  assert.match(chats, /media\?\.pickImages/);
+  assert.match(chats, /await session\.adoptImage\(plan\.image\)/);
+  assert.match(chats, /planPickedImages\(result\)/);
+  assert.match(chats, /newDraftAfterEnqueue\(!firstFailed, caption\)/);
+  assert.match(chats, /t\.media\.pick\.allFailed/);
+  assert.match(chats, /t\.media\.pick\.partial\(plan\.total, plan\.failed\)/);
+  assert.match(chats, /t\.media\.pick\.max/);
+  assert.match(chats, /sizeBytes: 0,\s*\n\s*\.\.\.\(caption \? \{ text: caption \} : \{\}\)/);
+  const bubble = read("OutboxBubble.tsx");
+  assert.match(
+    bubble,
+    /item\.kind === "image" && item\.text[\s\S]{0,120}body msg-caption/,
+  );
+  const queue = read("sendQueue.ts");
+  assert.match(queue, /text\?: string;\s*\n\s*\}\): OutboxItem \{/);
+  assert.match(queue, /\.\.\.\(item\.text \? \{ text: item\.text \} : \{\}\)/);
+  const i18n = read("i18n.ts");
+  assert.match(i18n, /failed[^\n]*of[^\n]*images couldn't be read/);
+  assert.match(i18n, /最多发送前 9 张/);
+});

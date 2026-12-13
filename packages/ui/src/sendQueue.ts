@@ -226,6 +226,8 @@ export class SendQueue {
     width: number;
     height: number;
     sizeBytes: number;
+    /** Caption for the image message; the first of a multi-pick carries it. */
+    text?: string;
   }): OutboxItem {
     const clientId = this.newId();
     const attachmentId = this.newId();
@@ -246,6 +248,7 @@ export class SendQueue {
         height: input.height,
       },
       previewPath: input.previewPath ?? null,
+      text: input.text,
     });
     if (!clientId || !attachmentId || !uploadId) {
       this.fail(item, "INTERNAL");
@@ -657,6 +660,7 @@ export class SendQueue {
           uploadId: item.uploadId ?? undefined,
         },
         main,
+        ...(item.text ? { text: item.text } : {}),
         onTask: (taskId) => {
           item.taskId = taskId;
         },

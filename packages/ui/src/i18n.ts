@@ -250,6 +250,14 @@ export interface Strings {
     undecodableMessage: string;
   };
 
+  media: {
+    pick: {
+      partial: (total: number, failed: number) => string;
+      allFailed: string;
+      max: string;
+    };
+  };
+
   requests: {
     title: string;
     loading: string;
@@ -758,6 +766,14 @@ const en: Strings = {
     unknownMessage:
       "This message was sent by a newer version of Keel. Update the app to view it.",
     undecodableMessage: "A message could not be displayed.",
+  },
+  media: {
+    pick: {
+      partial: (total, failed) =>
+        `${failed} of ${total} images couldn't be read; the rest were added to the send queue`,
+      allFailed: "None of the selected images could be read. Try again.",
+      max: "Up to 9 images per send",
+    },
   },
   requests: {
     title: "Message requests",
@@ -1271,6 +1287,13 @@ const zhHans: Strings = {
     playbackComingSoon: "播放即将支持",
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
     undecodableMessage: "有一条消息无法显示。",
+  },
+  media: {
+    pick: {
+      partial: (total, failed) => `所选 ${total} 张中 ${failed} 张读取失败，其余已加入发送`,
+      allFailed: "所选图片读取失败，请重试",
+      max: "最多发送前 9 张",
+    },
   },
   requests: {
     title: "消息请求",

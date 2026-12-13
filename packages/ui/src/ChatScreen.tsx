@@ -48,6 +48,7 @@ import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
+import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
@@ -191,6 +192,8 @@ export function ChatScreen({
   const media = useMedia();
   const [mediaFlow, setMediaFlow] = useState<MediaFlow>({ phase: "idle" });
   const [attachMenu, setAttachMenu] = useState(false);
+  // The multi-select picker is a shell round-trip; the + entry waits for it.
+  const [pickingImages, setPickingImages] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState<
     "microphone" | "photos" | null
   >(null);
@@ -488,10 +491,80 @@ export function ChatScreen({
     outboxQueue.resumeProbe();
   }
 
-  function chooseSource(source: MediaSource) {
+  async function chooseSource(source: MediaSource) {
     setAttachMenu(false);
     setPermissionDenied(null);
-    void sessionRef.current?.pick(source);
+    const session = sessionRef.current;
+    if (!session) {
+      return;
+    }
+    const pickImages = media?.pickImages;
+    if (source === "camera" || typeof pickImages !== "function") {
+      // Old shells and the camera keep the single-image flow.
+      void session.pick(source);
+      return;
+    }
+    setPickingImages(true);
+    try {
+      const result = await pickImages.call(media, "library");
+      if (!mounted.current) {
+        return;
+      }
+      const plan = planPickedImages(result);
+      if (plan.kind === "cancelled") {
+        return;
+      }
+      if (plan.kind === "all-failed") {
+        setSendError(t.media.pick.allFailed);
+        return;
+      }
+      if (plan.kind === "preview") {
+        // One image reuses this pick's result: no second picker call.
+        if (plan.failed > 0) {
+          setSendError(t.media.pick.partial(plan.total, plan.failed));
+        }
+        await session.adoptImage(plan.image);
+        return;
+      }
+      // Two or more bypass the preview and enter the queue in tap order.
+      const caption = draft;
+      let firstFailed = false;
+      let dropped = 0;
+      plan.images.forEach((image, index) => {
+        const item = outboxQueue.enqueueImage({
+          to: addressRef.current,
+          path: image.path,
+          previewPath: image.previewPath,
+          mime: image.mime,
+          width: image.width,
+          height: image.height,
+          sizeBytes: 0,
+          ...(index === 0 && caption ? { text: caption } : {}),
+        });
+        if (item.state === "failed") {
+          outboxQueue.discard(item.id);
+          dropped += 1;
+          if (index === 0) {
+            firstFailed = true;
+          }
+        }
+      });
+      setDraft(newDraftAfterEnqueue(!firstFailed, caption));
+      if (firstFailed || dropped > 0) {
+        setSendError(t.chat.attachFailed);
+      } else if (plan.failed > 0) {
+        setSendError(t.media.pick.partial(plan.total, plan.failed));
+      }
+      stickToBottom.current = true;
+      outboxQueue.resumeProbe();
+    } catch {
+      // A command error is not a cancel: say the selection failed.
+      setSendError(t.chat.attachFailed);
+    } finally {
+      if (mounted.current) {
+        setPickingImages(false);
+      }
+    }
   }
 
   /** Downloads one media object; at most two run at once, the rest queue. */
@@ -1666,6 +1739,9 @@ export function ChatScreen({
                     if (!image) {
                       return;
                     }
+                    // The composer text is this image's caption; it only
+                    // leaves the composer once the image reached the queue.
+                    const caption = draft;
                     const item = outboxQueue.enqueueImage({
                       to: addressRef.current,
                       path: image.path,
@@ -1676,11 +1752,15 @@ export function ChatScreen({
                       // PickedImage carries no byte size; the converted file
                       // supplies it before upload.
                       sizeBytes: 0,
+                      ...(caption ? { text: caption } : {}),
                     });
                     if (item.state === "failed") {
                       outboxQueue.discard(item.id);
                       setSendError(t.chat.attachFailed);
                       return;
+                    }
+                    if (caption) {
+                      setDraft("");
                     }
                     stickToBottom.current = true;
                     outboxQueue.resumeProbe();
@@ -1716,14 +1796,18 @@ export function ChatScreen({
             <button
               type="button"
               role="menuitem"
-              onClick={() => chooseSource("library")}
+              disabled={pickingImages}
+              onClick={() => void chooseSource("library")}
             >
               {t.chat.attachLibrary}
             </button>
+            <p className="hint attach-limit">
+              {t.media.pick.max}
+            </p>
             <button
               type="button"
               role="menuitem"
-              onClick={() => chooseSource("camera")}
+              onClick={() => void chooseSource("camera")}
             >
               {t.chat.attachCamera}
             </button>
@@ -1776,7 +1860,11 @@ export function ChatScreen({
               type="button"
               aria-label={t.chat.attach}
               disabled={
-                recordStarting || recording !== null || membersOnly
+                recordStarting ||
+                recording !== null ||
+                membersOnly ||
+                pickingImages ||
+                mediaFlow.phase === "picking"
               }
               onClick={() => setAttachMenu((open) => !open)}
             >

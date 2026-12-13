@@ -77,6 +77,9 @@ export function OutboxBubble({
           </span>
         </div>
       )}
+      {item.kind === "image" && item.text ? (
+        <div className="body msg-caption">{item.text}</div>
+      ) : null}
       <div className="foot">
         <span>{formatMessageTime(item.createdAt, locale)}</span>
         <span className={`msg-status${model.failed ? " failed" : ""}`}>
