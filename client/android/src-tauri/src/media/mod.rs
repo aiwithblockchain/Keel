@@ -74,7 +74,13 @@ pub struct ImageFile {
 
 impl ImageFile {
     pub fn into_tuple(self) -> (String, String, u32, u32, u64) {
-        (self.path, self.mime, self.width, self.height, self.size_bytes)
+        (
+            self.path,
+            self.mime,
+            self.width,
+            self.height,
+            self.size_bytes,
+        )
     }
 }
 
@@ -326,7 +332,10 @@ mod tests {
             parse_picked_image("FORMAT").unwrap_err().code,
             ErrorCode::MediaFormatUnsupported
         );
-        assert_eq!(parse_picked_image("NOPE").unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(
+            parse_picked_image("NOPE").unwrap_err().code,
+            ErrorCode::Internal
+        );
     }
 
     #[test]
@@ -341,20 +350,27 @@ mod tests {
                 68000
             )
         );
-        assert_eq!(parse_recording("IDLE").unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(
+            parse_recording("IDLE").unwrap_err().code,
+            ErrorCode::Internal
+        );
     }
 
     #[test]
     fn converted_images_are_jpeg() {
-        let image = parse_image_file("OK\u{1f}/tmp/send.jpg\u{1f}1200\u{1f}900\u{1f}30000").unwrap();
+        let image =
+            parse_image_file("OK\u{1f}/tmp/send.jpg\u{1f}1200\u{1f}900\u{1f}30000").unwrap();
         assert_eq!(image.mime, "image/jpeg");
-        assert_eq!(image.into_tuple(), (
-            "/tmp/send.jpg".to_string(),
-            "image/jpeg".to_string(),
-            1200,
-            900,
-            30000
-        ));
+        assert_eq!(
+            image.into_tuple(),
+            (
+                "/tmp/send.jpg".to_string(),
+                "image/jpeg".to_string(),
+                1200,
+                900,
+                30000
+            )
+        );
         assert_eq!(
             parse_image_file("INVALID").unwrap_err().code,
             ErrorCode::InvalidInput

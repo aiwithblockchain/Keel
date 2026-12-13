@@ -1,3 +1,4 @@
+use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
@@ -15,6 +16,7 @@ use keel_contracts::messaging::{
     SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
+use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
@@ -129,7 +131,8 @@ pub async fn media_pick_image(
     let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_image(&source))
         .await
         .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result).map(|picked| picked.map(crate::media::PickedImage::into_tuple))
+    guard_unlocked(state.inner(), result)
+        .map(|picked| picked.map(crate::media::PickedImage::into_tuple))
 }
 
 #[tauri::command]
@@ -144,9 +147,7 @@ pub async fn media_image_to_jpeg(
 }
 
 #[tauri::command]
-pub async fn media_record_start(
-    state: State<'_, CoreState>,
-) -> Result<(), CommandError> {
+pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), CommandError> {
     let result = tauri::async_runtime::spawn_blocking(crate::media::record_start)
         .await
         .map_err(|_| crate::error::internal())?;
@@ -239,6 +240,14 @@ pub async fn session_logout(
     state.session_logout().await
 }
 
+#[tauri::command]
+pub async fn account_delete(
+    state: State<'_, CoreState>,
+    request: AccountDeleteRequest,
+) -> Result<AccountDeleteResponse, CommandError> {
+    state.account_delete(request).await
+}
+
 /// Cache stats and cleanup work while the vault is locked (S7 §4.1).
 #[tauri::command]
 pub async fn cache_stats_get(
@@ -324,6 +333,14 @@ pub async fn conversation_mark_read(
 }
 
 #[tauri::command]
+pub async fn report_submit(
+    state: State<'_, CoreState>,
+    request: ReportSubmitRequest,
+) -> Result<ReportSubmitResponse, CommandError> {
+    state.report_submit(request).await
+}
+
+#[tauri::command]
 pub async fn sync_pull(
     state: State<'_, CoreState>,
     request: SyncPullRequest,
@@ -371,9 +388,7 @@ pub async fn block_remove(
 }
 
 #[tauri::command]
-pub async fn block_list(
-    state: State<'_, CoreState>,
-) -> Result<BlockListResponse, CommandError> {
+pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
     state.block_list().await
 }
 

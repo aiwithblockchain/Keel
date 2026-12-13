@@ -351,7 +351,10 @@ pub fn open_app_settings(notifications: bool) -> Result<bool, PlatformError> {
             &class,
             "openAppSettings",
             "(Landroid/content/Context;Z)Z",
-            &[JValue::Object(&context), JValue::Bool(u8::from(notifications))],
+            &[
+                JValue::Object(&context),
+                JValue::Bool(u8::from(notifications)),
+            ],
         )
         .and_then(|value| value.z())
         .map_err(|_| jni_failure())

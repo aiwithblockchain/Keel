@@ -35,6 +35,10 @@ pub fn run() {
             let platform = Arc::new(platform::AndroidPlatform::new());
             let state = core::CoreState::new(platform.clone());
             state.attach_app(app.handle().clone());
+            // A previous account erase may have died after the keystore went
+            // but before the database, media or settings did. Clear that
+            // whitelisted residue before the first paint.
+            state.cleanup_residual_account_data();
             platform.set_sink(Some(state.lifecycle_bridge()));
             platform.dispatch(keel_platform::LifecycleEvent::ProcessStarted);
             app.manage(state.clone());
@@ -71,6 +75,7 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::account_delete,
         commands::cache_stats_get,
         commands::cache_clear,
         commands::settings_get,
@@ -82,6 +87,7 @@ pub fn run() {
         commands::message_list,
         commands::conversation_list,
         commands::conversation_mark_read,
+        commands::report_submit,
         commands::sync_pull,
         commands::request_list,
         commands::request_accept,
@@ -131,6 +137,7 @@ pub fn run() {
         commands::session_status,
         commands::session_login,
         commands::session_logout,
+        commands::account_delete,
         commands::cache_stats_get,
         commands::cache_clear,
         commands::settings_get,
@@ -142,6 +149,7 @@ pub fn run() {
         commands::message_list,
         commands::conversation_list,
         commands::conversation_mark_read,
+        commands::report_submit,
         commands::sync_pull,
         commands::request_list,
         commands::request_accept,
