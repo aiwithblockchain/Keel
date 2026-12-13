@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
   APP_ACTIVE_DEBOUNCE_MS,
   createNetworkPermission,
-  markNetworkReady,
   registerNetworkPermission,
   retryNetworkPermission,
 } from "../src/networkPermission.ts";
@@ -269,29 +268,26 @@ test("both locales carry every network dialog key", () => {
 });
 
 test("the in-chat error page retries through the registered machine", async () => {
-  let reachable = false;
-  const machine = createNetworkPermission({ probe: async () => reachable });
+  const machine = createNetworkPermission({ probe: async () => false });
   registerNetworkPermission(machine);
   // The screen's Retry shares the dialog's probe path and opens the dialog.
   retryNetworkPermission();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  // A login result written straight through clears it.
-  reachable = true;
-  markNetworkReady();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  // Unregistering only detaches the helper; the judgment stays as it was.
   registerNetworkPermission(null);
   retryNetworkPermission();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  // Source wiring: error page uses the helper, login writes ready directly.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  // Source wiring: the error page uses the helper; login is not evidence.
   const chats = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
   );
   assert.match(chats, /retryNetworkPermission\(\)/);
   assert.match(chats, /errorCode === "NETWORK"/);
-  assert.match(chats, /markNetworkReady\(\)/);
-  assert.match(
+  assert.doesNotMatch(chats, /markNetworkReady\(\)/);
+  assert.doesNotMatch(
     chats,
     /updateSessionView\(outcome\.status\);\s*\/\/[^\n]*\n\s*markNetworkReady\(\);/,
   );
@@ -319,7 +315,49 @@ test("a probe error is unknown, not unreachable", async () => {
   assert.equal(ready, 0);
 });
 
-test("a login result voids a probe still in flight", async () => {
+test("an automatic check never drifts after it settles", async () => {
+  const blocked = createNetworkPermission({ probe: async () => false });
+  await blocked.start();
+  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Nothing closes the dialog on its own; only an event moves the machine.
+  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+
+  let ready = 0;
+  const reachable = createNetworkPermission({
+    probe: async () => true,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await reachable.start();
+  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(ready, 1);
+});
+
+test("local session events and login results never mark ready", () => {
+  const dir = new URL("../src/", import.meta.url);
+  for (const entry of readdirSync(dir)) {
+    if (entry === "networkPermission.ts" || !/\.(ts|tsx)$/.test(entry)) {
+      continue;
+    }
+    const source = readFileSync(new URL(entry, dir), "utf8");
+    assert.doesNotMatch(source, /markNetworkReady\(/, entry);
+  }
+  const keel = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  const start = keel.indexOf('core.subscribeUiEvent("session-updated"');
+  assert.ok(start >= 0, "session-updated subscription exists");
+  const end = keel.indexOf("}),", start);
+  assert.ok(end > start, "session-updated block is bounded");
+  assert.doesNotMatch(keel.slice(start, end), /markReady/);
+});
+
+test("a confirmed success voids a probe still in flight", async () => {
   const gate = deferredProbe();
   const machine = createNetworkPermission({
     probe: gate.probe,

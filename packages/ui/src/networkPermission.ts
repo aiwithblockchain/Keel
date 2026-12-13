@@ -59,7 +59,11 @@ export interface NetworkPermission {
   onAppActive(): Promise<void>;
   /** A real business request failed with `NETWORK` after a ready state. */
   noteNetworkFailure(): Promise<void>;
-  /** A business request succeeded (login, session read): network is usable. */
+  /**
+   * Confirms a business success that completed a server round trip. Local
+   * session events and login results are never evidence; this does not fire
+   * `onReady`.
+   */
   markReady(): void;
   /** "Later": closes the dialog without changing the judgment. */
   dismiss(): void;
@@ -121,7 +125,11 @@ export function retryNetworkPermission(): void {
   void shared?.retry();
 }
 
-/** A real login result: network is usable and a pending probe is void. */
+/**
+ * A confirmed server round trip: network is usable and a pending probe is
+ * void. Local session events and login results are never evidence, and this
+ * does not trigger `onReady`.
+ */
 export function markNetworkReady(): void {
   shared?.markReady();
 }
@@ -253,7 +261,8 @@ export function createNetworkPermission(
       return inFlight ?? Promise.resolve();
     },
     markReady() {
-      // A real business success outranks a probe still in flight.
+      // Only a confirmed server round trip reaches here; it outranks a probe
+      // still in flight and never fires onReady.
       generation += 1;
       inFlight = null;
       judgment = null;

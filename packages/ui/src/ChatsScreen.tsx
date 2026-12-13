@@ -18,7 +18,6 @@ import {
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import {
-  markNetworkReady,
   notifyNetworkFailure,
   retryNetworkPermission,
   subscribeNetworkReady,
@@ -220,8 +219,6 @@ export function ChatsScreen({
         // Login carries the address; publish it at once so a page mounted
         // before the session existed (account page) shows it immediately.
         updateSessionView(outcome.status);
-        // Write straight through: the kernel's session event may be missing.
-        markNetworkReady();
         await refreshList();
         return;
       }

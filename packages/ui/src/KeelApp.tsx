@@ -284,10 +284,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
           abortOutbox("logout");
-          return;
         }
-        // A real signed-in session is the strongest "network works" signal.
-        networkPermission.markReady();
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
         setBioInvalid(true);
