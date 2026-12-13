@@ -498,9 +498,15 @@ export function SettingsScreen({
       }
       // Unlocking the password is the sign-in, so ending the session must not
       // leave a Sign in card behind. Lock the vault: the next unlock signs in
-      // silently with the vault keys.
+      // silently with the vault keys. A failed lock fails closed: never show
+      // the lock screen while the kernel vault may still be unlocked.
       const lock = () => core.vaultLock("manual");
-      await lock().catch(() => lock()).catch(() => undefined);
+      try {
+        await lock().catch(() => lock());
+      } catch {
+        setLogoutError(t.settings.account.lockFailed);
+        return;
+      }
       setConfirmingLogout(false);
       onLocked?.();
     } catch {
@@ -508,7 +514,7 @@ export function SettingsScreen({
     } finally {
       setLogoutBusy(false);
     }
-  }, [core, logoutBusy, onBack, t]);
+  }, [core, logoutBusy, onLocked, t]);
 
   function title(): string {
     switch (page) {

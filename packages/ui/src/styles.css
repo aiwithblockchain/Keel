@@ -1318,7 +1318,6 @@ html.keel-keyboard-open .content.new-chat {
   }
 }
 
-.chats-session,
 .chats-empty,
 .chats-error {
   display: flex;
@@ -1327,14 +1326,12 @@ html.keel-keyboard-open .content.new-chat {
   padding: 18px 2px;
 }
 
-.chats-session strong,
 .chats-empty strong,
 .chats-error strong {
   font-size: 16px;
   font-weight: 650;
 }
 
-.chats-session .primary,
 .chats-empty .primary {
   margin-top: 6px;
 }

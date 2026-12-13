@@ -143,11 +143,19 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   assert.doesNotMatch(chats, /explicitlySignedOut|setExplicitlySignedOut/);
   assert.doesNotMatch(settings, /explicitlySignedOut|setExplicitlySignedOut/);
   // Logging out ends the session and locks the vault, so the next unlock
-  // signs in silently instead of showing a Sign in card.
+  // signs in silently instead of showing a Sign in card. A failed lock fails
+  // closed: the lock screen is not shown while the kernel may stay unlocked.
   assert.match(
     settings,
     /core\.sessionLogout\(\)[\s\S]{0,500}vaultLock\("manual"\)/,
   );
+  assert.match(settings, /catch \{\s*setLogoutError\(t\.settings\.account\.lockFailed\);\s*return;\s*\}/);
+  // The removed card left no dead CSS behind.
+  const styles = readFileSync(
+    new URL("../src/styles.css", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(styles, /chats-session/);
   // Unmount and a hidden page both suppress state updates, and becoming
   // visible re-runs the bootstrap.
   assert.match(chats, /const canApply = useCallback/);
