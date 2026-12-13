@@ -781,6 +781,111 @@ p {
   text-align: right;
 }
 
+/* Settings root (§6.1/§6.2): account card, group headings, pending rows. */
+.settings-account {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.settings-account-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+}
+
+.settings-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.settings-avatar svg {
+  width: 28px;
+  height: 28px;
+  fill: currentColor;
+}
+
+.settings-account-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-account-name {
+  font-size: 17px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tier-badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.tier-badge.plus {
+  color: var(--brass);
+  border-color: var(--brass-dim);
+  background: var(--brass-dim);
+}
+
+.settings-account-lock {
+  align-self: flex-end;
+}
+
+.settings-group-head {
+  margin: 0;
+  padding: 14px 2px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-storage {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.settings-row:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.settings-tag {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .settings-password {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { displayAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import { copyAddressText } from "./settingsAddress.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -16,7 +17,6 @@ export function AccountPage({
   backRef,
   onExit,
   onDeleted,
-  onLocked,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -26,33 +26,30 @@ export function AccountPage({
   onExit: () => void;
   /** The vault was erased; the app resets to onboarding. */
   onDeleted: () => void;
-  /** The vault locked; the app shows the lock screen even without an event. */
-  onLocked?: () => void;
 }) {
   const [address, setAddress] = useState("");
   const [deleting, setDeleting] = useState(false);
-  const [locking, setLocking] = useState(false);
-  const [lockError, setLockError] = useState("");
+  const [copyNotice, setCopyNotice] = useState("");
   const deletionBackRef = useRef<(() => boolean) | null>(null);
 
-  async function lockNow() {
-    if (locking) {
+  useEffect(() => {
+    if (!copyNotice) {
       return;
     }
-    setLocking(true);
-    setLockError("");
-    const attempt = () => core.vaultLock("manual");
-    try {
-      // One retry, then report inline; the lock event normally swaps in the
-      // lock screen, but a dropped event (or a shell without one) must not
-      // leave the account page looking unlocked.
-      await attempt().catch(() => attempt());
-      onLocked?.();
-    } catch {
-      setLockError(t.account.lockFailed);
-    } finally {
-      setLocking(false);
+    const timer = setTimeout(() => setCopyNotice(""), 2400);
+    return () => clearTimeout(timer);
+  }, [copyNotice]);
+
+  async function copyAddress() {
+    if (!address) {
+      return;
     }
+    const outcome = await copyAddressText(displayAddress(address));
+    setCopyNotice(
+      outcome === "copied"
+        ? t.settings.address.copied
+        : t.settings.address.copyFailed,
+    );
   }
 
   useEffect(() => {
@@ -122,24 +119,23 @@ export function AccountPage({
           >
             <div className="settings-row settings-address-head">
               <span>{t.account.addressTitle}</span>
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => void copyAddress()}
+              >
+                {t.settings.address.copy}
+              </button>
             </div>
             <p className="settings-address-value mono">
               {displayAddress(address)}
             </p>
+            {copyNotice ? (
+              <p className="hint" role="status" aria-live="polite">
+                {copyNotice}
+              </p>
+            ) : null}
           </section>
-          <button
-            className="settings-row"
-            type="button"
-            disabled={locking}
-            onClick={() => void lockNow()}
-          >
-            <span>{t.account.lockNow}</span>
-          </button>
-          {lockError ? (
-            <p className="lock-error" role="alert">
-              {lockError}
-            </p>
-          ) : null}
           <button
             className="settings-row"
             type="button"

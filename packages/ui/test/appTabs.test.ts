@@ -221,14 +221,15 @@ test("desktop renders the sidebar before the content in DOM order", () => {
   assert.match(appTabs, /displayAddress\(address\)/);
 });
 
-test("lock now sits on the account page and reports success upward", () => {
-  assert.match(account, /t\.account\.lockNow/);
-  assert.match(account, /core\.vaultLock\("manual"\)/);
-  assert.match(account, /t\.account\.lockFailed/);
-  assert.match(account, /onLocked\?\.\(\)/);
-  assert.match(settings, /onLocked=\{onLocked\}/);
+test("lock now sits on the settings account card and reports success upward", () => {
+  assert.match(settings, /t\.settings\.account\.lockNow/);
+  assert.match(settings, /core\.vaultLock\("manual"\)/);
+  assert.match(settings, /t\.settings\.account\.lockFailed/);
+  assert.match(settings, /onLocked\?\.\(\)/);
   assert.match(appTabs, /onLocked=\{onLocked\}/);
   assert.match(app, /dispatch\(\{ type: "lock-self", reason: "manual", failed: false \}\)/);
+  // §6.1: Lock now is only on the settings card, not the account page.
+  assert.ok(!account.includes("lockNow"));
 });
 
 test("the unused applySettingsBack helper is gone", () => {
@@ -245,8 +246,8 @@ test("tab labels exist in both locales", () => {
       t.tabs.settings,
       t.tabs.chatsUnread(3),
       t.tabs.exitHint,
-      t.account.lockNow,
-      t.account.lockFailed,
+      t.settings.account.lockNow,
+      t.settings.account.lockFailed,
     ]) {
       assert.ok(value.length > 0, `${locale} tab string is empty`);
     }

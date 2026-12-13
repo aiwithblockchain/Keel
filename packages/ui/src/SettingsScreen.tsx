@@ -21,8 +21,6 @@ import {
   type SettingsPage,
 } from "./settingsBack.ts";
 import { SETTINGS_SECTIONS } from "./settingsSections.ts";
-import { displayAddress } from "./chats.ts";
-import { copyAddressText } from "./settingsAddress.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import {
@@ -89,14 +87,11 @@ export function SettingsScreen({
   const [confirmingLogout, setConfirmingLogout] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState("");
   const storageBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
-  const [address, setAddress] = useState("");
-  const [addressNotice, setAddressNotice] = useState<{
-    text: string;
-    seq: number;
-  } | null>(null);
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
     confirmingLogoutRef.current = confirmingLogout;
@@ -104,8 +99,7 @@ export function SettingsScreen({
   const permissionReading = useRef(false);
 
   // The logout row exists only while a session is active. Keep it in step with
-  // token expiry/logout events while this page stays open. The same session
-  // carries the account address shown in the "my address" block.
+  // token expiry/logout events while this page stays open.
   useEffect(() => {
     let alive = true;
     void core
@@ -113,34 +107,15 @@ export function SettingsScreen({
       .then((session) => {
         if (alive) {
           setLoggedIn(session.loggedIn);
-          setAddress(session.loggedIn ? (session.address ?? "") : "");
         }
       })
       .catch(() => {
         if (alive) {
           setLoggedIn(false);
-          setAddress("");
         }
       });
     const stop = core.subscribeUiEvent("session-updated", (payload) => {
       setLoggedIn(payload.loggedIn);
-      if (!payload.loggedIn) {
-        setAddress("");
-        return;
-      }
-      // `session-updated` carries no address; refetch it after a new login.
-      void core
-        .sessionStatus()
-        .then((session) => {
-          if (alive) {
-            setAddress(session.address ?? "");
-          }
-        })
-        .catch(() => {
-          if (alive) {
-            setAddress("");
-          }
-        });
     });
     return () => {
       alive = false;
@@ -148,13 +123,25 @@ export function SettingsScreen({
     };
   }, [core]);
 
-  useEffect(() => {
-    if (!addressNotice) {
+  // Lock now is a one-tap hard lock; it never opens the account page.
+  async function lockNow() {
+    if (lockBusy) {
       return;
     }
-    const timer = setTimeout(() => setAddressNotice(null), 2400);
-    return () => clearTimeout(timer);
-  }, [addressNotice]);
+    setLockBusy(true);
+    setLockError("");
+    const attempt = () => core.vaultLock("manual");
+    try {
+      // One retry, then report inline; a dropped event (or a shell without
+      // one) must not leave the settings card looking unlocked.
+      await attempt().catch(() => attempt());
+      onLocked?.();
+    } catch {
+      setLockError(t.settings.account.lockFailed);
+    } finally {
+      setLockBusy(false);
+    }
+  }
 
   // Reading status never prompts; only an explicit row tap does.
   const refreshPermissions = useCallback(async () => {
@@ -304,23 +291,6 @@ export function SettingsScreen({
     setDuressPassword("");
     setDuressConfirm("");
     setError("");
-  }
-
-  async function copyMyAddress() {
-    if (!address) {
-      return;
-    }
-    const outcome = await copyAddressText(displayAddress(address));
-    const text =
-      outcome === "copied"
-        ? t.settings.address.copied
-        : t.settings.address.copyFailed;
-    // A fresh object on every click restarts the dismiss timer even when the
-    // text is unchanged (a second failed copy within 2.4 s).
-    setAddressNotice((previous) => ({
-      text,
-      seq: (previous?.seq ?? 0) + 1,
-    }));
   }
 
   function openPassword() {
@@ -592,85 +562,128 @@ export function SettingsScreen({
 
         {page === "root" ? (
           <>
-            {loggedIn && address ? (
-              <section
-                className="settings-address"
-                aria-label={t.settings.address.title}
+            {/* §6.1: account card, then the six fixed groups, nothing else.
+                Address, Copy/QR, export and delete live on the account page. */}
+            <section
+              className="settings-account"
+              aria-label={t.account.title}
+            >
+              <button
+                className="settings-account-main"
+                type="button"
+                onClick={() => setPage("account")}
               >
-                <div className="settings-row settings-address-head">
-                  <span>{t.settings.address.title}</span>
-                  <button
-                    className="secondary"
-                    type="button"
-                    onClick={() => void copyMyAddress()}
-                  >
-                    {t.settings.address.copy}
-                  </button>
-                </div>
-                <p className="settings-address-value mono">
-                  {displayAddress(address)}
-                </p>
-                {addressNotice ? (
-                  <p className="hint" role="status" aria-live="polite">
-                    {addressNotice.text}
-                  </p>
-                ) : null}
-              </section>
+                <span className="settings-avatar" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false">
+                    <circle cx="12" cy="8.4" r="3.9" />
+                    <path d="M4.6 20a7.4 7.4 0 0 1 14.8 0z" />
+                  </svg>
+                </span>
+                <span className="settings-account-text">
+                  {/* Profiles sync in a later batch: an empty nickname shows
+                      "You / 你" and the default silhouette. */}
+                  <span className="settings-account-name">
+                    {t.settings.account.you}
+                  </span>
+                  <span className="tier-badge free">
+                    {t.settings.account.free}
+                  </span>
+                </span>
+                <span className="settings-value">›</span>
+              </button>
+              <button
+                className="secondary settings-account-lock"
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void lockNow()}
+              >
+                {t.settings.account.lockNow}
+              </button>
+            </section>
+            {lockError ? (
+              <p className="lock-error" role="alert">
+                {lockError}
+              </p>
             ) : null}
+
             {SETTINGS_SECTIONS.map((section) => (
               <section
                 className="settings-section"
                 key={section.id}
                 aria-label={section.title(t)}
               >
-                <div className="settings-row settings-address-head">
-                  <span>{section.title(t)}</span>
-                </div>
-                {section.entries.map((entry) => (
-                  <button
-                    className="settings-row"
-                    type="button"
-                    key={entry.id}
-                    onClick={() => setPage(entry.page)}
-                  >
-                    <span>{entry.label(t)}</span>
-                    <span className="settings-value">›</span>
-                  </button>
-                ))}
+                <h2 className="settings-group-head">{section.title(t)}</h2>
+                {section.entries.map((entry) => {
+                  if (entry.kind === "page") {
+                    return (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        key={entry.id}
+                        onClick={() => setPage(entry.page)}
+                      >
+                        <span>{entry.label(t)}</span>
+                        <span className="settings-value">›</span>
+                      </button>
+                    );
+                  }
+                  if (entry.kind === "action") {
+                    if (entry.requiresSession && !loggedIn) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        key={entry.id}
+                        onClick={() => {
+                          setLogoutError("");
+                          setConfirmingLogout(true);
+                        }}
+                      >
+                        <span>{entry.label(t)}</span>
+                      </button>
+                    );
+                  }
+                  // Pending rows stay visible and disabled — never a dead
+                  // link and never silently missing (§6.2).
+                  if (entry.kind === "pending") {
+                    return (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        key={entry.id}
+                        disabled
+                        aria-disabled="true"
+                      >
+                        <span>{entry.label(t)}</span>
+                        <span className="settings-tag">
+                          {t.settings.account.comingLater}
+                        </span>
+                      </button>
+                    );
+                  }
+                  return null;
+                })}
               </section>
             ))}
-            <button
-              className="settings-row"
-              type="button"
-              onClick={() => setPage("security")}
+
+            {/* Storage is implemented (S7) but is not one of the six design
+                groups; ui.md:790 lists it apart, so a divider keeps it from
+                reading as a row of About. */}
+            <section
+              className="settings-section settings-storage"
+              aria-label={t.settings.storage.title}
             >
-              <span>{t.settings.security}</span>
-              <span className="settings-value">›</span>
-            </button>
-            <button
-              className="settings-row"
-              type="button"
-              onClick={() => setPage("storage")}
-            >
-              <span>{t.settings.storage.title}</span>
-              <span className="settings-value">›</span>
-            </button>
-            {loggedIn ? (
               <button
                 className="settings-row"
                 type="button"
-                onClick={() => {
-                  setLogoutError("");
-                  setConfirmingLogout(true);
-                }}
+                onClick={() => setPage("storage")}
               >
-                <span>{t.settings.logout}</span>
+                <span>{t.settings.storage.title}</span>
                 <span className="settings-value">›</span>
               </button>
-            ) : null}
-            <button className="ghost settings-back" type="button" onClick={onBack}>
-              {t.back}
-            </button>
+            </section>
           </>
         ) : null}
 
@@ -681,13 +694,26 @@ export function SettingsScreen({
             backRef={accountBackRef}
             onExit={() => setPage("root")}
             onDeleted={onAccountDeleted}
-            onLocked={onLocked}
           />
         ) : null}
 
         {page === "security" ? (
           <>
             <p className="hint">{t.settings.securityLede}</p>
+            <div className="settings-group-head">
+              {t.settings.securityGroups.lock}
+            </div>
+            <button
+              className="settings-row"
+              type="button"
+              disabled
+              aria-disabled="true"
+            >
+              <span>{t.settings.appLock}</span>
+              <span className="settings-tag">
+                {t.settings.account.comingLater}
+              </span>
+            </button>
             <div className="settings-row">
               <span>{t.settings.biometrics}</span>
               <span className="settings-value">{label()}</span>
@@ -750,6 +776,9 @@ export function SettingsScreen({
                 </div>
               </div>
             ) : null}
+            <div className="settings-group-head">
+              {t.settings.securityGroups.privacy}
+            </div>
             {changeAvailable ? (
               <button
                 className="settings-row"
@@ -780,6 +809,9 @@ export function SettingsScreen({
               <span>{t.settings.blockedAccounts}</span>
               <span className="settings-value">›</span>
             </button>
+            <div className="settings-group-head">
+              {t.settings.securityGroups.system}
+            </div>
             <button
               className="settings-row"
               type="button"

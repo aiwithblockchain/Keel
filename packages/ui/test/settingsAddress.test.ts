@@ -22,16 +22,22 @@ test("display and copy use the same uppercase continuous text", async () => {
   assert.deepEqual(written, [shown]);
 });
 
-test("the settings page renders and copies the display form", () => {
-  // Source guard: node:test has no DOM renderer, so the page's two call
-  // sites are pinned directly.
+test("the account page renders and copies the display form", () => {
+  // Source guard: node:test has no DOM renderer. §6.1 keeps the address and
+  // Copy on the account page, never on the settings root.
   const source = readFileSync(
-    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    new URL("../src/AccountPage.tsx", import.meta.url),
     "utf8",
   );
   assert.match(source, /\{displayAddress\(address\)\}/);
   assert.match(source, /copyAddressText\(displayAddress\(address\)\)/);
   assert.ok(!source.includes("groupAddress"));
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(!settings.includes("copyAddressText"));
+  assert.ok(!settings.includes("displayAddress"));
 });
 
 test("copy uses the async clipboard and reports success", async () => {

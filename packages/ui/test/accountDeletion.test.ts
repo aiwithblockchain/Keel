@@ -114,17 +114,17 @@ test("fault and offline injection follow the kernel's contract", async () => {
   delete flags.window;
 });
 
-test("the settings entry is registered in config, not hardcoded in the root", () => {
+test("the account page is mounted from the settings account card", () => {
   assert.match(sections, /export const SETTINGS_SECTIONS/);
-  assert.match(sections, /page: "account"/);
+  assert.match(sections, /page: "security"/);
   assert.match(settings, /SETTINGS_SECTIONS\.map/);
   assert.match(settings, /setPage\(entry\.page\)/);
+  // §6.1: the card opens the page; no group entry opens it.
+  assert.match(settings, /setPage\("account"\)/);
   assert.match(settings, /<AccountPage/);
-  assert.ok(
-    !/setPage\("account"\)\s*\n\s*\/>\s*\n\s*<span>\{t\.settings\.accountEntry\}/.test(
-      settings,
-    ),
-  );
+  // No group entry opens the account page; the card is the only way in.
+  assert.ok(!sections.includes("accountEntry"));
+  assert.ok(!settings.includes("accountEntry"));
 });
 
 test("the deletion page follows the three steps with close-fail", () => {
@@ -196,8 +196,8 @@ test("account copy exists in both locales", () => {
       t.account.errorInvalid,
       t.account.errorGeneric,
       t.account.retryHint,
-      t.settings.accountSection,
-      t.settings.accountEntry,
+      t.settings.account.you,
+      t.settings.account.lockNow,
     ];
     for (const value of strings) {
       assert.ok(value.length > 0, `${locale} account string is empty`);

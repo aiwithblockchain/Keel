@@ -322,8 +322,6 @@ export interface Strings {
     title: string;
     lede: string;
     addressTitle: string;
-    lockNow: string;
-    lockFailed: string;
     deleteEntry: string;
     deleteTitle: string;
     consequences: string[];
@@ -357,8 +355,45 @@ export interface Strings {
 
   settings: {
     title: string;
-    accountSection: string;
-    accountEntry: string;
+    groups: {
+      general: string;
+      security: string;
+      notifications: string;
+      membership: string;
+      help: string;
+      about: string;
+    };
+    rows: {
+      appearance: string;
+      disappearing: string;
+      push: string;
+      preview: string;
+      sound: string;
+      membership: string;
+      support: string;
+      reportAbuse: string;
+      communityGuidelines: string;
+      howReportingWorks: string;
+      version: string;
+      terms: string;
+      privacy: string;
+      licenses: string;
+      productBoundary: string;
+    };
+    account: {
+      you: string;
+      free: string;
+      plus: string;
+      lockNow: string;
+      lockFailed: string;
+      comingLater: string;
+    };
+    securityGroups: {
+      lock: string;
+      privacy: string;
+      system: string;
+    };
+    appLock: string;
     address: {
       title: string;
       copy: string;
@@ -776,8 +811,6 @@ const en: Strings = {
     title: "Account",
     lede: "Your identity on this device.",
     addressTitle: "My address",
-    lockNow: "Lock now",
-    lockFailed: "Couldn’t lock. Try again.",
     deleteEntry: "Delete account",
     deleteTitle: "Delete account",
     consequences: [
@@ -816,8 +849,45 @@ const en: Strings = {
   },
   settings: {
     title: "Settings",
-    accountSection: "Account",
-    accountEntry: "Account",
+    groups: {
+      general: "General",
+      security: "Security & Privacy",
+      notifications: "Notifications",
+      membership: "Membership",
+      help: "Help & Reporting",
+      about: "About",
+    },
+    rows: {
+      appearance: "Appearance",
+      disappearing: "Default disappearing messages",
+      push: "Push notifications",
+      preview: "Notification preview",
+      sound: "Sound",
+      membership: "Membership",
+      support: "Support",
+      reportAbuse: "Report abuse",
+      communityGuidelines: "Community guidelines",
+      howReportingWorks: "How reporting works",
+      version: "Version",
+      terms: "Terms",
+      privacy: "Privacy",
+      licenses: "Licenses",
+      productBoundary: "Product boundary",
+    },
+    account: {
+      you: "You",
+      free: "Free",
+      plus: "Plus",
+      lockNow: "Lock now",
+      lockFailed: "Couldn’t lock. Try again.",
+      comingLater: "Coming later",
+    },
+    securityGroups: {
+      lock: "Lock",
+      privacy: "Privacy",
+      system: "System permissions",
+    },
+    appLock: "App lock",
     address: {
       title: "My address",
       copy: "Copy",
@@ -1237,8 +1307,6 @@ const zhHans: Strings = {
     title: "账号",
     lede: "查看此设备上的身份并删除账号。",
     addressTitle: "我的地址",
-    lockNow: "立即锁定",
-    lockFailed: "锁定失败，请重试。",
     deleteEntry: "删除账号",
     deleteTitle: "删除账号",
     consequences: [
@@ -1276,8 +1344,45 @@ const zhHans: Strings = {
   },
   settings: {
     title: "设置",
-    accountSection: "账号",
-    accountEntry: "账号",
+    groups: {
+      general: "通用",
+      security: "安全与隐私",
+      notifications: "通知",
+      membership: "会员",
+      help: "帮助与举报",
+      about: "关于",
+    },
+    rows: {
+      appearance: "外观",
+      disappearing: "默认消失消息",
+      push: "推送通知",
+      preview: "通知预览",
+      sound: "声音",
+      membership: "会员",
+      support: "支持",
+      reportAbuse: "举报滥用",
+      communityGuidelines: "社区准则",
+      howReportingWorks: "举报如何运作",
+      version: "版本",
+      terms: "服务条款",
+      privacy: "隐私政策",
+      licenses: "开源许可",
+      productBoundary: "产品边界",
+    },
+    account: {
+      you: "你",
+      free: "Free",
+      plus: "Plus",
+      lockNow: "立即锁定",
+      lockFailed: "锁定失败，请重试。",
+      comingLater: "即将推出",
+    },
+    securityGroups: {
+      lock: "锁定",
+      privacy: "隐私",
+      system: "系统权限",
+    },
+    appLock: "应用锁",
     address: {
       title: "我的地址",
       copy: "复制",
