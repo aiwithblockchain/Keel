@@ -5,6 +5,16 @@
 # Screenshots are exported with their attachment names into screenshots/phase1.
 set -euo pipefail
 
+# UI tests read credentials from the environment; there are no defaults, and
+# nothing here echoes or writes them.
+: "${KEEL_TEST_PASSWORD:?set KEEL_TEST_PASSWORD}"
+: "${KEEL_TEST_NEW_PASSWORD:?set KEEL_TEST_NEW_PASSWORD}"
+: "${KEEL_TEST_DURESS:?set KEEL_TEST_DURESS}"
+# xcodebuild strips the TEST_RUNNER_ prefix before handing these to the runner.
+export TEST_RUNNER_KEEL_TEST_PASSWORD="$KEEL_TEST_PASSWORD"
+export TEST_RUNNER_KEEL_TEST_NEW_PASSWORD="$KEEL_TEST_NEW_PASSWORD"
+export TEST_RUNNER_KEEL_TEST_DURESS="$KEEL_TEST_DURESS"
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 # shellcheck source=./sim-udid.sh

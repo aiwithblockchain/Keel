@@ -85,8 +85,26 @@ export const RUN_ID =
     .replace(/\.\d+Z$/, "")
     .replace("T", "-");
 
-// Fixed test vectors. Override with env for a different throwaway vault.
-export const TEST_PASSWORD = process.env.KEEL_TEST_PASSWORD || "eight8888";
+// Fixed test vectors. The mnemonic is a public BIP39 test vector; passwords
+// are injected per run and have no default (a missing value aborts).
+export function requireEnvSecret(name, hint = "") {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(
+      `${name} is required (no default)${hint ? `; ${hint}` : ""}. ` +
+        "Set it in the environment before running the scenario; never write it to a file.",
+    );
+  }
+  return value;
+}
+
+export function testPassword() {
+  return requireEnvSecret(
+    "KEEL_TEST_PASSWORD",
+    "the throwaway test vault password",
+  );
+}
+
 export const TEST_MNEMONIC =
   process.env.KEEL_TEST_MNEMONIC ||
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -706,7 +724,7 @@ export async function uiUnlock(conn) {
     const input = document.querySelector(".lock-main input");
     if (!input) return { ok: false, reason: "no lock input" };
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    setter.call(input, ${JSON.stringify(TEST_PASSWORD)});
+    setter.call(input, ${JSON.stringify(testPassword())});
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await wait(100);
     const button = document.querySelector(".lock-main button.primary");
@@ -751,7 +769,7 @@ export async function reloadPage(conn, timeoutMs = 120000) {
 export async function seedVault(conn) {
   const imported = await invoke(conn, "vault_import", {
     words: TEST_MNEMONIC.split(" "),
-    password: TEST_PASSWORD,
+    password: testPassword(),
   }, 60000);
   if (!imported?.ok) {
     throw new Error(`vault_import failed: ${JSON.stringify(imported?.error)}`);
@@ -786,7 +804,7 @@ export async function ensureHome(conn) {
 
   if (st?.ok && st.value?.state === "locked") {
     const unlocked = await invoke(conn, "vault_unlock", {
-      password: TEST_PASSWORD,
+      password: testPassword(),
     }, 30000);
     if (!unlocked?.ok || unlocked.value?.state !== "unlocked") {
       throw new Error(`vault_unlock failed: ${JSON.stringify(unlocked)}`);
@@ -1045,7 +1063,7 @@ export function logcatTail(lines = 800) {
     const text = adb("logcat", "-d", "-t", String(lines));
     // Never persist test credentials, even if some layer echoes command args.
     return text
-      .replaceAll(TEST_PASSWORD, "[REDACTED]")
+      .replaceAll(testPassword(), "[REDACTED]")
       .replaceAll(TEST_MNEMONIC, "[REDACTED]");
   } catch (error) {
     return String(error);

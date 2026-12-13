@@ -2,7 +2,7 @@ import XCTest
 
 final class KeelFlowTests: XCTestCase {
     private var app: XCUIApplication!
-    private let password = "keelpass123"
+    private let password = TestCredentials.master
     private let appBundleId = "com.huaxia.keel"
 
     override func setUpWithError() throws {

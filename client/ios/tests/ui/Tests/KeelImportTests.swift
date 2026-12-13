@@ -13,7 +13,7 @@ import XCTest
 final class KeelImportTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
-    private let password = "importpass123"
+    private let password = TestCredentials.master
     /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
     private let words = Array(repeating: "abandon", count: 11) + ["about"]
     /// Every word is in the BIP-39 list and the count is valid, so only the

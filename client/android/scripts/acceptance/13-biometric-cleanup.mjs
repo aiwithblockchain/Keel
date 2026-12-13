@@ -17,13 +17,13 @@ import {
   sh,
   sleep,
   status,
-  TEST_PASSWORD,
+  testPassword,
   uiUnlock,
 } from "./lib.mjs";
 
 const EMULATOR = SERIAL.startsWith("emulator-");
 const MANUAL = process.env.KEEL_BIOMETRIC_MANUAL === "1";
-const NEW_PASSWORD = `${TEST_PASSWORD}x`;
+const NEW_PASSWORD = `${testPassword()}x`;
 
 async function waitForPrompt(timeoutMs = 20000) {
   const start = Date.now();
@@ -56,7 +56,7 @@ async function enable(conn) {
   const pending = invoke(
     conn,
     "vault_enable_biometric",
-    { request: { password: TEST_PASSWORD } },
+    { request: { password: testPassword() } },
     60000,
   );
   await sleep(2500);
@@ -95,7 +95,7 @@ await runScenario("13-biometric-cleanup", async ({ dir, summary, step }) => {
       conn,
       "vault_change_password",
       {
-        request: { oldPassword: TEST_PASSWORD, newPassword: NEW_PASSWORD },
+        request: { oldPassword: testPassword(), newPassword: NEW_PASSWORD },
       },
       120000,
     );
@@ -120,7 +120,7 @@ await runScenario("13-biometric-cleanup", async ({ dir, summary, step }) => {
       conn,
       "vault_change_password",
       {
-        request: { oldPassword: NEW_PASSWORD, newPassword: TEST_PASSWORD },
+        request: { oldPassword: NEW_PASSWORD, newPassword: testPassword() },
       },
       120000,
     );
@@ -129,7 +129,7 @@ await runScenario("13-biometric-cleanup", async ({ dir, summary, step }) => {
     const reUnlocked = await invoke(
       conn,
       "vault_unlock",
-      { password: TEST_PASSWORD },
+      { password: testPassword() },
       120000,
     );
     step(
@@ -141,7 +141,7 @@ await runScenario("13-biometric-cleanup", async ({ dir, summary, step }) => {
   } finally {
     if (changed) {
       await invoke(conn, "vault_change_password", {
-        request: { oldPassword: NEW_PASSWORD, newPassword: TEST_PASSWORD },
+        request: { oldPassword: NEW_PASSWORD, newPassword: testPassword() },
       }).catch(() => undefined);
     }
   }
@@ -154,7 +154,7 @@ await runScenario("13-biometric-cleanup", async ({ dir, summary, step }) => {
     enabledAgain?.value?.biometricEnabled === true,
   );
   const disabled = await invoke(conn, "vault_disable_biometric", {
-    request: { password: TEST_PASSWORD },
+    request: { password: testPassword() },
   });
   step("disable succeeds", true, disabled?.ok, disabled?.ok === true);
   step(

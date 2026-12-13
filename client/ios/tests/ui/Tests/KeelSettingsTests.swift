@@ -7,9 +7,9 @@ import XCTest
 /// acceptance; this test never enters the duress password on the lock screen.
 final class KeelSettingsTests: XCTestCase {
     private var app: XCUIApplication!
-    private let password = "keelpass123"
-    private let changedPassword = "keelpass456"
-    private let duressPassword = "duresspass9"
+    private let password = TestCredentials.master
+    private let changedPassword = TestCredentials.changed
+    private let duressPassword = TestCredentials.duress
     private let appBundleId = "com.huaxia.keel"
 
     override func setUpWithError() throws {
@@ -263,8 +263,8 @@ final class KeelSettingsTests: XCTestCase {
     }
 
     /// Restarts the app and unlocks with the shared password. The unlock also
-    /// proves the password change was written to disk: if the old password had
-    /// survived anywhere, keelpass123 would be rejected here.
+    /// proves the password change was written to disk: if the old master
+    /// password had survived anywhere, it would be rejected here.
     private func relaunchAndUnlock() {
         app.terminate()
         app.launch()
@@ -357,7 +357,7 @@ final class KeelSettingsTests: XCTestCase {
         shot("s08-duress-on")
 
         // The setting must survive a relaunch. Unlocking here also proves the
-        // restored password (keelpass123) reached disk, not keelpass456.
+        // restored master password reached disk, not the changed one.
         relaunchAndUnlock()
         openSecurity()
         let persistedOnRow = duressRow()

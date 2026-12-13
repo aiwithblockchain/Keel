@@ -35,7 +35,7 @@ import {
   sleep,
   status,
   TEST_MNEMONIC,
-  TEST_PASSWORD,
+  testPassword,
   waitForSelector,
 } from "./lib.mjs";
 
@@ -75,7 +75,7 @@ function walletKeyDescriptor(result, key) {
 function errorPayloadLeaks(error, extraKey) {
   const text = JSON.stringify(error ?? null);
   const leaked = [
-    TEST_PASSWORD,
+    testPassword(),
     TEST_MNEMONIC,
     ...UNIQUE_WORDS,
     KNOWN_WALLET_KEY,
@@ -150,7 +150,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
 
   // --- 1. unlocked, correct password -----------------------------------
   let after = Date.now();
-  const m1 = await exportMnemonic(conn, TEST_PASSWORD);
+  const m1 = await exportMnemonic(conn, testPassword());
   timings.mnemonicUnlocked1Ms = Date.now() - after;
   const m1d = mnemonicDescriptor(m1);
   const m1Phrase = Array.isArray(m1?.value?.words)
@@ -158,7 +158,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     : null;
 
   after = Date.now();
-  const m2 = await exportMnemonic(conn, TEST_PASSWORD);
+  const m2 = await exportMnemonic(conn, testPassword());
   timings.mnemonicUnlocked2Ms = Date.now() - after;
   const m2d = mnemonicDescriptor(m2);
   const m2Phrase = Array.isArray(m2?.value?.words)
@@ -179,13 +179,13 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   after = Date.now();
-  const k1 = await exportWalletKey(conn, TEST_PASSWORD);
+  const k1 = await exportWalletKey(conn, testPassword());
   timings.walletKeyUnlocked1Ms = Date.now() - after;
   const k1Key = typeof k1?.value?.privateKey === "string" ? k1.value.privateKey : null;
   const k1d = walletKeyDescriptor(k1, k1Key);
 
   after = Date.now();
-  const k2 = await exportWalletKey(conn, TEST_PASSWORD);
+  const k2 = await exportWalletKey(conn, testPassword());
   timings.walletKeyUnlocked2Ms = Date.now() - after;
   const k2Key = typeof k2?.value?.privateKey === "string" ? k2.value.privateKey : null;
   const k2d = walletKeyDescriptor(k2, k2Key);
@@ -216,7 +216,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   after = Date.now();
-  const mLocked = await exportMnemonic(conn, TEST_PASSWORD);
+  const mLocked = await exportMnemonic(conn, testPassword());
   timings.mnemonicLockedMs = Date.now() - after;
   const mLockedD = mnemonicDescriptor(mLocked);
   const mLockedPhrase = Array.isArray(mLocked?.value?.words)
@@ -224,7 +224,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     : null;
 
   after = Date.now();
-  const kLocked = await exportWalletKey(conn, TEST_PASSWORD);
+  const kLocked = await exportWalletKey(conn, testPassword());
   timings.walletKeyLockedMs = Date.now() - after;
   const kLockedKey =
     typeof kLocked?.value?.privateKey === "string" ? kLocked.value.privateKey : null;
@@ -310,7 +310,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   const relogin = await invoke(
     conn,
     "vault_unlock",
-    { password: TEST_PASSWORD },
+    { password: testPassword() },
     120000,
   );
   const next = await reloadPage(conn);
@@ -342,7 +342,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   const appPid = alive();
   const appLog = appPid ? logLinesForPid(raw, appPid) : null;
   const secretNeedles = [
-    { label: "password", value: TEST_PASSWORD },
+    { label: "password", value: testPassword() },
     { label: "mnemonic (full phrase)", value: TEST_MNEMONIC },
     { label: "wallet key (known vector)", value: KNOWN_WALLET_KEY },
     { label: "wallet key (exported)", value: k1Key },

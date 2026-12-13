@@ -15,7 +15,7 @@ import {
   sh,
   sleep,
   status,
-  TEST_PASSWORD,
+  testPassword,
   uiState,
   uiUnlock,
 } from "./lib.mjs";
@@ -178,7 +178,7 @@ await runScenario("11-biometric-enable-unlock", async ({ dir, summary, step }) =
     const disabled = await invoke(
       ensured.conn,
       "vault_disable_biometric",
-      { request: { password: TEST_PASSWORD } },
+      { request: { password: testPassword() } },
       30000,
     );
     step("cleanup disable succeeds", true, disabled, disabled?.ok === true);
@@ -187,7 +187,7 @@ await runScenario("11-biometric-enable-unlock", async ({ dir, summary, step }) =
   const enabling = invoke(
     ensured.conn,
     "vault_enable_biometric",
-    { request: { password: TEST_PASSWORD } },
+    { request: { password: testPassword() } },
     60000,
   );
   await sleep(2500);

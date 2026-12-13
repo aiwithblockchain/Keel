@@ -7,7 +7,7 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 - Node >= 26（全局 `fetch` / `WebSocket`，无 npm 依赖）。
 - `adb`、`python3`（仅用于 PNG 亮度分析，stdlib）。
 - 已安装 debug APK；设备已开 USB 调试 / 模拟器已启动。
-- 测试库存在或允许脚本用固定测试词创建。**口令/助记词是固定测试向量，可用 `KEEL_TEST_PASSWORD` / `KEEL_TEST_MNEMONIC` 覆盖。**
+- 测试库存在或允许脚本用固定测试词创建。**口令没有默认值：必须由操作员经 `KEEL_TEST_PASSWORD`（以及 `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS`）注入，不落文件、不写日志；助记词为固定测试向量，可用 `KEEL_TEST_MNEMONIC` 覆盖。**
 
 默认参数（均可用环境变量覆盖）：
 
@@ -20,7 +20,8 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 | `KEEL_CDP_PORT` | 串号以 `emulator-` 开头为 `9335`，其余（含自动选中的真机）为 `9336` |
 | `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |
 | `KEEL_RUN_ID` | 每次 `run.sh` 调用生成一个时间戳（`YYYYMMDD-HHMMSS`）；证据写入其子目录，避免跨轮混文件 |
-| `KEEL_TEST_PASSWORD` | `eight8888`（固定测试向量，可用 env 覆盖） |
+| `KEEL_TEST_PASSWORD` | **必填，无默认值**；由操作员经环境变量注入（口令不落文件） |
+| `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS` | 场景 17/15 使用，**必填且无默认值**，由操作员注入 |
 | `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
 
 真机优先，模拟器补充。默认流程（未显式指定 serial 时，只接受恰好一台在线设备；多台同时在线会报错并要求显式 `KEEL_SERIAL`）：
@@ -138,13 +139,13 @@ KEEL_ALLOW_CLEAR=1 ./run.sh 14
 
 脚本默认把系统息屏超时临时调到 10 分钟并在退出时恢复，保证 32s 后台期间屏幕不会熄灭；`KEEL_BACKGROUND_MS` 可覆盖后台时长。
 
-15 duress 擦除同样需要（或会销毁）测试库，因此也是 standalone，不进 `run.sh all`。只有 `KEEL_ALLOW_CLEAR=1` 时脚本才先 `pm clear com.huaxia.keel`；duress 口令用 `KEEL_TEST_DURESS` 覆盖（默认 10 位，且必须不同于主密码）：
+15 duress 擦除同样需要（或会销毁）测试库，因此也是 standalone，不进 `run.sh all`。只有 `KEEL_ALLOW_CLEAR=1` 时脚本才先 `pm clear com.huaxia.keel`；duress 口令必须由 `KEEL_TEST_DURESS` 注入（无默认值，≥8 位且必须不同于主密码）：
 
 ```bash
 KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 ./run.sh 15
 ```
 
-脚本用固定向量（`eight8888` + `abandon … about`）经既有导入引导建库；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾会再重建同一固定向量库、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。
+脚本用固定助记词向量（`abandon … about`）与操作员注入的 `KEEL_TEST_PASSWORD` 经既有导入引导建库；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾会再重建同一固定向量库、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。
 
 16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有固定向量库（`00-setup`/15 留下），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic`/`export_wallet_key` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、SHA-256 摘要、格式、错误码与耗时，不落助记词或私钥原文。logcat 检查对全缓冲区断言口令、完整助记词与私钥；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词（实测有一条 telephone 日志含 `about`）：
 

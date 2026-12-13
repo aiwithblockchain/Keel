@@ -1,9 +1,10 @@
 // 17 — Settings: change-password flow and the duress on/off switch.
 //
 // Runs against the fixed-vector vault that `00-setup`/16 leave behind (the
-// vault must exist and be unlockable with TEST_PASSWORD). It changes the
-// password to NEW_PASSWORD and back, enables and disables duress, and leaves
-// the vault unlocked with TEST_PASSWORD and duress off. It never clears the
+// vault must exist and be unlockable with the injected test password). It
+// changes the password to NEW_PASSWORD and back, enables and disables duress,
+// and leaves the vault unlocked with the injected test password and duress off.
+// It never clears the
 // vault and never enters the duress password on the lock screen — the erase
 // path belongs to scenario 15.
 //
@@ -15,14 +16,15 @@
 //   3. Correct current password: returns to Security with `Saved.`; the vault
 //      stays unlocked.
 //   4. Old password no longer unlocks (AUTH_FAILED), the new one does; the
-//      password is then changed back with the same UI flow and TEST_PASSWORD
-//      unlocks again.
+//      password is then changed back with the same UI flow and the injected
+//      test password unlocks again.
 //   5. Duress enable: row (Off) → form → Saved.; vault_status.duressEnabled
 //      turns true and the row reads On.
 //   6. Duress disable: row (On) → current password → Saved.; duressEnabled
 //      turns false and the row reads Off.
-//   7. Ends unlocked on Home with TEST_PASSWORD; logcat carries no password,
-//      duress password or mnemonic plaintext (descriptors only in evidence).
+//   7. Ends unlocked on Home with the injected test password; logcat carries
+//      no password, duress password or mnemonic plaintext (descriptors only in
+//      evidence).
 //
 // Standalone: run explicitly (`./run.sh 17`), never from `run.sh all`.
 import {
@@ -39,14 +41,19 @@ import {
   sleep,
   status,
   TEST_MNEMONIC,
-  TEST_PASSWORD,
+  requireEnvSecret,
+  testPassword,
   waitForSelector,
 } from "./lib.mjs";
 
-const NEW_PASSWORD =
-  process.env.KEEL_TEST_NEW_PASSWORD || "newpass17"; // >= 8 chars
-const DURESS_PASSWORD =
-  process.env.KEEL_TEST_DURESS || "duress2026"; // >= 8 chars, != password
+const NEW_PASSWORD = requireEnvSecret(
+  "KEEL_TEST_NEW_PASSWORD",
+  ">= 8 chars and different from KEEL_TEST_PASSWORD",
+);
+const DURESS_PASSWORD = requireEnvSecret(
+  "KEEL_TEST_DURESS",
+  ">= 8 chars and different from KEEL_TEST_PASSWORD",
+);
 const EVIDENCE_SCENARIO = "settings";
 
 // The UI follows the system locale; accept either copy for text assertions.
@@ -258,7 +265,7 @@ async function backToHome(conn) {
   return { ok: home === true };
 }
 
-/** Best effort: put TEST_PASSWORD back if the run dies mid-change. */
+/** Best effort: put testPassword() back if the run dies mid-change. */
 async function bestEffortRestore(conn) {
   try {
     const st = await status(conn);
@@ -268,7 +275,7 @@ async function bestEffortRestore(conn) {
     await invoke(
       conn,
       "vault_change_password",
-      { request: { oldPassword: NEW_PASSWORD, newPassword: TEST_PASSWORD } },
+      { request: { oldPassword: NEW_PASSWORD, newPassword: testPassword() } },
       60000,
     );
   } catch {
@@ -367,7 +374,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     after = Date.now();
     await submitChangePassword(
       conn,
-      TEST_PASSWORD,
+      testPassword(),
       NEW_PASSWORD,
       NEW_PASSWORD,
     );
@@ -391,7 +398,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     const backHome = await backToHome(conn);
     step("Settings returns to Home", true, backHome, backHome.ok);
 
-    await lockAndSubmit(conn, TEST_PASSWORD);
+    await lockAndSubmit(conn, testPassword());
     const oldRejected = await waitFor(
       conn,
       `(() => {
@@ -456,8 +463,8 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     await submitChangePassword(
       conn,
       NEW_PASSWORD,
-      TEST_PASSWORD,
-      TEST_PASSWORD,
+      testPassword(),
+      testPassword(),
     );
     const savedRestore = await waitSavedBack(conn, 60000);
     timings.restorePasswordMs = Date.now() - after;
@@ -471,7 +478,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
 
     const restoreHome = await backToHome(conn);
     step("Settings returns to Home after the restore", true, restoreHome, restoreHome.ok);
-    await lockAndSubmit(conn, TEST_PASSWORD);
+    await lockAndSubmit(conn, testPassword());
     const homeRestored = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
     step(
       "the fixed password unlocks again",
@@ -498,7 +505,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     after = Date.now();
     await submitDuressEnable(
       conn,
-      TEST_PASSWORD,
+      testPassword(),
       DURESS_PASSWORD,
       DURESS_PASSWORD,
     );
@@ -543,7 +550,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
       singleField?.current === true && singleField?.duress === false,
     );
     after = Date.now();
-    await submitDuressDisable(conn, TEST_PASSWORD);
+    await submitDuressDisable(conn, testPassword());
     const savedDisable = await waitSavedBack(conn, 60000);
     timings.disableDuressMs = Date.now() - after;
     const stateDuressOff = await status(conn);
@@ -591,7 +598,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     const appPid = alive();
     const appLog = appPid ? logLinesForPid(raw, appPid) : null;
     const secretNeedles = [
-      { label: "password", value: TEST_PASSWORD },
+      { label: "password", value: testPassword() },
       { label: "new password", value: NEW_PASSWORD },
       { label: "duress password", value: DURESS_PASSWORD },
       { label: "mnemonic (full phrase)", value: TEST_MNEMONIC },

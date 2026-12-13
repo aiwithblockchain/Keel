@@ -27,18 +27,21 @@ import {
   PKG,
   runScenario,
   saveScreenshot,
+  requireEnvSecret,
   saveText,
   secureWindowInfo,
   sleep,
   status,
   TEST_MNEMONIC,
-  TEST_PASSWORD,
+  testPassword,
   typeMnemonicKeyboard,
   waitForSelector,
 } from "./lib.mjs";
 
-const DURESS_PASSWORD =
-  process.env.KEEL_TEST_DURESS || "duress2026"; // >= 8 chars, != password
+const DURESS_PASSWORD = requireEnvSecret(
+  "KEEL_TEST_DURESS",
+  ">= 8 chars and different from KEEL_TEST_PASSWORD",
+);
 const EVIDENCE_SCENARIO = "duress"; // keeps the required evidence dir name
 
 let originalScreenTimeout = null;
@@ -207,7 +210,7 @@ function findLogcatLeaks() {
     return { error: String(error), leaks: [] };
   }
   const needles = [
-    { label: "password", value: TEST_PASSWORD },
+    { label: "password", value: testPassword() },
     { label: "mnemonic", value: TEST_MNEMONIC },
     { label: "duress", value: DURESS_PASSWORD },
   ];
@@ -215,7 +218,7 @@ function findLogcatLeaks() {
     .filter((needle) => needle.value && raw.includes(needle.value))
     .map((needle) => needle.label);
   const sanitized = raw
-    .replaceAll(TEST_PASSWORD, "[REDACTED]")
+    .replaceAll(testPassword(), "[REDACTED]")
     .replaceAll(TEST_MNEMONIC, "[REDACTED]")
     .replaceAll(DURESS_PASSWORD, "[REDACTED]");
   return { raw, sanitized, leaks };
@@ -262,7 +265,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   // --- 2. fixed-vector vault, duress enabled, locked ---------------------
   const imported = await importOnboarding(conn, {
     mnemonic: TEST_MNEMONIC,
-    password: TEST_PASSWORD,
+    password: testPassword(),
   });
   step(
     "the fixed-vector import lands on Home",
@@ -291,7 +294,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     "vault_enable_duress",
     {
       request: {
-        password: TEST_PASSWORD,
+        password: testPassword(),
         duressPassword: DURESS_PASSWORD,
       },
     },
@@ -312,8 +315,8 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   step(
     "the duress password differs and is long enough",
     { different: true, minLength: 8 },
-    { different: DURESS_PASSWORD !== TEST_PASSWORD, length: DURESS_PASSWORD.length },
-    DURESS_PASSWORD !== TEST_PASSWORD && DURESS_PASSWORD.length >= 8,
+    { different: DURESS_PASSWORD !== testPassword(), length: DURESS_PASSWORD.length },
+    DURESS_PASSWORD !== testPassword() && DURESS_PASSWORD.length >= 8,
   );
 
   // Lock through the real Home button, then confirm the lock screen.
@@ -377,7 +380,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   const normalUnlock = await invoke(
     conn,
     "vault_unlock",
-    { password: TEST_PASSWORD },
+    { password: testPassword() },
     30000,
   );
   step(
@@ -414,7 +417,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   // --- 5. rebuild the fixed-vector vault --------------------------------
   const rebuilt = await importOnboarding(conn, {
     mnemonic: TEST_MNEMONIC,
-    password: TEST_PASSWORD,
+    password: testPassword(),
   });
   step(
     "the vault is rebuilt and Home is reachable",
@@ -447,7 +450,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   await evalValue(conn, `document.querySelector(".chats .chats-head button:nth-of-type(2), .home-placeholder button.secondary").click()`);
   const relockReady = await waitForSelector(conn, ".lock-screen", 30000);
   step("the rebuilt vault locks", true, relockReady, relockReady === true);
-  const relogin = await submitLockPassword(conn, TEST_PASSWORD);
+  const relogin = await submitLockPassword(conn, testPassword());
   const homeAgain = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
   step(
     "the normal password unlocks the rebuilt vault",

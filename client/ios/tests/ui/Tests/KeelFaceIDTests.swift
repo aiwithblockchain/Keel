@@ -12,9 +12,9 @@ import XCTest
 final class KeelFaceIDTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
-    private let password = "keelpass123"
-    private let changedPassword = "keelpass456"
-    private let duressPassword = "duress2026"
+    private let password = TestCredentials.master
+    private let changedPassword = TestCredentials.changed
+    private let duressPassword = TestCredentials.duress
     private var systemAlertMonitor: NSObjectProtocol?
     /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
     private let vector =

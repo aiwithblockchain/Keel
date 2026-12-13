@@ -24,7 +24,7 @@ import {
   sleep,
   status,
   TEST_MNEMONIC,
-  TEST_PASSWORD,
+  testPassword,
   readMnemonicKeyboard,
   typeMnemonicKeyboard,
   waitForResume,
@@ -358,8 +358,8 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     passwordReady === true,
   );
 
-  await setNativeValue(conn, "#keel-password", TEST_PASSWORD);
-  await setNativeValue(conn, "#keel-password2", TEST_PASSWORD);
+  await setNativeValue(conn, "#keel-password", testPassword());
+  await setNativeValue(conn, "#keel-password2", testPassword());
   await sleep(250);
   await evalValue(conn, `document.querySelector(".primary").click()`);
 

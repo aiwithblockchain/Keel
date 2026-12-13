@@ -11,8 +11,8 @@ import XCTest
 final class KeelDuressTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
-    private let password = "keelpass123"
-    private let duressPassword = "duress2026"
+    private let password = TestCredentials.master
+    private let duressPassword = TestCredentials.duress
     /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
     private let vector =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
