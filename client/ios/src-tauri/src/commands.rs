@@ -11,9 +11,9 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, RequestAcceptRequest, RequestListResponse,
-    RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse, SessionStatus,
-    SyncPullRequest, SyncPullResponse,
+    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RequestAcceptRequest,
+    RequestListResponse, RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse,
+    SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
@@ -48,6 +48,15 @@ pub async fn network_enable(
     // The gate check takes the vault lock (keystore load on a cold call), so
     // keep it off the async runtime like the other blocking commands.
     state.network_enable().await
+}
+
+/// Forwards the kernel's read-only reachability probe. No vault, database or
+/// network gate is touched; the base URL comes from the same build-stamped
+/// setting the messaging service uses.
+#[tauri::command]
+pub async fn network_probe() -> Result<NetworkProbeResponse, CommandError> {
+    let base_url = crate::messaging::messaging_base_url()?;
+    Ok(keel_session::messaging::probe::network_probe(&base_url).await)
 }
 
 #[tauri::command]
@@ -432,6 +441,28 @@ pub async fn media_pick_image(
     let data_dir = state.media_data_dir()?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::media::pick_image(&data_dir, &source).map(|picked| picked.map(|p| p.into_tuple()))
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// Library multi-select: ordered picks plus the count that could not be read.
+#[tauri::command]
+pub async fn media_pick_images(
+    state: State<'_, CoreState>,
+    source: String,
+) -> Result<(Vec<PickedImageTuple>, usize), CommandError> {
+    // Never open the system picker over a locked app.
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::pick_images(&data_dir, &source).map(|(picks, failed)| {
+            (
+                picks.into_iter().map(|picked| picked.into_tuple()).collect(),
+                failed,
+            )
+        })
     })
     .await
     .map_err(|_| crate::error::internal())?;

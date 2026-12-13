@@ -19,6 +19,12 @@ pub(super) fn pick_image(
     unsupported()
 }
 
+pub(super) fn pick_images(
+    _data_dir: &Path,
+) -> Result<(Vec<PickedImage>, usize), CommandError> {
+    unsupported()
+}
+
 pub(super) fn image_to_jpeg(
     _data_dir: &Path,
     _source: &Path,

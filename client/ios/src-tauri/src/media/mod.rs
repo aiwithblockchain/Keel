@@ -193,6 +193,19 @@ pub fn pick_image(data_dir: &Path, source: &str) -> Result<Option<PickedImage>, 
     imp::pick_image(data_dir, source)
 }
 
+/// Library multi-select. Successful picks keep the selection order; `usize`
+/// is the number of items that could not be read. Camera is rejected.
+pub fn pick_images(
+    data_dir: &Path,
+    source: &str,
+) -> Result<(Vec<PickedImage>, usize), CommandError> {
+    if source != "library" {
+        return Err(error::invalid_input());
+    }
+    ensure_dirs(data_dir)?;
+    imp::pick_images(data_dir)
+}
+
 pub fn image_to_jpeg(data_dir: &Path, path: &str) -> Result<ImageFile, CommandError> {
     ensure_dirs(data_dir)?;
     let source = checked_draft_path(data_dir, path)?;
@@ -416,5 +429,16 @@ mod tests {
             keel_contracts::error::ErrorCode::InvalidInput
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pick_images_rejects_non_library_sources() {
+        let root = temp_root("pick-source");
+        let error = pick_images(&root, "camera").unwrap_err();
+        assert_eq!(
+            error.code,
+            keel_contracts::error::ErrorCode::InvalidInput
+        );
+        assert!(!root.exists(), "rejected before any directory work");
     }
 }

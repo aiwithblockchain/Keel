@@ -98,6 +98,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
         commands::network_enable,
+        commands::network_probe,
         commands::session_status,
         commands::session_login,
         commands::session_logout,
@@ -144,6 +145,7 @@ pub fn run() {
         commands::clipboard_clear,
         commands::clipboard_read_text,
         commands::media_pick_image,
+        commands::media_pick_images,
         commands::media_image_to_jpeg,
         commands::media_record_start,
         commands::media_record_stop,
@@ -158,6 +160,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
         commands::network_enable,
+        commands::network_probe,
         commands::session_status,
         commands::session_login,
         commands::session_logout,
@@ -203,6 +206,7 @@ pub fn run() {
         commands::clipboard_clear,
         commands::clipboard_read_text,
         commands::media_pick_image,
+        commands::media_pick_images,
         commands::media_image_to_jpeg,
         commands::media_record_start,
         commands::media_record_stop,

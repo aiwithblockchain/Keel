@@ -58,7 +58,7 @@ const AUDIO_FORMAT_MPEG4_AAC: u32 = u32::from_be_bytes(*b"aac ");
 
 /// Tags one shell media file. A file that cannot be protected must not stay
 /// behind: callers delete it and fail closed.
-fn protect_file(path: &Path) -> Result<(), CommandError> {
+pub(super) fn protect_file(path: &Path) -> Result<(), CommandError> {
     crate::storage::set_file_protection_complete(path).map_err(|_| error::internal())
 }
 
@@ -640,4 +640,42 @@ pub(super) fn pick_image(
         Some(drafted) => describe_drafted(drafted).map(Some),
         None => Ok(None),
     }
+}
+
+/// Multi-select from the library. The picker shim already wrote each provider
+/// to a protected draft file (off the main thread and serialized); this side
+/// sniffs and describes each one, dropping only the items that fail.
+pub(super) fn pick_images(
+    data_dir: &Path,
+) -> Result<(Vec<PickedImage>, usize), CommandError> {
+    let batch = match super::phpicker::pick_images(&super::drafts_dir(data_dir)) {
+        Ok(batch) => batch,
+        Err(()) => return Err(error::internal()),
+    };
+    let mut picks = Vec::with_capacity(batch.picks.len());
+    let mut failed = batch.failed;
+    for staged in batch.picks {
+        let path = staged.path;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = std::fs::remove_file(&path);
+                failed += 1;
+                continue;
+            }
+        };
+        let drafted = Drafted {
+            path,
+            format: super::sniff(&bytes),
+        };
+        let drafted_path = drafted.path.clone();
+        match describe_drafted(drafted) {
+            Ok(image) => picks.push(image),
+            Err(_) => {
+                let _ = std::fs::remove_file(&drafted_path);
+                failed += 1;
+            }
+        }
+    }
+    Ok((picks, failed))
 }

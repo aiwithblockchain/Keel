@@ -55,9 +55,10 @@ pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
     match kind {
         "notifications" => notification_state(imp::notification_status()),
         "faceId" => face_id_state(biometric),
-        // iOS exposes the cellular-data choice only in Settings; there is no
-        // API to read it, so the row is informational.
-        "cellularData" => state(kind, UNKNOWN, true, false),
+        // Readable since iOS 9 through CoreTelephony; meaningful only while a
+        // cellular path is in use, and there is still no way to prompt for it
+        // from inside the app, so the row stays read-only.
+        "cellularData" => cellular_data_state(imp::cellular_data_restricted_state()),
         // Not part of the first iOS batch; the UI hides unsupported rows.
         _ => unsupported(kind),
     }
@@ -95,6 +96,18 @@ fn notification_state(raw: Option<isize>) -> PermissionState {
     state("notifications", status, true, status == NOT_DETERMINED)
 }
 
+/// Maps `CTCellularDataRestrictedState` to the contract status strings.
+/// Unknown on devices without a cellular path or before the first data use.
+fn cellular_data_state(raw: Option<usize>) -> PermissionState {
+    let status = match raw {
+        // 0 unknown, 1 restricted, 2 not restricted.
+        Some(1) => RESTRICTED,
+        Some(2) => GRANTED,
+        _ => UNKNOWN,
+    };
+    state("cellularData", status, true, false)
+}
+
 fn face_id_state(biometric: BioStatus) -> PermissionState {
     // Face ID has no per-app prompt; enrollment is managed in Settings, so the
     // row is read-only. Not enrolled is "system not set up", not an app-level
@@ -113,8 +126,9 @@ mod imp {
     use std::time::Duration;
 
     use block2::RcBlock;
-    use objc2::runtime::Bool;
-    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, MainThreadMarker};
     use objc2_foundation::{NSOperationQueue, NSURL};
     use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
     use objc2_user_notifications::{
@@ -125,6 +139,22 @@ mod imp {
     /// The authorization prompt waits for the user, so the request may take a
     /// long time; the command runs on a blocking worker, never the UI thread.
     const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+    // The class is looked up by name, so the framework must be linked even
+    // though no symbol from it is referenced statically.
+    #[link(name = "CoreTelephony", kind = "framework")]
+    unsafe extern "C" {}
+
+    pub(super) fn cellular_data_restricted_state() -> Option<usize> {
+        // SAFETY: CTCellularData lives in the framework linked above and has
+        // no subclassing requirements; `new` returns a +1 instance owned by
+        // `Retained`, and `restrictedState` is a readonly NSUInteger property.
+        let class = AnyClass::get(c"CTCellularData")?;
+        let object: Option<Retained<AnyObject>> = unsafe { msg_send![class, new] };
+        let object = object?;
+        let state: usize = unsafe { msg_send![&*object, restrictedState] };
+        Some(state)
+    }
 
     pub(super) fn notification_status() -> Option<isize> {
         let (tx, rx) = mpsc::channel();
@@ -189,6 +219,10 @@ mod imp {
         None
     }
 
+    pub(super) fn cellular_data_restricted_state() -> Option<usize> {
+        None
+    }
+
     pub(super) fn request_notifications() {}
 
     pub(super) fn open_settings() -> bool {
@@ -217,6 +251,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "ios"))]
     fn cellular_data_is_informational() {
         assert_eq!(
             get_permission("cellularData", BioStatus::Unsupported),
@@ -227,6 +262,22 @@ mod tests {
                 can_request: false,
             }
         );
+    }
+
+    #[test]
+    fn cellular_data_status_mapping() {
+        let cases = [
+            (None, UNKNOWN),
+            (Some(0), UNKNOWN),
+            (Some(1), RESTRICTED),
+            (Some(2), GRANTED),
+        ];
+        for (raw, expected) in cases {
+            let mapped = cellular_data_state(raw);
+            assert_eq!(mapped.status, expected, "raw {raw:?}");
+            assert!(mapped.supported);
+            assert!(!mapped.can_request);
+        }
     }
 
     #[test]

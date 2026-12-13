@@ -23,6 +23,7 @@ import type {
   MediaSendOptions,
   MediaSource,
   PickedImage,
+  PickedImages,
   Recording,
   SentMedia,
 } from "@keel/ui";
@@ -54,6 +55,26 @@ export async function pickImage(
   }
   const [path, previewPath, mime, width, height] = raw;
   return { path, previewPath, mime, width, height };
+}
+
+/**
+ * Library multi-select. Cancel is `{ picks: [], failed: 0 }`; a camera source
+ * is rejected by the shell. `source` mirrors the shared adapter contract; the
+ * library path is the only one wired here, the shell caps the batch at 9 and
+ * bounds the picker window at 180 s.
+ */
+export async function pickImages(_source: MediaSource): Promise<PickedImages> {
+  const [rawPicks, failed] = await invoke<
+    [[string, string, string, number, number][], number]
+  >("media_pick_images", { source: "library" });
+  const picks = rawPicks.map(([path, previewPath, mime, width, height]) => ({
+    path,
+    previewPath,
+    mime,
+    width,
+    height,
+  }));
+  return { picks, failed };
 }
 
 /** Asks for the microphone on first use; a FORBIDDEN code means refused. */
@@ -281,8 +302,9 @@ export async function cancelMediaTask(taskId: string): Promise<void> {
  * reading file contents through IPC.
  */
 export function createIosMedia(): MediaAdapter {
-  return {
+  const adapter: MediaAdapter = {
     pickImage,
+    pickImages,
     imageToJpeg,
     recordStart,
     recordStop,
@@ -296,4 +318,5 @@ export function createIosMedia(): MediaAdapter {
     onUploadProgress,
     onDownloadProgress,
   };
+  return adapter;
 }
