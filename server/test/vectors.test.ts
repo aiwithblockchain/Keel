@@ -62,14 +62,13 @@ function isHex(value: unknown, bytes?: number): value is string {
 const vectors = parseVectors();
 // 目录同时存放 S0b 的 ws-frames.json（无 `vectors` 字段，已由
 // ws-frames-vectors.test.ts 覆盖）；本套件只处理信封向量文件。
+// 带 `domain` 字段的是签名域向量（如 account-delete-g3.json），归内核域套件。
 const names = Object.keys(vectors)
   .filter((name) => {
     const doc = vectors[name];
-    return (
-      typeof doc === "object" &&
-      doc !== null &&
-      Array.isArray((doc as { vectors?: unknown }).vectors)
-    );
+    if (typeof doc !== "object" || doc === null) return false;
+    if ("domain" in doc) return false;
+    return Array.isArray((doc as { vectors?: unknown }).vectors);
   })
   .sort();
 const vectorSuite = names.length > 0 ? describe : describe.skip;
