@@ -4276,10 +4276,18 @@ mod tests {
         let dir = temp_dir("media-objects-erase");
         let object = dir.join("media-objects/sent/media-1.ct");
         write_file(&object, &[1, 2, 3]);
+        // Siblings at the data root must survive: only the store is removed.
+        let sibling = write_file(&dir.join(MESSAGES_DB_FILE), &[9]);
+        let sibling_dir = dir.join("settings-dir");
+        let nested = write_file(&sibling_dir.join("keep.json"), b"{}");
         assert!(remove_media_objects_dir(&dir));
         assert!(!dir.join("media-objects").exists());
+        assert!(sibling.exists(), "a sibling file must not be touched");
+        assert!(nested.exists(), "a sibling directory must not be touched");
         // The erase retries on startup; a missing store must not fail it.
         assert!(remove_media_objects_dir(&dir));
+        assert!(sibling.exists());
+        assert!(nested.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4308,6 +4316,11 @@ mod tests {
         let cached = messaging_service(&inner, db.clone());
         *lock(&inner.messaging) = Some(Arc::clone(&cached));
         assert!(cached.db().is_open());
+        // Close before seeding: the service's purge thread commits in the
+        // background, and truncating a live `-wal`/`-shm` under its mmap is a
+        // SIGBUS, not a deleted file. A closed handle makes the seeds plain
+        // files, and the erase still removes every listed path.
+        cached.db().close();
         write_file(&wal, &[7; 4]);
         write_file(&shm, &[8; 4]);
         write_file(&journal, &[9; 4]);
@@ -4327,7 +4340,7 @@ mod tests {
         assert!(!keystore.exists(), "the keystore must be gone");
         assert!(
             !cached.db().is_open(),
-            "the erase closes the cached SQLite handle before deleting it"
+            "the cached SQLite handle stays closed through the erase"
         );
         for path in [&db, &wal, &shm, &journal, &settings, &temp] {
             assert!(!path.exists(), "{} must be gone", path.display());
@@ -4346,6 +4359,24 @@ mod tests {
 
         // A second call is a no-op (the keystore is already absent).
         inner.erase_local_data().expect("idempotent erase");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_account_data_closes_the_cached_messaging_handle() {
+        // No WAL seeding: this test exists so "the erase closes the handle"
+        // stays covered without the seeds above closing it first.
+        let (dir, inner, _clock, _events) = imported_core("account-erase-handle");
+        let cached = messaging_service(&inner, dir.join(MESSAGES_DB_FILE));
+        *lock(&inner.messaging) = Some(Arc::clone(&cached));
+        assert!(cached.db().is_open());
+
+        inner.erase_local_data().expect("erase");
+        assert!(
+            !cached.db().is_open(),
+            "the erase closes the cached SQLite handle before deleting it"
+        );
+        assert!(lock(&inner.messaging).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
