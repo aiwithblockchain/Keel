@@ -43,10 +43,7 @@ async fn probe_with(transport: &dyn HttpTransport, base_url: &str) -> NetworkPro
     request.deadline = Some(PROBE_DEADLINE);
     request.follow_redirects = false;
 
-    let reachable = match transport.send(request).await {
-        Ok(_) => true,
-        Err(_) => false,
-    };
+    let reachable = transport.send(request).await.is_ok();
     let latency_ms = latency_ms(started);
     let response = NetworkProbeResponse {
         reachable,
