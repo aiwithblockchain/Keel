@@ -1046,10 +1046,18 @@ grep -Eq '^-keep class com\.huaxia\.keel\.KeelPlatform \{ \*; \}[[:space:]]*$' \
   || fail "proguard-rules.pro must keep KeelPlatform for the JNI bridge"
 # Tauri's generated rules keep every native method in the app package; they
 # only take effect because the release variant loads **/*.pro recursively.
+# `generated/` is a `tauri android init` artifact and is ignored by the app's
+# .gitignore, so a fresh checkout lacks it: check the rules only when present,
+# and still require them for a full build (STATIC=0).
 WRY_PRO="$APP/src/main/java/com/huaxia/keel/generated/proguard-wry.pro"
-[[ -f "$WRY_PRO" ]] || fail "missing $WRY_PRO"
-grep -Eq '^-keep class com\.huaxia\.keel\.\* \{' "$WRY_PRO" \
-  || fail "generated proguard-wry.pro no longer keeps com.huaxia.keel.* natives"
+if [[ -f "$WRY_PRO" ]]; then
+  grep -Eq '^-keep class com\.huaxia\.keel\.\* \{' "$WRY_PRO" \
+    || fail "generated proguard-wry.pro no longer keeps com.huaxia.keel.* natives"
+elif [[ "$STATIC" -eq 1 ]]; then
+  ok "generated proguard-wry.pro absent in fresh checkout; keep-rule check skipped"
+else
+  fail "missing $WRY_PRO (generated/ is ignored; run 'npm run tauri android init' in client/android)"
+fi
 ok "release keeps Room-generated database and JNI target classes"
 
 if [[ "$STATIC" -eq 0 ]]; then
