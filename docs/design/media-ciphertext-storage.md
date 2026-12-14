@@ -25,28 +25,31 @@
   rename 替换链接而不跟随。
 - 保护等级：内核不引用任何平台 SDK；iOS 的 `FileProtectionComplete` 由
   `<data>/secure/` 目录属性继承（DB 与存储同在校内），真机按数据保护验收。
-- DB 变更（schema v6）：`media_objects` 增加
+- DB 变更（schema v6→v7）：`media_objects` 增加
   - `ciphertext_path TEXT NULL`（相对路径，如 `recv/<id>.ct`）；
   - 保留 `ciphertext_sha256`、`ciphertext_size`；
-  - 保留 `ciphertext BLOB` 列声明但**不再写入**（v6 起恒 NULL），删列留待收尾。
+  - v7 删除遗留的 `ciphertext BLOB` 列（v6 起已不再写入；删列用
+    `ALTER TABLE ... DROP COLUMN`，bundled SQLite ≥ 3.35，列不涉 PK/UNIQUE/索引/
+    触发器/外键）。**v7 库不可回退**：旧 v6 二进制以 `UnsupportedSchema` 拒绝打开；
+    开发期回退只能清库重来。
 
 ## 2. 旧数据处置（Q1=B）
 
-- 不做 BLOB→文件迁移、不做双读。v6 打开后由后台线程一次性删除仍带密文的旧行
-  （**整行删除**：`DELETE FROM media_objects WHERE rowid = ?`，不是只清 BLOB 留行）：
-  每批 ≤64 行、批间释放 DB 锁；单行最多重试 3 次后跳过并计数。被跳过的行在标记
-  写入后不再重试（既定口径，非缺陷）。锁库（`DbError::Closed`）时线程直接结束、
-  不写标记，下次解锁/构造时重起续跑。
-- 完成标记：`sync_state` 的 `media_files_v1` 行（**不复用** `user_version`，
-  后者即 schema 版本）。标记存在即不再扫；首次安装零行，谓词不命中，立即写标记。
+- 不做 BLOB→文件迁移、不做双读。v7 迁移在打开库的单事务内完成旧内容作废：
+  `DELETE FROM media_objects WHERE ciphertext IS NOT NULL`（**整行删除**，不是只清
+  BLOB 留行）→ 列仍在则 `DROP COLUMN` → 写 `sync_state('media_files_v1')` 标记 →
+  `user_version=7`。任一步失败整体回滚（版本保持 6），下次打开重试；重跑幂等（列已
+  删则只更新标记）。
+- 完成标记：`sync_state` 的 `media_files_v1` 行。v7 迁移总会写它；针对 v6 的后台
+  purge 线程已随 v7 移除——迁移本身完成同一删除「整行删除 + 标记」，对已升到 v7 的
+  库不再有扫描。
 - 只删 `ciphertext IS NOT NULL` 的行；从未下载、纯元数据的旧行（`ciphertext IS
   NULL`）保留——它们不含内容字节，且与升级后新建的未下载行在库内不可区分。开发期
   口径：旧媒体内容作废可接受（重试/回看旧对象会失败），测试设备重新收发合成图。
   旧媒体行被删后，历史消息的附件走既有失败态（与媒体行缺失同路径），开发期接受。
-- 语义副作用（已知且接受）：purge 窗口内用户重新下载某条旧行时，下载持久化会写入
-  `ciphertext_path` 并把 `ciphertext` 置 NULL，该行因此成为保留行、不再被扫掉——
-  旧内容是否作废取决于用户是否在窗口内看过它（作废是默认，重取是用户主动），
-  与 Q1=B 不冲突，不是缺陷。
+- 语义副作用（v6 窗口，已知且接受）：purge 窗口内用户重新下载某条旧行时，下载持久化
+  会写入 `ciphertext_path`，该行因此成为保留行、不再被扫掉——旧内容是否作废取决于
+  用户是否在窗口内看过它（作废是默认，重取是用户主动），与 Q1=B 不冲突，不是缺陷。
 - 替换旧待传行（同一 attachment 重新上传）**不即时删旧文件**：旧 `sent/<id>.ct`
   以无行引用的孤儿形式留存，由阶段 4 按 mtime 清扫。**阶段 4 的清扫必须在发布前
   落地。**
@@ -96,24 +99,24 @@
 ## 6. 分阶段落地与测试
 
 - 阶段 2（存储层，**已实施**）：schema v6 加列 + `media_files` 文件模块 + 读写一次切换
-  （Q1=B，无双读、无全量迁移）+ 旧内容行后台作废 + 入站 id 字符集校验；BLOB 列保留、
-  恒 NULL。
-- 阶段 4（空间与清理）：孤儿清扫、存储统计 additive `mediaObjectsBytes`（`userData`
-  字段，内核遍历求和、含 `tmp/`）、Android 擦除路径。**孤儿清扫是发布前必做项**（替换
-  待传行与崩溃窗口都会留下无行引用文件）。实现时机：解锁后独立线程
-  `keel-media-sweep`，与 purge 并发、各自小批持锁；sweep 可能先于 purge 删掉已替换/
-  作废行对应的文件——读路径 `load_if_present` 返回 None 走重取，属可接受语义，相关行
-  下一轮 purge 删除。
-- 阶段 5（收尾，可选）：删 BLOB 列（新库直接建无 BLOB 表）；契约文档 §2.4 措辞与设计稿
-  同批由主 PM 提交口径。
+  （Q1=B，无双读、无全量迁移）+ 旧内容行后台作废（v7 起改由迁移一次性完成）+ 入站 id
+  字符集校验；v6 时 BLOB 列保留恒 NULL。
+- 阶段 4（空间与清理，**已实施**）：孤儿清扫、存储统计 additive `mediaObjectsBytes`
+  （`userData` 字段，内核遍历求和、含 `tmp/`）、Android 擦除路径。**孤儿清扫是发布前
+  必做项**（替换待传行与崩溃窗口都会留下无行引用文件）。实现时机：解锁后独立线程
+  `keel-media-sweep`；只删不在 DB 引用集合中且超过 10 分钟宽限的文件，读路径
+  `load_if_present` 返回 None 走重取。
+- 阶段 5（收尾，**已实施**）：v7 迁移删除 BLOB 列（新库直接建无 BLOB 表；迁移内先把
+  残留非 NULL 行整行删除）；契约文档 §2.4 与 ipc-matrix CH-02 已改为「DB 元数据 +
+  受保护密文文件」口径。**v7 库不可回退**：旧 v6 二进制拒绝打开。
 - 测试计划：
   - 单元：store/load 往返、路径越界与 symlink 拒绝、字符集拒绝、权限 0600/0700、
-    作废幂等与失败跳过。
+    迁移幂等（v5→v7、v6→v7、重开 no-op）、新库无 BLOB 列。
   - 集成：上传/下载落文件、重试复用文件、ack 需要文件、锁后离线物化、传输失败不删。
   - 并发：不做注入式单测（难以稳定断言「message_send 不等待文件写」），口径为
     代码路径评审 + 一次 debug 真机 `media.prof` 抽测（Q7）。结构理由：文件 IO 在
-    DB 锁外；DB 事务只覆盖元数据行（路径/哈希/大小）；purge 批间释放 DB 锁。评审
-    按这三条核代码路径，硬证据以 `media.prof` 抽测数据记录。
+    DB 锁外；DB 事务只覆盖元数据行（路径/哈希/大小）；v7 迁移在打开库时一次性完成、
+    不在命令路径上。评审按这三条核代码路径，硬证据以 `media.prof` 抽测数据记录。
   - 安全：iOS 数据保护下文件可读性（设备验收）；读路径哈希不符失败关闭。
 - 证据口径（Q7）：以代码路径评审 + `media.prof` 抽测为主；开发期不做 VACUUM，DB
   旧页只清零不缩容。

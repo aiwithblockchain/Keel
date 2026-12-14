@@ -799,19 +799,17 @@ impl MessagingService {
                                     + u64::from(attachment.chunks)
                                         * keel_core::media_stream::TAG_BYTES as u64,
                             );
-                            let sha = attachment
-                                .plaintext_sha256
-                                .map(|bytes| hex_lower(&bytes));
+                            let sha = attachment.plaintext_sha256.map(|bytes| hex_lower(&bytes));
                             let media_id = &attachment.media_id;
                             transaction.execute(
                                 "INSERT OR IGNORE INTO media_objects \
                                  (upload_id, media_id, message_id, peer, attachment_id, variant, \
                                   kind, mime, plaintext_size, duration_ms, width, height, \
-                                  key_sealed, key_nonce, header, ciphertext, ciphertext_sha256, \
+                                  key_sealed, key_nonce, header, ciphertext_sha256, \
                                   ciphertext_size, plaintext_sha256, chunk_bytes, chunks, \
                                   direction, accepted_at, expires_at, created_at) \
                                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
-                                  ?13, ?14, ?15, NULL, NULL, ?16, ?17, ?18, ?19, 1, NULL, NULL, ?20)",
+                                  ?13, ?14, ?15, NULL, ?16, ?17, ?18, ?19, 1, NULL, NULL, ?20)",
                                 rusqlite::params![
                                     &media_id,
                                     &media_id,
@@ -832,8 +830,7 @@ impl MessagingService {
                                     &sealed,
                                     &nonce[..],
                                     attachment.header,
-                                    i64::try_from(attachment.ciphertext_size)
-                                        .unwrap_or(i64::MAX),
+                                    i64::try_from(attachment.ciphertext_size).unwrap_or(i64::MAX),
                                     sha,
                                     i64::from(attachment.chunk_bytes),
                                     i64::from(attachment.chunks),

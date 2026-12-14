@@ -812,7 +812,7 @@ impl MessagingService {
                      VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
                       ?15, ?16, ?17, ?18, ?19, ?20, 2, NULL, NULL, ?21) \
                      ON CONFLICT(upload_id) DO UPDATE SET \
-                      ciphertext_path = excluded.ciphertext_path, ciphertext = NULL, \
+                      ciphertext_path = excluded.ciphertext_path, \
                       ciphertext_sha256 = excluded.ciphertext_sha256, \
                       ciphertext_size = excluded.ciphertext_size, \
                       plaintext_sha256 = excluded.plaintext_sha256, \
@@ -1304,8 +1304,7 @@ impl MessagingService {
         files.store(&relative, ciphertext)?;
         let outcome = db.with_connection(|connection| {
             Ok(connection.execute(
-                "UPDATE media_objects SET ciphertext_path = ?2, ciphertext_sha256 = ?3, \
-                 ciphertext = NULL \
+                "UPDATE media_objects SET ciphertext_path = ?2, ciphertext_sha256 = ?3 \
                  WHERE media_id = ?1 AND direction = ?4 \
                  AND (ciphertext_path IS NULL OR ciphertext_path = ?2)",
                 rusqlite::params![media_id, relative, sha, rows::DIRECTION_IN],

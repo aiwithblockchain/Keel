@@ -3132,8 +3132,8 @@ async fn a_missing_ciphertext_file_is_refetched_and_rewritten() {
 }
 
 #[tokio::test]
-async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
-    let harness = harness("media-purge-sweep-race", true);
+async fn sweep_removes_an_aged_orphan_and_reads_stay_healthy() {
+    let harness = harness("media-sweep-read", true);
     login(&harness).await;
     let (bytes, ciphertext) = inbound_media_object(&harness);
     harness.service.apply_inbound(&bytes, 5).expect("inbound");
@@ -3146,19 +3146,6 @@ async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
     let stored = harness._dir.path().join("media-objects/recv/media-in.ct");
     assert!(stored.is_file());
 
-    // A legacy BLOB row for the purge, and an aged orphan for the sweep.
-    // The harness construction already ran its own purge and wrote the
-    // completion marker; clear it so this seeded row is still eligible.
-    let db = Arc::clone(harness.service.db());
-    db.with_connection(|connection| {
-        connection.execute(
-            "DELETE FROM sync_state WHERE scope = ?1",
-            [super::db::MEDIA_FILES_SCOPE],
-        )?;
-        Ok(())
-    })
-    .expect("clear purge marker");
-    seed_legacy_media(&db, "legacy-race", "legacy-race", Some(vec![1, 2, 3]));
     let orphan = harness._dir.path().join("media-objects/sent/orphan.ct");
     std::fs::write(&orphan, b"orphan").expect("orphan");
     let old = std::time::SystemTime::now()
@@ -3169,38 +3156,18 @@ async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
         .expect("open")
         .set_modified(old)
         .expect("backdate");
-
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("now")
         .as_millis() as u64;
-    let purge = {
-        let db = Arc::clone(&db);
-        std::thread::spawn(move || db.purge_legacy_media(1))
-    };
-    let sweep = {
-        let db = Arc::clone(&db);
-        std::thread::spawn(move || {
-            let referenced = db.referenced_media_paths().expect("references");
-            super::media_files::MediaFiles::new(db.path()).sweep_orphans(now_ms, &referenced)
-        })
-    };
-    purge.join().expect("purge thread").expect("purge");
-    let stats = sweep.join().expect("sweep thread");
+    let db = Arc::clone(harness.service.db());
+    let stats =
+        super::sweep_media_objects(&db, &super::media_files::MediaFiles::new(db.path()), now_ms)
+            .expect("sweep");
 
     assert_eq!(stats.deleted, 1, "the aged orphan goes");
     assert!(!orphan.exists());
     assert!(stored.is_file(), "a referenced file is never swept");
-    let left: i64 = db
-        .with_connection(|connection| {
-            Ok(connection.query_row(
-                "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-race'",
-                [],
-                |row| row.get(0),
-            )?)
-        })
-        .expect("count");
-    assert_eq!(left, 0, "the purge still drops the legacy row");
 
     // Reads stay healthy: the persisted object still opens offline.
     let before = harness.mock.requests().len();
@@ -3208,7 +3175,7 @@ async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
         .service
         .media_download(inbound_download_request("task-b"))
         .await
-        .expect("read after the race");
+        .expect("read after sweep");
     assert_eq!(harness.mock.requests().len(), before);
 }
 
@@ -3430,18 +3397,17 @@ async fn media_upload_stores_the_ciphertext_in_a_file() {
         .and_then(|request| request.body)
         .expect("upload body");
 
-    let (blob, path): (Option<Vec<u8>>, Option<String>) = harness
+    let path: Option<String> = harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext, ciphertext_path FROM media_objects WHERE upload_id = 'upload-1'",
+                "SELECT ciphertext_path FROM media_objects WHERE upload_id = 'upload-1'",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )?)
         })
         .expect("row");
-    assert!(blob.is_none(), "the BLOB column is never written again");
     assert_eq!(path.as_deref(), Some("sent/upload-1.ct"));
     let stored = harness._dir.path().join("media-objects/sent/upload-1.ct");
     assert_eq!(
@@ -3540,134 +3506,6 @@ async fn media_retry_reuses_the_stored_ciphertext_file() {
         modified_before,
         "the retry does not rewrite the file"
     );
-}
-
-fn seed_legacy_media(
-    db: &super::db::MessageDb,
-    upload_id: &str,
-    media_id: &str,
-    ciphertext: Option<Vec<u8>>,
-) {
-    db.with_connection(|connection| {
-        connection.execute(
-            "INSERT INTO media_objects \
-             (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
-              plaintext_size, key_sealed, key_nonce, header, ciphertext, ciphertext_size, \
-              chunk_bytes, chunks, direction, created_at) \
-             VALUES (?1, ?2, '', 'peer', 'att-1', 'media', 'image', 'image/jpeg', 5, \
-              X'00', X'00', X'00', ?3, 2, 1, 1, 1, 1)",
-            rusqlite::params![upload_id, media_id, ciphertext],
-        )?;
-        Ok(())
-    })
-    .expect("seed legacy row");
-}
-
-#[tokio::test]
-async fn legacy_media_blobs_are_purged_once_and_metadata_is_kept() {
-    let dir = TestDir::new("media-purge");
-    let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
-    seed_legacy_media(&db, "legacy-blob", "legacy-blob", Some(vec![1, 2, 3]));
-    seed_legacy_media(&db, "legacy-meta", "legacy-meta", None);
-
-    assert_eq!(db.purge_legacy_media(1234).expect("purge"), 0);
-
-    db.with_connection(|connection| {
-        let left: i64 = connection.query_row(
-            "SELECT count(*) FROM media_objects WHERE ciphertext IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(left, 0, "content rows are gone");
-        let metadata: i64 = connection.query_row(
-            "SELECT count(*) FROM media_objects WHERE media_id = 'legacy-meta'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(metadata, 1, "metadata-only rows keep their history");
-        let marker: i64 = connection.query_row(
-            "SELECT count(*) FROM sync_state WHERE scope = ?1",
-            [super::db::MEDIA_FILES_SCOPE],
-            |row| row.get(0),
-        )?;
-        assert_eq!(marker, 1, "the one-time marker is recorded");
-        Ok(())
-    })
-    .expect("checks");
-
-    // A second open/sweep is a no-op.
-    assert_eq!(db.purge_legacy_media(9999).expect("again"), 0);
-}
-
-#[tokio::test]
-async fn legacy_media_purge_skips_a_row_that_cannot_be_deleted() {
-    let dir = TestDir::new("media-purge-skip");
-    let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
-    seed_legacy_media(&db, "legacy-blocked", "legacy-blocked", Some(vec![1]));
-    seed_legacy_media(&db, "legacy-free", "legacy-free", Some(vec![2]));
-    db.with_connection(|connection| {
-        connection.execute_batch(
-            "CREATE TRIGGER block_legacy BEFORE DELETE ON media_objects \
-             WHEN old.upload_id = 'legacy-blocked' \
-             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
-        )?;
-        Ok(())
-    })
-    .expect("trigger");
-
-    let skipped = db.purge_legacy_media(5).expect("purge");
-    assert_eq!(skipped, 1, "the stubborn row is counted, never fatal");
-    db.with_connection(|connection| {
-        let blocked: i64 = connection.query_row(
-            "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-blocked'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(blocked, 1, "the blocked row stays for the next attempt");
-        let freed: i64 = connection.query_row(
-            "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-free'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(freed, 0, "other rows still go");
-        Ok(())
-    })
-    .expect("checks");
-}
-
-#[tokio::test]
-async fn legacy_media_purge_resumes_after_a_lock() {
-    let dir = TestDir::new("media-purge-resume");
-    let path = dir.path().join("messages.db");
-    {
-        let db = super::db::MessageDb::open(&path).expect("db");
-        seed_legacy_media(&db, "legacy-a", "legacy-a", Some(vec![1]));
-        seed_legacy_media(&db, "legacy-b", "legacy-b", Some(vec![2]));
-        db.close();
-        assert!(matches!(
-            db.purge_legacy_media(1),
-            Err(super::db::DbError::Closed)
-        ));
-    }
-
-    let db = super::db::MessageDb::open(&path).expect("reopen");
-    assert_eq!(db.purge_legacy_media(2).expect("resumed purge"), 0);
-    db.with_connection(|connection| {
-        let left: i64 = connection.query_row(
-            "SELECT count(*) FROM media_objects WHERE ciphertext IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(left, 0, "the reopened sweep finishes the job");
-        let marker: i64 = connection.query_row(
-            "SELECT count(*) FROM sync_state WHERE scope = ?1",
-            [super::db::MEDIA_FILES_SCOPE],
-            |row| row.get(0),
-        )?;
-        assert_eq!(marker, 1, "the marker is written after completion");
-        Ok(())
-    })
-    .expect("checks");
 }
 
 #[tokio::test]

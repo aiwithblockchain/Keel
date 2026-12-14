@@ -55,7 +55,8 @@ use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::{
     AccountDeleteMarker, BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv,
-    SettingsStore, VaultSession, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
+    SettingsStore, VaultSession, MEDIA_OBJECTS_DIR, cache_media_objects_bytes, cache_view_clear,
+    cache_view_stats,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -142,7 +143,7 @@ fn remove_file_best_effort(path: &Path) -> bool {
 /// Removes the kernel ciphertext store (`<secure>/media-objects`). Missing is
 /// success, so the erase and its startup retry stay idempotent.
 fn remove_media_objects_dir(data_dir: &Path) -> bool {
-    match std::fs::remove_dir_all(data_dir.join(SECURE_DIR).join("media-objects")) {
+    match std::fs::remove_dir_all(data_dir.join(SECURE_DIR).join(MEDIA_OBJECTS_DIR)) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,

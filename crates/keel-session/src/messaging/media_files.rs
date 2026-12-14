@@ -30,7 +30,10 @@ pub(crate) const SENT_DIR: &str = "sent";
 pub(crate) const RECV_DIR: &str = "recv";
 const TMP_DIR: &str = "tmp";
 const SUFFIX: &str = ".ct";
-const ROOT_DIR: &str = "media-objects";
+/// Directory name of the protected ciphertext store, beside the database.
+/// Shells must use this constant instead of a literal so a kernel-side rename
+/// can never silently leave erasure behind.
+pub const MEDIA_OBJECTS_DIR: &str = "media-objects";
 pub(crate) const MAX_OBJECT_ID_BYTES: usize = 128;
 /// Files younger than this are never swept: they may belong to an in-flight
 /// write whose database row has not landed yet (design §3).
@@ -81,7 +84,7 @@ impl MediaFiles {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         Self {
-            root: base.join(ROOT_DIR),
+            root: base.join(MEDIA_OBJECTS_DIR),
         }
     }
 

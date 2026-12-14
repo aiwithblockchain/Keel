@@ -118,7 +118,7 @@
 | CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, status, sentAt? }` | 首条请求也走同一命令，由服务端判定 |
 | CH-02 发送媒体（会员） | `message_send` (`kind:"media"`) | 缺失 | `{ to, clientId, kind: "media", text?, attachments }` → `{ id, status, sentAt? }` | 仅在 accepted 会话；附件仅引用 `media_upload` 的 `mediaId`，`previewMediaId` 预留不用；见消息契约 §6.2 |
 | CH-02 收到消息 | `messages_list` / `push-wake` | 缺失 | 见事件映射 | 不把内容放进推送 |
-| CH-02 确认持久化 | `messages_ack` | 缺失 | `{ ids }` → `{ acked }` | 收到并写入本地后再 ack |
+| CH-02 确认持久化 | `messages_ack` | 缺失 | `{ ids }` → `{ acked }` | 密文落受保护文件且 DB 行指向它后再 ack |
 | CH-02 自动解密关闭（已取消） | 无 | 不采用 | — | 始终自动解密，不再有关闭态；`message_decrypt` 不再需要（待评审） |
 | CH-02 重试未送达 | `message_retry` | 缺失 | `{ id }` → `{ status }` | 复用同一消息 id |
 | CH-02 标记已读 | `conversation_mark_read` | 缺失 | `{ address }` → `{ unread: 0 }` | ack 是送达删除，不等同已读 |

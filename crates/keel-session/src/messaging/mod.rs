@@ -71,17 +71,6 @@ pub(crate) fn auth_failed() -> CommandError {
     CommandError::new(ErrorCode::AuthFailed)
 }
 
-/// Starts the one-time v6 legacy-media sweep on a background thread. It is
-/// best-effort by design: the `sync_state` marker makes it idempotent, and a
-/// lock or restart simply resumes at the next construction.
-fn start_legacy_media_purge(db: Arc<MessageDb>, now_ms: u64) {
-    let _ = std::thread::Builder::new()
-        .name("keel-media-purge".to_owned())
-        .spawn(move || {
-            let _ = db.purge_legacy_media(now_ms);
-        });
-}
-
 /// Starts the stage-4 orphan sweep on a background thread. Best-effort by
 /// design: when the reference set cannot be read nothing is deleted, and the
 /// next unlock simply tries again.
@@ -232,9 +221,6 @@ impl MessagingService {
         if vault.chat_address().is_err() {
             db.close();
         } else {
-            // The v6 upgrade discards legacy BLOB media; sweep it off the
-            // command path so unlock never waits on the table scan.
-            start_legacy_media_purge(Arc::clone(&db), clock.now_ms());
             // Stage 4: reclaim objects no live row references (replaced
             // pending rows, crash leftovers) and stale `*.part` files.
             start_media_sweep(Arc::clone(&db), media_files.clone(), clock.now_ms());
