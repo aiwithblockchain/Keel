@@ -95,6 +95,11 @@ export function initialKeyboardState(text: string): KeyboardState {
   return { words: parsePastedWords(text), prefix: "" };
 }
 
+/** The state Clear returns to: empty words and no live prefix. */
+export function clearKeyboardState(): KeyboardState {
+  return { words: [], prefix: "" };
+}
+
 export function keyboardText(state: KeyboardState): string {
   return [...state.words, ...(state.prefix ? [state.prefix] : [])].join(" ");
 }

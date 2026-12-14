@@ -1274,12 +1274,19 @@ html.keel-keyboard-open .content.new-chat {
   justify-content: space-between;
 }
 
+.mn-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .mn-count {
   font-size: 11px;
   color: var(--muted);
 }
 
-.mn-paste {
+.mn-paste,
+.mn-clear {
   font-size: 12px;
   padding: 4px 10px;
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Strings } from "./i18n.ts";
 import {
+  clearKeyboardState,
   createClipboardPaste,
   initialKeyboardState,
   invalidWordPositions,
@@ -118,6 +119,15 @@ export function MnemonicKeyboard({
     setPrefix("");
   }
 
+  // One tap back to the empty import state; the onChange effect above stays
+  // the only sync point, so clearing needs no extra state source.
+  function clearAll() {
+    const empty = clearKeyboardState();
+    setWords(empty.words);
+    setPrefix(empty.prefix);
+    setNotice("");
+  }
+
   return (
     <div className="mn-input">
       {label ? <span className="mn-label">{label}</span> : null}
@@ -149,15 +159,22 @@ export function MnemonicKeyboard({
       </div>
       <div className="mn-meta">
         <span className="mn-count">{copy.wordCount(counted)}</span>
-        {canPaste ? (
-          <button
-            className="ghost mn-paste"
-            type="button"
-            onClick={pasteFromClipboard}
-          >
-            {copy.paste}
-          </button>
-        ) : null}
+        <div className="mn-meta-actions">
+          {counted > 0 ? (
+            <button className="ghost mn-clear" type="button" onClick={clearAll}>
+              {copy.clear}
+            </button>
+          ) : null}
+          {canPaste ? (
+            <button
+              className="ghost mn-paste"
+              type="button"
+              onClick={pasteFromClipboard}
+            >
+              {copy.paste}
+            </button>
+          ) : null}
+        </div>
       </div>
       <p className="mn-error" role="status">
         {notice

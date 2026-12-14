@@ -143,6 +143,7 @@ test("every new label exists in both locales", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
     assert.ok(t.onboarding.consent.acceptFailed.length > 0);
+    assert.ok(t.onboarding.importStep.clear.length > 0);
     assert.ok(t.terms.title.length > 0);
     assert.ok(t.terms.body.length > 0);
     assert.ok(t.terms.version(1, 2).length > 0);

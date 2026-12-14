@@ -95,6 +95,7 @@ export interface Strings {
       keyboardHint: string;
       keySpace: string;
       keyBackspace: string;
+      clear: string;
       paste: string;
       pasteFailed: string;
       pasteTooMany: string;
@@ -654,6 +655,7 @@ const en: Strings = {
       keyboardHint: "Type each word with the keyboard below.",
       keySpace: "Space",
       keyBackspace: "Backspace",
+      clear: "Clear",
       paste: "Paste",
       pasteFailed: "Couldn’t read the clipboard. Type the words instead.",
       pasteTooMany:
@@ -1248,6 +1250,7 @@ const zhHans: Strings = {
       keyboardHint: "使用下方键盘逐词输入。",
       keySpace: "空格",
       keyBackspace: "退格",
+      clear: "清空",
       paste: "粘贴",
       pasteFailed: "无法读取剪贴板，请手动输入。",
       pasteTooMany: "最多 24 个词，请检查恢复短语。",
