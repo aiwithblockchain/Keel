@@ -19,7 +19,6 @@ use keel_contracts::cache::{
 };
 use keel_session::{
     cache_database_bytes, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
-    MEDIA_OBJECTS_DIR,
 };
 
 /// Canonical measurement order, matching `CACHE_CATEGORIES`.
@@ -407,6 +406,7 @@ mod android_worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keel_session::MEDIA_OBJECTS_DIR;
 
     fn root(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("keel-cache-{name}-{}", std::process::id()));
