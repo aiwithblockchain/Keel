@@ -89,18 +89,27 @@ fn start_media_sweep(db: Arc<MessageDb>, files: media_files::MediaFiles, now_ms:
     let _ = std::thread::Builder::new()
         .name("keel-media-sweep".to_owned())
         .spawn(move || {
-            let Ok(referenced) = db.referenced_media_paths() else {
-                return;
-            };
-            let stats = files.sweep_orphans(now_ms, &referenced);
-            #[cfg(debug_assertions)]
-            if stats.deleted > 0 || stats.skipped > 0 {
-                eprintln!(
-                    "{{\"m\":\"media.sweep\",\"deleted\":{},\"skipped\":{}}}",
-                    stats.deleted, stats.skipped
-                );
-            }
+            let _ = sweep_media_objects(&db, &files, now_ms);
         });
+}
+
+/// One sweep pass. `None` means the reference set could not be read; without
+/// it nothing may be deleted, so the whole round is cancelled.
+fn sweep_media_objects(
+    db: &MessageDb,
+    files: &media_files::MediaFiles,
+    now_ms: u64,
+) -> Option<media_files::SweepStats> {
+    let referenced = db.referenced_media_paths().ok()?;
+    let stats = files.sweep_orphans(now_ms, &referenced);
+    #[cfg(debug_assertions)]
+    if stats.deleted > 0 || stats.skipped > 0 {
+        eprintln!(
+            "{{\"m\":\"media.sweep\",\"deleted\":{},\"skipped\":{}}}",
+            stats.deleted, stats.skipped
+        );
+    }
+    Some(stats)
 }
 
 /// Wires the messaging layer to the vault session.

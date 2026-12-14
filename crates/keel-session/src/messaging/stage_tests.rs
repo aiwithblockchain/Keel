@@ -3212,6 +3212,37 @@ async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
     assert_eq!(harness.mock.requests().len(), before);
 }
 
+#[test]
+fn a_closed_database_cancels_the_sweep_without_deleting_anything() {
+    let dir = TestDir::new("media-sweep-closed");
+    let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
+    let files = super::media_files::MediaFiles::new(db.path());
+    files.ensure().expect("ensure");
+    files.store("sent/orphan.ct", b"x").expect("store");
+    let old = std::time::SystemTime::now()
+        - std::time::Duration::from_millis(super::media_files::ORPHAN_GRACE_MS + 1);
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path().join("media-objects/sent/orphan.ct"))
+        .expect("open")
+        .set_modified(old)
+        .expect("backdate");
+    db.close();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("now")
+        .as_millis() as u64;
+    assert!(
+        super::sweep_media_objects(&db, &files, now_ms).is_none(),
+        "no reference set means the whole round is cancelled"
+    );
+    assert!(
+        files.exists("sent/orphan.ct"),
+        "not a single file is deleted without references"
+    );
+}
+
 #[tokio::test]
 async fn download_fails_closed_when_persistence_fails() {
     let harness = harness("media-persist-fail", true);

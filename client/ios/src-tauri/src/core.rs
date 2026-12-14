@@ -3672,6 +3672,10 @@ mod tests {
         let cached = Arc::new(service);
         *lock(&inner.messaging) = Some(Arc::clone(&cached));
         assert!(cached.db().is_open());
+        // Close before the sidecar fixtures land: the erase must delete them
+        // as plain files, never truncate a live connection's WAL.
+        cached.db().close();
+        assert!(!cached.db().is_open());
         let journal = with_suffix(&db, "-journal");
         write_file(&wal, &[7; 4]);
         write_file(&shm, &[8; 4]);
@@ -3703,6 +3707,36 @@ mod tests {
 
         // A second call is a no-op (the keystore is already absent).
         inner.erase_local_data().expect("idempotent erase");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_account_data_closes_a_live_database_handle() {
+        let (dir, inner, _clock, _events) = imported_core("account-erase-live");
+        let secure = dir.join(SECURE_DIR);
+        let db = secure.join(MESSAGES_DB_FILE);
+        let service = MessagingService::with_stores(
+            inner.session_arc().expect("session"),
+            db.clone(),
+            "https://keel-dev-api.dessage.org",
+            Arc::new(ReqwestTransport::new().expect("transport")),
+            crate::keychain::refresh_token_store(),
+            Arc::new(SystemClock::new()),
+        )
+        .expect("messaging service");
+        let cached = Arc::new(service);
+        *lock(&inner.messaging) = Some(Arc::clone(&cached));
+        assert!(cached.db().is_open());
+        assert!(db.exists(), "opening the service creates the database");
+
+        inner.erase_local_data().expect("erase");
+
+        assert!(
+            !cached.db().is_open(),
+            "the erase closes the handle itself, without an external close"
+        );
+        assert!(!db.exists(), "the database file is removed with it");
+        assert!(lock(&inner.messaging).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
