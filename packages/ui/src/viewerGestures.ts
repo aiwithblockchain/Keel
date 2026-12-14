@@ -16,7 +16,56 @@
 export const TAP_MAX_MOVE_PX = 8;
 
 /** A single tap waits this long so an incoming double-tap zoom can cancel it. */
-export const VIEWER_TAP_CLOSE_DELAY_MS = 250;
+export const VIEWER_TAP_CLOSE_DELAY_MS = 300;
+
+/**
+ * Largest gap between two taps that still counts as a zoom double-tap. The
+ * viewer judges this from its own click stream instead of the platform's
+ * `dblclick`, whose window varies (and which WKWebView does not always
+ * synthesize). The close delay matches this window so a slow second tap
+ * always cancels the dismiss.
+ */
+export const VIEWER_DOUBLE_TAP_MS = 300;
+
+/** Taps further apart than this are two separate taps, not a double-tap. */
+export const VIEWER_DOUBLE_TAP_SLOP_PX = 24;
+
+/**
+ * Bubble taps this soon after the viewer closes are the second click of a
+ * double-click that outlived the overlay; they must not open another image.
+ */
+export const VIEWER_CLOSE_OPEN_GUARD_MS = 350;
+
+export interface TapPoint {
+  time: number;
+  x: number;
+  y: number;
+}
+
+/** Whether `next` is the second tap of a zoom double-tap after `previous`. */
+export function isDoubleTap(
+  previous: TapPoint | null,
+  next: TapPoint,
+  windowMs = VIEWER_DOUBLE_TAP_MS,
+  slopPx = VIEWER_DOUBLE_TAP_SLOP_PX,
+): boolean {
+  if (!previous) {
+    return false;
+  }
+  const elapsed = next.time - previous.time;
+  return (
+    elapsed >= 0 &&
+    elapsed <= windowMs &&
+    Math.hypot(next.x - previous.x, next.y - previous.y) <= slopPx
+  );
+}
+
+/** Reads the OS reduce-motion preference; a missing query means not reduced. */
+export function prefersReducedMotion(
+  media: Pick<MediaQueryList, "matches"> | null | undefined,
+): boolean {
+  return media?.matches === true;
+}
 
 export interface StageGesture {
   /** The pointer went down on the stage itself, not on the image. */
@@ -100,6 +149,19 @@ export function clampDrag(
     return 0;
   }
   return dx;
+}
+
+/**
+ * Whether a released drag left the track displaced. A clamped-to-zero drag
+ * (pulling an end page outward) must return to idle directly: animating a
+ * snap-back would keep the stage deaf to input while nothing moves.
+ */
+export function shouldAnimateSnapBack(
+  dx: number,
+  hasPrev: boolean,
+  hasNext: boolean,
+): boolean {
+  return clampDrag(dx, hasPrev, hasNext) !== 0;
 }
 
 /**

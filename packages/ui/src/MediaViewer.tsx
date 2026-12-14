@@ -2,16 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Strings } from "./i18n.ts";
 import {
+  TAP_MAX_MOVE_PX,
   VIEWER_SLIDE_MS,
   VIEWER_SNAP_BACK_MS,
   VIEWER_TAP_CLOSE_DELAY_MS,
   beginDrag,
   clampDrag,
+  isDoubleTap,
+  prefersReducedMotion,
   resolveRelease,
+  shouldAnimateSnapBack,
   shouldCloseOnImageTap,
   shouldCloseOnStageTap,
   signForSlide,
   type StageGesture,
+  type TapPoint,
 } from "./viewerGestures.ts";
 
 type Phase = "idle" | "drag" | "snapping" | "sliding";
@@ -55,7 +60,10 @@ export function MediaViewer({
   const [slideDir, setSlideDir] = useState<-1 | 1>(1);
   const phaseRef = useRef<Phase>("idle");
   const slideDirRef = useRef<-1 | 1>(1);
+  const scaleRef = useRef(1);
+  scaleRef.current = scale;
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const lastTap = useRef<TapPoint | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const pinch = useRef<{ distance: number; scale: number } | null>(null);
@@ -72,6 +80,7 @@ export function MediaViewer({
   const closeTimer = useRef<number | null>(null);
   const commitTimer = useRef<number | null>(null);
   const snapTimer = useRef<number | null>(null);
+  const frameTimer = useRef<number | null>(null);
   const onNavigateRef = useRef(onNavigate);
   onNavigateRef.current = onNavigate;
 
@@ -84,6 +93,15 @@ export function MediaViewer({
   }
 
   const clampScale = (value: number) => Math.min(4, Math.max(1, value));
+
+  function reducedMotion(): boolean {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return prefersReducedMotion(
+      window.matchMedia("(prefers-reduced-motion: reduce)"),
+    );
+  }
 
   const clearPendingClose = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -100,6 +118,10 @@ export function MediaViewer({
     if (snapTimer.current !== null) {
       window.clearTimeout(snapTimer.current);
       snapTimer.current = null;
+    }
+    if (frameTimer.current !== null) {
+      cancelAnimationFrame(frameTimer.current);
+      frameTimer.current = null;
     }
   }, []);
 
@@ -120,10 +142,12 @@ export function MediaViewer({
   useEffect(() => {
     reset();
     clearNavigationTimers();
+    clearPendingClose();
+    lastTap.current = null;
     phaseRef.current = "idle";
     setPhase("idle");
     setDrag(0);
-  }, [entryKey, reset, clearNavigationTimers]);
+  }, [entryKey, reset, clearNavigationTimers, clearPendingClose]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -184,6 +208,19 @@ export function MediaViewer({
     phaseRef.current = "idle";
     setPhase("idle");
     setDrag(0);
+    if (pointers.current.size >= 2) {
+      // Moves during the snap were ignored; re-baseline the pinch from where
+      // the fingers are now so the next move cannot jump by the frozen
+      // distance (a second finger held through the snap-back).
+      const distance = pointersDistance();
+      // Coincident fingers give no usable ratio; keep the last good baseline.
+      if (distance > 0) {
+        pinch.current = { distance, scale: scaleRef.current };
+      }
+      panStart.current = null;
+    } else {
+      pinch.current = null;
+    }
   }
 
   function slideTo(delta: -1 | 1) {
@@ -191,7 +228,17 @@ export function MediaViewer({
     setSlideDir(delta);
     enterPhase("sliding");
     clearNavigationTimers();
-    // Fallback for a missing transitionend (reduced motion, throttled frame).
+    if (reducedMotion()) {
+      // A 0ms transition fires no transitionend; commit on the next frame
+      // instead of waiting for the fallback timer. The handle is tracked so
+      // closing before the frame cannot still navigate.
+      frameTimer.current = requestAnimationFrame(() => {
+        frameTimer.current = null;
+        finishSlide();
+      });
+      return;
+    }
+    // Fallback for a missing transitionend (throttled frame).
     commitTimer.current = window.setTimeout(finishSlide, VIEWER_SLIDE_MS);
   }
 
@@ -199,6 +246,13 @@ export function MediaViewer({
     enterPhase("snapping");
     setDrag(0);
     clearNavigationTimers();
+    if (reducedMotion()) {
+      frameTimer.current = requestAnimationFrame(() => {
+        frameTimer.current = null;
+        finishSnap();
+      });
+      return;
+    }
     snapTimer.current = window.setTimeout(finishSnap, VIEWER_SNAP_BACK_MS);
   }
 
@@ -222,19 +276,6 @@ export function MediaViewer({
       <div
         className="viewer-stage"
         ref={stageRef}
-        onDoubleClick={() => {
-          if (phaseRef.current !== "idle") {
-            return;
-          }
-          // The first click of this double-tap already queued an image-tap
-          // close; the gesture is a zoom, not a dismiss.
-          clearPendingClose();
-          if (scale > 1) {
-            reset();
-          } else {
-            setScale(2.5);
-          }
-        }}
         onPointerDown={(event) => {
           // While the track animates, presses are ignored; close/back stay
           // available and cancel the animation through their own handlers.
@@ -267,6 +308,8 @@ export function MediaViewer({
             );
           }
           if (pointers.current.size === 2) {
+            // A pinch is never the second tap of a double-tap.
+            lastTap.current = null;
             if (phaseRef.current === "drag") {
               // A second finger cancels the follow-drag immediately.
               dragStart.current = null;
@@ -287,13 +330,15 @@ export function MediaViewer({
           if (!pointers.current.has(event.pointerId)) {
             return;
           }
-          if (phaseRef.current === "sliding" || phaseRef.current === "snapping") {
-            return;
-          }
+          // Keep the stored positions fresh even while a snap/slide ignores
+          // input: the pinch baseline re-samples from them when it ends.
           pointers.current.set(event.pointerId, {
             x: event.clientX,
             y: event.clientY,
           });
+          if (phaseRef.current === "sliding" || phaseRef.current === "snapping") {
+            return;
+          }
           if (gesture.current && gestureStart.current) {
             gesture.current.movedPx = Math.max(
               gesture.current.movedPx,
@@ -302,6 +347,11 @@ export function MediaViewer({
                 event.clientY - gestureStart.current.y,
               ),
             );
+            // Past the tap tolerance this gesture can no longer be a tap, so
+            // an old tap must not make a later quick tap look like a double.
+            if (gesture.current.movedPx > TAP_MAX_MOVE_PX) {
+              lastTap.current = null;
+            }
             gesture.current.maxPointers = Math.max(
               gesture.current.maxPointers,
               pointers.current.size,
@@ -362,11 +412,17 @@ export function MediaViewer({
             panStart.current = null;
             dragStart.current = null;
             if (start) {
-              const delta = resolveRelease(
-                event.clientX - start.x,
-                hasPrev,
-                hasNext,
-              );
+              const dx = event.clientX - start.x;
+              if (!shouldAnimateSnapBack(dx, hasPrev, hasNext)) {
+                // Pulled an end page outward: the track never moved, so do not
+                // lock input behind an invisible snap-back.
+                clearNavigationTimers();
+                phaseRef.current = "idle";
+                setPhase("idle");
+                setDrag(0);
+                return;
+              }
+              const delta = resolveRelease(dx, hasPrev, hasNext);
               if (delta === 0) {
                 snapBack();
               } else {
@@ -419,12 +475,32 @@ export function MediaViewer({
           }
           event.preventDefault();
           event.stopPropagation();
+          // Double-tap zoom is judged from our own click stream: WKWebView
+          // does not always synthesize dblclick, and the platform window is
+          // not uniform across shells.
+          const point: TapPoint = {
+            time: Date.now(),
+            x: event.clientX,
+            y: event.clientY,
+          };
+          if (isDoubleTap(lastTap.current, point)) {
+            lastTap.current = null;
+            clearPendingClose();
+            if (scaleRef.current > 1) {
+              reset();
+            } else {
+              setScale(2.5);
+            }
+            return;
+          }
+          lastTap.current = point;
           // The image tap may be the first half of a double-tap zoom; the
-          // dblclick (or a new gesture) cancels this timer.
+          // second tap (or a new gesture) cancels this timer.
           clearPendingClose();
           closeTimer.current = window.setTimeout(() => {
             closeTimer.current = null;
-            onClose();
+            lastTap.current = null;
+            closeViewer();
           }, VIEWER_TAP_CLOSE_DELAY_MS);
         }}
       >

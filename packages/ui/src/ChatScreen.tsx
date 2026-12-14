@@ -51,6 +51,7 @@ import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
+import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
   MediaSession,
@@ -203,6 +204,9 @@ export function ChatScreen({
     entries: ViewerEntry[];
     index: number;
   } | null>(null);
+  // The click that closes the viewer can be the second half of a double-click
+  // and land on a bubble underneath; ignore opens for a moment after closing.
+  const viewerClosedAt = useRef(0);
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
   const [membersOnly, setMembersOnly] = useState(false);
@@ -776,6 +780,18 @@ export function ChatScreen({
     return preview?.phase === "ready" ? preview.url : null;
   }
 
+  /**
+   * The one entry point for opening the viewer. A click leaked by a closing
+   * viewer must not reopen an image underneath, whichever bubble it hits.
+   */
+  function openViewerEntries(entries: ViewerEntry[], index: number): boolean {
+    if (Date.now() - viewerClosedAt.current < VIEWER_CLOSE_OPEN_GUARD_MS) {
+      return false;
+    }
+    setViewer({ entries, index: index < 0 ? 0 : index });
+    return true;
+  }
+
   /** Opens the full-screen viewer, fetching the original when needed. */
   function openImage(
     message: Message,
@@ -802,7 +818,9 @@ export function ChatScreen({
       (item) => item.direction === "in",
     );
     const index = entries.findIndex((entry) => entry.key === message.id);
-    setViewer({ entries, index: index < 0 ? 0 : index });
+    if (!openViewerEntries(entries, index)) {
+      return;
+    }
     const downloaded = downloads[attachment.mediaId];
     if (downloaded?.phase !== "ready") {
       startDownload(attachment.mediaId, mode);
@@ -890,6 +908,7 @@ export function ChatScreen({
           return true;
         }
         if (viewerRef.current) {
+          viewerClosedAt.current = Date.now();
           setViewer(null);
           return true;
         }
@@ -1721,8 +1740,8 @@ export function ChatScreen({
                   if (!path) {
                     return;
                   }
-                  setViewer({
-                    entries: [
+                  openViewerEntries(
+                    [
                       {
                         key: `outbox:${item.id}`,
                         mediaId: entry.mediaId ?? "",
@@ -1730,8 +1749,8 @@ export function ChatScreen({
                         retryable: false,
                       },
                     ],
-                    index: 0,
-                  });
+                    0,
+                  );
                 }}
               />
             ))}
@@ -2057,7 +2076,10 @@ export function ChatScreen({
                 prevUrl={viewer.entries[viewer.index - 1]?.url ?? null}
                 nextUrl={viewer.entries[viewer.index + 1]?.url ?? null}
                 t={t}
-                onClose={() => setViewer(null)}
+                onClose={() => {
+                  viewerClosedAt.current = Date.now();
+                  setViewer(null);
+                }}
                 onNavigate={navigateViewer}
               />
             );
