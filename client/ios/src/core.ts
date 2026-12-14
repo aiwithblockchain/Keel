@@ -164,6 +164,7 @@ export const IOS_CLIENT_CAPABILITIES = [
   "vaultUnlockBiometric",
   "whenUiEventsReady",
   "blockAdd",
+  "relationsSync",
 ] as const satisfies readonly OptionalVaultMember[];
 
 /**

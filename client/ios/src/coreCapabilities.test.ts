@@ -96,6 +96,7 @@ function optionalVaultMembers(source: string): string[] {
 
   const names = new Set<string>();
   let memberDepth = 0;
+  let parenDepth = 0;
   for (let index = 0; index < body.length; index += 1) {
     const char = body[index];
     if (char === "{") {
@@ -103,10 +104,21 @@ function optionalVaultMembers(source: string): string[] {
       continue;
     }
     if (char === "}") {
-      memberDepth -= 1;
+      if (memberDepth > 0) memberDepth -= 1;
       continue;
     }
-    if (memberDepth !== 0 || char !== "?") {
+    if (char === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (char === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      continue;
+    }
+    // Member markers live at the interface level only; a `?` inside a
+    // parameter list (`relationsSync?(cursor?: string)`) is an optional
+    // parameter, not an optional member.
+    if (memberDepth !== 0 || parenDepth !== 0 || char !== "?") {
       continue;
     }
     const match = /([A-Za-z_$][\w$]*)\s*$/.exec(body.slice(0, index));
@@ -124,6 +136,24 @@ function optionalVaultMembers(source: string): string[] {
   }
   return [...names];
 }
+
+test("scanner reads only member-level optional markers", () => {
+  // A synthetic interface pins the parsing rule: optional parameters and
+  // optional fields of parameter object types are not optional members.
+  const source = `export interface VaultCoreClient extends CoreClient {
+  relationsSync?(cursor?: string, page?: { cursor?: string }): Promise<void>;
+  networkProbe?(): Promise<void>;
+  blockAdd?(request: { cursor?: string }): Promise<void>;
+  relationLimit?: number;
+  required(request: { cursor?: string }): Promise<void>;
+}`;
+  assert.deepEqual(optionalVaultMembers(source).sort(), [
+    "blockAdd",
+    "networkProbe",
+    "relationLimit",
+    "relationsSync",
+  ]);
+});
 
 // Runtime second line of defence: re-derive the shared optional surface from
 // its source. The compile-time `AssertNever` guard in core.ts already stops
