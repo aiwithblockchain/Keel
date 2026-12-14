@@ -19,12 +19,11 @@
 #    first, and SDK_NAME (falling back to PLATFORM_NAME) containing
 #    "simulator" marks a local simulator artifact that never ships. When both
 #    are absent the gate stays fail-closed and treats the run as a device
-#    archive. Device archives signed with a development identity
-#    (EXPANDED_CODE_SIGN_IDENTITY, falling back to CODE_SIGN_IDENTITY,
-#    containing "Development"/"Developer") are also local debugging artifacts
-#    and exempt — in the debug configuration only; a "Distribution" identity
-#    or no identity at all keeps the fail-closed rule (Distribution wins if a
-#    value matches both).
+#    archive. Device archives signed with a development identity are also
+#    local debugging artifacts and exempt — in the debug configuration only.
+#    Both EXPANDED_CODE_SIGN_IDENTITY and CODE_SIGN_IDENTITY are searched;
+#    "Distribution" anywhere wins and rejects, and a pure SHA-1 hash (no
+#    readable name) fails closed.
 # 3. Release builds must resolve KEEL_MESSAGING_BASE_URL to
 #    KEEL_MESSAGING_PROD_URL.
 # 4. Archives and release builds also compare the generated Info.plist value
@@ -81,15 +80,17 @@ esac
 # artifact (tauri:ios:debug:device archives internally) — but only in the debug
 # configuration: a staging archive could be re-signed with a distribution
 # certificate later, so it keeps the fail-closed rule even with a development
-# identity. Distribution signing — or no signing identity at all — always keeps
-# the fail-closed rule. Distribution wins if a value matches both.
-sign_id="${EXPANDED_CODE_SIGN_IDENTITY:-${CODE_SIGN_IDENTITY:-}}"
+# identity. Both signing variables are searched together: EXPANDED_CODE_SIGN_IDENTITY
+# can be a SHA-1 hash (no readable name), so the name comes from
+# CODE_SIGN_IDENTITY (e.g. "iPhone Developer"). Any value containing
+# "Distribution" wins and rejects; a pure hash with no name fails closed.
+sign_id="${EXPANDED_CODE_SIGN_IDENTITY:-}${CODE_SIGN_IDENTITY:-}"
 is_dev_sign=""
-case "${CONFIGURATION:-}" in
-  [Dd]ebug)
-    case "$sign_id" in
-      *[Dd]istribution*) ;;
-      *[Dd]evelopment*|*[Dd]eveloper*) is_dev_sign=1 ;;
+case "$sign_id" in
+  *[Dd]istribution*) ;;
+  *[Dd]evelopment*|*[Dd]eveloper*)
+    case "${CONFIGURATION:-}" in
+      [Dd]ebug) is_dev_sign=1 ;;
     esac
     ;;
 esac
