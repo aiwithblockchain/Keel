@@ -2795,12 +2795,17 @@ html.keel-keyboard-open .composer {
 .avatar-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* Rows keep their intrinsic square size inside the scrolling flex item;
+     without this WebKit squashes them to thin strips. */
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 10px;
 }
 
 .avatar-cell {
   position: relative;
   display: block;
+  aspect-ratio: 1;
   padding: 0;
   border: 2px solid transparent;
   border-radius: 14px;
@@ -2847,7 +2852,7 @@ html.keel-keyboard-open .composer {
 .avatar-cell img {
   display: block;
   width: 100%;
-  aspect-ratio: 1;
+  height: 100%;
   object-fit: cover;
 }
 
