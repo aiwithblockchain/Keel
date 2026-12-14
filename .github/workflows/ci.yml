@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 # 说明：
-# - 当前三个 job 都不需要 macOS：keel-platform-ios 只是纯 Rust stub，未链接
+# - 当前各 job 都不需要 macOS：keel-platform-ios 只是纯 Rust stub，未链接
 #   Security.framework / objc2。iOS 平台层接入真实 FFI 后，rust job 必须迁到
 #   macOS runner（或 self-hosted macOS）。
 # - Android APK 构建、16 KB 对齐、zipalign 与真机冷启动属于手动检查（见
@@ -63,3 +63,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: Static Android checks
         run: bash client/android/scripts/check-android.sh --static
+
+  server:
+    name: server (typecheck, vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.0"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      # server 不是根 workspaces 成员，独立 npm ci。
+      - name: npm ci (server)
+        run: cd server && npm ci
+      - name: typecheck
+        run: cd server && npx tsc --noEmit
+      # 测试由 miniflare 在本地跑 D1/R2/DO 与迁移（TEST_MIGRATIONS），
+      # 不连 Cloudflare 账号、不需要任何 secrets，也不触发部署。
+      # 暂不设 required status，避免首次接入的偶发红把 PR 卡死。
+      - name: vitest
+        run: cd server && npx vitest run --maxWorkers=4
