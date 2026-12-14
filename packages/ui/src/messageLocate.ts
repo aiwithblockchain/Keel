@@ -43,3 +43,27 @@ export function locateOutcome(
 export function messageDomId(messageId: string): string {
   return `msg-${messageId}`;
 }
+
+export interface HistoryRefresh {
+  historyComplete: boolean;
+  /** The new hasMore to apply, or null when the settled guard leaves it. */
+  applyHasMore: boolean | null;
+}
+
+/**
+ * How one refresh changes the older-history state. Only the first page may
+ * flip completion; once history is complete, a later latest-page refresh
+ * (sync tick, receipt, foreground) must not resurrect the "load earlier"
+ * button or forget that the end was reached.
+ */
+export function historyAfterRefresh(input: {
+  initial: boolean;
+  historyComplete: boolean;
+  hasMore: boolean;
+}): HistoryRefresh {
+  const complete = input.initial ? !input.hasMore : input.historyComplete;
+  return {
+    historyComplete: complete,
+    applyHasMore: complete ? null : input.hasMore,
+  };
+}

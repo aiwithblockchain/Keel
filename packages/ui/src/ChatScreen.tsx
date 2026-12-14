@@ -50,7 +50,7 @@ import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
-import { locateOutcome, messageDomId } from "./messageLocate.ts";
+import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocate.ts";
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
@@ -1160,8 +1160,17 @@ export function ChatScreen({
           : mergeMessages(messagesRef.current, page.messages);
         applyMessages(next);
         setErrorCode("");
-        if (!historyComplete.current) {
-          setHasMore(page.hasMore);
+        // The first page settles whether older history exists, so a locate
+        // for a missing id does not spend an extra IPC on an empty read; a
+        // later latest-page refresh must not resurrect a finished history.
+        const history = historyAfterRefresh({
+          initial,
+          historyComplete: historyComplete.current,
+          hasMore: page.hasMore,
+        });
+        historyComplete.current = history.historyComplete;
+        if (history.applyHasMore !== null) {
+          setHasMore(history.applyHasMore);
         }
         // Order matters: persist/display first, then ack, then mark read. A
         // backgrounded chat must not clear unread for messages nobody saw.
@@ -1285,20 +1294,16 @@ export function ChatScreen({
           historyComplete: historyComplete.current,
         });
         if (outcome === "found") {
-          requestAnimationFrame(() => {
-            if (
-              cancelled ||
-              !mounted.current ||
-              addressRef.current !== runAddress
-            ) {
-              return;
-            }
-            stickToBottom.current = false;
-            setFocusedMessageId(target);
-            document
-              .getElementById(messageDomId(target))
-              ?.scrollIntoView({ block: "center" });
-          });
+          if (
+            cancelled ||
+            !mounted.current ||
+            addressRef.current !== runAddress
+          ) {
+            return;
+          }
+          // Only mark; the committed row is in the DOM by the effect below.
+          stickToBottom.current = false;
+          setFocusedMessageId(target);
           return;
         }
         if (outcome === "exhausted") {
@@ -1320,6 +1325,22 @@ export function ChatScreen({
       cancelled = true;
     };
   }, [focus?.nonce, focus?.messageId, phase, address]);
+
+  // Runs after the row with the target id has been committed: scroll to it,
+  // then drop the temporary highlight. Cleanup also cancels the timer on
+  // unmount, address change and a newer target.
+  useEffect(() => {
+    if (!focusedMessageId) {
+      return;
+    }
+    document
+      .getElementById(messageDomId(focusedMessageId))
+      ?.scrollIntoView({ block: "center" });
+    const timer = window.setTimeout(() => {
+      setFocusedMessageId(null);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [focusedMessageId]);
 
   useEffect(() => {
     setFocusedMessageId(null);
@@ -1684,6 +1705,8 @@ export function ChatScreen({
                   className={`msg ${mine ? "me" : "them"}${
                     focusedMessageId === message.id ? " msg-target" : ""
                   }`}
+                  // Same-address layers can duplicate this DOM id; the
+                  // notification batch scopes it once only one layer exists.
                   id={messageDomId(message.id)}
                   key={message.id}
                   tabIndex={0}

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   LOCATE_MAX_MESSAGES,
   LOCATE_MAX_PAGES,
+  historyAfterRefresh,
   locateOutcome,
   messageDomId,
 } from "../src/messageLocate.ts";
@@ -73,4 +74,49 @@ test("a target found at the cap still wins", () => {
 
 test("message rows get a stable DOM id", () => {
   assert.equal(messageDomId("m-1"), "msg-m-1");
+});
+
+test("a finished history never comes back after a refresh", () => {
+  // Once the reader reached the oldest row, a latest-page refresh (sync tick,
+  // receipt, foreground) must not resurrect "load earlier".
+  assert.deepEqual(
+    historyAfterRefresh({
+      initial: false,
+      historyComplete: true,
+      hasMore: true,
+    }),
+    { historyComplete: true, applyHasMore: null },
+  );
+});
+
+test("the first page settles whether older history exists", () => {
+  assert.deepEqual(
+    historyAfterRefresh({
+      initial: true,
+      historyComplete: false,
+      hasMore: true,
+    }),
+    { historyComplete: false, applyHasMore: true },
+  );
+  // A short conversation finishes on its first page; hasMore keeps its
+  // initial false instead of being set twice.
+  assert.deepEqual(
+    historyAfterRefresh({
+      initial: true,
+      historyComplete: false,
+      hasMore: false,
+    }),
+    { historyComplete: true, applyHasMore: null },
+  );
+});
+
+test("a refresh while history is unfinished follows the page", () => {
+  assert.deepEqual(
+    historyAfterRefresh({
+      initial: false,
+      historyComplete: false,
+      hasMore: true,
+    }),
+    { historyComplete: false, applyHasMore: true },
+  );
 });
