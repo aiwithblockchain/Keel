@@ -40,7 +40,7 @@ mod tests {
         RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT,
         ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
         SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT, SessionUpdatedPayload, SoftLockedPayload,
-        UI_EVENTS,
+        UI_EVENTS, WS_STATUS_EVENT,
     };
     use crate::media::{MediaTaskPhase, MediaTaskStage};
     use crate::messaging::DeliveryStatus;
@@ -143,7 +143,8 @@ mod tests {
         assert_eq!(RELATION_UPDATED_EVENT, "relation-updated");
         assert_eq!(SESSION_UPDATED_EVENT, "session-updated");
         assert_eq!(CONNECTION_ERROR_EVENT, "connection-error");
-        assert_eq!(UI_EVENTS.len(), 12);
+        assert_eq!(WS_STATUS_EVENT, "ws-status");
+        assert_eq!(UI_EVENTS.len(), 13);
 
         let mut sorted = UI_EVENTS.to_vec();
         sorted.sort_unstable();

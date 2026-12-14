@@ -53,6 +53,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::events::WsStatusPayload;
 
 use crate::{LockSignal, NetworkGate, VaultSession};
 use clock::{Clock, SystemClock};
@@ -124,6 +125,10 @@ pub struct MessagingService {
     media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Latest temp file per mediaId, replaced on a fresh download.
     media_handles: Mutex<HashMap<String, PathBuf>>,
+    /// Latest live-connection state, written just before each `ws-status`
+    /// emit so `session_status` can seed a cold UI. Snapshot lock only: never
+    /// held across database, vault or event-sink work.
+    ws_status: Mutex<Option<WsStatusPayload>>,
 }
 
 impl MessagingService {
@@ -243,6 +248,7 @@ impl MessagingService {
             media_files,
             media_tasks: Mutex::new(HashMap::new()),
             media_handles: Mutex::new(HashMap::new()),
+            ws_status: Mutex::new(None),
         })
     }
 
@@ -290,6 +296,23 @@ impl MessagingService {
 
     pub(crate) fn emit(&self, event: MessagingEvent) {
         self.events.emit(event);
+    }
+
+    /// Stores the latest connection snapshot before its event goes out, so a
+    /// cold `session_status` matches what the UI already received.
+    pub(crate) fn record_ws_status(&self, status: WsStatusPayload) {
+        let mut guard = self
+            .ws_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(status);
+    }
+
+    pub(crate) fn ws_status(&self) -> Option<WsStatusPayload> {
+        *self
+            .ws_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Fail-closed gate check shared by every outbound path.

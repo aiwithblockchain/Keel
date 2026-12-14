@@ -9,6 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::events::WsStatusPayload;
 use crate::media::MediaKind;
 
 /// Relationship between this account and a peer.
@@ -213,6 +214,10 @@ pub struct SessionStatus {
     /// authenticates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_error: Option<ConnectionError>,
+    /// Latest live-connection state snapshot. The `ws-status` event is the
+    /// authoritative live signal; this field only lets a cold read catch up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<WsStatusPayload>,
 }
 
 impl fmt::Debug for SessionStatus {
@@ -223,6 +228,7 @@ impl fmt::Debug for SessionStatus {
             .field("access_expires_at", &self.access_expires_at)
             .field("refresh_expires_at", &self.refresh_expires_at)
             .field("connection_error", &self.connection_error)
+            .field("connection", &self.connection)
             .finish()
     }
 }
@@ -822,6 +828,7 @@ mod tests {
             access_expires_at: Some(10),
             refresh_expires_at: None,
             connection_error: None,
+            connection: None,
         };
         assert_eq!(
             serde_json::to_value(&status).expect("serialize"),
@@ -836,6 +843,7 @@ mod tests {
                 close_code: 4400,
                 at: 7,
             }),
+            connection: None,
         };
         assert_eq!(
             serde_json::to_value(&failed).expect("serialize"),
@@ -943,6 +951,7 @@ mod tests {
                     access_expires_at: None,
                     refresh_expires_at: None,
                     connection_error: None,
+                    connection: None,
                 }
             ),
         ];

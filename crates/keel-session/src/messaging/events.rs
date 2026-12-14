@@ -7,7 +7,8 @@ use keel_contracts::events::{
     MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload,
     MediaUploadProgressPayload, MessageReceivedPayload, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload, RelationUpdatedPayload,
-    RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload,
+    RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload, WS_STATUS_EVENT,
+    WsStatusPayload,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum MessagingEvent {
     MediaUploadProgress(MediaUploadProgressPayload),
     MediaDownloadProgress(MediaDownloadProgressPayload),
     ConnectionError(ConnectionErrorPayload),
+    WsStatus(WsStatusPayload),
 }
 
 impl MessagingEvent {
@@ -35,6 +37,7 @@ impl MessagingEvent {
             Self::MediaUploadProgress(_) => MEDIA_UPLOAD_PROGRESS_EVENT,
             Self::MediaDownloadProgress(_) => MEDIA_DOWNLOAD_PROGRESS_EVENT,
             Self::ConnectionError(_) => CONNECTION_ERROR_EVENT,
+            Self::WsStatus(_) => WS_STATUS_EVENT,
         }
     }
 }
@@ -90,6 +93,16 @@ mod tests {
             })
             .name(),
             "connection-error"
+        );
+        assert_eq!(
+            MessagingEvent::WsStatus(keel_contracts::events::WsStatusPayload {
+                state: keel_contracts::events::WsConnectionState::Connected,
+                attempt: None,
+                retry_in_ms: None,
+                close_code: None,
+            })
+            .name(),
+            "ws-status"
         );
     }
 }

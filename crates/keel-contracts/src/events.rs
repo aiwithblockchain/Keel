@@ -19,8 +19,9 @@ pub const RECEIPT_UPDATED_EVENT: &str = "receipt-updated";
 pub const RELATION_UPDATED_EVENT: &str = "relation-updated";
 pub const SESSION_UPDATED_EVENT: &str = "session-updated";
 pub const CONNECTION_ERROR_EVENT: &str = "connection-error";
+pub const WS_STATUS_EVENT: &str = "ws-status";
 
-pub const UI_EVENTS: [&str; 12] = [
+pub const UI_EVENTS: [&str; 13] = [
     PUSH_WAKE_EVENT,
     BIO_INVALIDATED_EVENT,
     APP_LOCKED_EVENT,
@@ -33,6 +34,7 @@ pub const UI_EVENTS: [&str; 12] = [
     RELATION_UPDATED_EVENT,
     SESSION_UPDATED_EVENT,
     CONNECTION_ERROR_EVENT,
+    WS_STATUS_EVENT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +177,32 @@ pub struct SessionUpdatedPayload {
     pub logged_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_expires_at: Option<u64>,
+}
+
+/// The live connection's state as the supervisor sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WsConnectionState {
+    Connected,
+    Disconnected,
+    Stopped,
+}
+
+/// Connection state snapshot for `ws-status` and `SessionStatus.connection`.
+///
+/// `attempt` and `retryInMs` are set on `Disconnected` (number of failed
+/// attempts so far; delay before the next one), `closeCode` on `Stopped`.
+/// Carries no URL, token or address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WsStatusPayload {
+    pub state: WsConnectionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_in_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close_code: Option<u16>,
 }
 
 /// The live connection stopped and the client will not auto-reconnect; the

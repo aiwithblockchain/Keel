@@ -16,6 +16,7 @@ export const UI_EVENTS = {
   relationUpdated: "relation-updated",
   sessionUpdated: "session-updated",
   connectionError: "connection-error",
+  wsStatus: "ws-status",
 } as const;
 
 export type UiEventName = (typeof UI_EVENTS)[keyof typeof UI_EVENTS];
@@ -89,6 +90,22 @@ export interface SessionUpdatedPayload {
 /** The live connection stopped and the client will not auto-reconnect; the session and local data are kept. */
 export type ConnectionErrorPayload = ConnectionError;
 
+export const WS_CONNECTION_STATES = ["connected", "disconnected", "stopped"] as const;
+
+export type WsConnectionState = (typeof WS_CONNECTION_STATES)[number];
+
+/**
+ * Connection state snapshot for `ws-status` and `SessionStatus.connection`.
+ * `attempt`/`retryInMs` are set on `disconnected`, `closeCode` on `stopped`.
+ * Carries no URL, token or address.
+ */
+export interface WsStatusPayload {
+  state: WsConnectionState;
+  attempt?: number;
+  retryInMs?: number;
+  closeCode?: number;
+}
+
 export interface UiEventPayloads {
   "push-wake": PushWakePayload;
   "bio-invalidated": BioInvalidatedPayload;
@@ -102,4 +119,5 @@ export interface UiEventPayloads {
   "relation-updated": RelationUpdatedPayload;
   "session-updated": SessionUpdatedPayload;
   "connection-error": ConnectionErrorPayload;
+  "ws-status": WsStatusPayload;
 }

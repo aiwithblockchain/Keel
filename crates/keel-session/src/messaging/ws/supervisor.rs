@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use keel_contracts::error::ErrorCode;
 use keel_contracts::events::{
-    ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
+    ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload, WsConnectionState,
+    WsStatusPayload,
 };
 use keel_contracts::ws::{
-    WS_CLOSE_AUTH_FAILED, WS_CLOSE_FORBIDDEN, WS_CLOSE_NORMAL, WS_CLOSE_PROTOCOL_ERROR,
-    WS_CLOSE_SESSION_REPLACED, WS_CLOSE_TRY_AGAIN_LATER, WS_PROTOCOL_VERSION, WsAckData,
-    WsAuthData, WsClientFrame, WsEmpty, WsMessageData, WsReceiptData, WsResumeData, WsServerFrame,
+    WS_CLOSE_AUTH_FAILED, WS_CLOSE_FORBIDDEN, WS_CLOSE_INTERNAL, WS_CLOSE_NORMAL,
+    WS_CLOSE_PROTOCOL_ERROR, WS_CLOSE_SESSION_REPLACED, WS_CLOSE_TRY_AGAIN_LATER,
+    WS_PROTOCOL_VERSION, WsAckData, WsAuthData, WsClientFrame, WsEmpty, WsMessageData,
+    WsReceiptData, WsResumeData, WsServerFrame,
 };
 use tokio::sync::watch;
 
@@ -66,7 +68,9 @@ const SLOW_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionEnd {
-    Stop,
+    /// No auto-reconnect for this run; carries the close code reported to the
+    /// UI. Lock-driven stops close 1000 and may be suppressed by the shell.
+    Stop(u16),
     Retry,
     /// `error` frame asked for a specific delay (close 4429).
     RetryAfter(u64),
@@ -155,7 +159,19 @@ impl MessagingService {
                 slow_retry = false;
             }
             let mut delay = match end {
-                SessionEnd::Stop => return,
+                // Terminal for this run. A lock-driven stop closes 1000 and is
+                // expected; the shell may suppress showing it as an error.
+                SessionEnd::Stop(close_code) => {
+                    let status = WsStatusPayload {
+                        state: WsConnectionState::Stopped,
+                        attempt: None,
+                        retry_in_ms: None,
+                        close_code: Some(close_code),
+                    };
+                    self.record_ws_status(status);
+                    self.emit(MessagingEvent::WsStatus(status));
+                    return;
+                }
                 SessionEnd::Retry => backoff_delay(attempt),
                 SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
             };
@@ -187,6 +203,14 @@ impl MessagingService {
                 "keel-messaging: reconnect attempt={attempt} delay_ms={} progressed={progressed}",
                 delay.as_millis()
             );
+            let status = WsStatusPayload {
+                state: WsConnectionState::Disconnected,
+                attempt: Some(u32::try_from(attempt).unwrap_or(u32::MAX)),
+                retry_in_ms: Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)),
+                close_code: None,
+            };
+            self.record_ws_status(status);
+            self.emit(MessagingEvent::WsStatus(status));
             attempt = attempt.saturating_add(1);
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -204,7 +228,7 @@ impl MessagingService {
             Ok(token) => token,
             Err(error) if error.code == ErrorCode::AuthFailed => {
                 self.end_session();
-                return (SessionEnd::Stop, false);
+                return (SessionEnd::Stop(WS_CLOSE_AUTH_FAILED), false);
             }
             Err(error) => {
                 eprintln!(
@@ -219,7 +243,7 @@ impl MessagingService {
             Ok(url) => url,
             // A plaintext non-local base is a configuration error; retrying
             // cannot fix it.
-            Err(_) => return (SessionEnd::Stop, false),
+            Err(_) => return (SessionEnd::Stop(WS_CLOSE_INTERNAL), false),
         };
         let mut connection = match connector.connect(url).await {
             Ok(connection) => connection,
@@ -245,7 +269,7 @@ impl MessagingService {
             let event = match next_event(&mut *connection, shutdown, &mut heartbeat).await {
                 Next::Shutdown => {
                     let _ = connection.close(WS_CLOSE_NORMAL).await;
-                    return (SessionEnd::Stop, false);
+                    return (SessionEnd::Stop(WS_CLOSE_NORMAL), false);
                 }
                 Next::Silence => {
                     let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
@@ -265,6 +289,14 @@ impl MessagingService {
                         // A live connection proves the last recorded failure
                         // no longer applies.
                         self.clear_connection_error();
+                        let status = WsStatusPayload {
+                            state: WsConnectionState::Connected,
+                            attempt: None,
+                            retry_in_ms: None,
+                            close_code: None,
+                        };
+                        self.record_ws_status(status);
+                        self.emit(MessagingEvent::WsStatus(status));
                         break;
                     }
                     // The server always sends `error{AUTH_FAILED}` before the
@@ -376,7 +408,7 @@ impl MessagingService {
             if self.require_network().is_err() {
                 eprintln!("keel-messaging: network gate closed; session ends before resume");
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
-                return Err(SessionEnd::Stop);
+                return Err(SessionEnd::Stop(WS_CLOSE_NORMAL));
             }
             let resume = WsClientFrame::Resume {
                 v: WS_PROTOCOL_VERSION,
@@ -393,7 +425,7 @@ impl MessagingService {
                 let event = match next_event(connection, shutdown, &mut heartbeat).await {
                     Next::Shutdown => {
                         let _ = connection.close(WS_CLOSE_NORMAL).await;
-                        return Err(SessionEnd::Stop);
+                        return Err(SessionEnd::Stop(WS_CLOSE_NORMAL));
                     }
                     Next::Silence => {
                         let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
@@ -520,12 +552,12 @@ impl MessagingService {
         loop {
             if self.require_network().is_err() {
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
-                return LiveEnd::End(SessionEnd::Stop);
+                return LiveEnd::End(SessionEnd::Stop(WS_CLOSE_NORMAL));
             }
             tokio::select! {
                 _ = shutdown.changed() => {
                     let _ = connection.close(WS_CLOSE_NORMAL).await;
-                    return LiveEnd::End(SessionEnd::Stop);
+                    return LiveEnd::End(SessionEnd::Stop(WS_CLOSE_NORMAL));
                 }
                 _ = &mut watchdog => {
                     let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
@@ -707,7 +739,7 @@ impl MessagingService {
             Err(InboundFailure::Stop) => {
                 log_inbound_failure(&data, "apply stop");
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
-                return Err(SessionEnd::Stop);
+                return Err(SessionEnd::Stop(WS_CLOSE_INTERNAL));
             }
             Err(InboundFailure::Terminal(reason)) => {
                 // Unattributable frame (no trustworthy peer): quarantine it
@@ -725,7 +757,7 @@ impl MessagingService {
         // A lock that landed mid-apply closes the gate; do not ack after it.
         if self.require_network().is_err() {
             let _ = connection.close(WS_CLOSE_NORMAL).await;
-            return Err(SessionEnd::Stop);
+            return Err(SessionEnd::Stop(WS_CLOSE_NORMAL));
         }
         let ack = WsClientFrame::Ack {
             v: WS_PROTOCOL_VERSION,
@@ -753,7 +785,7 @@ impl MessagingService {
             }
             Err(failure) => {
                 let end = quarantine_session_end(failure);
-                if end == SessionEnd::Stop {
+                if matches!(end, SessionEnd::Stop(_)) {
                     let _ = connection.close(WS_CLOSE_NORMAL).await;
                 }
                 Err(end)
@@ -809,24 +841,24 @@ impl MessagingService {
             // foreground/unlock/login starts a fresh run. Never auto-reconnect.
             WS_CLOSE_PROTOCOL_ERROR => {
                 self.record_connection_error(code);
-                SessionEnd::Stop
+                SessionEnd::Stop(code)
             }
             WS_CLOSE_FORBIDDEN | WS_CLOSE_SESSION_REPLACED => {
                 // Local data is kept; only the login state goes away.
                 self.end_session();
-                SessionEnd::Stop
+                SessionEnd::Stop(code)
             }
             WS_CLOSE_AUTH_FAILED => {
                 if *auth_retry_used {
                     self.end_session();
-                    SessionEnd::Stop
+                    SessionEnd::Stop(code)
                 } else {
                     *auth_retry_used = true;
                     if self.recover_auth().await.is_ok() {
                         SessionEnd::Retry
                     } else {
                         self.end_session();
-                        SessionEnd::Stop
+                        SessionEnd::Stop(code)
                     }
                 }
             }
@@ -924,7 +956,7 @@ fn log_inbound_failure(data: &WsMessageData, reason: &str) {
 /// cursor before the frame and reconnects; a fatal store failure stops.
 fn quarantine_session_end(failure: InboundFailure) -> SessionEnd {
     match failure {
-        InboundFailure::Stop => SessionEnd::Stop,
+        InboundFailure::Stop => SessionEnd::Stop(WS_CLOSE_INTERNAL),
         InboundFailure::Transient | InboundFailure::Terminal(_) => SessionEnd::Retry,
     }
 }
@@ -945,6 +977,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use keel_contracts::events::{WsConnectionState, WsStatusPayload};
     use keel_contracts::messaging::{
         MessageKind, MessageListRequest, SessionLoginRequest, SessionStatus, SyncPullRequest,
     };
@@ -1642,7 +1675,12 @@ mod tests {
             .events()
             .into_iter()
             .skip(baseline)
-            .filter(|event| !matches!(event, MessagingEvent::SessionUpdated(_)))
+            .filter(|event| {
+                !matches!(
+                    event,
+                    MessagingEvent::SessionUpdated(_) | MessagingEvent::WsStatus(_)
+                )
+            })
             .collect();
         assert!(matches!(
             events[0],
@@ -2323,7 +2361,7 @@ mod tests {
         );
         assert_eq!(
             quarantine_session_end(InboundFailure::Stop),
-            SessionEnd::Stop,
+            SessionEnd::Stop(keel_contracts::ws::WS_CLOSE_INTERNAL),
             "a fatal store failure stops instead of reconnecting forever"
         );
     }
@@ -2593,6 +2631,109 @@ mod tests {
         assert_eq!(harness.ws.connects(), 1);
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
+    }
+
+    #[tokio::test]
+    async fn ws_status_events_report_connecting_losing_and_stopping() {
+        let harness = harness("ws-status", true);
+        login(&harness).await;
+
+        // First session reaches auth_ok, then the server restarts (1000).
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+        // The retry meets a protocol error, which is terminal for this run.
+        let second = MockWs::new();
+        second.queue_close(4400);
+        harness.ws.push(Arc::clone(&second));
+
+        harness.service.run_websocket(shutdown()).await;
+
+        let statuses: Vec<WsStatusPayload> = harness
+            .events
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                MessagingEvent::WsStatus(payload) => Some(payload),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), 3, "one event per transition: {statuses:?}");
+        assert_eq!(statuses[0].state, WsConnectionState::Connected);
+        assert_eq!(statuses[1].state, WsConnectionState::Disconnected);
+        assert_eq!(statuses[1].attempt, Some(0), "first reconnect attempt");
+        assert!(
+            statuses[1].retry_in_ms.unwrap_or(0) > 0,
+            "a backoff delay is reported: {statuses:?}"
+        );
+        assert_eq!(statuses[2].state, WsConnectionState::Stopped);
+        assert_eq!(statuses[2].close_code, Some(4400));
+    }
+
+    #[tokio::test]
+    async fn session_status_mirrors_the_last_ws_status_event() {
+        let harness = harness("ws-status-snapshot", true);
+        login(&harness).await;
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "a service that never emitted a status has no snapshot"
+        );
+
+        let script = MockWs::new();
+        script.queue_json(&auth_ok());
+        script.queue_json(&resume_done(0));
+        script.queue_close(1000);
+        harness.ws.push(Arc::clone(&script));
+
+        // Ends during the backoff sleep: connected and disconnected were
+        // emitted, stopped was not.
+        harness
+            .service
+            .run_websocket(shutdown_after(Duration::from_millis(150)))
+            .await;
+
+        let snapshot = harness
+            .service
+            .session_status()
+            .expect("status")
+            .connection
+            .expect("snapshot");
+        let emitted = harness
+            .events
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                MessagingEvent::WsStatus(payload)
+                    if payload.state == WsConnectionState::Disconnected =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .expect("disconnected event");
+        assert_eq!(snapshot, emitted);
+    }
+
+    #[tokio::test]
+    async fn a_new_service_reports_no_connection_snapshot() {
+        let harness = harness("ws-status-empty", true);
+        login(&harness).await;
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "nothing was emitted yet"
+        );
     }
 
     #[tokio::test]
@@ -3360,13 +3501,10 @@ mod tests {
             let _ = tx.send(true);
         });
         harness.service.run_websocket(rx).await;
-        assert!(
-            harness
-                .events
-                .events()
-                .iter()
-                .all(|event| matches!(event, MessagingEvent::SessionUpdated(_)))
-        );
+        assert!(harness.events.events().iter().all(|event| matches!(
+            event,
+            MessagingEvent::SessionUpdated(_) | MessagingEvent::WsStatus(_)
+        )));
         assert_eq!(harness.http.requests().len(), 2, "no HTTP on WS retry");
     }
 

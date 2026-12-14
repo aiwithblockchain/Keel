@@ -137,6 +137,9 @@ impl MessagingService {
             access_expires_at: state.access.as_ref().map(AccessToken::expires_at_ms),
             refresh_expires_at: refresh_expires_at.or(state.refresh_expires_at),
             connection_error: state.connection_error,
+            // Latest snapshot written by the supervisor before each
+            // `ws-status` emit; a cold read starts from the same value.
+            connection: self.ws_status(),
         })
     }
 

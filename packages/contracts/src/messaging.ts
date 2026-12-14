@@ -1,6 +1,8 @@
 // Messaging MVP contract types (CONTRACT_VERSION 4, S0a).
 // Field names are camelCase on the wire; message text is local plaintext.
 
+import type { WsStatusPayload } from "./events.ts";
+
 export type Relation = "none" | "requested" | "accepted" | "rejected" | "blocked";
 
 export type MessageDirection = "in" | "out";
@@ -97,6 +99,8 @@ export interface SessionStatus {
   refreshExpiresAt?: number;
   /** Set when a terminal connection failure stopped the live stream while the session stayed logged in. */
   connectionError?: ConnectionError;
+  /** Latest live-connection state snapshot; the `ws-status` event is the authoritative live signal. */
+  connection?: WsStatusPayload;
 }
 
 /** `session_login` takes no IPC parameters: core requests the challenge and signs it locally, so challenge id and signature never cross the IPC boundary. */
