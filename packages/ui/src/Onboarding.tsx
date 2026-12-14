@@ -840,8 +840,11 @@ export function Onboarding({
               <input
                 id="keel-password"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={password}
-                autoComplete="new-password"
+                autoComplete="off"
                 onChange={(event) => setPassword(event.target.value)}
               />
             </div>
@@ -850,8 +853,11 @@ export function Onboarding({
               <input
                 id="keel-password2"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={password2}
-                autoComplete="new-password"
+                autoComplete="off"
                 onChange={(event) => setPassword2(event.target.value)}
               />
             </div>

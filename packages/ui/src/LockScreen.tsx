@@ -293,9 +293,12 @@ export function LockScreen({
               <input
                 id="keel-lock-password"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={password}
                 placeholder={copy.passwordPlaceholder}
-                autoComplete="current-password"
+                autoComplete="off"
                 onChange={(event) => setPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {

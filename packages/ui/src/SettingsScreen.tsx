@@ -883,9 +883,12 @@ export function SettingsScreen({
                   <input
                     id="keel-bio-password"
                     type="password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={password}
                     placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="current-password"
+                    autoComplete="off"
                     onChange={(event) => setPassword(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
@@ -1057,9 +1060,12 @@ export function SettingsScreen({
               <input
                 id="keel-current-password"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={currentPassword}
                 placeholder={t.settings.passwordPlaceholder}
-                autoComplete="current-password"
+                autoComplete="off"
                 onChange={(event) => setCurrentPassword(event.target.value)}
               />
             </div>
@@ -1070,9 +1076,12 @@ export function SettingsScreen({
               <input
                 id="keel-new-password"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={newPassword}
                 placeholder={t.settings.passwordPlaceholder}
-                autoComplete="new-password"
+                autoComplete="off"
                 onChange={(event) => setNewPassword(event.target.value)}
               />
             </div>
@@ -1083,9 +1092,12 @@ export function SettingsScreen({
               <input
                 id="keel-confirm-password"
                 type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={confirmPassword}
                 placeholder={t.settings.passwordPlaceholder}
-                autoComplete="new-password"
+                autoComplete="off"
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -1125,9 +1137,12 @@ export function SettingsScreen({
                   <input
                     id="keel-duress-current-password"
                     type="password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={currentPassword}
                     placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="current-password"
+                    autoComplete="off"
                     onChange={(event) => setCurrentPassword(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
@@ -1157,9 +1172,12 @@ export function SettingsScreen({
                   <input
                     id="keel-duress-current-password"
                     type="password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={currentPassword}
                     placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="current-password"
+                    autoComplete="off"
                     onChange={(event) => setCurrentPassword(event.target.value)}
                   />
                 </div>
@@ -1170,9 +1188,12 @@ export function SettingsScreen({
                   <input
                     id="keel-duress-password"
                     type="password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={duressPassword}
                     placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="new-password"
+                    autoComplete="off"
                     onChange={(event) => setDuressPassword(event.target.value)}
                   />
                 </div>
@@ -1183,9 +1204,12 @@ export function SettingsScreen({
                   <input
                     id="keel-duress-confirm"
                     type="password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={duressConfirm}
                     placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="new-password"
+                    autoComplete="off"
                     onChange={(event) => setDuressConfirm(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {

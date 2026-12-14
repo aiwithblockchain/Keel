@@ -198,9 +198,12 @@ export function AccountDeletionPage({
         <input
           id="keel-account-delete-password"
           type="password"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           value={password}
           placeholder={t.account.passwordPlaceholder}
-          autoComplete="current-password"
+          autoComplete="off"
           onChange={(event) => setPassword(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && password.trim() && understood) {
