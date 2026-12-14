@@ -145,11 +145,30 @@ impl MessagingService {
 
     /// Runs the whole login flow: fetch a challenge, sign it with the
     /// communication key, verify, and store the tokens.
+    ///
+    /// Holds `refresh_guard` for the entire flow — the same mutex every refresh
+    /// takes before it reads and commits a rotated credential — so a refresh
+    /// response that was in flight before this login can never commit after
+    /// its credentials. The login is the last writer. A logout attempted while
+    /// a login holds the guard fails closed with INTERNAL, exactly as it does
+    /// while a refresh holds it (see `session_logout`); retrying after the
+    /// flow settles is the intended recovery.
     pub async fn session_login(
         &self,
         _request: SessionLoginRequest,
     ) -> Result<SessionStatus, CommandError> {
+        // Capture before waiting for the guard: a clear that lands while this
+        // login is queued must still invalidate it in `apply_credentials`.
+        let started_epoch = self.session_epoch();
         self.require_network()?;
+        let _guard = self.refresh_guard.lock().await;
+        // A clear may have landed while this login was queued behind a refresh.
+        // Standing down here saves a challenge/verify the server would sign for
+        // a session that is already gone; nothing was written, so no store
+        // cleanup is owed.
+        if self.session_epoch() != started_epoch {
+            return Err(auth_failed());
+        }
         let public_key = self.vault.comm_public_key()?;
 
         let challenge_body = json!({ "pk": http::base64url_encode(&public_key) });
@@ -188,7 +207,7 @@ impl MessagingService {
         let credentials: CredentialsResponse =
             http::decode_json(&bytes).map_err(CommandError::from)?;
         self.require_network()?;
-        self.apply_credentials(credentials)?;
+        self.apply_credentials(credentials, started_epoch, None)?;
         self.session_status()
     }
 
@@ -254,7 +273,19 @@ impl MessagingService {
     /// The refresh token must leave the platform store before the session is
     /// reported as logged out; a store failure surfaces as an error and leaves
     /// the session intact so the user can retry.
+    ///
+    /// The clear holds `refresh_guard`, the same mutex every refresh takes
+    /// before it reads the credential and commits a rotated one. A busy guard
+    /// fails closed (INTERNAL) rather than clearing underneath a refresh whose
+    /// 200 is about to land: that response would write a fresh token back and
+    /// flip the session to logged-in after the user saw a logged-out result.
+    /// Retrying after the refresh settles gives the same last-writer-wins
+    /// outcome the user asked for, without the resurrection window.
     pub fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
+        let _guard = self
+            .refresh_guard
+            .try_lock()
+            .map_err(|_| internal_error())?;
         self.clear_session()?;
         // Only the regenerable decrypted views go; persisted messages, media
         // ciphertext and drafts stay with the device.
@@ -272,6 +303,9 @@ impl MessagingService {
     /// effort and idempotent: a token-store failure is only logged by the
     /// caller's own explicit Keychain clear.
     pub fn erase_credentials(&self) {
+        // Bump before any credential change: a writer committing after the
+        // token clear must already see the new epoch.
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
         {
             let mut tasks = self
                 .media_tasks
@@ -313,6 +347,10 @@ impl MessagingService {
     /// the vault locked mid-flight, so a storage failure cannot be surfaced to
     /// anyone.
     pub(crate) fn end_session(&self) {
+        // Bump before the token clear: a refresh committing between the clear
+        // and the state reset must already be rejected. `forget_session` bumps
+        // again below; the counter is monotonic, so the extra step is benign.
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
         let _ = self.tokens.clear();
         // A forced end survives the process: decrypted temp media must not.
         self.clear_media_temp();
@@ -455,6 +493,7 @@ impl MessagingService {
     }
 
     async fn refresh_inner(&self, force: bool) -> Result<SessionStatus, CommandError> {
+        let started_epoch = self.session_epoch();
         self.require_network()?;
         let _guard = self.refresh_guard.lock().await;
 
@@ -515,11 +554,21 @@ impl MessagingService {
             self.end_session();
             return Err(error);
         }
-        self.apply_credentials(credentials)?;
+        self.apply_credentials(credentials, started_epoch, Some(&encoded))?;
         self.session_status()
     }
 
-    fn apply_credentials(&self, credentials: CredentialsResponse) -> Result<(), CommandError> {
+    fn apply_credentials(
+        &self,
+        credentials: CredentialsResponse,
+        started_epoch: u64,
+        prior: Option<&Zeroizing<String>>,
+    ) -> Result<(), CommandError> {
+        // A clear that landed while this response was in flight wins: drop the
+        // credentials instead of resurrecting the session.
+        if self.credential_writer_is_stale(started_epoch, prior) {
+            return Err(auth_failed());
+        }
         // Bind the server's answer to the unlocked vault before persisting
         // anything. A refresh token left in the Keychain by another install or
         // another account must not silently resurrect a different identity.
@@ -549,6 +598,12 @@ impl MessagingService {
             address: expected,
             refresh_expires_at: credentials.refresh_expires_at,
         };
+        // Re-check immediately before the store: the epoch can move between the
+        // entry check and here — a forced end that cleared the token is exactly
+        // that window. Same treatment as the entry check: discard, AUTH_FAILED.
+        if self.credential_writer_is_stale(started_epoch, prior) {
+            return Err(auth_failed());
+        }
         self.tokens
             .store(&credential.encode())
             .map_err(|_| internal_error())?;
@@ -569,6 +624,30 @@ impl MessagingService {
         Ok(())
     }
 
+    /// True when a credential writer that started at `started_epoch` must stand
+    /// down: some clear/forced end has moved the epoch since. The store is only
+    /// cleared when it still holds exactly the value this attempt started from;
+    /// a newer login may already own the slot, and erasing that token would log
+    /// the user out for real.
+    fn credential_writer_is_stale(
+        &self,
+        started_epoch: u64,
+        prior: Option<&Zeroizing<String>>,
+    ) -> bool {
+        if self.session_epoch() == started_epoch {
+            return false;
+        }
+        if let Some(prior) = prior
+            && matches!(
+                self.tokens.load(),
+                Ok(Some(current)) if current.as_str() == prior.as_str()
+            )
+        {
+            let _ = self.tokens.clear();
+        }
+        true
+    }
+
     /// Clears the refresh token, then the in-memory session; a store failure
     /// leaves the login state untouched and fails closed.
     fn clear_session(&self) -> Result<(), CommandError> {
@@ -578,11 +657,22 @@ impl MessagingService {
     }
 
     fn forget_session(&self) {
+        // Bump before the state reset: a credential writer that captured the
+        // old epoch must see the change even if it checks right after this.
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
         *self.state() = SessionState::default();
+        // No session, no stale connection: a cold read must not report the live
+        // status of a session that just ended. A terminal `Stopped` is kept so
+        // it still matches the event the stop paths emitted first.
+        self.forget_ws_status();
         self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
             logged_in: false,
             access_expires_at: None,
         }));
+    }
+
+    fn session_epoch(&self) -> u64 {
+        self.session_epoch.load(Ordering::SeqCst)
     }
 
     fn current_access(&self) -> Option<(Zeroizing<String>, u64)> {
@@ -635,6 +725,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use keel_contracts::error::ErrorCode;
+    use keel_contracts::events::{WsConnectionState, WsStatusPayload};
     use keel_contracts::messaging::DirectoryLookupRequest;
     use keel_contracts::push::{NotificationPermission, PushState};
     use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
@@ -645,7 +736,9 @@ mod tests {
     use crate::messaging::clock::SystemClock;
     use crate::messaging::error::NotSentStage;
     use crate::messaging::tokens::{MemoryTokenStore, RefreshTokenStore, TokenError};
-    use crate::messaging::transport::{HttpRequest, MockHttp};
+    use crate::messaging::transport::{
+        HttpFuture, HttpRequest, HttpResponse, HttpTransport, MockHttp,
+    };
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
 
@@ -948,14 +1041,18 @@ mod tests {
 
         let error = harness
             .service
-            .apply_credentials(CredentialsResponse {
-                address: foreign_address(),
-                access_token: "access-x".into(),
-                access_expires_at: FAR_FUTURE,
-                refresh_token: "foreign-refresh".into(),
-                refresh_expires_at: FAR_FUTURE,
-                is_new_account: None,
-            })
+            .apply_credentials(
+                CredentialsResponse {
+                    address: foreign_address(),
+                    access_token: "access-x".into(),
+                    access_expires_at: FAR_FUTURE,
+                    refresh_token: "foreign-refresh".into(),
+                    refresh_expires_at: FAR_FUTURE,
+                    is_new_account: None,
+                },
+                harness.service.session_epoch(),
+                None,
+            )
             .expect_err("a foreign address must be rejected");
         assert_eq!(error.code, ErrorCode::AuthFailed);
         // The stale token is gone and the rejected one was never stored.
@@ -975,14 +1072,18 @@ mod tests {
 
         let error = harness
             .service
-            .apply_credentials(CredentialsResponse {
-                address: harness.address.clone(),
-                access_token: "access-x".into(),
-                access_expires_at: FAR_FUTURE,
-                refresh_token: "foreign-refresh".into(),
-                refresh_expires_at: FAR_FUTURE,
-                is_new_account: None,
-            })
+            .apply_credentials(
+                CredentialsResponse {
+                    address: harness.address.clone(),
+                    access_token: "access-x".into(),
+                    access_expires_at: FAR_FUTURE,
+                    refresh_token: "foreign-refresh".into(),
+                    refresh_expires_at: FAR_FUTURE,
+                    is_new_account: None,
+                },
+                harness.service.session_epoch(),
+                None,
+            )
             .expect_err("a locked vault must not accept credentials");
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert!(harness.service.tokens().load().expect("load").is_none());
@@ -1273,6 +1374,589 @@ mod tests {
         assert!(harness.service.tokens().load().expect("load").is_none());
     }
 
+    /// A service whose transport parks the gated request until the test
+    /// releases it, plus the channel ends that make the window explicit.
+    struct GatedHarness {
+        service: MessagingService,
+        gate_seen: tokio::sync::oneshot::Receiver<()>,
+        gate_release: tokio::sync::oneshot::Sender<()>,
+        _dir: TestDir,
+    }
+
+    fn gated_harness(name: &str, gate: Gate) -> GatedHarness {
+        let dir = TestDir::new(name);
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+        let address = vault.chat_address().expect("address");
+
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let http = Arc::new(GatedTransport {
+            address,
+            gate,
+            challenges: std::sync::atomic::AtomicUsize::new(0),
+            verifies: std::sync::atomic::AtomicUsize::new(0),
+            gate_seen: std::sync::Mutex::new(Some(seen_tx)),
+            gate_release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let service = MessagingService::with_transport(
+            Arc::clone(&vault),
+            dir.path().join("messages.db"),
+            "https://api.test",
+            http as Arc<dyn HttpTransport>,
+        )
+        .expect("service");
+        GatedHarness {
+            service,
+            gate_seen: seen_rx,
+            gate_release: release_tx,
+            _dir: dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_fails_closed_while_a_refresh_is_in_flight() {
+        // Old code (no guard): the logout returned Ok, then the held refresh
+        // response completed and wrote the rotated token back, flipping the
+        // session to logged-in after the user saw logged-out. New code: the
+        // clear cannot take `refresh_guard` while the refresh holds it, so the
+        // first attempt fails closed and leaves the session intact; the retry
+        // after the rotation lands is the last writer.
+        let h = gated_harness("logout-vs-refresh", Gate::Refresh);
+        h.service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        // The next WS handshake must refresh.
+        h.service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+
+        let refresh = h.service.access_token_for_ws();
+        tokio::pin!(refresh);
+        // The gated transport is reached only after `refresh_inner` took the
+        // guard, so once this resolves the refresh provably holds it.
+        let mut seen = h.gate_seen;
+        tokio::select! {
+            seen = &mut seen => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+
+        let failed = h
+            .service
+            .session_logout()
+            .expect_err("logout must not clear under an in-flight refresh");
+        assert_eq!(failed.code, ErrorCode::Internal);
+        assert!(h.service.session_status().expect("status").logged_in);
+
+        // Release the rotation; it commits normally because no clear landed.
+        h.gate_release.send(()).expect("release");
+        let access = refresh
+            .await
+            .expect("refresh commits once the guard is free");
+        assert_eq!(access.as_str(), "access-2");
+        assert!(h.service.session_status().expect("status").logged_in);
+
+        // The retry is the last writer and must stay final.
+        assert!(h.service.session_logout().expect("retry logout").logged_out);
+        assert!(h.service.tokens().load().expect("load").is_none());
+        assert!(!h.service.session_status().expect("status").logged_in);
+        // A refresh attempted after the successful logout finds no credential
+        // and cannot revive the session.
+        let after = h.service.access_token_for_ws().await;
+        assert_eq!(
+            after.expect_err("no credential after logout").code,
+            ErrorCode::AuthFailed
+        );
+        assert!(h.service.tokens().load().expect("load").is_none());
+        assert!(!h.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_lands_after_a_forced_end_is_discarded() {
+        // 4403/4409/4401 clear the session through `end_session`, which never
+        // takes the refresh guard. Old code: the in-flight rotation committed
+        // afterwards and resurrected the login. New code: the epoch captured by
+        // the refresh no longer matches, so the response is dropped.
+        let h = gated_harness("epoch-refresh", Gate::Refresh);
+        h.service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        h.service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+
+        let refresh = h.service.access_token_for_ws();
+        tokio::pin!(refresh);
+        let mut seen = h.gate_seen;
+        tokio::select! {
+            seen = &mut seen => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+
+        h.service.end_session();
+        assert!(!h.service.session_status().expect("status").logged_in);
+
+        h.gate_release.send(()).expect("release");
+        let result = refresh.await;
+        assert_eq!(
+            result
+                .expect_err("a stale refresh must not resurrect the session")
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(h.service.tokens().load().expect("load").is_none());
+        assert!(!h.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_login_that_lands_after_a_forced_end_is_discarded() {
+        // Same guard for the login writer: a clear that lands between the
+        // verify request and its response must win.
+        let h = gated_harness("epoch-login", Gate::SecondVerify);
+        h.service
+            .session_login(login_request())
+            .await
+            .expect("first login");
+
+        let login = h.service.session_login(login_request());
+        tokio::pin!(login);
+        let mut seen = h.gate_seen;
+        tokio::select! {
+            seen = &mut seen => seen.expect("verify reached the transport"),
+            _ = &mut login => panic!("login finished before the gate"),
+        }
+
+        h.service.end_session();
+        assert!(!h.service.session_status().expect("status").logged_in);
+
+        h.gate_release.send(()).expect("release");
+        let result = login.await;
+        assert_eq!(
+            result
+                .expect_err("a stale login must not resurrect the session")
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(h.service.tokens().load().expect("load").is_none());
+        assert!(!h.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_login_cannot_commit_before_an_in_flight_refresh_settles() {
+        // K2: an old refresh response used to land after a newer login's
+        // commit and overwrite it with the rotated credential. The login now
+        // holds `refresh_guard` for its whole flow, so while a refresh is in
+        // flight it cannot even reach the network; it becomes the last writer.
+        let dir = TestDir::new("login-vs-refresh");
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+        let address = vault.chat_address().expect("address");
+
+        let (seen_tx, mut seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let http = Arc::new(GatedTransport {
+            address,
+            gate: Gate::Refresh,
+            challenges: std::sync::atomic::AtomicUsize::new(0),
+            verifies: std::sync::atomic::AtomicUsize::new(0),
+            gate_seen: std::sync::Mutex::new(Some(seen_tx)),
+            gate_release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let service = Arc::new(
+            MessagingService::with_transport(
+                Arc::clone(&vault),
+                dir.path().join("messages.db"),
+                "https://api.test",
+                Arc::clone(&http) as Arc<dyn HttpTransport>,
+            )
+            .expect("service"),
+        );
+
+        service.session_login(login_request()).await.expect("login");
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+
+        let refresh = service.access_token_for_ws();
+        tokio::pin!(refresh);
+        tokio::select! {
+            seen = &mut seen_rx => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+
+        let login = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.session_login(login_request()).await }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(
+            http.challenges.load(Ordering::SeqCst),
+            1,
+            "a queued login must not start its network flow while a refresh holds the guard"
+        );
+
+        release_tx.send(()).expect("release refresh");
+        let access = refresh.await.expect("refresh commits");
+        assert_eq!(access.as_str(), "access-2");
+        let status = login.await.expect("join").expect("login");
+        assert!(status.logged_in);
+        // The login, not the stale refresh, holds the session now.
+        let state = service.state();
+        assert_eq!(
+            state.access.as_ref().map(AccessToken::value),
+            Some("access-1")
+        );
+        drop(state);
+        // K2 is about the storage slot, not just the in-memory access token:
+        // the persisted refresh credential must be the login's, not the
+        // rotation's.
+        let stored = service
+            .tokens()
+            .load()
+            .expect("load")
+            .expect("a credential is stored");
+        match decode(&stored) {
+            CredentialState::Valid(credential) => {
+                assert_eq!(credential.token.as_str(), "refresh-1")
+            }
+            _ => panic!("stored credential is not a valid current credential"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_queued_behind_a_refresh_stops_when_the_session_is_cleared() {
+        // A forced end does not take the refresh guard, so it can land while a
+        // login is queued behind a refresh. Once the guard is granted the login
+        // must stand down without spending a challenge/verify the server would
+        // sign for a session that is already gone.
+        let dir = TestDir::new("login-queued-clear");
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+        let address = vault.chat_address().expect("address");
+
+        let (seen_tx, mut seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let http = Arc::new(GatedTransport {
+            address,
+            gate: Gate::Refresh,
+            challenges: std::sync::atomic::AtomicUsize::new(0),
+            verifies: std::sync::atomic::AtomicUsize::new(0),
+            gate_seen: std::sync::Mutex::new(Some(seen_tx)),
+            gate_release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let service = Arc::new(
+            MessagingService::with_transport(
+                Arc::clone(&vault),
+                dir.path().join("messages.db"),
+                "https://api.test",
+                Arc::clone(&http) as Arc<dyn HttpTransport>,
+            )
+            .expect("service"),
+        );
+
+        service.session_login(login_request()).await.expect("login");
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+
+        let refresh = service.access_token_for_ws();
+        tokio::pin!(refresh);
+        tokio::select! {
+            seen = &mut seen_rx => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+
+        let login = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.session_login(login_request()).await }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(http.challenges.load(Ordering::SeqCst), 1);
+
+        service.end_session();
+
+        release_tx.send(()).expect("release refresh");
+        assert_eq!(
+            refresh
+                .await
+                .expect_err("the clear discards the in-flight refresh")
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            login
+                .await
+                .expect("join")
+                .expect_err("the queued login must not resurrect the session")
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            http.challenges.load(Ordering::SeqCst),
+            1,
+            "the queued login must not run challenge/verify for a cleared session"
+        );
+        assert!(service.tokens().load().expect("load").is_none());
+        assert!(!service.session_status().expect("status").logged_in);
+    }
+
+    /// Store whose first `clear` empties the slot, signals, then blocks, so a
+    /// test can commit a writer inside the "token cleared, epoch maybe not yet
+    /// bumped" window deterministically.
+    struct BlockingClearStore {
+        inner: MemoryTokenStore,
+        cleared: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        unblock: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl RefreshTokenStore for BlockingClearStore {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            self.inner.load()
+        }
+
+        fn store(&self, token: &str) -> Result<(), TokenError> {
+            self.inner.store(token)
+        }
+
+        fn clear(&self) -> Result<(), TokenError> {
+            self.inner.clear()?;
+            let cleared = self
+                .cleared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(cleared) = cleared {
+                let _ = cleared.send(());
+                // Only the first clear (the forced end) parks; later clears,
+                // the stale writer's own included, must not block the runtime.
+                let unblock = self
+                    .unblock
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(unblock) = unblock {
+                    let _ = unblock.recv();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_racing_the_clear_inside_a_forced_end_is_discarded() {
+        // The forced end clears the token and resets the session, but a
+        // refresh response can land between the two. Old code bumped the epoch
+        // only in `forget_session`, i.e. after the clear, so a writer that
+        // committed inside that window still saw the old epoch and stored its
+        // rotated token. New code bumps before touching credentials and
+        // re-checks right before the store.
+        let dir = TestDir::new("epoch-racing-clear");
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+        let address = vault.chat_address().expect("address");
+
+        let (seen_tx, mut seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let http = Arc::new(GatedTransport {
+            address,
+            gate: Gate::Refresh,
+            challenges: std::sync::atomic::AtomicUsize::new(0),
+            verifies: std::sync::atomic::AtomicUsize::new(0),
+            gate_seen: std::sync::Mutex::new(Some(seen_tx)),
+            gate_release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let (cleared_tx, cleared_rx) = tokio::sync::oneshot::channel::<()>();
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel::<()>();
+        let store = Arc::new(BlockingClearStore {
+            inner: MemoryTokenStore::new(),
+            cleared: std::sync::Mutex::new(Some(cleared_tx)),
+            unblock: std::sync::Mutex::new(Some(unblock_rx)),
+        });
+        let service = Arc::new(
+            MessagingService::with_stores(
+                Arc::clone(&vault),
+                dir.path().join("messages.db"),
+                "https://api.test",
+                http as Arc<dyn HttpTransport>,
+                Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+                Arc::new(SystemClock::new()),
+            )
+            .expect("service"),
+        );
+
+        service.session_login(login_request()).await.expect("login");
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+
+        let refresh = service.access_token_for_ws();
+        tokio::pin!(refresh);
+        tokio::select! {
+            seen = &mut seen_rx => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+
+        let closer = {
+            let service = Arc::clone(&service);
+            tokio::task::spawn_blocking(move || service.end_session())
+        };
+        // The token is now gone and the forced end is parked before its epoch
+        // bump (old code) / just after it (new code).
+        cleared_rx
+            .await
+            .expect("forced end reached the token clear");
+        assert!(service.tokens().load().expect("load").is_none());
+
+        release_tx.send(()).expect("release refresh");
+        let result = refresh.await;
+        unblock_tx.send(()).expect("unblock clear");
+        closer.await.expect("forced end finished");
+
+        assert_eq!(
+            result
+                .expect_err("a commit inside the clear window must be discarded")
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert!(service.tokens().load().expect("load").is_none());
+        assert!(!service.session_status().expect("status").logged_in);
+    }
+
+    /// Which request the transport parks until the test releases it.
+    #[derive(Clone, Copy)]
+    enum Gate {
+        Refresh,
+        /// The second verify request (the first login has already succeeded).
+        SecondVerify,
+    }
+
+    /// Answers the login pair and parks the gated request, so "a response in
+    /// flight while the session is cleared" is an explicit, race-free window
+    /// instead of a timing guess.
+    struct GatedTransport {
+        address: String,
+        gate: Gate,
+        challenges: std::sync::atomic::AtomicUsize,
+        verifies: std::sync::atomic::AtomicUsize,
+        gate_seen: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate_release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    impl GatedTransport {
+        async fn park(&self) {
+            let seen = self
+                .gate_seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(seen) = seen {
+                let _ = seen.send(());
+            }
+            let release = self
+                .gate_release
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(release) = release {
+                let _ = release.await;
+            }
+        }
+    }
+
+    impl HttpTransport for GatedTransport {
+        fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
+            Box::pin(async move {
+                if request.url.ends_with("/v1/auth/challenge") {
+                    self.challenges.fetch_add(1, Ordering::SeqCst);
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: challenge_body(),
+                        retry_after_ms: None,
+                    });
+                }
+                if request.url.ends_with("/v1/auth/verify") {
+                    if matches!(self.gate, Gate::SecondVerify)
+                        && self.verifies.fetch_add(1, Ordering::SeqCst) == 1
+                    {
+                        self.park().await;
+                    }
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: credentials_body(&self.address, "access-1", "refresh-1"),
+                        retry_after_ms: None,
+                    });
+                }
+                if request.url.ends_with("/v1/auth/refresh") {
+                    if matches!(self.gate, Gate::Refresh) {
+                        self.park().await;
+                    }
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: credentials_body(&self.address, "access-2", "refresh-2"),
+                        retry_after_ms: None,
+                    });
+                }
+                Err(TransportError::Offline)
+            })
+        }
+    }
+
     #[tokio::test]
     async fn forced_session_end_clears_media_temp_files() {
         let harness = harness("end-media", true);
@@ -1309,6 +1993,98 @@ mod tests {
             0
         );
         assert!(harness.service.tokens().load().expect("load").is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_forgets_the_connection_snapshot() {
+        // A logged-out shell must not seed the UI with the connection state of
+        // the session it just dropped.
+        let harness = harness("logout-ws-status", true);
+        harness.mock.push(200, challenge_body());
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        harness.service.record_ws_status(WsStatusPayload {
+            state: WsConnectionState::Connected,
+            attempt: None,
+            retry_in_ms: None,
+            close_code: None,
+        });
+        assert_eq!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .map(|status| status.state),
+            Some(WsConnectionState::Connected)
+        );
+
+        assert!(harness.service.session_logout().expect("logout").logged_out);
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "a logged-out session must not report a live connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_stop_survives_the_forced_end() {
+        // The 4403/4409/4401 paths publish `Stopped` right before
+        // `end_session`; the cold read the UI may take after the logout event
+        // must still report that stop instead of an empty connection.
+        let harness = harness("stop-ws-status", true);
+        harness.mock.push(200, challenge_body());
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        let stopped = WsStatusPayload {
+            state: WsConnectionState::Stopped,
+            attempt: None,
+            retry_in_ms: None,
+            close_code: Some(4403),
+        };
+        harness.service.record_ws_status(stopped);
+
+        harness.service.end_session();
+        let status = harness.service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert_eq!(status.connection, Some(stopped));
+    }
+
+    #[tokio::test]
+    async fn a_supervisor_shutdown_forgets_the_connection_snapshot() {
+        // The run exits before the next connection when the gate is closed
+        // (lock-driven stop). Nothing is published on that path, but the
+        // snapshot must not outlive the run.
+        let harness = harness("shutdown-ws-status", true);
+        harness.service.record_ws_status(WsStatusPayload {
+            state: WsConnectionState::Connected,
+            attempt: None,
+            retry_in_ms: None,
+            close_code: None,
+        });
+        let (_sender, shutdown) = tokio::sync::watch::channel(false);
+        harness.vault.lock().expect("lock");
+
+        harness.service.run_websocket(shutdown).await;
+        assert!(harness.service.ws_status().is_none());
     }
 
     /// Store whose `clear` fails until the test flips the flag.

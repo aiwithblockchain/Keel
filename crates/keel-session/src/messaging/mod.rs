@@ -50,11 +50,11 @@ pub use ws::frame::{FrameError, http_base_url, validate_base_url};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_contracts::events::WsStatusPayload;
+use keel_contracts::events::{WsConnectionState, WsStatusPayload};
 
 use crate::{LockSignal, NetworkGate, VaultSession};
 use clock::{Clock, SystemClock};
@@ -130,6 +130,11 @@ pub struct MessagingService {
     /// emit so `session_status` can seed a cold UI. Snapshot lock only: never
     /// held across database, vault or event-sink work.
     ws_status: Mutex<Option<WsStatusPayload>>,
+    /// Bumped whenever the session is forgotten (logout, forced end, wipe,
+    /// lock hook). A credential writer captures it before its network call and
+    /// refuses to commit after a bump, so a late response cannot resurrect a
+    /// cleared session.
+    session_epoch: Arc<AtomicU64>,
 }
 
 impl MessagingService {
@@ -202,10 +207,12 @@ impl MessagingService {
         let media_files = media_files::MediaFiles::new(db.path());
         media_files.ensure()?;
         let session = Arc::new(Mutex::new(SessionState::default()));
+        let session_epoch = Arc::new(AtomicU64::new(0));
 
         let hook_db = Arc::clone(&db);
         let hook_tokens = Arc::clone(&tokens);
         let hook_session = Arc::clone(&session);
+        let hook_epoch = Arc::clone(&session_epoch);
         let hook_temp = media_temp_dir.clone();
         // `Locked` closes the database and drops the in-memory session but
         // keeps the refresh token: it lives in the platform's protected store
@@ -217,6 +224,7 @@ impl MessagingService {
             if matches!(signal, LockSignal::Wiped) {
                 let _ = hook_tokens.clear();
             }
+            hook_epoch.fetch_add(1, Ordering::SeqCst);
             *hook_session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionState::default();
@@ -250,6 +258,7 @@ impl MessagingService {
             media_tasks: Mutex::new(HashMap::new()),
             media_handles: Mutex::new(HashMap::new()),
             ws_status: Mutex::new(None),
+            session_epoch,
         })
     }
 
@@ -314,6 +323,21 @@ impl MessagingService {
             .ws_status
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Drops the connection snapshot when the session behind it goes away, so a
+    /// cold `session_status` cannot report a connection that no longer exists.
+    /// A terminal `Stopped` is kept: the stop paths publish it right before they
+    /// clear the session, and a later cold read must match that event.
+    pub(crate) fn forget_ws_status(&self) {
+        let mut guard = self
+            .ws_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(*guard, Some(status) if status.state == WsConnectionState::Stopped) {
+            return;
+        }
+        *guard = None;
     }
 
     /// Fail-closed gate check shared by every outbound path.

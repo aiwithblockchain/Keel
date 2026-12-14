@@ -71,6 +71,10 @@ enum SessionEnd {
     /// No auto-reconnect for this run; carries the close code reported to the
     /// UI. Lock-driven stops close 1000 and may be suppressed by the shell.
     Stop(u16),
+    /// A terminal close whose Stopped `ws-status` was already published before
+    /// the session was cleared, so the UI sees the close code before
+    /// `session-updated`. The run stops without publishing it again.
+    StopNotified(u16),
     Retry,
     /// `error` frame asked for a specific delay (close 4429).
     RetryAfter(u64),
@@ -145,6 +149,11 @@ impl MessagingService {
         let mut auth_retry_used = false;
         loop {
             if *shutdown.borrow() || self.require_network().is_err() {
+                // Leaving without a terminal close publishes nothing (a
+                // lock-driven stop is expected), but the snapshot must not keep
+                // claiming a connection: a cold `session_status` would report
+                // it forever.
+                self.forget_ws_status();
                 return;
             }
             let (end, progressed) = self.ws_session(&mut shutdown, &mut auth_retry_used).await;
@@ -162,16 +171,13 @@ impl MessagingService {
                 // Terminal for this run. A lock-driven stop closes 1000 and is
                 // expected; the shell may suppress showing it as an error.
                 SessionEnd::Stop(close_code) => {
-                    let status = WsStatusPayload {
-                        state: WsConnectionState::Stopped,
-                        attempt: None,
-                        retry_in_ms: None,
-                        close_code: Some(close_code),
-                    };
-                    self.record_ws_status(status);
-                    self.emit(MessagingEvent::WsStatus(status));
+                    self.publish_stopped(close_code);
                     return;
                 }
+                // The policy already published the Stopped status before it
+                // cleared the session; a second emit could race the UI's
+                // logout handling and would show the stop twice.
+                SessionEnd::StopNotified(_) => return,
                 SessionEnd::Retry => backoff_delay(attempt),
                 SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
             };
@@ -214,7 +220,12 @@ impl MessagingService {
             attempt = attempt.saturating_add(1);
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
-                _ = shutdown.changed() => return,
+                _ = shutdown.changed() => {
+                    // Same as the loop-top exit: nothing is published, but no
+                    // pending-retry snapshot may outlive the run.
+                    self.forget_ws_status();
+                    return;
+                }
             }
         }
     }
@@ -227,8 +238,11 @@ impl MessagingService {
         let token = match self.access_token_for_ws().await {
             Ok(token) => token,
             Err(error) if error.code == ErrorCode::AuthFailed => {
+                // Same order as the close path: publish the close code before
+                // the logout event so the UI can tell why the session ended.
+                self.publish_stopped(WS_CLOSE_AUTH_FAILED);
                 self.end_session();
-                return (SessionEnd::Stop(WS_CLOSE_AUTH_FAILED), false);
+                return (SessionEnd::StopNotified(WS_CLOSE_AUTH_FAILED), false);
             }
             Err(error) => {
                 eprintln!(
@@ -827,6 +841,19 @@ impl MessagingService {
         true
     }
 
+    /// Publishes the terminal stop once: the snapshot is recorded before the
+    /// event so a cold `session_status` matches, exactly like the retry path.
+    fn publish_stopped(&self, close_code: u16) {
+        let status = WsStatusPayload {
+            state: WsConnectionState::Stopped,
+            attempt: None,
+            retry_in_ms: None,
+            close_code: Some(close_code),
+        };
+        self.record_ws_status(status);
+        self.emit(MessagingEvent::WsStatus(status));
+    }
+
     async fn close_policy(
         &self,
         code: u16,
@@ -844,21 +871,27 @@ impl MessagingService {
                 SessionEnd::Stop(code)
             }
             WS_CLOSE_FORBIDDEN | WS_CLOSE_SESSION_REPLACED => {
+                // Order matters: the UI must learn the close code from
+                // `ws-status` before the logout event removes the session it
+                // would otherwise read it from.
+                self.publish_stopped(code);
                 // Local data is kept; only the login state goes away.
                 self.end_session();
-                SessionEnd::Stop(code)
+                SessionEnd::StopNotified(code)
             }
             WS_CLOSE_AUTH_FAILED => {
                 if *auth_retry_used {
+                    self.publish_stopped(code);
                     self.end_session();
-                    SessionEnd::Stop(code)
+                    SessionEnd::StopNotified(code)
                 } else {
                     *auth_retry_used = true;
                     if self.recover_auth().await.is_ok() {
                         SessionEnd::Retry
                     } else {
+                        self.publish_stopped(code);
                         self.end_session();
-                        SessionEnd::Stop(code)
+                        SessionEnd::StopNotified(code)
                     }
                 }
             }
@@ -2453,6 +2486,57 @@ mod tests {
         let requests = harness.http.requests();
         assert_eq!(requests.len(), 3, "challenge, verify, exactly one refresh");
         assert_eq!(requests[2].url, "https://api.test/v1/auth/refresh");
+        // The retry budget is spent: the terminal 4401 must publish its status
+        // before the logout event so the UI can map it to "signed out
+        // elsewhere", same as 4403/4409.
+        let events = harness.events.events();
+        let status_at = terminal_status_at(&events, 4401);
+        let logout_at = logout_at(&events);
+        assert!(
+            status_at < logout_at,
+            "ws-status must precede session-updated (status at {status_at}, logout at {logout_at})"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(4401)
+                ))
+                .count(),
+            1,
+            "the terminal stop is published exactly once"
+        );
+    }
+
+    /// Position of the terminal Stopped status for `code` in the recorded
+    /// events; the UI must see it before the logout event.
+    fn terminal_status_at(events: &[MessagingEvent], code: u16) -> usize {
+        events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(code)
+                )
+            })
+            .expect("a terminal ws-status")
+    }
+
+    fn logout_at(events: &[MessagingEvent]) -> usize {
+        events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    MessagingEvent::SessionUpdated(payload) if !payload.logged_in
+                )
+            })
+            .expect("a logout event")
     }
 
     #[tokio::test]
@@ -2470,6 +2554,29 @@ mod tests {
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
         assert!(harness.service.tokens().load().expect("tokens").is_none());
+
+        // The UI reads the close code from ws-status, so it must arrive before
+        // the logout event clears the session it would read the code from.
+        let events = harness.events.events();
+        let status_at = terminal_status_at(&events, 4403);
+        let logout_at = logout_at(&events);
+        assert!(
+            status_at < logout_at,
+            "ws-status must precede session-updated (status at {status_at}, logout at {logout_at})"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(4403)
+                ))
+                .count(),
+            1,
+            "the terminal stop is published exactly once"
+        );
     }
 
     #[tokio::test]
@@ -2515,6 +2622,21 @@ mod tests {
                 MessagingEvent::SessionUpdated(payload) if !payload.logged_in
             )),
             "no logout event follows the 4400"
+        );
+        // 4400 keeps the old path (the run publishes its own stop); reordering
+        // the logged-out codes must not double-publish or drop this one.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(4400)
+                ))
+                .count(),
+            1,
+            "the 4400 stop is published exactly once"
         );
     }
 
@@ -2631,6 +2753,28 @@ mod tests {
         assert_eq!(harness.ws.connects(), 1);
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
+
+        // Replaced-session close: same ordering contract as 4403.
+        let events = harness.events.events();
+        let status_at = terminal_status_at(&events, 4409);
+        let logout_at = logout_at(&events);
+        assert!(
+            status_at < logout_at,
+            "ws-status must precede session-updated (status at {status_at}, logout at {logout_at})"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(4409)
+                ))
+                .count(),
+            1,
+            "the terminal stop is published exactly once"
+        );
     }
 
     #[tokio::test]
@@ -2673,7 +2817,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_status_mirrors_the_last_ws_status_event() {
+    async fn a_shutdown_drops_the_pending_retry_snapshot() {
         let harness = harness("ws-status-snapshot", true);
         login(&harness).await;
         assert!(
@@ -2693,31 +2837,66 @@ mod tests {
         harness.ws.push(Arc::clone(&script));
 
         // Ends during the backoff sleep: connected and disconnected were
-        // emitted, stopped was not.
+        // emitted, stopped was not. The run exits on shutdown, so the pending
+        // "disconnected, retrying" snapshot is dropped with it — nothing is
+        // retrying once the supervisor is gone, and a cold status must not
+        // advertise a retry that will never happen. (The mirroring guarantee
+        // for a terminal stop is covered by the test below.)
         harness
             .service
             .run_websocket(shutdown_after(Duration::from_millis(150)))
             .await;
+
+        assert!(
+            harness.events.events().into_iter().any(|event| matches!(
+                event,
+                MessagingEvent::WsStatus(WsStatusPayload {
+                    state: WsConnectionState::Disconnected,
+                    ..
+                })
+            )),
+            "the run still reports the transition before it exits"
+        );
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "a shutdown must not leave a pending-retry snapshot behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_status_mirrors_a_terminal_ws_status_event() {
+        let harness = harness("ws-status-stopped-snapshot", true);
+        login(&harness).await;
+        let script = MockWs::new();
+        script.queue_close(4400);
+        harness.ws.push(Arc::clone(&script));
+
+        harness.service.run_websocket(shutdown()).await;
 
         let snapshot = harness
             .service
             .session_status()
             .expect("status")
             .connection
-            .expect("snapshot");
+            .expect("a terminal stop keeps its snapshot");
         let emitted = harness
             .events
             .events()
             .into_iter()
             .find_map(|event| match event {
                 MessagingEvent::WsStatus(payload)
-                    if payload.state == WsConnectionState::Disconnected =>
+                    if payload.state == WsConnectionState::Stopped =>
                 {
                     Some(payload)
                 }
                 _ => None,
             })
-            .expect("disconnected event");
+            .expect("stopped event");
         assert_eq!(snapshot, emitted);
     }
 
