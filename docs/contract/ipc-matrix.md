@@ -77,6 +77,7 @@
 | 16 | `block_remove` | `{ address }` | `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 已冻结 |
 | 17 | `block_list` | `{}` | `{ blocks }` | 已冻结 |
 | 18 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` | 已冻结 |
+| 19 | `relations_sync` | `{ cursor? }` | `{ updated, next? }` | 2026-12-14 补，见消息契约 §10.1；2B 实现 |
 
 > `session_login` 无入参：challenge 与签名不跨 IPC。core 在内部依次完成 `POST /v1/auth/challenge`（响应含 `iat`，Unix 秒整数）、本地签名（原样签入 `{act:"login", pk, ch, iat}`）与 `POST /v1/auth/verify`；签名密钥与 challenge 只在 core。
 > `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。UI：请求页接受前渲染 preview 作为首条内容，缺省回退固定「新消息请求」；过滤折叠态不渲染内容；会话列表不渲染任何消息内容或投递状态。

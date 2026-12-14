@@ -28,6 +28,7 @@
 | GET | `/v1/ws` | access（仅首帧 `auth`） | —（升级 WebSocket） | 101；禁止 query/头传 token |
 | POST | `/v1/ack` | access | `{ ids: [b64url(16)] }` | `{ acked: [id] }`；幂等 |
 | GET | `/v1/requests` | access | — | `{ requests: [{ peer, receivedAt, id }] }`（不含明文） |
+| GET | `/v1/relations` | access | `?cursor=&limit=`（见 §10.1） | `{ relations: [{ peer, state, updatedAt }], next? }` |
 | POST | `/v1/requests/{peer}/accept` | access | `{}` | `{ acceptedAt }` |
 | POST | `/v1/requests/{peer}/reject` | access | `{}` | `{ blockedAt }` |
 | POST | `/v1/block/{peer}` | access | `{}` | `{ blockedAt }` |
@@ -204,6 +205,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `conversation_mark_read` | `{ address }` | `VaultStatus` 之外的 `{ address, unread: 0 }` |
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync }` |
 | `request_list` | `{}` | `{ requests: MessageRequest[] }` |
+| `relations_sync` | `{ cursor? }` | `{ updated: number, next?: string }`（关系状态同步，见 §10.1；2026-12-14 补） |
 | `request_accept` | `{ peer }` | `ConversationSummary` |
 | `request_reject` | `{ peer }` | `{ blockedAt }` |
 | `block_add` | `{ address }` | `BlockedAddress` |
@@ -387,6 +389,7 @@ interface MessageAttachment {
 - 客户端每 25 秒发 `ping`；60 秒内未收到任何帧即重连；服务端 90 秒未收到 `ping` 以 **1001** 关闭（服务端 idle/下线语义：客户端按正常重连退避处理，不登出）。
 - 关闭码：1000 正常；1001 服务端重启/下线；1013 过载稍后重试；4400 协议错误；4401 鉴权失败/过期；4403 账号不可用；4408 首帧鉴权超时；4409 `session-replaced`；4429 限流（附 `retryAfterMs`）；4500 内部错误。
 - 客户端关闭行为：4400 停止本轮 supervisor、不自动重连、不登出、不清 token 与本地数据，上报 `connection-error { closeCode, at }` 并在 `SessionStatus.connectionError` 暴露；用户动作可开新一轮（iOS 为前台/解锁/登录，Android 为下次 Home/解锁/登录；不设 halted 标志，supervisor 内部不会形成密集重试）。4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
+- 连接状态事件（2026-12-14 补，§11）：`auth_ok` 成功后发 `ws-status{state:"connected"}`；进入任一次退避 sleep 之前发 `ws-status{state:"disconnected",attempt,retryInMs}`（`attempt` 为本次失败前的连续失败次数，从 0 起；`retryInMs` 为实际等待时长，含 slow-retry 与服务端 4429 要求）；本轮 supervisor 以 `Stop` 终止时发 `ws-status{state:"stopped",closeCode}`（1000 为锁屏/登出等主动停止，UI 可抑制展示；4400/4401/4403/4409/4500 为终止原因）。事件只带状态、计数与关闭码，不含 URL、token、地址或明文；`SessionStatus.connection` 只是同一口径的可选快照，事件仍是实时权威。
 - 关闭码不属于 21 个 IPC 错误码；`check-contracts` 的 `errorCodes` 仍为 21。
 - 4409 是 best-effort：旧设备离线收不到时，refresh 返回 401 时客户端同样视为会话失效并登出。MVP 接受旧 access 在到期前（≤15 分钟）仍可调 HTTP 的窗口；refresh family 在新登录时立即吊销。将来用 epoch/版本号做即时吊销，列入 S1b 备注。
 
@@ -396,14 +399,82 @@ interface MessageAttachment {
 - **回放帧按序应用，不做缺口检测**：resume 返回的 `message` 帧即使序号不连续也直接应用，acked/过期造成的空洞可信。缺口检测只用于实时推送：`seq <= lastAppliedSeq` 丢弃；`seq > lastAppliedSeq + 1` 视为缺口，立即发 `resume { afterSeq: lastAppliedSeq }`。
 - `lastAppliedSeq` 初始化为本地已持久化 inbound 消息的最大 `serverSeq`，不得超前于持久化；消息行落库与游标推进在同一本地事务内完成。resume 做 single-flight/合并；resume 进行中收到的实时帧先缓冲，结束后按序应用。
 - `resume` 的权威查询是 D1 消息表（`recipient, server_seq` 索引），过滤 `acked_at IS NULL AND expire_at > now`；keyset 分页每批 ≤200 条或 512 KiB，批末发 `resume_done { lastSeq, hasMore }`。`lastSeq = next_seq - 1`（已分配的最大 seq，含被过滤/删除的行），客户端用它推进 `lastAppliedSeq`，确保下一条实时 `seq == next_seq` 不被丢弃。客户端循环至 `hasMore=false`。
-- **resume 只重放 `message`**，不重放 `receipt`/`request`/`relation`。错过的 receipt 只能由 `POST /v1/messages/status` 回取；错过的请求/关系变化由 `request_list`/`block_list`/`conversation_list` 全量刷新兜底。
+- **resume 只重放 `message`**，不重放 `receipt`/`request`/`relation`。错过的 receipt 只能由 `POST /v1/messages/status` 回取；错过的请求由 `request_list` 回取；错过的关系变化由 `GET /v1/relations` 全量同步兜底（§10.1），`conversation_list` 为纯本地聚合、不承担服务端刷新。
 - **回执兜底轮询**：连接建立并完成 resume 之后、以及每个缺口 resume 之后，core 立即回取一次待定回执；长连接空闲期每 60 秒再调一次 `POST /v1/messages/status`（只带本地 `sending`/`sent` 的出站 id，≤200 条），请求失败按 120/240/300 秒退避，成功后回到 60 秒。断线、锁定、登出即停。轮询只在状态实际变化时落库并发 `receipt-updated`，同一终态不重复发事件；`expired`/`undelivered` 由该路径在 TTL 后落库。
 - `receipt` 状态为终态：`delivered`/`undelivered`/`expired` 先到先定、只升不降；本地无该消息行时忽略该 receipt，由状态端点补齐。`DeliveryStatus → MessageStatus` 固定映射：`delivered → delivered`、`undelivered → failed`（UI 只显示通用「未送达」）、`expired → expired`；本地行只按此映射更新，不倒推。
 - 幂等与去重责任：服务端对发送 `(from, id)` 幂等；客户端按 `messageId` 去重消息，按 `messageId + status` 去重 `receipt`。`clientId` 只存在于 UI→core，服务端不可见。
 - **发送方回执账本是事实来源**：`POST /v1/messages/status` 只读该账本，不依赖消息行是否存在。reject 或 TTL 到期删除消息行前，服务端必须先写 `undelivered` / `expired`（终态、幂等、保留 ≥7 天）；已 `delivered` 的消息 TTL 删除后账本仍保持 `delivered`。发送方只可见该条消息的 `deliveryStatus`，不暴露收件方其他信息。
-- `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求/关系/会话用列表命令全量刷新。**`sync_pull` 由 core 读本地 inbound 增量实现，无 HTTP 端点**；`resync: true` 只在本地游标缺失或重置时为 true，服务端不产生该信号，`resume_done` 不加字段。
+- `sync_pull` 的 cursor 与 WS `resume` 同源（消息 `serverSeq`）。MVP 的 `sync_pull` **只返回 inbound 消息增量，不返回发送方状态**；请求用 `request_list` 刷新、关系用 `GET /v1/relations` 同步（§10.1）、会话为本地聚合。**`sync_pull` 由 core 读本地 inbound 增量实现，无 HTTP 端点**；`resync: true` 只在本地游标缺失或重置时为 true，服务端不产生该信号，`resume_done` 不加字段。
 
-## 11. IPC 事件增量（S0b 冻结，6 → 11；2026-12-12 增补 1 条，合计 12）
+### 10.1 关系状态同步（`GET /v1/relations`，2026-12-14 补，随 2026-12-14 关系同步批次冻结）
+
+**语义**：客户端 `relation` 是本地推断缓存（未知 peer 首条入站写 `requested`；仅出站消息的 `delivered` 回执可提升 `accepted`），服务端此前无关系列表接口。fresh 安装/同址重装/新设备会丢失服务端已 `accepted` 的关系，对端既不在会话列表（只收 `accepted`）也不在请求列表（服务端已 `accepted` 不列），导致 UI 不可达。本端点提供权威关系状态，供客户端 bootstrap 与增量刷新对齐。
+
+**请求**
+
+```
+GET /v1/relations?cursor=<peer>&limit=<n>
+Authorization: Bearer <access>
+```
+
+- `limit`：默认 500；实现按正则 `^[0-9]+$` 解析（`+2`/`2.0`/`1e2`/`0x10`/空串 → `400 invalid_request`；前导零 `007` 解析为 7），值域 1..500，越界同样 `400 invalid_request`。
+- `cursor`：缺省或空串视同从头开始；否则必须是上一响应 `next` 的**原样回传**（canonical 小写 bech32m `kl1…`/`klt1…`）。服务端接受全大写输入并规范化为小写，混合大小写或格式非法/地址不合法 → `400 invalid_request`，输出恒为 canonical 小写。游标为排他语义（只返回 `peer > cursor` 的行），按 canonical peer 字符串升序。
+- 鉴权失败 `401`/`403` 按 §2；限流见下。
+
+**响应**
+
+```json
+{
+  "relations": [
+    { "peer": "kl1…", "state": "accepted", "updatedAt": 1765000000000 }
+  ],
+  "next": "kl1…"
+}
+```
+
+- `peer`：canonical 小写（界面大写展示由客户端负责）。
+- `state` 枚举：`accepted` | `rejected` | `requestedIn` | `requestedOut`；每个 peer 至多一行，同 peer 冲突时按 `accepted > rejected > requestedIn > requestedOut` 取值。
+- `updatedAt`：毫秒整数（UTC）；来源固定为：`accepted → accepted_at ?? created_at`、`rejected → rejected_at ?? created_at`、`requestedIn/requestedOut → created_at`。仅作诊断/展示，客户端 merge 不依赖它。
+- `next`：仅当还有下一页时返回，值为本页最后一个 `peer`；缺失即结束。客户端原样作为下一次 `cursor`。
+- 覆盖范围：双向 `accepted`；未过期 `requested`（`requestedIn`/`requestedOut`）；**过期 pending 双向排除**（`state='requested' AND expires_at<=now`，不下发、不惰性删除，与 `/v1/requests` 列表及发送门禁同口径）；**服务端双向过滤 active block**（`unblocked_at IS NULL`）；客户端 merge 的「`blocked` 跳过」保留为兜底；v1 不返回最后活动时间或消息内容。
+
+**`rejected` 口径（统一说法）**
+
+- 本端点返回的 `rejected` **仅来自历史遗留行**：当前 `POST /v1/requests/{peer}/reject` 的语义是「拉黑 + 删除双向关系行」，新拒绝不会以 `rejected` 出现（由 `/v1/block` 表达）。
+- 客户端收到 `rejected` 时并入本地 `rejected`（§6「首条请求终态」的本地派生值）：表示首条请求确定不会送达，UI 只用通用文案「消息未送达」，不得出现「对方拒绝」；本地 `blocked` 不被 `rejected` 覆盖。
+
+**错误**
+
+- `400 invalid_request`：`limit` 或 `cursor` 不合法（非十进制、越界、空白等）。
+- `401`/`403`：令牌无效/过期，按 §2 映射；`429` 带 `Retry-After`。
+
+**限流**
+
+- 独立预算 `relations_list`：**120 次/小时**（服务端常量 `RELATIONS_RATE_LIMIT`），维度 `${ip}|${tokenHash}`，不与 `directory_lookup` 共用；超限 `429` 带 `Retry-After`。
+
+**拉取时机（客户端，两端共用）**
+
+- 登录/`network_enable` 成功后的 bootstrap：在 `conversation_list`/`request_list` 之前拉取，循环至 `next` 缺失。
+- 回到前台（`visibilitychange → visible`）时拉取一次。
+- 收到 `relation-updated` 事件时拉取一次。
+- **不在每次 WS 重连时整表拉取**；同步在客户端 single-flight，两次完成之间至少间隔 **61 秒**（合并触发），以匹配 120/h 限流、留重试余量并避免重连风暴。
+
+**客户端 merge（两端共同依据，命令 `relations_sync`）**
+
+```
+relations_sync { cursor?: string } → { updated: number, next?: string }
+```
+
+- 一次一页，页内单事务应用；失败整页回滚、零副作用。
+- `accepted` → 本地置 `accepted`；本地 `blocked` 跳过（不降级）。
+- `requestedIn`/`requestedOut` → 仅本地 `none` 时置 `requested`（本地不区分方向）。
+- `rejected` → 仅本地 `none`|`requested` 时置 `rejected`；不覆盖 `accepted`/`blocked`。
+- 任何情况下不把 `accepted`/`blocked` 降级；不删除本地已有行。
+- `updated` 为实际变更行数（仅诊断）。
+
+**实时性**：`accept` 事件当前只发给被请求方本人，发起方不实时得知「已接受」，仍依赖本端点（下次启动/回前台）或出站首条的 `delivered` 回执。带 peer 的 relation 实时帧不在本轮（协议与隐私口径另议）。
+
+## 11. IPC 事件增量（S0b 冻结，6 → 11；2026-12-12 增补 1 条，合计 12；2026-12-14 增补 1 条，合计 13）
 
 新增 5 个事件，命名 lower-hyphen；TS 在 `packages/contracts/src/events.ts`，Rust 在 `crates/keel-contracts/src/events.rs`：
 
@@ -415,8 +486,10 @@ interface MessageAttachment {
 | `relation-updated` | `{ blockedCount }` | 刷新黑名单/关系；`block_list` / `conversation_list` |
 | `session-updated` | `{ loggedIn, accessExpiresAt? }` | 登录态或访问令牌过期时间变化（登出、4409、token 过期）；`session_status` |
 | `connection-error` | `{ closeCode, at }` | 实时连接因 4400 停止（会话与本地数据保留、不自动重连）；刷新 `session_status` 展示可重试提示 |
+| `ws-status` | `{ state: "connected" \| "disconnected" \| "stopped", attempt?, retryInMs?, closeCode? }` | 连接指示：`connected` = `auth_ok` 成功；`disconnected` = 进入退避前（`attempt` 为已失败次数，`retryInMs` 为本次等待）；`stopped` = 本轮 supervisor 终止（`closeCode` 为本轮关闭码）；刷新 `session_status`/连接指示 |
 
 - 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，`CONTRACT_VERSION` 不变，事件总数 11 → 12。
+- 2026-12-14 增补 `ws-status`：纯加法，`CONTRACT_VERSION` 仍为 4，事件总数 12 → 13；新增 `WsStatusPayload`/`WsConnectionState`（`crates/keel-contracts/src/events.rs`、`packages/contracts/src/events.ts`），`SessionStatus.connection` 为可选快照字段（additive）。锁屏/登出导致的主动停止按 `stopped{closeCode:1000}` 上报，UI 可抑制展示；`disconnected` 不含关闭码，`stopped` 不含重连字段。
 - 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
 - `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
 - 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。

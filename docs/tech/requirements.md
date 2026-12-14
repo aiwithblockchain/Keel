@@ -422,6 +422,7 @@ R2：加密媒体
 | POST | `/v1/media/ack` | access token | 确认媒体已下载 |
 | GET | `/v1/directory/{addr}` | access token | 精确查询地址是否存在 |
 | GET | `/v1/requests` | access token | 拉取消息请求 |
+| GET | `/v1/relations` | access token | 同步关系状态（accepted/requested，keyset 分页；见消息契约 §10.1） |
 | POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
 | POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑 |
 | POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
