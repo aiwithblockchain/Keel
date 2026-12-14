@@ -2683,6 +2683,13 @@ html.keel-keyboard-open .composer {
   overflow-wrap: anywhere;
 }
 
+.profile-row .secondary {
+  width: auto;
+  flex: none;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
 .profile-avatar {
   display: block;
   flex: none;
