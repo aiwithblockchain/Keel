@@ -14,7 +14,17 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
+
+/// Set once the v6 media cleanup has dropped every legacy BLOB row.
+pub(crate) const MEDIA_FILES_SCOPE: &str = "media_files_v1";
+
+/// Rows selected per batch while dropping legacy media, so the global lock
+/// stays short even when old objects are megabytes.
+const PURGE_BATCH_ROWS: usize = 64;
+
+/// Attempts per row before a persistently failing row is skipped and counted.
+const PURGE_ROW_ATTEMPTS: u32 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE messages (
@@ -58,8 +68,9 @@ CREATE TABLE client_id_map (
 "#;
 
 /// Local media objects (S6). `key_sealed`/`key_nonce` hold the LSK-wrapped
-/// per-object content key; `ciphertext` is kept for 7-day retry and is NULL for
-/// inbound objects.
+/// per-object content key; v6 keeps the ciphertext in a protected file named
+/// by `ciphertext_path`. The legacy `ciphertext` column stays declared for
+/// downgrade-era databases and is never written again.
 const MEDIA_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS media_objects (
     upload_id TEXT PRIMARY KEY NOT NULL,
@@ -78,6 +89,7 @@ CREATE TABLE IF NOT EXISTS media_objects (
     key_nonce BLOB NOT NULL,
     header BLOB NOT NULL,
     ciphertext BLOB,
+    ciphertext_path TEXT,
     ciphertext_sha256 TEXT,
     ciphertext_size INTEGER NOT NULL,
     plaintext_sha256 TEXT,
@@ -127,7 +139,40 @@ CREATE INDEX media_objects_attachment ON media_objects(peer, attachment_id, vari
 CREATE INDEX media_objects_message ON media_objects(message_id);
 "#;
 
-/// The v3 messages shape without `failure_kind`, used to test the 3→4 upgrade.
+/// The v5 shape without `ciphertext_path`, used to test the 5→6 migration.
+#[cfg(test)]
+const MEDIA_SCHEMA_V5: &str = r#"
+CREATE TABLE media_objects (
+    upload_id TEXT PRIMARY KEY NOT NULL,
+    media_id TEXT UNIQUE,
+    message_id TEXT NOT NULL DEFAULT '',
+    peer TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    plaintext_size INTEGER NOT NULL,
+    duration_ms INTEGER,
+    width INTEGER,
+    height INTEGER,
+    key_sealed BLOB NOT NULL,
+    key_nonce BLOB NOT NULL,
+    header BLOB NOT NULL,
+    ciphertext BLOB,
+    ciphertext_sha256 TEXT,
+    ciphertext_size INTEGER NOT NULL,
+    plaintext_sha256 TEXT,
+    chunk_bytes INTEGER NOT NULL,
+    chunks INTEGER NOT NULL,
+    direction INTEGER NOT NULL,
+    accepted_at INTEGER,
+    expires_at INTEGER,
+    acked_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX media_objects_attachment ON media_objects(peer, attachment_id, variant);
+CREATE INDEX media_objects_message ON media_objects(message_id);
+"#;
 #[cfg(test)]
 const SCHEMA_V3: &str = r#"
 CREATE TABLE messages (
@@ -289,6 +334,93 @@ impl MessageDb {
         self.with_connection(|connection| {
             Ok(connection.execute("DELETE FROM inbound_quarantine", [])? as u64)
         })
+    }
+
+    /// Drops legacy media rows that still carry a BLOB after the v6 upgrade,
+    /// in small batches so the global lock is never held for a whole table
+    /// scan. Idempotent: a `sync_state` marker records completion, and a lock
+    /// mid-way stops the sweep for the next construction to resume. Rows that
+    /// keep failing are skipped after [`PURGE_ROW_ATTEMPTS`] and returned as a
+    /// count. The sweep walks an ascending rowid cursor, so a failing row is
+    /// visited once per pass and no exclusion list can outgrow SQLite's
+    /// parameter limit.
+    pub(crate) fn purge_legacy_media(&self, now_ms: u64) -> Result<u64, DbError> {
+        if self.legacy_media_purged()? {
+            return Ok(0);
+        }
+        let mut skipped = 0u64;
+        let mut cursor: i64 = 0;
+        loop {
+            let batch = self.legacy_media_batch_after(cursor)?;
+            if batch.is_empty() {
+                break;
+            }
+            for rowid in batch {
+                cursor = rowid;
+                match self.delete_media_row(rowid) {
+                    Ok(()) => {}
+                    Err(DbError::Closed) => return Err(DbError::Closed),
+                    Err(_) => skipped += 1,
+                }
+            }
+        }
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO sync_state (scope, last_applied_seq) VALUES (?1, ?2) \
+                 ON CONFLICT(scope) DO UPDATE SET last_applied_seq = excluded.last_applied_seq",
+                rusqlite::params![MEDIA_FILES_SCOPE, i64::try_from(now_ms).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })?;
+        if skipped > 0 {
+            #[cfg(debug_assertions)]
+            eprintln!("{{\"m\":\"media.purge\",\"skipped\":{skipped}}}");
+        }
+        Ok(skipped)
+    }
+
+    fn legacy_media_purged(&self) -> Result<bool, DbError> {
+        self.with_connection(|connection| {
+            use rusqlite::OptionalExtension;
+            Ok(connection
+                .query_row(
+                    "SELECT 1 FROM sync_state WHERE scope = ?1",
+                    [MEDIA_FILES_SCOPE],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        })
+    }
+
+    fn legacy_media_batch_after(&self, after: i64) -> Result<Vec<i64>, DbError> {
+        self.with_connection(|connection| {
+            let mut out = Vec::with_capacity(PURGE_BATCH_ROWS);
+            let mut statement = connection.prepare(
+                "SELECT rowid FROM media_objects WHERE ciphertext IS NOT NULL \
+                 AND rowid > ?1 ORDER BY rowid LIMIT ?2",
+            )?;
+            let mut rows = statement.query(rusqlite::params![after, PURGE_BATCH_ROWS as i64])?;
+            while let Some(row) = rows.next()? {
+                out.push(row.get(0)?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn delete_media_row(&self, rowid: i64) -> Result<(), DbError> {
+        let mut last = DbError::Closed;
+        for _ in 0..PURGE_ROW_ATTEMPTS {
+            match self.with_connection(|connection| {
+                connection.execute("DELETE FROM media_objects WHERE rowid = ?1", [rowid])?;
+                Ok(())
+            }) {
+                Ok(()) => return Ok(()),
+                Err(DbError::Closed) => return Err(DbError::Closed),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
     }
 
     /// Runs `read` against the open connection.
@@ -454,6 +586,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
             ensure_inbound_placeholder(&transaction)?;
+            ensure_ciphertext_path(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -468,6 +601,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
             ensure_inbound_placeholder(&transaction)?;
+            ensure_ciphertext_path(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -479,6 +613,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_failure_kind(&transaction)?;
             ensure_inbound_placeholder(&transaction)?;
+            ensure_ciphertext_path(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -488,6 +623,17 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // v5 marks inbound placeholder rows whose frame failed terminally.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_inbound_placeholder(&transaction)?;
+            ensure_ciphertext_path(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        5 => {
+            // v6 moves media ciphertext out of the BLOB column into protected
+            // files; the column stays declared but is never written again.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_ciphertext_path(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -530,6 +676,26 @@ fn ensure_inbound_placeholder(connection: &Connection) -> Result<(), DbError> {
     if !has_column(connection, "inbound_placeholder")? {
         connection
             .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+            .map_err(DbError::Sqlite)?;
+    }
+    Ok(())
+}
+
+/// v6 keeps the ciphertext in a protected file; the relative path lives in a
+/// new nullable column. `ALTER TABLE` is not idempotent, so add it only when a
+/// half-migrated database is missing it.
+fn ensure_ciphertext_path(connection: &Connection) -> Result<(), DbError> {
+    let present: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('media_objects') \
+             WHERE name = 'ciphertext_path'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(DbError::Sqlite)?;
+    if present == 0 {
+        connection
+            .execute_batch("ALTER TABLE media_objects ADD COLUMN ciphertext_path TEXT")
             .map_err(DbError::Sqlite)?;
     }
     Ok(())
@@ -853,7 +1019,7 @@ mod tests {
             let connection = Connection::open(&path).expect("open");
             connection.execute_batch(SCHEMA_V3).expect("v3 schema");
             connection
-                .execute_batch(MEDIA_SCHEMA)
+                .execute_batch(MEDIA_SCHEMA_V5)
                 .expect("media schema");
             connection
                 .pragma_update(None, "user_version", 3u32)
@@ -869,6 +1035,7 @@ mod tests {
         })
         .expect("version");
         assert!(has_failure_kind(&db));
+        assert!(has_ciphertext_path(&db));
     }
 
     #[test]
@@ -906,7 +1073,7 @@ mod tests {
             let connection = Connection::open(&path).expect("open");
             connection.execute_batch(SCHEMA_V3).expect("v3 schema");
             connection
-                .execute_batch(MEDIA_SCHEMA)
+                .execute_batch(MEDIA_SCHEMA_V5)
                 .expect("media schema");
             connection
                 .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
@@ -925,11 +1092,51 @@ mod tests {
         })
         .expect("version");
         assert!(has_inbound_placeholder(&db));
+        assert!(has_ciphertext_path(&db));
         drop(db);
 
         // Reopening migrates nothing twice and keeps the column.
         let reopened = MessageDb::open(&path).expect("second reopen");
         assert!(has_inbound_placeholder(&reopened));
+        assert!(has_ciphertext_path(&reopened));
+    }
+
+    fn has_ciphertext_path(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM pragma_table_info('media_objects') \
+                 WHERE name = 'ciphertext_path'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? > 0)
+        })
+        .expect("column")
+    }
+
+    #[test]
+    fn migrates_v5_to_v6_adding_ciphertext_path() {
+        let dir = TestDir::new("v5-upgrade");
+        let path = dir.path().join("messages.db");
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection.execute_batch(SCHEMA).expect("messages schema");
+            connection
+                .execute_batch(MEDIA_SCHEMA_V5)
+                .expect("v5 media schema");
+            connection
+                .pragma_update(None, "user_version", 5u32)
+                .expect("version");
+        }
+
+        let db = MessageDb::open(&path).expect("reopen");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            Ok(())
+        })
+        .expect("version");
+        assert!(has_ciphertext_path(&db));
     }
 
     #[test]

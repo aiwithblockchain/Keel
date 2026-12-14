@@ -139,6 +139,16 @@ fn remove_file_best_effort(path: &Path) -> bool {
     }
 }
 
+/// Removes the kernel ciphertext store (`<secure>/media-objects`). Missing is
+/// success, so the erase and its startup retry stay idempotent.
+fn remove_media_objects_dir(data_dir: &Path) -> bool {
+    match std::fs::remove_dir_all(data_dir.join(SECURE_DIR).join("media-objects")) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
 /// Removes stale temp files with `prefix` and a `.tmp` suffix (for example
 /// `.settings-<pid>-<n>.tmp`) from the secure directory. Regular files only:
 /// directories and symlinks are left alone, and nothing is followed. Returns
@@ -2259,6 +2269,10 @@ impl CoreInner {
             log_warn("account erase: shell media could not be cleared");
             complete = false;
         }
+        if !remove_media_objects_dir(dir) {
+            log_warn("account erase: media ciphertext store could not be cleared");
+            complete = false;
+        }
         for path in [
             db.clone(),
             with_suffix(&db, "-wal"),
@@ -2414,6 +2428,9 @@ impl CoreInner {
             complete = false;
         }
         if crate::media::cleanup_all(dir).is_err() {
+            complete = false;
+        }
+        if !remove_media_objects_dir(dir) {
             complete = false;
         }
         let mut removed = 0u32;
@@ -3685,6 +3702,18 @@ mod tests {
 
         // A second call is a no-op (the keystore is already absent).
         inner.erase_local_data().expect("idempotent erase");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn media_objects_store_is_removed_and_missing_is_success() {
+        let dir = temp_dir("media-objects-erase");
+        let object = dir.join(SECURE_DIR).join("media-objects/recv/media-1.ct");
+        write_file(&object, &[1, 2, 3]);
+        assert!(remove_media_objects_dir(&dir));
+        assert!(!dir.join(SECURE_DIR).join("media-objects").exists());
+        // The erase retries on startup; a missing store must not fail it.
+        assert!(remove_media_objects_dir(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

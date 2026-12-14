@@ -3044,7 +3044,7 @@ async fn persisted_download_survives_restart_without_network() {
     login(&harness).await;
     let (bytes, ciphertext) = inbound_media_object(&harness);
     harness.service.apply_inbound(&bytes, 5).expect("inbound");
-    serve_inbound_download(&harness, ciphertext);
+    serve_inbound_download(&harness, ciphertext.clone());
 
     let first = harness
         .service
@@ -3056,18 +3056,25 @@ async fn persisted_download_survives_restart_without_network() {
     };
     assert_eq!(std::fs::read(handle).expect("plaintext"), vec![9u8; 5]);
 
-    let persisted: Option<Vec<u8>> = harness
+    let persisted: Option<String> = harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                "SELECT ciphertext_path FROM media_objects WHERE media_id = 'media-in'",
                 [],
                 |row| row.get(0),
             )?)
         })
         .expect("query");
-    assert!(persisted.is_some(), "the ciphertext must be persisted");
+    let persisted = persisted.expect("the ciphertext must be persisted to a file");
+    assert_eq!(persisted, "recv/media-in.ct");
+    let stored = harness._dir.path().join("media-objects").join(&persisted);
+    assert_eq!(
+        std::fs::read(&stored).expect("stored ciphertext"),
+        ciphertext,
+        "the file keeps the exact downloaded ciphertext"
+    );
 
     // Simulates lock + restart: a fresh service clears the temp view cache
     // and reopens the same library.
@@ -3093,6 +3100,34 @@ async fn persisted_download_survives_restart_without_network() {
         harness.mock.requests().len(),
         before,
         "the persisted copy needs no network"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_ciphertext_file_is_refetched_and_rewritten() {
+    let harness = harness("media-refetch", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+    serve_inbound_download(&harness, ciphertext.clone());
+    harness
+        .service
+        .media_download(inbound_download_request("task-a"))
+        .await
+        .expect("first download");
+    let stored = harness._dir.path().join("media-objects/recv/media-in.ct");
+    assert!(stored.is_file());
+    std::fs::remove_file(&stored).expect("lose the file");
+
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(inbound_download_request("task-b"))
+        .await
+        .expect("refetch");
+    assert!(
+        stored.is_file(),
+        "the re-fetched ciphertext is persisted again at the same path"
     );
 }
 
@@ -3135,8 +3170,8 @@ async fn download_fails_closed_when_persistence_fails() {
         .db()
         .with_connection(|connection| {
             connection.execute_batch("PRAGMA query_only = OFF")?;
-            let persisted: Option<Vec<u8>> = connection.query_row(
-                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+            let persisted: Option<String> = connection.query_row(
+                "SELECT ciphertext_path FROM media_objects WHERE media_id = 'media-in'",
                 [],
                 |row| row.get(0),
             )?;
@@ -3144,6 +3179,14 @@ async fn download_fails_closed_when_persistence_fails() {
             Ok(())
         })
         .expect("checks");
+    assert!(
+        !harness
+            ._dir
+            .path()
+            .join("media-objects/recv/media-in.ct")
+            .exists(),
+        "a failed row update removes the file it just wrote"
+    );
 }
 
 #[tokio::test]
@@ -3183,18 +3226,27 @@ async fn ack_requires_persistence_and_keeps_the_local_copy() {
     assert!(!acked.already_acked);
     assert!(acked.acked_at.is_some());
 
-    let (ciphertext_now, acked_at): (Option<Vec<u8>>, Option<i64>) = harness
+    let (ciphertext_now, acked_at): (Option<String>, Option<i64>) = harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext, acked_at FROM media_objects WHERE media_id = 'media-in'",
+                "SELECT ciphertext_path, acked_at FROM media_objects WHERE media_id = 'media-in'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?)
         })
         .expect("query");
-    assert!(ciphertext_now.is_some(), "ack keeps the persisted copy");
+    let ciphertext_now = ciphertext_now.expect("ack keeps the persisted copy");
+    assert!(
+        harness
+            ._dir
+            .path()
+            .join("media-objects")
+            .join(&ciphertext_now)
+            .is_file(),
+        "the ciphertext file survives the ack"
+    );
     let acked_at = acked_at.expect("acked_at");
 
     let before = harness.mock.requests().len();
@@ -3215,12 +3267,18 @@ async fn ack_requires_persistence_and_keeps_the_local_copy() {
 
     // A lost local copy after ack cannot be re-fetched: the server object is
     // gone by contract.
+    let lost = harness
+        ._dir
+        .path()
+        .join("media-objects")
+        .join(&ciphertext_now);
+    let _ = std::fs::remove_file(&lost);
     harness
         .service
         .db()
         .with_connection(|connection| {
             connection.execute(
-                "UPDATE media_objects SET ciphertext = NULL, ciphertext_sha256 = NULL \
+                "UPDATE media_objects SET ciphertext_path = NULL, ciphertext_sha256 = NULL \
                  WHERE media_id = 'media-in'",
                 [],
             )?;
@@ -3240,13 +3298,265 @@ async fn ack_requires_persistence_and_keeps_the_local_copy() {
     );
 }
 
+#[tokio::test]
+async fn media_upload_stores_the_ciphertext_in_a_file() {
+    let harness = harness("media-upload-file", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+    harness.mock.push_fn(upload_accepted);
+
+    harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .expect("upload");
+    let body = harness
+        .mock
+        .requests()
+        .into_iter()
+        .find(|request| request.url.ends_with("/v1/media"))
+        .and_then(|request| request.body)
+        .expect("upload body");
+
+    let (blob, path): (Option<Vec<u8>>, Option<String>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT ciphertext, ciphertext_path FROM media_objects WHERE upload_id = 'upload-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("row");
+    assert!(blob.is_none(), "the BLOB column is never written again");
+    assert_eq!(path.as_deref(), Some("sent/upload-1.ct"));
+    let stored = harness._dir.path().join("media-objects/sent/upload-1.ct");
+    assert_eq!(
+        std::fs::read(&stored).expect("stored ciphertext"),
+        body,
+        "the file holds exactly the ciphertext that was uploaded"
+    );
+}
+
+#[tokio::test]
+async fn media_retry_reuses_the_stored_ciphertext_file() {
+    let harness = harness("media-retry-file", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+
+    // First attempt fails on the wire after the row and the file landed.
+    harness.mock.push_error(TransportError::Offline);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .unwrap_err();
+
+    let stored = harness._dir.path().join("media-objects/sent/upload-1.ct");
+    let before = std::fs::read(&stored).expect("stored file");
+    let modified_before = std::fs::metadata(&stored)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+
+    // A retry carries different plaintext bytes; reuse must not re-encrypt.
+    let mut retry = media_upload_request(&peer);
+    retry.plaintext = MediaPlaintextSource::Bytes {
+        bytes: vec![7, 7, 7],
+    };
+    harness.mock.push_fn(upload_accepted);
+    harness.service.media_upload(retry).await.expect("retry");
+
+    let bodies: Vec<Vec<u8>> = harness
+        .mock
+        .requests()
+        .iter()
+        .filter(|request| request.url.ends_with("/v1/media"))
+        .filter_map(|request| request.body.clone())
+        .collect();
+    assert_eq!(bodies.len(), 2, "two upload attempts are logged");
+    assert_eq!(
+        bodies[1], before,
+        "the retry ships the stored ciphertext, not a re-encryption"
+    );
+    assert_eq!(
+        std::fs::read(&stored).expect("file after retry"),
+        before,
+        "the stored object is untouched"
+    );
+    // Supplementary signal only: the byte comparison above is the primary
+    // assertion, so a coarse-timestamp filesystem cannot make this flaky.
+    assert_eq!(
+        std::fs::metadata(&stored)
+            .expect("meta")
+            .modified()
+            .expect("mtime"),
+        modified_before,
+        "the retry does not rewrite the file"
+    );
+}
+
+fn seed_legacy_media(
+    db: &super::db::MessageDb,
+    upload_id: &str,
+    media_id: &str,
+    ciphertext: Option<Vec<u8>>,
+) {
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO media_objects \
+             (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+              plaintext_size, key_sealed, key_nonce, header, ciphertext, ciphertext_size, \
+              chunk_bytes, chunks, direction, created_at) \
+             VALUES (?1, ?2, '', 'peer', 'att-1', 'media', 'image', 'image/jpeg', 5, \
+              X'00', X'00', X'00', ?3, 2, 1, 1, 1, 1)",
+            rusqlite::params![upload_id, media_id, ciphertext],
+        )?;
+        Ok(())
+    })
+    .expect("seed legacy row");
+}
+
+#[tokio::test]
+async fn legacy_media_blobs_are_purged_once_and_metadata_is_kept() {
+    let dir = TestDir::new("media-purge");
+    let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
+    seed_legacy_media(&db, "legacy-blob", "legacy-blob", Some(vec![1, 2, 3]));
+    seed_legacy_media(&db, "legacy-meta", "legacy-meta", None);
+
+    assert_eq!(db.purge_legacy_media(1234).expect("purge"), 0);
+
+    db.with_connection(|connection| {
+        let left: i64 = connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE ciphertext IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(left, 0, "content rows are gone");
+        let metadata: i64 = connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE media_id = 'legacy-meta'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(metadata, 1, "metadata-only rows keep their history");
+        let marker: i64 = connection.query_row(
+            "SELECT count(*) FROM sync_state WHERE scope = ?1",
+            [super::db::MEDIA_FILES_SCOPE],
+            |row| row.get(0),
+        )?;
+        assert_eq!(marker, 1, "the one-time marker is recorded");
+        Ok(())
+    })
+    .expect("checks");
+
+    // A second open/sweep is a no-op.
+    assert_eq!(db.purge_legacy_media(9999).expect("again"), 0);
+}
+
+#[tokio::test]
+async fn legacy_media_purge_skips_a_row_that_cannot_be_deleted() {
+    let dir = TestDir::new("media-purge-skip");
+    let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
+    seed_legacy_media(&db, "legacy-blocked", "legacy-blocked", Some(vec![1]));
+    seed_legacy_media(&db, "legacy-free", "legacy-free", Some(vec![2]));
+    db.with_connection(|connection| {
+        connection.execute_batch(
+            "CREATE TRIGGER block_legacy BEFORE DELETE ON media_objects \
+             WHEN old.upload_id = 'legacy-blocked' \
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )?;
+        Ok(())
+    })
+    .expect("trigger");
+
+    let skipped = db.purge_legacy_media(5).expect("purge");
+    assert_eq!(skipped, 1, "the stubborn row is counted, never fatal");
+    db.with_connection(|connection| {
+        let blocked: i64 = connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-blocked'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(blocked, 1, "the blocked row stays for the next attempt");
+        let freed: i64 = connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-free'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(freed, 0, "other rows still go");
+        Ok(())
+    })
+    .expect("checks");
+}
+
+#[tokio::test]
+async fn legacy_media_purge_resumes_after_a_lock() {
+    let dir = TestDir::new("media-purge-resume");
+    let path = dir.path().join("messages.db");
+    {
+        let db = super::db::MessageDb::open(&path).expect("db");
+        seed_legacy_media(&db, "legacy-a", "legacy-a", Some(vec![1]));
+        seed_legacy_media(&db, "legacy-b", "legacy-b", Some(vec![2]));
+        db.close();
+        assert!(matches!(
+            db.purge_legacy_media(1),
+            Err(super::db::DbError::Closed)
+        ));
+    }
+
+    let db = super::db::MessageDb::open(&path).expect("reopen");
+    assert_eq!(db.purge_legacy_media(2).expect("resumed purge"), 0);
+    db.with_connection(|connection| {
+        let left: i64 = connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE ciphertext IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(left, 0, "the reopened sweep finishes the job");
+        let marker: i64 = connection.query_row(
+            "SELECT count(*) FROM sync_state WHERE scope = ?1",
+            [super::db::MEDIA_FILES_SCOPE],
+            |row| row.get(0),
+        )?;
+        assert_eq!(marker, 1, "the marker is written after completion");
+        Ok(())
+    })
+    .expect("checks");
+}
+
+#[tokio::test]
+async fn inbound_media_id_must_be_path_safe() {
+    let harness = harness("media-bad-id", false);
+    let (bytes, _) = inbound_media_object_for(&harness, "bad/id", 0x78);
+    let payload = harness
+        .service
+        .apply_inbound_classified(&bytes, 21)
+        .expect("terminal frame is handled")
+        .expect("placeholder inserted");
+    assert_eq!(payload.server_seq, 21);
+    let id_text = http::base64url_encode(&[0x78; 16]);
+    assert_eq!(
+        placeholder_of(&harness, &id_text).as_deref(),
+        Some("invalid_media"),
+        "an id that cannot become a file name fails closed"
+    );
+    let media_rows: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("count");
+    assert_eq!(media_rows, 0, "no media row is written for a bad id");
+}
+
 fn downloaded_handle(response: &keel_contracts::media::MediaDownloadResponse) -> &str {
     let keel_contracts::media::MediaPayload::Handle { handle } = &response.payload else {
         panic!("expected a handle");
     };
     handle
 }
-
 fn media_download_for(task_id: &str, media_id: &str) -> MediaDownloadRequest {
     MediaDownloadRequest {
         task_id: task_id.into(),
@@ -3254,13 +3564,13 @@ fn media_download_for(task_id: &str, media_id: &str) -> MediaDownloadRequest {
     }
 }
 
-fn media_row(harness: &Harness, media_id: &str) -> (Option<Vec<u8>>, Option<i64>) {
+fn media_row(harness: &Harness, media_id: &str) -> (Option<String>, Option<i64>) {
     harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext, acked_at FROM media_objects WHERE media_id = ?1",
+                "SELECT ciphertext_path, acked_at FROM media_objects WHERE media_id = ?1",
                 [media_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?)
@@ -3348,17 +3658,23 @@ async fn logout_keeps_media_rows_and_only_clears_session() {
         "decrypted views are regenerable and go with the session"
     );
 
-    let (row_acked_ciphertext, row_acked_at) = media_row(&harness, "media-acked");
-    assert!(row_acked_ciphertext.is_some(), "acked ciphertext stays");
-    assert!(row_acked_at.is_some(), "the ack marker stays");
-    let (row_saved_ciphertext, row_saved_acked) = media_row(&harness, "media-saved");
-    assert!(row_saved_ciphertext.is_some(), "unacked ciphertext stays");
-    assert!(row_saved_acked.is_none());
-    let (row_meta_ciphertext, row_meta_acked) = media_row(&harness, "media-meta");
+    let (row_acked_path, row_acked_at) = media_row(&harness, "media-acked");
+    let row_acked_path = row_acked_path.expect("acked ciphertext stays");
     assert!(
-        row_meta_ciphertext.is_none(),
-        "never-downloaded metadata stays"
+        harness
+            ._dir
+            .path()
+            .join("media-objects")
+            .join(&row_acked_path)
+            .is_file(),
+        "the acked ciphertext file stays"
     );
+    assert!(row_acked_at.is_some(), "the ack marker stays");
+    let (row_saved_path, row_saved_acked) = media_row(&harness, "media-saved");
+    assert!(row_saved_path.is_some(), "unacked ciphertext stays");
+    assert!(row_saved_acked.is_none());
+    let (row_meta_path, row_meta_acked) = media_row(&harness, "media-meta");
+    assert!(row_meta_path.is_none(), "never-downloaded metadata stays");
     assert!(row_meta_acked.is_none());
     assert_eq!(
         stored_counts(&harness),
@@ -3480,12 +3796,12 @@ async fn truncated_ciphertext_is_not_persisted_and_can_be_retried() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Internal);
-    let persisted: Option<Vec<u8>> = harness
+    let persisted: Option<String> = harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                "SELECT ciphertext_path FROM media_objects WHERE media_id = 'media-in'",
                 [],
                 |row| row.get(0),
             )?)
@@ -3499,12 +3815,12 @@ async fn truncated_ciphertext_is_not_persisted_and_can_be_retried() {
         .media_download(inbound_download_request("task-t2"))
         .await
         .expect("retry");
-    let persisted: Option<Vec<u8>> = harness
+    let persisted: Option<String> = harness
         .service
         .db()
         .with_connection(|connection| {
             Ok(connection.query_row(
-                "SELECT ciphertext FROM media_objects WHERE media_id = 'media-in'",
+                "SELECT ciphertext_path FROM media_objects WHERE media_id = 'media-in'",
                 [],
                 |row| row.get(0),
             )?)

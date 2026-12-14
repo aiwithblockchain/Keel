@@ -30,6 +30,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod media;
+pub mod media_files;
 pub mod messages;
 pub mod probe;
 pub mod report;
@@ -70,6 +71,17 @@ pub(crate) fn auth_failed() -> CommandError {
     CommandError::new(ErrorCode::AuthFailed)
 }
 
+/// Starts the one-time v6 legacy-media sweep on a background thread. It is
+/// best-effort by design: the `sync_state` marker makes it idempotent, and a
+/// lock or restart simply resumes at the next construction.
+fn start_legacy_media_purge(db: Arc<MessageDb>, now_ms: u64) {
+    let _ = std::thread::Builder::new()
+        .name("keel-media-purge".to_owned())
+        .spawn(move || {
+            let _ = db.purge_legacy_media(now_ms);
+        });
+}
+
 /// Wires the messaging layer to the vault session.
 pub struct MessagingService {
     vault: Arc<VaultSession>,
@@ -87,6 +99,8 @@ pub struct MessagingService {
     /// Core-owned directory for decrypted media temp files; wiped on lock and
     /// on service construction.
     media_temp_dir: PathBuf,
+    /// Protected ciphertext store beside the database (problem 8, stage 2).
+    media_files: media_files::MediaFiles,
     /// Per-task cancellation flags for `media_cancel`.
     media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Latest temp file per mediaId, replaced on a fresh download.
@@ -158,6 +172,10 @@ impl MessagingService {
             .join("media-tmp")
             .join("kernel");
         media::prepare_temp_dir(&media_temp_dir);
+        // The ciphertext store sits next to the database, outside the
+        // regenerable `media-tmp` caches; it lives and dies with the DB.
+        let media_files = media_files::MediaFiles::new(db.path());
+        media_files.ensure()?;
         let session = Arc::new(Mutex::new(SessionState::default()));
 
         let hook_db = Arc::clone(&db);
@@ -183,6 +201,10 @@ impl MessagingService {
         // not keep the message database open.
         if vault.chat_address().is_err() {
             db.close();
+        } else {
+            // The v6 upgrade discards legacy BLOB media; sweep it off the
+            // command path so unlock never waits on the table scan.
+            start_legacy_media_purge(Arc::clone(&db), clock.now_ms());
         }
 
         let network = vault.network_gate();
@@ -199,6 +221,7 @@ impl MessagingService {
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
             media_temp_dir,
+            media_files,
             media_tasks: Mutex::new(HashMap::new()),
             media_handles: Mutex::new(HashMap::new()),
         })

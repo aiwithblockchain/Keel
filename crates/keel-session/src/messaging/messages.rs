@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage};
 use super::events::MessagingEvent;
 use super::http;
+use super::media_files::valid_object_id;
 use super::rows;
 use super::transport::HttpMethod;
 use super::{MessagingService, internal_error};
@@ -82,8 +83,7 @@ fn valid_media_inner(outer_kind: u8, media: &keel_core::envelope::MediaInner) ->
         if attachment.variant > 1
             || attachment.attachment_id.is_empty()
             || attachment.attachment_id.len() > 128
-            || attachment.media_id.is_empty()
-            || attachment.media_id.len() > 128
+            || !valid_object_id(&attachment.media_id)
             || attachment.mime.is_empty()
             || attachment.chunk_bytes == 0
             || attachment.chunks == 0

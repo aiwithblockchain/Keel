@@ -1,0 +1,373 @@
+//! Protected on-disk storage for media ciphertext (problem 8, stage 2).
+//!
+//! The message database is a single `Mutex<Connection>`; storing whole media
+//! objects as BLOBs under that lock stalled every other command while a
+//! picture uploaded. Ciphertext now lives in files beside the database and the
+//! row keeps a relative path. A file holds exactly the per-object AEAD
+//! ciphertext (its key stays LSK-sealed in the row), so every read still goes
+//! through the same length, SHA-256 and AEAD checks.
+//!
+//! Layout, relative to the database's parent directory (the same derivation as
+//! the kernel's `media-tmp`):
+//!
+//! - `sent/<upload_id>.ct` — outbound objects kept for retry
+//! - `recv/<media_id>.ct` — inbound objects kept for offline history
+//! - `tmp/` — in-progress writes (`.part`), same filesystem so rename is atomic
+//!
+//! The directory stays outside `media-tmp/`: those files are regenerable view
+//! caches that the shell and cache clear own, while these are user data with
+//! the same lifetime as the database.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use keel_contracts::error::{CommandError, ErrorCode};
+
+pub(crate) const SENT_DIR: &str = "sent";
+pub(crate) const RECV_DIR: &str = "recv";
+const TMP_DIR: &str = "tmp";
+const SUFFIX: &str = ".ct";
+const ROOT_DIR: &str = "media-objects";
+pub(crate) const MAX_OBJECT_ID_BYTES: usize = 128;
+
+fn internal_error() -> CommandError {
+    CommandError::new(ErrorCode::Internal)
+}
+
+/// Whether `value` may become a file name. Both inbound (peer-controlled until
+/// the server issues it) and outbound ids must pass before touching a path.
+pub(crate) fn valid_object_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_OBJECT_ID_BYTES
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+}
+
+pub(crate) fn sent_rel(upload_id: &str) -> String {
+    format!("{SENT_DIR}/{upload_id}{SUFFIX}")
+}
+
+pub(crate) fn recv_rel(media_id: &str) -> String {
+    format!("{RECV_DIR}/{media_id}{SUFFIX}")
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MediaFiles {
+    root: PathBuf,
+}
+
+impl MediaFiles {
+    /// Derives the store from the message database path so every target uses
+    /// the same layout (iOS keeps the database inside `secure/`, Android at the
+    /// data root; both get the store next to it).
+    pub(crate) fn new(db_path: &Path) -> Self {
+        let base = db_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Self {
+            root: base.join(ROOT_DIR),
+        }
+    }
+
+    pub(crate) fn ensure(&self) -> Result<(), CommandError> {
+        for dir in [
+            self.root.clone(),
+            self.root.join(SENT_DIR),
+            self.root.join(RECV_DIR),
+            self.root.join(TMP_DIR),
+        ] {
+            fs::create_dir_all(&dir).map_err(|_| internal_error())?;
+            if !real_directory(&dir) {
+                return Err(internal_error());
+            }
+            set_private_dir(&dir);
+        }
+        Ok(())
+    }
+
+    /// Atomically writes `bytes` to `relative`: a private temp file, fsync,
+    /// rename into place, then a best-effort directory fsync. Any failure
+    /// removes the temp file and fails closed; the database row is written by
+    /// the caller only after this returned.
+    pub(crate) fn store(&self, relative: &str, bytes: &[u8]) -> Result<(), CommandError> {
+        let target = self.resolve(relative)?;
+        let parent = target.parent().ok_or_else(internal_error)?;
+        fs::create_dir_all(parent).map_err(|_| internal_error())?;
+        let mut name = [0u8; 12];
+        getrandom::fill(&mut name).map_err(|_| internal_error())?;
+        let part = self.root.join(TMP_DIR).join(format!("{}.part", hex(&name)));
+        let result = (|| -> Result<(), CommandError> {
+            let mut file = create_private(&part)?;
+            file.write_all(bytes).map_err(|_| internal_error())?;
+            file.sync_all().map_err(|_| internal_error())?;
+            drop(file);
+            if fs::rename(&part, &target).is_err() {
+                // Platforms whose rename does not replace an existing target
+                // (Windows) get one explicit retry.
+                let _ = fs::remove_file(&target);
+                fs::rename(&part, &target).map_err(|_| internal_error())?;
+            }
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        result
+    }
+
+    pub(crate) fn load(&self, relative: &str) -> Result<Vec<u8>, CommandError> {
+        let path = self.resolve(relative)?;
+        if !regular_file(&path) {
+            return Err(internal_error());
+        }
+        fs::read(path).map_err(|_| internal_error())
+    }
+
+    /// Loads only when the file is present; a row whose file vanished reads as
+    /// "no local copy" so inbound objects can fall back to the server.
+    pub(crate) fn load_if_present(&self, relative: &str) -> Result<Option<Vec<u8>>, CommandError> {
+        if self.exists(relative) {
+            self.load(relative).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn exists(&self, relative: &str) -> bool {
+        self.resolve(relative)
+            .map(|path| regular_file(&path))
+            .unwrap_or(false)
+    }
+
+    /// Best-effort removal; a vanished file is success.
+    pub(crate) fn remove(&self, relative: &str) {
+        if let Ok(path) = self.resolve(relative) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Rejects anything outside `sent/` or `recv/` with a well-formed name, so
+    /// a corrupted or hostile row cannot escape the store through `..`, an
+    /// absolute path or extra segments.
+    fn resolve(&self, relative: &str) -> Result<PathBuf, CommandError> {
+        let (dir, name) = relative.split_once('/').ok_or_else(internal_error)?;
+        if dir != SENT_DIR && dir != RECV_DIR {
+            return Err(internal_error());
+        }
+        let id = name.strip_suffix(SUFFIX).ok_or_else(internal_error)?;
+        if !valid_object_id(id) {
+            return Err(internal_error());
+        }
+        Ok(self.root.join(dir).join(name))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// A stored object must be a regular file. `rename` replaces a symlink rather
+/// than following it, but a planted link could redirect a read outside the
+/// store, so both lookup paths refuse one.
+fn regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false)
+}
+
+/// The store's own directories must not be symlinks: `create_dir_all` follows
+/// one, so a planted link would redirect every read and write outside the
+/// protected location. Checked on every `ensure()`.
+fn real_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> Result<File, CommandError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| internal_error())
+}
+
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> Result<File, CommandError> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| internal_error())
+}
+
+#[cfg(unix)]
+fn set_private_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn set_private_dir(_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("keel-media-files-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("temp dir");
+            Self(path)
+        }
+
+        fn db_path(&self) -> PathBuf {
+            self.0.join("messages.db")
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store(dir: &TestDir) -> MediaFiles {
+        let files = MediaFiles::new(&dir.db_path());
+        files.ensure().expect("ensure");
+        files
+    }
+
+    #[test]
+    fn store_and_load_round_trip() {
+        let dir = TestDir::new("round-trip");
+        let files = store(&dir);
+        let rel = sent_rel("upload-1");
+        files.store(&rel, &[1, 2, 3]).expect("store");
+        assert!(files.exists(&rel));
+        assert_eq!(files.load(&rel).expect("load"), vec![1, 2, 3]);
+        files.remove(&rel);
+        assert!(!files.exists(&rel));
+    }
+
+    #[test]
+    fn a_missing_file_is_no_copy_not_an_error() {
+        let dir = TestDir::new("missing");
+        let files = store(&dir);
+        assert_eq!(
+            files
+                .load_if_present(&recv_rel("media-1"))
+                .expect("missing"),
+            None
+        );
+        assert!(files.load(&recv_rel("media-1")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_object_is_never_followed() {
+        let dir = TestDir::new("symlink");
+        let files = store(&dir);
+        let outside = dir.0.join("outside.txt");
+        fs::write(&outside, b"secret").expect("outside file");
+        let link = files.root.join(RECV_DIR).join("media-1.ct");
+        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+        let relative = recv_rel("media-1");
+        assert!(!files.exists(&relative));
+        assert!(files.load(&relative).is_err());
+        assert_eq!(files.load_if_present(&relative).expect("present"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_rejects_a_symlinked_store_directory() {
+        let dir = TestDir::new("dir-symlink");
+        let files = MediaFiles::new(&dir.db_path());
+        let outside = dir.0.join("outside-dir");
+        fs::create_dir_all(&outside).expect("outside dir");
+        fs::create_dir_all(&files.root).expect("root");
+        std::os::unix::fs::symlink(&outside, files.root.join(RECV_DIR)).expect("symlink");
+        assert!(files.ensure().is_err());
+    }
+
+    #[test]
+    fn paths_cannot_escape_the_store() {
+        let dir = TestDir::new("escape");
+        let files = store(&dir);
+        for relative in [
+            "",
+            "sent/",
+            "sent/../recv/x.ct",
+            "../x.ct",
+            "/etc/passwd",
+            "sent/sub/x.ct",
+            "sent/x",
+            "sent/x.ct.ct",
+            "sent//x.ct",
+            "other/x.ct",
+            "sent/x y.ct",
+            "sent/x.ct/extra",
+        ] {
+            assert!(
+                files.load(relative).is_err(),
+                "{relative:?} must be rejected"
+            );
+            assert!(!files.exists(relative));
+        }
+        assert!(files.store("sent/../recv/x.ct", &[1]).is_err());
+    }
+
+    #[test]
+    fn object_ids_are_charset_limited() {
+        let longest = "x".repeat(MAX_OBJECT_ID_BYTES);
+        let too_long = "x".repeat(MAX_OBJECT_ID_BYTES + 1);
+        for valid in ["a", "upload-1", "A_b-9", longest.as_str()] {
+            assert!(valid_object_id(valid), "{valid:?}");
+        }
+        for invalid in ["", "a/b", "a b", "a.ct", "é", too_long.as_str()] {
+            assert!(!valid_object_id(invalid), "{invalid:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_and_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("permissions");
+        let files = store(&dir);
+        let rel = recv_rel("media-1");
+        files.store(&rel, &[9]).expect("store");
+        let root = files.root.clone();
+        let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join(RECV_DIR)), 0o700);
+        assert_eq!(mode(&root.join(RECV_DIR).join("media-1.ct")), 0o600);
+    }
+
+    #[test]
+    fn overwrite_replaces_the_object() {
+        let dir = TestDir::new("overwrite");
+        let files = store(&dir);
+        let rel = sent_rel("upload-1");
+        files.store(&rel, &[1, 2]).expect("first");
+        files.store(&rel, &[3]).expect("second");
+        assert_eq!(files.load(&rel).expect("load"), vec![3]);
+    }
+}

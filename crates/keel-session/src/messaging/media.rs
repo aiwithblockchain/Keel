@@ -26,8 +26,10 @@ use keel_core::media_stream;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use super::db::MessageDb;
 use super::events::MessagingEvent;
 use super::http;
+use super::media_files::{MediaFiles, recv_rel, sent_rel, valid_object_id};
 use super::rows;
 use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, internal_error};
@@ -62,9 +64,9 @@ struct AckAccepted {
 }
 
 const MEDIA_COLUMNS: &str = "upload_id, media_id, message_id, peer, attachment_id, variant, kind, \
-     mime, plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, ciphertext, \
-     ciphertext_sha256, ciphertext_size, plaintext_sha256, chunk_bytes, chunks, direction, \
-     accepted_at, expires_at, acked_at, created_at";
+     mime, plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, \
+     ciphertext_path, ciphertext_sha256, ciphertext_size, plaintext_sha256, chunk_bytes, chunks, \
+     direction, accepted_at, expires_at, acked_at, created_at";
 
 pub(crate) struct StoredMedia {
     #[allow(dead_code)]
@@ -84,7 +86,9 @@ pub(crate) struct StoredMedia {
     pub key_sealed: Vec<u8>,
     pub key_nonce: Vec<u8>,
     pub header: Vec<u8>,
-    pub ciphertext: Option<Vec<u8>>,
+    /// Relative path in the ciphertext store; the bytes themselves are on
+    /// disk, never in the row (v6).
+    pub ciphertext_path: Option<String>,
     pub ciphertext_sha256: Option<String>,
     pub ciphertext_size: u64,
     pub plaintext_sha256: Option<String>,
@@ -98,6 +102,25 @@ pub(crate) struct StoredMedia {
     pub acked_at: Option<u64>,
     #[allow(dead_code)]
     pub created_at: u64,
+}
+
+/// Everything the pending-media row needs, owned so the store can run on a
+/// blocking thread (the upload request itself refuses to outlive the await).
+struct PendingMediaRow {
+    upload_id: String,
+    message_id: String,
+    peer: String,
+    attachment_id: String,
+    variant: &'static str,
+    kind: &'static str,
+    mime: String,
+    plaintext_size: u64,
+    duration_ms: Option<u64>,
+    width: Option<u32>,
+    height: Option<u32>,
+    key_sealed: Vec<u8>,
+    key_nonce: Vec<u8>,
+    now: u64,
 }
 
 impl StoredMedia {
@@ -128,7 +151,7 @@ impl StoredMedia {
             key_sealed: row.get(12)?,
             key_nonce: row.get(13)?,
             header: row.get(14)?,
-            ciphertext: row.get(15)?,
+            ciphertext_path: row.get(15)?,
             ciphertext_sha256: row.get(16)?,
             ciphertext_size: unsigned(17)?,
             plaintext_sha256: row.get(18)?,
@@ -208,6 +231,28 @@ fn validate_id(value: &str) -> Result<(), CommandError> {
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Ids that become file names must be path-safe: `[A-Za-z0-9_-]`, 1–128 bytes.
+fn validate_object_id(value: &str) -> Result<(), CommandError> {
+    if !valid_object_id(value) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Whether some row already points at `relative`. A failed write may only
+/// remove its file when nothing references it; when the database cannot say
+/// (closed), keep the file — an orphan is swept later, a lost copy is not.
+fn media_path_referenced(db: &MessageDb, relative: &str) -> bool {
+    db.with_connection(|connection| {
+        Ok(connection.query_row(
+            "SELECT count(*) FROM media_objects WHERE ciphertext_path = ?1",
+            [relative],
+            |row| row.get::<_, i64>(0),
+        )? > 0)
+    })
+    .unwrap_or(true)
 }
 
 fn media_kind_name(kind: MediaKind) -> &'static str {
@@ -465,7 +510,7 @@ impl MessagingService {
     ) -> Result<MediaUploadResponse, CommandError> {
         let total_started = std::time::Instant::now();
         self.require_network()?;
-        validate_id(&request.upload_id)?;
+        validate_object_id(&request.upload_id)?;
         validate_id(&request.message_id)?;
         validate_id(&request.attachment_id)?;
         validate_kind(request.kind, &request.mime)?;
@@ -521,12 +566,16 @@ impl MessagingService {
         self.emit_upload(request, None, MediaTaskPhase::Running, None, 0, None, None);
         let (ciphertext, ciphertext_sha256) = if let Some(stored) = &existing {
             // Retry must reuse the exact ciphertext; never re-encrypt.
-            let ciphertext = stored.ciphertext.clone().ok_or_else(internal_error)?;
+            let relative = stored.ciphertext_path.clone().ok_or_else(internal_error)?;
+            let files = self.media_files.clone();
+            let bytes = tokio::task::spawn_blocking(move || files.load(&relative))
+                .await
+                .map_err(|_| internal_error())??;
             let sha = stored
                 .ciphertext_sha256
                 .clone()
                 .ok_or_else(internal_error)?;
-            (ciphertext, sha)
+            (bytes, sha)
         } else {
             self.emit_upload(
                 request,
@@ -591,7 +640,32 @@ impl MessagingService {
             );
             let now = self.clock.now_ms();
             let store_started = std::time::Instant::now();
-            self.store_pending_media(request, &peer, &sealed, key_sealed, key_nonce.to_vec(), now)?;
+            let meta = request.extra_meta.unwrap_or_default();
+            let row = PendingMediaRow {
+                upload_id: request.upload_id.clone(),
+                message_id: request.message_id.clone(),
+                peer: peer.clone(),
+                attachment_id: request.attachment_id.clone(),
+                variant: variant_name(request.variant),
+                kind: media_kind_name(request.kind),
+                mime: request.mime.clone(),
+                plaintext_size: request.plaintext_size,
+                duration_ms: meta.duration_ms,
+                width: meta.width,
+                height: meta.height,
+                key_sealed,
+                key_nonce: key_nonce.to_vec(),
+                now,
+            };
+            // The file write and the (now tiny) metadata transaction are both
+            // blocking; run them together off the async workers.
+            let db = Arc::clone(&self.db);
+            let files = self.media_files.clone();
+            let sealed = tokio::task::spawn_blocking(move || {
+                Self::store_pending_media_blocking(&db, &files, &row, &sealed).map(|()| sealed)
+            })
+            .await
+            .map_err(|_| internal_error())??;
             profile_stage(
                 "upload",
                 "db_store",
@@ -711,38 +785,34 @@ impl MessagingService {
         }
     }
 
-    fn store_pending_media(
-        &self,
-        request: &MediaUploadRequest,
-        peer: &str,
+    fn store_pending_media_blocking(
+        db: &MessageDb,
+        files: &MediaFiles,
+        row: &PendingMediaRow,
         sealed: &media_stream::SealedMedia,
-        key_sealed: Vec<u8>,
-        key_nonce: Vec<u8>,
-        now: u64,
     ) -> Result<(), CommandError> {
-        let meta = request.extra_meta.unwrap_or_default();
-        self.db
+        let relative = sent_rel(&row.upload_id);
+        files.store(&relative, &sealed.ciphertext[..])?;
+        let stored = db
             .with_connection(|connection| {
                 let transaction = connection.transaction()?;
+                // The replaced rows' objects stay on disk as unreferenced
+                // orphans; the stage-4 sweep reclaims them by mtime (design §3).
                 transaction.execute(
                     "DELETE FROM media_objects WHERE peer = ?1 AND attachment_id = ?2 \
                      AND variant = ?3 AND upload_id <> ?4 AND media_id IS NULL",
-                    rusqlite::params![
-                        peer,
-                        request.attachment_id,
-                        variant_name(request.variant),
-                        request.upload_id
-                    ],
+                    rusqlite::params![&row.peer, &row.attachment_id, row.variant, &row.upload_id],
                 )?;
                 transaction.execute(
                     "INSERT INTO media_objects \
                      (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
                       plaintext_size, duration_ms, width, height, key_sealed, key_nonce, header, \
-                      ciphertext, ciphertext_sha256, ciphertext_size, plaintext_sha256, \
+                      ciphertext_path, ciphertext_sha256, ciphertext_size, plaintext_sha256, \
                       chunk_bytes, chunks, direction, accepted_at, expires_at, created_at) \
                      VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
                       ?15, ?16, ?17, ?18, ?19, ?20, 2, NULL, NULL, ?21) \
-                     ON CONFLICT(upload_id) DO UPDATE SET ciphertext = excluded.ciphertext, \
+                     ON CONFLICT(upload_id) DO UPDATE SET \
+                      ciphertext_path = excluded.ciphertext_path, ciphertext = NULL, \
                       ciphertext_sha256 = excluded.ciphertext_sha256, \
                       ciphertext_size = excluded.ciphertext_size, \
                       plaintext_sha256 = excluded.plaintext_sha256, \
@@ -750,34 +820,43 @@ impl MessagingService {
                       header = excluded.header, chunk_bytes = excluded.chunk_bytes, \
                       chunks = excluded.chunks",
                     rusqlite::params![
-                        request.upload_id,
-                        request.message_id,
-                        peer,
-                        request.attachment_id,
-                        variant_name(request.variant),
-                        media_kind_name(request.kind),
-                        request.mime,
-                        i64::try_from(request.plaintext_size).unwrap_or(i64::MAX),
-                        meta.duration_ms
+                        &row.upload_id,
+                        &row.message_id,
+                        &row.peer,
+                        &row.attachment_id,
+                        row.variant,
+                        row.kind,
+                        &row.mime,
+                        i64::try_from(row.plaintext_size).unwrap_or(i64::MAX),
+                        row.duration_ms
                             .map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
-                        meta.width.map(i64::from),
-                        meta.height.map(i64::from),
-                        key_sealed,
-                        key_nonce,
-                        sealed.header.to_vec(),
-                        sealed.ciphertext.to_vec(),
+                        row.width.map(i64::from),
+                        row.height.map(i64::from),
+                        &row.key_sealed,
+                        &row.key_nonce,
+                        &sealed.header[..],
+                        &relative,
                         hex_lower(&sealed.ciphertext_sha256),
                         i64::try_from(sealed.ciphertext.len()).unwrap_or(i64::MAX),
                         hex_lower(&sealed.plaintext_sha256),
                         i64::from(sealed.chunk_bytes),
                         i64::from(sealed.chunks),
-                        i64::try_from(now).unwrap_or(i64::MAX),
+                        i64::try_from(row.now).unwrap_or(i64::MAX),
                     ],
                 )?;
                 transaction.commit()?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(CommandError::from);
+        if let Err(error) = stored {
+            // The row never landed; drop the object unless a concurrent
+            // writer already pointed its row at this same path.
+            if !media_path_referenced(db, &relative) {
+                files.remove(&relative);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn finish_upload(
@@ -1004,14 +1083,7 @@ impl MessagingService {
         flag: &Arc<AtomicBool>,
     ) -> Result<MediaDownloadResponse, CommandError> {
         let total_started = std::time::Instant::now();
-        validate_id(&request.media_id)?;
-        if !request
-            .media_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(invalid());
-        }
+        validate_object_id(&request.media_id)?;
         self.emit_download(request, MediaTaskPhase::Running, None, 0, None, None);
         let stored = self
             .load_media_by_id(&request.media_id)?
@@ -1024,7 +1096,17 @@ impl MessagingService {
             .and_then(hex_decode)
             .and_then(|bytes| bytes.try_into().ok());
 
-        let (ciphertext, fetched) = if let Some(ciphertext) = stored.ciphertext.clone() {
+        let local = match stored.ciphertext_path.clone() {
+            Some(relative) => {
+                // Up to 10 MiB of file IO: never on the async worker.
+                let files = self.media_files.clone();
+                tokio::task::spawn_blocking(move || files.load_if_present(&relative))
+                    .await
+                    .map_err(|_| internal_error())??
+            }
+            None => None,
+        };
+        let (ciphertext, fetched) = if let Some(ciphertext) = local {
             // Persisted copy: materialize locally. Offline history must not
             // depend on the network or on the server object still existing.
             (ciphertext, false)
@@ -1137,12 +1219,28 @@ impl MessagingService {
         let ciphertext_sha256 = if fetched {
             let sha = hex_lower(&media_stream::ciphertext_sha256(&ciphertext));
             let persist_started = std::time::Instant::now();
-            self.persist_downloaded_ciphertext(&request.media_id, &ciphertext, &sha)?;
+            let persist_size = ciphertext.len() as u64;
+            // The file write and the metadata update are both blocking.
+            let db = Arc::clone(&self.db);
+            let files = self.media_files.clone();
+            let media_id = request.media_id.clone();
+            let persist_sha = sha.clone();
+            tokio::task::spawn_blocking(move || {
+                Self::persist_downloaded_ciphertext_blocking(
+                    &db,
+                    &files,
+                    &media_id,
+                    &ciphertext,
+                    &persist_sha,
+                )
+            })
+            .await
+            .map_err(|_| internal_error())??;
             profile_stage(
                 "download",
                 "db_persist",
                 persist_started.elapsed().as_secs_f64() * 1000.0,
-                Some(ciphertext.len() as u64),
+                Some(persist_size),
             );
             sha
         } else {
@@ -1193,27 +1291,42 @@ impl MessagingService {
     }
 
     /// Stores the fetched ciphertext so history survives lock, restart, and
-    /// the server dropping the acked object. Fails closed on any DB error.
-    fn persist_downloaded_ciphertext(
-        &self,
+    /// the server dropping the acked object. The file lands first; the row is
+    /// updated only after, and a failed update removes the file again.
+    fn persist_downloaded_ciphertext_blocking(
+        db: &MessageDb,
+        files: &MediaFiles,
         media_id: &str,
         ciphertext: &[u8],
         sha: &str,
     ) -> Result<(), CommandError> {
-        let changed = self
-            .db
-            .with_connection(|connection| {
-                Ok(connection.execute(
-                    "UPDATE media_objects SET ciphertext = ?2, ciphertext_sha256 = ?3 \
-                     WHERE media_id = ?1 AND direction = ?4 AND ciphertext IS NULL",
-                    rusqlite::params![media_id, ciphertext, sha, rows::DIRECTION_IN],
-                )?)
-            })
-            .map_err(CommandError::from)?;
-        if changed != 1 {
-            return Err(internal_error());
+        let relative = recv_rel(media_id);
+        files.store(&relative, ciphertext)?;
+        let outcome = db.with_connection(|connection| {
+            Ok(connection.execute(
+                "UPDATE media_objects SET ciphertext_path = ?2, ciphertext_sha256 = ?3, \
+                 ciphertext = NULL \
+                 WHERE media_id = ?1 AND direction = ?4 \
+                 AND (ciphertext_path IS NULL OR ciphertext_path = ?2)",
+                rusqlite::params![media_id, relative, sha, rows::DIRECTION_IN],
+            )?)
+        });
+        match outcome {
+            Ok(1) => Ok(()),
+            Ok(_) => {
+                // Another writer persisted the same object first (identical
+                // bytes at the same path); keep the file it now references.
+                Err(internal_error())
+            }
+            Err(error) => {
+                // The row never referenced the file; do not leave it behind
+                // unless another writer already did.
+                if !media_path_referenced(db, &relative) {
+                    files.remove(&relative);
+                }
+                Err(CommandError::from(error))
+            }
         }
-        Ok(())
     }
 
     fn write_temp_media(
@@ -1255,7 +1368,7 @@ impl MessagingService {
         &self,
         request: MediaAckRequest,
     ) -> Result<MediaAckResponse, CommandError> {
-        validate_id(&request.media_id)?;
+        validate_object_id(&request.media_id)?;
         let media_id = request.media_id;
         let stored = self.load_media_by_id(&media_id)?;
         let Some(stored) = stored else {
@@ -1275,7 +1388,11 @@ impl MessagingService {
                 already_acked: true,
             });
         }
-        if stored.ciphertext.is_none() {
+        let persisted = stored
+            .ciphertext_path
+            .as_deref()
+            .is_some_and(|relative| self.media_files.exists(relative));
+        if !persisted {
             // Ack means "the receiver persisted it". Without a local copy the
             // server would delete the only remaining one.
             return Err(invalid());
