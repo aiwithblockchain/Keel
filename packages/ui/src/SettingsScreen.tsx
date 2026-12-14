@@ -4,17 +4,21 @@ import type {
   AppSettingsTarget,
   CommandError,
   PermissionState,
+  ProfileGetResponse,
   VaultStatus,
 } from "@keel/contracts";
 
 import type { DocContent, Strings } from "./i18n.ts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
+import { AvatarImage } from "./AvatarImage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
+import { shortAddress } from "./chats.ts";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
 import { resetDemoData } from "./demo/demoStore.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { ProfilePage } from "./ProfilePage.tsx";
 import {
   PERMISSION_ROWS,
   permissionRowAction,
@@ -114,8 +118,14 @@ export function SettingsScreen({
   const [logoutError, setLogoutError] = useState("");
   const [lockBusy, setLockBusy] = useState(false);
   const [lockError, setLockError] = useState("");
+  // Own profile: read when the profile page opens, replaced by every save's
+  // response. `null` while the first read is in flight.
+  const [profile, setProfile] = useState<ProfileGetResponse | null>(null);
+  const [profileError, setProfileError] = useState("");
+  const profileReading = useRef(false);
   const storageBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
+  const profileBackRef = useRef<(() => boolean) | null>(null);
   const demoBackRef = useRef<(() => boolean) | null>(null);
   // Restart demo reuses the deletion page (local erase) in demo builds only.
   const [restartOpen, setRestartOpen] = useState(false);
@@ -123,7 +133,7 @@ export function SettingsScreen({
   useEffect(() => {
     restartRef.current = restartOpen;
   }, [restartOpen]);
-  const { loggedIn } = useSessionView();
+  const { loggedIn, address } = useSessionView();
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
     confirmingLogoutRef.current = confirmingLogout;
@@ -148,6 +158,41 @@ export function SettingsScreen({
     } finally {
       setLockBusy(false);
     }
+  }
+
+  // Own profile (§5): read on page open (and on the root, where the account
+  // card shows the nickname and avatar); every save replaces it with the
+  // kernel's response so a derived avatar or a cleared nickname lands here.
+  const loadProfile = useCallback(async () => {
+    if (profileReading.current) {
+      return;
+    }
+    profileReading.current = true;
+    setProfile(null);
+    setProfileError("");
+    try {
+      setProfile(await core.profileGet());
+    } catch {
+      setProfileError(t.profile.loadFailed);
+    } finally {
+      profileReading.current = false;
+    }
+  }, [core, t]);
+
+  useEffect(() => {
+    if (page !== "profile" && page !== "root") {
+      return;
+    }
+    void loadProfile();
+  }, [page, loadProfile]);
+
+  // A cleared nickname is sent as null, never as an empty string (§4 wire).
+  async function saveProfileNickname(nickname: string | null): Promise<void> {
+    setProfile(await core.profileSet({ nickname }));
+  }
+
+  async function saveProfileAvatar(avatarId: number): Promise<void> {
+    setProfile(await core.profileSet({ avatarId }));
   }
 
   // Reading status never prompts; only an explicit row tap does.
@@ -204,6 +249,11 @@ export function SettingsScreen({
           }
           // The account page owns the back press while a dialog is open.
           if (accountBackRef.current?.()) {
+            return true;
+          }
+          // The profile page owns the back press while the avatar picker is
+          // open: the picker closes and the page stays.
+          if (profileBackRef.current?.()) {
             return true;
           }
           // With the logout confirmation open, back closes the dialog instead
@@ -591,6 +641,8 @@ export function SettingsScreen({
         return t.settings.storage.title;
       case "account":
         return t.account.title;
+      case "profile":
+        return t.profile.title;
       case "demo":
         return t.demo.title;
     }
@@ -631,6 +683,13 @@ export function SettingsScreen({
     );
   }
 
+  // Account card name: the loaded profile's nickname, else its short address;
+  // the untouched placeholder until the first profileGet succeeds.
+  const accountName = profile
+    ? profile.nickname?.trim() ||
+      (address ? shortAddress(address) : t.settings.account.you)
+    : t.settings.account.you;
+
   return (
     <div className="page">
       <div className="content settings">
@@ -651,6 +710,12 @@ export function SettingsScreen({
                   // Same as system back: the page may hold the confirm
                   // dialog open (and block leaving while clearing).
                   if (!storageBackRef.current?.()) {
+                    setPage("root");
+                  }
+                } else if (page === "profile") {
+                  // The picker closes first; the page goes up otherwise. Both
+                  // are one level under the account card.
+                  if (!profileBackRef.current?.()) {
                     setPage("root");
                   }
                 } else {
@@ -679,20 +744,25 @@ export function SettingsScreen({
               <button
                 className="settings-account-main"
                 type="button"
-                onClick={() => setPage("account")}
+                onClick={() => setPage("profile")}
               >
                 <span className="settings-avatar" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" focusable="false">
-                    <circle cx="12" cy="8.4" r="3.9" />
-                    <path d="M4.6 20a7.4 7.4 0 0 1 14.8 0z" />
-                  </svg>
+                  {profile ? (
+                    <AvatarImage
+                      id={profile.effectiveAvatarId}
+                      width={48}
+                      height={48}
+                      decoding="async"
+                    />
+                  ) : (
+                    <svg viewBox="0 0 24 24" focusable="false">
+                      <circle cx="12" cy="8.4" r="3.9" />
+                      <path d="M4.6 20a7.4 7.4 0 0 1 14.8 0z" />
+                    </svg>
+                  )}
                 </span>
                 <span className="settings-account-text">
-                  {/* Profiles sync in a later batch: an empty nickname shows
-                      "You / 你" and the default silhouette. */}
-                  <span className="settings-account-name">
-                    {t.settings.account.you}
-                  </span>
+                  <span className="settings-account-name">{accountName}</span>
                   <span className="tier-badge free">
                     {t.settings.account.free}
                   </span>
@@ -837,6 +907,52 @@ export function SettingsScreen({
             onExit={() => setPage("root")}
             onDeleted={onAccountDeleted}
           />
+        ) : null}
+
+        {page === "profile" ? (
+          <>
+            {profileError ? (
+              <div className="chats-error" role="alert">
+                <strong>{profileError}</strong>
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => void loadProfile()}
+                >
+                  {t.retry}
+                </button>
+              </div>
+            ) : profile ? (
+              <ProfilePage
+                t={t}
+                profile={{
+                  nickname: profile.nickname ?? null,
+                  // The kernel's effective id already covers "never picked".
+                  avatarId: profile.effectiveAvatarId,
+                }}
+                address={address}
+                backRef={profileBackRef}
+                onSaveNickname={saveProfileNickname}
+                onSaveAvatar={saveProfileAvatar}
+              />
+            ) : (
+              <p className="hint" role="status">
+                {t.profile.loading}
+              </p>
+            )}
+            {/* The account second-level page (address, delete) stays one tap
+                away from the profile the card now opens. */}
+            <section className="settings-section">
+              <button
+                className="settings-row"
+                type="button"
+                onClick={() => setPage("account")}
+              >
+                <span>{t.account.title}</span>
+                <span className="settings-value">›</span>
+              </button>
+            </section>
+          </>
         ) : null}
 
         {page === "security" ? (

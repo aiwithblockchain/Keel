@@ -14,6 +14,7 @@ import {
   type Message,
   type MessageAttachment,
   type MessageStatus,
+  type PeerProfileGetResponse,
   type Relation,
   type ReportTarget,
 } from "@keel/contracts";
@@ -42,8 +43,10 @@ import {
   mergeOlderMessages,
   messageBodyKind,
   outgoingRequestExpired,
-  shortAddress,
+  peerTitle,
 } from "./chats.ts";
+import { AvatarImage } from "./AvatarImage.tsx";
+import { ContactPage } from "./ContactPage.tsx";
 import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
@@ -228,6 +231,12 @@ export function ChatScreen({
   const [membersOnly, setMembersOnly] = useState(false);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  // Contact page (§5): the peer profile is read on open and refreshed with
+  // new messages; the page itself replaces the chat while it is open.
+  const [contactOpen, setContactOpen] = useState(false);
+  const [peerProfile, setPeerProfile] = useState<PeerProfileGetResponse | null>(
+    null,
+  );
   const [peerBlocked, setPeerBlocked] = useState<boolean | null>(null);
   const [blockConfirm, setBlockConfirm] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
@@ -272,6 +281,7 @@ export function ChatScreen({
   const attachMenuRef = useRef(attachMenu);
   const messageMenuRef = useRef(messageMenu);
   const headerMenuRef = useRef(headerMenu);
+  const contactOpenRef = useRef(contactOpen);
   const reportTargetRef = useRef(reportTarget);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
@@ -337,6 +347,10 @@ export function ChatScreen({
   useEffect(() => {
     headerMenuRef.current = headerMenu;
   }, [headerMenu]);
+
+  useEffect(() => {
+    contactOpenRef.current = contactOpen;
+  }, [contactOpen]);
 
   useEffect(() => {
     blockConfirmRef.current = blockConfirm;
@@ -790,6 +804,24 @@ export function ChatScreen({
     void refreshBlockState();
   }, [refreshBlockState]);
 
+  // The peer's nickname/avatar/note only change with a new message; re-read on
+  // mount, on message-received and on returning to the app (§6: the UI never
+  // infers, it renders the stored values).
+  const refreshPeerProfile = useCallback((): Promise<void> => {
+    return core
+      .peerProfileGet({ peer: address })
+      .then((next) => {
+        if (mounted.current) {
+          setPeerProfile(next);
+        }
+      })
+      .catch(() => undefined);
+  }, [core, address]);
+
+  useEffect(() => {
+    void refreshPeerProfile();
+  }, [refreshPeerProfile]);
+
   useEffect(() => {
     if (!blockToast) {
       return;
@@ -864,6 +896,19 @@ export function ChatScreen({
   function closeHeaderMenu() {
     setHeaderMenu(false);
     headerButtonRef.current?.focus();
+  }
+
+  /** Empty input deletes the local note row; the response is authoritative. */
+  async function saveContactNote(note: string): Promise<void> {
+    const response = await core.contactNoteSet({
+      peer: address,
+      note: note === "" ? null : note,
+    });
+    if (mounted.current) {
+      setPeerProfile((current) =>
+        current ? { ...current, note: response.note } : current,
+      );
+    }
   }
 
   function closeReport() {
@@ -1050,6 +1095,10 @@ export function ChatScreen({
     () =>
       platform.subscribeBackButton(() => {
         // Overlays close first; the chat only leaves after them.
+        if (contactOpenRef.current) {
+          setContactOpen(false);
+          return true;
+        }
         if (reportTargetRef.current) {
           closeReport();
           return true;
@@ -1531,16 +1580,19 @@ export function ChatScreen({
         // Messages that arrived while backgrounded are shown (and marked
         // read) now that the user is back.
         void refreshMessages();
+        void refreshPeerProfile();
       } else {
         appActive.current = false;
       }
     });
-  }, [platform, refreshMessages]);
+  }, [platform, refreshMessages, refreshPeerProfile]);
 
   useEffect(() => {
     const stops = [
       core.subscribeUiEvent("message-received", () => {
         void refreshMessages();
+        // A new message may carry a fresh nickname/avatar snapshot.
+        void refreshPeerProfile();
       }),
       core.subscribeUiEvent("receipt-updated", (payload) => {
         const status: MessageStatus = deliveryStatusToMessageStatus(
@@ -1573,7 +1625,7 @@ export function ChatScreen({
         stop();
       }
     };
-  }, [address, applyMessages, core, refreshMessages]);
+  }, [address, applyMessages, core, refreshMessages, refreshPeerProfile]);
 
   const requestExpired = outgoingRequestExpired(relation, messages);
   const notice = chatNoticeState(relation, requestExpired);
@@ -1643,6 +1695,44 @@ export function ChatScreen({
     }
   }
 
+  // Contact page replaces the chat while open; every hook above still runs.
+  if (contactOpen) {
+    return (
+      <div className="page">
+        <div className="content">
+          <div className="chats-head">
+            <button
+              className="icon-btn"
+              type="button"
+              aria-label={t.back}
+              onClick={() => setContactOpen(false)}
+            >
+              ←
+            </button>
+            <h1>{t.profile.contactTitle}</h1>
+          </div>
+          {peerProfile ? (
+            <ContactPage
+              t={t}
+              contact={{
+                // The read-only name falls back to the uppercase address.
+                nickname: peerTitle(peerProfile.nickname, address),
+                avatarId: peerProfile.effectiveAvatarId,
+                note: peerProfile.note ?? "",
+              }}
+              address={address}
+              onSaveNote={saveContactNote}
+            />
+          ) : (
+            <p className="hint" role="status">
+              {t.profile.loading}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page">
       <div className="chat">
@@ -1655,9 +1745,21 @@ export function ChatScreen({
           >
             ←
           </button>
+          <span className="chat-avatar" aria-hidden="true">
+            <AvatarImage
+              id={peerProfile?.effectiveAvatarId ?? -1}
+              width={32}
+              height={32}
+              decoding="async"
+            />
+          </span>
           <div className="chat-title">
-            <h1>{shortAddress(address)}</h1>
-            <div className="chat-address mono">{displayAddress(address)}</div>
+            <h1>{peerTitle(peerProfile?.nickname, address)}</h1>
+            {/* Without a nickname the title is already the address; showing it
+                again in the subtitle would just repeat the same line. */}
+            {peerProfile?.nickname?.trim() ? (
+              <div className="chat-address mono">{displayAddress(address)}</div>
+            ) : null}
           </div>
           <button
             ref={headerButtonRef}
@@ -2451,6 +2553,20 @@ export function ChatScreen({
               </button>
             </div>
             <div className="report-menu-actions" role="menu">
+              <button
+                className="secondary"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  // Re-read before opening so the page reflects the last
+                  // message's profile snapshot.
+                  void refreshPeerProfile();
+                  setHeaderMenu(false);
+                  setContactOpen(true);
+                }}
+              >
+                {t.chat.viewContact}
+              </button>
               <button
                 className="secondary"
                 type="button"

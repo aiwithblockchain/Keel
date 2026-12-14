@@ -24,14 +24,15 @@ use keel_contracts::media::{
     MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
-    ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
-    DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
-    MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, RelationsSyncRequest, RelationsSyncResponse,
-    RequestAcceptRequest, RequestListResponse,
-    RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
-    SessionStatus, SyncPullRequest, SyncPullResponse,
+    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
+    ContactNoteSetResponse, ConversationListResponse, ConversationMarkReadResponse,
+    ConversationSummary, DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
+    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
+    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
+    PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest,
+    ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse, RequestAcceptRequest,
+    RequestListResponse, RequestRejectRequest, RequestRejectResponse, SessionLoginRequest,
+    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
@@ -1145,6 +1146,49 @@ impl CoreState {
     pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.block_list().await
+    }
+
+    /// This device's own profile; synchronous kernel DB read kept off the
+    /// async runtime like `conversation_list`.
+    pub async fn profile_get(&self) -> Result<ProfileGetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.profile_get())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Partial profile update: an absent key leaves the field alone, an
+    /// explicit `null` clears it.
+    pub async fn profile_set(
+        &self,
+        request: ProfileSetRequest,
+    ) -> Result<ProfileSetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.profile_set(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Stored profile and local note for one peer.
+    pub async fn peer_profile_get(
+        &self,
+        request: PeerProfileGetRequest,
+    ) -> Result<PeerProfileGetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.peer_profile_get(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    /// Sets or clears the local note for one peer.
+    pub async fn contact_note_set(
+        &self,
+        request: ContactNoteSetRequest,
+    ) -> Result<ContactNoteSetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.contact_note_set(request))
+            .await
+            .map_err(|_| error::internal())?
     }
 
     pub async fn relations_sync(

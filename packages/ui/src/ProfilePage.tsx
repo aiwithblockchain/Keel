@@ -21,12 +21,19 @@ export function ProfilePage({
   t,
   profile,
   address,
+  backRef,
   onSaveNickname,
   onSaveAvatar,
 }: {
   t: Strings;
   profile: { nickname: string | null; avatarId: number };
   address: string;
+  /**
+   * System back inside Settings. While the avatar picker is open it closes the
+   * picker (dropping the draft) instead of leaving the profile page; false lets
+   * Settings navigate up.
+   */
+  backRef: { current: (() => boolean) | null };
   /** `null` clears a nickname that was set before; it is never sent as "". */
   onSaveNickname: (nickname: string | null) => void | Promise<void>;
   onSaveAvatar: (id: number) => void | Promise<void>;
@@ -64,6 +71,24 @@ export function ProfilePage({
     const timer = setTimeout(() => setCopyNotice(""), 2400);
     return () => clearTimeout(timer);
   }, [copyNotice]);
+
+  // System back closes the picker first and stays on the profile page. Settings
+  // consumes the key and asks us before navigating up a level.
+  useEffect(() => {
+    backRef.current = () => {
+      if (!pickerOpen) {
+        return false;
+      }
+      setAvatarDraft(null);
+      setAvatarSaveError("");
+      setPickerOpen(false);
+      pickerReturnRef.current?.focus();
+      return true;
+    };
+    return () => {
+      backRef.current = null;
+    };
+  }, [backRef, pickerOpen]);
 
   // Clearing is only offered once a nickname exists; never-set stays disabled.
   const hasNickname = nickname !== null;

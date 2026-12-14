@@ -7,13 +7,15 @@ use keel_contracts::media::{
     MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ConversationListResponse,
-    ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
-    DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
-    MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RelationsSyncRequest,
-    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
-    RequestRejectResponse, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
+    ContactNoteSetResponse, ConversationListResponse, ConversationMarkReadResponse,
+    ConversationSummary, DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
+    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
+    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
+    NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
+    ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
+    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
+    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
@@ -415,6 +417,37 @@ pub async fn block_remove(
 #[tauri::command]
 pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
     state.block_list().await
+}
+
+#[tauri::command]
+pub async fn profile_get(
+    state: State<'_, CoreState>,
+) -> Result<ProfileGetResponse, CommandError> {
+    state.profile_get().await
+}
+
+#[tauri::command]
+pub async fn profile_set(
+    state: State<'_, CoreState>,
+    request: ProfileSetRequest,
+) -> Result<ProfileSetResponse, CommandError> {
+    state.profile_set(request).await
+}
+
+#[tauri::command]
+pub async fn peer_profile_get(
+    state: State<'_, CoreState>,
+    request: PeerProfileGetRequest,
+) -> Result<PeerProfileGetResponse, CommandError> {
+    state.peer_profile_get(request).await
+}
+
+#[tauri::command]
+pub async fn contact_note_set(
+    state: State<'_, CoreState>,
+    request: ContactNoteSetRequest,
+) -> Result<ContactNoteSetResponse, CommandError> {
+    state.contact_note_set(request).await
 }
 
 #[tauri::command]

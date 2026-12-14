@@ -903,6 +903,15 @@ html.keel-keyboard-open .content.new-chat {
   fill: currentColor;
 }
 
+.settings-avatar img,
+.settings-avatar .avatar-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .settings-account-text {
   display: flex;
   align-items: center;
@@ -1526,6 +1535,35 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--ice);
   font-size: 16px;
   font-weight: 650;
+  overflow: hidden;
+}
+
+.avatar img,
+.avatar .avatar-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+/* Peer avatar in the CH-02 header; the fallback stays a neutral tile. */
+.chat-avatar {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--card-2);
+}
+
+.chat-avatar img,
+.chat-avatar .avatar-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .convo-main {

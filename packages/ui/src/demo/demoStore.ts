@@ -6,6 +6,14 @@ import type {
 } from "@keel/contracts";
 
 /**
+ * Mirror of the contract's `AVATAR_POOL_SIZE`. Kept as a literal because a
+ * value import from `@keel/contracts` would stop this module tree-shaking out
+ * of production bundles (see the DCE test). The demo only needs ids that fall
+ * inside the pool, so drift here cannot break rendering.
+ */
+const DEMO_AVATAR_POOL_SIZE = 144;
+
+/**
  * Demo-package data. It lives entirely in the WebView: no kernel library, no
  * network, no messages command. Everything is namespaced under `keel-demo:`
  * so a reset can remove exactly this store and nothing else.
@@ -133,6 +141,15 @@ function without(list: string[], address: string): string[] {
   return list.filter((item) => item !== address);
 }
 
+/** Stable per-peer pick so a block/unblock never shifts other rows' art. */
+function demoAvatarId(address: string): number {
+  let hash = 0;
+  for (let index = 0; index < address.length; index += 1) {
+    hash = (hash * 31 + address.charCodeAt(index)) % DEMO_AVATAR_POOL_SIZE;
+  }
+  return hash;
+}
+
 export function demoConversations(): ConversationSummary[] {
   const state = loadDemoState();
   const blocked = new Set(state.blocked.map((row) => row.address));
@@ -145,6 +162,10 @@ export function demoConversations(): ConversationSummary[] {
       unread: 0,
       lastMessageAt: now - (index + 1) * 60_000,
       relation: "accepted" as const,
+      // No kernel here: a stable address-based pick stands in for the derived
+      // default so the row still renders real artwork.
+      peerAvatarId: demoAvatarId(address),
+      peerAvatarSource: "derived" as const,
     }));
 }
 

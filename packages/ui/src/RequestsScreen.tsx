@@ -348,7 +348,10 @@ export function RequestsScreen({
         {phase === "ready" ? (
           <div className="req-list">
             {sorted.map((request) => {
-              const title = shortAddress(request.peer);
+              // §5: a request that carried a nickname shows it; the full
+              // address stays as the second line either way.
+              const title =
+                request.peerNickname?.trim() || shortAddress(request.peer);
               const folded =
                 !revealed.has(request.id) && isPossibleSpam(request);
               const time = formatConversationTime(

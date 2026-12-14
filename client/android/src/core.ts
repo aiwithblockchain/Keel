@@ -10,6 +10,8 @@ import type {
   CacheClearRequest,
   CacheClearResponse,
   CacheStatsResponse,
+  ContactNoteSetRequest,
+  ContactNoteSetResponse,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
@@ -29,6 +31,11 @@ import type {
   MnemonicPreviewResponse,
   NetworkProbeResponse,
   PasswordRequest,
+  PeerProfileGetRequest,
+  PeerProfileGetResponse,
+  ProfileGetResponse,
+  ProfileSetRequest,
+  ProfileSetResponse,
   PushState,
   ReceiptUpdatedPayload,
   RelationUpdatedPayload,
@@ -152,6 +159,15 @@ export interface AndroidCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  /** Local profile and peer profile; the kernel owns validation. */
+  profileGet(): Promise<ProfileGetResponse>;
+  profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse>;
+  peerProfileGet(
+    request: PeerProfileGetRequest,
+  ): Promise<PeerProfileGetResponse>;
+  contactNoteSet(
+    request: ContactNoteSetRequest,
+  ): Promise<ContactNoteSetResponse>;
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
@@ -417,6 +433,22 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    profileGet() {
+      return invoke<ProfileGetResponse>("profile_get");
+    },
+
+    profileSet(request) {
+      return invoke<ProfileSetResponse>("profile_set", { request });
+    },
+
+    peerProfileGet(request) {
+      return invoke<PeerProfileGetResponse>("peer_profile_get", { request });
+    },
+
+    contactNoteSet(request) {
+      return invoke<ContactNoteSetResponse>("contact_note_set", { request });
     },
 
     relationsSync(cursor) {

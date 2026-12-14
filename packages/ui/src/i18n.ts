@@ -269,6 +269,7 @@ export interface Strings {
     playbackComingSoon: string;
     unknownMessage: string;
     undecodableMessage: string;
+    viewContact: string;
   };
 
   media: {
@@ -397,6 +398,9 @@ export interface Strings {
 
   profile: {
     title: string;
+    contactTitle: string;
+    loading: string;
+    loadFailed: string;
     lede: string;
     avatar: string;
     pickerTitle: string;
@@ -878,6 +882,7 @@ const en: Strings = {
     unknownMessage:
       "This message was sent by a newer version of Keel. Update the app to view it.",
     undecodableMessage: "A message could not be displayed.",
+    viewContact: "View contact",
   },
   media: {
     pick: {
@@ -1008,7 +1013,11 @@ const en: Strings = {
   },
   profile: {
     title: "Profile",
-    lede: "This is what people see when you message them.",
+    contactTitle: "Contact",
+    loading: "Loading profile…",
+    loadFailed: "Couldn’t load your profile.",
+    lede:
+      "Your nickname and avatar travel with your messages; until you send one, the other side sees only your address.",
     avatar: "Avatar",
     pickerTitle: "Choose an avatar",
     emoji: "Emoji",
@@ -1501,6 +1510,7 @@ const zhHans: Strings = {
     playbackComingSoon: "播放即将支持",
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
     undecodableMessage: "有一条消息无法显示。",
+    viewContact: "查看联系人",
   },
   media: {
     pick: {
@@ -1626,7 +1636,10 @@ const zhHans: Strings = {
   },
   profile: {
     title: "个人资料",
-    lede: "你在发消息时向对方展示这些信息。",
+    contactTitle: "联系人",
+    loading: "正在加载资料…",
+    loadFailed: "资料加载失败。",
+    lede: "昵称与头像随消息发送；在你发出消息前，对方只看到你的地址。",
     avatar: "头像",
     pickerTitle: "选择头像",
     emoji: "表情",

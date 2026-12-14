@@ -13,6 +13,8 @@ import type {
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
+  ContactNoteSetRequest,
+  ContactNoteSetResponse,
   CoreInitRequest,
   CoreInitResponse,
   DirectoryLookupRequest,
@@ -29,6 +31,11 @@ import type {
   NetworkEnableResponse,
   NetworkProbeResponse,
   PasswordRequest,
+  PeerProfileGetRequest,
+  PeerProfileGetResponse,
+  ProfileGetResponse,
+  ProfileSetRequest,
+  ProfileSetResponse,
   ReportSubmitRequest,
   ReportSubmitResponse,
   RelationsSyncResponse,
@@ -109,6 +116,11 @@ export interface IosCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  /** Local profile and peer profile (settings → profile, contact page). */
+  profileGet(): Promise<ProfileGetResponse>;
+  profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse>;
+  peerProfileGet(request: PeerProfileGetRequest): Promise<PeerProfileGetResponse>;
+  contactNoteSet(request: ContactNoteSetRequest): Promise<ContactNoteSetResponse>;
   /** Opens a whitelisted http/https/mailto link in the system browser. */
   openExternal(url: string): Promise<void>;
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
@@ -366,6 +378,22 @@ export function createIosCoreClient(): IosCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    profileGet() {
+      return invoke<ProfileGetResponse>("profile_get");
+    },
+
+    profileSet(request) {
+      return invoke<ProfileSetResponse>("profile_set", { request });
+    },
+
+    peerProfileGet(request) {
+      return invoke<PeerProfileGetResponse>("peer_profile_get", { request });
+    },
+
+    contactNoteSet(request) {
+      return invoke<ContactNoteSetResponse>("contact_note_set", { request });
     },
 
     openExternal(url) {

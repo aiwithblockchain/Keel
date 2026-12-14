@@ -32,7 +32,15 @@ function row(
   lastMessageAt?: number,
   extra: Partial<ConversationSummary> = {},
 ): ConversationSummary {
-  return { address, unread: 0, relation: "accepted", lastMessageAt, ...extra };
+  return {
+    address,
+    unread: 0,
+    relation: "accepted",
+    lastMessageAt,
+    peerAvatarId: 0,
+    peerAvatarSource: "derived",
+    ...extra,
+  };
 }
 
 test("unread badges cap at 99+", () => {

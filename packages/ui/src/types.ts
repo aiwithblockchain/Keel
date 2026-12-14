@@ -8,6 +8,8 @@ import type {
   CacheClearRequest,
   CacheClearResponse,
   CacheStatsResponse,
+  ContactNoteSetRequest,
+  ContactNoteSetResponse,
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
@@ -27,6 +29,11 @@ import type {
   MnemonicPreviewResponse,
   NetworkProbeResponse,
   PasswordRequest,
+  PeerProfileGetRequest,
+  PeerProfileGetResponse,
+  ProfileGetResponse,
+  ProfileSetRequest,
+  ProfileSetResponse,
   RequestAcceptRequest,
   RequestListResponse,
   RequestRejectRequest,
@@ -151,6 +158,16 @@ export interface VaultCoreClient extends CoreClient {
 
   /** Address-level report (Apple 1.2); the kernel assembles evidence. */
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
+
+  /**
+   * Local profile and peer profile (settings → profile, contact page). Both
+   * shells implement these; the nickname only travels inside the encrypted
+   * message payload, and contact notes never leave the device.
+   */
+  profileGet(): Promise<ProfileGetResponse>;
+  profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse>;
+  peerProfileGet(request: PeerProfileGetRequest): Promise<PeerProfileGetResponse>;
+  contactNoteSet(request: ContactNoteSetRequest): Promise<ContactNoteSetResponse>;
 
   /**
    * Account deletion (App Store 5.1.1(v)). The kernel wipes local data during

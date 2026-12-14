@@ -14,6 +14,7 @@ export type SettingsPage =
   | "blocked"
   | "storage"
   | "account"
+  | "profile"
   | "demo";
 
 export type SettingsBackAction =
@@ -27,6 +28,8 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
     case "storage":
       return { type: "page", page: "root" };
     case "account":
+      return { type: "page", page: "root" };
+    case "profile":
       return { type: "page", page: "root" };
     case "demo":
       return { type: "page", page: "root" };

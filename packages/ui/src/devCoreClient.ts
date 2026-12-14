@@ -1,4 +1,5 @@
 import {
+  AVATAR_POOL_SIZE,
   CONTRACT_VERSION,
   REPORT_CATEGORIES,
   TERMS_VERSION,
@@ -14,6 +15,8 @@ import {
   type CacheClearResponse,
   type CacheStatsResponse,
   type CommandError,
+  type ContactNoteSetRequest,
+  type ContactNoteSetResponse,
   type ConversationListResponse,
   type ConversationMarkReadResponse,
   type ConversationSummary,
@@ -32,6 +35,11 @@ import {
   type MessageRequest,
   type MnemonicPreviewResponse,
   type PasswordRequest,
+  type PeerProfileGetRequest,
+  type PeerProfileGetResponse,
+  type ProfileGetResponse,
+  type ProfileSetRequest,
+  type ProfileSetResponse,
   type PushState,
   type RequestAcceptRequest,
   type RequestListResponse,
@@ -60,6 +68,8 @@ import {
   type VaultValidateMnemonicResponse,
 } from "@keel/contracts";
 
+import { validateNickname } from "./avatar.ts";
+import { validateNote } from "./note.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type AnyHandler = (payload: unknown) => void;
@@ -89,6 +99,22 @@ const FAKE_ADDRESS = "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
 /** Directory-only dev peer for the CH-03 success path (no fixtures yet). */
 const DEV_NEW_PEER = "kl1qdev0erin9t2v4x6z8b1d3f5h7j9k2m4n6p";
 
+/**
+ * Dev stand-in for the kernel's default-avatar derivation. The real kernel
+ * hashes the canonical address with SHA-256; any stable 0..143 mapping is
+ * enough to exercise the UI, so a small FNV-1a hash keeps this module free of
+ * crypto dependencies.
+ */
+function derivedAvatarId(address: string): number {
+  let hash = 2_166_136_261;
+  const canonical = address.toLowerCase();
+  for (let index = 0; index < canonical.length; index += 1) {
+    hash ^= canonical.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0) % AVATAR_POOL_SIZE;
+}
+
 /** Fake rows so the dev shell can render CH-00 without a core. */
 function devConversations(): ConversationSummary[] {
   const now = Date.now();
@@ -99,6 +125,9 @@ function devConversations(): ConversationSummary[] {
       lastMessageAt: now - 4 * 60_000,
       relation: "accepted",
       lastPreview: "See you at six?",
+      peerNickname: "Alice",
+      peerAvatarId: derivedAvatarId("kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u"),
+      peerAvatarSource: "derived",
     },
     {
       address: "kl1qdev0bob2x8m3n5p7r9s1t3v5w7y9z2a4b6",
@@ -106,6 +135,9 @@ function devConversations(): ConversationSummary[] {
       lastMessageAt: now - 3 * 3600_000,
       relation: "accepted",
       lastPreview: "Sent the address.",
+      peerNickname: "Bob",
+      peerAvatarId: derivedAvatarId("kl1qdev0bob2x8m3n5p7r9s1t3v5w7y9z2a4b6"),
+      peerAvatarSource: "derived",
     },
     {
       address: "kl1qdev0carol3y9n4p6r8s2t5v7w9x2z4a6b8c0d2",
@@ -114,6 +146,8 @@ function devConversations(): ConversationSummary[] {
       relation: "requested",
       lastPreview: "Hi, is this Keel?",
       lastMessageStatus: "expired",
+      peerAvatarId: derivedAvatarId("kl1qdev0carol3y9n4p6r8s2t5v7w9x2z4a6b8c0d2"),
+      peerAvatarSource: "derived",
     },
     {
       address: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
@@ -121,6 +155,8 @@ function devConversations(): ConversationSummary[] {
       lastMessageAt: now - 2 * 3600_000,
       relation: "requested",
       lastPreview: "Hey — is this the right address?",
+      peerAvatarId: derivedAvatarId("kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n"),
+      peerAvatarSource: "derived",
     },
   ];
 }
@@ -237,6 +273,18 @@ export function createDevCoreClient(): DevCoreClient {
   const conversations = devConversations();
   const requests = devRequests();
   const blocked = devBlocked();
+  // Local profile and per-peer notes (§3). Memory only: the dev shell has no
+  // database, and a reload is a fresh install.
+  let profileNickname: string | null = null;
+  let profileAvatarId: number | null = null;
+  const peerNotes = new Map<string, string>();
+  // Nicknames the dev rows pretend arrived with messages.
+  const peerProfiles = new Map<string, string>();
+  for (const row of conversations) {
+    if (row.peerNickname) {
+      peerProfiles.set(row.address.toLowerCase(), row.peerNickname);
+    }
+  }
   let devNextId = 1;
   const devClientIds = new Map<string, string>();
 
@@ -423,6 +471,27 @@ export function createDevCoreClient(): DevCoreClient {
     enabled: false,
     permission: "undetermined",
     tokenAvailable: false,
+  };
+
+  // The effective id is the stored pick, else the derived default (§2).
+  const profileResponse = (): ProfileGetResponse => {
+    const effective = profileAvatarId ?? derivedAvatarId(FAKE_ADDRESS);
+    return {
+      ...(profileNickname !== null ? { nickname: profileNickname } : {}),
+      ...(profileAvatarId !== null ? { avatarId: profileAvatarId } : {}),
+      effectiveAvatarId: effective,
+      avatarSource: profileAvatarId !== null ? "set" : "derived",
+    };
+  };
+
+  // Mirrors rows::peer_key normalization; the dev fixtures also include the
+  // demo: namespace so the sample world can reach this client.
+  const normalizePeer = (raw: string): string => {
+    const peer = raw.trim().toLowerCase();
+    if (!/^kl1[a-z0-9]{10,}$/.test(peer) && !peer.startsWith("demo:")) {
+      throw invalidInput();
+    }
+    return peer;
   };
 
   return {
@@ -752,8 +821,16 @@ export function createDevCoreClient(): DevCoreClient {
         lastMessageAt: row.receivedAt,
         relation: "accepted",
         lastPreview: row.preview ?? undefined,
+        ...(row.peerNickname ? { peerNickname: row.peerNickname } : {}),
+        peerAvatarId: derivedAvatarId(row.peer),
+        peerAvatarSource: "derived",
       };
       conversations.unshift(summary);
+      if (row.peerNickname) {
+        // The request's nickname came with its first message; the contact
+        // page reads the same "stored" profile.
+        peerProfiles.set(row.peer.toLowerCase(), row.peerNickname);
+      }
       const text = row.preview?.trim();
       if (text) {
         messageStore.set(row.peer, [
@@ -891,6 +968,10 @@ export function createDevCoreClient(): DevCoreClient {
       requests.length = 0;
       blocked.length = 0;
       messageStore.clear();
+      peerProfiles.clear();
+      peerNotes.clear();
+      profileNickname = null;
+      profileAvatarId = null;
       return receipt;
     },
 
@@ -939,6 +1020,100 @@ export function createDevCoreClient(): DevCoreClient {
       };
       blocked.push(row);
       return { ...row };
+    },
+
+    // Local profile (§4): absent key leaves the field unchanged, explicit
+    // null clears it, and "" is INVALID_INPUT for a nickname.
+    async profileGet(): Promise<ProfileGetResponse> {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      return profileResponse();
+    },
+
+    async profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse> {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      // Validate every field before writing anything: an invalid avatar must
+      // not leave a nickname half-applied, mirroring the kernel transaction.
+      let nicknameUpdate: string | null | undefined;
+      if (request.nickname !== undefined) {
+        if (request.nickname === null) {
+          nicknameUpdate = null;
+        } else {
+          if (request.nickname === "") {
+            throw invalidInput();
+          }
+          const check = validateNickname(request.nickname);
+          if (!check.ok) {
+            throw invalidInput();
+          }
+          nicknameUpdate = request.nickname.trim();
+        }
+      }
+      let avatarUpdate: number | null | undefined;
+      if (request.avatarId !== undefined) {
+        if (request.avatarId === null) {
+          avatarUpdate = null;
+        } else if (
+          Number.isInteger(request.avatarId) &&
+          request.avatarId >= 0 &&
+          request.avatarId < AVATAR_POOL_SIZE
+        ) {
+          avatarUpdate = request.avatarId;
+        } else {
+          throw invalidInput();
+        }
+      }
+      // Both fields passed validation; commit them together.
+      if (nicknameUpdate !== undefined) {
+        profileNickname = nicknameUpdate;
+      }
+      if (avatarUpdate !== undefined) {
+        profileAvatarId = avatarUpdate;
+      }
+      return profileResponse();
+    },
+
+    // Peer profile reads the nickname that "arrived" with a message plus the
+    // local-only note; the avatar is always the derived default here.
+    async peerProfileGet(
+      request: PeerProfileGetRequest,
+    ): Promise<PeerProfileGetResponse> {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(request.peer);
+      const nickname = peerProfiles.get(peer);
+      const note = peerNotes.get(peer);
+      return {
+        ...(nickname ? { nickname } : {}),
+        effectiveAvatarId: derivedAvatarId(peer),
+        avatarSource: "derived",
+        ...(note ? { note } : {}),
+      };
+    },
+
+    async contactNoteSet(
+      request: ContactNoteSetRequest,
+    ): Promise<ContactNoteSetResponse> {
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(request.peer);
+      const note = request.note ?? null;
+      // Empty and null both delete the row (§3).
+      if (note === null || note.trim() === "") {
+        peerNotes.delete(peer);
+        return { peer };
+      }
+      if (!validateNote(note).ok) {
+        throw invalidInput();
+      }
+      const trimmed = note.trim();
+      peerNotes.set(peer, trimmed);
+      return { peer, note: trimmed, updatedAt: Date.now() };
     },
 
     async messageList(request: MessageListRequest): Promise<MessageListResponse> {
@@ -1019,6 +1194,8 @@ export function createDevCoreClient(): DevCoreClient {
           lastMessageAt: sentAt,
           relation: "requested",
           lastPreview: request.text,
+          peerAvatarId: derivedAvatarId(request.to),
+          peerAvatarSource: "derived",
         });
       }
       if (shouldFail) {

@@ -11,11 +11,12 @@ import {
   displayAddress,
   formatConversationTime,
   isRequestExpired,
-  shortAddress,
+  peerTitle,
   sortConversations,
   totalUnread,
   unreadLabel,
 } from "./chats.ts";
+import { AvatarImage } from "./AvatarImage.tsx";
 import type { Strings } from "./i18n.ts";
 import {
   notifyNetworkFailure,
@@ -655,7 +656,11 @@ export function ChatsScreen({
         {phase === "ready" ? (
           <div className="chats-list">
             {sortConversations(conversations).map((conversation) => {
-              const title = shortAddress(conversation.address);
+              // §5: nickname when the last message carried one, else address.
+              const title = peerTitle(
+                conversation.peerNickname,
+                conversation.address,
+              );
               const time = formatConversationTime(
                 Date.now(),
                 conversation.lastMessageAt,
@@ -693,7 +698,12 @@ export function ChatsScreen({
                   }
                 >
                   <span className="avatar" aria-hidden="true">
-                    {title.slice(0, 1).toUpperCase()}
+                    <AvatarImage
+                      id={conversation.peerAvatarId}
+                      width={42}
+                      height={42}
+                      decoding="async"
+                    />
                   </span>
                   <span className="convo-main">
                     <span className="convo-name">
