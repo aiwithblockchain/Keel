@@ -101,6 +101,10 @@ export function createIosPlatform(): PlatformAdapter {
 
   return {
     kind: "ios",
+    // Build-time demo package flag. Vite's define replaces __KEEL_DEMO__ with
+    // the literal true/false, so a normal bundle carries `demoMode: false` and
+    // any future demo-only branch folds away with it.
+    demoMode: __KEEL_DEMO__,
     async getNotificationPermission() {
       // Same native source as the permission center: WKWebView has no
       // Notification API, so its own state would always read undetermined.

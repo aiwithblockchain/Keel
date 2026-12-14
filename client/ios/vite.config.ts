@@ -5,6 +5,10 @@ import pkg from "./package.json";
 
 const host = process.env.TAURI_DEV_HOST;
 
+// Demo-package switch: build-time only (KEEL_DEMO=1). Unset compiles to the
+// literal false, so a normal bundle can never open demo behaviour.
+const demo = process.env.KEEL_DEMO === "1";
+
 // The iOS shell now talks to the Rust core over Tauri IPC. The in-memory dev
 // core (@keel/ui/dev) must never be bundled again: the entry no longer imports
 // it, and this plugin keeps a regression from reaching a production bundle.
@@ -44,6 +48,8 @@ export default defineConfig({
   plugins: [react(), forbidDevCore()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    // Unset KEEL_DEMO leaves the literal false: no demo branch survives.
+    __KEEL_DEMO__: demo ? "true" : "false",
   },
   server: {
     port: 1420,

@@ -23,6 +23,13 @@ export interface SafeAreaInsets {
 export interface PlatformAdapter {
   readonly kind: PlatformKind;
 
+  /**
+   * Build-time demo-package switch. Set by a shell only when the bundle was
+   * compiled with the demo flag on; absent or undefined means a normal build,
+   * so callers must treat anything but `true` as false.
+   */
+  readonly demoMode?: boolean;
+
   getNotificationPermission(): Promise<NotificationPermission>;
   requestNotificationPermission(): Promise<NotificationPermission>;
 
