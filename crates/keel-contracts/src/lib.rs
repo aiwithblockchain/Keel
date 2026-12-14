@@ -20,6 +20,7 @@ pub mod messaging;
 pub mod push;
 pub mod report;
 pub mod settings;
+pub mod terms;
 pub mod vault;
 pub mod ws;
 
@@ -56,7 +57,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 48);
+        assert_eq!(COMMANDS.len(), 50);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }

@@ -25,6 +25,9 @@ pub const NETWORK_ENABLE: &str = "network_enable";
 pub const SETTINGS_GET: &str = "settings_get";
 pub const SETTINGS_UPDATE: &str = "settings_update";
 
+pub const TERMS_STATUS: &str = "terms_status";
+pub const TERMS_ACCEPT: &str = "terms_accept";
+
 pub const CACHE_STATS_GET: &str = "cache_stats_get";
 pub const CACHE_CLEAR: &str = "cache_clear";
 
@@ -61,7 +64,7 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 48] = [
+pub const COMMANDS: [&str; 50] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -84,6 +87,8 @@ pub const COMMANDS: [&str; 48] = [
     NETWORK_ENABLE,
     SETTINGS_GET,
     SETTINGS_UPDATE,
+    TERMS_STATUS,
+    TERMS_ACCEPT,
     CACHE_STATS_GET,
     CACHE_CLEAR,
     SESSION_STATUS,

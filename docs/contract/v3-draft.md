@@ -385,6 +385,7 @@ interface PlatformAdapter {
 | `request_list` / `request_accept` / `request_reject` | `{}` / `{ peer }` / `{ peer }` | 拒绝即拉黑 |
 | `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{}` | 解除后 24h 冷却 |
 | `directory_lookup` | `{ address }` | 精确匹配，不返回相似地址 |
+| `terms_status` / `terms_accept` | `{}` / `{ version, digest? }` | 条款接受记录（2026-12-14，v4）。安装级独立 `terms.json`；精确版本匹配，版本不符 `INVALID_INPUT`，写失败 `INTERNAL`；`accept` 返回与 `status` 同形；有保险库无记录时内核 grandfather 静默补写；全程不联网 |
 
 WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP 契约](messaging-v1-draft.md) §9–§11；帧类型与关闭码落 `crates/keel-contracts/src/ws.rs` 与 `packages/contracts/src/ws.ts`，事件 6 → 11（见下节），版本仍为 4。
 

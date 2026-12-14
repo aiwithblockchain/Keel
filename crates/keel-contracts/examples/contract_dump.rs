@@ -1,5 +1,5 @@
 use keel_contracts::{
-    CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, report, settings, ws,
+    CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, report, settings, terms, ws,
 };
 use serde_json::json;
 
@@ -10,6 +10,7 @@ fn main() {
         "commands": commands::COMMANDS.as_slice(),
         "events": events::UI_EVENTS,
         "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
+        "termsVersion": terms::TERMS_VERSION,
         "cacheCategories": cache::CACHE_CATEGORIES,
         "cacheCleanupIntervals": settings::CACHE_CLEANUP_INTERVALS,
         "reportCategories": report::REPORT_CATEGORIES,

@@ -26,6 +26,9 @@ export const COMMANDS = {
   settingsGet: "settings_get",
   settingsUpdate: "settings_update",
 
+  termsStatus: "terms_status",
+  termsAccept: "terms_accept",
+
   cacheStatsGet: "cache_stats_get",
   cacheClear: "cache_clear",
 

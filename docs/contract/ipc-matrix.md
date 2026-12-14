@@ -82,10 +82,19 @@
 > `session_login` 无入参：challenge 与签名不跨 IPC。core 在内部依次完成 `POST /v1/auth/challenge`（响应含 `iat`，Unix 秒整数）、本地签名（原样签入 `{act:"login", pk, ch, iat}`）与 `POST /v1/auth/verify`；签名密钥与 challenge 只在 core。
 > `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。UI：请求页接受前渲染 preview 作为首条内容，缺省回退固定「新消息请求」；过滤折叠态不渲染内容；会话列表不渲染任何消息内容或投递状态。
 > `message_list` 返回的每条 `Message` 含可选 `localSeq`（本地会话内单调序号，UI 用它作为下一页 `beforeSeq`）。该字段只在 IPC 侧，服务端 wire 不变。`message_list` 有入站门禁：只有 relation 为 `accepted` 时返回入站消息，其余关系只返回我方 outbound；`relation` 单字段无方向，`requested` 两个方向都按「不返回入站」处理。
-> `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。过期 outbound 保留会话行（`lastMessageStatus` 展示 `expired`）；未读只计 `accepted` 会话，未接受入站不参与 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`。
+> `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话，并排除本地 `blocked` 关系（2026-12-14，Apple 1.2；历史消息仍留本地、仅列表隐藏；解除拉黑=关系重置，纯入向会话需重新被接受）；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。过期 outbound 保留会话行（`lastMessageStatus` 展示 `expired`）；未读只计 `accepted` 会话，未接受入站不参与 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`。
 > 首条请求终态（本地派生，服务端 wire 不变）：`undelivered` 把 `requested` 收敛为 `rejected`，UI 只用通用「消息未送达」、不暴露拒收；失败气泡 Retry 保留——关系仍为 `rejected` 时重试成功恢复 `requested`，关系已 `accepted` 时按普通消息重发；`expired` 保持 `requested`，由 `lastMessageStatus=expired` 表达，聊天页的「请求已过期、可重新发送」由 UI 读取该字段实现。被拒/过期的我方 outbound 副本保留在本地历史、状态不变，关系转为 `accepted` 后照常显示，不自动重发。
 > `ConversationSummary` 含可选 `lastMessageStatus`（该会话最新一条本地消息的状态），供会话行显示 `expired`/`failed`；IPC 侧字段，服务端 wire 与 `CONTRACT_VERSION` 不变。
 > `session_logout` 先清安全存储中的 refresh token；清除失败返回 `INTERNAL`，会话保持登录，UI 提示后可重试。4401/4409 等内部登出不因清除失败额外报错（refresh 401 仍返回 `AUTH_FAILED`）。
+
+### 1.2 条款记录命令（v4，2026-12-14）
+
+| # | 命令 | 请求 | 响应 | 状态 |
+|---|---|---|---|---|
+| 20 | `terms_status` | `{}` | `TermsStatus { currentVersion, acceptedVersion?, acceptedAt?, digest? }` | 已进契约；安装级独立 `terms.json`；缺失/损坏视为未接受（fail-closed）；有保险库无记录时内核 grandfather 静默补写 |
+| 21 | `terms_accept` | `{ version, digest? }` | `TermsStatus` | 已进契约；版本不符 `INVALID_INPUT`、写失败 `INTERNAL`；全程不联网 |
+
+> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 48 → 50（`CONTRACT_VERSION` 仍为 4）。
 
 ## 2. 页面 / 操作 → IPC
 
@@ -95,7 +104,7 @@
 
 | 页面/操作 | 需要的命令 | 现状 | 建议请求/响应 | 备注 |
 |---|---|---|---|---|
-| OB-01 接受条款 | 本地状态（可选 `settings_update` 扩展） | 待确认 | `{ patch: { termsVersion, acceptedAt } }` | 条款接受可只存本地；若服务端需记录，另议 |
+| OB-01 接受条款 | `terms_status` + `terms_accept` | 已进契约（2026-12-14） | `{}` → `TermsStatus`；`{ version, digest? }` → `TermsStatus` | 安装级独立 `terms.json`（非 `settings_update`）；版本不符 `INVALID_INPUT`；有库无记录时内核 grandfather 静默补写；不联网 |
 | OB-03 展示助记词 | `vault_preview_mnemonic` | 已有 | `{}` → `{ words }` | 进入 OB-03 时调用 |
 | OB-03b 导入助记词 | `vault_validate_mnemonic` + `vault_import` | 前者已实现（core + Android）；后者已有 | `{ words }` → `{ reason }`；`{ words, password }` → `{ address }` | 词在 OB-03b 先就地校验（词数/词表/校验和），通过后再进 OB-04；命令在 OB-04 末尾调用；iOS/桌面壳待接 |
 | OB-03 确认助记词 | `vault_commit` | 已有 | `{ password, confirm }` → `{ address }` | 密码在 OB-04 收集，`vault_commit` 在 OB-04 末尾调用 |
@@ -262,7 +271,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 |---|---|---|---|---|
 | `directory_lookup` | `{ address }` | `{ exists: boolean; suites: number[] }` | 缺失 | 精确匹配；不返回相似地址 |
 | `settings_update` 扩展 | `{ patch: { notificationPreview?, sound?, appearance? } }` | `Settings` | 待确认 | 扩展现有命令，不新增命令；不含语言；昵称改走 `account_update`（见 3.9），不放进设置补丁 |
-| 条款接受 | 本地存储或 `settings_update` 扩展 | — | 待确认 | 版本化；是否上报服务端待法务/产品确认 |
+| 条款接受 | `terms_status` / `terms_accept` | `TermsStatus` | 已进契约（2026-12-14） | 独立 `terms.json`、安装级；版本化精确匹配；本轮不上报服务端；grandfather 见 1.2 |
 
 ### 3.9 个人资料（昵称 / 头像）
 
@@ -369,7 +378,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - S0a（2026-12-09）已改 `crates/keel-contracts` 与 `packages/contracts`（消息 MVP 18 命令、`FORBIDDEN`、版本 4）；其余切片仍不改 contracts。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、48 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、50 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 

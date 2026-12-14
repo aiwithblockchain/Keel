@@ -10,6 +10,7 @@ mod cache;
 mod network;
 mod settings;
 mod store;
+mod terms;
 
 pub mod messaging;
 
@@ -97,6 +98,7 @@ pub use messaging::media_files::MEDIA_OBJECTS_DIR;
 pub use network::NetworkGate;
 pub use settings::{CleanupResult, SettingsStore};
 pub use store::{FileStore, StoreError};
+pub use terms::TermsStore;
 
 /// An inbound envelope opened by [`VaultSession::open_envelope`].
 pub struct OpenedEnvelope {
