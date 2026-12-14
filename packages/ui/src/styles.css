@@ -2748,6 +2748,20 @@ html.keel-keyboard-open .composer {
 }
 
 /* Avatar picker sheet. */
+/* Pin the actions row: the grid scrolls inside the sheet, so Done and
+   Shuffle stay visible on short screens instead of hiding below the fold. */
+.avatar-picker {
+  display: flex;
+  flex-direction: column;
+}
+
+.avatar-picker .avatar-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .avatar-tabs {
   display: flex;
   gap: 8px;
@@ -2836,8 +2850,11 @@ html.keel-keyboard-open .composer {
 
 .avatar-picker-actions {
   display: flex;
+  flex: none;
   gap: 8px;
-  margin-top: 14px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .avatar-picker-actions > button {
