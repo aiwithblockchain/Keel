@@ -127,6 +127,17 @@ fn remove_file_best_effort(path: &std::path::Path) -> bool {
     }
 }
 
+/// Removes the kernel ciphertext store (`<data>/media-objects`; the kernel
+/// derives it from the database's parent directory). Missing is success, so
+/// the erase and its startup retry stay idempotent.
+fn remove_media_objects_dir(dir: &std::path::Path) -> bool {
+    match std::fs::remove_dir_all(dir.join("media-objects")) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
 /// Sweeps stale atomic-write temp files matching `<prefix>*.tmp`, only regular
 /// files directly under `dir`: symlinks and directories are never followed or
 /// removed.
@@ -2041,6 +2052,10 @@ impl CoreInner {
             log_warn("account erase: shell media could not be cleared");
             complete = false;
         }
+        if !remove_media_objects_dir(dir) {
+            log_warn("account erase: media ciphertext store could not be cleared");
+            complete = false;
+        }
         // The kernel and Kotlin media cleanups cover media-tmp; camera staging
         // (filesDir) and the legacy files-tree media root hold user JPEGs too
         // and must not survive the erase in this process.
@@ -2209,6 +2224,9 @@ impl CoreInner {
         let db = dir.join(MESSAGES_DB_FILE);
         let mut complete = true;
         if crate::media::cleanup_all().is_err() {
+            complete = false;
+        }
+        if !remove_media_objects_dir(dir) {
             complete = false;
         }
         let mut removed = 0u32;
@@ -4251,6 +4269,18 @@ mod tests {
         }
         std::fs::write(path, bytes).unwrap();
         path.to_path_buf()
+    }
+
+    #[test]
+    fn media_objects_store_is_removed_and_missing_is_success() {
+        let dir = temp_dir("media-objects-erase");
+        let object = dir.join("media-objects/sent/media-1.ct");
+        write_file(&object, &[1, 2, 3]);
+        assert!(remove_media_objects_dir(&dir));
+        assert!(!dir.join("media-objects").exists());
+        // The erase retries on startup; a missing store must not fail it.
+        assert!(remove_media_objects_dir(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn messaging_service(inner: &CoreInner, db: PathBuf) -> Arc<MessagingService> {
