@@ -126,6 +126,9 @@ export function createAndroidPlatform(): PlatformAdapter {
 
   return {
     kind: "android",
+    // Build-time switch: a production build always carries false at runtime;
+    // the value cannot become true after the bundle is built.
+    demoMode: __KEEL_DEMO__ === true,
     async getNotificationPermission() {
       return readNotificationPermission();
     },

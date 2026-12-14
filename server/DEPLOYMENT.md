@@ -173,9 +173,11 @@ npx wrangler deploy --env staging
 
 Android（`build-android.sh --profile` → Rust `option_env!` → `build.rs` 断言）：
 
-- **debug 默认连 staging**：debug 与 staging profile 注入
-  `https://keel-dev-api.dessage.org`，release 注入 `https://keel-api.dessage.org`；
-  生产地址只在 release 出现。
+- **debug 默认连 staging**：`debug` / `staging-debug` profile 是 debug 构建，注入
+  `https://keel-dev-api.dessage.org`；`release` 注入 `https://keel-api.dessage.org`，
+  且必须恰为生产地址（脚本与 `build.rs` 双道硬门禁，无豁免开关）。对外分发的
+  一切 APK（含内测、直接分发给测试者、Play 轨道）只允许 release + 生产；debug
+  包仅限本机调试，禁止外发。
 - `build.rs` 与运行时对任何**非回环**地址断言 `https://`：不满足则构建失败/失败关闭；
   远程明文 `http` 一律禁止。
 - 本地回环仅显式覆盖：`adb reverse tcp:8787 tcp:8787` 后显式指定

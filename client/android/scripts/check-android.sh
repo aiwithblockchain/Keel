@@ -39,6 +39,94 @@ grep -Eq '"minSdkVersion"[[:space:]]*:[[:space:]]*30([^0-9]|$)' "$ROOT/src-tauri
   || fail "bundle.android.minSdkVersion must be 30 in tauri.conf.json"
 ok "minSdk = 30"
 
+# 分发包必须连生产：构建脚本从 core.rs 取生产地址并对 release 硬门禁，
+# build.rs 编译期再拦一次；脚本手写生产域名、保留 release 形态的预发包
+# profile，或出现任何豁免开关（如 KEEL_INTERNAL_BUILD）都视为漂移。
+#
+# 锚点：修改需评审（主 PM / bob）。这是全仓库唯一允许手写的生产域名字面量；
+# 其余位置（core.rs 的 PROD_MESSAGING_BASE_URL、build-android.sh、build.rs、
+# iOS xcconfig）都必须与它一致，或从 core.rs 常量程序化提取。
+PROD_HOST_ANCHOR="https://keel-api.dessage.org"
+BUILD_SCRIPT="$ROOT/scripts/build-android.sh"
+BUILD_RS="$ROOT/src-tauri/build.rs"
+IOS_BASE_XCCONFIG="$ROOT/../ios/src-tauri/ios-config/Base.xcconfig"
+[[ -f "$BUILD_SCRIPT" ]] || fail "missing $BUILD_SCRIPT"
+[[ -f "$BUILD_RS" ]] || fail "missing $BUILD_RS"
+python3 -I - "$BUILD_SCRIPT" "$ROOT/src-tauri/src/core.rs" "$BUILD_RS" \
+  "$PROD_HOST_ANCHOR" "$IOS_BASE_XCCONFIG" <<'PY'
+import os
+import re
+import sys
+
+
+def fail(message):
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+script, core, build_rs = (
+    open(path, encoding="utf-8").read() for path in sys.argv[1:4]
+)
+anchor, ios_path = sys.argv[4], sys.argv[5]
+match = re.search(r'^const PROD_MESSAGING_BASE_URL: &str = "([^"]+)";$', core, re.M)
+if not match:
+    fail("core.rs has no PROD_MESSAGING_BASE_URL literal")
+prod = match.group(1)
+if prod != anchor:
+    fail(
+        f"core.rs PROD_MESSAGING_BASE_URL ({prod}) drifted from the "
+        f"production anchor ({anchor})"
+    )
+# 跨端一致性：iOS 生产地址同样只能等于锚点。client/ios 存在时 fail-closed
+# （xcconfig 缺失即 FAIL）；完全不含 iOS 的裁剪检出不受影响。
+if os.path.isdir(os.path.dirname(ios_path)):
+    if not os.path.isfile(ios_path):
+        fail(f"Base.xcconfig missing ({ios_path}) although client/ios exists")
+    ios = open(ios_path, encoding="utf-8").read()
+    ios_match = re.search(r"^KEEL_MESSAGING_PROD_URL\s*=\s*(\S+)\s*$", ios, re.M)
+    if not ios_match:
+        fail("Base.xcconfig has no KEEL_MESSAGING_PROD_URL line")
+    # xcconfig 用 `/$()/` 转义 `//`；还原成普通 URL 再比对。
+    ios_prod = ios_match.group(1).replace("/$()/", "//")
+    if ios_prod != anchor:
+        fail(
+            f"iOS KEEL_MESSAGING_PROD_URL ({ios_prod}) drifted from the "
+            f"production anchor ({anchor})"
+        )
+if prod in script:
+    fail(
+        "build-android.sh must not hard-code the production relay "
+        f"({prod}); read PROD_MESSAGING_BASE_URL from core.rs instead"
+    )
+if "PROD_MESSAGING_BASE_URL" not in script:
+    fail("build-android.sh must read PROD_MESSAGING_BASE_URL from core.rs")
+if "STAGING_MESSAGING_BASE_URL" not in script:
+    fail("build-android.sh must read STAGING_MESSAGING_BASE_URL from core.rs")
+if (
+    '"$PROFILE" == "release" && "$KEEL_MESSAGING_BASE_URL" != "$PROD_BASE_URL"'
+    not in script
+):
+    fail("build-android.sh must hard-gate --profile release to the production relay")
+if "--profile release conflicts with --debug" not in script:
+    fail("build-android.sh must reject --profile release combined with --debug")
+if "KEEL_INTERNAL_BUILD" in script or "KEEL_INTERNAL_BUILD" in build_rs:
+    fail("no release gate escape switch is allowed (KEEL_INTERNAL_BUILD found)")
+if "debug|staging-debug|release" not in script:
+    fail("build-android.sh profiles must be debug|staging-debug|release")
+if re.search(r"^\s*staging\)", script, re.M):
+    fail("build-android.sh must not offer a release-shaped staging profile")
+if "PROD_MESSAGING_BASE_URL" not in build_rs or "effective == prod" not in build_rs:
+    fail("src-tauri/build.rs must compare the effective release relay with production")
+if "if !debug {" not in build_rs:
+    fail("src-tauri/build.rs must gate every non-debug build, with no exclusion")
+print(
+    f"OK: production anchor {anchor} pins core.rs"
+    + (" and the iOS Base.xcconfig;" if os.path.isfile(ios_path) else ";")
+    + " no staging release profile"
+)
+PY
+ok "release builds target production"
+
 # 只在主 build.gradle.kts 校验 cleartext；其他 gradle 文件出现同名占位符则视为绕过。
 OTHER_CLEARTEXT="$(grep -Rl --include='*.gradle' --include='*.gradle.kts' --include='*.kts' \
   'usesCleartextTraffic' "$APP" 2>/dev/null | grep -vFx "$GRADLE" || true)"

@@ -11,17 +11,21 @@
 
 生产与预发地址在编译期注入 Rust（`option_env!("KEEL_MESSAGING_BASE_URL")`）。Tauri 先编 Rust 再打包，gradle flavor 无法向 `option_env!` 提供值，因此由脚本设置环境变量后调用构建。默认口径：**debug 构建连 staging，release 构建连 prod**。
 
+口径：**debug = 本机调试专用（可连预发，禁止外发）；release = 生产；对外分发的一切 APK（含内测、直发测试者、Play 轨道）只允许 release + 生产地址，无例外。**
+
 | profile | 命令 | messaging 基址 | 用途 |
 | --- | --- | --- | --- |
-| debug | `bash scripts/build-android.sh --profile debug` | 默认 `https://keel-dev-api.dessage.org` | 调试构建，连预发 |
-| staging | `bash scripts/build-android.sh --profile staging` | `https://keel-dev-api.dessage.org` | 预发，release 构建 |
+| debug | `bash scripts/build-android.sh --profile debug` | 默认 `https://keel-dev-api.dessage.org` | 本机调试构建，连预发 |
 | staging-debug | `bash scripts/build-android.sh --profile staging-debug` | `https://keel-dev-api.dessage.org` | 预发联调，debug 构建 |
-| release | `bash scripts/build-android.sh --profile release` | `https://keel-api.dessage.org` | 生产，release 构建 |
+| release | `bash scripts/build-android.sh --profile release` | `https://keel-api.dessage.org` | 生产，release 构建（唯一可分发形态） |
 
 - 其余参数原样透传给 `tauri android build`：`bash scripts/build-android.sh --profile release --target aarch64`。
-- 显式覆盖：构建前设置 `KEEL_MESSAGING_BASE_URL`，脚本会优先采用并打印 `explicit override`。调试构建允许本地回环 `KEEL_MESSAGING_BASE_URL=http://127.0.0.1:8787 bash scripts/build-android.sh --profile debug`（端口须为数字，空/非数字端口直接拒绝），真机需先 `adb reverse tcp:8787 tcp:8787`；其余 profile 只接受 `https://`。
-- release 只接受 `https://`；debug 允许显式 `http://127.0.0.1:<数字端口>` 覆盖（其他形态由脚本与 `src-tauri/build.rs` 拒绝）。
-- 默认基址写在 `src-tauri/src/core.rs` 的单个 `DEFAULT_MESSAGING_BASE_URL`（按 `cfg(debug_assertions)` 选择：debug = 预发、release = 生产），供直接 `cargo`/Tauri 构建在未注入环境变量时回退；脚本 profile 与 core.rs 的默认值须保持一致。
+- 演示包开关（4A）：构建时设 `KEEL_DEMO=1` → `__KEEL_DEMO__` 为 true、android adapter 的 `demoMode` 恒 true；未设或其他取值（含 `true`）一律 false。正式构建运行时 `demoMode` 恒 false，构建完成后无法开启。
+- **分发包必须连生产**：`--profile release`（以及 Play 商店/测试轨道、直接发给测试者的 APK 等**一切**对外分发的包）最终地址必须是 `src-tauri/src/core.rs` 的 `PROD_MESSAGING_BASE_URL`，预发地址包不得分发；直接分发 APK 与 Play 包走同一条门禁。脚本对该 profile 硬门禁（默认值与 `KEEL_MESSAGING_BASE_URL` 覆盖两条路径都拦，无豁免开关），`src-tauri/build.rs` 再在编译期拦一次直接 `tauri build` 的绕过；生产地址不手写在脚本里，两端都从 core.rs 程序化提取。
+- **debug 包不得外发**：只有本机调试的 debug 包可以连预发；预发包不得进入任何分发渠道，内测同样走生产发布节奏。原先的 release 形态预发包（`--profile staging`）已取消，避免制造可分发形态的预发 APK。
+- 显式覆盖：构建前设置 `KEEL_MESSAGING_BASE_URL`，脚本会优先采用并打印 `explicit override`。调试构建允许本地回环 `KEEL_MESSAGING_BASE_URL=http://127.0.0.1:8787 bash scripts/build-android.sh --profile debug`（端口须为数字，空/非数字端口直接拒绝），真机需先 `adb reverse tcp:8787 tcp:8787`；release 只接受 `https://` 且必须是生产地址。
+- release 只接受 `https://` 且必须等于生产地址；debug 允许显式 `http://127.0.0.1:<数字端口>` 覆盖（其他形态由脚本与 `src-tauri/build.rs` 拒绝）。
+- 默认基址写在 `src-tauri/src/core.rs` 的 `PROD_MESSAGING_BASE_URL` / `STAGING_MESSAGING_BASE_URL`（`DEFAULT_MESSAGING_BASE_URL` 按 `cfg(debug_assertions)` 选择：debug = 预发、release = 生产），供直接 `cargo`/Tauri 构建在未注入环境变量时回退；脚本 profile 与 core.rs 的默认值须保持一致。
 
 ## 媒体基础（S6 1a）
 

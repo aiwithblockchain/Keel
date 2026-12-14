@@ -4,12 +4,17 @@ import { defineConfig } from "vite";
 import pkg from "./package.json";
 
 const host = process.env.TAURI_DEV_HOST;
+// Demo build switch (only "1" turns it on, matching iOS; anything else off).
+// `demoMode` is an adapter property read at runtime, so a production build
+// simply carries false everywhere — it cannot be turned on after the build.
+const demo = process.env.KEEL_DEMO === "1";
 
 export default defineConfig({
   clearScreen: false,
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __KEEL_DEMO__: JSON.stringify(demo),
   },
   server: {
     port: 1420,

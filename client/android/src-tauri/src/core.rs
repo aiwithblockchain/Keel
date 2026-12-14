@@ -277,19 +277,19 @@ fn set_private_file(path: &std::path::Path) {
     let _ = path;
 }
 
-/// Default relay when `KEEL_MESSAGING_BASE_URL` is not injected at compile
-/// time: debug builds target staging, release builds production. Only the
-/// build's own literal is compiled in, so a debug binary never carries the
-/// production host (and vice versa).
-#[cfg(debug_assertions)]
-const DEFAULT_MESSAGING_BASE_URL: &str = "https://keel-dev-api.dessage.org";
-#[cfg(not(debug_assertions))]
-const DEFAULT_MESSAGING_BASE_URL: &str = "https://keel-api.dessage.org";
-
-#[cfg(test)]
-const STAGING_MESSAGING_BASE_URL: &str = "https://keel-dev-api.dessage.org";
-#[cfg(test)]
+/// Single source of truth for both relays. Release builds default to
+/// production and may not target anything else: `scripts/build-android.sh`
+/// and `src-tauri/build.rs` derive the production value from this literal
+/// instead of repeating the host. Debug builds default to staging.
+#[cfg_attr(debug_assertions, allow(dead_code))]
 const PROD_MESSAGING_BASE_URL: &str = "https://keel-api.dessage.org";
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+const STAGING_MESSAGING_BASE_URL: &str = "https://keel-dev-api.dessage.org";
+
+#[cfg(debug_assertions)]
+const DEFAULT_MESSAGING_BASE_URL: &str = STAGING_MESSAGING_BASE_URL;
+#[cfg(not(debug_assertions))]
+const DEFAULT_MESSAGING_BASE_URL: &str = PROD_MESSAGING_BASE_URL;
 
 /// Reason used when a failed unlock credential takes a previously unlocked
 /// session to locked. The contract's four reasons do not cover an auth
