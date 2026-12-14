@@ -49,6 +49,8 @@ export const COMMANDS = {
   blockRemove: "block_remove",
   blockList: "block_list",
 
+  relationsSync: "relations_sync",
+
   directoryLookup: "directory_lookup",
 
   mediaUpload: "media_upload",

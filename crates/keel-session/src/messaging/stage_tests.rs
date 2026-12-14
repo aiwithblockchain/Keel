@@ -8,8 +8,8 @@ use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
     BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus, MessageAckRequest,
     MessageDirection, MessageKind, MessageListRequest, MessageRetryRequest, MessageSendRequest,
-    MessageStatus, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
-    SyncPullRequest,
+    MessageStatus, Relation, RelationsSyncRequest, RequestAcceptRequest, RequestListResponse,
+    RequestRejectRequest, SyncPullRequest,
 };
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
@@ -4634,4 +4634,173 @@ async fn report_undecryptable_text_is_rejected_without_a_request() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(harness.mock.requests().len(), before);
+}
+
+#[tokio::test]
+async fn relations_sync_merges_without_downgrading() {
+    let harness = harness("relations-sync-merge", true);
+    login(&harness).await;
+    let (_, blocked_peer) = peer_with([0x31; 16]);
+    let (_, accepted_peer) = peer_with([0x32; 16]);
+    let (_, requested_peer) = peer_with([0x33; 16]);
+    let (_, new_accepted_peer) = peer_with([0x34; 16]);
+    let (_, new_rejected_peer) = peer_with([0x35; 16]);
+    let (_, new_requested_peer) = peer_with([0x36; 16]);
+    harness
+        .service
+        .set_relation(&blocked_peer, "blocked", Some(1), None)
+        .expect("block");
+    harness
+        .service
+        .set_relation(&accepted_peer, "accepted", None, None)
+        .expect("accept");
+    harness
+        .service
+        .set_relation(&requested_peer, "requested", None, None)
+        .expect("request");
+
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [
+                { "peer": blocked_peer, "state": "accepted", "updatedAt": 1 },
+                { "peer": accepted_peer, "state": "rejected", "updatedAt": 2 },
+                { "peer": requested_peer, "state": "requestedIn", "updatedAt": 3 },
+                { "peer": new_accepted_peer, "state": "accepted", "updatedAt": 4 },
+                { "peer": new_rejected_peer, "state": "rejected", "updatedAt": 5 },
+                { "peer": new_requested_peer, "state": "requestedOut", "updatedAt": 6 },
+            ]
+        })
+        .to_string()
+        .into_bytes(),
+    );
+
+    let response = harness
+        .service
+        .relations_sync(RelationsSyncRequest { cursor: None })
+        .await
+        .expect("sync");
+    assert_eq!(response.updated, 3, "only the three absent peers change");
+    assert!(response.next.is_none());
+
+    let relation = |peer: &str| harness.service.relation_of(peer).expect("relation");
+    assert_eq!(relation(&blocked_peer), Relation::Blocked, "blocked wins");
+    assert_eq!(
+        relation(&accepted_peer),
+        Relation::Accepted,
+        "rejected never downgrades accepted"
+    );
+    assert_eq!(
+        relation(&requested_peer),
+        Relation::Requested,
+        "a pending request stays requested"
+    );
+    assert_eq!(relation(&new_accepted_peer), Relation::Accepted);
+    assert_eq!(relation(&new_rejected_peer), Relation::Rejected);
+    assert_eq!(relation(&new_requested_peer), Relation::Requested);
+}
+
+#[tokio::test]
+async fn relations_sync_passes_the_cursor_and_next_through() {
+    let harness = harness("relations-sync-pages", true);
+    login(&harness).await;
+    let (_, first_peer) = peer_with([0x41; 16]);
+    let (_, second_peer) = peer_with([0x42; 16]);
+
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [{ "peer": first_peer, "state": "accepted", "updatedAt": 1 }],
+            "next": first_peer,
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let first = harness
+        .service
+        .relations_sync(RelationsSyncRequest { cursor: None })
+        .await
+        .expect("first page");
+    assert_eq!(first.updated, 1);
+    assert_eq!(first.next.as_deref(), Some(first_peer.as_str()));
+    let url = harness.mock.requests().last().expect("request").url.clone();
+    assert!(url.ends_with("/v1/relations"), "unexpected url: {url}");
+
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [{ "peer": second_peer, "state": "requestedIn", "updatedAt": 2 }],
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let second = harness
+        .service
+        .relations_sync(RelationsSyncRequest {
+            cursor: Some(first_peer.clone()),
+        })
+        .await
+        .expect("second page");
+    assert_eq!(second.updated, 1);
+    assert!(second.next.is_none(), "no next ends the walk");
+    let url = harness.mock.requests().last().expect("request").url.clone();
+    assert!(
+        url.ends_with(&format!("/v1/relations?cursor={first_peer}")),
+        "the cursor goes back verbatim: {url}"
+    );
+}
+
+#[tokio::test]
+async fn relations_sync_failures_leave_local_state_untouched() {
+    let harness = harness("relations-sync-fail", true);
+    login(&harness).await;
+    let (_, peer_a) = peer_with([0x51; 16]);
+    let (_, blocked_peer) = peer_with([0x52; 16]);
+    harness
+        .service
+        .set_relation(&blocked_peer, "blocked", Some(1), None)
+        .expect("block");
+
+    harness.mock.push_error(TransportError::Offline);
+    let error = harness
+        .service
+        .relations_sync(RelationsSyncRequest { cursor: None })
+        .await
+        .expect_err("offline");
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(
+        harness.service.relation_of(&peer_a).expect("relation"),
+        Relation::None
+    );
+
+    // A page holding an invalid address aborts before any row is written.
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [
+                { "peer": peer_a, "state": "accepted", "updatedAt": 1 },
+                { "peer": "not-an-address", "state": "accepted", "updatedAt": 2 },
+            ]
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let error = harness
+        .service
+        .relations_sync(RelationsSyncRequest { cursor: None })
+        .await
+        .expect_err("invalid peer");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        harness.service.relation_of(&peer_a).expect("relation"),
+        Relation::None,
+        "the valid row in the failed page is not applied"
+    );
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&blocked_peer)
+            .expect("relation"),
+        Relation::Blocked
+    );
 }

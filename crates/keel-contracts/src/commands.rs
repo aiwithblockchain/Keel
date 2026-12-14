@@ -48,6 +48,8 @@ pub const BLOCK_ADD: &str = "block_add";
 pub const BLOCK_REMOVE: &str = "block_remove";
 pub const BLOCK_LIST: &str = "block_list";
 
+pub const RELATIONS_SYNC: &str = "relations_sync";
+
 pub const DIRECTORY_LOOKUP: &str = "directory_lookup";
 
 pub const MEDIA_UPLOAD: &str = "media_upload";
@@ -59,7 +61,7 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 47] = [
+pub const COMMANDS: [&str; 48] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -100,6 +102,7 @@ pub const COMMANDS: [&str; 47] = [
     BLOCK_ADD,
     BLOCK_REMOVE,
     BLOCK_LIST,
+    RELATIONS_SYNC,
     DIRECTORY_LOOKUP,
     MEDIA_UPLOAD,
     MEDIA_DOWNLOAD,

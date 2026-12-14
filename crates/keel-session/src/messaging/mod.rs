@@ -33,6 +33,7 @@ pub mod media;
 pub mod media_files;
 pub mod messages;
 pub mod probe;
+pub mod relations;
 pub mod report;
 pub mod requests;
 pub mod rows;

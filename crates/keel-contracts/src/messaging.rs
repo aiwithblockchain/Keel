@@ -630,6 +630,42 @@ pub struct BlockListResponse {
     pub blocks: Vec<BlockedAddress>,
 }
 
+/// One page of `GET /v1/relations` (contract §10.1). `cursor` is the previous
+/// response's `next`, passed back verbatim; absent starts from the beginning.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsSyncRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+impl fmt::Debug for RelationsSyncRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RelationsSyncRequest")
+            .field("cursor", &self.cursor.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// Result of merging one relations page. `updated` counts the local rows whose
+/// state actually changed; `next` is present only while more pages remain.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsSyncResponse {
+    pub updated: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+impl fmt::Debug for RelationsSyncResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RelationsSyncResponse")
+            .field("updated", &self.updated)
+            .field("next", &self.next.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryLookupRequest {

@@ -271,6 +271,17 @@ export interface BlockListResponse {
   blocks: BlockedAddress[];
 }
 
+/** One page of `GET /v1/relations`; `cursor` is the previous response's `next`, passed back verbatim. */
+export interface RelationsSyncRequest {
+  cursor?: string;
+}
+
+/** `updated` counts local rows whose state actually changed; `next` is present only while more pages remain. */
+export interface RelationsSyncResponse {
+  updated: number;
+  next?: string;
+}
+
 /** Both timestamps are absent when the address was not blocked. */
 export interface BlockRemoveResponse {
   unblockedAt?: number;
