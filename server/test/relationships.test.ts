@@ -625,3 +625,301 @@ describe("mailbox quotas", () => {
     );
   });
 });
+
+describe("relations list", () => {
+  interface RelationList {
+    relations: Array<{
+      peer: string;
+      state: string;
+      updatedAt: number;
+    }>;
+    next?: string;
+  }
+
+  it("requires an access token", async () => {
+    const response = await SELF.fetch(`${BASE}/v1/relations`);
+    expect(response.status).toBe(401);
+  });
+
+  it("reports an accepted relation to both sides", async () => {
+    const a = await login(0x55);
+    const b = await login(0x66);
+
+    expect((await send(a, b.address)).status).toBe(202);
+    expect(
+      (await post(`/v1/requests/${a.address}/accept`, {}, b.accessToken))
+        .status,
+    ).toBe(200);
+
+    const listedA = await body<RelationList>(
+      await get("/v1/relations", a.accessToken),
+    );
+    expect(listedA.relations).toHaveLength(1);
+    expect(listedA.relations[0]?.peer).toBe(b.address);
+    expect(listedA.relations[0]?.state).toBe("accepted");
+    expect(listedA.relations[0]?.updatedAt).toBeTypeOf("number");
+
+    const listedB = await body<RelationList>(
+      await get("/v1/relations", b.accessToken),
+    );
+    expect(listedB.relations).toHaveLength(1);
+    expect(listedB.relations[0]?.peer).toBe(a.address);
+    expect(listedB.relations[0]?.state).toBe("accepted");
+  });
+
+  it("distinguishes pending inbound and outbound requests", async () => {
+    const a = await login(0x55);
+    const b = await login(0x66);
+
+    expect((await send(a, b.address)).status).toBe(202);
+
+    const forB = await body<RelationList>(
+      await get("/v1/relations", b.accessToken),
+    );
+    expect(forB.relations).toHaveLength(1);
+    expect(forB.relations[0]?.peer).toBe(a.address);
+    expect(forB.relations[0]?.state).toBe("requestedIn");
+    expect(forB.relations[0]?.updatedAt).toBeTypeOf("number");
+
+    const forA = await body<RelationList>(
+      await get("/v1/relations", a.accessToken),
+    );
+    expect(forA.relations).toHaveLength(1);
+    expect(forA.relations[0]?.peer).toBe(b.address);
+    expect(forA.relations[0]?.state).toBe("requestedOut");
+  });
+
+  it("omits expired pending requests", async () => {
+    const a = await login(0x55);
+    const b = await login(0x66);
+    const now = Date.now();
+
+    await env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at)
+       VALUES (?, ?, 'expired-1', 'requested', ?, ?)`,
+    )
+      .bind(a.address, b.address, now - 60_000, now - 1)
+      .run();
+
+    expect(
+      (await body<RelationList>(await get("/v1/relations", a.accessToken)))
+        .relations,
+    ).toEqual([]);
+    expect(
+      (await body<RelationList>(await get("/v1/relations", b.accessToken)))
+        .relations,
+    ).toEqual([]);
+  });
+
+  it("maps legacy rejected rows", async () => {
+    const a = await login(0x55);
+    const b = await login(0x66);
+    const now = Date.now();
+    const rejectedAt = now - 5_000;
+
+    await env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at, rejected_at)
+       VALUES (?, ?, 'legacy-1', 'rejected', ?, ?, ?)`,
+    )
+      .bind(a.address, b.address, now - 10_000, now + 60_000, rejectedAt)
+      .run();
+
+    const listed = await body<RelationList>(
+      await get("/v1/relations", b.accessToken),
+    );
+    expect(listed.relations).toEqual([
+      { peer: a.address, state: "rejected", updatedAt: rejectedAt },
+    ]);
+  });
+
+  it("paginates by peer across both directions", async () => {
+    const me = await login(0x55);
+    const p1 = await login(0x61);
+    const p2 = await login(0x62);
+    const p3 = await login(0x63);
+    const now = Date.now();
+    const insert = env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at, accepted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    await env.DB.batch([
+      insert.bind(p1.address, me.address, "m1", "accepted", now - 3, now + 600_000, now - 3),
+      insert.bind(me.address, p1.address, "m2", "accepted", now - 3, now + 600_000, now - 3),
+      insert.bind(me.address, p2.address, "m3", "accepted", now - 2, now + 600_000, now - 2),
+      insert.bind(p3.address, me.address, "m4", "requested", now - 1, now + 600_000, null),
+    ]);
+
+    const sorted = [p1, p2, p3].sort((x, y) =>
+      x.address < y.address ? -1 : 1,
+    ) as [Account, Account, Account];
+    const expectedState = (account: Account): string =>
+      account.address === p3.address ? "requestedIn" : "accepted";
+
+    const first = await body<RelationList>(
+      await get("/v1/relations?limit=2", me.accessToken),
+    );
+    // p1 在双向各有一行 accepted，合并为一人。
+    expect(first.relations.map((relation) => relation.peer)).toEqual([
+      sorted[0].address,
+      sorted[1].address,
+    ]);
+    expect(first.relations.map((relation) => relation.state)).toEqual([
+      expectedState(sorted[0]),
+      expectedState(sorted[1]),
+    ]);
+    expect(first.next).toBe(sorted[1].address);
+
+    const second = await body<RelationList>(
+      await get(
+        `/v1/relations?limit=2&cursor=${encodeURIComponent(sorted[1].address)}`,
+        me.accessToken,
+      ),
+    );
+    expect(second.relations).toHaveLength(1);
+    expect(second.relations[0]?.peer).toBe(sorted[2].address);
+    expect(second.relations[0]?.state).toBe(expectedState(sorted[2]));
+    expect(second.next).toBeUndefined();
+  });
+
+  it("omits next on an exact final page and normalizes an uppercase cursor", async () => {
+    const me = await login(0x55);
+    const peers = [
+      await login(0x71),
+      await login(0x72),
+      await login(0x73),
+      await login(0x74),
+    ];
+    const now = Date.now();
+    const insert = env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at, accepted_at)
+       VALUES (?, ?, ?, 'accepted', ?, ?, ?)`,
+    );
+    await env.DB.batch(
+      peers.map((peer, index) =>
+        insert.bind(
+          me.address,
+          peer.address,
+          `m-${index}`,
+          now - 10 + index,
+          now + 600_000,
+          now - 10 + index,
+        ),
+      ),
+    );
+
+    const sorted = [...peers].sort((x, y) =>
+      x.address < y.address ? -1 : 1,
+    );
+    const tail = sorted[1]!;
+    const first = await body<RelationList>(
+      await get("/v1/relations?limit=2", me.accessToken),
+    );
+    expect(first.relations.map((relation) => relation.peer)).toEqual([
+      sorted[0]!.address,
+      tail.address,
+    ]);
+    expect(first.next).toBe(tail.address);
+
+    // cursor 排他 + URL 编码 + 规范形式：全大写（bech32 合法）应归一化到同一 peer。
+    const second = await body<RelationList>(
+      await get(
+        `/v1/relations?limit=2&cursor=${encodeURIComponent(tail.address.toUpperCase())}`,
+        me.accessToken,
+      ),
+    );
+    expect(second.relations.map((relation) => relation.peer)).toEqual([
+      sorted[2]!.address,
+      sorted[3]!.address,
+    ]);
+    // 满页且恰好到底：不返回 next，避免客户端空转。
+    expect(second.next).toBeUndefined();
+  });
+
+  it("handles limit=1 when the first peer has rows in both directions", async () => {
+    const me = await login(0x55);
+    const p1 = await login(0x75);
+    const p2 = await login(0x76);
+    const [small, large] = [p1, p2].sort((x, y) =>
+      x.address < y.address ? -1 : 1,
+    ) as [Account, Account];
+    const now = Date.now();
+    const insert = env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at, accepted_at)
+       VALUES (?, ?, ?, 'accepted', ?, ?, ?)`,
+    );
+
+    await env.DB.batch([
+      insert.bind(small.address, me.address, "s1", now - 2, now + 600_000, now - 2),
+      insert.bind(me.address, small.address, "s2", now - 2, now + 600_000, now - 2),
+      insert.bind(large.address, me.address, "s3", now - 1, now + 600_000, now - 1),
+    ]);
+
+    // 窗口 LIMIT (1+1)*2=4 行：首位 peer 占 2 行，合并为一条且仍能判定下一页。
+    const first = await body<RelationList>(
+      await get("/v1/relations?limit=1", me.accessToken),
+    );
+    expect(first.relations).toEqual([
+      { peer: small.address, state: "accepted", updatedAt: now - 2 },
+    ]);
+    expect(first.next).toBe(small.address);
+
+    const second = await body<RelationList>(
+      await get(
+        `/v1/relations?limit=1&cursor=${encodeURIComponent(small.address)}`,
+        me.accessToken,
+      ),
+    );
+    expect(second.relations.map((relation) => relation.peer)).toEqual([
+      large.address,
+    ]);
+    expect(second.next).toBeUndefined();
+  });
+
+  it("rejects an invalid limit or cursor", async () => {
+    const a = await login(0x55);
+
+    expect((await get("/v1/relations?limit=0", a.accessToken)).status).toBe(400);
+    expect((await get("/v1/relations?limit=501", a.accessToken)).status).toBe(
+      400,
+    );
+    expect((await get("/v1/relations?limit=0x10", a.accessToken)).status).toBe(
+      400,
+    );
+    expect((await get("/v1/relations?limit=1e2", a.accessToken)).status).toBe(
+      400,
+    );
+    expect((await get("/v1/relations?limit=", a.accessToken)).status).toBe(400);
+    expect((await get("/v1/relations?cursor=junk", a.accessToken)).status).toBe(
+      400,
+    );
+  });
+
+  it("hides relations after a block", async () => {
+    const a = await login(0x55);
+    const b = await login(0x66);
+
+    expect((await send(a, b.address)).status).toBe(202);
+    expect(
+      (await post(`/v1/requests/${a.address}/accept`, {}, b.accessToken))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post(`/v1/block/${a.address}`, {}, b.accessToken)).status,
+    ).toBe(200);
+
+    expect(
+      (await body<RelationList>(await get("/v1/relations", b.accessToken)))
+        .relations,
+    ).toEqual([]);
+    expect(
+      (await body<RelationList>(await get("/v1/relations", a.accessToken)))
+        .relations,
+    ).toEqual([]);
+  });
+});

@@ -49,6 +49,7 @@ import {
   handleAcceptRequest,
   handleBlock,
   handleListBlocks,
+  handleListRelations,
   handleListRequests,
   handleRejectRequest,
   handleUnblock,
@@ -204,6 +205,12 @@ const routes: Route[] = [
     pattern: /^\/v1\/requests$/,
     requiresAccess: true,
     handler: ({ env, auth }) => handleListRequests(env, auth!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/relations$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) => handleListRelations(request, env, auth!),
   },
   {
     method: "POST",

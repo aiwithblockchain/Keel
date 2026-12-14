@@ -13,10 +13,16 @@
  */
 import { parseAddress } from "./address";
 import type { AccessContext } from "./auth";
-import { UNBLOCK_COOLDOWN_MS, requestTtlSeconds } from "./config";
+import {
+  DIRECTORY_RATE_LIMIT,
+  RATE_LIMIT_WINDOW_MS,
+  UNBLOCK_COOLDOWN_MS,
+  requestTtlSeconds,
+} from "./config";
 import type { Env } from "./config";
 import { conflict, invalidRequest, notFound } from "./errors";
 import { jsonResponse } from "./http";
+import { clientIp, enforceRateLimit } from "./ratelimit";
 import { pushReceiptChange, pushRelationChange, pushRequestChange } from "./push";
 import {
   expiredPendingPairReceiptsStatement,
@@ -271,6 +277,163 @@ export async function handleListRequests(
       id: row.id,
     })),
   });
+}
+
+/** `GET /v1/relations` 单页上限（契约 §10）。 */
+export const RELATIONS_PAGE_LIMIT = 500;
+
+export type RelationState =
+  | "accepted"
+  | "requestedIn"
+  | "requestedOut"
+  | "rejected";
+
+interface RelationRow {
+  peer: string;
+  direction: "in" | "out";
+  state: string;
+  created_at: number;
+  expires_at: number;
+  accepted_at: number | null;
+  rejected_at: number | null;
+}
+
+/** 同一 peer 最多一行结果：accepted > rejected > requestedIn > requestedOut。 */
+function toRelation(
+  peer: string,
+  rows: RelationRow[],
+): { peer: string; state: RelationState; updatedAt: number } {
+  const accepted = rows.find((row) => row.state === "accepted");
+  if (accepted !== undefined) {
+    return {
+      peer,
+      state: "accepted",
+      updatedAt: accepted.accepted_at ?? accepted.created_at,
+    };
+  }
+  const rejected = rows.find((row) => row.state === "rejected");
+  if (rejected !== undefined) {
+    return {
+      peer,
+      state: "rejected",
+      updatedAt: rejected.rejected_at ?? rejected.created_at,
+    };
+  }
+  const inbound = rows.find((row) => row.direction === "in");
+  if (inbound !== undefined) {
+    return { peer, state: "requestedIn", updatedAt: inbound.created_at };
+  }
+  return {
+    peer,
+    state: "requestedOut",
+    updatedAt: rows[0]?.created_at ?? 0,
+  };
+}
+
+/**
+ * `GET /v1/relations`（契约 §10）：关系列表，keyset 分页按 peer 升序。
+ *
+ * 只读 `requests` 单向行并按 peer 合并：accepted 行只存在于原请求方向，
+ * `requested` 行按 in/out 区分待处理方向；过期 pending 不出现（不在此惰性删除）。
+ * `rejected` 仅兼容历史行——当前 reject 走「拉黑 + 删行」，不会落库。
+ * block 已删双向关系行，此处的 blocks 过滤只是兜底，保证拉黑方不可见。
+ */
+export async function handleListRelations(
+  request: Request,
+  env: Env,
+  auth: AccessContext,
+): Promise<Response> {
+  await enforceRateLimit(
+    env,
+    "relations_list",
+    `${clientIp(request)}|${auth.tokenHash}`,
+    DIRECTORY_RATE_LIMIT,
+    RATE_LIMIT_WINDOW_MS,
+  );
+
+  const url = new URL(request.url);
+
+  let cursor = "";
+  const cursorRaw = url.searchParams.get("cursor");
+  if (cursorRaw !== null && cursorRaw !== "") {
+    const parsed = parseAddress(cursorRaw);
+    if (parsed === null) {
+      throw invalidRequest("Invalid cursor");
+    }
+    cursor = parsed.address;
+  }
+
+  let limit = RELATIONS_PAGE_LIMIT;
+  const limitRaw = url.searchParams.get("limit");
+  if (limitRaw !== null) {
+    // 契约只认十进制；拒绝 `0x10`/`1e2` 这类 Number() 会接受的写法。
+    if (!/^\d+$/.test(limitRaw)) {
+      throw invalidRequest("Invalid limit");
+    }
+    const parsedLimit = Number(limitRaw);
+    if (parsedLimit < 1 || parsedLimit > RELATIONS_PAGE_LIMIT) {
+      throw invalidRequest("Invalid limit");
+    }
+    limit = parsedLimit;
+  }
+
+  const now = Date.now();
+  const rows = await env.DB.prepare(
+    `SELECT rp.peer, rp.direction, rp.state, rp.created_at, rp.expires_at,
+            rp.accepted_at, rp.rejected_at
+       FROM (
+             SELECT to_address AS peer, 'out' AS direction, state, created_at,
+                    expires_at, accepted_at, rejected_at
+               FROM requests
+              WHERE from_address = ? AND state IN ('requested', 'accepted', 'rejected')
+             UNION ALL
+             SELECT from_address AS peer, 'in' AS direction, state, created_at,
+                    expires_at, accepted_at, rejected_at
+               FROM requests
+              WHERE to_address = ? AND state IN ('requested', 'accepted', 'rejected')
+            ) AS rp
+      WHERE rp.peer > ?
+        AND (rp.state <> 'requested' OR rp.expires_at > ?)
+        AND NOT EXISTS (
+              SELECT 1 FROM blocks b
+               WHERE ((b.blocker = rp.peer AND b.blocked = ?)
+                   OR (b.blocker = ? AND b.blocked = rp.peer))
+                 AND b.unblocked_at IS NULL
+            )
+      ORDER BY rp.peer ASC
+      LIMIT ?`,
+  )
+    .bind(
+      auth.address,
+      auth.address,
+      cursor,
+      now,
+      auth.address,
+      auth.address,
+      (limit + 1) * 2,
+    )
+    .all<RelationRow>();
+
+  const byPeer = new Map<string, RelationRow[]>();
+  for (const row of rows.results) {
+    const existing = byPeer.get(row.peer);
+    if (existing === undefined) {
+      byPeer.set(row.peer, [row]);
+    } else {
+      existing.push(row);
+    }
+  }
+
+  // 行已按 peer 升序；每 peer 至多 2 行，多取一人的行即可判定 next。
+  const peers = [...byPeer.keys()];
+  const pagePeers = peers.slice(0, limit);
+  const relations = pagePeers.map((peer) => toRelation(peer, byPeer.get(peer)!));
+  const next =
+    peers.length > limit ? pagePeers[pagePeers.length - 1] : undefined;
+
+  return jsonResponse(
+    next === undefined ? { relations } : { relations, next },
+  );
 }
 
 export async function handleAcceptRequest(
