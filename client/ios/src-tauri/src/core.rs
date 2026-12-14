@@ -55,7 +55,7 @@ use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::{
     AccountDeleteMarker, BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv,
-    SettingsStore, VaultSession, cache_view_clear, cache_view_stats,
+    SettingsStore, VaultSession, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -219,6 +219,7 @@ fn cache_stats_response(
     let received = crate::media::cache::measure_received(data_dir);
     let drafts = crate::media::cache::measure_drafts(data_dir);
     let (database_bytes, database_precise) = database_measure(db_path);
+    let (media_objects_bytes, media_precise) = cache_media_objects_bytes(db_path);
     let view_bytes = kernel.bytes.saturating_add(received.bytes);
     let view_files = kernel.files.saturating_add(received.files);
     let categories = all_cache_categories()
@@ -243,14 +244,15 @@ fn cache_stats_response(
         categories,
         user_data: CacheUserDataStats {
             database_bytes,
-            media_objects_bytes: 0,
+            media_objects_bytes,
             draft_bytes: drafts.bytes,
         },
         precise: kernel.precise
             && received.precise
             && drafts.precise
             && orphans.precise
-            && database_precise,
+            && database_precise
+            && media_precise,
         measured_at: now_ms,
     }
 }
@@ -2842,6 +2844,49 @@ mod tests {
         assert_eq!(stats.user_data.draft_bytes, 7);
         assert!(stats.precise);
         assert_eq!(stats.measured_at, 99);
+    }
+
+    #[test]
+    fn cache_stats_reports_media_object_bytes_and_precision() {
+        let dir = temp_dir("cache-media-objects");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        write_file(&secure.join("media-objects/recv/a.ct"), &[1, 2, 3]);
+        write_file(&secure.join("media-objects/sent/b.ct"), &[4; 5]);
+        write_file(&secure.join("media-objects/tmp/c.part"), &[6; 2]);
+
+        let stats = inner.cache_stats(7).expect("stats");
+        assert_eq!(stats.user_data.media_objects_bytes, 10);
+        assert!(stats.precise, "no skipped entry");
+        assert_eq!(stats.total_bytes, 0, "user data is never cache");
+
+        // A symlink inside the store makes the total a lower bound.
+        std::os::unix::fs::symlink(
+            secure.join("outside"),
+            secure.join("media-objects/recv/link.ct"),
+        )
+        .expect("symlink");
+        let stats = inner.cache_stats(8).expect("stats");
+        assert_eq!(stats.user_data.media_objects_bytes, 10);
+        assert!(!stats.precise, "the media store is a lower bound");
+
+        // A missing store is an exact zero.
+        std::fs::remove_dir_all(secure.join("media-objects")).expect("remove store");
+        let stats = inner.cache_stats(9).expect("stats");
+        assert_eq!(stats.user_data.media_objects_bytes, 0);
+        assert!(stats.precise);
+
+        // An imprecise kernel view keeps the merged response imprecise even
+        // when the media store itself measured exactly.
+        std::fs::create_dir_all(secure.join("media-tmp/kernel")).expect("kernel dir");
+        std::os::unix::fs::symlink(
+            secure.join("outside"),
+            secure.join("media-tmp/kernel/link.jpg"),
+        )
+        .expect("kernel symlink");
+        let stats = inner.cache_stats(10).expect("stats");
+        assert_eq!(stats.user_data.media_objects_bytes, 0);
+        assert!(!stats.precise, "the original imprecision is preserved");
     }
 
     #[test]
