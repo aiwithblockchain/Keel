@@ -702,6 +702,26 @@ test("abortAll clears pause reasons so later enqueues send again", async () => {
   assert.equal(text.state, "sending");
 });
 
+test("an account switch drops the outbox and clears its network pause", async () => {
+  const h = harness();
+  const failed = h.queue.enqueueText({ to: "x", text: "one" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  assert.equal(failed.state, "failed");
+  h.queue.enqueueText({ to: "x", text: "two" });
+  await flush();
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), ["network"]);
+
+  await h.queue.abortAll("logout");
+  assert.equal(h.queue.allItems().length, 0, "nothing survives into the next account");
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), []);
+
+  const fresh = h.queue.enqueueText({ to: "y", text: "fresh" });
+  await flush();
+  assert.equal(h.textSends.length, 2);
+  assert.equal(fresh.state, "sending");
+});
+
 test("a paused queue with waiting items is not idle; clearing sends then idles", async () => {
   const h = harness();
   h.queue.pause("soft-lock");

@@ -22,6 +22,7 @@ import {
   retryNetworkPermission,
   subscribeNetworkReady,
 } from "./networkPermission.ts";
+import { relationsSyncDue, runRelationPages } from "./relationsSync.ts";
 import {
   autoLoginIfNeeded,
   singleFlight,
@@ -31,11 +32,6 @@ import { updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
-
-/** Relation pages pulled per trigger; enough for any realistic address book. */
-const RELATIONS_SYNC_MAX_PAGES = 5;
-/** Minimum spacing between relation syncs across triggers. */
-const RELATIONS_SYNC_INTERVAL_MS = 61_000;
 
 /**
  * CH-00 conversation list. Rows are read-only except for opening; requests and
@@ -72,8 +68,7 @@ export function ChatsScreen({
   const [errorCode, setErrorCode] = useState("");
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
-  const relationsSyncedAt = useRef(0);
-  const relationsSyncing = useRef(false);
+  const relationsLastCompletedAt = useRef(0);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -123,39 +118,41 @@ export function ChatsScreen({
 
   // Pulls the server's relation pages into local rows. Triggers (login
   // bootstrap, foreground, `relation-updated`) all funnel through the list
-  // refresh, and a 61 s stamp keeps a burst of events from stacking requests.
-  // Pages cap at five; any failure stays silent and the next trigger retries.
-  const syncRelations = useCallback(async (): Promise<void> => {
-    const sync = core.relationsSync;
-    if (typeof sync !== "function" || relationsSyncing.current) {
-      return;
-    }
-    const now = Date.now();
-    if (now - relationsSyncedAt.current < RELATIONS_SYNC_INTERVAL_MS) {
-      return;
-    }
-    // Stamp the attempt, not the success: a dead relay is retried at most
-    // once per interval instead of on every event.
-    relationsSyncedAt.current = now;
-    relationsSyncing.current = true;
-    try {
-      let cursor: string | undefined;
-      for (let page = 0; page < RELATIONS_SYNC_MAX_PAGES; page += 1) {
-        const result = await sync.call(core, cursor);
-        if (!signedIn.current) {
+  // refresh; the throttle counts from the last completion, so a dead relay is
+  // retried at most once per interval. Any failure stays silent and the local
+  // rows are kept.
+  const runRelationSync = useMemo(
+    () =>
+      singleFlight(async () => {
+        const sync = core.relationsSync;
+        if (typeof sync !== "function") {
           return;
         }
-        cursor = result.next;
-        if (!cursor) {
-          break;
+        try {
+          await runRelationPages((cursor) => sync.call(core, cursor), {
+            // Logging out mid-run stops before the next page is fetched.
+            isCancelled: () => !signedIn.current,
+          });
+        } catch {
+          // Silent by design; the list read below reports its own errors.
+        } finally {
+          relationsLastCompletedAt.current = Date.now();
         }
-      }
-    } catch {
-      // Silent by design; the list read below reports its own errors.
-    } finally {
-      relationsSyncing.current = false;
+      }),
+    [core],
+  );
+
+  const syncRelations = useCallback(async (): Promise<void> => {
+    if (
+      !relationsSyncDue({
+        lastCompletedAtMs: relationsLastCompletedAt.current,
+        nowMs: Date.now(),
+      })
+    ) {
+      return;
     }
-  }, [core]);
+    await runRelationSync();
+  }, [runRelationSync]);
 
   const runOnce = useCallback(async () => {
     // A signed-out session must never be pulled back to the list by a stray

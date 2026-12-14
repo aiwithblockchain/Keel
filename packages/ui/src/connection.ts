@@ -93,7 +93,9 @@ export function reduceConnection(
       return view.state === "connected" ? view : { state: "connecting" };
     case "probe-failed":
     case "network-failure":
-      return { state: "offline" };
+      // A failed request or probe proves the relay is unreachable, but it
+      // must never downgrade a live stream: `ws-status` stays authoritative.
+      return view.state === "connected" ? view : { state: "offline" };
   }
 }
 

@@ -567,7 +567,8 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           locked ||
           vault !== "unlocked" ||
           !pageVisible ||
-          networkPermissionView.dialogOpen
+          networkPermissionView.dialogOpen ||
+          (homeVisible && networkFailed)
         ) {
           return null;
         }

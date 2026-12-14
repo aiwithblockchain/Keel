@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import type { WsStatusPayload } from "@keel/contracts";
@@ -309,4 +310,91 @@ test("a repeated visible notice leaves the scheduled probe alone", () => {
   clock.advance(1);
   assert.equal(probes, 1, "the scheduled step still runs");
   monitor.stop();
+});
+
+test("a NETWORK business failure never downgrades a connected view", () => {
+  const { monitor, ws } = setup();
+  monitor.start();
+  ws({ state: "connected" });
+  monitor.noteNetworkFailure();
+  assert.equal(
+    monitor.getView().state,
+    "connected",
+    "the live stream outranks one failed request",
+  );
+  monitor.stop();
+});
+
+test("a failed probe never downgrades a connected view", () => {
+  assert.deepEqual(reduceConnection({ state: "connected" }, { type: "probe-failed" }), {
+    state: "connected",
+  });
+});
+
+test("a reachable probe never downgrades a connected view", () => {
+  assert.deepEqual(reduceConnection({ state: "connected" }, { type: "probe-ok" }), {
+    state: "connected",
+  });
+});
+
+test("failures still report offline while the stream is down", () => {
+  assert.deepEqual(
+    reduceConnection({ state: "connecting" }, { type: "network-failure" }),
+    { state: "offline" },
+  );
+  assert.deepEqual(
+    reduceConnection(
+      { state: "disconnected", attempt: 1, retryInMs: 5000 },
+      { type: "probe-failed" },
+    ),
+    { state: "offline" },
+  );
+});
+
+test("an account switch stops the old stream and starts clean", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor, ws } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().state, "connected");
+
+  const pending = monitor.probeNow();
+  monitor.stop(); // Lock / logout: the previous account's state is gone.
+  assert.equal(monitor.getView().state, "initial");
+
+  resolveProbe(true);
+  await pending;
+  assert.equal(
+    monitor.getView().state,
+    "initial",
+    "a probe from the previous account cannot revive the view",
+  );
+
+  monitor.start(); // The next account starts from the same clean state.
+  assert.equal(monitor.getView().state, "initial");
+  monitor.stop();
+});
+
+test("the connection banner never shares the screen with another network prompt", () => {
+  const source = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  const banner = source.slice(source.indexOf("connectionBanner(connectionView)"));
+  const condition = banner.slice(0, banner.indexOf("return null;"));
+  assert.match(
+    condition,
+    /networkPermissionView\.dialogOpen/,
+    "the neutral prompt suppresses the banner",
+  );
+  assert.match(
+    condition,
+    /homeVisible && networkFailed/,
+    "the home network notice suppresses the banner",
+  );
 });
