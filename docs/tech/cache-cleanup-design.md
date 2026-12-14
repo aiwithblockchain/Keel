@@ -60,7 +60,7 @@
 ### 3.2 统计口径
 
 - **精确优先**：文件系统递归求 `metadata.len()` 之和；不跟随符号链接；权限失败记 0 并把 `precise=false`。
-- 内核：`media-tmp/kernel` 递归字节数；数据库文件 `db + -wal + -shm` 大小作为“消息与媒体”提示值（不拆分表）。
+- 内核：`media-tmp/kernel` 递归字节数；数据库文件 `db + -wal + -shm` 大小作为“消息数据库”提示值（不拆分表）。媒体密文自 v7 起不在 DB 内（受保护文件单列于 `mediaObjectsBytes`），DB 计的是消息元数据与库开销。
 - 壳：`received/`、启动扫描出的孤儿目录精确求和；草稿大小作为用户数据单列。
 - `totalBytes` 只汇总缓存分类，不含用户数据。
 - 统计在后台线程执行，设软超时（如 500 ms/端）；超时返回已测部分并 `precise=false`，不阻塞设置页。
@@ -72,7 +72,7 @@
 |---|---|
 | 常规目录 | 精确 |
 | 目录不可读/符号链接被跳过 | 保守计 0，`precise=false`，UI 标注“约” |
-| 数据库“消息与媒体” | 文件大小精确，但含 WAL 与空闲页，UI 注明“含数据库开销” |
+| 数据库“消息数据库” | 文件大小精确，但含 WAL 与空闲页，UI 注明“含数据库开销” |
 | 平台缓存（WebView 等） | 不统计 |
 
 ## 4. 契约与 API 增量
@@ -104,7 +104,8 @@ interface CacheStatsResponse {
   totalBytes: number;              // 仅缓存分类之和
   categories: CacheCategoryStats[];
   userData: {
-    databaseBytes: number;         // 消息与媒体库文件（含 WAL）
+    databaseBytes: number;         // 消息数据库文件（含 WAL）
+    mediaObjectsBytes: number;     // 受保护媒体密文文件（含 tmp 分片）
     draftBytes: number;            // 草稿（壳测量，缺省 0）
   };
   precise: boolean;
@@ -223,7 +224,7 @@ interface SettingsPatch {
    - 分类行：查看缓存 / 缩略图（恒 0，灰显）/ 日志（恒 0，灰显）/ 其他临时文件。
    - `precise=false` 时总量前加“约”。
 2. **用户数据（不会清理）**
-   - 消息与媒体：`databaseBytes`（注明“含数据库开销”）。
+   - 消息数据库：`databaseBytes`（注明“含数据库开销”）。
    - 草稿：`draftBytes`（无则隐藏）；注明“草稿不跨重启，上次退出遗留的草稿会在下次启动时清理”。
 3. **自动清理**
    - 三选一：每日 / 每周 / 每月（默认每日），写 `settings_update`。
@@ -244,8 +245,10 @@ interface SettingsPatch {
 | settings.storage.orphanTemp | 其他临时文件 | Other temporary files |
 | settings.storage.other | 其他 | Other |
 | settings.storage.userData | 用户数据（不会清理） | Your data (never cleared) |
-| settings.storage.database | 消息与媒体 | Messages & media |
+| settings.storage.database | 消息数据库 | Message database |
 | settings.storage.databaseNote | 含数据库开销 | Includes database overhead |
+| settings.storage.mediaStore | 媒体存储 | Media storage |
+| settings.storage.mediaStoreNote | 收发过的加密媒体文件 | Encrypted media you sent and received |
 | settings.storage.drafts | 草稿（不跨重启） | Drafts (don't survive restarts) |
 | settings.storage.draftsNote | 上次退出遗留的草稿会在下次启动时清理 | Drafts left by a previous session are cleared at next launch |
 | settings.storage.autoCleanup | 自动清理 | Automatic cleanup |
