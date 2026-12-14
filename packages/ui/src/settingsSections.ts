@@ -2,14 +2,12 @@ import type { Strings } from "./i18n.ts";
 import type { SettingsPage } from "./settingsBack.ts";
 
 /**
- * Operator contact points, kept in one place. TODO(operator): replace these
- * placeholder values with the final support/abuse mailboxes and support page
- * before release.
+ * Operator contact points, finalized 2026-12-14. Keep the canonical values in
+ * sync with the public site.
  */
 export const SUPPORT_CONTACTS = {
-  supportEmail: "support@example.com",
-  abuseEmail: "abuse@example.com",
-  supportUrl: "https://example.com/support",
+  abuseEmail: "omniwin@dessage.org",
+  supportUrl: "https://keel.dessage.org/support/",
 } as const;
 
 /** In-app documents reachable from Settings (legal placeholders for now). */
@@ -165,7 +163,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         kind: "external",
         id: "reportAbuse",
         label: (t) => t.settings.rows.reportAbuse,
-        href: `mailto:${SUPPORT_CONTACTS.abuseEmail}`,
+        href: `mailto:${SUPPORT_CONTACTS.abuseEmail}?subject=Abuse%20report`,
       },
       {
         kind: "document",

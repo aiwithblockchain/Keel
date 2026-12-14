@@ -43,7 +43,7 @@
       <a class="back-link" href="/"><span aria-hidden="true">←</span> <span class="lang-en">Back to home</span><span class="lang-zh">返回首页</span></a>
 
       <h1><span class="lang-en">Privacy Policy</span><span class="lang-zh">隐私政策</span></h1>
-      <p class="effective"><span class="lang-en">Effective date: December 11, 2026</span><span class="lang-zh">生效日期：2026 年 12 月 11 日</span></p>
+      <p class="effective"><span class="lang-en">Effective date: December 14, 2026</span><span class="lang-zh">生效日期：2026 年 12 月 14 日</span></p>
 
       <p>
         <span class="lang-en">Keel is an end-to-end encrypted messenger from OmniWin Technologies LLC ("OmniWin", "we"). This policy explains what we process, why, and the choices you have. It applies to the Keel apps and this website.</span>
@@ -52,57 +52,75 @@
 
       <h2><span class="lang-en">What Keel protects</span><span class="lang-zh">Keel 保护什么</span></h2>
       <p>
-        <span class="lang-en">Message content is encrypted on your device and decrypted only on the recipient's device. Your private keys and recovery phrase are generated and stored on your device and are never sent to us. The server relays ciphertext.</span>
-        <span class="lang-zh">消息内容在你的设备上加密，只在接收方设备上解密。私钥与助记词在你的设备本地生成并保存，不会发送给我们。服务器只中转密文。</span>
+        <span class="lang-en">Messages and media are encrypted on your device and decrypted only on the recipient's device. Your private keys and recovery phrase are generated and stored on your device and are never sent to us. The server relays and temporarily stores ciphertext only; it does not receive the keys needed to read your content.</span>
+        <span class="lang-zh">消息与媒体在你的设备上加密，只在接收方设备上解密。私钥与助记词在你的设备本地生成并保存，不会发送给我们。服务器只中转与暂存密文，不会获得读取内容所需的密钥。</span>
       </p>
 
       <h2><span class="lang-en">What we process</span><span class="lang-zh">我们处理的数据</span></h2>
       <ul>
-        <li><span class="lang-en"><strong>Identity and profile:</strong> your address and public keys, plus the nickname and avatar you set, which are visible to your contacts.</span><span class="lang-zh"><strong>身份与资料：</strong>你的地址与公钥，以及你设置的昵称与头像；联系人对你可见。</span></li>
-        <li><span class="lang-en"><strong>Message delivery:</strong> ciphertext, sender and recipient addresses, timestamps, delivery state, ciphertext size, and IP address.</span><span class="lang-zh"><strong>消息投递：</strong>密文、收发地址、时间戳、投递状态、密文大小与 IP 地址。</span></li>
+        <li><span class="lang-en"><strong>Identity and keys:</strong> your address and public keys. Keel does not use an email address, phone number, or real name. The nickname and avatar shown in the current app are local placeholders and are not synced to the server.</span><span class="lang-zh"><strong>身份与密钥：</strong>你的地址与公钥。Keel 不使用邮箱、手机号或真实姓名。当前应用内显示的昵称与头像是本地占位，未同步到服务器。</span></li>
+        <li><span class="lang-en"><strong>Message delivery:</strong> ciphertext, sender and recipient addresses, timestamps, sequence numbers, delivery state, ciphertext size, and IP address. We store this metadata to route messages, manage delivery, and prevent abuse.</span><span class="lang-zh"><strong>消息投递：</strong>密文、收发地址、时间戳、序号、投递状态、密文大小与 IP 地址。我们存储这些元数据用于路由消息、管理投递与防范滥用。</span></li>
+        <li><span class="lang-en"><strong>Media delivery:</strong> encrypted media and related metadata such as size, status, and expiration time, stored in Cloudflare R2 so the recipient can download it. The server cannot read the media content.</span><span class="lang-zh"><strong>媒体投递：</strong>加密后的媒体及大小、状态、过期时间等相关元数据，存放在 Cloudflare R2 供接收方下载。服务器无法读取媒体内容。</span></li>
+        <li><span class="lang-en"><strong>Relationships and blocks:</strong> message requests, accepted relationships, and your block list, stored on the server so requests can be handled and unwanted messages filtered.</span><span class="lang-zh"><strong>关系与拉黑：</strong>消息请求、已接受的关系与你的拉黑列表，存储在服务器，用于处理请求与过滤不希望收到的消息。</span></li>
         <li><span class="lang-en"><strong>Local data:</strong> your recovery phrase, keys, and message store stay on your device; the local store is encrypted with your password.</span><span class="lang-zh"><strong>本地数据：</strong>助记词、密钥与消息库保存在你的设备上；本地消息库由你的密码加密。</span></li>
         <li><span class="lang-en"><strong>Membership:</strong> your membership status and its validity period.</span><span class="lang-zh"><strong>会员状态：</strong>你的会员状态与有效期。</span></li>
         <li><span class="lang-en"><strong>Payments:</strong> processed by Stripe on the web or by the App Store on iOS. We receive the result, amount, and limited billing details, but not full card numbers.</span><span class="lang-zh"><strong>支付：</strong>网页购买由 Stripe 处理，iOS 购买由 App Store 处理。我们接收支付结果、金额和有限的账单信息，但不接触完整卡号。</span></li>
+        <li><span class="lang-en"><strong>Reports:</strong> the reporter address, the reported address, the category, any optional plaintext you choose to attach, and a copy of the reported message envelope used as evidence.</span><span class="lang-zh"><strong>举报：</strong>举报人地址、被举报地址、举报分类、你选择附带的可选明文，以及作为证据保留的被举报消息信封副本。</span></li>
         <li><span class="lang-en"><strong>Support:</strong> the content of messages you send to our support address.</span><span class="lang-zh"><strong>客服：</strong>你发送到客服邮箱的消息内容。</span></li>
         <li><span class="lang-en"><strong>Technical data:</strong> our hosting provider, Cloudflare, processes standard request data such as IP address, time, and requested URL to deliver and protect the service.</span><span class="lang-zh"><strong>技术数据：</strong>托管服务商 Cloudflare 会处理常规请求数据，如 IP 地址、时间与请求的 URL，用于提供并保护服务。</span></li>
       </ul>
 
+      <h2><span class="lang-en">What we do not collect</span><span class="lang-zh">我们不收集的数据</span></h2>
+      <p>
+        <span class="lang-en">Keel does not require an email address, phone number, or real name to create or use an identity. It does not include advertising, analytics, or crash-reporting SDKs, does not use advertising identifiers, and does not track you across other apps or websites. Push notifications are not currently enabled, so no push token is collected. Nickname and avatar are not currently synced to the server.</span>
+        <span class="lang-zh">Keel 不要求你提供邮箱、手机号或真实姓名来创建或使用身份。应用不含广告、分析或崩溃上报 SDK，不使用广告标识符，也不跨其他应用或网站追踪你。当前未启用推送通知，因此不收集推送令牌。昵称与头像当前未同步到服务器。</span>
+      </p>
+
       <h2><span class="lang-en">How we use data</span><span class="lang-zh">数据的使用方式</span></h2>
       <p>
-        <span class="lang-en">We use data to provide and secure the service, deliver messages, manage membership, process payments, respond to support requests, prevent abuse, and comply with law. Keel has no ads and no third-party tracking, and we do not sell personal information.</span>
-        <span class="lang-zh">我们使用数据来提供并保护服务、投递消息、管理会员、处理支付、答复客服请求、防范滥用以及遵守法律。Keel 不含广告与第三方追踪，我们不出售个人信息。</span>
+        <span class="lang-en">We use data to provide and secure the service, deliver messages and media, manage membership, process payments, respond to support requests, prevent abuse and enforce rate limits, and comply with law. IP addresses are used for rate limiting and abuse prevention only, and rate-limit counters expire within 48 hours. Keel has no ads, no analytics SDK, and no cross-app tracking, and we do not sell personal information.</span>
+        <span class="lang-zh">我们使用数据来提供并保护服务、投递消息与媒体、管理会员、处理支付、答复客服请求、防范滥用并执行限流，以及遵守法律。IP 地址仅用于限流与防范滥用，限流计数在 48 小时内过期。Keel 不含广告、分析 SDK 与跨应用追踪，我们不出售个人信息。</span>
       </p>
 
       <h2><span class="lang-en">Retention</span><span class="lang-zh">保留期限</span></h2>
       <ul>
-        <li><span class="lang-en">Undelivered ciphertext is kept for at most 7 days and then deleted.</span><span class="lang-zh">未送达密文最长保留 7 天，到期删除。</span></li>
+        <li><span class="lang-en">Undelivered message ciphertext is kept for at most 7 days and then deleted.</span><span class="lang-zh">未送达的消息密文最长保留 7 天，到期删除。</span></li>
         <li><span class="lang-en">Delivered ciphertext is deleted from the server once the recipient's device confirms receipt.</span><span class="lang-zh">接收方设备确认收到后，已送达密文即从服务器删除。</span></li>
-        <li><span class="lang-en">Profile data is kept while your account exists.</span><span class="lang-zh">资料数据在账户存续期间保留。</span></li>
+        <li><span class="lang-en">Encrypted media is kept in Cloudflare R2 for at most 7 days if not acknowledged; once the recipient confirms receipt, the stored object is deleted. A minimal record (media ID, status, and timestamps, without content) may be kept for up to 14 days from upload.</span><span class="lang-zh">未确认的加密媒体在 Cloudflare R2 中最长保留 7 天；接收方确认收到后，已存对象即被删除。不含内容的最小记录（媒体 ID、状态与时间戳）可能自上传起最长保留 14 天。</span></li>
+        <li><span class="lang-en">IP-based rate-limit counters expire within 48 hours.</span><span class="lang-zh">基于 IP 的限流计数在 48 小时内过期。</span></li>
+        <li><span class="lang-en">Your address, public keys, membership record, message requests, and block list are kept while your server-side identity exists.</span><span class="lang-zh">你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。</span></li>
+        <li><span class="lang-en">Report records (reporter, reported address, category, any optional plaintext you choose to attach, and a copy of the reported message envelope used as evidence) are kept for anti-abuse and legal compliance and are not deleted when you delete your account.</span><span class="lang-zh">举报记录（举报人、被举报地址、分类、你选择附带的可选明文，以及作为证据保留的被举报消息信封副本）用于防范滥用与法律合规，不随账号删除而删除。</span></li>
         <li><span class="lang-en">Billing records are kept as required by law; support messages for as long as needed to resolve the request.</span><span class="lang-zh">账单记录按法律要求保留；客服消息在问题处理所需期间内保留。</span></li>
       </ul>
 
       <h2><span class="lang-en">Your choices</span><span class="lang-zh">你的选择</span></h2>
       <p>
-        <span class="lang-en">You can delete your account in the app. By default, this clears data on your device; you may also request deletion of server-side data. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first.</span>
-        <span class="lang-zh">你可以在应用内删除账户。默认只清除你设备上的数据；你也可以要求删除服务端数据。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。</span>
+        <span class="lang-en">You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, sessions, messages, media, requests, and block list. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first.</span>
+        <span class="lang-zh">你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、会话、消息、媒体、请求与拉黑列表。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。</span>
       </p>
 
       <h2><span class="lang-en">Sharing</span><span class="lang-zh">信息共享</span></h2>
       <p>
-        <span class="lang-en">We share information with service providers that host and protect the service (Cloudflare), process payments (Stripe and the App Store), and with authorities when required by law. We do not sell personal information.</span>
-        <span class="lang-zh">我们与提供托管与防护的服务商（Cloudflare）、处理支付的服务商（Stripe 与 App Store）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。</span>
+        <span class="lang-en">We share information with service providers that host, protect, and store the service (Cloudflare, including Cloudflare R2), process payments (Stripe and the App Store), and with authorities when required by law. We do not sell personal information.</span>
+        <span class="lang-zh">我们与提供托管、防护与存储的服务商（Cloudflare，含 Cloudflare R2）、处理支付的服务商（Stripe 与 App Store）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。</span>
       </p>
 
       <h2><span class="lang-en">Security</span><span class="lang-zh">安全</span></h2>
       <p>
-        <span class="lang-en">We use encryption in transit, end-to-end encryption for message content, and access controls, and we limit data collection to what the service needs. No method of transmission or storage is completely secure.</span>
-        <span class="lang-zh">我们使用传输加密、消息内容的端到端加密与访问控制，并将数据收集限制在服务所需范围内。任何传输或存储方式都无法做到绝对安全。</span>
+        <span class="lang-en">We use encryption in transit, end-to-end encryption for message content and media, and access controls, and we limit data collection to what the service needs. No method of transmission or storage is completely secure.</span>
+        <span class="lang-zh">我们使用传输加密、消息内容与媒体的端到端加密以及访问控制，并将数据收集限制在服务所需范围内。任何传输或存储方式都无法做到绝对安全。</span>
       </p>
 
       <h2><span class="lang-en">Children</span><span class="lang-zh">未成年人</span></h2>
       <p>
-        <span class="lang-en">Keel is not directed to children under 13, and we do not knowingly collect their personal information.</span>
-        <span class="lang-zh">Keel 不面向 13 岁以下儿童，我们不会在知情情况下收集其个人信息。</span>
+        <span class="lang-en">Keel is intended for users aged 17 and older and is not directed to children. We do not knowingly collect personal information from children.</span>
+        <span class="lang-zh">Keel 面向 17 岁及以上用户，不面向儿童。我们不会在知情情况下收集儿童的个人信息。</span>
+      </p>
+
+      <h2><span class="lang-en">Demo builds</span><span class="lang-zh">演示版本</span></h2>
+      <p>
+        <span class="lang-en">A demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled, can be reset in the app, and does not add hidden features to release builds.</span>
+        <span class="lang-zh">供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置，不会给正式版本增加隐藏功能。</span>
       </p>
 
       <h2><span class="lang-en">Changes</span><span class="lang-zh">政策变更</span></h2>
