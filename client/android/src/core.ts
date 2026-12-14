@@ -13,7 +13,6 @@ import type {
   ConversationListResponse,
   ConversationMarkReadResponse,
   ConversationSummary,
-  CoreClient,
   CoreInitRequest,
   CoreInitResponse,
   DirectoryLookupRequest,
@@ -61,6 +60,9 @@ import type {
   VaultValidateMnemonicRequest,
   VaultValidateMnemonicResponse,
 } from "@keel/contracts";
+import type { VaultCoreClient } from "@keel/ui";
+
+import { assertCoreMembers } from "./coreContract.ts";
 
 /**
  * The Rust core surface exposed by the Android shell.
@@ -68,7 +70,7 @@ import type {
  * Command arguments mirror the frozen v2 request DTOs; the Rust side owns
  * validation and returns `CommandError` payloads on rejection.
  */
-export interface AndroidCoreClient extends CoreClient {
+export interface AndroidCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
@@ -197,7 +199,7 @@ export function createAndroidCoreClient(): AndroidCoreClient {
     };
   };
 
-  return {
+  const client: AndroidCoreClient = {
     subscribeUiEvent,
 
     async whenUiEventsReady(): Promise<void> {
@@ -425,4 +427,6 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       return subscribeUiEvent("session-updated", handler);
     },
   };
+  assertCoreMembers(client);
+  return client;
 }

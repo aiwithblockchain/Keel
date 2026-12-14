@@ -137,13 +137,73 @@ export interface IosCoreClient extends VaultCoreClient {
   dispose(): void;
 }
 
+type OptionalVaultMember = {
+  [K in keyof VaultCoreClient]-?: undefined extends VaultCoreClient[K]
+    ? K
+    : never;
+}[keyof VaultCoreClient];
+
+/**
+ * Optional `VaultCoreClient` members the iOS shell actually implements.
+ * Shared UI treats a missing optional member as "not supported" and silently
+ * skips the feature, so the shell declares every capability it supports and
+ * checks them at client construction (fail closed, never degrade quietly).
+ *
+ * Scope: method-typed members only, and the check means "exists and is a
+ * function" (not arity or behaviour). If @keel/ui ever makes one of these
+ * required, drop it from this list; the `satisfies` error that follows is the
+ * expected synchronization point, not a regression.
+ */
+export const IOS_CLIENT_CAPABILITIES = [
+  "networkEnable",
+  "networkProbe",
+  "vaultEnableBiometric",
+  "vaultDisableBiometric",
+  "vaultUnlockBiometric",
+  "whenUiEventsReady",
+  "blockAdd",
+] as const satisfies readonly OptionalVaultMember[];
+
+/**
+ * Optional shared members the iOS shell deliberately does not implement.
+ * Every entry must carry a one-line reason; the runtime capability test fails
+ * when a member is in neither this list nor `IOS_CLIENT_CAPABILITIES`.
+ *
+ * Together with the compile-time `AssertNever` guard below this gives two
+ * layers: TypeScript stops the build when @keel/ui grows an optional member
+ * that is unclassified, and the runtime test independently re-derives the
+ * shared list from its source so a missed classification cannot pass quietly.
+ */
+export const IOS_NOT_IMPLEMENTED = [] as const satisfies readonly OptionalVaultMember[];
+
+type ClassifiedOptionalMembers =
+  | (typeof IOS_CLIENT_CAPABILITIES)[number]
+  | (typeof IOS_NOT_IMPLEMENTED)[number];
+type UnclassifiedOptionalMembers = Exclude<
+  OptionalVaultMember,
+  ClassifiedOptionalMembers
+>;
+type AssertNever<T extends never> = T;
+// Fails the build when @keel/ui grows an optional member: classify it here
+// (implement it, or record it as unsupported) before shipping.
+export type AllOptionalMembersClassified = AssertNever<UnclassifiedOptionalMembers>;
+
+/** Fails closed when a listed capability is not callable on the adapter. */
+export function assertClientCapabilities(client: IosCoreClient): void {
+  for (const name of IOS_CLIENT_CAPABILITIES) {
+    if (typeof client[name] !== "function") {
+      throw new Error(`iOS core client is missing ${name}()`);
+    }
+  }
+}
+
 export function createIosCoreClient(): IosCoreClient {
   // Every `subscribeUiEvent` starts an async `listen`; `core_init` must wait
   // for these before the core replays lock events, or the replay is dropped.
   const pendingUiEventListens: Promise<unknown>[] = [];
   const teardowns = new Set<() => void>();
 
-  return {
+  const client: IosCoreClient = {
     subscribeUiEvent<K extends UiEventName>(
       name: K,
       handler: (payload: UiEventPayloads[K]) => void,
@@ -385,4 +445,6 @@ export function createIosCoreClient(): IosCoreClient {
       return invoke<VaultStatus>("vault_unlock_biometric");
     },
   };
+  assertClientCapabilities(client);
+  return client;
 }

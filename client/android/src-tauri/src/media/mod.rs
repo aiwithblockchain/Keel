@@ -472,6 +472,16 @@ mod tests {
     }
 
     #[test]
+    fn pick_images_rejects_non_library_sources() {
+        // The guard sits before any picker, directory or JNI call: on a host
+        // build a missing guard would fall through to the platform stub.
+        assert_eq!(
+            pick_images("camera").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
     fn cleanup_counts_removed_files() {
         assert_eq!(parse_cleanup("OK\u{1f}3").unwrap(), 3);
         assert!(parse_cleanup("ERROR").is_err());

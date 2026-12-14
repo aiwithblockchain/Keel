@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "check": "bash scripts/check-android.sh"
+    "check": "bash scripts/check-android.sh",
+    "test": "node --test src/*.test.ts"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

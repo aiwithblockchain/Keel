@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  IOS_CLIENT_CAPABILITIES,
+  IOS_NOT_IMPLEMENTED,
+  assertClientCapabilities,
+  createIosCoreClient,
+} from "./core.ts";
+
+// Shared UI silently skips an optional capability that a shell does not
+// implement (the networkProbe gap), so the shell advertises its supported set
+// and fails closed when the adapter object drifts from it.
+test("every advertised capability is a callable member", () => {
+  const client = createIosCoreClient();
+  for (const name of IOS_CLIENT_CAPABILITIES) {
+    assert.equal(
+      typeof client[name],
+      "function",
+      `${name} must be implemented`,
+    );
+  }
+});
+
+test("capability assertion fails closed on a missing member", () => {
+  const client = createIosCoreClient();
+  const broken = {
+    ...client,
+    networkProbe: undefined,
+  } as unknown as typeof client;
+  assert.throws(() => assertClientCapabilities(broken), /networkProbe/);
+});
+
+function assertAbsent(client: object, names: readonly string[]): void {
+  const record = client as Record<string, unknown>;
+  for (const name of names) {
+    assert.equal(
+      typeof record[name],
+      "undefined",
+      `${name} is listed as not implemented but the client provides it`,
+    );
+  }
+}
+
+test("not-implemented members are absent from the adapter", () => {
+  assertAbsent(createIosCoreClient(), IOS_NOT_IMPLEMENTED);
+});
+
+test("absence check flags a member the client actually implements", () => {
+  // Negative control: the same helper must reject an implemented member, so a
+  // real capability cannot be parked in IOS_NOT_IMPLEMENTED to dodge checks.
+  const implemented = { ...createIosCoreClient() } as object;
+  assert.throws(() => assertAbsent(implemented, ["networkProbe"]), /networkProbe/);
+});
+
+/**
+ * Removes comments so doc examples cannot be mistaken for declarations. The
+ * `[^:]` guard keeps `https://` inside strings intact; the interface body
+ * itself contains no strings.
+ */
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+/**
+ * Reads the shared `VaultCoreClient` interface and returns its optional member
+ * names (method `name?(...)` or property `name?:` form). Scans by brace depth
+ * instead of line regexes, so multi-line signatures, generics and nested
+ * parameter types cannot hide a member.
+ */
+function optionalVaultMembers(source: string): string[] {
+  const cleaned = stripComments(source);
+  const declaration = cleaned.indexOf("interface VaultCoreClient");
+  assert.notEqual(declaration, -1, "VaultCoreClient interface not found");
+  const open = cleaned.indexOf("{", declaration);
+  assert.notEqual(open, -1, "VaultCoreClient body not found");
+
+  let depth = 0;
+  let close = -1;
+  for (let index = open; index < cleaned.length; index += 1) {
+    if (cleaned[index] === "{") {
+      depth += 1;
+    } else if (cleaned[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = index;
+        break;
+      }
+    }
+  }
+  assert.notEqual(close, -1, "VaultCoreClient body is unbalanced");
+  const body = cleaned.slice(open + 1, close);
+
+  const names = new Set<string>();
+  let memberDepth = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (char === "{") {
+      memberDepth += 1;
+      continue;
+    }
+    if (char === "}") {
+      memberDepth -= 1;
+      continue;
+    }
+    if (memberDepth !== 0 || char !== "?") {
+      continue;
+    }
+    const match = /([A-Za-z_$][\w$]*)\s*$/.exec(body.slice(0, index));
+    if (!match) {
+      continue;
+    }
+    let next = index + 1;
+    while (next < body.length && /\s/.test(body[next])) {
+      next += 1;
+    }
+    // Optional method `name?<T>(` / `name?(` or optional property `name?:`.
+    if (next < body.length && "(<:".includes(body[next])) {
+      names.add(match[1]);
+    }
+  }
+  return [...names];
+}
+
+// Runtime second line of defence: re-derive the shared optional surface from
+// its source. The compile-time `AssertNever` guard in core.ts already stops
+// the build on an unclassified member; this test also catches a list that was
+// edited around the guard (e.g. a merge that dropped the type check).
+test("shared optional members are classified as implemented or not", () => {
+  const source = readFileSync(
+    new URL("../../../packages/ui/src/types.ts", import.meta.url),
+    "utf8",
+  );
+  const optional = optionalVaultMembers(source);
+  const implemented = new Set<string>(IOS_CLIENT_CAPABILITIES);
+  const notImplemented = new Set<string>(IOS_NOT_IMPLEMENTED);
+
+  const missing = optional.filter(
+    (name) => !implemented.has(name) && !notImplemented.has(name),
+  );
+  assert.deepEqual(
+    missing,
+    [],
+    `unclassified optional VaultCoreClient members: ${missing.join(", ")}`,
+  );
+
+  const overlap = [...implemented].filter((name) => notImplemented.has(name));
+  assert.deepEqual(overlap, [], `members in both lists: ${overlap.join(", ")}`);
+
+  const stale = [...implemented, ...notImplemented].filter(
+    (name) => !optional.includes(name),
+  );
+  assert.deepEqual(
+    stale,
+    [],
+    `stale capability entries (no longer optional in @keel/ui): ${stale.join(", ")}`,
+  );
+});
