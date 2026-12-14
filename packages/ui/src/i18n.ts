@@ -1120,7 +1120,7 @@ const en: Strings = {
     docs: {
       licenses: {
         title: "Licenses",
-        body: "Placeholder for review. Keel ships open-source components; their licenses and notices will be listed here. Final text is pending legal review and the build's dependency inventory.",
+        body: "Keel includes open-source components. Preset avatar artwork uses Microsoft Fluent Emoji (3D), © Microsoft Corporation, licensed under the MIT License. MIT License: Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. Scenery avatars are CC0-1.0 photographs from Openverse and need no attribution. A full dependency notice list will be published with the release build.",
       },
       productBoundary: {
         title: "Product boundary",
@@ -1740,7 +1740,7 @@ const zhHans: Strings = {
     docs: {
       licenses: {
         title: "开源许可",
-        body: "占位文本，待法务审阅。Keel 使用开源组件，其许可证与声明将在此列出。最终文本待法务审阅与构建依赖清单确定。",
+        body: "Keel 使用开源组件。预置头像素材：微软 Fluent Emoji（3D），© Microsoft Corporation，依 MIT 许可证授权（以所列英文许可证文本为准）。MIT License: Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. 风景头像为 Openverse 的 CC0-1.0 照片，无需署名。完整依赖声明将随发布构建一并公布。",
       },
       productBoundary: {
         title: "产品边界",
