@@ -11,10 +11,16 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   RATE_LIMIT_DAY_WINDOW_MS,
   REPORT_PLAINTEXT_MAX_BYTES,
+  REPORT_RETENTION_MS,
 } from "../src/config";
+import type { Env } from "../src/config";
 import { encodeBytes, encodeMap, encodeText } from "../src/cbor";
 import { MAX_ENVELOPE_BYTES } from "../src/messages";
-import { cleanupReportEvidenceOrphans } from "../src/reports";
+import {
+  cleanupExpiredReports,
+  cleanupReportEvidenceOrphans,
+  handleReport,
+} from "../src/reports";
 import {
   BASE,
   b64url,
@@ -59,6 +65,35 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return hex;
 }
 
+function hashedAddress(address: string): Promise<string> {
+  const secret = (env as unknown as Env).REPORT_HASH_SECRET;
+  if (secret === undefined) {
+    throw new Error("REPORT_HASH_SECRET binding missing");
+  }
+  return hmacHex(secret, address);
+}
+
+async function hmacHex(rawKey: string, message: string): Promise<string> {
+  const keyBytes = fromB64url(rawKey);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(message),
+  );
+  let hex = "";
+  for (const byte of new Uint8Array(signature)) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
 function reportWithToken(token: string, body: unknown): Promise<Response> {
   return post("/v1/report", body, token);
 }
@@ -71,6 +106,7 @@ interface ReportRow {
   report_id: string;
   category: string;
   reporter_address: string;
+  reporter_hash: string | null;
   reported_address: string;
   message_id: string | null;
   envelope_sha256: string | null;
@@ -552,5 +588,133 @@ describe("POST /v1/report", () => {
     expect(
       await env.MEDIA.get(`reports/${orphanPlaintextId}/plaintext`),
     ).toBeNull();
+  });
+});
+
+describe("reporter address hashing", () => {
+  it("stores an HMAC-SHA256 hash of the reporter address", async () => {
+    const reporter = await login(0x92);
+    const peer = await login(0x93);
+
+    const response = await reportWithToken(reporter.accessToken, {
+      target: { peer: peer.address },
+      category: "spam",
+    });
+    expect(response.status).toBe(200);
+    const { reportId } = (await response.json()) as { reportId: string };
+
+    const row = await reportRow(reportId);
+    expect(row?.reporter_hash).toBe(await hashedAddress(reporter.address));
+  });
+
+  it("fails closed when the hash secret is missing", async () => {
+    const reporter = await login(0x92);
+    const peer = await login(0x93);
+
+    const withoutSecret = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "REPORT_HASH_SECRET") return undefined;
+        return Reflect.get(target, prop, target);
+      },
+    }) as unknown as Env;
+
+    await expect(
+      handleReport(
+        new Request(`${BASE}/v1/report`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            target: { peer: peer.address },
+            category: "spam",
+          }),
+        }),
+        withoutSecret,
+        { address: reporter.address, tokenHash: "test" },
+      ),
+    ).rejects.toThrow("REPORT_HASH_SECRET");
+
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM reports",
+    ).first<{ count: number }>();
+    expect(count?.count).toBe(0);
+  });
+});
+
+describe("expired report cleanup", () => {
+  it("deletes reports older than 180 days but keeps CSAM and recent rows", async () => {
+    const now = Date.now();
+    const cutoff = now - REPORT_RETENTION_MS;
+    const insert = env.DB.prepare(
+      `INSERT INTO reports
+         (report_id, category, reporter_address, reporter_hash, reported_address,
+          contains_plaintext, evidence_key, created_at, status)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+    );
+    await env.DB.batch([
+      insert.bind(
+        "old-spam",
+        "spam",
+        "kl1oldspam",
+        "kl1peer",
+        1,
+        "reports/old-spam",
+        cutoff - 60_000,
+        "received",
+      ),
+      insert.bind(
+        "old-csam",
+        "csam",
+        "kl1oldcsam",
+        "kl1peer",
+        0,
+        "reports/old-csam",
+        cutoff - 60_000,
+        "escalated",
+      ),
+      insert.bind(
+        "recent",
+        "spam",
+        "kl1recent",
+        "kl1peer",
+        0,
+        "reports/recent",
+        now,
+        "received",
+      ),
+      env.DB.prepare(
+        `INSERT INTO report_access_log (report_id, actor, action, at)
+         VALUES ('old-spam', 'ops', 'view', ?),
+                ('old-csam', 'ops', 'view', ?),
+                ('recent', 'ops', 'view', ?)`,
+      ).bind(now, now, now),
+    ]);
+    await env.MEDIA.put("reports/old-spam", new Uint8Array(4));
+    await env.MEDIA.put("reports/old-spam/plaintext", new Uint8Array(4));
+    await env.MEDIA.put("reports/old-csam", new Uint8Array(4));
+    await env.MEDIA.put("reports/recent", new Uint8Array(4));
+
+    await cleanupExpiredReports(env, now);
+
+    const ids = await env.DB.prepare(
+      "SELECT report_id FROM reports ORDER BY report_id",
+    ).all<{ report_id: string }>();
+    expect(ids.results.map((row) => row.report_id)).toEqual([
+      "old-csam",
+      "recent",
+    ]);
+
+    const logs = await env.DB.prepare(
+      "SELECT report_id FROM report_access_log ORDER BY report_id",
+    ).all<{ report_id: string }>();
+    expect(logs.results.map((row) => row.report_id)).toEqual([
+      "old-csam",
+      "recent",
+    ]);
+
+    const listed = await env.MEDIA.list({ prefix: "reports/" });
+    expect(listed.objects.map((object) => object.key).sort()).toEqual([
+      "reports/old-csam",
+      "reports/recent",
+    ]);
   });
 });

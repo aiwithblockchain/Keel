@@ -42,9 +42,11 @@ import {
   handleMessageStatus,
 } from "./receipts";
 import {
+  cleanupExpiredReports,
   cleanupReportEvidenceOrphans,
   handleReport,
 } from "./reports";
+import { cleanupExpiredEnforcement } from "./enforcement";
 import {
   handleAcceptRequest,
   handleBlock,
@@ -403,6 +405,12 @@ export default {
 
     // 举报证据孤儿：R2 有对象但无 reports 行且超过 24h → 删除。
     await cleanupReportEvidenceOrphans(env, now);
+
+    // 普通举报保留 180 天；CSAM 永久保留（profile-preset §三.3）。
+    await cleanupExpiredReports(env, now);
+
+    // 到期处置（throttle/block）随定时任务清理，避免表无限增长。
+    await cleanupExpiredEnforcement(env, now);
 
     // 账号删除任务：按受理顺序执行 pending，并清理完成超过 7 天的任务。
     await runAccountDeletionJobs(env, now);

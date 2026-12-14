@@ -26,6 +26,11 @@ const TEST_MEDIA_SIGNING_KEY = Buffer.from(
   new Uint8Array(Array.from({ length: 32 }, (_, index) => index)),
 ).toString("base64url");
 
+/** 测试用举报人地址哈希 key（32B base64url：字节 0x33）。 */
+const TEST_REPORT_HASH_SECRET = Buffer.from(
+  new Uint8Array(32).fill(0x33),
+).toString("base64url");
+
 /** 读取向量文件：文件名 → 已解析 JSON。目录不存在/为空时返回 {}。 */
 function readContractVectors(): Record<string, unknown> {
   if (!existsSync(VECTORS_DIR)) return {};
@@ -52,6 +57,7 @@ export default defineConfig({
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
           REFRESH_SEAL_KEY: TEST_REFRESH_SEAL_KEY,
           MEDIA_URL_SIGNING_KEY: TEST_MEDIA_SIGNING_KEY,
+          REPORT_HASH_SECRET: TEST_REPORT_HASH_SECRET,
           // 显式绑定优先于 wrangler vars 与本地 .dev.vars（插件把 .dev.vars 当 secret
           // 注入并覆盖同名 vars），保证测试不随本地联调配置漂移。
           MEDIA_MEMBERSHIP_ENFORCED: "true",

@@ -67,6 +67,7 @@ import {
   MAX_SERVER_SEQ,
 } from "./mailbox";
 import { enforceRateLimit } from "./ratelimit";
+import { enforceOutboundPolicy } from "./enforcement";
 import { deliverMailboxEvent } from "./push";
 import { requireMediaMembership } from "./media";
 import { sha256Hex } from "./tokens";
@@ -651,6 +652,8 @@ export async function handleSendMessage(
 
   // 契约 §6.2.3：kind=2 先判会员（先于 mediaIds 与关系/拉黑），再校验 mediaIds。
   // 重试命中上面的 (from,id) 去重时直接 202，不重复校验/认领/重锚。
+  // 举报自动处置（profile-preset §三.4）：只拦外发；读取失败 fail-open。
+  await enforceOutboundPolicy(env, auth.address, now);
   let mediaIds: string[] = [];
   if (mediaMessage) {
     await requireMediaMembership(env, auth.address, now);

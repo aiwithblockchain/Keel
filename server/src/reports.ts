@@ -22,13 +22,16 @@ import { decodeCbor, type CborMap, type CborValue } from "./cbor-decode";
 import {
   RATE_LIMIT_DAY_WINDOW_MS,
   RATE_LIMIT_MINUTE_WINDOW_MS,
+  REPORT_CLEANUP_BATCH,
   REPORT_DAILY_RATE_LIMIT,
   REPORT_JSON_BODY_LIMIT_BYTES,
   REPORT_PLAINTEXT_MAX_BYTES,
   REPORT_RATE_LIMIT,
+  REPORT_RETENTION_MS,
 } from "./config";
 import type { Env } from "./config";
 import { base64UrlDecode, base64UrlEncode } from "./encoding";
+import { evaluateReportEnforcement } from "./enforcement";
 import { invalidRequest } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { MAX_ENVELOPE_BYTES } from "./messages";
@@ -37,6 +40,47 @@ import { sha256Hex } from "./tokens";
 
 const CATEGORIES = new Set(["spam", "harassment", "csam", "other"]);
 const MESSAGE_ID_BYTES = 16;
+
+/**
+ * 举报人地址哈希：HMAC-SHA256(key, canonical address) → 小写 hex。
+ *
+ * secret 缺失/非 32B base64url → 抛错（端点失败关闭，不落明文兜底）。
+ */
+async function reporterAddressHash(
+  env: Pick<Env, "REPORT_HASH_SECRET">,
+  address: string,
+): Promise<string> {
+  const raw = env.REPORT_HASH_SECRET;
+  if (raw === undefined || raw.trim() === "") {
+    throw new Error("REPORT_HASH_SECRET is not configured");
+  }
+  let secret: Uint8Array;
+  try {
+    secret = base64UrlDecode(raw.trim());
+  } catch {
+    throw new Error("REPORT_HASH_SECRET must be base64url");
+  }
+  if (secret.length !== 32) {
+    throw new Error("REPORT_HASH_SECRET must be 32 bytes (base64url)");
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(address),
+  );
+  let hex = "";
+  for (const byte of new Uint8Array(signature)) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
 /** 客户端 `sentAt` 与服务端接收时间的允许偏差（仅防明显错配）。 */
 const SENT_AT_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
@@ -284,6 +328,8 @@ export async function handleReport(
 
   const reportId = crypto.randomUUID();
   const createdAt = Date.now();
+  // 先算哈希：secret 缺失时在写证据前失败关闭。
+  const reporterHash = await reporterAddressHash(env, auth.address);
 
   let evidenceKey: string | null = null;
   let envelopeSha256: string | null = null;
@@ -301,17 +347,19 @@ export async function handleReport(
   }
 
   // R2 先写后插：D1 失败时 best-effort 删除刚写的证据，避免孤儿对象。
+  // 过渡期同时写旧明文列 reporter_address（NOT NULL）；回填核对后由 0015 删列并停写。
   try {
     await env.DB.prepare(
       `INSERT INTO reports
-         (report_id, category, reporter_address, reported_address, message_id,
-          envelope_sha256, contains_plaintext, evidence_key, created_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (report_id, category, reporter_address, reporter_hash, reported_address,
+          message_id, envelope_sha256, contains_plaintext, evidence_key, created_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         reportId,
         category,
         auth.address,
+        reporterHash,
         reportedAddress,
         messageId,
         envelopeSha256,
@@ -325,6 +373,9 @@ export async function handleReport(
     await Promise.allSettled(writtenKeys.map((key) => env.MEDIA.delete(key)));
     throw error;
   }
+
+  // 自动处置评估（profile-preset §三.4）：失败只记日志，不影响举报落库。
+  await evaluateReportEnforcement(env, reportedAddress, category, createdAt);
 
   return jsonResponse({ reportId, receivedAt: createdAt });
 }
@@ -377,4 +428,62 @@ export async function cleanupReportEvidenceOrphans(
       .filter((candidate) => !known.has(candidate.reportId))
       .map((candidate) => env.MEDIA.delete(candidate.key)),
   );
+}
+
+/**
+ * 普通举报保留期清理（cron）：删除 `created_at` 早于 180 天且非 CSAM 的举报行，
+ * 同批删对应 `report_access_log` 与 R2 证据对象（信封 + 可选明文）。
+ *
+ * CSAM 行（`category='csam'` 或 `status='escalated'`）永久保留，等单独处置路径。
+ * 证据删除是 best-effort：失败的孤儿对象会被 `cleanupReportEvidenceOrphans`
+ * 在 24h 后按「无 reports 行」回收。分批处理，避免单条语句过大。
+ */
+export async function cleanupExpiredReports(
+  env: Env,
+  now: number = Date.now(),
+): Promise<void> {
+  const cutoff = now - REPORT_RETENTION_MS;
+  for (;;) {
+    const rows = await env.DB.prepare(
+      `SELECT report_id, evidence_key, contains_plaintext
+         FROM reports
+        WHERE created_at < ?
+          AND category <> 'csam'
+          AND status <> 'escalated'
+        LIMIT ?`,
+    )
+      .bind(cutoff, REPORT_CLEANUP_BATCH)
+      .all<{
+        report_id: string;
+        evidence_key: string | null;
+        contains_plaintext: number;
+      }>();
+    if (rows.results.length === 0) break;
+
+    const keys: string[] = [];
+    for (const row of rows.results) {
+      if (row.evidence_key !== null) {
+        keys.push(row.evidence_key);
+        if (row.contains_plaintext === 1) {
+          keys.push(`${row.evidence_key}/plaintext`);
+        }
+      }
+    }
+    if (keys.length > 0) {
+      await Promise.allSettled(keys.map((key) => env.MEDIA.delete(key)));
+    }
+
+    const ids = rows.results.map((row) => row.report_id);
+    const placeholders = ids.map(() => "?").join(", ");
+    await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM report_access_log WHERE report_id IN (${placeholders})`,
+      ).bind(...ids),
+      env.DB.prepare(
+        `DELETE FROM reports WHERE report_id IN (${placeholders})`,
+      ).bind(...ids),
+    ]);
+
+    if (rows.results.length < REPORT_CLEANUP_BATCH) break;
+  }
 }
