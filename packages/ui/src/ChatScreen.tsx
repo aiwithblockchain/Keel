@@ -50,6 +50,7 @@ import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
   MediaSession,
@@ -199,11 +200,8 @@ export function ChatScreen({
   >(null);
   const [outboxItems, setOutboxItems] = useState<readonly OutboxItem[]>([]);
   const [viewer, setViewer] = useState<{
-    mediaId: string;
-    url: string;
-    alt: string;
-    /** Only the receiver may retry/ack; the sender's copy is view-only. */
-    retryable: boolean;
+    entries: ViewerEntry[];
+    index: number;
   } | null>(null);
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
@@ -761,8 +759,26 @@ export function ChatScreen({
     }
   }
 
+  /** A URL the bubble could show now: ready original, else ready preview/seed. */
+  function viewerEntryUrl(
+    message: { id: string },
+    attachment: { mediaId: string; previewMediaId?: string },
+  ) {
+    const original = downloads[attachment.mediaId];
+    if (original?.phase === "ready") {
+      return original.url;
+    }
+    const previewId = attachment.previewMediaId ?? attachment.mediaId;
+    const seed = staleSeeds.has(message.id)
+      ? undefined
+      : localMedia.current.get(message.id);
+    const preview = viewWithLocalCopy(downloads[previewId], seed);
+    return preview?.phase === "ready" ? preview.url : null;
+  }
+
   /** Opens the full-screen viewer, fetching the original when needed. */
   function openImage(
+    message: Message,
     attachment: MessageAttachment,
     previewUrl: string,
     mode: DownloadMode,
@@ -772,16 +788,42 @@ export function ChatScreen({
     if (pressSuppressed()) {
       return;
     }
+    // One page per message in render order; the clicked row supplies its own
+    // URL even if its download state has not landed in this render yet.
+    const entries = buildViewerEntries(
+      messages,
+      (item, itemAttachment) => {
+        const url = viewerEntryUrl(item, itemAttachment);
+        if (url !== null) {
+          return url;
+        }
+        return item.id === message.id ? previewUrl : null;
+      },
+      (item) => item.direction === "in",
+    );
+    const index = entries.findIndex((entry) => entry.key === message.id);
+    setViewer({ entries, index: index < 0 ? 0 : index });
     const downloaded = downloads[attachment.mediaId];
-    setViewer({
-      mediaId: attachment.mediaId,
-      url: downloaded?.phase === "ready" ? downloaded.url : previewUrl,
-      alt: t.chat.photo,
-      retryable: mode === "ack",
-    });
     if (downloaded?.phase !== "ready") {
       startDownload(attachment.mediaId, mode);
     }
+  }
+
+  /** One page step; the entry that becomes visible gets its original fetched. */
+  function navigateViewer(delta: -1 | 1) {
+    const current = viewerRef.current;
+    if (!current) {
+      return;
+    }
+    const index = stepIndex(current.index, delta, current.entries.length);
+    if (index === current.index) {
+      return;
+    }
+    const entry = current.entries[index];
+    if (downloads[entry.mediaId]?.phase !== "ready") {
+      startDownload(entry.mediaId, entry.retryable ? "ack" : "view");
+    }
+    setViewer({ ...current, index });
   }
 
 
@@ -808,14 +850,20 @@ export function ChatScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, phase, media]);
 
-  // Upgrade an open viewer to the original once its download lands.
+  // Upgrade the visible entry to the original once its download lands.
   useEffect(() => {
     if (!viewer) {
       return;
     }
-    const state = downloads[viewer.mediaId];
-    if (state?.phase === "ready" && state.url !== viewer.url) {
-      setViewer({ ...viewer, url: state.url });
+    const entry = viewer.entries[viewer.index];
+    const state = downloads[entry.mediaId];
+    if (state?.phase === "ready" && state.url !== entry.url) {
+      setViewer({
+        ...viewer,
+        entries: viewer.entries.map((item, itemIndex) =>
+          itemIndex === viewer.index ? { ...item, url: state.url } : item,
+        ),
+      });
     }
   }, [downloads, viewer]);
 
@@ -1585,7 +1633,9 @@ export function ChatScreen({
                                 );
                                 startDownload(previewId, "view", true);
                               }}
-                              onOpen={(url) => openImage(attachment, url, "view")}
+                              onOpen={(url) =>
+                                openImage(message, attachment, url, "view")
+                              }
                             />
                           </VisibleMedia>
                         ) : (
@@ -1594,7 +1644,9 @@ export function ChatScreen({
                             t={t}
                             onDownload={() => startDownload(previewId)}
                             onRetry={() => retryDownload(previewId)}
-                            onOpen={(url) => openImage(attachment, url, "ack")}
+                            onOpen={(url) =>
+                              openImage(message, attachment, url, "ack")
+                            }
                           />
                         )
                       ) : mine ? (
@@ -1670,10 +1722,15 @@ export function ChatScreen({
                     return;
                   }
                   setViewer({
-                    mediaId: entry.mediaId ?? "",
-                    url: media?.displayUrl(path) ?? path,
-                    alt: t.chat.photo,
-                    retryable: false,
+                    entries: [
+                      {
+                        key: `outbox:${item.id}`,
+                        mediaId: entry.mediaId ?? "",
+                        url: media?.displayUrl(path) ?? path,
+                        retryable: false,
+                      },
+                    ],
+                    index: 0,
                   });
                 }}
               />
@@ -1985,19 +2042,36 @@ export function ChatScreen({
           </button>
         </div>
       </div>
-      {viewer ? (
-        <MediaViewer
-          url={viewer.url}
-          alt={viewer.alt}
-          t={t}
-          onClose={() => setViewer(null)}
-        />
-      ) : null}
-      {viewer && viewer.mediaId
+      {viewer
         ? (() => {
-            const original = downloads[viewer.mediaId];
+            const entry = viewer.entries[viewer.index];
+            if (!entry) {
+              return null;
+            }
+            return (
+              <MediaViewer
+                key={entry.key}
+                url={entry.url}
+                alt={t.chat.photo}
+                entryKey={entry.key}
+                prevUrl={viewer.entries[viewer.index - 1]?.url ?? null}
+                nextUrl={viewer.entries[viewer.index + 1]?.url ?? null}
+                t={t}
+                onClose={() => setViewer(null)}
+                onNavigate={navigateViewer}
+              />
+            );
+          })()
+        : null}
+      {viewer
+        ? (() => {
+            const entry = viewer.entries[viewer.index];
+            if (!entry) {
+              return null;
+            }
+            const original = downloads[entry.mediaId];
             if (
-              !viewer.retryable ||
+              !entry.retryable ||
               original?.phase !== "failed" ||
               isMediaGone(original.code)
             ) {
@@ -2009,7 +2083,7 @@ export function ChatScreen({
                 <button
                   className="secondary"
                   type="button"
-                  onClick={() => retryDownload(viewer.mediaId)}
+                  onClick={() => retryDownload(entry.mediaId)}
                 >
                   {t.retry}
                 </button>

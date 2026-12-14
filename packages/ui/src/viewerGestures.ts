@@ -42,24 +42,81 @@ export function shouldCloseOnStageTap(
   return gesture.targetIsStage && isTapGesture(gesture, threshold);
 }
 
-export interface ImageTapInput {
-  /** Current zoom; a tap while zoomed is how the viewer stays open. */
-  scale: number;
-  gesture: StageGesture;
+/**
+ * A single tap on the image itself dismisses the viewer at any zoom level
+ * (WeChat-style); double-tap zoom is judged by the caller's delay, not here.
+ */
+export function shouldCloseOnImageTap(
+  gesture: StageGesture,
+  threshold = TAP_MAX_MOVE_PX,
+): boolean {
+  return !gesture.targetIsStage && isTapGesture(gesture, threshold);
+}
+
+/** Shortest horizontal travel that counts as a page swipe. */
+export const VIEWER_SWIPE_MIN_PX = 60;
+
+/** Slide-away transition; also the fallback commit delay. */
+export const VIEWER_SLIDE_MS = 220;
+
+/** Snap-back transition when a drag does not page. */
+export const VIEWER_SNAP_BACK_MS = 180;
+
+/** Horizontal travel that starts the follow-the-finger drag. */
+export const VIEWER_DRAG_START_PX = 10;
+
+/**
+ * A page delta (+1 newer, -1 older) is not a screen direction: the next image
+ * sits to the right of the current one, so revealing it moves the track left.
+ * The track's translateX percentage is this sign.
+ */
+export function signForSlide(delta: -1 | 0 | 1): number {
+  return delta === 0 ? 0 : -Math.sign(delta);
 }
 
 /**
- * A single tap on the image itself dismisses the viewer only at 1x. While
- * zoomed the same tap belongs to panning, and double-tap zoom is judged by
- * the caller's delay, not here.
+ * Whether a single-finger gesture has become a horizontal page drag: past the
+ * slop and clearly wider than it is tall.
  */
-export function shouldCloseOnImageTap(
-  input: ImageTapInput,
-  threshold = TAP_MAX_MOVE_PX,
+export function beginDrag(
+  dx: number,
+  dy: number,
+  threshold = VIEWER_DRAG_START_PX,
 ): boolean {
-  return (
-    !input.gesture.targetIsStage &&
-    input.scale <= 1 &&
-    isTapGesture(input.gesture, threshold)
-  );
+  const horizontal = Math.abs(dx);
+  return horizontal > threshold && horizontal > Math.abs(dy);
+}
+
+/** At an edge the track does not move at all. */
+export function clampDrag(
+  dx: number,
+  hasPrev: boolean,
+  hasNext: boolean,
+): number {
+  if (dx > 0 && !hasPrev) {
+    return 0;
+  }
+  if (dx < 0 && !hasNext) {
+    return 0;
+  }
+  return dx;
+}
+
+/**
+ * The one page step a released drag earns: left = +1 (newer), right = -1
+ * (older), zero below the threshold or when that side has no neighbour.
+ */
+export function resolveRelease(
+  dx: number,
+  hasPrev: boolean,
+  hasNext: boolean,
+  threshold = VIEWER_SWIPE_MIN_PX,
+): -1 | 0 | 1 {
+  if (Math.abs(dx) < threshold) {
+    return 0;
+  }
+  if (dx < 0) {
+    return hasNext ? 1 : 0;
+  }
+  return hasPrev ? -1 : 0;
 }

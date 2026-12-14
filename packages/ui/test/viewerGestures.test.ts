@@ -4,10 +4,17 @@ import test from "node:test";
 
 import {
   TAP_MAX_MOVE_PX,
+  VIEWER_SLIDE_MS,
+  VIEWER_SNAP_BACK_MS,
+  VIEWER_SWIPE_MIN_PX,
   VIEWER_TAP_CLOSE_DELAY_MS,
+  beginDrag,
+  clampDrag,
   isTapGesture,
+  resolveRelease,
   shouldCloseOnImageTap,
   shouldCloseOnStageTap,
+  signForSlide,
 } from "../src/viewerGestures.ts";
 
 const mediaViewer = readFileSync(
@@ -53,33 +60,32 @@ test("a backdrop decision never fires for image taps", () => {
   assert.equal(isTapGesture(gesture({ targetIsStage: false })), true);
 });
 
-test("a still single-finger tap on the image closes at 1x", () => {
+test("a still single-finger tap on the image closes at any zoom", () => {
   const image = gesture({ targetIsStage: false });
-  assert.equal(shouldCloseOnImageTap({ scale: 1, gesture: image }), true);
+  assert.equal(shouldCloseOnImageTap(image), true);
   assert.equal(
-    shouldCloseOnImageTap({ scale: 1, gesture: gesture({ targetIsStage: false, movedPx: 8 }) }),
+    shouldCloseOnImageTap(gesture({ targetIsStage: false, movedPx: 8 })),
     true,
   );
   assert.equal(
-    shouldCloseOnImageTap({ scale: 1, gesture: gesture({ targetIsStage: false, movedPx: 9 }) }),
+    shouldCloseOnImageTap(gesture({ targetIsStage: false, movedPx: 9 })),
     false,
   );
 });
 
-test("zoom, pinch and drag never close from the image", () => {
+test("pinches, drags and backdrop taps never take the image-tap path", () => {
   const image = gesture({ targetIsStage: false });
-  assert.equal(shouldCloseOnImageTap({ scale: 2.5, gesture: image }), false);
-  assert.equal(shouldCloseOnImageTap({ scale: 1.01, gesture: image }), false);
   assert.equal(
-    shouldCloseOnImageTap({ scale: 1, gesture: gesture({ targetIsStage: false, maxPointers: 2 }) }),
+    shouldCloseOnImageTap(gesture({ targetIsStage: false, maxPointers: 2 })),
     false,
   );
   assert.equal(
-    shouldCloseOnImageTap({ scale: 1, gesture: gesture({ targetIsStage: false, movedPx: 40 }) }),
+    shouldCloseOnImageTap(gesture({ targetIsStage: false, movedPx: 40 })),
     false,
   );
-  // Back at 1x the same tap closes again (WeChat-style).
-  assert.equal(shouldCloseOnImageTap({ scale: 1, gesture: image }), true);
+  assert.equal(shouldCloseOnImageTap(gesture({ targetIsStage: true })), false);
+  // Zoom no longer gates the tap; the 250ms delay protects the double-tap.
+  assert.equal(shouldCloseOnImageTap(image), true);
 });
 
 test("the image tap waits briefly so a double-tap zoom can cancel it", () => {
@@ -109,7 +115,9 @@ test("the movement threshold is configurable", () => {
 test("the viewer delays an image-tap close and dblclick cancels it", () => {
   assert.match(mediaViewer, /closeTimer\.current = window\.setTimeout\(/);
   assert.match(mediaViewer, /VIEWER_TAP_CLOSE_DELAY_MS/);
-  assert.match(mediaViewer, /shouldCloseOnImageTap\(\{ scale, gesture: info \}\)/);
+  assert.match(mediaViewer, /shouldCloseOnImageTap\(info\)/);
+  // The tap no longer reads the zoom level.
+  assert.doesNotMatch(mediaViewer, /shouldCloseOnImageTap\(\{ scale/);
 
   const dblclick = slice(
     mediaViewer,
@@ -139,4 +147,54 @@ test("a tap on the draft thumbnail cancels the attachment", () => {
   assert.match(image![0], /onClick=\{\(event\) => \{/);
   assert.match(image![0], /event\.stopPropagation\(\)/);
   assert.match(image![0], /sessionRef\.current\?\.cancel\(\)/);
+});
+
+test("a released drag pages one step only with a neighbour", () => {
+  assert.equal(VIEWER_SWIPE_MIN_PX, 60);
+  assert.equal(VIEWER_SLIDE_MS, 220);
+  assert.equal(VIEWER_SNAP_BACK_MS, 180);
+  // Left = newer (+1), right = older (-1).
+  assert.equal(resolveRelease(-80, true, true), 1);
+  assert.equal(resolveRelease(80, true, true), -1);
+  assert.equal(resolveRelease(-30, true, true), 0);
+  // The boundary itself pages.
+  assert.equal(resolveRelease(-60, true, true), 1);
+  assert.equal(resolveRelease(60, true, true), -1);
+  // A side without a neighbour never pages.
+  assert.equal(resolveRelease(-80, true, false), 0);
+  assert.equal(resolveRelease(80, false, true), 0);
+});
+
+test("the track follows the finger but never past an end", () => {
+  assert.equal(clampDrag(-40, true, true), -40);
+  assert.equal(clampDrag(40, true, true), 40);
+  // First image: dragging right does not move at all.
+  assert.equal(clampDrag(40, false, true), 0);
+  // Last image: dragging left does not move at all.
+  assert.equal(clampDrag(-40, true, false), 0);
+  assert.equal(clampDrag(-40, false, false), 0);
+});
+
+test("drag starts after 10px of clearly horizontal travel", () => {
+  assert.equal(beginDrag(10, 0), false);
+  assert.equal(beginDrag(11, 0), true);
+  assert.equal(beginDrag(-11, 0), true);
+  // Axis lock: vertical or equal travel never starts a page drag.
+  assert.equal(beginDrag(40, 40), false);
+  assert.equal(beginDrag(40, 30), true);
+  assert.equal(beginDrag(5, 0), false);
+});
+
+test("the visual slide direction is opposite the page delta", () => {
+  // Next sits to the right, so revealing it moves the track left.
+  assert.equal(signForSlide(1), -1);
+  assert.equal(signForSlide(-1), 1);
+  assert.equal(signForSlide(0), 0);
+  // Continuity: a leftward drag already sits negative and keeps going left.
+  const next = resolveRelease(-80, true, true);
+  assert.equal(next, 1);
+  assert.equal(signForSlide(next), -1);
+  const prev = resolveRelease(80, true, true);
+  assert.equal(prev, -1);
+  assert.equal(signForSlide(prev), 1);
 });
