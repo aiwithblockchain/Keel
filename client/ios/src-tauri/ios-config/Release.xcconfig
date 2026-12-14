@@ -1,3 +1,7 @@
-// Production messaging API. "//" starts a comment in xcconfig, so the scheme
-// separator is written as $().
-KEEL_MESSAGING_BASE_URL = https:/$()/keel-api.dessage.org
+#include "Base.xcconfig"
+
+// Production messaging API. The literal lives in Base.xcconfig. v2 gate: any
+// release build must resolve to KEEL_MESSAGING_PROD_URL, archives are allowed
+// only for the release configuration (staging/debug archives fail even when
+// their base URL is production), and the generated Info.plist must agree.
+KEEL_MESSAGING_BASE_URL = $(KEEL_MESSAGING_PROD_URL)

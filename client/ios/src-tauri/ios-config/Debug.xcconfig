@@ -1,6 +1,10 @@
+#include "Base.xcconfig"
+
 // Debug talks to staging by default. The value must be non-empty: an empty
 // assignment disappears from the resolved build settings, which would leave
 // the literal "$(KEEL_MESSAGING_BASE_URL)" in Info.plist and the shell would
 // fail closed. "//" starts a comment in xcconfig. Loopback is an explicit
-// local override only, never the default.
+// local override only, never the default. debug/staging are local debugging
+// only (禁外发): archives are allowed solely for the release configuration
+// with the production address.
 KEEL_MESSAGING_BASE_URL = https:/$()/keel-dev-api.dessage.org

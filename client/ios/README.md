@@ -50,6 +50,7 @@ CARGO_BUILD_JOBS=4 npm run tauri:ios:debug -- --config src-tauri/tauri.staging.c
 
 - `tauri:ios:debug` 本身已带 `--config src-tauri/tauri.debug.conf.json`（development 前端 + 构建闸门放行）；Tauri CLI 允许重复传 `--config`，按给出顺序合并，后给的 `tauri.staging.conf.json` 只把 `bundle.iOS.infoPlist` 覆盖为 `Info.staging.plist`，其余仍取 debug 配置。
 - `Info.staging.plist` 把 `KeelMessagingBaseURL` 固化为预发基址（当前为 `https://keel-dev-api.dessage.org`，以 `server/DEPLOYMENT.md` §9 为准，不要凭记忆手改或手打域名）；该变体仅用于显式覆盖，默认 debug 已是同一基址。
+- Staging 配置与预发/生产 Info.plist 覆盖只用于本地/内部调试：**debug/staging 只能本机调试（禁外发），不得归档、不得上传 TestFlight/App Store**；TestFlight 与正式版一律 release 配置 + 生产地址，归档门禁见下文「发布构建门禁」。
 - 构建会把具体 URL 展开写入生成工程 `src-tauri/gen/apple/keel-ios_iOS/Info.plist`，因此构建后必须还原并在证据里说明：
 
 ```bash
@@ -68,10 +69,12 @@ git status --short
 
 ```bash
 cd client/ios/src-tauri/gen/apple
-xcodebuild -project keel-ios.xcodeproj -scheme keel-ios_iOS -configuration Debug \
+xcodebuild -project keel-ios.xcodeproj -scheme keel-ios_iOS -configuration debug \
   -destination 'generic/platform=iOS Simulator' \
   KEEL_MESSAGING_BASE_URL=http://127.0.0.1:8787 build
 ```
+
+生成工程的 Xcode 配置名是小写（`debug` / `staging` / `release`，取自 `project.yml` 的 `configs:`）；写成大写会落到默认配置，构建设置按错误的 xcconfig 解析。
 
 不要用环境变量前缀把它传给 `npm run tauri:ios:debug`——环境变量不会进入 Xcode build settings，不会生效。直连 xcodebuild 也不会执行前端构建，需先跑 `npm run build:dev` 产出 development 前端。
 
@@ -98,6 +101,8 @@ git status --short
 - 不要绕过 `tauri:ios:debug` 只传生产配置（会丢 `beforeBuildCommand` 覆盖、被构建闸门拒绝）；也不要与 staging 配置同时传。
 
 ### 发布构建门禁
+
+- **商店包必须连生产（2026-12-14 硬约束，无豁免开关）**：生产基址只在 `src-tauri/ios-config/Base.xcconfig` 定义（`KEEL_MESSAGING_PROD_URL`），`Release.xcconfig` 由它派生 `KEEL_MESSAGING_BASE_URL`；`Debug`/`Staging` 也 include 该文件供门禁比较，脚本不含任何域名字面量，其它 xcconfig 不含**生产**域名字面量（改生产地址只改 `Base.xcconfig`，取值以 `server/DEPLOYMENT.md` 为准）。build phase `Assert Messaging Base URL` 执行三道检查：①归档（`ACTION=archive`，含 TestFlight/App Store）只允许 release 配置，staging/debug 归档一律失败（即使其基址被改成生产地址也不行），文案「归档只允许 release 配置 + 生产地址；staging/debug 只能本机调试、不得归档、不得上传」；②release 配置的任何构建都要求 `KEEL_MESSAGING_BASE_URL` 等于 `KEEL_MESSAGING_PROD_URL`；③归档与 release 构建还会读取生成的 `keel-ios_iOS/Info.plist` 里的 `KeelMessagingBaseURL` 实值，与 xcconfig 不一致（例如叠加 staging Info.plist 覆盖）即失败，取不到该键也失败。**TestFlight 与正式版一律 release 配置 + 生产地址；debug/staging 只能本机调试（禁外发）。**
 
 阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
 

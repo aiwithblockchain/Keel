@@ -1,0 +1,8 @@
+// Single source of the production messaging API (2026-12-14 store-build gate).
+// Release.xcconfig derives KEEL_MESSAGING_BASE_URL from KEEL_MESSAGING_PROD_URL;
+// the `Assert Messaging Base URL` build phase requires release builds and
+// archives to resolve to it, rejects staging/debug archives regardless of the
+// address, and verifies the generated Info.plist agrees. The address literal
+// lives only here. "//" starts a comment in xcconfig, so the scheme separator
+// is written as $().
+KEEL_MESSAGING_PROD_URL = https:/$()/keel-api.dessage.org
