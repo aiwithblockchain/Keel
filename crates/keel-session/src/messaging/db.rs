@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Marks the one-shot legacy media cleanup done (v7 migration). Kept as data
 /// continuity for databases migrated through v6.
@@ -59,6 +59,34 @@ CREATE TABLE client_id_map (
     client_id TEXT NOT NULL,
     message_id TEXT NOT NULL UNIQUE,
     PRIMARY KEY (peer, client_id)
+);
+CREATE TABLE IF NOT EXISTS profile (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  nickname TEXT, avatar_id INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS peer_profiles (
+  peer TEXT PRIMARY KEY NOT NULL,
+  nickname TEXT, avatar_id INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contact_notes (
+  peer TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+"#;
+
+/// Profile, peer-profile and contact-note tables (design §3, v8). New installs
+/// pick them up from [`SCHEMA`]; every historical migration arm also runs this
+/// so a database upgraded from any older version ends up with all three.
+const PROFILE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS profile (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  nickname TEXT, avatar_id INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS peer_profiles (
+  peer TEXT PRIMARY KEY NOT NULL,
+  nickname TEXT, avatar_id INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contact_notes (
+  peer TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL, updated_at INTEGER NOT NULL
 );
 "#;
 
@@ -537,6 +565,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .execute_batch(MEDIA_SCHEMA)
                 .map_err(DbError::Sqlite)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -551,6 +580,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_inbound_placeholder(&transaction)?;
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -568,6 +598,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_inbound_placeholder(&transaction)?;
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -581,6 +612,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_inbound_placeholder(&transaction)?;
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -592,6 +624,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_inbound_placeholder(&transaction)?;
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -603,6 +636,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -614,6 +648,17 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // per Q1=B, so the whole row goes, while metadata-only rows stay.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             upgrade_media_to_v7(&transaction)?;
+            ensure_profile_tables(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        7 => {
+            // v8 adds the profile tables (design §3); existing rows are
+            // untouched, only the three new tables appear.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_profile_tables(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -670,6 +715,16 @@ fn ensure_ciphertext_path(connection: &Connection) -> Result<(), DbError> {
             .execute_batch("ALTER TABLE media_objects ADD COLUMN ciphertext_path TEXT")
             .map_err(DbError::Sqlite)?;
     }
+    Ok(())
+}
+
+/// v8 adds `profile`, `peer_profiles` and `contact_notes` (design §3). New
+/// installs get them from [`SCHEMA`]; every migration arm calls this so any
+/// historical version converges on the same three tables. Idempotent.
+fn ensure_profile_tables(connection: &Connection) -> Result<(), DbError> {
+    connection
+        .execute_batch(PROFILE_SCHEMA)
+        .map_err(DbError::Sqlite)?;
     Ok(())
 }
 
@@ -1333,5 +1388,107 @@ mod tests {
             None,
         );
         assert!(!DbError::Sqlite(corrupt).is_transient());
+    }
+
+    fn has_profile_tables(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('profile', 'peer_profiles', 'contact_notes')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? == 3)
+        })
+        .expect("tables")
+    }
+
+    #[test]
+    fn a_fresh_install_is_v8_with_profile_tables() {
+        let dir = TestDir::new("fresh-v8");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(SCHEMA_VERSION, 8);
+            Ok(())
+        })
+        .expect("version");
+        assert!(has_profile_tables(&db));
+    }
+
+    /// Seeds a database at the exact schema shape of `version`, without the
+    /// profile tables (they only appear at v8), so the upgrade path — not the
+    /// fresh-install `SCHEMA` — is what creates them.
+    fn seed_version(path: &Path, version: u32) {
+        let connection = Connection::open(path).expect("open");
+        // `SCHEMA_V3` is the messages/relations/sync/client_id_map base without
+        // failure_kind or inbound_placeholder; the later columns are added by
+        // ALTER for the versions that already had them. Media shapes differ by
+        // version. None of these carry the v8 profile tables.
+        match version {
+            1 => connection.execute_batch(SCHEMA_V3).expect("v1 base"),
+            2 => {
+                connection.execute_batch(SCHEMA_V3).expect("v2 base");
+                connection
+                    .execute_batch(MEDIA_SCHEMA_V2)
+                    .expect("v2 media");
+            }
+            3 => {
+                connection.execute_batch(SCHEMA_V3).expect("v3 base");
+                connection
+                    .execute_batch(MEDIA_SCHEMA_V5)
+                    .expect("v3 media");
+            }
+            4 => {
+                connection.execute_batch(SCHEMA_V3).expect("v4 base");
+                connection
+                    .execute_batch(MEDIA_SCHEMA_V5)
+                    .expect("v4 media");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                    .expect("v4 column");
+            }
+            5 | 6 | 7 => {
+                connection.execute_batch(SCHEMA_V3).expect("base");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                    .expect("failure_kind column");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+                    .expect("placeholder column");
+                match version {
+                    5 => connection.execute_batch(MEDIA_SCHEMA_V5).expect("v5 media"),
+                    6 => connection.execute_batch(MEDIA_SCHEMA_V6).expect("v6 media"),
+                    _ => connection.execute_batch(MEDIA_SCHEMA).expect("v7 media"),
+                }
+            }
+            other => panic!("unexpected seed version {other}"),
+        }
+        connection
+            .pragma_update(None, "user_version", version)
+            .expect("version");
+    }
+
+    #[test]
+    fn every_historical_version_upgrades_to_v8_with_profile_tables() {
+        for version in 1u32..=7 {
+            let dir = TestDir::new(&format!("profile-v{version}"));
+            let path = dir.path().join("messages.db");
+            seed_version(&path, version);
+
+            let db = MessageDb::open(&path).expect("reopen");
+            db.with_connection(|connection| {
+                let stamped: u32 =
+                    connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v8");
+                Ok(())
+            })
+            .expect("version");
+            assert!(
+                has_profile_tables(&db),
+                "v{version} upgrade creates profile, peer_profiles and contact_notes"
+            );
+        }
     }
 }

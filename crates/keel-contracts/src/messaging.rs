@@ -1511,4 +1511,11 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn avatar_pool_size_is_pinned() {
+        // The release gate pins 144 (96 emoji + 48 scenery); expanding it needs
+        // a design change because default avatars derive with this modulus.
+        assert_eq!(AVATAR_POOL_SIZE, 144);
+    }
 }

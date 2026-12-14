@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS contact_notes (
 - **wire 形状（david）**：Rust 侧用 `Option<Option<T>>` + 现成的 `deserialize_some`（`keel-contracts/src/settings.rs:62-77` 已有同模式）；TS 写 `nickname?: string | null`。语义：**键缺省=不改，显式 `null`=清除**；响应字段缺省=无值。`contact_note_set` 的 `note` 传 `null` 或空串都删行。`check-contracts` 只比对命令/事件/错误码清单与计数，`Option<Option>` 以现有 `SettingsPatch` 的同一 dump 表达通过，无需改脚本逻辑。
 - **必填字段（P2-4）**：`effectiveAvatarId`、`avatarSource`、`peerAvatarId`、`peerAvatarSource` 为**必填**；`nickname`/`note` 可选。新增契约枚举 `AvatarSource = "set" | "derived"`（Rust enum + TS union），三处 DTO 共用。
 - **peer 校验（P2-5）**：`peer_profile_get`/`contact_note_set` 的 `peer` 复用 `rows::peer_key` 规范化，非法地址返回 `INVALID_INPUT`，响应/落库写 canonical 形式。
-- `profile_set` **只保留** `{ nickname?, avatarId? }`；「换一个」由 UI 自行重抽后调用。两字段都缺省或都 `null` = **no-op**，不更新 `updatedAt`（P2-7）。
+- `profile_set` **只保留** `{ nickname?, avatarId? }`；「换一个」由 UI 自行重抽后调用。两字段都缺省 = 不改；都 `null` = 清除两者，但**仅确有变化才写库并更新 `updatedAt`**（两值本来就为空则 no-op）（P2-7；2026-12-14 实施口径，与契约 wire 测试一致）。
 - 清除语义：昵称清空须发 `null`，空串 `INVALID_INPUT`；`avatarId` 必须在 0..`AVATAR_POOL_SIZE - 1`（固定 144）。
 - **错误透传（P2-8）**：两端壳确认把 `CommandError.message` 原样交给 UI；首条超限与 `INVALID_INPUT` 文案依赖该通道。
 - DTO 加性：`ConversationSummary` 加必填 `peerAvatarId`（生效值）、`peerAvatarSource`，以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 加 `peerNickname?`。无新事件；`CONTRACT_VERSION` 保持 4。

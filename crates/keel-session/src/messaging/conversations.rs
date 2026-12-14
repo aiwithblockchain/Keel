@@ -2,17 +2,18 @@
 
 use keel_contracts::error::CommandError;
 use keel_contracts::messaging::{
-    AvatarSource, ConversationListResponse, ConversationMarkReadResponse, ConversationSummary,
-    Relation, AVATAR_POOL_SIZE,
+    ConversationListResponse, ConversationMarkReadResponse, ConversationSummary, Relation,
+    AVATAR_POOL_SIZE,
 };
 
 use super::MessagingService;
+use super::profile::effective_avatar;
 use super::rows;
 
 /// Derive the default avatar id for a peer (design §2): the canonical lowercase
 /// address UTF-8 → SHA-256 → first 8 bytes big-endian u64 → `% AVATAR_POOL_SIZE`.
 /// The kernel never reads the UI manifest; the UI maps the id onto it.
-fn derived_avatar_id(address: &str) -> u32 {
+pub(crate) fn derived_avatar_id(address: &str) -> u32 {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(address.to_ascii_lowercase().as_bytes());
     let mut head = [0u8; 8];
@@ -129,6 +130,12 @@ impl MessagingService {
             .filter(|row| row.inbound_placeholder.is_none())
             .and_then(|row| self.decrypt_row(row));
         let last_status = last_row.as_ref().map(|row| rows::parse_status(&row.status));
+
+        // Merge the peer's last-seen profile and the local-only note. The
+        // effective avatar is the stored selection when still in range, else
+        // the kernel-derived default (design §6).
+        let snapshot = self.peer_profile_snapshot(peer)?;
+        let (peer_avatar_id, peer_avatar_source) = effective_avatar(snapshot.avatar_id, peer);
         Ok(ConversationSummary {
             address: peer.to_owned(),
             unread: u32::try_from(unread).unwrap_or(0),
@@ -136,13 +143,10 @@ impl MessagingService {
             relation,
             last_preview: preview,
             last_message_status: last_status,
-            // Profile fields land in the kernel stage of the profile batch.
-            // Until a peer sends a nickname/avatar, the list falls back to the
-            // kernel-derived default avatar.
-            peer_nickname: None,
-            peer_avatar_id: derived_avatar_id(peer),
-            peer_avatar_source: AvatarSource::Derived,
-            peer_note: None,
+            peer_nickname: snapshot.nickname,
+            peer_avatar_id,
+            peer_avatar_source,
+            peer_note: snapshot.note,
         })
     }
 
