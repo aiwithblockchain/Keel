@@ -1,6 +1,7 @@
 import {
   CONTRACT_VERSION,
   REPORT_CATEGORIES,
+  TERMS_VERSION,
   UI_EVENTS,
   type AccountDeleteRequest,
   type AccountDeleteResponse,
@@ -45,6 +46,8 @@ import {
   type SettingsUpdateRequest,
   type SyncPullRequest,
   type SyncPullResponse,
+  type TermsAcceptRequest,
+  type TermsStatus,
   type UiEventName,
   type VaultAddressResponse,
   type VaultChangePasswordRequest,
@@ -223,6 +226,14 @@ export function createDevCoreClient(): DevCoreClient {
   let signedIn = false;
   let cacheCleanupInterval: CacheCleanupInterval = "daily";
   let cacheCleared = false;
+  // Installation-level acceptance; survives lock/logout like the real record.
+  let termsAcceptedAt: number | undefined;
+  const termsStatusNow = (): TermsStatus => ({
+    currentVersion: TERMS_VERSION,
+    ...(termsAcceptedAt === undefined
+      ? {}
+      : { acceptedVersion: TERMS_VERSION, acceptedAt: termsAcceptedAt }),
+  });
   const conversations = devConversations();
   const requests = devRequests();
   const blocked = devBlocked();
@@ -881,6 +892,19 @@ export function createDevCoreClient(): DevCoreClient {
       blocked.length = 0;
       messageStore.clear();
       return receipt;
+    },
+
+    async termsStatus(): Promise<TermsStatus> {
+      // Installation-scoped: readable before any vault exists or unlocks.
+      return termsStatusNow();
+    },
+
+    async termsAccept(request: TermsAcceptRequest): Promise<TermsStatus> {
+      if (request.version !== TERMS_VERSION) {
+        throw { code: "INVALID_INPUT" } satisfies CommandError;
+      }
+      termsAcceptedAt = Date.now();
+      return termsStatusNow();
     },
 
     async blockList(): Promise<BlockListResponse> {

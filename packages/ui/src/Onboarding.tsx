@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type { CommandError } from "@keel/contracts";
+import { TERMS_VERSION } from "@keel/contracts";
 
 import { displayAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
@@ -13,6 +14,12 @@ import {
 } from "./onboardingLifecycle.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import {
+  INITIAL_CONSENT,
+  canEnterFlow,
+  consentNext,
+  type TermsAccept,
+} from "./terms.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type Step = 1 | 2 | 3 | 4;
@@ -67,17 +74,25 @@ export function Onboarding({
   core,
   t,
   onComplete,
+  acceptTerms,
 }: {
   core: VaultCoreClient;
   t: Strings;
   onComplete: (address: string) => void;
+  /**
+   * Records the acceptance before any create/import step. The seam is the
+   * kernel command itself (`terms_accept`), injected by the app root. Absent
+   * means consent cannot be recorded, so the flow stays closed rather than
+   * pretending it was accepted.
+   */
+  acceptTerms?: TermsAccept;
 }) {
   const copy = t.onboarding;
   const platform = usePlatform();
   const importChoice = copy.importChoice;
   const [step, setStep] = useState<Step>(1);
   const [mode, setMode] = useState<Mode | null>(null);
-  const [terms, setTerms] = useState(false);
+  const [consent, dispatchConsent] = useReducer(consentNext, INITIAL_CONSENT);
   const [nudge, setNudge] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<Mode | null>(null);
@@ -97,6 +112,8 @@ export function Onboarding({
   const validatingRef = useRef(false);
   const validationToken = useRef(0);
   const [enterBusy, setEnterBusy] = useState(false);
+  // A second tap joins the in-flight write instead of stalling behind it.
+  const acceptanceRun = useRef<Promise<boolean> | null>(null);
   const [toast, setToast] = useState<{ text: string; failed: boolean } | null>(
     null,
   );
@@ -347,8 +364,50 @@ export function Onboarding({
     }
   }
 
+  /**
+   * Records the acceptance and only then lets the checkbox read checked. A
+   * failure keeps the page as it is: no create/import step may start from an
+   * unrecorded consent. A call made while the write is in flight joins that
+   * same attempt, so a quick create tap cannot stall with no error.
+   */
+  function recordAcceptance(): Promise<boolean> {
+    if (acceptanceRun.current) {
+      return acceptanceRun.current;
+    }
+    const run = (async (): Promise<boolean> => {
+      dispatchConsent("start");
+      try {
+        if (typeof acceptTerms !== "function") {
+          throw new Error("no terms recorder");
+        }
+        await acceptTerms({ version: TERMS_VERSION });
+        dispatchConsent("ok");
+        return true;
+      } catch {
+        dispatchConsent("failed");
+        return false;
+      }
+    })();
+    acceptanceRun.current = run;
+    void run.finally(() => {
+      if (acceptanceRun.current === run) {
+        acceptanceRun.current = null;
+      }
+    });
+    return run;
+  }
+
+  function toggleConsent() {
+    setNudge(false);
+    if (consent.accepted) {
+      dispatchConsent("reset");
+      return;
+    }
+    void recordAcceptance();
+  }
+
   function choose(next: Mode) {
-    if (!terms) {
+    if (!canEnterFlow(consent)) {
       setPendingMode(next);
       setGateOpen(true);
       return;
@@ -356,8 +415,13 @@ export function Onboarding({
     void enterMode(next);
   }
 
-  function acceptGate() {
-    setTerms(true);
+  async function acceptGate() {
+    const accepted = await recordAcceptance();
+    if (!accepted) {
+      // Stay on the gate (over the same page) so a failed write is retried,
+      // never turned into a silent pass.
+      return;
+    }
     setGateOpen(false);
     const next = pendingMode;
     setPendingMode(null);
@@ -575,29 +639,31 @@ export function Onboarding({
               </button>
             </div>
             {error ? <p className="gate-hint">{error}</p> : null}
-            {nudge && !terms ? (
+            {consent.failed ? (
+              <p className="gate-hint">{copy.consent.acceptFailed}</p>
+            ) : null}
+            {nudge && !consent.accepted ? (
               <p className="gate-hint">{copy.gateHint}</p>
             ) : null}
             <div className="ob-spacer" />
             <p className="data-note">{copy.dataNote}</p>
             <div
-              className={`consent${terms ? " on" : ""}${
-                nudge && !terms ? " nudge" : ""
+              className={`consent${consent.accepted ? " on" : ""}${
+                nudge && !consent.accepted ? " nudge" : ""
               }`}
             >
               <button
                 className="cbox"
                 type="button"
-                aria-pressed={terms}
+                aria-pressed={consent.accepted}
+                aria-busy={consent.busy}
                 aria-label={copy.consent.acceptLabel}
-                onClick={() => {
-                  setTerms((value) => !value);
-                  setNudge(false);
-                }}
+                disabled={consent.busy}
+                onClick={toggleConsent}
               >
-                <span className="box">{terms ? "✓" : ""}</span>
+                <span className="box">{consent.accepted ? "✓" : ""}</span>
               </button>
-              <span onClick={() => setTerms((value) => !value)}>
+              <span onClick={toggleConsent}>
                 {copy.consent.before}
                 <button
                   className="link"
@@ -850,13 +916,26 @@ export function Onboarding({
             <h2>{copy.termsGate.title}</h2>
             <p>{copy.termsGate.body}</p>
             <div className="dialog-actions">
-              <button className="primary" type="button" onClick={acceptGate}>
+              <button
+                className="primary"
+                type="button"
+                disabled={consent.busy}
+                onClick={() => void acceptGate()}
+              >
                 {copy.termsGate.confirm}
               </button>
-              <button className="secondary" type="button" onClick={declineGate}>
+              <button
+                className="secondary"
+                type="button"
+                disabled={consent.busy}
+                onClick={declineGate}
+              >
                 {copy.termsGate.cancel}
               </button>
             </div>
+            {consent.failed ? (
+              <p className="gate-hint">{copy.consent.acceptFailed}</p>
+            ) : null}
           </div>
         </div>
       ) : null}

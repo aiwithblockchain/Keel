@@ -47,6 +47,8 @@ import type {
   SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
+  TermsAcceptRequest,
+  TermsStatus,
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
@@ -153,6 +155,11 @@ export interface AndroidCoreClient extends VaultCoreClient {
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
+
+  /** Installation-level terms record; no record means not accepted. */
+  termsStatus(): Promise<TermsStatus>;
+  /** Records the bundled version; a version that differs is INVALID_INPUT. */
+  termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
 
   /** Typed wrappers over `subscribeUiEvent`; same readiness and cancel rules. */
   subscribeMessageReceived(
@@ -424,6 +431,14 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     accountDelete(request) {
       return invoke<AccountDeleteResponse>("account_delete", { request });
+    },
+
+    termsStatus() {
+      return invoke<TermsStatus>("terms_status");
+    },
+
+    termsAccept(request) {
+      return invoke<TermsStatus>("terms_accept", { request });
     },
 
     subscribeMessageReceived(handler) {

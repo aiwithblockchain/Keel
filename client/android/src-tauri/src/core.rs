@@ -36,6 +36,7 @@ use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 #[cfg(any(target_os = "android", test))]
 use keel_contracts::settings::CacheCleanupInterval;
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
+use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -59,7 +60,7 @@ use keel_session::messaging::{http_base_url, MessagingService};
 use keel_session::AccountDeleteMarker;
 use keel_session::{
     BiometricSnapshot, BiometricTicket, CleanupResult, FileStore, SessionEnv, SettingsStore,
-    VaultSession, MEDIA_OBJECTS_DIR,
+    TermsStore, VaultSession, MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -79,6 +80,9 @@ pub(crate) const MESSAGES_DB_FILE: &str = "messages.db";
 /// Settings live beside the message database in the app data root (Android
 /// path in cache-cleanup design §5.2) and must be readable before any unlock.
 const SETTINGS_FILE: &str = "settings.json";
+/// Installation-level terms record, beside the other data-root files. Opened
+/// once per core so the kernel store's cross-call mutex is never duplicated.
+const TERMS_FILE: &str = "terms.json";
 /// Account-delete breakpoint next to the keystore (see [`AccountDeleteMarker`]).
 const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
 
@@ -602,6 +606,9 @@ struct CoreInner {
     /// reason; the kernel store serializes every read-modify-write. A full
     /// account erase drops the store so the next account starts from defaults.
     settings: Mutex<Option<Arc<SettingsStore>>>,
+    /// Terms acceptance record (`terms.json`), built once for the same reason:
+    /// the kernel store owns the process-wide write mutex.
+    terms: Mutex<Option<Arc<TermsStore>>>,
     /// Failed periodic attempts in this process; reset by a success.
     cleanup_failures: AtomicU32,
     /// Messaging service, rebuilt after every lock: the kernel lock hook closes
@@ -1189,6 +1196,25 @@ impl CoreState {
         }
     }
 
+    /// `terms_status {}` — the installation's acceptance record. With a vault
+    /// on disk and no record, the kernel grandfathers the current version.
+    pub fn terms_status(&self) -> Result<TermsStatus, CommandError> {
+        let store = self.inner.terms_store()?;
+        let vault_present = self
+            .inner
+            .keystore_path()
+            .map(|path| path.exists())
+            .unwrap_or(false);
+        Ok(store.status(vault_present, SystemClock::new().now_ms()))
+    }
+
+    /// `terms_accept { version, digest? }` — a version other than the bundled
+    /// one is INVALID_INPUT; the kernel's write errors pass through.
+    pub fn terms_accept(&self, request: TermsAcceptRequest) -> Result<TermsStatus, CommandError> {
+        let store = self.inner.terms_store()?;
+        store.accept(request, SystemClock::new().now_ms())
+    }
+
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
@@ -1461,6 +1487,7 @@ impl CoreInner {
             debug_offset_ms: AtomicI64::new(0),
             session: OnceLock::new(),
             settings: Mutex::new(None),
+            terms: Mutex::new(None),
             cleanup_failures: AtomicU32::new(0),
             messaging: Mutex::new(None),
             ws: Mutex::new(None),
@@ -1616,6 +1643,21 @@ impl CoreInner {
         let store = SettingsStore::open(dir.join(SETTINGS_FILE), MOBILE_LOCK_TIMEOUT_SECS)
             .map_err(|_| error::internal())?;
         let store = Arc::new(store);
+        *guard = Some(Arc::clone(&store));
+        Ok(store)
+    }
+
+    /// Opens `terms.json` on first use. A missing or corrupt file is the
+    /// kernel's "not accepted"; the store is kept for the whole process so
+    /// concurrent accepts serialize on its internal mutex.
+    fn terms_store(&self) -> Result<Arc<TermsStore>, CommandError> {
+        let mut guard = lock(&self.terms);
+        if let Some(store) = guard.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
+        let store =
+            Arc::new(TermsStore::open(dir.join(TERMS_FILE)).map_err(|_| error::internal())?);
         *guard = Some(Arc::clone(&store));
         Ok(store)
     }
@@ -3066,6 +3108,105 @@ mod tests {
             .open_external("https://example.com".to_string())
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Internal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_commands_pass_status_and_validate_the_version() {
+        use keel_contracts::terms::TERMS_VERSION;
+
+        let dir = temp_dir("core-terms");
+        let state = CoreState {
+            inner: Arc::new(test_core(dir.clone())),
+        };
+        // No vault and no record: unaccepted, and nothing was written.
+        let status = state.terms_status().expect("status");
+        assert_eq!(status.current_version, TERMS_VERSION);
+        assert_eq!(status.accepted_version, None);
+        assert!(!dir.join(TERMS_FILE).exists());
+
+        let error = state
+            .terms_accept(TermsAcceptRequest {
+                version: TERMS_VERSION + 1,
+                digest: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+
+        let accepted = state
+            .terms_accept(TermsAcceptRequest {
+                version: TERMS_VERSION,
+                digest: None,
+            })
+            .expect("accept");
+        assert_eq!(accepted.accepted_version, Some(TERMS_VERSION));
+
+        // The record persists for the next process.
+        let reopened = TermsStore::open(dir.join(TERMS_FILE)).expect("reopen");
+        assert_eq!(
+            reopened.status(false, 0).accepted_version,
+            Some(TERMS_VERSION)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terms_accept_write_failure_is_internal_and_changes_nothing() {
+        use keel_contracts::terms::TERMS_VERSION;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("core-terms-ro");
+        let state = CoreState {
+            inner: Arc::new(test_core(dir.clone())),
+        };
+        // Build the store while the directory still accepts writes.
+        state.terms_status().expect("status");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let error = state
+            .terms_accept(TermsAcceptRequest {
+                version: TERMS_VERSION,
+                digest: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The failed write left no record in memory or on disk.
+        assert_eq!(state.terms_status().expect("status").accepted_version, None);
+        assert!(!dir.join(TERMS_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_account_data_keeps_the_terms_record() {
+        use keel_contracts::terms::TERMS_VERSION;
+
+        let (dir, inner, _clock, _events) = imported_core("account-erase-terms");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state
+            .terms_accept(TermsAcceptRequest {
+                version: TERMS_VERSION,
+                digest: None,
+            })
+            .expect("accept");
+        assert!(dir.join(TERMS_FILE).exists());
+
+        // The acceptance is install-level: wiping the account must not force
+        // the same user to consent again on the next vault.
+        state.inner.erase_local_data().expect("erase");
+        assert!(
+            dir.join(TERMS_FILE).exists(),
+            "the terms record outlives an account erase"
+        );
+        let reopened = TermsStore::open(dir.join(TERMS_FILE)).expect("reopen");
+        assert_eq!(
+            reopened.status(false, 0).accepted_version,
+            Some(TERMS_VERSION)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

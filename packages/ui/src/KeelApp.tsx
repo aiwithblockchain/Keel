@@ -8,8 +8,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { VaultStatus } from "@keel/contracts";
-
+import type { TermsStatus, VaultStatus } from "@keel/contracts";
+import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AppTabs } from "./AppTabs.tsx";
 import {
   connectionBanner,
@@ -21,6 +21,8 @@ import { useCore } from "./CoreProvider.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { TermsGate } from "./TermsGate.tsx";
+import { termsGateVisible } from "./terms.ts";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
 import {
   createNetworkPermission,
@@ -104,6 +106,13 @@ export interface KeelAppProps {
 export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const core = useCore();
   const platform = usePlatform();
+  // Installation-level acceptance record; the gate lifts as soon as a write
+  // lands, without waiting for a fresh read.
+  const [termsRecord, setTermsRecord] = useState<TermsStatus | null>(null);
+  // The gate's refusal exit mounts the existing deletion page in place of the
+  // tabs; leaving it brings the gate back until the terms are accepted.
+  const [termsDeleteOpen, setTermsDeleteOpen] = useState(false);
+  const termsDeleteBackRef = useRef<(() => boolean) | null>(null);
   const osLocale =
     locale ??
     (typeof navigator !== "undefined" && navigator.language
@@ -420,6 +429,41 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     }
   }, [unlockedNow, networkGate, core, networkPermission]);
 
+  // The terms record is installation-level: one read after boot is enough for
+  // the unlock gate, and accepting refreshes it in place.
+  useEffect(() => {
+    if (boot !== "ready") {
+      return undefined;
+    }
+    let active = true;
+    void core
+      .termsStatus()
+      .then((record) => {
+        if (active) {
+          setTermsRecord(record);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [boot, core]);
+
+  // While the gate's deletion page is up, the system back returns to the gate;
+  // the page consumes confirm/progress presses through its backRef first.
+  useEffect(() => {
+    if (!termsDeleteOpen) {
+      return undefined;
+    }
+    return platform.subscribeBackButton(() => {
+      if (termsDeleteBackRef.current?.()) {
+        return true;
+      }
+      setTermsDeleteOpen(false);
+      return true;
+    });
+  }, [platform, termsDeleteOpen]);
+
   // The monitor only runs for a live vault; a lock stops its timers and
   // forgets the view so the banner can never outlive the session.
   useEffect(() => {
@@ -545,6 +589,18 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   const lockMode = lock?.kind ?? "hard";
   const lockReason =
     lock?.kind === "hard" || lock?.kind === "failed" ? lock.reason : "manual";
+  // Gate between unlock and the app: only an existing record that is behind
+  // the bundled version blocks; a missing record is the grandfathered path.
+  const termsStale = termsRecord !== null && termsGateVisible(termsRecord);
+
+  /** Shared reset after the vault is erased (tabs path and the gate's exit). */
+  function resetAfterErase() {
+    syncCursor.clear();
+    discardOutbox();
+    setTermsDeleteOpen(false);
+    dispatch({ type: "status", state: "uninitialized" });
+    setBioInvalid(false);
+  }
 
   return (
     <div className="keel-app">
@@ -620,11 +676,37 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         <Onboarding
           core={core}
           t={t}
+          acceptTerms={async (request) => {
+            const record = await core.termsAccept(request);
+            setTermsRecord(record);
+            return record;
+          }}
           onComplete={() => {
             // A brand-new vault never inherits an in-process outbox.
             discardOutbox();
             dispatch({ type: "explicit-unlock" });
           }}
+        />
+      ) : termsStale && termsRecord && termsDeleteOpen ? (
+        <AccountDeletionPage
+          core={core}
+          t={t}
+          backRef={termsDeleteBackRef}
+          onBack={() => setTermsDeleteOpen(false)}
+          onDone={resetAfterErase}
+        />
+      ) : termsStale && termsRecord ? (
+        <TermsGate
+          t={t}
+          acceptedVersion={termsRecord.acceptedVersion}
+          currentVersion={termsRecord.currentVersion}
+          onAccept={async () => {
+            const record = await core.termsAccept({
+              version: termsRecord.currentVersion,
+            });
+            setTermsRecord(record);
+          }}
+          onExportAndDelete={() => setTermsDeleteOpen(true)}
         />
       ) : (
         <AppTabs
@@ -634,12 +716,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           status={vaultStatus}
           onStatus={applyVaultStatus}
           syncTick={syncTick}
-          onAccountDeleted={() => {
-            syncCursor.clear();
-            discardOutbox();
-            dispatch({ type: "status", state: "uninitialized" });
-            setBioInvalid(false);
-          }}
+          onAccountDeleted={resetAfterErase}
           onLocked={() =>
             dispatch({ type: "lock-self", reason: "manual", failed: false })
           }

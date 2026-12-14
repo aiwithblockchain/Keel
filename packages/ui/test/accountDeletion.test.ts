@@ -161,10 +161,13 @@ test("deletion dialogs share Escape and focus with the rest of the app", () => {
   assert.match(deletion, /phase === "progress"/);
   assert.match(account, /export function AccountPage/);
   assert.match(account, /backRef\.current = backFromDeletion/);
-  assert.match(app, /onAccountDeleted=\{\(\) => \{/);
+  // Both erase exits hand off to the same named reset.
+  assert.match(app, /onAccountDeleted=\{resetAfterErase\}/);
+  assert.match(app, /onDone=\{resetAfterErase\}/);
+  // The shared reset still wipes the session in order: cursor, outbox, page.
   assert.match(
     app,
-    /onAccountDeleted=\{\(\) => \{\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\)/,
+    /function resetAfterErase\(\) \{\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n(\s*setTermsDeleteOpen\(false\);\s*\n)?\s*dispatch\(\{ type: "status", state: "uninitialized" \}\)/,
   );
 });
 

@@ -18,6 +18,7 @@ use keel_contracts::messaging::{
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
+use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -428,6 +429,21 @@ pub async fn relations_sync(
 #[tauri::command]
 pub fn open_external(state: State<'_, CoreState>, url: String) -> Result<(), CommandError> {
     state.open_external(url)
+}
+
+/// `terms_status {}` — the installation's acceptance record.
+#[tauri::command]
+pub fn terms_status(state: State<'_, CoreState>) -> Result<TermsStatus, CommandError> {
+    state.terms_status()
+}
+
+/// `terms_accept { version, digest? }` — INVALID_INPUT on a version mismatch.
+#[tauri::command]
+pub fn terms_accept(
+    state: State<'_, CoreState>,
+    request: TermsAcceptRequest,
+) -> Result<TermsStatus, CommandError> {
+    state.terms_accept(request)
 }
 
 #[tauri::command]

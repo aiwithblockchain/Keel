@@ -40,6 +40,8 @@ import type {
   SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
+  TermsAcceptRequest,
+  TermsStatus,
   VaultAddressResponse,
   VaultChangePasswordRequest,
   VaultCommitRequest,
@@ -156,6 +158,11 @@ export interface VaultCoreClient extends CoreClient {
    * means nothing was erased and the password can be retried.
    */
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
+
+  /** Installation-level terms record; no record means not accepted. */
+  termsStatus(): Promise<TermsStatus>;
+  /** Records the bundled version; a version that differs is INVALID_INPUT. */
+  termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

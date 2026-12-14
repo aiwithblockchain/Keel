@@ -58,6 +58,7 @@ export interface Strings {
       between2: string;
       community: string;
       after: string;
+      acceptFailed: string;
     };
     age: string;
     termsGate: {
@@ -124,6 +125,17 @@ export interface Strings {
       community: DocContent;
     };
     startupFailed: string;
+  };
+
+  /** Blocking gate after unlock when the accepted terms are behind. */
+  terms: {
+    title: string;
+    body: string;
+    version: (accepted: number, current: number) => string;
+    accept: string;
+    accepting: string;
+    acceptFailed: string;
+    exportDelete: string;
   };
 
   lock: {
@@ -582,6 +594,7 @@ const en: Strings = {
       between2: " and ",
       community: "Community Guidelines",
       after: ".",
+      acceptFailed: "Couldn’t record your acceptance. Try again.",
     },
     age: "You must be 17 or older.",
     termsGate: {
@@ -663,6 +676,16 @@ const en: Strings = {
       },
     },
     startupFailed: "Keel couldn’t start. Try again.",
+  },
+  terms: {
+    title: "Updated terms",
+    body: "The Terms of Service, Privacy Policy or Community Guidelines changed. Accept the current version to continue.",
+    version: (accepted, current) =>
+      `Accepted version ${accepted} · current version ${current}`,
+    accept: "Accept",
+    accepting: "Accepting…",
+    acceptFailed: "Couldn’t record your acceptance. Try again.",
+    exportDelete: "Export and delete identity",
   },
   lock: {
     title: "Locked",
@@ -1146,6 +1169,7 @@ const zhHans: Strings = {
       between2: "和",
       community: "《社区准则》",
       after: "。",
+      acceptFailed: "无法记录你的接受，请重试。",
     },
     age: "你必须年满 17 岁。",
     termsGate: {
@@ -1222,6 +1246,15 @@ const zhHans: Strings = {
       },
     },
     startupFailed: "Keel 无法启动，请重试。",
+  },
+  terms: {
+    title: "条款已更新",
+    body: "《服务条款》、《隐私政策》或《社区准则》有变更。接受当前版本后才能继续。",
+    version: (accepted, current) => `已接受版本 ${accepted} · 当前版本 ${current}`,
+    accept: "接受",
+    accepting: "正在接受…",
+    acceptFailed: "无法记录你的接受，请重试。",
+    exportDelete: "导出并删除身份",
   },
   lock: {
     title: "已锁定",
