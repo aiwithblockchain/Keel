@@ -11,6 +11,12 @@ import {
 import type { VaultStatus } from "@keel/contracts";
 
 import { AppTabs } from "./AppTabs.tsx";
+import {
+  connectionBanner,
+  createConnectionMonitor,
+  networkProbeFor,
+  type ConnectionView,
+} from "./connection.ts";
 import { useCore } from "./CoreProvider.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
@@ -35,6 +41,7 @@ import {
   beginOutboxSoftLock,
   discardOutbox,
   finishOutboxUnlock,
+  resumeOutbox,
 } from "./sharedQueue.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { useIncrementalSync } from "./useIncrementalSync.ts";
@@ -205,6 +212,47 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     [networkPermission],
   );
 
+  // Live-connection banner (1C). The kernel's `ws-status` event is the
+  // authoritative signal and the snapshot seeds a cold start; the shared
+  // probe is the same one the outbox Retry uses, so nothing stacks requests.
+  const networkProbe = useMemo(() => networkProbeFor(core), [core]);
+  const connectionMonitor = useMemo(
+    () =>
+      createConnectionMonitor({
+        probe: networkProbe,
+        subscribeWs: (handler) => core.subscribeUiEvent("ws-status", handler),
+        readSnapshot: async () => {
+          try {
+            return (await core.sessionStatus()).connection;
+          } catch {
+            return undefined;
+          }
+        },
+        onConnected: () => resumeOutbox("network"),
+        onProbeOnline: () => resumeOutbox("network"),
+        isVisible: () =>
+          typeof document === "undefined" ||
+          document.visibilityState === "visible",
+      }),
+    [core, networkProbe],
+  );
+  const connectionView: ConnectionView = useSyncExternalStore(
+    connectionMonitor.subscribe,
+    connectionMonitor.getView,
+    connectionMonitor.getView,
+  );
+  const [pageVisible, setPageVisible] = useState(true);
+
+  // A screen that saw a real NETWORK failure also marks the connection view
+  // offline; the banner and the permission dialog stay separate judgments.
+  useEffect(
+    () =>
+      subscribeNetworkFailure(() => {
+        connectionMonitor.noteNetworkFailure();
+      }),
+    [connectionMonitor],
+  );
+
   // A successful enable (including re-enabling from Settings) makes the dead
   // wrap's marker obsolete. Clearing it here also restores the soft-lock
   // biometric button; the onboarding reset path only covers a fresh flow.
@@ -372,6 +420,17 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     }
   }, [unlockedNow, networkGate, core, networkPermission]);
 
+  // The monitor only runs for a live vault; a lock stops its timers and
+  // forgets the view so the banner can never outlive the session.
+  useEffect(() => {
+    if (boot !== "ready" || !unlockedNow) {
+      connectionMonitor.stop();
+      return undefined;
+    }
+    connectionMonitor.start();
+    return () => connectionMonitor.stop();
+  }, [boot, unlockedNow, connectionMonitor]);
+
   // Swallow the system back press while booting. After an activity recreate the
   // WebView reloads before the lock screen mounts, and back during that window
   // would close the app; once boot settles, the screen's own handler takes it.
@@ -411,7 +470,12 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       if (typeof document === "undefined") {
         return;
       }
-      if (document.visibilityState === "visible") {
+      const visible = document.visibilityState === "visible";
+      setPageVisible(visible);
+      if (visible) {
+        // A foregrounded page probes once: the WebView may have missed the
+        // stream while it was suspended.
+        connectionMonitor.noteVisible();
         schedule();
       } else {
         clear();
@@ -425,6 +489,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // Trigger ③: after returning from the system settings, a failed
         // judgment rechecks once, silently (no dialog).
         void networkPermission.onAppActive();
+        connectionMonitor.noteVisible();
         schedule();
       } else {
         clear();
@@ -437,7 +502,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       stop();
       clear();
     };
-  }, [platform, reconcile, networkPermission]);
+  }, [platform, reconcile, networkPermission, connectionMonitor]);
 
   if (boot === "failed") {
     return (
@@ -493,6 +558,33 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           </button>
         </div>
       ) : null}
+      {(() => {
+        const banner = connectionBanner(connectionView);
+        if (
+          banner === null ||
+          locked ||
+          vault !== "unlocked" ||
+          !pageVisible ||
+          networkPermissionView.dialogOpen
+        ) {
+          return null;
+        }
+        // A tap probes right away; the countdown itself stays in the state
+        // (retryInMs) and the kernel's next ws-status replaces it.
+        return (
+          <div className="connection-banner" role="status">
+            <button
+              className="connection-banner-action"
+              type="button"
+              onClick={() => void connectionMonitor.probeNow()}
+            >
+              {banner === "retrying"
+                ? t.connection.lost
+                : t.connection.blocked}
+            </button>
+          </div>
+        );
+      })()}
       {locked ? (
         <LockScreen
           core={core}

@@ -77,7 +77,9 @@ import {
   createOutboxStubAdapter,
   getOutboxQueue,
   isDraftActiveAnywhere,
+  pauseOutbox,
   registerOutboxDraftSource,
+  resumeOutbox,
   subscribeOutboxAccepted,
   subscribeOutboxItems,
   subscribeOutboxMembership,
@@ -85,6 +87,7 @@ import {
 } from "./sharedQueue.ts";
 import type { OutboxItem } from "./sendQueue.ts";
 import { submitTextToQueue } from "./sendQueue.ts";
+import { networkProbeFor } from "./connection.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
@@ -265,20 +268,11 @@ export function ChatScreen({
   // media provider the attachment entries are hidden; the stub's counting
   // throw marks any accidental media call.
   const outboxAdapter = media ?? OUTBOX_STUB.adapter;
-  const enableNetwork = core.networkEnable;
   const outboxQueue = getOutboxQueue({
     media: outboxAdapter,
-    probeNetwork:
-      typeof enableNetwork === "function"
-        ? async () => {
-            try {
-              await enableNetwork.call(core);
-              return true;
-            } catch {
-              return false;
-            }
-          }
-        : undefined,
+    // Real reachability: open the gate first (it is closed after lock), then
+    // ask the kernel; a failed probe keeps the bubble and its Retry.
+    probeNetwork: networkProbeFor(core),
     sendText: (input) =>
       core.messageSend({
         to: input.to,
@@ -355,6 +349,28 @@ export function ChatScreen({
       }
     };
   }, [address, outboxQueue]);
+
+  // Live connection: the kernel event is authoritative, and the snapshot
+  // seeds the pause state for a page mounted while the stream is already
+  // down. Pausing never cancels an in-flight send; resuming only hands out
+  // new work and a probe still decides whether the relay answers.
+  useEffect(() => {
+    void core
+      .sessionStatus()
+      .then((status) => {
+        if (status.connection && status.connection.state !== "connected") {
+          pauseOutbox("network");
+        }
+      })
+      .catch(() => undefined);
+    return core.subscribeUiEvent("ws-status", (payload) => {
+      if (payload.state === "connected") {
+        resumeOutbox("network");
+      } else {
+        pauseOutbox("network");
+      }
+    });
+  }, [core]);
 
   useEffect(() => {
     recordingRef.current = recording;

@@ -28,6 +28,9 @@ import {
 
 export type SendKind = "text" | "image" | "voice";
 
+/** Reasons that hold new work; exported for UI subscriptions. */
+export type SendPauseReason = "network" | "soft-lock";
+
 export type SendState =
   | "waiting"
   | "sending"
@@ -81,8 +84,11 @@ export interface SendQueueOptions {
   now?: () => number;
   /** UUID source; defaults to `newClientId`. */
   newId?: () => string | null;
-  /** Paused-at-network probe (N2); resolves true once the gate reopens. */
-  probeNetwork?: () => Promise<boolean>;
+  /**
+   * Paused-at-network probe (N2): `true` once the relay answers, `false` when
+   * it clearly does not, `null` when the probe could not decide.
+   */
+  probeNetwork?: () => Promise<boolean | null>;
   /** N1 cleanup gate: a pick/preview draft still holds files in the temp root. */
   draftActive?: () => boolean;
   /** Text sender; ChatScreen injects `core.messageSend`. */
@@ -143,7 +149,7 @@ export class SendQueue {
   private readonly callbacks: SendQueueCallbacks;
   private readonly now: () => number;
   private readonly newId: () => string | null;
-  private readonly probeNetwork: (() => Promise<boolean>) | null;
+  private readonly probeNetwork: (() => Promise<boolean | null>) | null;
   private readonly draftActive: () => boolean;
   private readonly sendText:
     | SendQueueOptions["sendText"]
@@ -166,6 +172,10 @@ export class SendQueue {
    * once none remain. In-flight sends are never cancelled by these.
    */
   private readonly pausedReasons = new Set<"network" | "soft-lock">();
+  /** Read-only subscribers to {@link pausedReasonsSnapshot}. */
+  private readonly pauseListeners = new Set<
+    (reasons: readonly SendPauseReason[]) => void
+  >();
   /**
    * Account captured when a soft lock paused the queue. `undefined` means no
    * capture (yet); unlocking only resumes when the same account comes back.
@@ -314,6 +324,16 @@ export class SendQueue {
     if (item.state !== "failed" && item.state !== "expired") {
       return;
     }
+    // A Retry while the network is paused proves the link first: a failed
+    // probe leaves the bubble exactly as it was (Retry stays), so a tap never
+    // turns into a silent requeue that immediately fails again.
+    if (this.pausedReasons.has("network") && this.probeNetwork) {
+      const online = await this.probeNetwork().catch(() => false);
+      if (!online) {
+        return;
+      }
+      this.resume("network");
+    }
     if (item.rowId) {
       await this.retryPersisted(item, item.rowId);
       return;
@@ -346,6 +366,32 @@ export class SendQueue {
   /** Stops handing out new work for one reason; in-flight sends finish. */
   pause(reason: "network" | "soft-lock"): void {
     this.pausedReasons.add(reason);
+    this.notifyPaused();
+  }
+
+  /** Reasons currently holding new work, in insertion order. */
+  pausedReasonsSnapshot(): readonly SendPauseReason[] {
+    return [...this.pausedReasons];
+  }
+
+  /** Read-only subscription to pause/resume transitions. */
+  subscribePaused(
+    listener: (reasons: readonly SendPauseReason[]) => void,
+  ): () => void {
+    this.pauseListeners.add(listener);
+    return () => {
+      this.pauseListeners.delete(listener);
+    };
+  }
+
+  private notifyPaused(): void {
+    if (this.pauseListeners.size === 0) {
+      return;
+    }
+    const reasons = this.pausedReasonsSnapshot();
+    for (const listener of [...this.pauseListeners]) {
+      listener(reasons);
+    }
   }
 
   /**
@@ -356,6 +402,7 @@ export class SendQueue {
   beginSoftLock(): void {
     this.lockIdentity = undefined;
     this.pausedReasons.add("soft-lock");
+    this.notifyPaused();
   }
 
   /**
@@ -393,9 +440,12 @@ export class SendQueue {
    * so unlocking during an outage keeps the network pause in place.
    */
   resume(reason: "network" | "soft-lock" = "network"): void {
-    this.pausedReasons.delete(reason);
+    const changed = this.pausedReasons.delete(reason);
     if (reason === "soft-lock") {
       this.lockIdentity = undefined;
+    }
+    if (changed) {
+      this.notifyPaused();
     }
     this.pump();
   }
@@ -413,6 +463,7 @@ export class SendQueue {
     }
     this.pausedReasons.clear();
     this.lockIdentity = undefined;
+    this.notifyPaused();
     for (const to of touched) {
       this.notify(to);
     }
@@ -484,6 +535,7 @@ export class SendQueue {
   async abortAll(reason: "lock" | "logout" | "startup"): Promise<void> {
     this.pausedReasons.clear();
     this.lockIdentity = undefined;
+    this.notifyPaused();
     const cancels: Promise<void>[] = [];
     const touched = new Set<string>();
     for (const item of [...this.items.values()]) {

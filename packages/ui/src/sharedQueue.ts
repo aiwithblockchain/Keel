@@ -196,6 +196,18 @@ export function resumeOutbox(reason: OutboxPauseReason = "network"): void {
   shared?.resume(reason);
 }
 
+/** Read-only pause state (network / soft-lock), for banner and page gating. */
+export function outboxPausedReasons(): readonly OutboxPauseReason[] {
+  return shared?.pausedReasonsSnapshot() ?? [];
+}
+
+/** Subscribe to pause/resume transitions; fires with the full reason list. */
+export function subscribeOutboxPaused(
+  listener: (reasons: readonly OutboxPauseReason[]) => void,
+): () => void {
+  return shared?.subscribePaused(listener) ?? (() => {});
+}
+
 /**
  * Session-side temp-file gate: MediaSession may only wipe the draft root when
  * the queue holds nothing and no preview/recording is open. Every other

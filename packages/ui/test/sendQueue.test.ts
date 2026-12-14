@@ -31,7 +31,7 @@ const flush = (): Promise<void> =>
 function harness(
   config: {
     concurrency?: number;
-    probeNetwork?: () => Promise<boolean>;
+    probeNetwork?: () => Promise<boolean | null>;
     draftActive?: () => boolean;
     retryStored?: boolean;
     newId?: () => string | null;
@@ -842,6 +842,67 @@ test("submitTextToQueue fails closed when ids cannot be minted", () => {
   assert.equal(submitTextToQueue(h.queue, "x", "kept"), false);
   assert.equal(h.queue.allItems().length, 0);
   assert.equal(h.textSends.length, 0);
+});
+
+test("Retry on a paused network probes first and stays failed when offline", async () => {
+  let online = false;
+  let probes = 0;
+  const h = harness({
+    probeNetwork: async () => {
+      probes += 1;
+      return online;
+    },
+  });
+  const text = h.queue.enqueueText({ to: "x", text: "one" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  assert.equal(text.state, "failed");
+  const held = h.queue.enqueueText({ to: "x", text: "two" });
+  await flush();
+  assert.equal(h.textSends.length, 1);
+
+  await h.queue.retry(text.id);
+  assert.equal(probes, 1);
+  assert.equal(text.state, "failed", "a failed probe leaves Retry in place");
+  assert.equal(text.errorCode, "NETWORK");
+  assert.equal(h.textSends.length, 1, "nothing was requeued");
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), ["network"]);
+  assert.equal(held.state, "waiting");
+
+  online = true;
+  await h.queue.retry(text.id);
+  assert.equal(probes, 2);
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), []);
+  assert.equal(h.textSends.length, 3, "the held item and the retried one both go");
+  assert.equal(h.textSends[2].input.clientId, text.clientId);
+  assert.notEqual(text.state, "failed");
+});
+
+test("a queue without a probe requeues on Retry and waits for the resume", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "one" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  assert.equal(text.state, "failed");
+  await h.queue.retry(text.id);
+  assert.equal(text.state, "waiting", "the bubble leaves failed");
+  assert.equal(h.textSends.length, 1, "the network pause still holds it");
+  h.queue.resume("network");
+  await flush();
+  assert.equal(h.textSends.length, 2);
+  assert.equal(h.textSends[1].input.clientId, text.clientId);
+});
+
+test("pause subscribers see every transition and can unsubscribe", () => {
+  const h = harness();
+  const seen: string[][] = [];
+  const off = h.queue.subscribePaused((reasons) => seen.push([...reasons]));
+  h.queue.pause("soft-lock");
+  h.queue.pause("network");
+  h.queue.resume("soft-lock");
+  off();
+  h.queue.pause("soft-lock");
+  assert.deepEqual(seen, [["soft-lock"], ["soft-lock", "network"], ["network"]]);
 });
 
 test("a late VAULT_LOCKED pause keeps the soft-lock capture", async () => {

@@ -25,6 +25,12 @@ export interface Strings {
   continue: string;
   retry: string;
 
+  /** Live-connection banner above the tab shell. */
+  connection: {
+    lost: string;
+    blocked: string;
+  };
+
   stepOf: (step: number, total: number) => string;
 
   tabs: {
@@ -523,6 +529,10 @@ const en: Strings = {
   close: "Close",
   continue: "Continue",
   retry: "Retry",
+  connection: {
+    lost: "Connection lost. Retrying…",
+    blocked: "Can't connect",
+  },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
     label: "Navigation",
@@ -1057,6 +1067,10 @@ const zhHans: Strings = {
   close: "关闭",
   continue: "继续",
   retry: "重试",
+  connection: {
+    lost: "网络连接已断开，正在重连…",
+    blocked: "无法连接网络",
+  },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
     label: "导航",

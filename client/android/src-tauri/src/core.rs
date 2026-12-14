@@ -14,6 +14,7 @@ use keel_contracts::events::{
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
     MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
     RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+    WS_STATUS_EVENT,
 };
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
@@ -502,6 +503,7 @@ impl MessagingEventSink for TauriMessagingSink {
             MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
             MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
             MessagingEvent::ConnectionError(payload) => app.emit(CONNECTION_ERROR_EVENT, payload),
+            MessagingEvent::WsStatus(payload) => app.emit(WS_STATUS_EVENT, payload),
             MessagingEvent::MediaUploadProgress(payload) => {
                 app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
             }

@@ -26,7 +26,7 @@ import {
   autoLoginIfNeeded,
   singleFlight,
 } from "./sessionAutoLogin.ts";
-import { resumeOutbox } from "./sharedQueue.ts";
+import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
 import { updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -332,7 +332,27 @@ export function ChatsScreen({
           }
         });
       }),
+      // The list is a snapshot from the last successful read: a reconnect is
+      // the moment to catch up, and a down stream holds new sends.
+      core.subscribeUiEvent("ws-status", (payload) => {
+        if (payload.state === "connected") {
+          resumeOutbox("network");
+          if (signedIn.current) {
+            void refreshList();
+          }
+          return;
+        }
+        pauseOutbox("network");
+      }),
     ];
+    void core
+      .sessionStatus()
+      .then((status) => {
+        if (status.connection && status.connection.state !== "connected") {
+          pauseOutbox("network");
+        }
+      })
+      .catch(() => undefined);
     return () => {
       for (const stop of stops) {
         stop();

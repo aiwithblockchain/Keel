@@ -176,6 +176,12 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
       return typeof payload.code === "string";
     case "session-updated":
       return typeof payload.loggedIn === "boolean";
+    case "ws-status":
+      return (
+        payload.state === "connected" ||
+        payload.state === "disconnected" ||
+        payload.state === "stopped"
+      );
     case "receipt-updated":
       return (
         typeof payload.messageId === "string" &&
@@ -672,6 +678,8 @@ export function createDevCoreClient(): DevCoreClient {
       return {
         loggedIn: initialized && signedIn,
         address: initialized ? FAKE_ADDRESS : undefined,
+        // Dev mirror: a signed-in session reports a live stream.
+        ...(signedIn ? { connection: { state: "connected" as const } } : {}),
       };
     },
 
