@@ -19,6 +19,7 @@ use keel_contracts::cache::{
 };
 use keel_session::{
     cache_database_bytes, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
+    MEDIA_OBJECTS_DIR,
 };
 
 /// Canonical measurement order, matching `CACHE_CATEGORIES`.
@@ -464,7 +465,7 @@ mod tests {
         put(&dirs.camera_staging, "capture.bin", 4);
         put(&dirs.legacy, "legacy.bin", 6);
         put(
-            &db.parent().unwrap().join("media-objects").join("sent"),
+            &db.parent().unwrap().join(MEDIA_OBJECTS_DIR).join("sent"),
             "media.ct",
             11,
         );
@@ -608,7 +609,7 @@ mod tests {
         fs::write(&db, vec![0u8; 16]).unwrap();
         let outside = root.join("outside");
         put(&outside, "secret.ct", 9);
-        let sent = db.parent().unwrap().join("media-objects").join("sent");
+        let sent = db.parent().unwrap().join(MEDIA_OBJECTS_DIR).join("sent");
         fs::create_dir_all(&sent).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.ct"), sent.join("link.ct"))
             .unwrap();

@@ -58,7 +58,7 @@ use keel_session::messaging::{http_base_url, MessagingService};
 use keel_session::AccountDeleteMarker;
 use keel_session::{
     BiometricSnapshot, BiometricTicket, CleanupResult, FileStore, SessionEnv, SettingsStore,
-    VaultSession,
+    VaultSession, MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -127,11 +127,11 @@ fn remove_file_best_effort(path: &std::path::Path) -> bool {
     }
 }
 
-/// Removes the kernel ciphertext store (`<data>/media-objects`; the kernel
-/// derives it from the database's parent directory). Missing is success, so
-/// the erase and its startup retry stay idempotent.
+/// Removes the kernel ciphertext store (`<data>/<MEDIA_OBJECTS_DIR>`; the
+/// kernel derives it from the database's parent directory). Missing is
+/// success, so the erase and its startup retry stay idempotent.
 fn remove_media_objects_dir(dir: &std::path::Path) -> bool {
-    match std::fs::remove_dir_all(dir.join("media-objects")) {
+    match std::fs::remove_dir_all(dir.join(MEDIA_OBJECTS_DIR)) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
@@ -4274,14 +4274,17 @@ mod tests {
     #[test]
     fn media_objects_store_is_removed_and_missing_is_success() {
         let dir = temp_dir("media-objects-erase");
-        let object = dir.join("media-objects/sent/media-1.ct");
+        let object = dir
+            .join(MEDIA_OBJECTS_DIR)
+            .join("sent")
+            .join("media-1.ct");
         write_file(&object, &[1, 2, 3]);
         // Siblings at the data root must survive: only the store is removed.
         let sibling = write_file(&dir.join(MESSAGES_DB_FILE), &[9]);
         let sibling_dir = dir.join("settings-dir");
         let nested = write_file(&sibling_dir.join("keep.json"), b"{}");
         assert!(remove_media_objects_dir(&dir));
-        assert!(!dir.join("media-objects").exists());
+        assert!(!dir.join(MEDIA_OBJECTS_DIR).exists());
         assert!(sibling.exists(), "a sibling file must not be touched");
         assert!(nested.exists(), "a sibling directory must not be touched");
         // The erase retries on startup; a missing store must not fail it.
@@ -4316,10 +4319,11 @@ mod tests {
         let cached = messaging_service(&inner, db.clone());
         *lock(&inner.messaging) = Some(Arc::clone(&cached));
         assert!(cached.db().is_open());
-        // Close before seeding: the service's purge thread commits in the
-        // background, and truncating a live `-wal`/`-shm` under its mmap is a
-        // SIGBUS, not a deleted file. A closed handle makes the seeds plain
-        // files, and the erase still removes every listed path.
+        // Close before seeding: the service's background threads (today
+        // `keel-media-sweep`) still hold the cached handle, and rewriting a
+        // live `-wal`/`-shm` sidecar under SQLite's mmap is a SIGBUS, not a
+        // deleted file. A closed handle makes the seeds plain files, and the
+        // erase still removes every listed path.
         cached.db().close();
         write_file(&wal, &[7; 4]);
         write_file(&shm, &[8; 4]);
