@@ -154,7 +154,7 @@
 ### 3.6 客户端锁、重启与启动对账（S2 冻结）
 
 - **锁语义**：`Locked`（手动锁、超时锁、息屏锁）只关闭本地库、清 access 与内存会话状态，**保留 refresh token**——它静态存放于系统安全存储（Keystore/Keychain），且锁定时网络门已关闭；`Wiped`（duress 擦除）才清除 refresh token 并保持失败关闭。
-- **`session_status` 地址回退**：重启后内存会话为空；解锁态下 `address` 回退为 `vault.chat_address()`，`loggedIn` 仍以 refresh store 是否有值为准。不设独立 restore 命令，首次 WS 连接经 `access_token_for_ws()` 自动 refresh。
+- **`session_status` 地址回退与 `loggedIn` 口径**：重启后内存会话为空；解锁态下 `address` 回退为 `vault.chat_address()`。`loggedIn` 仅在「refresh 凭证存在 + 凭证内绑定地址与 `vault.chat_address()` 的 canonical 小写 kl1 精确相等 + `refreshExpiresAt` 未过期」三条件同时成立时为 true。凭证以带版本值（`v=1`：token、绑定地址、refresh 过期时间）与 token 原子持久化在同一系统安全存储项内，登录与每次 refresh 轮换同步写回。**锁定态取不到库地址，`loggedIn` 一律 false（有意变更），但不清除凭证；解锁后离线即可恢复 true**。地址不一致时 best-effort 清除并 false；过期只报 false、读路径不清（下一次 refresh 的预检查清除）；旧版裸 token 或其他不可解析值 fail-closed 清除并视为未登录（一次性重新登录属预期迁移）；`v>1` 的较新格式不清除、按不可用处理（防止降级误擦）。AUTH_FAILED 仍走独立错误事件，不用 `loggedIn` 表达。不设独立 restore 命令，首次 WS 连接经 `access_token_for_ws()` 自动 refresh。
 - **启动对账**：打开本地库后，`direction=out` 且 `status='sending'` 的行一律置 `failed`（可 `message_retry`），避免进程重启后悬挂发送态。
 - **发送方关系标记**：`message_send`/`message_retry` 投递成功且该 peer 关系为 `none` 时，本地置 `requested`（已 `accepted`/`blocked` 不变），供会话列表显示「等待接受」；随后到达的 `delivered` 回执再把它提升为 `accepted`（§9）。
 

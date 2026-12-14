@@ -348,12 +348,12 @@ mod tests {
 
         session.lock().expect("lock");
         assert!(!service.db().is_open());
-        // The refresh token lives in the platform's protected store; a plain
-        // lock keeps it so the account stays signed in. Only a duress wipe
-        // clears it.
+        // The refresh token lives in the platform's protected store and
+        // survives a lock, but the locked vault cannot verify the binding, so
+        // the status intentionally fails closed. Only a duress wipe clears it.
         assert!(service.tokens().load().expect("load").is_some());
         let status = service.session_status().expect("status");
-        assert!(status.logged_in);
+        assert!(!status.logged_in);
         assert!(status.access_expires_at.is_none());
         assert!(status.address.is_none());
     }

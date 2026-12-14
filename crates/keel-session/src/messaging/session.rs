@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use super::error::TransportError;
 use super::events::MessagingEvent;
 use super::http;
-use super::tokens::AccessToken;
+use super::tokens::{AccessToken, CredentialState, RefreshCredential, decode};
 use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, auth_failed, internal_error};
 
@@ -91,10 +91,43 @@ pub struct AccountDeleteAccepted {
 
 impl MessagingService {
     pub fn session_status(&self) -> Result<SessionStatus, CommandError> {
-        let logged_in = self.tokens.load().map_err(|_| internal_error())?.is_some();
+        // The vault lock is the first gate: without the vault address the
+        // binding cannot be verified, and the platform store may refuse reads
+        // while locked (errSecInteractionNotAllowed), which must not turn into
+        // INTERNAL. Locked therefore reports logged_out without touching the
+        // stored credential.
+        let vault_address = self.vault.chat_address().ok();
+        let mut logged_in = false;
+        let mut refresh_expires_at = None;
+        if let Some(expected) = vault_address.as_deref()
+            && let Some(encoded) = self.tokens.load().map_err(|_| internal_error())?
+        {
+            match decode(encoded.as_str()) {
+                CredentialState::Valid(credential) => {
+                    refresh_expires_at = Some(credential.refresh_expires_at);
+                    if credential.address != expected {
+                        // Bound to another identity: never usable here. Clear
+                        // it best-effort; the exact comparison above is what
+                        // keeps `logged_in` false even if clearing fails.
+                        let _ = self.tokens.clear();
+                    } else if credential.refresh_expires_at > self.clock.now_ms() {
+                        logged_in = true;
+                    }
+                    // Expired: report false and keep the value; the next
+                    // refresh gets a server 401 and clears it then.
+                }
+                CredentialState::Legacy => {
+                    // A bare pre-versioning token cannot be verified: fail
+                    // closed and drop it once.
+                    let _ = self.tokens.clear();
+                }
+                CredentialState::Unsupported => {
+                    // Newer format, older build: unusable, but never erased.
+                }
+            }
+        }
         // Taken before the session lock: `chat_address` takes the vault lock,
         // and command code must never take that while holding a messaging lock.
-        let vault_address = self.vault.chat_address().ok();
         let state = self.state();
         Ok(SessionStatus {
             // After a restart the in-memory session is empty; while the vault
@@ -102,7 +135,7 @@ impl MessagingService {
             address: state.address.clone().or(vault_address),
             logged_in,
             access_expires_at: state.access.as_ref().map(AccessToken::expires_at_ms),
-            refresh_expires_at: state.refresh_expires_at,
+            refresh_expires_at: refresh_expires_at.or(state.refresh_expires_at),
             connection_error: state.connection_error,
         })
     }
@@ -430,11 +463,31 @@ impl MessagingService {
             return self.session_status();
         }
 
-        let refresh_token = match self.tokens.load() {
-            Ok(Some(token)) => token,
+        // Validate the persisted credential before any network call: a value
+        // that is legacy, bound to another identity or expired is cleared here
+        // (fail closed) so it is never sent to the server.
+        let expected = match self.vault.chat_address() {
+            Ok(address) => address,
+            Err(_) => return Err(auth_failed()),
+        };
+        let encoded = match self.tokens.load() {
+            Ok(Some(encoded)) => encoded,
             Ok(None) => return Err(auth_failed()),
             Err(_) => return Err(internal_error()),
         };
+        let credential = match decode(encoded.as_str()) {
+            CredentialState::Valid(credential) => credential,
+            CredentialState::Legacy => {
+                let _ = self.tokens.clear();
+                return Err(auth_failed());
+            }
+            CredentialState::Unsupported => return Err(auth_failed()),
+        };
+        if credential.address != expected || credential.refresh_expires_at <= self.clock.now_ms() {
+            let _ = self.tokens.clear();
+            return Err(auth_failed());
+        }
+        let refresh_token = credential.token;
         let body = json!({ "refreshToken": refresh_token.as_str() });
         let bytes = match http::request_json(
             &*self.http,
@@ -485,8 +538,16 @@ impl MessagingService {
             let _ = self.tokens.clear();
             return Err(auth_failed());
         }
+        // Persist the credential together with the identity it was verified
+        // against (`expected`, the vault's own address, not the server echo)
+        // and its refresh expiry, in one versioned value.
+        let credential = RefreshCredential {
+            token: Zeroizing::new(credentials.refresh_token),
+            address: expected,
+            refresh_expires_at: credentials.refresh_expires_at,
+        };
         self.tokens
-            .store(&credentials.refresh_token)
+            .store(&credential.encode())
             .map_err(|_| internal_error())?;
         let access_expires_at = credentials.access_expires_at;
         let mut state = self.state();
@@ -721,6 +782,81 @@ mod tests {
         SessionLoginRequest {}
     }
 
+    fn stored_credential(service: &MessagingService) -> RefreshCredential {
+        let encoded = service
+            .tokens()
+            .load()
+            .expect("load")
+            .expect("stored credential");
+        match decode(encoded.as_str()) {
+            CredentialState::Valid(credential) => credential,
+            _ => panic!("stored value must be a valid credential"),
+        }
+    }
+
+    struct StoreHarness {
+        _dir: TestDir,
+        vault: Arc<VaultSession>,
+        store: Arc<MemoryTokenStore>,
+        mock: Arc<MockHttp>,
+        address: String,
+        db_path: PathBuf,
+    }
+
+    fn store_harness(name: &str) -> StoreHarness {
+        let dir = TestDir::new(name);
+        let vault = Arc::new(VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        ));
+        let words = Mnemonic::from_entropy(&[0u8; 16])
+            .expect("mnemonic")
+            .phrase()
+            .expect("phrase")
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        vault
+            .import(VaultImportRequest {
+                words,
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(vault.network_enable().expect("enable").enabled);
+        let address = vault.chat_address().expect("address");
+        StoreHarness {
+            db_path: dir.path().join("messages.db"),
+            _dir: dir,
+            vault,
+            store: Arc::new(MemoryTokenStore::new()),
+            mock: Arc::new(MockHttp::new()),
+            address,
+        }
+    }
+
+    impl StoreHarness {
+        fn service(&self) -> MessagingService {
+            MessagingService::with_stores(
+                Arc::clone(&self.vault),
+                self.db_path.clone(),
+                "https://api.test",
+                Arc::clone(&self.mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
+                Arc::clone(&self.store) as Arc<dyn RefreshTokenStore>,
+                Arc::new(SystemClock::new()),
+            )
+            .expect("service")
+        }
+
+        async fn login(&self, service: &MessagingService) {
+            self.mock.push(200, challenge_body());
+            self.mock.push(
+                200,
+                credentials_body(&self.address, "access-1", "refresh-1"),
+            );
+            service.session_login(login_request()).await.expect("login");
+        }
+    }
+
     fn bearer(request: &HttpRequest) -> Option<String> {
         request
             .bearer
@@ -772,16 +908,9 @@ mod tests {
             &signature
         ));
 
-        assert_eq!(
-            harness
-                .service
-                .tokens()
-                .load()
-                .expect("load")
-                .as_deref()
-                .map(String::as_str),
-            Some("refresh-1")
-        );
+        let stored = stored_credential(&harness.service);
+        assert_eq!(stored.token.as_str(), "refresh-1");
+        assert_eq!(stored.address, harness.address);
     }
 
     #[tokio::test]
@@ -1041,14 +1170,8 @@ mod tests {
         );
         assert_eq!(bearer(&requests[4]).as_deref(), Some("access-2"));
         assert_eq!(
-            harness
-                .service
-                .tokens()
-                .load()
-                .expect("load")
-                .as_deref()
-                .map(String::as_str),
-            Some("refresh-2")
+            stored_credential(&harness.service).token.as_str(),
+            "refresh-2"
         );
     }
 
@@ -1299,9 +1422,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
         let status = harness.service.session_status().expect("status");
-        // A lock clears in-memory tokens and session state but keeps the
-        // refresh token, so the account is still signed in.
-        assert!(status.logged_in);
+        // A lock keeps the persisted credential but the vault address is
+        // unavailable, so status fails closed; this is the intended change.
+        assert!(!status.logged_in);
+        assert!(
+            harness.service.tokens().load().expect("load").is_some(),
+            "the credential survives a lock"
+        );
         assert!(status.access_expires_at.is_none());
         assert!(status.address.is_none());
     }
@@ -1319,5 +1446,285 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Internal);
         assert!(harness.service.tokens().load().expect("load").is_none());
         assert!(!harness.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_persisted_credential_survives_a_restart_without_network() {
+        let harness = store_harness("cold-start");
+        let service = harness.service();
+        harness.login(&service).await;
+        drop(service);
+
+        let requests_before = harness.mock.requests().len();
+        let restarted = harness.service();
+        let status = restarted.session_status().expect("status");
+        assert!(status.logged_in);
+        assert_eq!(status.address.as_deref(), Some(harness.address.as_str()));
+        assert_eq!(status.refresh_expires_at, Some(FAR_FUTURE));
+        assert!(
+            status.access_expires_at.is_none(),
+            "the access token only lives in memory"
+        );
+        assert_eq!(
+            harness.mock.requests().len(),
+            requests_before,
+            "status must not touch the network"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lock_reports_logged_out_and_unlock_recovers_offline() {
+        let harness = store_harness("lock-recover");
+        let service = harness.service();
+        harness.login(&service).await;
+
+        harness.vault.lock().expect("lock");
+        let locked = service.session_status().expect("status");
+        assert!(
+            !locked.logged_in,
+            "a locked vault cannot verify the binding"
+        );
+        assert!(
+            harness.store.load().expect("load").is_some(),
+            "the lock keeps the credential"
+        );
+
+        let requests_before = harness.mock.requests().len();
+        harness.vault.unlock(PASSWORD).expect("unlock");
+        let restarted = harness.service();
+        let status = restarted.session_status().expect("status");
+        assert!(status.logged_in, "an unlocked vault verifies offline");
+        assert_eq!(
+            harness.mock.requests().len(),
+            requests_before,
+            "the recovery must not touch the network"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bare_legacy_token_fails_closed_and_is_cleared() {
+        let harness = store_harness("legacy");
+        let service = harness.service();
+        harness.store.store("refresh-1").expect("store");
+
+        let status = service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(
+            harness.store.load().expect("load").is_none(),
+            "a bare legacy token is dropped"
+        );
+
+        harness.store.store("refresh-1").expect("store");
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.store.load().expect("load").is_none());
+        assert!(
+            harness.mock.requests().is_empty(),
+            "an unusable credential is never sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credential_bound_to_another_identity_reports_logged_out() {
+        let harness = store_harness("foreign-binding");
+        let service = harness.service();
+        let foreign = RefreshCredential {
+            token: Zeroizing::new("refresh-1".to_owned()),
+            address: foreign_address(),
+            refresh_expires_at: FAR_FUTURE,
+        };
+        harness.store.store(&foreign.encode()).expect("store");
+
+        let status = service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(
+            harness.store.load().expect("load").is_none(),
+            "a foreign binding is cleared best-effort"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_foreign_binding_is_cleared_before_the_refresh_request() {
+        let harness = store_harness("refresh-foreign-binding");
+        let service = harness.service();
+        let foreign = RefreshCredential {
+            token: Zeroizing::new("refresh-1".to_owned()),
+            address: foreign_address(),
+            refresh_expires_at: FAR_FUTURE,
+        };
+        harness.store.store(&foreign.encode()).expect("store");
+
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.store.load().expect("load").is_none());
+        assert!(
+            harness.mock.requests().is_empty(),
+            "an unusable credential never leaves the device"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_credential_is_cleared_by_the_refresh_precheck() {
+        let harness = store_harness("refresh-expired-precheck");
+        let service = harness.service();
+        let expired = RefreshCredential {
+            token: Zeroizing::new("refresh-1".to_owned()),
+            address: harness.address.clone(),
+            refresh_expires_at: 1,
+        };
+        harness.store.store(&expired.encode()).expect("store");
+
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(
+            harness.store.load().expect("load").is_none(),
+            "the refresh precheck clears an expired credential"
+        );
+        assert!(harness.mock.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_expired_credential_reports_logged_out_without_clearing() {
+        let harness = store_harness("expired");
+        let service = harness.service();
+        let expired = RefreshCredential {
+            token: Zeroizing::new("refresh-1".to_owned()),
+            address: harness.address.clone(),
+            refresh_expires_at: 1,
+        };
+        harness.store.store(&expired.encode()).expect("store");
+
+        let status = service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(
+            harness.store.load().expect("load").is_some(),
+            "the read path never clears an expired credential"
+        );
+
+        // Access expiry does not decide the session: a stale access token with
+        // a valid persisted credential still reports logged_in.
+        harness.login(&service).await;
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+        assert!(service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_rotation_updates_the_persisted_expiry() {
+        let harness = store_harness("rotation");
+        let service = harness.service();
+        harness.login(&service).await;
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+        let rotated_expiry = FAR_FUTURE + 1;
+        harness.mock.push(
+            200,
+            json!({
+                "address": harness.address,
+                "accessToken": "access-2",
+                "accessExpiresAt": FAR_FUTURE,
+                "refreshToken": "refresh-2",
+                "refreshExpiresAt": rotated_expiry,
+                "isNewAccount": false,
+            })
+            .to_string()
+            .into_bytes(),
+        );
+
+        service.access_token_for_ws().await.expect("refresh");
+        let stored = stored_credential(&service);
+        assert_eq!(stored.token.as_str(), "refresh-2");
+        assert_eq!(stored.refresh_expires_at, rotated_expiry);
+        assert_eq!(
+            service.session_status().expect("status").refresh_expires_at,
+            Some(rotated_expiry)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_refresh_failure_keeps_the_credential() {
+        let harness = store_harness("refresh-transient");
+        let service = harness.service();
+        harness.login(&service).await;
+        let before = stored_credential(&service);
+
+        // Transport failure: the credential is unreachable, not invalid.
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+        harness.mock.push_error(TransportError::NotSent {
+            stage: NotSentStage::Dns,
+        });
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+
+        // A server-side 500 is equally transient for credential purposes.
+        service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+        harness
+            .mock
+            .push(500, br#"{"error":{"code":"internal"}}"#.to_vec());
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_ne!(error.code, ErrorCode::AuthFailed);
+
+        let after = stored_credential(&service);
+        assert_eq!(after.token.as_str(), before.token.as_str());
+        assert_eq!(after.refresh_expires_at, before.refresh_expires_at);
+        assert!(service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_future_format_is_unusable_but_never_erased() {
+        let harness = store_harness("future-format");
+        let service = harness.service();
+        harness
+            .store
+            .store(r#"{"v":2,"token":"refresh-1","address":"x","refreshExpiresAt":1}"#)
+            .expect("store");
+
+        let status = service.session_status().expect("status");
+        assert!(!status.logged_in);
+        assert!(
+            harness.store.load().expect("load").is_some(),
+            "a newer format must survive a downgrade"
+        );
+
+        let error = service.access_token_for_ws().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(harness.store.load().expect("load").is_some());
+    }
+
+    /// Store that always fails; only used to prove a locked vault never reads it.
+    struct FailingStore;
+
+    impl RefreshTokenStore for FailingStore {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            Err(TokenError::Storage)
+        }
+
+        fn store(&self, _token: &str) -> Result<(), TokenError> {
+            Err(TokenError::Storage)
+        }
+
+        fn clear(&self) -> Result<(), TokenError> {
+            Err(TokenError::Storage)
+        }
+    }
+
+    #[test]
+    fn a_locked_vault_never_reads_the_token_store() {
+        let harness = store_harness("locked-store");
+        harness.vault.lock().expect("lock");
+        let service = MessagingService::with_stores(
+            Arc::clone(&harness.vault),
+            harness.db_path.clone(),
+            "https://api.test",
+            Arc::clone(&harness.mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            Arc::new(FailingStore) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+        )
+        .expect("service");
+
+        let status = service.session_status().expect("status must not fail");
+        assert!(!status.logged_in);
+        assert!(
+            status.access_expires_at.is_none(),
+            "no in-memory session while locked"
+        );
     }
 }

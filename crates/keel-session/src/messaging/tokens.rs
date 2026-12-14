@@ -7,6 +7,8 @@
 use std::fmt;
 use std::sync::Mutex;
 
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +27,107 @@ impl fmt::Display for TokenError {
 
 impl std::error::Error for TokenError {}
 
+/// A persisted refresh credential: the token plus the identity and expiry it
+/// was issued for. Stored as one versioned JSON string inside the platform's
+/// refresh-token store, so token and binding can never be written or cleared
+/// half-way by separate items.
+pub struct RefreshCredential {
+    pub token: Zeroizing<String>,
+    /// Canonical lowercase `kl1…` of the vault that received the token.
+    pub address: String,
+    pub refresh_expires_at: u64,
+}
+
+impl fmt::Debug for RefreshCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print the token or the address: only the shape.
+        f.debug_struct("RefreshCredential")
+            .field("token", &"<redacted>")
+            .field("address", &"<redacted>")
+            .field("refresh_expires_at", &self.refresh_expires_at)
+            .finish()
+    }
+}
+
+const CREDENTIAL_VERSION: u64 = 1;
+
+impl Serialize for RefreshCredential {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("RefreshCredential", 4)?;
+        state.serialize_field("v", &CREDENTIAL_VERSION)?;
+        state.serialize_field("token", self.token.as_str())?;
+        state.serialize_field("address", &self.address)?;
+        state.serialize_field("refreshExpiresAt", &self.refresh_expires_at)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+struct WireCredential {
+    v: Option<u64>,
+    token: Option<String>,
+    address: Option<String>,
+    #[serde(rename = "refreshExpiresAt")]
+    refresh_expires_at: Option<u64>,
+}
+
+/// Outcome of decoding a stored value.
+pub enum CredentialState {
+    Valid(RefreshCredential),
+    /// Not JSON, or version 1 missing fields / wrong types: the value is
+    /// unusable and may be cleared (a pre-versioning bare token lands here).
+    Legacy,
+    /// A version this build does not understand (`v > 1`). Kept untouched so
+    /// a downgrade cannot erase a newer install's credential.
+    Unsupported,
+}
+
+impl RefreshCredential {
+    /// Serializes into one buffer that is zeroized on drop. The token is the
+    /// only secret; the address is public but never logged either.
+    pub fn encode(&self) -> Zeroizing<String> {
+        Zeroizing::new(serde_json::to_string(self).expect("credential serializes"))
+    }
+}
+
+/// Decodes a stored value with the three-way version rule: legacy/corrupt
+/// values are clearable, future versions are not.
+pub fn decode(encoded: &str) -> CredentialState {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(encoded) else {
+        return CredentialState::Legacy;
+    };
+    // Read the version before any structural parse: a future format that
+    // changed a field type must not fail into Legacy and be erased.
+    match value.get("v").and_then(serde_json::Value::as_u64) {
+        Some(version) if version > CREDENTIAL_VERSION => return CredentialState::Unsupported,
+        _ => {}
+    }
+    let Ok(wire) = serde_json::from_value::<WireCredential>(value) else {
+        return CredentialState::Legacy;
+    };
+    // Wrap immediately so the token is zeroized on drop on every path,
+    // including the Legacy and Unsupported outcomes below.
+    let token = wire.token.map(Zeroizing::new);
+    match wire.v {
+        Some(CREDENTIAL_VERSION) => match (token, wire.address, wire.refresh_expires_at) {
+            (Some(token), Some(address), Some(refresh_expires_at))
+                if !token.is_empty() && !address.is_empty() =>
+            {
+                CredentialState::Valid(RefreshCredential {
+                    token,
+                    address,
+                    refresh_expires_at,
+                })
+            }
+            _ => CredentialState::Legacy,
+        },
+        _ => CredentialState::Legacy,
+    }
+}
+
 pub trait RefreshTokenStore: Send + Sync {
-    /// Returns a copy of the stored refresh token, zeroized on drop.
+    /// Returns the opaque stored credential (a versioned payload), zeroized on
+    /// drop. Callers decode it with [`decode`]; the store never interprets it.
     fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError>;
     fn store(&self, token: &str) -> Result<(), TokenError>;
     fn clear(&self) -> Result<(), TokenError>;
