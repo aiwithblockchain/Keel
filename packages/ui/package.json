@@ -12,7 +12,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:avatars": "node scripts/check-avatar-pool.mjs"
   },
   "dependencies": {
     "@keel/contracts": "*",

@@ -8,6 +8,13 @@ test("keywords match case-insensitively anywhere in the preview", () => {
   assert.equal(isPossibleSpam({ preview: "Hey — is this the right address?" }), false);
 });
 
+test("the Chinese minimal set hits without overreaching", () => {
+  assert.equal(isPossibleSpam({ preview: "送你一张礼品卡，点这里领" }), true);
+  assert.equal(isPossibleSpam({ preview: "兼职刷单，日结" }), true);
+  assert.equal(isPossibleSpam({ preview: "博彩网站注册就送" }), true);
+  assert.equal(isPossibleSpam({ preview: "周末一起吃饭吗？" }), false);
+});
+
 test("domain entries match hostnames and their subdomains", () => {
   assert.equal(isPossibleSpam({ preview: "claim at http://bit.ly/x2k" }), true);
   assert.equal(isPossibleSpam({ preview: "see evil.bit.ly/x2k" }), true);

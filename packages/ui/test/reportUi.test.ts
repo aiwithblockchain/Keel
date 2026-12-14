@@ -105,6 +105,12 @@ test("all chat sheets share Escape, focus entry and focus return", () => {
   assert.match(dialog, /const preferred = initialFocusSelector/);
   assert.match(dialog, /preferred\?\.focus\(\)/);
   assert.match(dialog, /focusables\(\)\[0\]/);
+  // Invisible elements never become Tab stops; a radio group is one stop.
+  assert.match(
+    dialog,
+    /el === document\.activeElement \|\| el\.getClientRects\(\)\.length > 0/,
+  );
+  assert.match(dialog, /input\[type="radio"\]:not\(:checked\)/);
   assert.match(chat, /useDialogFocus\(messageMenu !== null/);
   assert.match(chat, /useDialogFocus\(\s*headerMenu/);
   assert.match(sheet, /useDialogFocus\(true/);

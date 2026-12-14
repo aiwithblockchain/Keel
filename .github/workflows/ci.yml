@@ -55,6 +55,9 @@ jobs:
         run: npm run build -w @keel/ui
       - name: check contracts
         run: npm run check:contracts -w @keel/contracts
+      - name: check avatar pool
+        # 发布门禁：144 个头像（96 表情 + 48 风景）齐全、映射不跳号不重排。
+        run: npm run check:avatars -w @keel/ui
 
   android-static:
     name: android static guard (APK checks manual)

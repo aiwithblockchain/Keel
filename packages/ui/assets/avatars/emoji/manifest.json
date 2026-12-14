@@ -1,0 +1,578 @@
+[
+  {
+    "id": "001",
+    "emoji": "Grinning face",
+    "category": "face",
+    "file": "001.webp"
+  },
+  {
+    "id": "002",
+    "emoji": "Grinning face with smiling eyes",
+    "category": "face",
+    "file": "002.webp"
+  },
+  {
+    "id": "003",
+    "emoji": "Beaming face with smiling eyes",
+    "category": "face",
+    "file": "003.webp"
+  },
+  {
+    "id": "004",
+    "emoji": "Face with tears of joy",
+    "category": "face",
+    "file": "004.webp"
+  },
+  {
+    "id": "005",
+    "emoji": "Rolling on the floor laughing",
+    "category": "face",
+    "file": "005.webp"
+  },
+  {
+    "id": "006",
+    "emoji": "Slightly smiling face",
+    "category": "face",
+    "file": "006.webp"
+  },
+  {
+    "id": "007",
+    "emoji": "Winking face",
+    "category": "face",
+    "file": "007.webp"
+  },
+  {
+    "id": "008",
+    "emoji": "Smiling face with smiling eyes",
+    "category": "face",
+    "file": "008.webp"
+  },
+  {
+    "id": "009",
+    "emoji": "Smiling face with hearts",
+    "category": "face",
+    "file": "009.webp"
+  },
+  {
+    "id": "010",
+    "emoji": "Smiling face with heart-eyes",
+    "category": "face",
+    "file": "010.webp"
+  },
+  {
+    "id": "011",
+    "emoji": "Star-struck",
+    "category": "face",
+    "file": "011.webp"
+  },
+  {
+    "id": "012",
+    "emoji": "Face blowing a kiss",
+    "category": "face",
+    "file": "012.webp"
+  },
+  {
+    "id": "013",
+    "emoji": "Kissing face",
+    "category": "face",
+    "file": "013.webp"
+  },
+  {
+    "id": "014",
+    "emoji": "Smiling face with sunglasses",
+    "category": "face",
+    "file": "014.webp"
+  },
+  {
+    "id": "015",
+    "emoji": "Hugging face",
+    "category": "face",
+    "file": "015.webp"
+  },
+  {
+    "id": "016",
+    "emoji": "Thinking face",
+    "category": "face",
+    "file": "016.webp"
+  },
+  {
+    "id": "017",
+    "emoji": "Shushing face",
+    "category": "face",
+    "file": "017.webp"
+  },
+  {
+    "id": "018",
+    "emoji": "Sleeping face",
+    "category": "face",
+    "file": "018.webp"
+  },
+  {
+    "id": "019",
+    "emoji": "Sleepy face",
+    "category": "face",
+    "file": "019.webp"
+  },
+  {
+    "id": "020",
+    "emoji": "Yawning face",
+    "category": "face",
+    "file": "020.webp"
+  },
+  {
+    "id": "021",
+    "emoji": "Astonished face",
+    "category": "face",
+    "file": "021.webp"
+  },
+  {
+    "id": "022",
+    "emoji": "Flushed face",
+    "category": "face",
+    "file": "022.webp"
+  },
+  {
+    "id": "023",
+    "emoji": "Pleading face",
+    "category": "face",
+    "file": "023.webp"
+  },
+  {
+    "id": "024",
+    "emoji": "Crying face",
+    "category": "face",
+    "file": "024.webp"
+  },
+  {
+    "id": "025",
+    "emoji": "Loudly crying face",
+    "category": "face",
+    "file": "025.webp"
+  },
+  {
+    "id": "026",
+    "emoji": "Pensive face",
+    "category": "face",
+    "file": "026.webp"
+  },
+  {
+    "id": "027",
+    "emoji": "Confused face",
+    "category": "face",
+    "file": "027.webp"
+  },
+  {
+    "id": "028",
+    "emoji": "Face with rolling eyes",
+    "category": "face",
+    "file": "028.webp"
+  },
+  {
+    "id": "029",
+    "emoji": "Partying face",
+    "category": "face",
+    "file": "029.webp"
+  },
+  {
+    "id": "030",
+    "emoji": "Cowboy hat face",
+    "category": "face",
+    "file": "030.webp"
+  },
+  {
+    "id": "031",
+    "emoji": "Cat face",
+    "category": "animal",
+    "file": "031.webp"
+  },
+  {
+    "id": "032",
+    "emoji": "Dog face",
+    "category": "animal",
+    "file": "032.webp"
+  },
+  {
+    "id": "033",
+    "emoji": "Fox",
+    "category": "animal",
+    "file": "033.webp"
+  },
+  {
+    "id": "034",
+    "emoji": "Bear",
+    "category": "animal",
+    "file": "034.webp"
+  },
+  {
+    "id": "035",
+    "emoji": "Panda",
+    "category": "animal",
+    "file": "035.webp"
+  },
+  {
+    "id": "036",
+    "emoji": "Koala",
+    "category": "animal",
+    "file": "036.webp"
+  },
+  {
+    "id": "037",
+    "emoji": "Rabbit face",
+    "category": "animal",
+    "file": "037.webp"
+  },
+  {
+    "id": "038",
+    "emoji": "Monkey face",
+    "category": "animal",
+    "file": "038.webp"
+  },
+  {
+    "id": "039",
+    "emoji": "Tiger face",
+    "category": "animal",
+    "file": "039.webp"
+  },
+  {
+    "id": "040",
+    "emoji": "Lion",
+    "category": "animal",
+    "file": "040.webp"
+  },
+  {
+    "id": "041",
+    "emoji": "Frog",
+    "category": "animal",
+    "file": "041.webp"
+  },
+  {
+    "id": "042",
+    "emoji": "Penguin",
+    "category": "animal",
+    "file": "042.webp"
+  },
+  {
+    "id": "043",
+    "emoji": "Owl",
+    "category": "animal",
+    "file": "043.webp"
+  },
+  {
+    "id": "044",
+    "emoji": "Unicorn",
+    "category": "animal",
+    "file": "044.webp"
+  },
+  {
+    "id": "045",
+    "emoji": "Pig face",
+    "category": "animal",
+    "file": "045.webp"
+  },
+  {
+    "id": "046",
+    "emoji": "Cow face",
+    "category": "animal",
+    "file": "046.webp"
+  },
+  {
+    "id": "047",
+    "emoji": "Hamster",
+    "category": "animal",
+    "file": "047.webp"
+  },
+  {
+    "id": "048",
+    "emoji": "Hedgehog",
+    "category": "animal",
+    "file": "048.webp"
+  },
+  {
+    "id": "049",
+    "emoji": "Raccoon",
+    "category": "animal",
+    "file": "049.webp"
+  },
+  {
+    "id": "050",
+    "emoji": "Duck",
+    "category": "animal",
+    "file": "050.webp"
+  },
+  {
+    "id": "051",
+    "emoji": "Butterfly",
+    "category": "animal",
+    "file": "051.webp"
+  },
+  {
+    "id": "052",
+    "emoji": "Octopus",
+    "category": "animal",
+    "file": "052.webp"
+  },
+  {
+    "id": "053",
+    "emoji": "Turtle",
+    "category": "animal",
+    "file": "053.webp"
+  },
+  {
+    "id": "054",
+    "emoji": "Whale",
+    "category": "animal",
+    "file": "054.webp"
+  },
+  {
+    "id": "055",
+    "emoji": "Cherry blossom",
+    "category": "nature",
+    "file": "055.webp"
+  },
+  {
+    "id": "056",
+    "emoji": "Maple leaf",
+    "category": "nature",
+    "file": "056.webp"
+  },
+  {
+    "id": "057",
+    "emoji": "Mountain",
+    "category": "nature",
+    "file": "057.webp"
+  },
+  {
+    "id": "058",
+    "emoji": "Water wave",
+    "category": "nature",
+    "file": "058.webp"
+  },
+  {
+    "id": "059",
+    "emoji": "Rainbow",
+    "category": "nature",
+    "file": "059.webp"
+  },
+  {
+    "id": "060",
+    "emoji": "Star",
+    "category": "nature",
+    "file": "060.webp"
+  },
+  {
+    "id": "061",
+    "emoji": "Crescent moon",
+    "category": "nature",
+    "file": "061.webp"
+  },
+  {
+    "id": "062",
+    "emoji": "Sun",
+    "category": "nature",
+    "file": "062.webp"
+  },
+  {
+    "id": "063",
+    "emoji": "Snowflake",
+    "category": "nature",
+    "file": "063.webp"
+  },
+  {
+    "id": "064",
+    "emoji": "Fire",
+    "category": "nature",
+    "file": "064.webp"
+  },
+  {
+    "id": "065",
+    "emoji": "Four leaf clover",
+    "category": "nature",
+    "file": "065.webp"
+  },
+  {
+    "id": "066",
+    "emoji": "Cactus",
+    "category": "nature",
+    "file": "066.webp"
+  },
+  {
+    "id": "067",
+    "emoji": "Red apple",
+    "category": "food",
+    "file": "067.webp"
+  },
+  {
+    "id": "068",
+    "emoji": "Strawberry",
+    "category": "food",
+    "file": "068.webp"
+  },
+  {
+    "id": "069",
+    "emoji": "Cherries",
+    "category": "food",
+    "file": "069.webp"
+  },
+  {
+    "id": "070",
+    "emoji": "Birthday cake",
+    "category": "food",
+    "file": "070.webp"
+  },
+  {
+    "id": "071",
+    "emoji": "Hot beverage",
+    "category": "food",
+    "file": "071.webp"
+  },
+  {
+    "id": "072",
+    "emoji": "Ice cream",
+    "category": "food",
+    "file": "072.webp"
+  },
+  {
+    "id": "073",
+    "emoji": "Sushi",
+    "category": "food",
+    "file": "073.webp"
+  },
+  {
+    "id": "074",
+    "emoji": "Steaming bowl",
+    "category": "food",
+    "file": "074.webp"
+  },
+  {
+    "id": "075",
+    "emoji": "Pizza",
+    "category": "food",
+    "file": "075.webp"
+  },
+  {
+    "id": "076",
+    "emoji": "Honey pot",
+    "category": "food",
+    "file": "076.webp"
+  },
+  {
+    "id": "077",
+    "emoji": "Grapes",
+    "category": "food",
+    "file": "077.webp"
+  },
+  {
+    "id": "078",
+    "emoji": "Watermelon",
+    "category": "food",
+    "file": "078.webp"
+  },
+  {
+    "id": "079",
+    "emoji": "Airplane",
+    "category": "object",
+    "file": "079.webp"
+  },
+  {
+    "id": "080",
+    "emoji": "Automobile",
+    "category": "object",
+    "file": "080.webp"
+  },
+  {
+    "id": "081",
+    "emoji": "Rocket",
+    "category": "object",
+    "file": "081.webp"
+  },
+  {
+    "id": "082",
+    "emoji": "Balloon",
+    "category": "object",
+    "file": "082.webp"
+  },
+  {
+    "id": "083",
+    "emoji": "Wrapped gift",
+    "category": "object",
+    "file": "083.webp"
+  },
+  {
+    "id": "084",
+    "emoji": "Books",
+    "category": "object",
+    "file": "084.webp"
+  },
+  {
+    "id": "085",
+    "emoji": "Camera",
+    "category": "object",
+    "file": "085.webp"
+  },
+  {
+    "id": "086",
+    "emoji": "Musical note",
+    "category": "object",
+    "file": "086.webp"
+  },
+  {
+    "id": "087",
+    "emoji": "Guitar",
+    "category": "object",
+    "file": "087.webp"
+  },
+  {
+    "id": "088",
+    "emoji": "Soccer ball",
+    "category": "object",
+    "file": "088.webp"
+  },
+  {
+    "id": "089",
+    "emoji": "Trophy",
+    "category": "object",
+    "file": "089.webp"
+  },
+  {
+    "id": "090",
+    "emoji": "Light bulb",
+    "category": "object",
+    "file": "090.webp"
+  },
+  {
+    "id": "091",
+    "emoji": "Key",
+    "category": "object",
+    "file": "091.webp"
+  },
+  {
+    "id": "092",
+    "emoji": "Alarm clock",
+    "category": "object",
+    "file": "092.webp"
+  },
+  {
+    "id": "093",
+    "emoji": "Umbrella",
+    "category": "object",
+    "file": "093.webp"
+  },
+  {
+    "id": "094",
+    "emoji": "Backpack",
+    "category": "object",
+    "file": "094.webp"
+  },
+  {
+    "id": "095",
+    "emoji": "Tent",
+    "category": "object",
+    "file": "095.webp"
+  },
+  {
+    "id": "096",
+    "emoji": "Globe showing americas",
+    "category": "object",
+    "file": "096.webp"
+  }
+]

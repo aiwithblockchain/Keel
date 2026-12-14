@@ -17,9 +17,13 @@ export interface SpamFilterTable {
   domains: readonly string[];
 }
 
-/** 初始占位，待产品定稿。The structure is final; the entries are not. */
+/**
+ * v1 中英最小集；扩充=换表，不改代码。
+ * v1 minimal zh/en list: extending it means replacing the table, never the
+ * matcher.
+ */
 export const SPAM_FILTER_TABLE: SpamFilterTable = {
-  keywords: ["gift card", "casino", "crypto giveaway"],
+  keywords: ["gift card", "casino", "crypto giveaway", "礼品卡", "刷单", "博彩"],
   domains: ["bit.ly"],
 };
 

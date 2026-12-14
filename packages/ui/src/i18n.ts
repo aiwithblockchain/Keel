@@ -395,6 +395,41 @@ export interface Strings {
     copyFailed: string;
   };
 
+  profile: {
+    title: string;
+    lede: string;
+    avatar: string;
+    pickerTitle: string;
+    emoji: string;
+    scenery: string;
+    reroll: string;
+    done: string;
+    nicknameLabel: string;
+    nicknamePlaceholder: string;
+    nicknameUnset: string;
+    nicknameClearHint: string;
+    nicknameHint: string;
+    nicknameCount: (count: number) => string;
+    nicknameEmpty: string;
+    nicknameTooLong: string;
+    nicknameInvalid: string;
+    addressLabel: string;
+    copyAddress: string;
+    addressCopied: string;
+    copyFailed: string;
+    noteLabel: string;
+    notePlaceholder: string;
+    noteUnset: string;
+    noteHint: string;
+    noteCount: (count: number) => string;
+    noteTooLong: string;
+    noteInvalid: string;
+    save: string;
+    saveFailed: string;
+    cancel: string;
+    edit: string;
+  };
+
   account: {
     title: string;
     lede: string;
@@ -970,6 +1005,41 @@ const en: Strings = {
     copy: "Copy",
     report: "Report",
     copyFailed: "Couldn’t copy this message.",
+  },
+  profile: {
+    title: "Profile",
+    lede: "This is what people see when you message them.",
+    avatar: "Avatar",
+    pickerTitle: "Choose an avatar",
+    emoji: "Emoji",
+    scenery: "Scenery",
+    reroll: "Shuffle",
+    done: "Done",
+    nicknameLabel: "Nickname",
+    nicknamePlaceholder: "Nickname",
+    nicknameUnset: "Not set",
+    nicknameClearHint: "Saving an empty nickname removes it.",
+    nicknameHint: "1–24 characters. No line breaks or invisible characters.",
+    nicknameCount: (count) => `${count}/24`,
+    nicknameEmpty: "Enter a nickname.",
+    nicknameTooLong: "Use 24 characters or fewer.",
+    nicknameInvalid: "Remove invisible characters.",
+    addressLabel: "Address",
+    copyAddress: "Copy address",
+    addressCopied: "Address copied.",
+    copyFailed: "Couldn’t copy the address.",
+    noteLabel: "Note",
+    notePlaceholder: "Add a note",
+    noteUnset: "No note",
+    noteHint:
+      "Up to 64 characters, only you can see it. Leave it empty to remove it.",
+    noteCount: (count) => `${count}/64`,
+    noteTooLong: "Use 64 characters or fewer.",
+    noteInvalid: "Remove invisible characters.",
+    save: "Save",
+    saveFailed: "Couldn’t save. Try again.",
+    cancel: "Cancel",
+    edit: "Edit",
   },
   account: {
     title: "Account",
@@ -1553,6 +1623,40 @@ const zhHans: Strings = {
     copy: "复制",
     report: "举报",
     copyFailed: "复制这条消息失败。",
+  },
+  profile: {
+    title: "个人资料",
+    lede: "你在发消息时向对方展示这些信息。",
+    avatar: "头像",
+    pickerTitle: "选择头像",
+    emoji: "表情",
+    scenery: "风景",
+    reroll: "换一个",
+    done: "完成",
+    nicknameLabel: "昵称",
+    nicknamePlaceholder: "昵称",
+    nicknameUnset: "未设置",
+    nicknameClearHint: "清空并保存将移除昵称。",
+    nicknameHint: "1–24 个字符，不能含换行或不可见字符。",
+    nicknameCount: (count) => `${count}/24`,
+    nicknameEmpty: "请输入昵称。",
+    nicknameTooLong: "昵称不能超过 24 个字符。",
+    nicknameInvalid: "请去掉不可见字符。",
+    addressLabel: "地址",
+    copyAddress: "复制地址",
+    addressCopied: "地址已复制。",
+    copyFailed: "无法复制地址。",
+    noteLabel: "备注",
+    notePlaceholder: "添加备注",
+    noteUnset: "暂无备注",
+    noteHint: "最多 64 个字符，仅你可见；留空即删除。",
+    noteCount: (count) => `${count}/64`,
+    noteTooLong: "备注不能超过 64 个字符。",
+    noteInvalid: "请去掉不可见字符。",
+    save: "保存",
+    saveFailed: "保存失败，请重试。",
+    cancel: "取消",
+    edit: "编辑",
   },
   account: {
     title: "账号",
