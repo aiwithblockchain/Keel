@@ -36,6 +36,7 @@ import {
   type RequestListResponse,
   type RequestRejectRequest,
   type RequestRejectResponse,
+  type RelationsSyncResponse,
   type ReportSubmitRequest,
   type ReportSubmitResponse,
   type SessionLogoutResponse,
@@ -884,6 +885,12 @@ export function createDevCoreClient(): DevCoreClient {
 
     async blockList(): Promise<BlockListResponse> {
       return { blocks: blocked.map((row) => ({ ...row })) };
+    },
+
+    // The dev core has no relay-side relation pages; the bootstrap loop still
+    // runs and ends after this empty page.
+    async relationsSync(): Promise<RelationsSyncResponse> {
+      return { updated: 0 };
     },
 
     async blockRemove(request: BlockRequest): Promise<BlockRemoveResponse> {

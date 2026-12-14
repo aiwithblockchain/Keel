@@ -221,3 +221,92 @@ test("an unanswered probe keeps the current view", async () => {
   assert.equal(monitor.getView().state, "offline");
   monitor.stop();
 });
+
+test("a late snapshot never overwrites an event that arrived first", async () => {
+  let resolveSnapshot: (payload: WsStatusPayload | undefined) => void =
+    () => {};
+  const { monitor, ws } = setup({
+    readSnapshot: () =>
+      new Promise<WsStatusPayload | undefined>((resolve) => {
+        resolveSnapshot = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().state, "connected");
+
+  resolveSnapshot({ state: "disconnected", attempt: 1, retryInMs: 5000 });
+  await flush();
+  assert.equal(
+    monitor.getView().state,
+    "connected",
+    "the live event is authoritative over the seeded snapshot",
+  );
+  monitor.stop();
+});
+
+test("stop clears the view to initial and notifies subscribers", () => {
+  const { monitor, ws } = setup();
+  const states: string[] = [];
+  const off = monitor.subscribe(() => {
+    states.push(monitor.getView().state);
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4401 });
+  assert.deepEqual(states, ["offline"]);
+  monitor.stop();
+  assert.equal(monitor.getView().state, "initial");
+  assert.deepEqual(states, ["offline", "initial"]);
+  off();
+});
+
+test("returning to a visible page probes at once, then retries stay gated", async () => {
+  let visible = true;
+  let probes = 0;
+  const { clock, monitor, ws } = setup({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    isVisible: () => visible,
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4401 });
+
+  visible = false;
+  monitor.noteHidden();
+  clock.advance(RETRY_PROBE_DELAYS_MS[0]);
+  assert.equal(probes, 0, "a hidden page never probes");
+
+  visible = true;
+  monitor.noteVisible();
+  await flush();
+  assert.equal(probes, 1, "the first transition back probes immediately");
+
+  // The failed probe re-armed the next step, but only a visible page runs it.
+  visible = false;
+  monitor.noteHidden();
+  clock.advance(RETRY_PROBE_DELAYS_MS[1]);
+  assert.equal(probes, 1);
+  monitor.stop();
+});
+
+test("a repeated visible notice leaves the scheduled probe alone", () => {
+  let probes = 0;
+  const { clock, monitor, ws } = setup({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4401 });
+
+  monitor.noteVisible();
+  assert.equal(probes, 0, "an already-visible page does not probe on notice");
+  clock.advance(RETRY_PROBE_DELAYS_MS[0] - 1);
+  assert.equal(probes, 0);
+  clock.advance(1);
+  assert.equal(probes, 1, "the scheduled step still runs");
+  monitor.stop();
+});

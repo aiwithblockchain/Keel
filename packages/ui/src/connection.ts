@@ -205,8 +205,10 @@ export interface ConnectionMonitor {
   getView(): ConnectionView;
   start(): void;
   stop(): void;
-  /** Page became visible: probe once. */
+  /** Page became visible: re-arm the probe at the current step. */
   noteVisible(): void;
+  /** Page went hidden: no probe runs until it is visible again. */
+  noteHidden(): void;
   /** Banner tap: probe now (single-flight with any scheduled probe). */
   probeNow(): Promise<void>;
   /** A business request failed with NETWORK. */
@@ -233,6 +235,7 @@ export function createConnectionMonitor(
   let cancelProbe: (() => void) | null = null;
   let probeStep = 0;
   let probeInFlight = false;
+  let pageHidden = false;
 
   function publish(next: ConnectionView): void {
     if (
@@ -277,17 +280,23 @@ export function createConnectionMonitor(
 
   function armProbe(): void {
     cancelProbeTimer();
+    // A hidden page does no network work; noteVisible re-arms this same step.
+    if (!isVisible()) {
+      return;
+    }
     const gen = generation;
     const delay =
       RETRY_PROBE_DELAYS_MS[
         Math.min(probeStep, RETRY_PROBE_DELAYS_MS.length - 1)
       ];
-    probeStep += 1;
     cancelProbe = schedule(() => {
       cancelProbe = null;
-      if (gen !== generation) {
+      if (gen !== generation || !isVisible()) {
         return;
       }
+      // A canceled (hidden) probe never consumed its step, so returning to the
+      // page resumes the same delay instead of pushing the retry out.
+      probeStep += 1;
       void probeNow();
     }, delay);
   }
@@ -365,12 +374,34 @@ export function createConnectionMonitor(
       stopWs = null;
       probeInFlight = false;
       probeStep = 0;
+      pageHidden = false;
       publish(INITIAL_CONNECTION_VIEW);
     },
     noteVisible() {
-      if (started && isVisible() && view.state !== "connected") {
-        void probeNow();
+      if (!started || !isVisible()) {
+        return;
       }
+      // The debounce owns a cold start; a probe only helps once the stream is
+      // known to be down.
+      if (view.state === "connected" || view.state === "initial") {
+        pageHidden = false;
+        return;
+      }
+      const returning = pageHidden;
+      pageHidden = false;
+      if (returning) {
+        // First transition back from hidden: probe at once, as 1C approved.
+        // A failure re-arms the next step under the visibility gate.
+        void probeNow();
+        return;
+      }
+      if (cancelProbe === null && !probeInFlight) {
+        armProbe();
+      }
+    },
+    noteHidden() {
+      pageHidden = true;
+      cancelProbeTimer();
     },
     probeNow,
     noteNetworkFailure() {

@@ -478,6 +478,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         connectionMonitor.noteVisible();
         schedule();
       } else {
+        connectionMonitor.noteHidden();
         clear();
       }
     };
@@ -492,6 +493,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         connectionMonitor.noteVisible();
         schedule();
       } else {
+        connectionMonitor.noteHidden();
         clear();
       }
     });

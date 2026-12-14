@@ -67,6 +67,7 @@ test("the Android shell asserts every optional member it implements", () => {
     "networkEnable",
     "networkProbe",
     "blockAdd",
+    "relationsSync",
   ]);
 
   const complete = Object.fromEntries(

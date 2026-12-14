@@ -31,6 +31,7 @@ import type {
   RequestListResponse,
   RequestRejectRequest,
   RequestRejectResponse,
+  RelationsSyncResponse,
   ReportSubmitRequest,
   ReportSubmitResponse,
   SessionLogoutResponse,
@@ -119,6 +120,12 @@ export interface VaultCoreClient extends CoreClient {
   requestAccept(request: RequestAcceptRequest): Promise<ConversationSummary>;
   /** Reject also blocks server-side; the UI adds only the confirmation. */
   requestReject(request: RequestRejectRequest): Promise<RequestRejectResponse>;
+
+  /**
+   * Pulls one page of the server's relation list into local rows; the caller
+   * pages until `next` is absent. Optional until a shell forwards the command.
+   */
+  relationsSync?(cursor?: string): Promise<RelationsSyncResponse>;
 
   /** Local inbound increments since the cursor; lists refetch the rest. */
   syncPull(request: SyncPullRequest): Promise<SyncPullResponse>;

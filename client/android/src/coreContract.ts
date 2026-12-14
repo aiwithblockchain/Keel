@@ -17,6 +17,7 @@ export const REQUIRED_CORE_MEMBERS = [
   "networkEnable",
   "networkProbe",
   "blockAdd",
+  "relationsSync",
 ] as const;
 
 export type RequiredCoreMember = (typeof REQUIRED_CORE_MEMBERS)[number];

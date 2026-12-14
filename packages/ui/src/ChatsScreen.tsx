@@ -32,6 +32,11 @@ import type { VaultCoreClient } from "./types.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
 
+/** Relation pages pulled per trigger; enough for any realistic address book. */
+const RELATIONS_SYNC_MAX_PAGES = 5;
+/** Minimum spacing between relation syncs across triggers. */
+const RELATIONS_SYNC_INTERVAL_MS = 61_000;
+
 /**
  * CH-00 conversation list. Rows are read-only except for opening; requests and
  * new-chat entries follow the design matrix, and their destination pages
@@ -67,6 +72,8 @@ export function ChatsScreen({
   const [errorCode, setErrorCode] = useState("");
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
+  const relationsSyncedAt = useRef(0);
+  const relationsSyncing = useRef(false);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -114,6 +121,42 @@ export function ChatsScreen({
     }
   }, [core]);
 
+  // Pulls the server's relation pages into local rows. Triggers (login
+  // bootstrap, foreground, `relation-updated`) all funnel through the list
+  // refresh, and a 61 s stamp keeps a burst of events from stacking requests.
+  // Pages cap at five; any failure stays silent and the next trigger retries.
+  const syncRelations = useCallback(async (): Promise<void> => {
+    const sync = core.relationsSync;
+    if (typeof sync !== "function" || relationsSyncing.current) {
+      return;
+    }
+    const now = Date.now();
+    if (now - relationsSyncedAt.current < RELATIONS_SYNC_INTERVAL_MS) {
+      return;
+    }
+    // Stamp the attempt, not the success: a dead relay is retried at most
+    // once per interval instead of on every event.
+    relationsSyncedAt.current = now;
+    relationsSyncing.current = true;
+    try {
+      let cursor: string | undefined;
+      for (let page = 0; page < RELATIONS_SYNC_MAX_PAGES; page += 1) {
+        const result = await sync.call(core, cursor);
+        if (!signedIn.current) {
+          return;
+        }
+        cursor = result.next;
+        if (!cursor) {
+          break;
+        }
+      }
+    } catch {
+      // Silent by design; the list read below reports its own errors.
+    } finally {
+      relationsSyncing.current = false;
+    }
+  }, [core]);
+
   const runOnce = useCallback(async () => {
     // A signed-out session must never be pulled back to the list by a stray
     // event.
@@ -124,7 +167,13 @@ export function ChatsScreen({
       setPhase((current) => (current === "ready" ? "ready" : "loading"));
     }
     try {
-      await openGate();
+      const gateOpen = await openGate();
+      // Relation pages merge before the list reads, so a block or acceptance
+      // made on another device is already local when the list is fetched.
+      // Silent and throttled: a failing relay keeps the local rows.
+      if (gateOpen) {
+        await syncRelations();
+      }
       const [list, requests] = await Promise.all([
         core.conversationList(),
         // A request-count failure keeps the previous banner instead of
@@ -159,7 +208,7 @@ export function ChatsScreen({
       setErrorCode(code ?? "INTERNAL");
       setPhase("error");
     }
-  }, [core, openGate, mounted]);
+  }, [core, openGate, syncRelations, mounted]);
 
   // Returns a promise that settles after every queued rerun has finished, so
   // callers (the push-wake checking strip in particular) can wait for the data

@@ -32,6 +32,7 @@ import type {
   PushState,
   ReceiptUpdatedPayload,
   RelationUpdatedPayload,
+  RelationsSyncResponse,
   RequestAcceptRequest,
   RequestListResponse,
   RequestRejectRequest,
@@ -142,6 +143,7 @@ export interface AndroidCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
 
@@ -397,6 +399,12 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    relationsSync(cursor) {
+      return invoke<RelationsSyncResponse>("relations_sync", {
+        request: { ...(cursor === undefined ? {} : { cursor }) },
+      });
     },
 
     reportSubmit(request) {

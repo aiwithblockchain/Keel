@@ -26,8 +26,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RequestAcceptRequest,
-    RequestListResponse,
+    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RelationsSyncRequest,
+    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse,
     RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
@@ -1133,6 +1133,14 @@ impl CoreState {
     pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.block_list().await
+    }
+
+    pub async fn relations_sync(
+        &self,
+        request: RelationsSyncRequest,
+    ) -> Result<RelationsSyncResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.relations_sync(request).await
     }
 
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
@@ -2869,8 +2877,16 @@ mod tests {
     use std::sync::Barrier;
 
     use keel_contracts::error::ErrorCode;
+    use keel_contracts::messaging::SessionLoginRequest;
     use keel_contracts::CONTRACT_VERSION;
     use keel_core::{Mnemonic, Vault};
+    use keel_session::messaging::clock::SystemClock;
+    use keel_session::messaging::error::TransportError;
+    use keel_session::messaging::http::base64url_encode;
+    #[cfg(not(target_os = "android"))]
+    use keel_session::messaging::tokens::MemoryTokenStore;
+    use keel_session::messaging::transport::{HttpTransport, MockHttp};
+    use keel_session::messaging::MessagingService;
 
     use crate::clock::TestClock;
 
@@ -5079,5 +5095,117 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Imports a vault on a throwaway data dir so the shell command has an
+    /// unlocked session to forward through.
+    fn relations_sync_core(name: &str) -> (CoreState, PathBuf) {
+        let dir = temp_dir(name);
+        let inner = test_core(dir.clone());
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        (
+            CoreState {
+                inner: Arc::new(inner),
+            },
+            dir,
+        )
+    }
+
+    /// Installs a logged-in messaging service whose HTTP is a canned mock, so
+    /// the command wrapper is exercised without the network. Returns the mock
+    /// and the account address (also a valid peer).
+    async fn mock_relations_service(inner: &CoreInner) -> (Arc<MockHttp>, String) {
+        const FAR_FUTURE: u64 = 4_000_000_000_000;
+        let vault = inner.session_arc().expect("session");
+        assert!(vault.network_enable().expect("network").enabled);
+        let http = Arc::new(MockHttp::new());
+        let service = Arc::new(
+            MessagingService::with_stores(
+                Arc::clone(&vault),
+                inner.messaging_db_path().expect("db path"),
+                "http://127.0.0.1:8787",
+                Arc::clone(&http) as Arc<dyn HttpTransport>,
+                Arc::new(MemoryTokenStore::new()),
+                Arc::new(SystemClock::new()),
+            )
+            .expect("service"),
+        );
+        *lock(&inner.messaging) = Some(Arc::clone(&service));
+        let address = vault.chat_address().expect("address");
+        http.push(
+            200,
+            format!(
+                "{{\"challengeId\":\"challenge-1\",\"challenge\":\"{}\",\
+                 \"iat\":1700000000,\"expiresAt\":{FAR_FUTURE},\"purpose\":\"login\"}}",
+                base64url_encode(&[0x5A; 32])
+            )
+            .into_bytes(),
+        );
+        http.push(
+            200,
+            format!(
+                "{{\"address\":\"{address}\",\"accessToken\":\"access-1\",\
+                 \"accessExpiresAt\":{FAR_FUTURE},\"refreshToken\":\"refresh-1\",\
+                 \"refreshExpiresAt\":{FAR_FUTURE},\"isNewAccount\":false}}"
+            )
+            .into_bytes(),
+        );
+        service
+            .session_login(SessionLoginRequest {})
+            .await
+            .expect("login");
+        (http, address)
+    }
+
+    #[test]
+    fn relations_sync_forwards_the_cursor_and_the_page() {
+        tauri::async_runtime::block_on(async {
+            let (state, dir) = relations_sync_core("relations-sync-shell");
+            let (http, address) = mock_relations_service(&state.inner).await;
+            http.push(
+                200,
+                format!(
+                    "{{\"relations\":[{{\"peer\":\"{address}\",\"state\":\"accepted\",\
+                     \"updatedAt\":1}}],\"next\":\"{address}\"}}"
+                )
+                .into_bytes(),
+            );
+
+            let response = state
+                .relations_sync(RelationsSyncRequest {
+                    cursor: Some("kl1cursor".to_owned()),
+                })
+                .await
+                .expect("sync");
+            assert_eq!(response.updated, 1);
+            assert_eq!(response.next.as_deref(), Some(address.as_str()));
+            let url = http.requests().last().expect("request").url.clone();
+            assert!(
+                url.ends_with("/v1/relations?cursor=kl1cursor"),
+                "the cursor is forwarded: {url}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn relations_sync_maps_transport_failures() {
+        tauri::async_runtime::block_on(async {
+            let (state, dir) = relations_sync_core("relations-sync-errors");
+            let (http, _address) = mock_relations_service(&state.inner).await;
+            http.push_error(TransportError::Offline);
+
+            let error = state
+                .relations_sync(RelationsSyncRequest { cursor: None })
+                .await
+                .expect_err("offline");
+            assert_eq!(error.code, ErrorCode::Network);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }
