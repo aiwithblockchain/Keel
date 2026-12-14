@@ -636,7 +636,11 @@ export function createDevCoreClient(): DevCoreClient {
       return {
         totalBytes: categories.reduce((sum, row) => sum + row.bytes, 0),
         categories,
-        userData: { databaseBytes: 8_388_608, draftBytes: 262_144 },
+        userData: {
+          databaseBytes: 8_388_608,
+          mediaObjectsBytes: 2_097_152,
+          draftBytes: 262_144,
+        },
         precise: true,
         measuredAt: Date.now(),
       };

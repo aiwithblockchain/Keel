@@ -299,6 +299,21 @@ export function StoragePage({
           </span>
         </div>
         <p className="storage-sub">{t.settings.storage.databaseNote}</p>
+        {stats && (stats.userData.mediaObjectsBytes ?? 0) > 0 ? (
+          <>
+            <div className="settings-row">
+              <span>{t.settings.storage.mediaStore}</span>
+              <span className="settings-value mono">
+                {formatTotal(
+                  stats.userData.mediaObjectsBytes ?? 0,
+                  stats.precise,
+                  t.settings.storage.approx,
+                )}
+              </span>
+            </div>
+            <p className="storage-sub">{t.settings.storage.mediaStoreNote}</p>
+          </>
+        ) : null}
         {stats && stats.userData.draftBytes > 0 ? (
           <>
             <div className="settings-row">

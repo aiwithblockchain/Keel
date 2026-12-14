@@ -17,7 +17,9 @@ use keel_contracts::cache::{
     CacheCategory, CacheCategoryResult, CacheCategoryStats, CacheClearRequest, CacheClearResponse,
     CacheStatsResponse, CacheUserDataStats,
 };
-use keel_session::{cache_database_bytes, cache_view_clear, cache_view_stats};
+use keel_session::{
+    cache_database_bytes, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
+};
 
 /// Canonical measurement order, matching `CACHE_CATEGORIES`.
 const CATEGORY_ORDER: [CacheCategory; 5] = [
@@ -262,6 +264,10 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
     let orphan_staging = measure(&dirs.files_root, &dirs.camera_staging);
     let orphan_legacy = measure(&dirs.files_root, &dirs.legacy);
     let drafts = measure(&dirs.shell_root, &dirs.drafts);
+    // User data like the database: measured for the storage screen only, never
+    // cleared by the cache commands. A skipped entry makes the total a lower
+    // bound (symlink, unreadable).
+    let (media_bytes, media_precise) = cache_media_objects_bytes(db_path);
 
     let view_bytes = view.bytes.saturating_add(received.bytes);
     let view_files = view.files.saturating_add(received.files);
@@ -296,13 +302,14 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
         categories,
         user_data: CacheUserDataStats {
             database_bytes: cache_database_bytes(db_path),
-            media_objects_bytes: 0,
+            media_objects_bytes: media_bytes,
             draft_bytes: drafts.bytes,
         },
         precise: view.precise
             && received.precise
             && orphan_staging.precise
-            && orphan_legacy.precise,
+            && orphan_legacy.precise
+            && media_precise,
         measured_at,
     }
 }
@@ -443,8 +450,8 @@ mod tests {
             .expect("category row")
     }
 
-    /// Puts kernel view (5), received (7), drafts (3), camera staging (4) and
-    /// a legacy file (6) under the test root.
+    /// Puts kernel view (5), received (7), drafts (3), camera staging (4), a
+    /// legacy file (6) and a media ciphertext object (11) under the test root.
     fn populate(root: &Path, dirs: &ShellCacheDirs) -> PathBuf {
         let db = db_path(root);
         put(
@@ -456,6 +463,11 @@ mod tests {
         put(&dirs.drafts, "draft.bin", 3);
         put(&dirs.camera_staging, "capture.bin", 4);
         put(&dirs.legacy, "legacy.bin", 6);
+        put(
+            &db.parent().unwrap().join("media-objects").join("sent"),
+            "media.ct",
+            11,
+        );
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         fs::write(&db, vec![0u8; 16]).unwrap();
         db
@@ -478,6 +490,9 @@ mod tests {
         assert_eq!(stats.total_bytes, 22);
         assert_eq!(stats.user_data.database_bytes, 16);
         assert_eq!(stats.user_data.draft_bytes, 3);
+        // The media ciphertext store is user data: measured, never a category.
+        assert_eq!(stats.user_data.media_objects_bytes, 11);
+        assert_eq!(stats.total_bytes, 22);
         assert!(stats.precise);
         assert_eq!(stats.measured_at, 7);
         let _ = fs::remove_dir_all(&root);
@@ -580,6 +595,28 @@ mod tests {
         assert!(!outcome.ok);
         assert!(outside.join("secret.bin").exists(), "never follow a link");
         assert!(dirs.drafts.join("draft.bin").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_media_store_entry_makes_stats_imprecise() {
+        let root = root("media-symlink");
+        let dirs = shell_dirs(&root);
+        let db = db_path(&root);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        fs::write(&db, vec![0u8; 16]).unwrap();
+        let outside = root.join("outside");
+        put(&outside, "secret.ct", 9);
+        let sent = db.parent().unwrap().join("media-objects").join("sent");
+        fs::create_dir_all(&sent).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.ct"), sent.join("link.ct"))
+            .unwrap();
+
+        let stats = stats(&db, &dirs, 0);
+        // The link is skipped, so the total stays a lower bound.
+        assert_eq!(stats.user_data.media_objects_bytes, 0);
+        assert!(!stats.precise, "a skipped store entry is only a lower bound");
         let _ = fs::remove_dir_all(&root);
     }
 }

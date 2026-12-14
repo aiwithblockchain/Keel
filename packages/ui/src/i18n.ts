@@ -493,6 +493,8 @@ export interface Strings {
       userData: string;
       database: string;
       databaseNote: string;
+      mediaStore: string;
+      mediaStoreNote: string;
       drafts: string;
       draftsNote: string;
       autoCleanup: string;
@@ -1022,6 +1024,8 @@ const en: Strings = {
       userData: "Your data (never cleared)",
       database: "Messages & media",
       databaseNote: "Includes database overhead",
+      mediaStore: "Media storage",
+      mediaStoreNote: "Encrypted media you sent and received",
       drafts: "Drafts (don’t survive restarts)",
       draftsNote:
         "Drafts left by a previous session are cleared at next launch",
@@ -1537,6 +1541,8 @@ const zhHans: Strings = {
       userData: "用户数据（不会清理）",
       database: "消息与媒体",
       databaseNote: "含数据库开销",
+      mediaStore: "媒体存储",
+      mediaStoreNote: "收发过的加密媒体文件",
       drafts: "草稿（不跨重启）",
       draftsNote: "上次退出遗留的草稿会在下次启动时清理",
       autoCleanup: "自动清理",

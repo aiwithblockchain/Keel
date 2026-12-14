@@ -119,3 +119,21 @@ test("back closes the dialog before leaving the storage page", () => {
     "back consumes the press while the dialog is open and blocks while clearing",
   );
 });
+
+test("media ciphertext storage shows only once the shell reports bytes", () => {
+  const source = storageSource();
+  // Older shells omit the additive field; the row must not appear as "0 B".
+  assert.match(
+    source,
+    /stats && \(stats\.userData\.mediaObjectsBytes \?\? 0\) > 0 \?/,
+    "the media row hides on a missing or zero total",
+  );
+  assert.match(
+    source,
+    /stats\.userData\.mediaObjectsBytes \?\? 0,\s*stats\.precise,/,
+    "the media row honours the imprecise measurement",
+  );
+  assert.match(source, /\{t\.settings\.storage\.mediaStoreNote\}/);
+  assert.ok(STRINGS.en.settings.storage.mediaStore.length > 0);
+  assert.ok(STRINGS["zh-Hans"].settings.storage.mediaStore.length > 0);
+});
