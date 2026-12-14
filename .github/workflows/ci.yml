@@ -61,6 +61,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.0"
+          cache: npm
+      # check-android.sh 用根 node_modules/.bin/tsc 做类型校验，需先装根依赖。
+      - name: npm ci
+        run: npm ci
       - name: Static Android checks
         run: bash client/android/scripts/check-android.sh --static
 

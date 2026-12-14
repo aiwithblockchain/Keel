@@ -94,6 +94,9 @@ async fn request_json_with(
 
 /// Sends a raw request (binary body and/or custom headers) and returns the body
 /// of a 2xx response.
+// The request descriptor is assembled by the caller; keeping the fields flat
+// lets both transport paths reuse one signature.
+#[allow(clippy::too_many_arguments)]
 pub async fn request_raw(
     transport: &dyn HttpTransport,
     method: HttpMethod,

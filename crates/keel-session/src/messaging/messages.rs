@@ -736,16 +736,16 @@ impl MessagingService {
         };
         // An inner kind this client knows is not a bad frame; invalid media
         // metadata on a media frame is.
-        if let Some(media) = &media {
-            if !valid_media_inner(envelope.header.kind, media) {
-                return self.store_placeholder(
-                    envelope_bytes,
-                    &envelope,
-                    &from,
-                    server_seq,
-                    TerminalReason::InvalidMedia,
-                );
-            }
+        if let Some(media) = &media
+            && !valid_media_inner(envelope.header.kind, media)
+        {
+            return self.store_placeholder(
+                envelope_bytes,
+                &envelope,
+                &from,
+                server_seq,
+                TerminalReason::InvalidMedia,
+            );
         }
         let media_kind = media
             .as_ref()

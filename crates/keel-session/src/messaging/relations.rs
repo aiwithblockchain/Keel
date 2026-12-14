@@ -61,10 +61,10 @@ impl MessagingService {
     ) -> Result<RelationsSyncResponse, CommandError> {
         self.require_network()?;
         let cursor = request.cursor.as_deref().filter(|value| !value.is_empty());
-        if let Some(cursor) = cursor {
-            if !valid_cursor(cursor) {
-                return Err(invalid());
-            }
+        if let Some(cursor) = cursor
+            && !valid_cursor(cursor)
+        {
+            return Err(invalid());
         }
         let path = match cursor {
             Some(cursor) => format!("/v1/relations?cursor={cursor}"),

@@ -372,6 +372,8 @@ impl MessagingService {
         flag.load(Ordering::SeqCst)
     }
 
+    // Upload progress payloads are assembled flat by every call site.
+    #[allow(clippy::too_many_arguments)]
     fn emit_upload(
         &self,
         request: &MediaUploadRequest,
