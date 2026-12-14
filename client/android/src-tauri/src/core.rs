@@ -3154,15 +3154,20 @@ mod tests {
     #[test]
     fn terms_accept_write_failure_is_internal_and_changes_nothing() {
         use keel_contracts::terms::TERMS_VERSION;
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = temp_dir("core-terms-ro");
         let state = CoreState {
             inner: Arc::new(test_core(dir.clone())),
         };
-        // Build the store while the directory still accepts writes.
+        // Root-proof failure injection: terms.json is a directory, so the
+        // atomic rename in persist_record fails with EISDIR even
+        // under root (a read-only parent directory would not).
+        let blocked = dir.join(TERMS_FILE);
+        std::fs::create_dir(&blocked).unwrap();
+
+        // Build the store while the path is already not a readable file; an
+        // unreadable record opens as "not accepted".
         state.terms_status().expect("status");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         let error = state
             .terms_accept(TermsAcceptRequest {
@@ -3172,10 +3177,27 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Internal);
 
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // The failed write left no record in memory or on disk.
+        // The failed write left no record in memory or on disk; the blocking
+        // directory is untouched.
         assert_eq!(state.terms_status().expect("status").accepted_version, None);
-        assert!(!dir.join(TERMS_FILE).exists());
+        assert!(blocked.is_dir());
+        // Filesystem snapshot: the atomic-replace temp file was cleaned up
+        // (checked before any re-open, since `TermsStore::open` sweeps stale
+        // temps itself), and the production read path still reports "not
+        // accepted" for the planted directory.
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(".terms-") && name.ends_with(".tmp"))
+            })
+            .count();
+        assert_eq!(leftovers, 0, "atomic-replace temp file left behind");
+        let reopened = TermsStore::open(dir.join(TERMS_FILE)).expect("reopen");
+        assert_eq!(reopened.status(false, 0).accepted_version, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
