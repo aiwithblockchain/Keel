@@ -35,7 +35,7 @@ import { handleMediaUpload } from "./media";
 import { handleMediaDownload, handleMediaSign } from "./media-sign";
 import { handleSendMessage } from "./messages";
 import { pushReceiptBatch } from "./push";
-import { clientIp, enforceRateLimit } from "./ratelimit";
+import { cleanupRateCounters, clientIp, enforceRateLimit } from "./ratelimit";
 import {
   expiredMessagesReceiptsStatement,
   expiredRequestsReceiptsStatement,
@@ -419,5 +419,12 @@ export default {
     )
       .bind(authCutoff)
       .run();
+
+    // 限流计数行回收；失败只记日志，不影响其它定时任务。
+    try {
+      await cleanupRateCounters(env, now);
+    } catch (error) {
+      console.error("rate counter cleanup failed", error);
+    }
   },
 } satisfies ExportedHandler<Env>;

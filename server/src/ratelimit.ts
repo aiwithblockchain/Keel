@@ -5,6 +5,7 @@
  * 日志只允许记 requestId、地址哈希、状态码与限流命中维度，不记 key 原文以外的正文。
  */
 import type { Env } from "./config";
+import { RATE_COUNTER_RETENTION_MS } from "./config";
 import { rateLimited } from "./errors";
 
 /** 本地 `wrangler dev` 没有 `CF-Connecting-IP` 时统一用 `local`（DRAFT）。 */
@@ -39,4 +40,16 @@ export async function enforceRateLimit(
   if (count > limit) {
     throw rateLimited(Math.max(1000, windowStart + windowMs - now));
   }
+}
+
+/** Cron 兜底：删除窗口早于保留期的计数行，避免 `rate_counters` 无限增长。 */
+export async function cleanupRateCounters(
+  env: Env,
+  now: number,
+): Promise<void> {
+  await env.DB.prepare(
+    "DELETE FROM rate_counters WHERE window_start < ?",
+  )
+    .bind(now - RATE_COUNTER_RETENTION_MS)
+    .run();
 }

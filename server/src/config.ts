@@ -42,6 +42,14 @@ export const RATE_LIMIT_MINUTE_WINDOW_MS = 60 * 1000;
 /** 自然日窗口（UTC，冻结稿 §3.2 的每日配额）。 */
 export const RATE_LIMIT_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * 限流计数行保留期：2× 自然日窗口（48h），Cron 回收 `rate_counters` 用。
+ * 必须 ≥ 自然日窗口：日配额行的 window_start 是当天 UTC 零点，
+ * 保留期短于一天会把当天早先的计数当过期删掉、配额被重置。
+ * 取 2 倍留出跨窗口与时钟偏差余量。
+ */
+export const RATE_COUNTER_RETENTION_MS = 2 * RATE_LIMIT_DAY_WINDOW_MS;
+
 /** 已接受会话发送：全局发件人 60 条/分钟、2,000 条/天（冻结稿 §3.2）。 */
 export const MESSAGE_SENDER_RATE_LIMIT = 60;
 export const MESSAGE_SENDER_DAILY_RATE_LIMIT = 2000;
