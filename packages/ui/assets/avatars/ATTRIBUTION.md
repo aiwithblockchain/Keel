@@ -35,3 +35,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+## Scenery avatars
+
+The 48 preset scenery avatars in `packages/ui/assets/avatars/scenery/` (files `s001.webp`–`s048.webp`) are CC0-1.0 public-domain photographs sourced via [Openverse](https://openverse.org/).
+
+- License: CC0-1.0 (no attribution required)
+- Per-image source URLs, titles and creators: `packages/ui/assets/avatars/scenery/manifest.json`
+
+Modifications: source images were center-cropped to 384×384 and re-encoded as WebP (quality 78) for use as in-app preset avatars. No other changes were made.

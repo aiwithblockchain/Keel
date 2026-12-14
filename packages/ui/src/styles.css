@@ -2683,11 +2683,18 @@ html.keel-keyboard-open .composer {
   overflow-wrap: anywhere;
 }
 
-.profile-row .secondary {
+.profile-row > .secondary {
   width: auto;
   flex: none;
   padding: 8px 14px;
   font-size: 13px;
+}
+
+.profile-contact-head .profile-row-label {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .profile-avatar {
