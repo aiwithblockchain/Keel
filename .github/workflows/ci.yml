@@ -25,7 +25,7 @@ jobs:
     name: rust (fmt, test, clippy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show
       - name: cargo fmt
@@ -39,8 +39,8 @@ jobs:
     name: node (typecheck, ui build, contract sync)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "26.13.0"
           cache: npm
@@ -60,8 +60,8 @@ jobs:
     name: android static guard (APK checks manual)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "26.13.0"
           cache: npm
@@ -75,8 +75,8 @@ jobs:
     name: server (typecheck, vitest)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "26.13.0"
           cache: npm
