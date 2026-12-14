@@ -2,11 +2,23 @@
 
 use keel_contracts::error::CommandError;
 use keel_contracts::messaging::{
-    ConversationListResponse, ConversationMarkReadResponse, ConversationSummary, Relation,
+    AvatarSource, ConversationListResponse, ConversationMarkReadResponse, ConversationSummary,
+    Relation, AVATAR_POOL_SIZE,
 };
 
 use super::MessagingService;
 use super::rows;
+
+/// Derive the default avatar id for a peer (design §2): the canonical lowercase
+/// address UTF-8 → SHA-256 → first 8 bytes big-endian u64 → `% AVATAR_POOL_SIZE`.
+/// The kernel never reads the UI manifest; the UI maps the id onto it.
+fn derived_avatar_id(address: &str) -> u32 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(address.to_ascii_lowercase().as_bytes());
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(head) % u64::from(AVATAR_POOL_SIZE)) as u32
+}
 
 impl MessagingService {
     pub fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
@@ -124,6 +136,13 @@ impl MessagingService {
             relation,
             last_preview: preview,
             last_message_status: last_status,
+            // Profile fields land in the kernel stage of the profile batch.
+            // Until a peer sends a nickname/avatar, the list falls back to the
+            // kernel-derived default avatar.
+            peer_nickname: None,
+            peer_avatar_id: derived_avatar_id(peer),
+            peer_avatar_source: AvatarSource::Derived,
+            peer_note: None,
         })
     }
 
@@ -149,5 +168,27 @@ impl MessagingService {
             Some("blocked") => Relation::Blocked,
             _ => Relation::None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derived_avatar_id;
+    use keel_contracts::messaging::AVATAR_POOL_SIZE;
+
+    #[test]
+    fn derived_avatar_id_matches_fixed_vectors() {
+        // Design §2 fixed vectors (independently verified by hashing the
+        // canonical address and taking the first 8 big-endian bytes mod 144).
+        assert_eq!(
+            derived_avatar_id("kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0"),
+            5
+        );
+        assert_eq!(
+            derived_avatar_id("kl1qyp8n0nx0muaewav2ksx99wwsu9swq5mlndjmn3gm9vl9q2mzmup0xq7hfd9w"),
+            87
+        );
+        // Result is always inside the pool, even for an arbitrary address.
+        assert!(derived_avatar_id("kl1test") < AVATAR_POOL_SIZE);
     }
 }

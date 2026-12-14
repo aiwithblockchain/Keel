@@ -1,5 +1,6 @@
 use keel_contracts::{
-    CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, report, settings, terms, ws,
+    CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, messaging, report, settings,
+    terms, ws,
 };
 use serde_json::json;
 
@@ -18,6 +19,7 @@ fn main() {
         "bioInvalidatedCodes": [events::BioInvalidatedCode::KeyInvalidated.as_str()],
         "wsProtocolVersion": ws::WS_PROTOCOL_VERSION,
         "wsCloseCodes": ws::WS_CLOSE_CODES,
+        "avatarPoolSize": messaging::AVATAR_POOL_SIZE,
     });
     println!(
         "{}",

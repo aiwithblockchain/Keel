@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  AVATAR_POOL_SIZE,
   BIO_INVALIDATED_CODES,
   CACHE_CATEGORIES,
   CACHE_CLEANUP_INTERVALS,
@@ -51,6 +52,7 @@ const checks = [
   ["bioInvalidatedCodes", rust.bioInvalidatedCodes, [...BIO_INVALIDATED_CODES]],
   ["wsProtocolVersion", rust.wsProtocolVersion, WS_PROTOCOL_VERSION],
   ["wsCloseCodes", rust.wsCloseCodes, [...WS_CLOSE_CODES]],
+  ["avatarPoolSize", rust.avatarPoolSize, AVATAR_POOL_SIZE],
 ];
 
 function normalize(value) {
@@ -74,7 +76,7 @@ for (const [label, rustValue, tsValue] of checks) {
 
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
 const expectedCounts = [
-  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 50],
+  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 54],
   ["events", rust.events.length, Object.keys(UI_EVENTS).length, 13],
   ["errorCodes", rust.errorCodes.length, ERROR_CODES.length, 21],
   ["wsCloseCodes", rust.wsCloseCodes.length, WS_CLOSE_CODES.length, 10],

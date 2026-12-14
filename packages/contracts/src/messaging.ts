@@ -204,6 +204,13 @@ export interface ConversationSummary {
   lastPreview?: string;
   /** Status of the newest message, so the row can show expired/failed. */
   lastMessageStatus?: MessageStatus;
+  /** Peer's nickname from the last message that carried one (kernel-checked). */
+  peerNickname?: string;
+  /** Effective peer avatar (stored selection, else kernel-derived). Render only. */
+  peerAvatarId: number;
+  peerAvatarSource: AvatarSource;
+  /** Local-only note for this peer; never leaves the device. */
+  peerNote?: string;
 }
 
 export interface ConversationListResponse {
@@ -239,6 +246,8 @@ export interface MessageRequest {
   receivedAt: number;
   /** Locally decrypted preview of the peer's latest inbound text; filled by core in memory, never persisted and never part of the server wire. Absent when the device holds no such message. */
   preview?: string | null;
+  /** Nickname carried by that inbound message, if any (kernel-checked). */
+  peerNickname?: string;
 }
 
 export interface RequestListResponse {
@@ -296,4 +305,63 @@ export interface DirectoryLookupResponse {
   address: string;
   exists: boolean;
   suites: number[];
+}
+
+/**
+ * Size of the preset avatar pool. The kernel derives default avatars with this
+ * fixed modulus and never reads the UI manifest; the UI maps the integer id
+ * onto its manifest entries. Expanding the pool beyond this needs a design
+ * change (the release gate pins 144).
+ */
+export const AVATAR_POOL_SIZE = 144;
+
+/** Where a profile's effective avatar id came from. */
+export type AvatarSource = "set" | "derived";
+
+export interface ProfileGetRequest {}
+
+/**
+ * This device's own profile. `avatarId` is the stored selection (absent when
+ * none); `effectiveAvatarId`/`avatarSource` are what the UI should render.
+ */
+export interface ProfileGetResponse {
+  nickname?: string;
+  avatarId?: number;
+  effectiveAvatarId: number;
+  avatarSource: AvatarSource;
+  updatedAt?: number;
+}
+
+/**
+ * Wire shape: an absent key leaves the field unchanged, an explicit `null`
+ * clears it. `nickname: ""` is `INVALID_INPUT`; an empty note deletes the row.
+ */
+export interface ProfileSetRequest {
+  nickname?: string | null;
+  avatarId?: number | null;
+}
+
+export type ProfileSetResponse = ProfileGetResponse;
+
+export interface PeerProfileGetRequest {
+  peer: string;
+}
+
+export interface PeerProfileGetResponse {
+  nickname?: string;
+  avatarId?: number;
+  effectiveAvatarId: number;
+  avatarSource: AvatarSource;
+  note?: string;
+}
+
+export interface ContactNoteSetRequest {
+  peer: string;
+  note?: string | null;
+}
+
+export interface ContactNoteSetResponse {
+  peer: string;
+  note?: string;
+  updatedAt?: number;
 }

@@ -187,9 +187,9 @@
 - 进程崩溃/重启后，`sending` 状态的行按 `clientId` 与服务端去重对齐：同 `clientId` 已有服务端记录则转为 `sent`，否则允许重试。
 - 202 只表示服务端已持久化并入队；送达以 D1 消息状态为准，WS 回执仅为 best-effort 提示（§9/§10）。
 
-## 6. IPC 命令表（冻结，43 条）
+## 6. IPC 命令表（冻结，54 条）
 
-vault/push/settings/media 维持既有 25 条；本批新增 18 条：
+vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14 补资料 4 条）：
 
 | 命令 | 入参 | 响应（S0a 约定） |
 |---|---|---|
@@ -206,6 +206,10 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync }` |
 | `request_list` | `{}` | `{ requests: MessageRequest[] }` |
 | `relations_sync` | `{ cursor? }` | `{ updated: number, next?: string }`（关系状态同步，见 §10.1；2026-12-14 补） |
+| `profile_get` | `{}` | `{ nickname?, avatarId?, effectiveAvatarId, avatarSource, updatedAt? }`（`avatarId` 为存值，`effectiveAvatarId` 为生效值；2026-12-14 补） |
+| `profile_set` | `{ nickname?: string\|null, avatarId?: number\|null }` | 同 `profile_get`（缺省键=不改，显式 `null`=清除；`nickname` 空串 `INVALID_INPUT`） |
+| `peer_profile_get` | `{ peer }` | `{ nickname?, avatarId?, effectiveAvatarId, avatarSource, note? }`（`peer` 经 canonical 规范化，非法 `INVALID_INPUT`） |
+| `contact_note_set` | `{ peer, note?: string\|null }` | `{ peer, note?, updatedAt? }`（`null` 或空串删行；仅本机） |
 | `request_accept` | `{ peer }` | `ConversationSummary` |
 | `request_reject` | `{ peer }` | `{ blockedAt }` |
 | `block_add` | `{ address }` | `BlockedAddress` |
@@ -213,8 +217,9 @@ vault/push/settings/media 维持既有 25 条；本批新增 18 条：
 | `block_list` | `{}` | `{ blocks: BlockedAddress[] }` |
 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` |
 
-- 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（43）同批更新。
+- 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（54）同批更新。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
+- **资料加性字段（2026-12-14）**：`ConversationSummary` 增必填 `peerAvatarId`（生效值）、`peerAvatarSource`（来源，`"set"|"derived"`），以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 增可选 `peerNickname?`。无新事件，`CONTRACT_VERSION` 仍为 4；`AVATAR_POOL_SIZE = 144` 由 `contract_dump` 与 `check-contracts` 双端比对。
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。`messages` 按本地序号升序返回（旧→新）；`beforeSeq` 以该序号向前翻页，每页内部仍为升序。每条 `Message` 带可选 `localSeq`（列表结果中总有值，供 UI 构造下一页游标）；该字段只在 IPC 侧，服务端 wire 与 `CONTRACT_VERSION` 不变。
 - `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话（已接受但本地无消息的对端也返回，排在末尾）；入站未接受的请求只经 `request_list` 返回。会话列表中出现的 `requested` 均含我方 outbound。
 - **过期 outbound 保留会话行**：`expired` 的我方消息仍维持会话行，`lastMessageStatus` 展示 `expired`（首条请求 7 天过期的可见载体）；`message_list` 保留本地过期历史，已接受的会话内可显示「已过期」。

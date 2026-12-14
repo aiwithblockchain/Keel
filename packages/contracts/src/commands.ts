@@ -54,6 +54,11 @@ export const COMMANDS = {
 
   relationsSync: "relations_sync",
 
+  profileGet: "profile_get",
+  profileSet: "profile_set",
+  peerProfileGet: "peer_profile_get",
+  contactNoteSet: "contact_note_set",
+
   directoryLookup: "directory_lookup",
 
   mediaUpload: "media_upload",

@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 50);
+        assert_eq!(COMMANDS.len(), 54);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }

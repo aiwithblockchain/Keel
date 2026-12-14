@@ -11,6 +11,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::events::WsStatusPayload;
 use crate::media::MediaKind;
+use crate::settings::deserialize_some;
 
 /// Relationship between this account and a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +442,16 @@ pub struct ConversationSummary {
     /// `failed`/`expired` without opening the chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_message_status: Option<MessageStatus>,
+    /// Peer's nickname from the last message that carried one (kernel-checked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_nickname: Option<String>,
+    /// Effective peer avatar: the id the peer last sent, else the kernel-derived
+    /// default. Always present; the UI only renders it.
+    pub peer_avatar_id: u32,
+    pub peer_avatar_source: AvatarSource,
+    /// Local-only note for this peer; never leaves the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_note: Option<String>,
 }
 
 impl fmt::Debug for ConversationSummary {
@@ -455,6 +466,13 @@ impl fmt::Debug for ConversationSummary {
                 &self.last_preview.as_ref().map(|_| "<redacted>"),
             )
             .field("last_message_status", &self.last_message_status)
+            .field(
+                "peer_nickname",
+                &self.peer_nickname.as_ref().map(|_| "<redacted>"),
+            )
+            .field("peer_avatar_id", &self.peer_avatar_id)
+            .field("peer_avatar_source", &self.peer_avatar_source)
+            .field("peer_note", &self.peer_note.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -527,6 +545,9 @@ pub struct MessageRequest {
     /// core in memory, never persisted and never part of the server wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// Nickname carried by that inbound message, if any (kernel-checked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_nickname: Option<String>,
 }
 
 impl fmt::Debug for MessageRequest {
@@ -536,6 +557,10 @@ impl fmt::Debug for MessageRequest {
             .field("peer", &"<redacted>")
             .field("received_at", &self.received_at)
             .field("preview", &self.preview.as_ref().map(|_| "<redacted>"))
+            .field(
+                "peer_nickname",
+                &self.peer_nickname.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -719,6 +744,141 @@ pub struct MessageStatusResponse {
     pub statuses: Vec<MessageStatusEntry>,
 }
 
+/// Size of the preset avatar pool. The kernel derives default avatars with
+/// this fixed modulus and never reads the UI manifest; the UI maps the integer
+/// id onto its manifest entries. Expanding the pool beyond this needs a design
+/// change (the release gate pins 144).
+pub const AVATAR_POOL_SIZE: u32 = 144;
+
+/// Where a profile's effective avatar id came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum AvatarSource {
+    /// The user picked this id explicitly.
+    Set,
+    /// Derived from the canonical address by the kernel.
+    Derived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileGetRequest {}
+
+/// This device's own profile as exposed to the UI. `avatar_id` is the stored
+/// selection (absent when none), while `effective_avatar_id`/`avatar_source`
+/// describe what the UI should render.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileGetResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_id: Option<u32>,
+    pub effective_avatar_id: u32,
+    pub avatar_source: AvatarSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
+impl fmt::Debug for ProfileGetResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileGetResponse")
+            .field("nickname", &self.nickname.as_ref().map(|_| "<redacted>"))
+            .field("avatar_id", &self.avatar_id)
+            .field("effective_avatar_id", &self.effective_avatar_id)
+            .field("avatar_source", &self.avatar_source)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+/// Wire shape: an absent key leaves the field unchanged, an explicit `null`
+/// clears it. `nickname: ""` is `INVALID_INPUT`; an empty note deletes the row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSetRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub nickname: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub avatar_id: Option<Option<u32>>,
+}
+
+/// `profile_set` answers with the same shape as `profile_get`.
+pub type ProfileSetResponse = ProfileGetResponse;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProfileGetRequest {
+    pub peer: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProfileGetResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_id: Option<u32>,
+    pub effective_avatar_id: u32,
+    pub avatar_source: AvatarSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl fmt::Debug for PeerProfileGetResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerProfileGetResponse")
+            .field("nickname", &self.nickname.as_ref().map(|_| "<redacted>"))
+            .field("avatar_id", &self.avatar_id)
+            .field("effective_avatar_id", &self.effective_avatar_id)
+            .field("avatar_source", &self.avatar_source)
+            .field("note", &self.note.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// `note` absent keeps the stored note; `null` or an empty string deletes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactNoteSetRequest {
+    pub peer: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub note: Option<Option<String>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactNoteSetResponse {
+    pub peer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
+impl fmt::Debug for ContactNoteSetResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContactNoteSetResponse")
+            .field("peer", &"<redacted>")
+            .field("note", &self.note.as_ref().map(|_| "<redacted>"))
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,10 +1010,16 @@ mod tests {
             relation: Relation::Accepted,
             last_preview: Some("preview text".to_string()),
             last_message_status: Some(MessageStatus::Expired),
+            peer_nickname: Some("secret nickname".to_string()),
+            peer_avatar_id: 7,
+            peer_avatar_source: AvatarSource::Derived,
+            peer_note: Some("note text".to_string()),
         };
         let debug = format!("{conversation:?}");
         assert!(!debug.contains("preview text"));
         assert!(!debug.contains("keel1peer"));
+        assert!(!debug.contains("secret nickname"));
+        assert!(!debug.contains("note text"));
     }
 
     #[test]
@@ -937,6 +1103,7 @@ mod tests {
                     peer: secret.into(),
                     received_at: 1,
                     preview: Some(secret.into()),
+                    peer_nickname: Some(secret.into()),
                 }
             ),
             format!(
@@ -1007,6 +1174,7 @@ mod tests {
             peer: "p".into(),
             received_at: 1,
             preview: None,
+            peer_nickname: None,
         };
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
@@ -1244,5 +1412,103 @@ mod tests {
                 "{kind} must stay sendable"
             );
         }
+    }
+
+    #[test]
+    fn profile_set_wire_distinguishes_absent_from_null() {
+        let unchanged: ProfileSetRequest = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(unchanged.nickname, None);
+        assert_eq!(unchanged.avatar_id, None);
+        assert_eq!(serde_json::to_value(&unchanged).unwrap(), json!({}));
+
+        let cleared: ProfileSetRequest =
+            serde_json::from_value(json!({ "nickname": null, "avatarId": null })).unwrap();
+        assert_eq!(cleared.nickname, Some(None));
+        assert_eq!(cleared.avatar_id, Some(None));
+        // `Some(None)` serializes as an explicit `null` so the core can tell
+        // "clear" from "leave unchanged"; a `None` key is omitted entirely.
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap(),
+            json!({ "nickname": null, "avatarId": null })
+        );
+        assert!(
+            serde_json::to_value(&unchanged)
+                .unwrap()
+                .get("nickname")
+                .is_none()
+        );
+
+        let set: ProfileSetRequest =
+            serde_json::from_value(json!({ "nickname": "hi", "avatarId": 7 })).unwrap();
+        assert_eq!(set.nickname, Some(Some("hi".to_string())));
+        assert_eq!(set.avatar_id, Some(Some(7)));
+
+        let note_clear: ContactNoteSetRequest =
+            serde_json::from_value(json!({ "peer": "p", "note": null })).unwrap();
+        assert_eq!(note_clear.note, Some(None));
+        let note_absent: ContactNoteSetRequest =
+            serde_json::from_value(json!({ "peer": "p" })).unwrap();
+        assert_eq!(note_absent.note, None);
+    }
+
+    #[test]
+    fn profile_responses_redact_nickname_and_note() {
+        let own = ProfileGetResponse {
+            nickname: Some("my nick".to_string()),
+            avatar_id: None,
+            effective_avatar_id: 65,
+            avatar_source: AvatarSource::Derived,
+            updated_at: Some(1),
+        };
+        assert_eq!(own.effective_avatar_id, 65);
+        let debug = format!("{own:?}");
+        assert!(!debug.contains("my nick"));
+        assert!(debug.contains("Derived"));
+
+        let peer = PeerProfileGetResponse {
+            nickname: Some("peer nick".to_string()),
+            avatar_id: Some(7),
+            effective_avatar_id: 7,
+            avatar_source: AvatarSource::Set,
+            note: Some("local note".to_string()),
+        };
+        let debug = format!("{peer:?}");
+        assert!(!debug.contains("peer nick"));
+        assert!(!debug.contains("local note"));
+    }
+
+    #[test]
+    fn profile_wire_uses_camel_case_and_avatar_source_strings() {
+        let own = ProfileGetResponse {
+            nickname: Some("nick".to_string()),
+            avatar_id: Some(3),
+            effective_avatar_id: 3,
+            avatar_source: AvatarSource::Set,
+            updated_at: Some(9),
+        };
+        assert_eq!(
+            serde_json::to_value(&own).unwrap(),
+            json!({
+                "nickname": "nick",
+                "avatarId": 3,
+                "effectiveAvatarId": 3,
+                "avatarSource": "set",
+                "updatedAt": 9,
+            })
+        );
+        let derived = ProfileGetResponse {
+            nickname: None,
+            avatar_id: None,
+            avatar_source: AvatarSource::Derived,
+            updated_at: None,
+            ..own
+        };
+        assert_eq!(
+            serde_json::to_value(&derived).unwrap(),
+            json!({
+                "effectiveAvatarId": 3,
+                "avatarSource": "derived",
+            })
+        );
     }
 }

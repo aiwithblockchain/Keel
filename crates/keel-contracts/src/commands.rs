@@ -53,6 +53,11 @@ pub const BLOCK_LIST: &str = "block_list";
 
 pub const RELATIONS_SYNC: &str = "relations_sync";
 
+pub const PROFILE_GET: &str = "profile_get";
+pub const PROFILE_SET: &str = "profile_set";
+pub const PEER_PROFILE_GET: &str = "peer_profile_get";
+pub const CONTACT_NOTE_SET: &str = "contact_note_set";
+
 pub const DIRECTORY_LOOKUP: &str = "directory_lookup";
 
 pub const MEDIA_UPLOAD: &str = "media_upload";
@@ -64,7 +69,7 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 50] = [
+pub const COMMANDS: [&str; 54] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -108,6 +113,10 @@ pub const COMMANDS: [&str; 50] = [
     BLOCK_REMOVE,
     BLOCK_LIST,
     RELATIONS_SYNC,
+    PROFILE_GET,
+    PROFILE_SET,
+    PEER_PROFILE_GET,
+    CONTACT_NOTE_SET,
     DIRECTORY_LOOKUP,
     MEDIA_UPLOAD,
     MEDIA_DOWNLOAD,
