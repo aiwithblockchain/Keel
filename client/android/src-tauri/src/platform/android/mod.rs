@@ -110,6 +110,10 @@ impl AndroidPlatform {
         bridge::open_app_settings(notifications)
     }
 
+    pub fn open_external(&self, url: &str) -> Result<bool, PlatformError> {
+        bridge::open_external(url)
+    }
+
     /// Synchronous variant used by security-critical paths that already run on a
     /// blocking thread.
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {

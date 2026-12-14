@@ -27,9 +27,9 @@ use keel_contracts::messaging::{
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
     MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RelationsSyncRequest,
-    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse,
-    RequestRejectRequest, RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse,
-    SessionStatus, SyncPullRequest, SyncPullResponse,
+    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
+    RequestRejectResponse, SessionLoginRequest, SessionLogoutResponse, SessionStatus,
+    SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
@@ -433,6 +433,35 @@ fn validate_init(locale: &str, app_version: &str) -> Result<(), CommandError> {
     } else {
         Err(error::invalid_input())
     }
+}
+
+/// External links are limited to the web and mail schemes. Anything else would
+/// hand an arbitrary intent to the system, so it never leaves the shell. The
+/// scheme is compared case-insensitively; spaces and control characters are
+/// rejected before any intent is built.
+pub(crate) fn external_url_allowed(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    if rest.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
+        return rest.starts_with("//") && rest.len() > 2;
+    }
+    if scheme.eq_ignore_ascii_case("mailto") {
+        return !rest.is_empty();
+    }
+    false
 }
 
 /// Where lock-state events go. Production forwards them to the Tauri app;
@@ -1143,6 +1172,23 @@ impl CoreState {
         service.relations_sync(request).await
     }
 
+    /// Opens an https/http/mailto link in the system handler; any other scheme
+    /// fails closed with INVALID_INPUT and never reaches Android.
+    pub fn open_external(&self, url: String) -> Result<(), CommandError> {
+        if !external_url_allowed(&url) {
+            return Err(error::invalid_input());
+        }
+        if self
+            .platform()
+            .open_external(&url)
+            .map_err(|_| error::internal())?
+        {
+            Ok(())
+        } else {
+            Err(error::internal())
+        }
+    }
+
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
@@ -1807,10 +1853,9 @@ impl CoreInner {
 
     /// Rebuilds the service after an unlock and reconnects when logged in.
     fn resume_messaging(self: &Arc<Self>) {
-        match self.messaging() {
-            Ok(service) => self.start_messaging_ws(service),
-            // messaging() already logged the cause; stay closed.
-            Err(_) => {}
+        // messaging() already logged the cause; stay closed.
+        if let Ok(service) = self.messaging() {
+            self.start_messaging_ws(service);
         }
     }
 
@@ -2971,6 +3016,57 @@ mod tests {
         assert!(validate_init("en US", "0.1.0").is_err());
         assert!(validate_init("en-US", "").is_err());
         assert!(validate_init("en-US", "0.1.0\n").is_err());
+    }
+
+    #[test]
+    fn external_urls_allow_only_http_https_and_mailto() {
+        for url in [
+            "https://example.com/a?b=1",
+            "http://example.com",
+            "HTTPS://EXAMPLE.COM",
+            "mailto:support@example.com",
+        ] {
+            assert!(external_url_allowed(url), "{url} should open");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "intent://scan/#Intent;end",
+            "market://details?id=x",
+            "content://media/1",
+            "https:example.com",
+            "https://",
+            "HTTP://",
+            "mailto:",
+            "mailto: ",
+            "support@example.com",
+            "",
+            " https://example.com",
+            "https://exa mple.com",
+        ] {
+            assert!(!external_url_allowed(url), "{url} must be rejected");
+        }
+    }
+
+    #[test]
+    fn open_external_maps_rejection_and_platform_failure() {
+        let dir = temp_dir("core-open-external");
+        let state = CoreState {
+            inner: Arc::new(test_core(dir.clone())),
+        };
+        // An invalid scheme fails before the platform call: the host stub
+        // answers Ok(false), so a touched platform would surface as INTERNAL.
+        let error = state
+            .open_external("javascript:alert(1)".to_string())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        // An allowed scheme on the host stub reports "nothing opened".
+        let error = state
+            .open_external("https://example.com".to_string())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4292,10 +4388,7 @@ mod tests {
     #[test]
     fn media_objects_store_is_removed_and_missing_is_success() {
         let dir = temp_dir("media-objects-erase");
-        let object = dir
-            .join(MEDIA_OBJECTS_DIR)
-            .join("sent")
-            .join("media-1.ct");
+        let object = dir.join(MEDIA_OBJECTS_DIR).join("sent").join("media-1.ct");
         write_file(&object, &[1, 2, 3]);
         // Siblings at the data root must survive: only the store is removed.
         let sibling = write_file(&dir.join(MESSAGES_DB_FILE), &[9]);

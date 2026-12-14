@@ -621,6 +621,22 @@ object KeelPlatform {
         }
     }
 
+    /**
+     * Opens a web or mail link in the system handler. The scheme allowlist is
+     * enforced only on the Rust side; this method trusts its caller.
+     */
+    @JvmStatic
+    fun openExternal(context: Context, url: String): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     external fun nativeComplete(callbackId: Long, code: Int, data: ByteArray?)
 
     private fun start(

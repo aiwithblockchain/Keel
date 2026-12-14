@@ -13,8 +13,7 @@ use keel_contracts::messaging::{
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
     MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RelationsSyncRequest,
     RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
-    RequestRejectResponse, SessionLogoutResponse, SessionStatus, SyncPullRequest,
-    SyncPullResponse,
+    RequestRejectResponse, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
@@ -128,7 +127,7 @@ fn guard_unlocked<T>(
 pub async fn media_pick_image(
     state: State<'_, CoreState>,
     source: String,
-) -> Result<Option<(String, String, String, u32, u32)>, CommandError> {
+) -> Result<Option<crate::media::PickedMediaTuple>, CommandError> {
     let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_image(&source))
         .await
         .map_err(|_| crate::error::internal())?;
@@ -142,11 +141,10 @@ pub async fn media_pick_image(
 pub async fn media_pick_images(
     state: State<'_, CoreState>,
     source: String,
-) -> Result<(Vec<(String, String, String, u32, u32)>, u32), CommandError> {
-    let result =
-        tauri::async_runtime::spawn_blocking(move || crate::media::pick_images(&source))
-            .await
-            .map_err(|_| crate::error::internal())?;
+) -> Result<(Vec<crate::media::PickedMediaTuple>, u32), CommandError> {
+    let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_images(&source))
+        .await
+        .map_err(|_| crate::error::internal())?;
     guard_unlocked(state.inner(), result).map(crate::media::PickedImages::into_tuple)
 }
 
@@ -424,6 +422,12 @@ pub async fn relations_sync(
     request: RelationsSyncRequest,
 ) -> Result<RelationsSyncResponse, CommandError> {
     state.relations_sync(request).await
+}
+
+/// Opens an external web or mail link; the shell rejects every other scheme.
+#[tauri::command]
+pub fn open_external(state: State<'_, CoreState>, url: String) -> Result<(), CommandError> {
+    state.open_external(url)
 }
 
 #[tauri::command]

@@ -361,6 +361,21 @@ pub fn open_app_settings(notifications: bool) -> Result<bool, PlatformError> {
     })
 }
 
+pub fn open_external(url: &str) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let text = env.new_string(url).map_err(|_| jni_failure())?;
+        env.call_static_method(
+            &class,
+            "openExternal",
+            "(Landroid/content/Context;Ljava/lang/String;)Z",
+            &[JValue::Object(&context), JValue::Object(&text)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
+    })
+}
+
 pub async fn wrap(mwk: &[u8], replace_existing: bool) -> Result<Vec<u8>, PlatformError> {
     request("wrap", mwk, Some(replace_existing)).await
 }

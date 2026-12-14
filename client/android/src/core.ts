@@ -110,6 +110,13 @@ export interface AndroidCoreClient extends VaultCoreClient {
   /** Read-only reachability probe; forwarded to the kernel, no shell logic. */
   networkProbe(): Promise<NetworkProbeResponse>;
 
+  /**
+   * Opens an https/http/mailto link in the system handler. Any other scheme is
+   * rejected by the shell before an intent is built; callers fall back to a
+   * copyable plain-text link when this rejects.
+   */
+  openExternal(url: string): Promise<void>;
+
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
@@ -313,6 +320,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     networkProbe() {
       return invoke<NetworkProbeResponse>("network_probe");
+    },
+
+    openExternal(url) {
+      return invoke<void>("open_external", { url });
     },
 
     sessionStatus() {

@@ -58,6 +58,10 @@ impl AndroidPlatform {
         Ok(false)
     }
 
+    pub fn open_external(&self, _url: &str) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }

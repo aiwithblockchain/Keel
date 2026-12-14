@@ -443,7 +443,7 @@ mod tests {
         root.join("data").join("messages.db")
     }
 
-    fn row<'a>(stats: &'a CacheStatsResponse, id: CacheCategory) -> &'a CacheCategoryStats {
+    fn row(stats: &CacheStatsResponse, id: CacheCategory) -> &CacheCategoryStats {
         stats
             .categories
             .iter()
@@ -611,13 +611,15 @@ mod tests {
         put(&outside, "secret.ct", 9);
         let sent = db.parent().unwrap().join(MEDIA_OBJECTS_DIR).join("sent");
         fs::create_dir_all(&sent).unwrap();
-        std::os::unix::fs::symlink(outside.join("secret.ct"), sent.join("link.ct"))
-            .unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.ct"), sent.join("link.ct")).unwrap();
 
         let stats = stats(&db, &dirs, 0);
         // The link is skipped, so the total stays a lower bound.
         assert_eq!(stats.user_data.media_objects_bytes, 0);
-        assert!(!stats.precise, "a skipped store entry is only a lower bound");
+        assert!(
+            !stats.precise,
+            "a skipped store entry is only a lower bound"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

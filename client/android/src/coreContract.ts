@@ -16,6 +16,7 @@ export const REQUIRED_CORE_MEMBERS = [
   "whenUiEventsReady",
   "networkEnable",
   "networkProbe",
+  "openExternal",
   "blockAdd",
   "relationsSync",
 ] as const;

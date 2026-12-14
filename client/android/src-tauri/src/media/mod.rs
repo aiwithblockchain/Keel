@@ -28,6 +28,10 @@ pub(crate) const SEP: char = '\u{1f}';
 /// Voice clips are AAC in an MPEG-4 container (M4A).
 pub const VOICE_MIME_M4A: &str = "audio/mp4";
 
+/// Positional form the shell command layer hands to the TS adapter:
+/// `(path, previewPath, mime, width, height)`.
+pub type PickedMediaTuple = (String, String, String, u32, u32);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedImage {
     pub path: String,
@@ -38,7 +42,7 @@ pub struct PickedImage {
 }
 
 impl PickedImage {
-    pub fn into_tuple(self) -> (String, String, String, u32, u32) {
+    pub fn into_tuple(self) -> PickedMediaTuple {
         (
             self.path,
             self.preview_path,
@@ -57,7 +61,7 @@ pub struct PickedImages {
 }
 
 impl PickedImages {
-    pub fn into_tuple(self) -> (Vec<(String, String, String, u32, u32)>, u32) {
+    pub fn into_tuple(self) -> (Vec<PickedMediaTuple>, u32) {
         (
             self.picks
                 .into_iter()
@@ -311,7 +315,11 @@ pub(crate) fn parse_picked_images(raw: &str) -> Result<PickedImages, CommandErro
     if all.first() != Some(&"OK") {
         return Err(error::internal());
     }
-    let failed = all.get(1).map(|v| parse_u32(v)).transpose()?.ok_or_else(error::internal)?;
+    let failed = all
+        .get(1)
+        .map(|v| parse_u32(v))
+        .transpose()?
+        .ok_or_else(error::internal)?;
     let count = all
         .get(2)
         .and_then(|value| value.parse::<usize>().ok())
@@ -462,7 +470,10 @@ mod tests {
         assert_eq!(result.picks[1].width, 30);
         assert_eq!(
             parse_picked_images("CANCEL").unwrap(),
-            PickedImages { picks: Vec::new(), failed: 0 }
+            PickedImages {
+                picks: Vec::new(),
+                failed: 0
+            }
         );
         assert_eq!(
             parse_picked_images("INVALID").unwrap_err().code,

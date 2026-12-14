@@ -66,6 +66,7 @@ test("the Android shell asserts every optional member it implements", () => {
     "whenUiEventsReady",
     "networkEnable",
     "networkProbe",
+    "openExternal",
     "blockAdd",
     "relationsSync",
   ]);

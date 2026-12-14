@@ -15,11 +15,9 @@ fn main() {
             );
         } else {
             // Same shape the script accepts: v4 loopback with a numeric port.
-            let loopback = base
-                .strip_prefix("http://127.0.0.1:")
-                .is_some_and(|port| {
-                    !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
-                });
+            let loopback = base.strip_prefix("http://127.0.0.1:").is_some_and(|port| {
+                !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+            });
             assert!(
                 base.starts_with("https://") || loopback,
                 "KEEL_MESSAGING_BASE_URL must start with https:// (http://127.0.0.1:<port> \
