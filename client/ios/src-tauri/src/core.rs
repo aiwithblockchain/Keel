@@ -35,6 +35,7 @@ use keel_contracts::messaging::{
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
+use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
     VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse,
@@ -56,8 +57,8 @@ use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::{
     AccountDeleteMarker, BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv,
-    SettingsStore, VaultSession, MEDIA_OBJECTS_DIR, cache_media_objects_bytes, cache_view_clear,
-    cache_view_stats,
+    SettingsStore, TermsStore, VaultSession, MEDIA_OBJECTS_DIR, cache_media_objects_bytes,
+    cache_view_clear, cache_view_stats,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -76,6 +77,7 @@ const MESSAGES_DB_FILE: &str = "messages.db";
 /// Settings file next to the keystore; tagged `FileProtectionComplete` on
 /// every create and atomic replacement.
 const SETTINGS_FILE: &str = "settings.json";
+const TERMS_FILE: &str = "terms.json";
 /// Account-delete breakpoint next to the keystore (see [`AccountDeleteMarker`]).
 const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
 
@@ -570,6 +572,8 @@ struct CoreInner {
     /// Settings file store, built lazily on the first settings command. A
     /// failed open leaves it empty so the next command retries.
     settings_store: Mutex<Option<Arc<SettingsStore>>>,
+    /// Terms acceptance record, built lazily beside the settings file.
+    terms_store: Mutex<Option<Arc<TermsStore>>>,
     /// Draft leftovers captured synchronously before the first paint; only
     /// these may be removed as `orphanTemp`.
     startup_orphans: Mutex<DraftOrphans>,
@@ -657,6 +661,7 @@ impl CoreState {
                 session: OnceLock::new(),
                 messaging: Mutex::new(None),
                 settings_store: Mutex::new(None),
+                terms_store: Mutex::new(None),
                 startup_orphans: Mutex::new(DraftOrphans::default()),
                 cleanup_ops: Mutex::new(()),
                 erase_ops: Mutex::new(()),
@@ -954,6 +959,49 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || service.session_status())
             .await
             .map_err(|_| error::internal())?
+    }
+
+    fn terms_path(&self) -> Result<PathBuf, CommandError> {
+        let dir = self
+            .inner
+            .data_dir
+            .as_ref()
+            .map_err(|_| error::internal())?;
+        Ok(dir.join(SECURE_DIR).join(TERMS_FILE))
+    }
+
+    /// Builds the terms store on first use, beside the settings file. The
+    /// kernel persists the record 0600 inside the protected `secure` directory.
+    fn terms_store(&self) -> Result<Arc<TermsStore>, CommandError> {
+        let mut guard = lock(&self.inner.terms_store);
+        if let Some(store) = guard.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(TermsStore::open(self.terms_path()?)?);
+        *guard = Some(Arc::clone(&store));
+        Ok(store)
+    }
+
+    /// A keystore on disk means the vault predates the terms record: the
+    /// kernel backfills the current version instead of re-prompting.
+    fn vault_present(&self) -> bool {
+        let Ok(dir) = self.inner.data_dir.as_ref() else {
+            return false;
+        };
+        dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists()
+    }
+
+    /// Local terms-acceptance record; no network.
+    pub fn terms_status(&self) -> Result<TermsStatus, CommandError> {
+        let now = SystemClock::new().now_ms();
+        Ok(self.terms_store()?.status(self.vault_present(), now))
+    }
+
+    /// Records acceptance of the current version. The kernel rejects any other
+    /// version with `INVALID_INPUT` and a failed write with `INTERNAL`.
+    pub fn terms_accept(&self, request: TermsAcceptRequest) -> Result<TermsStatus, CommandError> {
+        let now = SystemClock::new().now_ms();
+        self.terms_store()?.accept(request, now)
     }
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
@@ -3049,6 +3097,7 @@ mod tests {
             session: OnceLock::new(),
             messaging: Mutex::new(None),
             settings_store: Mutex::new(None),
+            terms_store: Mutex::new(None),
             startup_orphans: Mutex::new(DraftOrphans::default()),
             cleanup_ops: Mutex::new(()),
             erase_ops: Mutex::new(()),
@@ -4778,6 +4827,92 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_status_is_unaccepted_on_a_fresh_core() {
+        let dir = temp_dir("terms-status");
+        let state = CoreState::new(Ok(dir.clone()));
+        let status = state.terms_status().expect("status");
+        assert_eq!(status.current_version, keel_contracts::terms::TERMS_VERSION);
+        assert!(status.accepted_version.is_none());
+        assert!(status.accepted_at.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_status_grandfathers_an_existing_vault() {
+        let dir = temp_dir("terms-grandfather");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        std::fs::write(dir.join(SECURE_DIR).join(KEYSTORE_FILE), b"vault").unwrap();
+        let state = CoreState::new(Ok(dir.clone()));
+        let status = state.terms_status().expect("status");
+        assert_eq!(status.current_version, keel_contracts::terms::TERMS_VERSION);
+        assert_eq!(
+            status.accepted_version,
+            Some(keel_contracts::terms::TERMS_VERSION)
+        );
+        assert!(status.accepted_at.is_some());
+        assert!(dir.join(SECURE_DIR).join(TERMS_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_accept_persists_and_reports_the_record() {
+        let dir = temp_dir("terms-accept");
+        let state = CoreState::new(Ok(dir.clone()));
+        let accepted = state
+            .terms_accept(TermsAcceptRequest {
+                version: keel_contracts::terms::TERMS_VERSION,
+                digest: Some("sha256:abc".into()),
+            })
+            .expect("accept");
+        assert_eq!(
+            accepted.accepted_version,
+            Some(keel_contracts::terms::TERMS_VERSION)
+        );
+        assert!(accepted.accepted_at.is_some());
+        assert_eq!(accepted.digest.as_deref(), Some("sha256:abc"));
+
+        // A fresh process reads the same record back from disk.
+        let reopened = CoreState::new(Ok(dir.clone()));
+        let status = reopened.terms_status().expect("status");
+        assert_eq!(status.accepted_version, accepted.accepted_version);
+        assert_eq!(status.accepted_at, accepted.accepted_at);
+        assert_eq!(status.digest, accepted.digest);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_accept_rejects_a_mismatched_version() {
+        let dir = temp_dir("terms-version");
+        let state = CoreState::new(Ok(dir.clone()));
+        // The kernel owns the version check; the shell must surface it intact.
+        let error = state
+            .terms_accept(TermsAcceptRequest {
+                version: keel_contracts::terms::TERMS_VERSION + 1,
+                digest: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terms_accept_write_failure_is_internal() {
+        let dir = temp_dir("terms-write-failure");
+        // A regular file where the secure directory belongs makes the store's
+        // create/replace fail instead of writing the record anywhere else.
+        std::fs::write(dir.join(SECURE_DIR), b"not a directory").unwrap();
+        let state = CoreState::new(Ok(dir.clone()));
+        let error = state
+            .terms_accept(TermsAcceptRequest {
+                version: keel_contracts::terms::TERMS_VERSION,
+                digest: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

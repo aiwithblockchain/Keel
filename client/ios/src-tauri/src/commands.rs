@@ -18,6 +18,7 @@ use keel_contracts::messaging::{
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
+use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
@@ -63,6 +64,19 @@ pub async fn network_probe() -> Result<NetworkProbeResponse, CommandError> {
 #[tauri::command]
 pub async fn session_status(state: State<'_, CoreState>) -> Result<SessionStatus, CommandError> {
     state.session_status().await
+}
+
+#[tauri::command]
+pub fn terms_status(state: State<'_, CoreState>) -> Result<TermsStatus, CommandError> {
+    state.terms_status()
+}
+
+#[tauri::command]
+pub fn terms_accept(
+    state: State<'_, CoreState>,
+    request: TermsAcceptRequest,
+) -> Result<TermsStatus, CommandError> {
+    state.terms_accept(request)
 }
 
 #[tauri::command]

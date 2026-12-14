@@ -42,6 +42,8 @@ import type {
   SettingsUpdateRequest,
   SyncPullRequest,
   SyncPullResponse,
+  TermsAcceptRequest,
+  TermsStatus,
   UiEventName,
   UiEventPayloads,
   VaultAddressResponse,
@@ -79,6 +81,9 @@ export interface IosCoreClient extends VaultCoreClient {
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
+  /** Local terms-acceptance record; no network. */
+  termsStatus(): Promise<TermsStatus>;
+  termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
   accountDelete(
     request: AccountDeleteRequest,
   ): Promise<AccountDeleteResponse>;
@@ -291,6 +296,14 @@ export function createIosCoreClient(): IosCoreClient {
 
     sessionLogout() {
       return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    termsStatus() {
+      return invoke<TermsStatus>("terms_status");
+    },
+
+    termsAccept(request) {
+      return invoke<TermsStatus>("terms_accept", { request });
     },
 
     accountDelete(request) {
