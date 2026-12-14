@@ -37,6 +37,7 @@ import { syncCursor } from "./syncState.ts";
 import {
   clearSessionView,
   refreshSessionView,
+  useSessionView,
 } from "./sessionState.ts";
 import {
   abortOutbox,
@@ -224,6 +225,8 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   // Live-connection banner (1C). The kernel's `ws-status` event is the
   // authoritative signal and the snapshot seeds a cold start; the shared
   // probe is the same one the outbox Retry uses, so nothing stacks requests.
+  // The UI never schedules its own probes: the stream's recovery is the
+  // kernel's job, and a user tap is the only UI-side trigger.
   const networkProbe = useMemo(() => networkProbeFor(core), [core]);
   const connectionMonitor = useMemo(
     () =>
@@ -239,9 +242,6 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         },
         onConnected: () => resumeOutbox("network"),
         onProbeOnline: () => resumeOutbox("network"),
-        isVisible: () =>
-          typeof document === "undefined" ||
-          document.visibilityState === "visible",
       }),
     [core, networkProbe],
   );
@@ -250,6 +250,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     connectionMonitor.getView,
     connectionMonitor.getView,
   );
+  // The banner speaks for a signed-in session only; a logged-out shell has no
+  // relay link to report on.
+  const sessionView = useSessionView();
   const [pageVisible, setPageVisible] = useState(true);
 
   // A screen that saw a real NETWORK failure also marks the connection view
@@ -517,12 +520,11 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       const visible = document.visibilityState === "visible";
       setPageVisible(visible);
       if (visible) {
-        // A foregrounded page probes once: the WebView may have missed the
-        // stream while it was suspended.
-        connectionMonitor.noteVisible();
+        // Re-read the kernel's connection snapshot only: a backgrounded
+        // WebView can miss ws-status (a 4400 included). No probe, no timer.
+        void connectionMonitor.noteForeground();
         schedule();
       } else {
-        connectionMonitor.noteHidden();
         clear();
       }
     };
@@ -534,10 +536,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // Trigger ③: after returning from the system settings, a failed
         // judgment rechecks once, silently (no dialog).
         void networkPermission.onAppActive();
-        connectionMonitor.noteVisible();
+        void connectionMonitor.noteForeground();
         schedule();
       } else {
-        connectionMonitor.noteHidden();
         clear();
       }
     });
@@ -630,6 +631,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           banner === null ||
           locked ||
           vault !== "unlocked" ||
+          !sessionView.loggedIn ||
           !pageVisible ||
           networkPermissionView.dialogOpen ||
           (homeVisible && networkFailed)

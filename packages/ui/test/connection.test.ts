@@ -6,7 +6,6 @@ import type { WsStatusPayload } from "@keel/contracts";
 
 import {
   CONNECTING_DEBOUNCE_MS,
-  RETRY_PROBE_DELAYS_MS,
   connectionBanner,
   createConnectionMonitor,
   createNetworkProbe,
@@ -142,35 +141,56 @@ test("the snapshot seeds a cold start while no event arrived", async () => {
   monitor.stop();
 });
 
-test("a failed probe is not retried before the delay elapses", async () => {
+test("a terminal stop never probes on its own", async () => {
   let probeCalls = 0;
-  let resolveProbe: (value: boolean | null) => void = () => {};
   const { clock, monitor, ws } = setup({
-    probe: () => {
+    probe: async () => {
       probeCalls += 1;
-      return new Promise<boolean | null>((resolve) => {
-        resolveProbe = resolve;
-      });
+      return false;
     },
   });
   monitor.start();
-  ws({ state: "stopped", closeCode: 4401 });
+  ws({ state: "stopped", closeCode: 4400 });
 
-  clock.advance(RETRY_PROBE_DELAYS_MS[0] - 1);
-  assert.equal(probeCalls, 0);
-
-  clock.advance(1);
-  assert.equal(probeCalls, 1);
-  resolveProbe(false);
-  await flush();
+  // No background retry schedule exists any more: the old 5/10/15/30 s
+  // ladder must stay dead even when the clock runs far past it.
+  for (const step of [5000, 5000, 5000, 15000, 30000, 300000]) {
+    clock.advance(step);
+    await flush();
+    assert.equal(probeCalls, 0, "the UI never probes without a user action");
+  }
   assert.equal(monitor.getView().state, "offline");
-
-  // The next attempt waits the next step; a failure never loops on its own.
-  clock.advance(RETRY_PROBE_DELAYS_MS[1] - 1);
-  assert.equal(probeCalls, 1);
-  clock.advance(1);
-  assert.equal(probeCalls, 2);
+  assert.equal(connectionBanner(monitor.getView()), "blocked");
   monitor.stop();
+});
+
+test("a banner tap probes exactly once and a failure keeps it blocked", async () => {
+  let probeCalls = 0;
+  const { clock, monitor, ws } = setup({
+    probe: async () => {
+      probeCalls += 1;
+      return false;
+    },
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4400 });
+
+  await monitor.probeNow();
+  assert.equal(probeCalls, 1);
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(connectionBanner(monitor.getView()), "blocked");
+
+  // The failed user probe does not arm anything behind the tap.
+  clock.advance(60000);
+  await flush();
+  assert.equal(probeCalls, 1);
+  monitor.stop();
+});
+
+test("the monitor offers no visibility-driven probe entry points", () => {
+  const { monitor } = setup();
+  assert.equal("noteVisible" in monitor, false);
+  assert.equal("noteHidden" in monitor, false);
 });
 
 test("concurrent probes share one request", async () => {
@@ -261,57 +281,6 @@ test("stop clears the view to initial and notifies subscribers", () => {
   off();
 });
 
-test("returning to a visible page probes at once, then retries stay gated", async () => {
-  let visible = true;
-  let probes = 0;
-  const { clock, monitor, ws } = setup({
-    probe: async () => {
-      probes += 1;
-      return false;
-    },
-    isVisible: () => visible,
-  });
-  monitor.start();
-  ws({ state: "stopped", closeCode: 4401 });
-
-  visible = false;
-  monitor.noteHidden();
-  clock.advance(RETRY_PROBE_DELAYS_MS[0]);
-  assert.equal(probes, 0, "a hidden page never probes");
-
-  visible = true;
-  monitor.noteVisible();
-  await flush();
-  assert.equal(probes, 1, "the first transition back probes immediately");
-
-  // The failed probe re-armed the next step, but only a visible page runs it.
-  visible = false;
-  monitor.noteHidden();
-  clock.advance(RETRY_PROBE_DELAYS_MS[1]);
-  assert.equal(probes, 1);
-  monitor.stop();
-});
-
-test("a repeated visible notice leaves the scheduled probe alone", () => {
-  let probes = 0;
-  const { clock, monitor, ws } = setup({
-    probe: async () => {
-      probes += 1;
-      return false;
-    },
-  });
-  monitor.start();
-  ws({ state: "stopped", closeCode: 4401 });
-
-  monitor.noteVisible();
-  assert.equal(probes, 0, "an already-visible page does not probe on notice");
-  clock.advance(RETRY_PROBE_DELAYS_MS[0] - 1);
-  assert.equal(probes, 0);
-  clock.advance(1);
-  assert.equal(probes, 1, "the scheduled step still runs");
-  monitor.stop();
-});
-
 test("a NETWORK business failure never downgrades a connected view", () => {
   const { monitor, ws } = setup();
   monitor.start();
@@ -397,4 +366,111 @@ test("the connection banner never shares the screen with another network prompt"
     /homeVisible && networkFailed/,
     "the home network notice suppresses the banner",
   );
+  assert.match(
+    condition,
+    /!sessionView\.loggedIn/,
+    "a logged-out shell has no relay link to report on",
+  );
+  // The banner state comes from the shared session view, not a new IPC call.
+  assert.match(source, /useSessionView\(\)/);
+  // The one UI-side probe trigger is the banner tap.
+  assert.match(
+    source,
+    /onClick=\{\(\) => void connectionMonitor\.probeNow\(\)\}/,
+  );
+});
+
+test("the connection module schedules no probe of its own", () => {
+  const source = readFileSync(
+    new URL("../src/connection.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(!source.includes("RETRY_PROBE_DELAYS_MS"));
+  assert.ok(!source.includes("armProbe"));
+  assert.ok(!source.includes("noteVisible"));
+  assert.ok(!source.includes("noteHidden"));
+  // Foregrounding the page no longer touches the monitor at all.
+  const app = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(!app.includes("connectionMonitor.noteVisible"));
+  assert.ok(!app.includes("connectionMonitor.noteHidden"));
+});
+
+test("returning to the foreground reseeds from the snapshot without probing", async () => {
+  let enables = 0;
+  let probes = 0;
+  let snapshot: WsStatusPayload | undefined = { state: "connected" };
+  const probe = createNetworkProbe({
+    networkEnable: async () => {
+      enables += 1;
+    },
+    networkProbe: async () => {
+      probes += 1;
+      return { reachable: true };
+    },
+  });
+  const { clock, monitor, ws } = setup({
+    probe,
+    readSnapshot: async () => snapshot,
+  });
+  monitor.start();
+  ws({ state: "connected" });
+
+  // The page is backgrounded and misses the terminal 4400 entirely.
+  snapshot = { state: "stopped", closeCode: 4400 };
+  clock.advance(60000);
+  assert.equal(probes, 0, "background time never probes");
+
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, 4400);
+  assert.equal(connectionBanner(monitor.getView()), "blocked");
+
+  clock.advance(60000);
+  await flush();
+  assert.equal(enables, 0, "the reseed never opens the network gate");
+  assert.equal(probes, 0, "the reseed never probes");
+  monitor.stop();
+});
+
+test("a foreground snapshot cannot overwrite a live event in flight", async () => {
+  let resolveRead: (payload: WsStatusPayload | undefined) => void = () => {};
+  const { monitor, ws } = setup({
+    readSnapshot: () =>
+      new Promise<WsStatusPayload | undefined>((resolve) => {
+        resolveRead = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "connected" });
+  const pending = monitor.noteForeground();
+  // A live transition lands while the snapshot read is still in flight.
+  ws({ state: "disconnected", attempt: 1, retryInMs: 5000 });
+  resolveRead({ state: "stopped", closeCode: 4400 });
+  await pending;
+  assert.equal(
+    monitor.getView().state,
+    "disconnected",
+    "the live event is authoritative over the stale snapshot",
+  );
+  monitor.stop();
+});
+
+test("a foreground return reseeds read-only from the app root", () => {
+  const app = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    app,
+    /setPageVisible\(visible\);\s*if \(visible\) \{[\s\S]{0,200}noteForeground\(\)/,
+  );
+  assert.match(app, /state === "active"[\s\S]{0,400}noteForeground\(\)/);
+  const effect = app.slice(
+    app.indexOf("const onVisibility"),
+    app.indexOf("}, [platform, reconcile, networkPermission, connectionMonitor]"),
+  );
+  assert.ok(!effect.includes("probeNow"), "the foreground path never probes");
 });

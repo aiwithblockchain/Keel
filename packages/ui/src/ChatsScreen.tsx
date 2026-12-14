@@ -25,6 +25,7 @@ import {
 import { relationsSyncDue, runRelationPages } from "./relationsSync.ts";
 import {
   autoLoginIfNeeded,
+  isSessionEndedCode,
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
@@ -37,7 +38,7 @@ import {
   subscribeDemo,
 } from "./demo/demoStore.ts";
 
-type Phase = "session" | "loading" | "ready" | "empty" | "error";
+type Phase = "session" | "loading" | "ready" | "empty" | "error" | "ended";
 
 // Host-injected demo-build flag; see AppTabs for the declaration rationale.
 declare const __KEEL_DEMO__: boolean;
@@ -84,6 +85,12 @@ export function ChatsScreen({
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
   const relationsLastCompletedAt = useRef(0);
+  // A session ended by another device (or a revoked token) stays ended for
+  // this run: the next unlock signs in again, nothing in between may retry.
+  const ended = useRef(false);
+  // P1 delivers `ws-status` before `end_session`, so the terminal close right
+  // before the logout event is that logout's cause.
+  const lastCloseCode = useRef<number | null>(null);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -95,9 +102,12 @@ export function ChatsScreen({
 
   // Locking the vault unmounts this screen; backgrounding only hides it. Both
   // must keep async login results out of React state until the app is visible.
+  // A session that ended on another device also keeps them out: a bootstrap
+  // still in flight must not land a silent re-login over the ended notice.
   const canApply = useCallback(
     () =>
       mounted.current &&
+      !ended.current &&
       (typeof document === "undefined" || !document.hidden),
     [mounted],
   );
@@ -310,6 +320,11 @@ export function ChatsScreen({
 
   const bootstrap = useCallback(async () => {
     try {
+      // A session that ended on another device must not be re-dialled until
+      // the next unlock remounts this screen.
+      if (ended.current) {
+        return;
+      }
       // A hidden page runs no status/login work; becoming visible re-runs it.
       if (document.hidden) {
         bootstrapPending.current = true;
@@ -437,11 +452,19 @@ export function ChatsScreen({
       }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
-          // The vault is still unlocked, so the identity is intact: rebuild
-          // the session silently instead of asking the user to sign in.
+          // Only the terminal close that preceded this logout makes it "signed
+          // in elsewhere"; anything else (a plain logout, an unknown code)
+          // keeps the old silent re-login.
+          const code = lastCloseCode.current;
+          lastCloseCode.current = null;
           signedIn.current = false;
           setConversations([]);
           setRequestCount(0);
+          if (isSessionEndedCode(code)) {
+            ended.current = true;
+            setPhase("ended");
+            return;
+          }
           setPhase("session");
           void bootstrap();
           return;
@@ -464,11 +487,15 @@ export function ChatsScreen({
       // the moment to catch up, and a down stream holds new sends.
       core.subscribeUiEvent("ws-status", (payload) => {
         if (payload.state === "connected") {
+          lastCloseCode.current = null;
           resumeOutbox("network");
           if (signedIn.current) {
             void refreshList();
           }
           return;
+        }
+        if (payload.state === "stopped") {
+          lastCloseCode.current = payload.closeCode ?? null;
         }
         pauseOutbox("network");
       }),
@@ -519,7 +546,7 @@ export function ChatsScreen({
     requestCount > 0 && (phase === "ready" || phase === "empty");
 
   useEffect(() => {
-    if (phase === "error") {
+    if (phase === "error" || phase === "ended") {
       onCountsChange?.(0);
       return;
     }
@@ -577,6 +604,13 @@ export function ChatsScreen({
             >
               {t.retry}
             </button>
+          </div>
+        ) : null}
+
+        {phase === "ended" ? (
+          <div className="chats-empty" role="status">
+            <strong>{t.chats.sessionEndedTitle}</strong>
+            <p className="hint">{t.chats.sessionEnded}</p>
           </div>
         ) : null}
 

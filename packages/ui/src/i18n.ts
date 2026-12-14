@@ -200,6 +200,8 @@ export interface Strings {
     errorNetwork: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
+    sessionEndedTitle: string;
+    sessionEnded: string;
   };
 
   chat: {
@@ -770,6 +772,8 @@ const en: Strings = {
     errorNetwork: "Network error. Nothing was marked as read.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
+    sessionEndedTitle: "Signed in on another device",
+    sessionEnded: "This device has been signed out. Unlock again to use it here.",
   },
   chat: {
     loading: "Loading messages…",
@@ -1359,6 +1363,8 @@ const zhHans: Strings = {
     errorNetwork: "网络错误，未标记任何已读。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
+    sessionEndedTitle: "已在其他设备登录",
+    sessionEnded: "此设备已退出登录，重新解锁后即可继续使用。",
   },
   chat: {
     loading: "正在加载消息…",

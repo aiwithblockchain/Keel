@@ -4,9 +4,9 @@
  * The kernel owns reconnection: it reports `ws-status` transitions
  * (connected / disconnected + countdown / stopped) and keeps the latest
  * snapshot in `SessionStatus.connection`. This module only turns those signals
- * (plus an explicit probe) into what the banner shows, and offers one
- * single-flight reachability probe shared by the banner, the outbox Retry and
- * the network-permission machine.
+ * (plus an explicit probe) into what the banner shows. It never schedules its
+ * own probes: a down stream stays down until the kernel reports a transition
+ * or the user acts on the banner.
  *
  * Nothing here reads the vault, the database or the outbox; orchestration
  * (pausing/resuming outbox, mounting the banner) stays in `KeelApp`.
@@ -44,13 +44,6 @@ export const INITIAL_CONNECTION_VIEW: ConnectionView = { state: "initial" };
  * on every launch would be noise. Only silence past this window is a problem.
  */
 export const CONNECTING_DEBOUNCE_MS = 4000;
-
-/**
- * Foreground probes while the connection is down. The sequence restarts on
- * every downward transition and stays at the last step while it remains down;
- * probes are single-flight and only run while the page is visible.
- */
-export const RETRY_PROBE_DELAYS_MS = [5000, 10000, 15000, 30000] as const;
 
 export type ConnectionEvent =
   | { type: "ws"; payload: WsStatusPayload }
@@ -197,7 +190,6 @@ export interface ConnectionMonitorDeps {
   onConnected?: () => void;
   /** A probe said the relay is reachable while the stream is still down. */
   onProbeOnline?: () => void;
-  isVisible?: () => boolean;
   /** Test seam; returns the cancel function. Defaults to `setTimeout`. */
   schedule?: (callback: () => void, ms: number) => () => void;
 }
@@ -207,12 +199,13 @@ export interface ConnectionMonitor {
   getView(): ConnectionView;
   start(): void;
   stop(): void;
-  /** Page became visible: re-arm the probe at the current step. */
-  noteVisible(): void;
-  /** Page went hidden: no probe runs until it is visible again. */
-  noteHidden(): void;
-  /** Banner tap: probe now (single-flight with any scheduled probe). */
+  /** Banner tap: probe now (single-flight with any other probe). */
   probeNow(): Promise<void>;
+  /**
+   * Page returned to the foreground: re-read the kernel's latest connection
+   * snapshot only. Local IPC — no enable, no probe, no timer.
+   */
+  noteForeground(): Promise<void>;
   /** A business request failed with NETWORK. */
   noteNetworkFailure(): void;
 }
@@ -226,7 +219,6 @@ export function createConnectionMonitor(
       const timer = setTimeout(callback, ms);
       return () => clearTimeout(timer);
     });
-  const isVisible = deps.isVisible ?? (() => true);
 
   const listeners = new Set<() => void>();
   let view: ConnectionView = INITIAL_CONNECTION_VIEW;
@@ -234,10 +226,10 @@ export function createConnectionMonitor(
   let generation = 0;
   let stopWs: (() => void) | null = null;
   let cancelDebounce: (() => void) | null = null;
-  let cancelProbe: (() => void) | null = null;
-  let probeStep = 0;
   let probeInFlight = false;
-  let pageHidden = false;
+  // Counts live ws events so a foreground snapshot cannot overwrite one that
+  // arrived while the read was in flight.
+  let wsEvents = 0;
 
   function publish(next: ConnectionView): void {
     if (
@@ -251,13 +243,6 @@ export function createConnectionMonitor(
     view = next;
     for (const listener of [...listeners]) {
       listener();
-    }
-  }
-
-  function cancelProbeTimer(): void {
-    if (cancelProbe) {
-      cancelProbe();
-      cancelProbe = null;
     }
   }
 
@@ -280,29 +265,6 @@ export function createConnectionMonitor(
     }, CONNECTING_DEBOUNCE_MS);
   }
 
-  function armProbe(): void {
-    cancelProbeTimer();
-    // A hidden page does no network work; noteVisible re-arms this same step.
-    if (!isVisible()) {
-      return;
-    }
-    const gen = generation;
-    const delay =
-      RETRY_PROBE_DELAYS_MS[
-        Math.min(probeStep, RETRY_PROBE_DELAYS_MS.length - 1)
-      ];
-    cancelProbe = schedule(() => {
-      cancelProbe = null;
-      if (gen !== generation || !isVisible()) {
-        return;
-      }
-      // A canceled (hidden) probe never consumed its step, so returning to the
-      // page resumes the same delay instead of pushing the retry out.
-      probeStep += 1;
-      void probeNow();
-    }, delay);
-  }
-
   function apply(event: ConnectionEvent): void {
     const next = reduceConnection(view, event);
     const wasConnected = view.state === "connected";
@@ -311,14 +273,6 @@ export function createConnectionMonitor(
     if (event.type === "ws") {
       // A live transition supersedes the cold-start "silence" window.
       cancelDebounceTimer();
-      probeStep = 0;
-    }
-    if (next.state === "disconnected" || next.state === "offline") {
-      armProbe();
-    } else if (next.state === "connecting") {
-      armProbe();
-    } else if (next.state === "connected") {
-      cancelProbeTimer();
     }
     if (!wasConnected && nowConnected) {
       deps.onConnected?.();
@@ -348,6 +302,29 @@ export function createConnectionMonitor(
     }
   }
 
+  async function noteForeground(): Promise<void> {
+    const read = deps.readSnapshot;
+    if (!started || !read) {
+      return;
+    }
+    const gen = generation;
+    const seen = wsEvents;
+    let payload: WsStatusPayload | undefined;
+    try {
+      payload = await read();
+    } catch {
+      return;
+    }
+    if (gen !== generation || payload === undefined) {
+      return;
+    }
+    // A live event that landed during the read is authoritative.
+    if (wsEvents !== seen) {
+      return;
+    }
+    apply({ type: "ws", payload });
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener);
@@ -371,41 +348,13 @@ export function createConnectionMonitor(
       started = false;
       generation += 1;
       cancelDebounceTimer();
-      cancelProbeTimer();
       stopWs?.();
       stopWs = null;
       probeInFlight = false;
-      probeStep = 0;
-      pageHidden = false;
       publish(INITIAL_CONNECTION_VIEW);
     },
-    noteVisible() {
-      if (!started || !isVisible()) {
-        return;
-      }
-      // The debounce owns a cold start; a probe only helps once the stream is
-      // known to be down.
-      if (view.state === "connected" || view.state === "initial") {
-        pageHidden = false;
-        return;
-      }
-      const returning = pageHidden;
-      pageHidden = false;
-      if (returning) {
-        // First transition back from hidden: probe at once, as 1C approved.
-        // A failure re-arms the next step under the visibility gate.
-        void probeNow();
-        return;
-      }
-      if (cancelProbe === null && !probeInFlight) {
-        armProbe();
-      }
-    },
-    noteHidden() {
-      pageHidden = true;
-      cancelProbeTimer();
-    },
     probeNow,
+    noteForeground,
     noteNetworkFailure() {
       if (started) {
         apply({ type: "network-failure" });
@@ -419,6 +368,7 @@ export function createConnectionMonitor(
       if (gen !== generation) {
         return;
       }
+      wsEvents += 1;
       apply({ type: "ws", payload });
     });
     const read = deps.readSnapshot;

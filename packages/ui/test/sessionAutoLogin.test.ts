@@ -4,9 +4,11 @@ import test from "node:test";
 
 import {
   autoLoginIfNeeded,
+  isSessionEndedCode,
   shouldAutoLogin,
   singleFlight,
 } from "../src/sessionAutoLogin.ts";
+import { STRINGS } from "../src/i18n.ts";
 
 test("a logged-out session auto-logs-in", () => {
   assert.equal(shouldAutoLogin({ loggedIn: false }), true);
@@ -281,4 +283,75 @@ test("problem 12: pages read one shared session store", () => {
     "AUTH_FAILED is only the no-code fallback, never a fixed code",
   );
   assert.doesNotMatch(auto, /catch \{\s*return "failed";/);
+});
+
+test("only 4401/4403/4409 end the session on this device", () => {
+  assert.equal(isSessionEndedCode(4401), true);
+  assert.equal(isSessionEndedCode(4403), true);
+  assert.equal(isSessionEndedCode(4409), true);
+  // 4400 is terminal for the stream but the session survives it; unknown and
+  // missing codes keep the old silent re-login.
+  assert.equal(isSessionEndedCode(4400), false);
+  assert.equal(isSessionEndedCode(1006), false);
+  assert.equal(isSessionEndedCode(null), false);
+  assert.equal(isSessionEndedCode(undefined), false);
+});
+
+test("the chats screen ends in memory instead of re-dialling", () => {
+  const chats = readFileSync(
+    new URL("../src/ChatsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  // P1 order: the terminal close lands on ws-status before end_session.
+  assert.match(
+    chats,
+    /payload\.state === "stopped"[\s\S]{0,120}lastCloseCode\.current = payload\.closeCode \?\? null/,
+  );
+  assert.match(
+    chats,
+    /payload\.state === "connected"[\s\S]{0,120}lastCloseCode\.current = null/,
+  );
+  // A terminal code shows the one-time notice and never re-dials…
+  assert.match(
+    chats,
+    /if \(isSessionEndedCode\(code\)\) \{\s*ended\.current = true;\s*setPhase\("ended"\);\s*return;\s*\}/,
+  );
+  // …while any other cause keeps the silent re-login.
+  assert.match(chats, /setPhase\("session"\);\s*void bootstrap\(\);/);
+  // Nothing revives it before the next unlock remounts the screen.
+  assert.match(chats, /if \(ended\.current\) \{\s*return;\s*\}/);
+  // A bootstrap already in flight when the terminal code landed must not
+  // apply its result over the notice.
+  const canApplyAt = chats.indexOf("const canApply = useCallback");
+  assert.ok(canApplyAt >= 0, "canApply exists");
+  const canApply = chats.slice(canApplyAt, chats.indexOf("[mounted],", canApplyAt));
+  assert.match(canApply, /mounted\.current &&\s*!ended\.current &&/);
+  // The notice is component memory only, never persisted.
+  assert.doesNotMatch(chats, /localStorage|sessionStorage/);
+  assert.match(chats, /t\.chats\.sessionEnded/);
+  for (const locale of ["en", "zh-Hans"] as const) {
+    assert.ok(STRINGS[locale].chats.sessionEnded.length > 0);
+    assert.ok(STRINGS[locale].chats.sessionEndedTitle.length > 0);
+  }
+});
+
+test("an INTERNAL login failure stays retryable, never 'signed out'", async () => {
+  const outcome = await autoLoginIfNeeded({
+    status: async () => ({ loggedIn: false }),
+    login: async () => {
+      throw { code: "INTERNAL" };
+    },
+  });
+  assert.deepEqual(outcome, { outcome: "failed", code: "INTERNAL" });
+  // The chats screen maps it to the retryable error page; only the terminal
+  // ws close codes reach the ended branch.
+  const chats = readFileSync(
+    new URL("../src/ChatsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(chats, /setErrorCode\(outcome\.code \?\? "AUTH_FAILED"\)/);
+  assert.ok(
+    chats.indexOf('setPhase("ended")') >
+      chats.indexOf("if (isSessionEndedCode(code))"),
+  );
 });

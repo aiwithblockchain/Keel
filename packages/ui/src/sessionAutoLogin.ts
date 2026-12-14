@@ -13,6 +13,23 @@ export function shouldAutoLogin(input: { loggedIn: boolean }): boolean {
   return !input.loggedIn;
 }
 
+/**
+ * Terminal close codes that mean this device's session was replaced or
+ * revoked. The kernel publishes `ws-status` for them before `end_session`;
+ * only these suppress the silent re-login.
+ */
+export const SESSION_ENDED_CLOSE_CODES = [4401, 4403, 4409] as const;
+
+export function isSessionEndedCode(
+  code: number | null | undefined,
+): boolean {
+  return (
+    code !== undefined &&
+    code !== null &&
+    (SESSION_ENDED_CLOSE_CODES as readonly number[]).includes(code)
+  );
+}
+
 export interface AutoLoginStatus {
   loggedIn: boolean;
   address?: string;
