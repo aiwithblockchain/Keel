@@ -41,6 +41,8 @@ export function ReportSheet({
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<ReportSubmitResponse | null>(null);
   const [includePlaintext, setIncludePlaintext] = useState(false);
+  const [alsoBlock, setAlsoBlock] = useState(false);
+  const [blockFailed, setBlockFailed] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   // The sheet owns the whole screen while it is up; Escape closes it and
@@ -65,6 +67,12 @@ export function ReportSheet({
           ? { includePlaintext: true }
           : {}),
       });
+      // The report already landed; a failed block never hides the receipt.
+      if (alsoBlock && typeof core.blockAdd === "function") {
+        await core.blockAdd({ address }).catch(() => {
+          setBlockFailed(true);
+        });
+      }
       setReceipt(response);
     } catch (failure) {
       const code = (failure as CommandError | null)?.code ?? "INTERNAL";
@@ -108,6 +116,11 @@ export function ReportSheet({
               {t.report.receiptTime(formatReportTime(receipt.receivedAt, locale))}
             </p>
             <p className="hint">{t.report.receiptNote}</p>
+            {blockFailed ? (
+              <p className="hint report-block-failed" role="status">
+                {t.report.blockFailedNote}
+              </p>
+            ) : null}
             <button className="secondary" type="button" onClick={onClose}>
               {t.report.close}
             </button>
@@ -142,6 +155,18 @@ export function ReportSheet({
                 </button>
               ))}
             </div>
+
+            {typeof core.blockAdd === "function" ? (
+              <label className="report-evidence">
+                <input
+                  type="checkbox"
+                  checked={alsoBlock}
+                  disabled={submitting}
+                  onChange={(event) => setAlsoBlock(event.target.checked)}
+                />
+                <span>{t.report.alsoBlock}</span>
+              </label>
+            ) : null}
 
             {submitting ? (
               <p className="hint" role="status">

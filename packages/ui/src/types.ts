@@ -106,6 +106,13 @@ export interface VaultCoreClient extends CoreClient {
   networkProbe?(): Promise<NetworkProbeResponse>;
 
   /**
+   * Opens an https/http/mailto URL in the system browser or mail client; any
+   * other scheme is rejected by the shell. Optional until a shell forwards the
+   * command — the caller falls back to a copyable plain-text link.
+   */
+  openExternal?(url: string): Promise<void>;
+
+  /**
    * Messaging session and conversation reads (CH-00). The core owns the
    * challenge-signing login flow; the UI never sees tokens or signatures.
    */

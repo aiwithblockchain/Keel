@@ -7,7 +7,7 @@ import type {
   VaultStatus,
 } from "@keel/contracts";
 
-import type { Strings } from "./i18n.ts";
+import type { DocContent, Strings } from "./i18n.ts";
 import { AccountPage } from "./AccountPage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -20,7 +20,8 @@ import {
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
-import { SETTINGS_SECTIONS } from "./settingsSections.ts";
+import { copyAddressText } from "./settingsAddress.ts";
+import { SETTINGS_SECTIONS, type SettingsDocument } from "./settingsSections.ts";
 import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
@@ -46,6 +47,7 @@ export function SettingsScreen({
   onBackAtRoot,
   onAccountDeleted,
   onLocked,
+  appVersion = "0.0.0",
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -61,6 +63,8 @@ export function SettingsScreen({
   onAccountDeleted: () => void;
   /** Lock now succeeded; show the lock screen even if no event arrives. */
   onLocked?: () => void;
+  /** Shown as the About › Version value; supplied by the host, never typed. */
+  appVersion?: string;
 }) {
   const [page, setPage] = useState<SettingsPage>("root");
   const [current, setCurrent] = useState<VaultStatus | null>(status);
@@ -74,6 +78,19 @@ export function SettingsScreen({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [duressPassword, setDuressPassword] = useState("");
   const [duressConfirm, setDuressConfirm] = useState("");
+  const [doc, setDoc] = useState<SettingsDocument | null>(null);
+  const [link, setLink] = useState<{ href: string; label: string } | null>(null);
+  const [linkCopy, setLinkCopy] = useState<"" | "copied" | "failed">("");
+  const docRef = useRef<SettingsDocument | null>(null);
+  const linkRef = useRef<{ href: string; label: string } | null>(null);
+
+  useEffect(() => {
+    docRef.current = doc;
+  }, [doc]);
+
+  useEffect(() => {
+    linkRef.current = link;
+  }, [link]);
 
   const platform = usePlatform();
   const pageRef = useRef<SettingsPage>(page);
@@ -169,6 +186,14 @@ export function SettingsScreen({
           }
           // With the logout confirmation open, back closes the dialog instead
           // of leaving the page (same rule as the requests confirmation).
+          if (docRef.current) {
+            setDoc(null);
+            return true;
+          }
+          if (linkRef.current) {
+            setLink(null);
+            return true;
+          }
           if (confirmingLogoutRef.current) {
             setConfirmingLogout(false);
             setLogoutError("");
@@ -492,6 +517,40 @@ export function SettingsScreen({
     }
   }, [core, logoutBusy, onLocked, t]);
 
+  function docContent(key: SettingsDocument): DocContent {
+    switch (key) {
+      case "terms":
+        return t.onboarding.docs.terms;
+      case "privacy":
+        return t.onboarding.docs.privacy;
+      case "communityGuidelines":
+        return t.onboarding.docs.community;
+      case "licenses":
+      case "productBoundary":
+      case "howReportingWorks":
+        return t.settings.docs[key];
+    }
+  }
+
+  // The shell opens https/http/mailto; anything else (or a missing command)
+  // falls back to a sheet whose link text can be copied.
+  function openLink(href: string, label: string): void {
+    const open = core.openExternal;
+    if (typeof open === "function") {
+      void open.call(core, href).catch(() => {
+        setLinkCopy("");
+        setLink({ href, label });
+      });
+      return;
+    }
+    setLinkCopy("");
+    setLink({ href, label });
+  }
+
+  async function copyLink(href: string): Promise<void> {
+    setLinkCopy(await copyAddressText(href));
+  }
+
   function title(): string {
     switch (page) {
       case "root":
@@ -630,6 +689,40 @@ export function SettingsScreen({
                       >
                         <span>{entry.label(t)}</span>
                       </button>
+                    );
+                  }
+                  if (entry.kind === "document") {
+                    return (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        key={entry.id}
+                        onClick={() => setDoc(entry.doc)}
+                      >
+                        <span>{entry.label(t)}</span>
+                        <span className="settings-value">›</span>
+                      </button>
+                    );
+                  }
+                  if (entry.kind === "external") {
+                    return (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        key={entry.id}
+                        onClick={() => openLink(entry.href, entry.label(t))}
+                      >
+                        <span>{entry.label(t)}</span>
+                        <span className="settings-value">›</span>
+                      </button>
+                    );
+                  }
+                  if (entry.kind === "version") {
+                    return (
+                      <div className="settings-row" key={entry.id}>
+                        <span>{entry.label(t)}</span>
+                        <span className="settings-value">{appVersion}</span>
+                      </div>
                     );
                   }
                   // Pending rows stay visible and disabled — never a dead
@@ -1098,6 +1191,58 @@ export function SettingsScreen({
                 {t.settings.cancel}
               </button>
             </div>
+          </div>
+        </div>
+      ) : null}
+      {doc ? (
+        <div className="sheet-wrap show" role="dialog" aria-modal="true">
+          <div className="sheet doc">
+            <div className="sheet-head">
+              <h2>{docContent(doc).title}</h2>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setDoc(null)}
+              >
+                {t.close}
+              </button>
+            </div>
+            <p>{docContent(doc).body}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {link ? (
+        <div className="sheet-wrap show" role="dialog" aria-modal="true">
+          <div className="sheet">
+            <div className="sheet-head">
+              <h2>{link.label}</h2>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setLink(null)}
+              >
+                {t.close}
+              </button>
+            </div>
+            <p className="hint">{t.settings.linkUnavailable}</p>
+            <p className="mono settings-url">{link.href}</p>
+            <div className="dialog-actions">
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => void copyLink(link.href)}
+              >
+                {linkCopy === "copied"
+                  ? t.settings.address.copied
+                  : t.settings.address.copy}
+              </button>
+            </div>
+            {linkCopy === "failed" ? (
+              <p className="lock-error" role="alert">
+                {t.settings.address.copyFailed}
+              </p>
+            ) : null}
           </div>
         </div>
       ) : null}

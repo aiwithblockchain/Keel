@@ -176,3 +176,118 @@ test("the dev client fakes a report but stays locked until unlock", async () => 
   assert.match(dev, /dev-report-\$\{devNextId\+\+\}/);
   assert.match(dev, /__keelTestFailReport/);
 });
+
+test("the conversation header menu blocks and unblocks the peer", () => {
+  // The menu action is driven by the server's block list, not a local guess.
+  // The source chains `core` and `.blockList()` across lines, so allow space.
+  assert.match(chat, /core\s*\.blockList\(\)/);
+  assert.match(chat, /core\.blockAdd\(\{ address \}\)/);
+  assert.match(chat, /core\.blockRemove\(\{ address \}\)/);
+  assert.match(chat, /t\.blocked\.block\b/);
+  assert.match(chat, /t\.blocked\.unblock\b/);
+  assert.match(chat, /t\.blocked\.unblocked/);
+  // The block toast now lives on the list (the chat closes at once).
+  assert.match(source("../src/AppTabs.tsx"), /t\.blocked\.blockedToast/);
+  // Both locales carry every new label.
+  for (const locale of ["en", "zh-Hans"] as const) {
+    assert.ok(STRINGS[locale].blocked.block.length > 0);
+    assert.ok(STRINGS[locale].blocked.blocking.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockFailed.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockConfirmTitle.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockConfirmHide.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockConfirmPush.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockConfirmSend.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockConfirmUndo.length > 0);
+    assert.ok(STRINGS[locale].blocked.blockedToast.length > 0);
+    assert.ok(STRINGS[locale].report.alsoBlock.length > 0);
+    assert.ok(STRINGS[locale].report.blockFailedNote.length > 0);
+  }
+});
+
+test("the Block action needs blockAdd and confirms before blocking", () => {
+  // Without a blockAdd implementation the entry never renders.
+  assert.match(chat, /typeof core\.blockAdd === "function" \? \(/);
+  // The menu entry opens the confirm dialog, not blockAdd directly.
+  assert.match(chat, /onClick=\{openBlockConfirm\}/);
+  assert.match(chat, /t\.blocked\.blockConfirmTitle/);
+  // blockAdd has exactly one call site, and blockPeer has exactly one trigger:
+  // the confirm dialog's button. No other path can reach the block.
+  assert.equal(chat.match(/core\.blockAdd\(/g)?.length, 1);
+  assert.equal(chat.match(/void blockPeer\(\)/g)?.length, 1);
+  const start = chat.indexOf("{blockConfirm ? (");
+  assert.ok(start > 0, "the confirm dialog exists");
+  const dialog = chat.slice(start, chat.indexOf("{reportTarget ? (", start));
+  assert.match(dialog, /onClick=\{\(\) => void blockPeer\(\)\}/);
+});
+
+test("the block confirmation keeps the four consequences", () => {
+  const start = chat.indexOf("{blockConfirm ? (");
+  assert.ok(start > 0, "the confirm dialog exists");
+  const dialog = chat.slice(start, chat.indexOf("{reportTarget ? (", start));
+  assert.match(dialog, /t\.blocked\.blockConfirmHide/);
+  assert.match(dialog, /t\.blocked\.blockConfirmPush/);
+  assert.match(dialog, /t\.blocked\.blockConfirmSend/);
+  assert.match(dialog, /t\.blocked\.blockConfirmUndo/);
+  assert.match(dialog, /onClick=\{\(\) => void blockPeer\(\)\}/);
+  assert.match(dialog, /onClick=\{closeBlockConfirm\}/);
+  // Enter on the initially focused button cancels instead of blocking.
+  assert.match(dialog, /ref=\{blockCancelRef\}/);
+  assert.match(chat, /blockCancelRef\.current\?\.focus\(\)/);
+  // A failed block stays inside the dialog and uses its own copy.
+  assert.match(chat, /setBlockError\(t\.blocked\.blockFailed\)/);
+});
+
+test("Unblock renders only when the server reports this peer blocked", () => {
+  assert.match(
+    chat,
+    /\{peerBlocked === true \? \(\s*typeof core\.blockRemove === "function" \? \(/,
+  );
+});
+
+test("blocking returns at once; the list drops the row and shows the toast", () => {
+  // The call and the return are adjacent: no delayed navigation.
+  assert.match(
+    chat,
+    /onPeerBlockedRef\.current\?\.\(address\);\s*\n\s*onBackRef\.current\(\);/,
+  );
+  assert.ok(!chat.includes("BLOCK_BACK_MS"));
+  // One reread on mount, one on every header-menu open.
+  assert.equal(chat.match(/void refreshBlockState\(\);/g)?.length, 2);
+  const tabs = source("../src/AppTabs.tsx");
+  assert.match(tabs, /setListToast\(t\.blocked\.blockedToast\)/);
+  assert.match(tabs, /onPeerBlocked=\{\(peer\) => \{/);
+  const chatsList = source("../src/ChatsScreen.tsx");
+  // The row drops before the refresh: the list filters the blocked address.
+  assert.match(chatsList, /blockedAddress/);
+  assert.match(
+    chatsList,
+    /rows\.filter\(\(row\) => row\.address\.toLowerCase\(\) !== target\)/,
+  );
+  // The list-level toast mirrors BlockedAccounts.
+  assert.match(chatsList, /className="ob-toast"/);
+});
+
+test("a failed optional block keeps the report receipt and says so", () => {
+  assert.match(sheet, /setBlockFailed\(true\)/);
+  assert.match(sheet, /t\.report\.blockFailedNote/);
+  // The receipt is still shown after the block failure.
+  assert.ok(
+    sheet.indexOf("setBlockFailed(true)") < sheet.indexOf("setReceipt(response)"),
+  );
+  assert.match(sheet, /role="status"/);
+});
+
+test("the report sheet offers to block only after the report is accepted", () => {
+  assert.match(sheet, /t\.report\.alsoBlock/);
+  const report = sheet.indexOf("core.reportSubmit(");
+  const block = sheet.indexOf("core.blockAdd(");
+  assert.ok(report >= 0, "the sheet submits the report");
+  assert.ok(block > report, "blocking follows the accepted report");
+});
+
+test("the chats list filters blocked peers as an idempotent guard", () => {
+  const chatsList = source("../src/ChatsScreen.tsx");
+  assert.match(chatsList, /core\.blockList\(\)/);
+  assert.match(chatsList, /new Set\(/);
+  assert.match(chatsList, /row\.address\.toLowerCase\(\)/);
+});

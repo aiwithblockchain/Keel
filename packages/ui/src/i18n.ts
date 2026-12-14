@@ -312,6 +312,15 @@ export interface Strings {
     loading: string;
     emptyTitle: string;
     emptyBody: string;
+    block: string;
+    blocking: string;
+    blockFailed: string;
+    blockConfirmTitle: string;
+    blockConfirmHide: string;
+    blockConfirmPush: string;
+    blockConfirmSend: string;
+    blockConfirmUndo: string;
+    blockedToast: string;
     unblock: string;
     unblocking: string;
     note: string;
@@ -327,6 +336,7 @@ export interface Strings {
   report: {
     title: string;
     close: string;
+    alsoBlock: string;
     cancel: string;
     lede: string;
     evidenceLabel: string;
@@ -339,6 +349,7 @@ export interface Strings {
     receiptId: (id: string) => string;
     receiptTime: (time: string) => string;
     receiptNote: string;
+    blockFailedNote: string;
     errorNetwork: string;
     errorInvalid: string;
     errorGeneric: string;
@@ -412,6 +423,12 @@ export interface Strings {
       licenses: string;
       productBoundary: string;
     };
+    docs: {
+      licenses: DocContent;
+      productBoundary: DocContent;
+      howReportingWorks: DocContent;
+    };
+    linkUnavailable: string;
     account: {
       you: string;
       free: string;
@@ -833,6 +850,15 @@ const en: Strings = {
     loading: "Loading blocked accounts…",
     emptyTitle: "No blocked accounts",
     emptyBody: "Blocked addresses appear here.",
+    block: "Block",
+    blocking: "Blocking…",
+    blockFailed: "Couldn’t block. Try again.",
+    blockConfirmTitle: "Block this person?",
+    blockConfirmHide: "The chat is hidden from your list.",
+    blockConfirmPush: "You won’t get notifications from them.",
+    blockConfirmSend: "They can’t send you messages.",
+    blockConfirmUndo: "You can unblock later in Settings.",
+    blockedToast: "Blocked. They can’t message you.",
     unblock: "Unblock",
     unblocking: "Unblocking…",
     note: "After unblocking, a new request is possible after 24 hours.",
@@ -848,6 +874,7 @@ const en: Strings = {
   report: {
     title: "Report",
     close: "Close",
+    alsoBlock: "Also block this person",
     cancel: "Cancel",
     lede:
       "Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.",
@@ -863,6 +890,7 @@ const en: Strings = {
     receiptId: (id) => `Report ${id}`,
     receiptTime: (time) => `Received ${time}`,
     receiptNote: "We won’t promise an outcome, but every report is reviewed.",
+    blockFailedNote: "The report was submitted, but blocking failed. You can try again from the chat menu.",
     errorNetwork: "Network error. The report wasn’t sent.",
     errorInvalid: "That report couldn’t be sent as requested.",
     errorGeneric: "The report didn’t go through.",
@@ -940,6 +968,21 @@ const en: Strings = {
       licenses: "Licenses",
       productBoundary: "Product boundary",
     },
+    docs: {
+      licenses: {
+        title: "Licenses",
+        body: "Placeholder for review. Keel ships open-source components; their licenses and notices will be listed here. Final text is pending legal review and the build's dependency inventory.",
+      },
+      productBoundary: {
+        title: "Product boundary",
+        body: "Placeholder for review. Keel is an identity wallet and private messenger. It does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction, and it is not a bank or a custodian.",
+      },
+      howReportingWorks: {
+        title: "How reporting works",
+        body: "Placeholder for review. Messages are end-to-end encrypted, so the relay cannot read them. A report names the sender's address, not the message content; you may attach plaintext voluntarily, and only that text becomes readable. Reported addresses can be blocked: a block hides your conversation with that address and the relay applies bans where warranted. After unblocking, a 24-hour cooldown runs before the address can contact you again.",
+      },
+    },
+    linkUnavailable: "This link can't open in the app. Copy it instead.",
     account: {
       you: "You",
       free: "Free",
@@ -1359,6 +1402,15 @@ const zhHans: Strings = {
     loading: "正在加载黑名单…",
     emptyTitle: "没有已拉黑的账号",
     emptyBody: "拉黑的地址会出现在这里。",
+    block: "拉黑",
+    blocking: "正在拉黑…",
+    blockFailed: "拉黑失败，请重试。",
+    blockConfirmTitle: "拉黑此人？",
+    blockConfirmHide: "会话将从你的列表中隐藏。",
+    blockConfirmPush: "不再接收对方的消息通知。",
+    blockConfirmSend: "对方无法再给你发消息。",
+    blockConfirmUndo: "之后可以在设置中解除拉黑。",
+    blockedToast: "已拉黑。对方无法再联系你。",
     unblock: "解除拉黑",
     unblocking: "正在解除…",
     note: "解除后 24 小时内对方才能重新发送请求。",
@@ -1373,6 +1425,7 @@ const zhHans: Strings = {
   report: {
     title: "举报",
     close: "关闭",
+    alsoBlock: "同时拉黑此人",
     cancel: "取消",
     lede:
       "Keel 读不到你的消息。举报作用于这个地址；附上消息只是为处理团队提供证据。",
@@ -1388,6 +1441,7 @@ const zhHans: Strings = {
     receiptId: (id) => `举报编号 ${id}`,
     receiptTime: (time) => `受理时间 ${time}`,
     receiptNote: "不承诺处理结果，但每条举报都会有人查看。",
+    blockFailedNote: "举报已提交，但拉黑失败，可在会话菜单重试。",
     errorNetwork: "网络错误，举报未发出。",
     errorInvalid: "该举报无法按所选方式提交。",
     errorGeneric: "举报提交失败。",
@@ -1464,6 +1518,21 @@ const zhHans: Strings = {
       licenses: "开源许可",
       productBoundary: "产品边界",
     },
+    docs: {
+      licenses: {
+        title: "开源许可",
+        body: "占位文本，待法务审阅。Keel 使用开源组件，其许可证与声明将在此列出。最终文本待法务审阅与构建依赖清单确定。",
+      },
+      productBoundary: {
+        title: "产品边界",
+        body: "占位文本，待法务审阅。Keel 是身份钱包与私密通讯工具，不提供支付、转账、代付矿工费、代币发行或任何链上交易，也不是银行或托管机构。",
+      },
+      howReportingWorks: {
+        title: "举报如何运作",
+        body: "占位文本，待法务审阅。消息端到端加密，中继无法读取。举报提交的是对方地址而非消息内容；你可以自愿附带明文，只有附带的明文会被读取。被举报的地址可被拉黑：拉黑后与对方的会话隐藏，中继会视情况封禁。解除拉黑后需等待 24 小时冷却，对方才能再次联系你。",
+      },
+    },
+    linkUnavailable: "无法在应用内打开此链接，请复制后使用。",
     account: {
       you: "你",
       free: "Free",

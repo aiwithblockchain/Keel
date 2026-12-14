@@ -100,6 +100,7 @@ export function AppTabs({
   syncTick,
   onAccountDeleted,
   onLocked,
+  appVersion,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -109,6 +110,8 @@ export function AppTabs({
   syncTick?: number;
   onAccountDeleted: () => void;
   onLocked: () => void;
+  /** Host-supplied version shown in Settings › About. */
+  appVersion?: string;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -117,6 +120,13 @@ export function AppTabs({
   // Bumped when an open chat cleared its unread count, so the (hidden) Chats
   // list and the tab badge reread the authoritative counts.
   const [readTick, setReadTick] = useState(0);
+  // The list shows a block outcome after the chat that caused it closed.
+  const [listToast, setListToast] = useState("");
+  // One-shot: the list drops the row a chat just blocked, before its refresh.
+  const [blockedPeer, setBlockedPeer] = useState<{
+    address: string;
+    nonce: number;
+  } | null>(null);
   const { address } = useSessionView();
   const [exitHint, setExitHint] = useState(false);
   // Remount keys reset roots the design says reset (New after a send,
@@ -143,6 +153,14 @@ export function AppTabs({
     }
     previousTabs.current = tabs;
   }, [tabs]);
+
+  useEffect(() => {
+    if (!listToast) {
+      return;
+    }
+    const timer = setTimeout(() => setListToast(""), 4500);
+    return () => clearTimeout(timer);
+  }, [listToast]);
 
   // Each inactive tab gets its own adapter that drops back subscriptions, so
   // hidden pages never consume a press meant for the active tab.
@@ -332,6 +350,14 @@ export function AppTabs({
         focus={page.focus}
         syncTick={syncTick}
         onRead={() => setReadTick((tick) => tick + 1)}
+        onPeerBlocked={(peer) => {
+          setBlockedPeer((current) => ({
+            address: peer,
+            nonce: (current?.nonce ?? 0) + 1,
+          }));
+          setReadTick((tick) => tick + 1);
+          setListToast(t.blocked.blockedToast);
+        }}
         onBack={() => pop(tab)}
       />
     );
@@ -356,6 +382,8 @@ export function AppTabs({
               onNewChat={() => openTab("new")}
               onCountsChange={setChatsUnread}
               readTick={readTick}
+              toast={listToast}
+              blockedAddress={blockedPeer}
             />
           ) : null}
           {tab === "new" ? (
@@ -384,6 +412,7 @@ export function AppTabs({
               onBackAtRoot={() => promptExitFor("settings")}
               onAccountDeleted={onAccountDeleted}
               onLocked={onLocked}
+              appVersion={appVersion}
             />
           ) : null}
         </div>

@@ -747,6 +747,11 @@ html.keel-keyboard-open .content.new-chat {
   gap: 8px;
 }
 
+/* The report landed; only the optional block failed. Advisory, not an error. */
+.report-block-failed {
+  color: var(--brass);
+}
+
 /* A long press opens the Copy/Report menu; the OS callout must not compete. */
 .msg.them .body {
   -webkit-touch-callout: none;
@@ -852,6 +857,12 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--muted);
   font-size: 13px;
   text-align: right;
+}
+
+/* Copy fallback for a link the shell cannot open: wrap, never overflow. */
+.settings-url {
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 /* Settings root (§6.1/§6.2): account card, group headings, pending rows. */
@@ -969,6 +980,14 @@ html.keel-keyboard-open .content.new-chat {
 .settings-actions {
   display: flex;
   gap: 10px;
+}
+
+.block-confirm-points {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .settings-back {

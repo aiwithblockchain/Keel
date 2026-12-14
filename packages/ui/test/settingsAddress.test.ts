@@ -36,8 +36,12 @@ test("the account page renders and copies the display form", () => {
     new URL("../src/SettingsScreen.tsx", import.meta.url),
     "utf8",
   );
-  assert.ok(!settings.includes("copyAddressText"));
-  assert.ok(!settings.includes("displayAddress"));
+  // §6.1 keeps the account page as the only place that shows or copies the
+  // address. The settings root may still use copyAddressText for link
+  // fallbacks, so the guard is on the address UI, not the helper.
+  assert.ok(!settings.includes("settings-address"));
+  assert.ok(!settings.includes("t.account.addressTitle"));
+  assert.ok(!settings.includes("displayAddress("));
 });
 
 test("copy uses the async clipboard and reports success", async () => {

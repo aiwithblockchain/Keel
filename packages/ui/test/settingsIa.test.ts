@@ -63,9 +63,14 @@ test("the root renders the account card and never the address block", () => {
   assert.match(settings, /t\.settings\.account\.you/);
   assert.match(settings, /tier-badge free/);
   assert.match(settings, /setPage\("account"\)/);
-  // Root must not show address, Copy/QR, export or delete (§6.1).
+  // Root must not show address, Copy/QR, export or delete (§6.1). The copy
+  // helper itself is present for the external-link fallback; the address block
+  // markers stay out of the root, and the account page keeps them.
   assert.ok(!settings.includes("settings-address"));
-  assert.ok(!settings.includes("copyAddressText"));
+  assert.ok(!settings.includes("t.account.addressTitle"));
+  assert.ok(!settings.includes("displayAddress("));
+  assert.match(account, /settings-address/);
+  assert.match(account, /t\.account\.addressTitle/);
   assert.ok(!settings.includes("deleteEntry"));
   assert.ok(!settings.includes("accountDelete"));
   assert.ok(!settings.includes("QRCode"));

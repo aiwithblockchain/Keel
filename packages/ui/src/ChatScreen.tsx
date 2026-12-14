@@ -141,6 +141,7 @@ export function ChatScreen({
   focus,
   onBack,
   onRead,
+  onPeerBlocked,
   syncTick,
 }: {
   core: VaultCoreClient;
@@ -154,6 +155,8 @@ export function ChatScreen({
   onBack: () => void;
   /** Fired once per mount after `conversation_mark_read` succeeded. */
   onRead?: () => void;
+  /** Fired after the peer was blocked, so the list drops the row at once. */
+  onPeerBlocked?: (address: string) => void;
   /** Advances when `sync_pull` found increments; refetch the open thread. */
   syncTick?: number;
 }) {
@@ -225,10 +228,21 @@ export function ChatScreen({
   const [membersOnly, setMembersOnly] = useState(false);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  const [peerBlocked, setPeerBlocked] = useState<boolean | null>(null);
+  const [blockConfirm, setBlockConfirm] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [blockError, setBlockError] = useState("");
+  const [blockToast, setBlockToast] = useState("");
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
+  const blockConfirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const blockCancelRef = useRef<HTMLButtonElement | null>(null);
+  // The confirm dialog reads this through a ref for the system back key.
+  const blockConfirmRef = useRef(false);
+  const onPeerBlockedRef = useRef(onPeerBlocked);
+  onPeerBlockedRef.current = onPeerBlocked;
   const messageReturnRef = useRef<HTMLElement | null>(null);
   const headerButtonRef = useRef<HTMLButtonElement | null>(null);
   const reportReturnRef = useRef<HTMLElement | null>(null);
@@ -298,9 +312,10 @@ export function ChatScreen({
     );
   }, []);
 
-  // Escape, initial focus and Tab trapping for both chat menus.
+  // Escape, initial focus and Tab trapping for the chat dialogs.
   useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
   useDialogFocus(headerMenu, headerDialogRef, closeHeaderMenu);
+  useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -317,6 +332,18 @@ export function ChatScreen({
   useEffect(() => {
     headerMenuRef.current = headerMenu;
   }, [headerMenu]);
+
+  useEffect(() => {
+    blockConfirmRef.current = blockConfirm;
+  }, [blockConfirm]);
+
+  // Enter on the initially focused button must cancel, not block; the shared
+  // focus hook lands on the first focusable, so move to Cancel afterwards.
+  useEffect(() => {
+    if (blockConfirm) {
+      blockCancelRef.current?.focus();
+    }
+  }, [blockConfirm]);
 
   useEffect(() => {
     reportTargetRef.current = reportTarget;
@@ -732,6 +759,103 @@ export function ChatScreen({
     messageReturnRef.current?.focus();
   }
 
+  // Whether this peer is already blocked decides which menu action shows. A
+  // missing blockList leaves it unknown; Block stays available (idempotent).
+  // The header menu re-reads this on every open, so a report that also blocked
+  // the peer cannot leave the menu showing a stale action.
+  const refreshBlockState = useCallback((): Promise<void> => {
+    if (typeof core.blockList !== "function") {
+      return Promise.resolve();
+    }
+    return core
+      .blockList()
+      .then((list) => {
+        if (!mounted.current) {
+          return;
+        }
+        const target = address.toLowerCase();
+        setPeerBlocked(
+          list.blocks.some((row) => row.address.toLowerCase() === target),
+        );
+      })
+      .catch(() => undefined);
+  }, [core, address]);
+
+  useEffect(() => {
+    void refreshBlockState();
+  }, [refreshBlockState]);
+
+  useEffect(() => {
+    if (!blockToast) {
+      return;
+    }
+    const timer = setTimeout(() => setBlockToast(""), 4500);
+    return () => clearTimeout(timer);
+  }, [blockToast]);
+
+  function openBlockConfirm() {
+    setHeaderMenu(false);
+    setBlockError("");
+    setBlockConfirm(true);
+  }
+
+  function closeBlockConfirm() {
+    setBlockConfirm(false);
+    setBlockError("");
+    headerButtonRef.current?.focus();
+  }
+
+  async function blockPeer(): Promise<void> {
+    if (blockBusy || typeof core.blockAdd !== "function") {
+      return;
+    }
+    setBlockBusy(true);
+    setBlockError("");
+    try {
+      await core.blockAdd({ address });
+      setPeerBlocked(true);
+      setBlockConfirm(false);
+      // The row leaves the list now, not after the next sync: the list drops
+      // it optimistically, refreshes, and this chat returns at once.
+      onPeerBlockedRef.current?.(address);
+      onBackRef.current();
+    } catch {
+      setBlockError(t.blocked.blockFailed);
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
+  async function unblockPeer(): Promise<void> {
+    if (blockBusy || typeof core.blockRemove !== "function") {
+      return;
+    }
+    setBlockBusy(true);
+    setBlockError("");
+    try {
+      const response = await core.blockRemove({ address });
+      setPeerBlocked(false);
+      // The server owns the cooldown; fall back to the 24-hour copy when it
+      // does not report one.
+      const until = response.cooldownUntil;
+      const now = Date.now();
+      if (typeof until === "number" && Number.isFinite(until) && until > now) {
+        setBlockToast(
+          t.blocked.unblockedHours(
+            Math.max(1, Math.ceil((until - now) / 3_600_000)),
+          ),
+        );
+      } else {
+        setBlockToast(t.blocked.unblocked);
+      }
+      closeHeaderMenu();
+    } catch {
+      setBlockError(t.blocked.actionFailed);
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
   function closeHeaderMenu() {
     setHeaderMenu(false);
     headerButtonRef.current?.focus();
@@ -923,6 +1047,10 @@ export function ChatScreen({
         // Overlays close first; the chat only leaves after them.
         if (reportTargetRef.current) {
           closeReport();
+          return true;
+        }
+        if (blockConfirmRef.current) {
+          closeBlockConfirm();
           return true;
         }
         if (messageMenuRef.current) {
@@ -1533,7 +1661,11 @@ export function ChatScreen({
             aria-label={t.report.headerMenuTitle}
             aria-haspopup="dialog"
             aria-expanded={headerMenu}
-            onClick={() => setHeaderMenu(true)}
+            onClick={() => {
+              // The report sheet can also block; reread before showing an action.
+              void refreshBlockState();
+              setHeaderMenu(true);
+            }}
           >
             ⋯
           </button>
@@ -2325,10 +2457,81 @@ export function ChatScreen({
               >
                 {t.report.report}
               </button>
+              {peerBlocked === true ? (
+                typeof core.blockRemove === "function" ? (
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={blockBusy}
+                    onClick={() => void unblockPeer()}
+                  >
+                    {blockBusy ? t.blocked.unblocking : t.blocked.unblock}
+                  </button>
+                ) : null
+              ) : typeof core.blockAdd === "function" ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={blockBusy}
+                  onClick={openBlockConfirm}
+                >
+                  {blockBusy ? t.blocked.blocking : t.blocked.block}
+                </button>
+              ) : null}
               <button
                 className="ghost"
                 type="button"
                 onClick={closeHeaderMenu}
+              >
+                {t.report.cancel}
+              </button>
+            </div>
+            {blockError ? (
+              <p className="lock-error" role="alert">
+                {blockError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {blockConfirm ? (
+        <div
+          ref={blockConfirmDialogRef}
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.blocked.blockConfirmTitle}
+        >
+          <div className="sheet">
+            <div className="sheet-head">
+              <h2>{t.blocked.blockConfirmTitle}</h2>
+            </div>
+            <ul className="hint block-confirm-points">
+              <li>{t.blocked.blockConfirmHide}</li>
+              <li>{t.blocked.blockConfirmPush}</li>
+              <li>{t.blocked.blockConfirmSend}</li>
+              <li>{t.blocked.blockConfirmUndo}</li>
+            </ul>
+            {blockError ? (
+              <p className="lock-error" role="alert">
+                {blockError}
+              </p>
+            ) : null}
+            <div className="settings-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={blockBusy}
+                onClick={() => void blockPeer()}
+              >
+                {blockBusy ? t.blocked.blocking : t.blocked.block}
+              </button>
+              <button
+                ref={blockCancelRef}
+                className="ghost"
+                type="button"
+                disabled={blockBusy}
+                onClick={closeBlockConfirm}
               >
                 {t.report.cancel}
               </button>
@@ -2346,6 +2549,11 @@ export function ChatScreen({
           allowEvidence={reportAllowEvidence}
           onClose={closeReport}
         />
+      ) : null}
+      {blockToast ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {blockToast}
+        </div>
       ) : null}
     </div>
   );

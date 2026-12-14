@@ -48,6 +48,8 @@ export function ChatsScreen({
   onCountsChange,
   readTick,
   syncTick,
+  toast,
+  blockedAddress,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -61,6 +63,10 @@ export function ChatsScreen({
   readTick?: number;
   /** Advances when `sync_pull` found increments; refetch through the list. */
   syncTick?: number;
+  /** Block outcome surfaced after the chat closed, like BlockedAccounts. */
+  toast?: string;
+  /** A peer the chat just blocked, dropped here before the refresh lands. */
+  blockedAddress?: { address: string; nonce: number } | null;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -86,6 +92,19 @@ export function ChatsScreen({
       (typeof document === "undefined" || !document.hidden),
     [mounted],
   );
+
+  // A chat that just blocked this peer returns at once; drop the row here so
+  // the list never shows a ghost while the refresh is in flight. The refresh
+  // that rides along with it keeps the server's block list authoritative.
+  useEffect(() => {
+    if (!blockedAddress) {
+      return;
+    }
+    const target = blockedAddress.address.toLowerCase();
+    setConversations((rows) =>
+      rows.filter((row) => row.address.toLowerCase() !== target),
+    );
+  }, [blockedAddress]);
 
   const drain = useRef<Promise<void> | null>(null);
   const rerun = useRef(false);
@@ -171,16 +190,30 @@ export function ChatsScreen({
       if (gateOpen) {
         await syncRelations();
       }
-      const [list, requests] = await Promise.all([
+      const [list, requests, blocks] = await Promise.all([
         core.conversationList(),
         // A request-count failure keeps the previous banner instead of
         // clearing it.
         core.requestList().catch(() => null),
+        // Defense in depth: the kernel already excludes blocked peers, so
+        // this filter is idempotent when it does.
+        typeof core.blockList === "function"
+          ? core.blockList().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
       }
-      setConversations(list.conversations);
+      const blocked = new Set(
+        (blocks?.blocks ?? []).map((row) => row.address.toLowerCase()),
+      );
+      const visible =
+        blocked.size > 0
+          ? list.conversations.filter(
+              (row) => !blocked.has(row.address.toLowerCase()),
+            )
+          : list.conversations;
+      setConversations(visible);
       if (requests) {
         setRequestCount(requests.requests.length);
       }
@@ -188,7 +221,7 @@ export function ChatsScreen({
       // The kernel's conversation_list already excludes inbound unaccepted
       // requests; a list that is empty while requests are pending renders the
       // entry above the empty state (empty-with-requests).
-      setPhase(list.conversations.length > 0 ? "ready" : "empty");
+      setPhase(visible.length > 0 ? "ready" : "empty");
     } catch (failure) {
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
@@ -605,6 +638,11 @@ export function ChatsScreen({
           </div>
         ) : null}
       </div>
+      {toast ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      ) : null}
     </div>
   );
 }

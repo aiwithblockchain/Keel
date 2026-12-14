@@ -643,6 +643,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           onLocked={() =>
             dispatch({ type: "lock-self", reason: "manual", failed: false })
           }
+          appVersion={appVersion}
         />
       )}
       {!locked && vault === "unlocked" && networkPermissionView.dialogOpen ? (
