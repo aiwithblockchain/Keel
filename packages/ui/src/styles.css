@@ -2231,6 +2231,7 @@ html.keel-keyboard-open .composer {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .req-main {
@@ -2249,9 +2250,12 @@ html.keel-keyboard-open .composer {
 .req-addr {
   font-size: 11px;
   color: var(--muted);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  /* A 64-char address is one unbreakable word under nowrap; it becomes a
+     ~424px min-content that pushes the row's action off-screen whenever the
+     flex shrink chain fails (observed in WKWebView). Breaking anywhere keeps
+     the min-content at one glyph, so the action stays reachable. */
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .req-quote {
