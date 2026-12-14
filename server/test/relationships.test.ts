@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { deriveAddress } from "../src/address";
 import { loginSigningBytes } from "../src/auth";
 import { encodeBytes, encodeMap, encodeText, encodeUint } from "../src/cbor";
-import { UNBLOCK_COOLDOWN_MS } from "../src/config";
+import { RELATIONS_RATE_LIMIT, UNBLOCK_COOLDOWN_MS } from "../src/config";
 import type { Env } from "../src/config";
 import { requestInsertStatement } from "../src/relationships";
 
@@ -897,6 +897,21 @@ describe("relations list", () => {
     expect((await get("/v1/relations?limit=", a.accessToken)).status).toBe(400);
     expect((await get("/v1/relations?cursor=junk", a.accessToken)).status).toBe(
       400,
+    );
+  });
+
+  it("allows 120 relation lookups per hour and rejects the 121st", async () => {
+    const a = await login(0x55);
+
+    // 第 61 次（旧目录配额 60/h 已越界）仍必须是 200。
+    for (let i = 0; i < RELATIONS_RATE_LIMIT; i += 1) {
+      expect((await get("/v1/relations", a.accessToken)).status).toBe(200);
+    }
+    const limited = await get("/v1/relations", a.accessToken);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect((await body<{ error: { code: string } }>(limited)).error.code).toBe(
+      "rate_limited",
     );
   });
 

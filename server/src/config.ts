@@ -33,6 +33,9 @@ export const CHALLENGE_RATE_LIMIT = 10;
 /** 目录查询：60 次/小时（IP + 令牌，冻结稿 §3.2）。 */
 export const DIRECTORY_RATE_LIMIT = 60;
 
+/** 关系列表：120 次/小时（IP + 令牌，2A 配额余量，不并入目录配额）。 */
+export const RELATIONS_RATE_LIMIT = 120;
+
 /** 固定 60 秒窗口（消息发送维度，冻结稿 §3.2）。 */
 export const RATE_LIMIT_MINUTE_WINDOW_MS = 60 * 1000;
 

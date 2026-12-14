@@ -14,7 +14,7 @@
 import { parseAddress } from "./address";
 import type { AccessContext } from "./auth";
 import {
-  DIRECTORY_RATE_LIMIT,
+  RELATIONS_RATE_LIMIT,
   RATE_LIMIT_WINDOW_MS,
   UNBLOCK_COOLDOWN_MS,
   requestTtlSeconds,
@@ -347,7 +347,7 @@ export async function handleListRelations(
     env,
     "relations_list",
     `${clientIp(request)}|${auth.tokenHash}`,
-    DIRECTORY_RATE_LIMIT,
+    RELATIONS_RATE_LIMIT,
     RATE_LIMIT_WINDOW_MS,
   );
 
