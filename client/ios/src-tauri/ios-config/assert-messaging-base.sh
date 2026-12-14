@@ -19,7 +19,12 @@
 #    first, and SDK_NAME (falling back to PLATFORM_NAME) containing
 #    "simulator" marks a local simulator artifact that never ships. When both
 #    are absent the gate stays fail-closed and treats the run as a device
-#    archive.
+#    archive. Device archives signed with a development identity
+#    (EXPANDED_CODE_SIGN_IDENTITY, falling back to CODE_SIGN_IDENTITY,
+#    containing "Development"/"Developer") are also local debugging artifacts
+#    and exempt — in the debug configuration only; a "Distribution" identity
+#    or no identity at all keeps the fail-closed rule (Distribution wins if a
+#    value matches both).
 # 3. Release builds must resolve KEEL_MESSAGING_BASE_URL to
 #    KEEL_MESSAGING_PROD_URL.
 # 4. Archives and release builds also compare the generated Info.plist value
@@ -27,7 +32,7 @@
 #    is fine; a staging literal or a missing key fails closed).
 set -u
 
-echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>} SDK_NAME=${SDK_NAME:-<unset>} PLATFORM_NAME=${PLATFORM_NAME:-<unset>}" >&2
+echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>} SDK_NAME=${SDK_NAME:-<unset>} PLATFORM_NAME=${PLATFORM_NAME:-<unset>} EXPANDED_CODE_SIGN_IDENTITY=${EXPANDED_CODE_SIGN_IDENTITY:-<unset>} CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:-<unset>}" >&2
 
 case "${KEEL_MESSAGING_BASE_URL:-}" in
   https://*) ;;
@@ -72,8 +77,25 @@ case "${SDK_NAME:-${PLATFORM_NAME:-}}" in
   *[Ss]imulator*) is_simulator=1 ;;
 esac
 
-if [ -n "$is_archive" ] && [ -z "$release_cfg" ] && [ -z "$is_simulator" ]; then
-  echo "error: 设备归档只允许 release 配置 + 生产地址；staging/debug 只能本机调试、不得归档、不得上传（CONFIGURATION=${CONFIGURATION:-<unset>}, ACTION=${ACTION:-<unset>}, SDK_NAME=${SDK_NAME:-<unset>}, PLATFORM_NAME=${PLATFORM_NAME:-<unset>}; see src-tauri/ios-config）" >&2
+# A device archive with a development signing identity is a local debugging
+# artifact (tauri:ios:debug:device archives internally) — but only in the debug
+# configuration: a staging archive could be re-signed with a distribution
+# certificate later, so it keeps the fail-closed rule even with a development
+# identity. Distribution signing — or no signing identity at all — always keeps
+# the fail-closed rule. Distribution wins if a value matches both.
+sign_id="${EXPANDED_CODE_SIGN_IDENTITY:-${CODE_SIGN_IDENTITY:-}}"
+is_dev_sign=""
+case "${CONFIGURATION:-}" in
+  [Dd]ebug)
+    case "$sign_id" in
+      *[Dd]istribution*) ;;
+      *[Dd]evelopment*|*[Dd]eveloper*) is_dev_sign=1 ;;
+    esac
+    ;;
+esac
+
+if [ -n "$is_archive" ] && [ -z "$release_cfg" ] && [ -z "$is_simulator" ] && [ -z "$is_dev_sign" ]; then
+  echo "error: 设备归档只允许 release 配置 + 生产地址或开发签名；分发签名的 staging/debug 设备归档不得归档、不得上传（CONFIGURATION=${CONFIGURATION:-<unset>}, ACTION=${ACTION:-<unset>}, SDK_NAME=${SDK_NAME:-<unset>}, PLATFORM_NAME=${PLATFORM_NAME:-<unset>}, EXPANDED_CODE_SIGN_IDENTITY=${EXPANDED_CODE_SIGN_IDENTITY:-<unset>}, CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:-<unset>}; see src-tauri/ios-config）" >&2
   exit 1
 fi
 
@@ -83,7 +105,7 @@ if [ -n "$release_cfg" ] && { [ -z "${KEEL_MESSAGING_PROD_URL:-}" ] || [ "${KEEL
 fi
 
 if [ -n "$is_archive" ] || [ -n "$release_cfg" ]; then
-  plist_val=$(plutil -extract KeelMessagingBaseURL raw "${SRCROOT}/keel-ios_iOS/Info.plist" 2>/dev/null) || plist_val=""
+  plist_val=$(plutil -extract KeelMessagingBaseURL raw "${SRCROOT:-}/keel-ios_iOS/Info.plist" 2>/dev/null) || plist_val=""
   case "$plist_val" in
     '$(KEEL_MESSAGING_BASE_URL)'|"${KEEL_MESSAGING_BASE_URL:-<unset>}"|"${KEEL_MESSAGING_PROD_URL:-<unset>}") ;;
     *)
