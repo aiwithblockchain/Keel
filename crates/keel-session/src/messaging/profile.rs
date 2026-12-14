@@ -13,6 +13,7 @@ use keel_contracts::messaging::{
     PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest, ProfileSetResponse,
     AVATAR_POOL_SIZE,
 };
+use keel_core::envelope::ProfileFields;
 
 use super::MessagingService;
 use super::conversations::derived_avatar_id;
@@ -66,7 +67,7 @@ fn is_disallowed_format(c: char) -> bool {
 /// Nickname validation (design §1): trimmed length 1–24 Unicode scalars, at
 /// least one non-whitespace, no Cc/C1, no line or paragraph separators, and no
 /// `Cf` except ZWJ. No NFC normalization; the trimmed UTF-8 is stored verbatim.
-fn validate_nickname(raw: &str) -> Result<String, CommandError> {
+pub(crate) fn validate_nickname(raw: &str) -> Result<String, CommandError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 24 {
         return Err(invalid_input());
@@ -347,6 +348,49 @@ impl MessagingService {
                 })
             })
             .map_err(CommandError::from)
+    }
+
+    /// The sender profile to attach to an outgoing text/media frame (design
+    /// §1): the stored nickname, re-validated and trimmed (dropped on failure
+    /// or when blank), and the stored avatar id when it is still inside the
+    /// pool. `None` when nothing would be attached, so no `n`/`a` keys are
+    /// written. Read at send time, not at enqueue time.
+    pub(crate) fn outgoing_profile_fields(&self) -> Result<Option<ProfileFields>, CommandError> {
+        let row: Option<(Option<String>, Option<i64>)> = self
+            .db
+            .with_connection(|connection| {
+                use rusqlite::OptionalExtension;
+                Ok(connection
+                    .query_row(
+                        "SELECT nickname, avatar_id FROM profile WHERE id = 1",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?)
+            })
+            .map_err(CommandError::from)?;
+        // A missing row or empty fields means no profile is attached.
+        let Some((nickname_raw, avatar_raw)) = row else {
+            return Ok(None);
+        };
+        let nickname = nickname_raw.and_then(|raw| {
+            if raw.trim().is_empty() {
+                None
+            } else {
+                // Re-validate at send time (design §1); a bad stored value is
+                // dropped rather than failing the send.
+                validate_nickname(&raw).ok()
+            }
+        });
+        let avatar_id = read_avatar(avatar_raw);
+        if nickname.is_none() && avatar_id.is_none() {
+            Ok(None)
+        } else {
+            Ok(Some(ProfileFields {
+                nickname,
+                avatar_id,
+            }))
+        }
     }
 
     fn delete_note(&self, peer: &str) -> Result<(), CommandError> {
@@ -916,5 +960,43 @@ mod tests {
             crate::messaging::conversations::derived_avatar_id(&peer),
             "falls back to the kernel-derived id"
         );
+    }
+
+    #[test]
+    fn outgoing_profile_fields_tracks_the_stored_row() {
+        let harness = harness("outgoing-fields");
+        assert!(harness
+            .service
+            .outgoing_profile_fields()
+            .expect("none")
+            .is_none());
+
+        harness
+            .service
+            .profile_set(ProfileSetRequest {
+                nickname: Some(Some("Al".into())),
+                avatar_id: Some(Some(4)),
+            })
+            .expect("set");
+        let fields = harness
+            .service
+            .outgoing_profile_fields()
+            .expect("some")
+            .expect("fields");
+        assert_eq!(fields.nickname.as_deref(), Some("Al"));
+        assert_eq!(fields.avatar_id, Some(4));
+
+        harness
+            .service
+            .profile_set(ProfileSetRequest {
+                nickname: Some(None),
+                avatar_id: Some(None),
+            })
+            .expect("clear");
+        assert!(harness
+            .service
+            .outgoing_profile_fields()
+            .expect("none")
+            .is_none());
     }
 }

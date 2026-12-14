@@ -27,6 +27,7 @@
 - 用户主动发送的 text/media 带 `n`（已设置）与 `a`（已选择）；控制帧不带。
 - 每条都带；昵称以**发送时刻**的 `profile` 值为准，入队不定稿；发送前对读出的 `n/a` 再做一次清洗（P2-10）。
 - 接收端解密后抽取 `n/a`，在入站事务内 upsert `peer_profiles`，**仅当 `excluded.updated_at > peer_profiles.updated_at`** 时更新；`updated_at` 取消息 `sent_at`（P1-2），乱序/重放不覆盖新值。
+- **入站为「快照」语义（2026-12-14 实施口径）**：每条 text/media 的 `n/a` 代表发送时刻的完整资料；缺省、非法昵称、`a ≥ AVATAR_POOL_SIZE` 都按「未设置」处理并清除已存值，头像回退派生。这与 `profile_set` 的「缺省=不改」wire 语义不同：资料清除靠对端后续消息自然传播。将来若需混版兼容旧客户端，须改为「键存在且合法才更新」并为清除引入显式 CBOR null。
 - 不新增事件，沿用 `message-received` 刷新。`sent_at` 由发送端提供、属 best-effort；对端只用它排序 `peer_profiles.updated_at`，不据此做任何安全判定。
 
 **校验（内核权威）：** trim 后 1–24 个 Unicode scalar；拒绝 C0/C1、换行/行分隔、双向控制符；**Cf 仅允许 U+200D（ZWJ）**，另允许变体选择符 U+FE00–FE0F、U+E0100–E01EF，其余 Cf 拒绝（P1-3）；至少一个非空白；不强制 NFC；UTF-8 原样存储。位置：`profile_set`、`message_send` 发送前、入站抽取时；UI 镜像；服务端不校验。

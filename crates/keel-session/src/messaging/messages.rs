@@ -9,6 +9,7 @@ use keel_contracts::messaging::{
     DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageAttachment,
     MessageDirection, MessageKind, MessageListRequest, MessageListResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
+    AVATAR_POOL_SIZE,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -18,6 +19,7 @@ use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage};
 use super::events::MessagingEvent;
 use super::http;
 use super::media_files::valid_object_id;
+use super::profile::validate_nickname;
 use super::rows;
 use super::transport::HttpMethod;
 use super::{MessagingService, internal_error};
@@ -31,6 +33,30 @@ const MAX_CLIENT_ID_BYTES: usize = 128;
 const RECEIPT_LOOKBACK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Quarantined frames are kept this long, then purged when the service opens.
 pub(crate) const QUARANTINE_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Server cap on the ciphertext of the first request to a peer (design §1).
+/// Only the first request (relation not accepted, no local outbound yet) is
+/// capped; accepted conversations stay at 15 KiB.
+const FIRST_REQUEST_CT_LIMIT: usize = 4096;
+/// AEAD authentication tag added on top of the padded plaintext.
+const AEAD_TAG_BYTES: usize = 16;
+/// Envelope padding block (mirrors `keel_core::envelope`'s private constant).
+const PAD_BLOCK: usize = 256;
+
+/// Whether an inner payload fits the 4 KiB first-request ciphertext cap:
+/// `ceil256(2 + inner_len) + 16 <= 4096`. Boundary: 3838 fits, 3839 does not.
+pub(crate) fn first_request_fits(inner_len: usize) -> bool {
+    let padded = (2 + inner_len).div_ceil(PAD_BLOCK) * PAD_BLOCK;
+    padded + AEAD_TAG_BYTES <= FIRST_REQUEST_CT_LIMIT
+}
+
+/// First-request size rejection; the message text reaches the UI verbatim
+/// through `CommandError.message` (design §1).
+fn first_request_too_long() -> CommandError {
+    let mut error = CommandError::new(ErrorCode::InvalidInput);
+    error.message = Some("消息过长，请缩短后重发（首条请求上限 4 KiB）".to_owned());
+    error
+}
 
 /// Why a send failed. Only transport-class failures may shadow a server-side
 /// success, so only they stay eligible for receipt polling.
@@ -301,6 +327,9 @@ impl MessagingService {
                 sent_at: Some(sent_at),
             });
         }
+        // Read the sender profile once at send time (design §1: sent-time value,
+        // not enqueue-time). The same fields go on both text and media inners.
+        let profile = self.outgoing_profile_fields()?;
         let (kind, inner, media_ids) = match request.kind {
             MessageKind::Text => {
                 if text.is_empty() || request.attachments.is_some() {
@@ -308,7 +337,10 @@ impl MessagingService {
                 }
                 (
                     keel_core::envelope::KIND_TEXT,
-                    Zeroizing::new(keel_core::envelope::text_inner(text)),
+                    Zeroizing::new(keel_core::envelope::text_inner_with_profile(
+                        text,
+                        profile.as_ref(),
+                    )),
                     Vec::new(),
                 )
             }
@@ -316,6 +348,10 @@ impl MessagingService {
             // wildcard is required because the enum is `#[non_exhaustive]`; a
             // future kind lands here and is refused rather than sent.
             MessageKind::Media => {
+                // Media is only sendable once the relation is accepted. The
+                // 4 KiB first-request judgment below structurally covers media
+                // (by inner length), but it can never fire for one: accepted
+                // conversations stay at the 15 KiB text budget.
                 if self.relation_of(&peer)? != Relation::Accepted {
                     return Err(invalid());
                 }
@@ -326,12 +362,28 @@ impl MessagingService {
                 let caption = (!text.is_empty()).then_some(text);
                 (
                     keel_core::envelope::KIND_MEDIA,
-                    keel_core::envelope::media_inner(kind_code, caption, &inner_atts),
+                    keel_core::envelope::media_inner_with_profile(
+                        kind_code,
+                        caption,
+                        &inner_atts,
+                        profile.as_ref(),
+                    ),
                     media_ids,
                 )
             }
             _ => return Err(invalid()),
         };
+        // The server caps the first request to a peer (relation not accepted and
+        // no local outbound yet) at 4 KiB ciphertext. Judged after idempotency
+        // dedupe and before enqueue, so an over-long request is never stored.
+        // Deliberate: a second message to a peer that is still not accepted is
+        // NOT size-checked here; the server's rate limiting is the backstop for
+        // that case (the 4 KiB cap only covers the genuine first request).
+        if self.relation_of(&peer)? != Relation::Accepted && !self.has_outbound(&peer)? {
+            if !first_request_fits(inner.len()) {
+                return Err(first_request_too_long());
+            }
+        }
         let now = self.clock.now_ms();
         let id_bytes = keel_core::envelope::random_message_id().map_err(|_| internal_error())?;
         let id = rows::message_id_text(&id_bytes);
@@ -714,9 +766,13 @@ impl MessagingService {
         let id = rows::message_id_text(&envelope.header.id);
         let now = self.clock.now_ms();
 
-        let media = match keel_core::envelope::parse_inner(&opened.inner) {
-            Ok(keel_core::envelope::InnerPayload::Media(media)) => Some(Zeroizing::new(media)),
-            Ok(_) => None,
+        let (payload, profile) = match keel_core::envelope::parse_inner_with_meta(&opened.inner) {
+            // Wrap the decoded plaintext (text body / media caption and content
+            // keys) so it is zeroized on drop like every other decrypted buffer;
+            // `InnerPayload` itself is unchanged and still matches as before.
+            Ok(keel_core::envelope::ParsedInner { payload, profile }) => {
+                (Zeroizing::new(payload), profile)
+            }
             Err(_) => {
                 // A broken inner on a media frame is media metadata gone bad;
                 // on a text frame it is a malformed payload.
@@ -733,6 +789,10 @@ impl MessagingService {
                     reason,
                 );
             }
+        };
+        let media = match &*payload {
+            keel_core::envelope::InnerPayload::Media(media) => Some(media),
+            _ => None,
         };
         // An inner kind this client knows is not a bad frame; invalid media
         // metadata on a media frame is.
@@ -752,6 +812,20 @@ impl MessagingService {
             .map(|media| media_kind_name(media.kind))
             .transpose()
             .map_err(|_| InboundFailure::Terminal(TerminalReason::InvalidMedia))?;
+        // Peer profile carried by this frame. Only text/media frames yield one
+        // (`None` = nothing to update). Invalid fields are dropped individually:
+        // a bad nickname loses just the nickname, an out-of-pool `a` is ignored.
+        let profile_update: Option<(Option<String>, Option<i64>)> = profile.map(|fields| {
+            let nickname = fields
+                .nickname
+                .as_deref()
+                .and_then(|raw| validate_nickname(raw).ok());
+            let avatar = fields
+                .avatar_id
+                .filter(|id| *id < AVATAR_POOL_SIZE)
+                .map(i64::from);
+            (nickname, avatar)
+        });
         // Seal attachment keys before taking the database mutex: command code
         // must never take the vault lock while holding it.
         let mut sealed_avatars = Vec::new();
@@ -843,6 +917,25 @@ impl MessagingService {
                         "INSERT INTO relations (peer, relation, updated_at) \
                          VALUES (?1, 'requested', ?2) ON CONFLICT(peer) DO NOTHING",
                         rusqlite::params![from, i64::try_from(now).unwrap_or(i64::MAX)],
+                    )?;
+                }
+                // Upsert the peer's last-seen profile in the same transaction.
+                // `updated_at` is the message `sent_at`; a strictly newer frame
+                // wins, so out-of-order or replayed frames never clobber a newer
+                // value. An absent field is a real null (the sender has none).
+                if let Some((nickname, avatar_id)) = profile_update {
+                    transaction.execute(
+                        "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4) \
+                         ON CONFLICT(peer) DO UPDATE SET nickname = excluded.nickname, \
+                         avatar_id = excluded.avatar_id, updated_at = excluded.updated_at \
+                         WHERE excluded.updated_at > peer_profiles.updated_at",
+                        rusqlite::params![
+                            from,
+                            nickname,
+                            avatar_id,
+                            i64::try_from(opened.sent_at).unwrap_or(i64::MAX)
+                        ],
                     )?;
                 }
                 // Every consumed frame advances the cursor; a duplicate id
@@ -1289,6 +1382,21 @@ impl MessagingService {
                     rusqlite::params![id, kind.as_str()],
                 )?;
                 Ok(())
+            })
+            .map_err(CommandError::from)
+    }
+
+    /// Whether any outbound message to `peer` already exists. Scopes the 4 KiB
+    /// first-request cap to genuinely first sends.
+    fn has_outbound(&self, peer: &str) -> Result<bool, CommandError> {
+        self.db
+            .with_connection(|connection| {
+                let exists: i64 = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE peer = ?1 AND direction = ?2)",
+                    rusqlite::params![peer, rows::DIRECTION_OUT],
+                    |row| row.get(0),
+                )?;
+                Ok(exists != 0)
             })
             .map_err(CommandError::from)
     }

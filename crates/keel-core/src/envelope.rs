@@ -18,7 +18,7 @@ use ciborium::value::Value;
 use hkdf::Hkdf;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::cbor;
 use crate::keys::KeyPair;
@@ -461,12 +461,62 @@ impl fmt::Debug for InnerPayload {
     }
 }
 
+/// Sender profile fields carried inside an encrypted text/media frame
+/// (design §1: inner keys `n` nickname and `a` avatar pool id). Both are
+/// optional; control frames never carry them. The nickname is zeroized on
+/// drop and never printed by `Debug`.
+#[derive(Clone, PartialEq, Eq, Default, Zeroize, ZeroizeOnDrop)]
+pub struct ProfileFields {
+    pub nickname: Option<String>,
+    pub avatar_id: Option<u32>,
+}
+
+impl fmt::Debug for ProfileFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileFields")
+            .field("nickname", &self.nickname.as_ref().map(|_| "<redacted>"))
+            .field("avatar_id", &self.avatar_id)
+            .finish()
+    }
+}
+
+/// Result of decoding an inner payload together with the optional sender
+/// profile it carried. The payload is unchanged from [`parse_inner`]; the
+/// profile is only populated for text/media frames.
+#[derive(Clone, PartialEq, Eq, Debug, Zeroize)]
+pub struct ParsedInner {
+    pub payload: InnerPayload,
+    pub profile: Option<ProfileFields>,
+}
+
 /// Canonical inner payload for a text message: `{b:"...", t:1}`.
 pub fn text_inner(text: &str) -> Vec<u8> {
-    cbor::canonical_map(vec![
+    text_inner_with_profile(text, None)
+}
+
+/// Text inner carrying the sender profile: `{b, t:1, n?, a?}`. Empty fields
+/// are omitted so a profile-less send is byte-identical to [`text_inner`].
+pub fn text_inner_with_profile(text: &str, profile: Option<&ProfileFields>) -> Vec<u8> {
+    let mut pairs = vec![
         ("b", Value::Text(text.to_owned())),
         ("t", Value::from(INNER_TEXT)),
-    ])
+    ];
+    push_profile(&mut pairs, profile);
+    cbor::canonical_map(pairs)
+}
+
+/// Appends the present profile fields (`n`, `a`) to a canonical map. The key
+/// order is fixed by [`cbor::canonical_map`]/[`cbor::canonical_value_map`].
+fn push_profile(pairs: &mut Vec<(&'static str, Value)>, profile: Option<&ProfileFields>) {
+    let Some(profile) = profile else {
+        return;
+    };
+    if let Some(nickname) = profile.nickname.as_deref().filter(|nick| !nick.is_empty()) {
+        pairs.push(("n", Value::Text(nickname.to_owned())));
+    }
+    if let Some(avatar_id) = profile.avatar_id {
+        pairs.push(("a", Value::from(u64::from(avatar_id))));
+    }
 }
 
 /// Canonical inner payload for a control ack: `{t:6, ack:[id...]}`.
@@ -487,10 +537,23 @@ pub fn media_inner(
     caption: Option<&str>,
     attachments: &[InnerAttachment],
 ) -> Zeroizing<Vec<u8>> {
+    media_inner_with_profile(kind, caption, attachments, None)
+}
+
+/// Media inner carrying the sender profile: `{b?, t:2|3, n?, a?, atts:[...]}`.
+/// Empty profile fields are omitted, so a profile-less send is byte-identical
+/// to [`media_inner`].
+pub fn media_inner_with_profile(
+    kind: u64,
+    caption: Option<&str>,
+    attachments: &[InnerAttachment],
+    profile: Option<&ProfileFields>,
+) -> Zeroizing<Vec<u8>> {
     let mut pairs = vec![("t", Value::from(kind))];
     if let Some(caption) = caption.filter(|caption| !caption.is_empty()) {
         pairs.push(("b", Value::Text(caption.to_owned())));
     }
+    push_profile(&mut pairs, profile);
     let atts = attachments
         .iter()
         .map(|attachment| {
@@ -528,7 +591,18 @@ pub fn media_inner(
 }
 
 /// Parses an inner payload; unknown fields and unknown types are tolerated.
+/// Signature and behavior are unchanged from before profile support: the
+/// sender profile is dropped here, use [`parse_inner_with_meta`] to keep it.
 pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
+    parse_inner_with_meta(bytes).map(|parsed| parsed.payload)
+}
+
+/// Parses an inner payload and extracts the optional sender profile (`n`/`a`)
+/// in a single decode. Unknown keys are still tolerated; a malformed `n`
+/// (not text) or `a` (not an integer, or out of `u32` range) is ignored field
+/// by field rather than rejecting the frame. Profile fields only exist on
+/// text/media frames; control and unknown frames yield `profile: None`.
+pub fn parse_inner_with_meta(bytes: &[u8]) -> Result<ParsedInner, EnvelopeError> {
     // The decoded CBOR carries content keys, headers and text; zeroize it on
     // every exit path, including parse errors.
     struct ZeroizedValue(Value);
@@ -546,6 +620,32 @@ pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
         .and_then(as_u64)
         .ok_or(EnvelopeError::MissingField)?;
 
+    let payload = parse_payload(entries, kind)?;
+    let profile = profile_fields(entries, kind);
+    Ok(ParsedInner { payload, profile })
+}
+
+/// Extracts `n`/`a` from a decoded inner map. Only text/media frames carry a
+/// profile; a malformed field is dropped (not an error).
+fn profile_fields(entries: &[(Value, Value)], kind: u64) -> Option<ProfileFields> {
+    if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
+        return None;
+    }
+    let nickname = field(entries, "n").and_then(as_text).map(str::to_owned);
+    let avatar_id = field(entries, "a")
+        .and_then(as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    Some(ProfileFields {
+        nickname,
+        avatar_id,
+    })
+}
+
+/// Decodes the payload structure for a known inner type.
+fn parse_payload(
+    entries: &[(Value, Value)],
+    kind: u64,
+) -> Result<InnerPayload, EnvelopeError> {
     match kind {
         INNER_TEXT => {
             let text = field(entries, "b")
@@ -1061,6 +1161,167 @@ mod tests {
         assert!(!debug.contains("image/jpeg"));
         assert!(!debug.contains("media-1"));
         assert!(debug.contains("<redacted>"));
+    }
+
+    fn sample_attachment() -> InnerAttachment {
+        InnerAttachment {
+            attachment_id: "att-1".into(),
+            variant: 0,
+            media_id: "media-1".into(),
+            content_key: [0x11; 32],
+            header: vec![0x22; crate::media_stream::HEADER_BYTES],
+            ciphertext_size: 1024,
+            plaintext_sha256: None,
+            mime: "image/jpeg".into(),
+            width: None,
+            height: None,
+            duration_ms: None,
+            chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
+            chunks: 1,
+        }
+    }
+
+    fn sample_profile() -> ProfileFields {
+        ProfileFields {
+            nickname: Some("Alice".into()),
+            avatar_id: Some(7),
+        }
+    }
+
+    #[test]
+    fn text_and_media_inner_carry_profile_round_trip() {
+        let profile = sample_profile();
+        let bytes = text_inner_with_profile("hello", Some(&profile));
+        let parsed = parse_inner_with_meta(&bytes).expect("text");
+        assert_eq!(parsed.payload, InnerPayload::Text("hello".into()));
+        assert_eq!(parsed.profile, Some(profile.clone()));
+        // `parse_inner` drops the profile but returns the same payload.
+        assert_eq!(
+            parse_inner(&bytes).expect("payload"),
+            InnerPayload::Text("hello".into())
+        );
+
+        let attachment = sample_attachment();
+        let media = media_inner_with_profile(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            Some(&profile),
+        );
+        let parsed = parse_inner_with_meta(&media).expect("media");
+        assert!(matches!(parsed.payload, InnerPayload::Media(_)));
+        assert_eq!(parsed.profile, Some(profile));
+    }
+
+    #[test]
+    fn absent_or_empty_profile_fields_add_no_keys() {
+        // No profile, or empty fields: byte-identical to the profile-less form.
+        let bare = hex::encode(text_inner("hi"));
+        assert_eq!(hex::encode(text_inner_with_profile("hi", None)), bare);
+        let empty = ProfileFields {
+            nickname: None,
+            avatar_id: None,
+        };
+        assert_eq!(hex::encode(text_inner_with_profile("hi", Some(&empty))), bare);
+        let empty_nick = ProfileFields {
+            nickname: Some(String::new()),
+            avatar_id: None,
+        };
+        assert_eq!(
+            hex::encode(text_inner_with_profile("hi", Some(&empty_nick))),
+            bare
+        );
+
+        // A text frame with neither key parses to an empty profile.
+        let parsed = parse_inner_with_meta(&text_inner("hi")).expect("parse");
+        assert_eq!(parsed.profile, Some(ProfileFields::default()));
+
+        // One-sided profiles round-trip field by field.
+        for profile in [
+            ProfileFields {
+                nickname: Some("N".into()),
+                avatar_id: None,
+            },
+            ProfileFields {
+                nickname: None,
+                avatar_id: Some(3),
+            },
+        ] {
+            let parsed =
+                parse_inner_with_meta(&text_inner_with_profile("hi", Some(&profile))).expect("p");
+            assert_eq!(parsed.profile, Some(profile));
+        }
+    }
+
+    #[test]
+    fn malformed_profile_fields_are_ignored() {
+        let base = |field: (&str, Value)| {
+            cbor::canonical_map(vec![
+                ("b", Value::Text("hi".into())),
+                ("t", Value::from(INNER_TEXT)),
+                field,
+            ])
+        };
+        // `n` not text, `a` not an integer, and `a` beyond u32 are all dropped.
+        for (key, value) in [
+            ("n", Value::from(5u64)),
+            ("a", Value::Text("x".into())),
+            ("a", Value::from(u64::from(u32::MAX) + 1)),
+        ] {
+            let parsed = parse_inner_with_meta(&base((key, value))).expect("parse");
+            assert_eq!(
+                parsed.profile,
+                Some(ProfileFields::default()),
+                "{key} must be ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_inner_keys_are_still_tolerated_with_profile() {
+        let bytes = cbor::canonical_map(vec![
+            ("b", Value::Text("hi".into())),
+            ("t", Value::from(INNER_TEXT)),
+            ("zz", Value::from(1u64)),
+            ("n", Value::Text("Bob".into())),
+        ]);
+        let parsed = parse_inner_with_meta(&bytes).expect("parse");
+        assert_eq!(parsed.payload, InnerPayload::Text("hi".into()));
+        assert_eq!(
+            parsed.profile,
+            Some(ProfileFields {
+                nickname: Some("Bob".into()),
+                avatar_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn control_frames_never_carry_profile() {
+        let id = [1u8; MESSAGE_ID_BYTES];
+        let bytes = cbor::canonical_map(vec![
+            ("t", Value::from(INNER_CONTROL)),
+            ("ack", Value::Array(vec![Value::Bytes(id.to_vec())])),
+            ("n", Value::Text("ignored".into())),
+            ("a", Value::from(1u64)),
+        ]);
+        let parsed = parse_inner_with_meta(&bytes).expect("parse");
+        assert!(parsed.profile.is_none());
+    }
+
+    #[test]
+    fn profile_debug_redacts_nickname() {
+        let profile = sample_profile();
+        assert!(!format!("{profile:?}").contains("Alice"));
+        assert!(format!("{profile:?}").contains("<redacted>"));
+
+        let parsed = ParsedInner {
+            payload: InnerPayload::Text("body".into()),
+            profile: Some(profile),
+        };
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("Alice"));
+        assert!(!debug.contains("body"));
     }
 
     #[test]
