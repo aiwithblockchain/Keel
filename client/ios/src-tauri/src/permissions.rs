@@ -81,6 +81,44 @@ pub fn open_settings(_target: Option<&str>) -> bool {
     imp::open_settings()
 }
 
+/// Opens a user-facing web or mail link in the system browser. Only the
+/// schemes the product actually links to are allowed; everything else fails
+/// closed (`false`) and the command turns it into `INVALID_INPUT`.
+pub fn open_external_url(url: &str) -> bool {
+    if !is_allowed_external_url(url) {
+        return false;
+    }
+    imp::open_external(url)
+}
+
+/// Bare scheme whitelist for [`open_external_url`]: `http`, `https`, `mailto`.
+/// The scheme must be syntactically valid (RFC 3986) and the URL may not carry
+/// whitespace or control characters, so a pasted multi-line value cannot smuggle
+/// a second URL past the check.
+pub fn is_allowed_external_url(url: &str) -> bool {
+    if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let mut chars = scheme.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return false;
+    }
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto"
+    )
+}
+
 fn notification_state(raw: Option<isize>) -> PermissionState {
     // UNAuthorizationStatus: 0 notDetermined, 1 denied, 2 authorized,
     // 3 provisional (quiet delivery), 4 ephemeral (App Clips). Provisional and
@@ -130,7 +168,7 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
-    use objc2_foundation::{NSDictionary, NSOperationQueue, NSURL};
+    use objc2_foundation::{NSDictionary, NSString, NSOperationQueue, NSURL};
     use objc2_ui_kit::{
         UIApplication, UIApplicationOpenExternalURLOptionsKey, UIApplicationOpenSettingsURLString,
     };
@@ -204,6 +242,46 @@ mod imp {
         rx.recv_timeout(STATUS_TIMEOUT).unwrap_or(false)
     }
 
+    pub(super) fn open_external(url: &str) -> bool {
+        let (tx, rx) = mpsc::channel();
+        let url = url.to_owned();
+        let block = RcBlock::new(move || {
+            if !open_url_on_main(&url, &tx) {
+                let _ = tx.send(false);
+            }
+        });
+        // SAFETY: only the main queue may touch UIKit; the block owns its
+        // URL and channel sender and borrows nothing else.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+        rx.recv_timeout(STATUS_TIMEOUT).unwrap_or(false)
+    }
+
+    /// Presents a whitelisted URL on the main thread; the completion handler
+    /// reports whether the system accepted it. Returns false when the call
+    /// could not be made at all.
+    fn open_url_on_main(raw: &str, tx: &mpsc::Sender<bool>) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let app = UIApplication::sharedApplication(mtm);
+        let text = NSString::from_str(raw);
+        let Some(url) = NSURL::URLWithString(&text) else {
+            return false;
+        };
+        let options = NSDictionary::<UIApplicationOpenExternalURLOptionsKey, AnyObject>::new();
+        let tx = tx.clone();
+        let completion = RcBlock::new(move |success: Bool| {
+            let _ = tx.send(success.as_bool());
+        });
+        // SAFETY: called on the main thread with an immutable URL and an
+        // empty, correctly typed options dictionary; the block owns its
+        // sender and is copied by the system for the duration of the call.
+        unsafe {
+            app.openURL_options_completionHandler(&url, &options, Some(&completion));
+        }
+        true
+    }
+
     /// Makes the open call on the main thread; its completion handler sends
     /// whether the system accepted the URL. Returns false when the call could
     /// not be made at all (no main-thread marker or no URL).
@@ -246,6 +324,11 @@ mod imp {
     pub(super) fn request_notifications() {}
 
     pub(super) fn open_settings() -> bool {
+        false
+    }
+
+    pub(super) fn open_external(_url: &str) -> bool {
+        // No system browser on host builds; the command maps this to an error.
         false
     }
 }
@@ -349,5 +432,41 @@ mod tests {
             request_permission("camera", BioStatus::Unsupported).status,
             UNKNOWN
         );
+    }
+
+    #[test]
+    fn external_url_whitelist_accepts_web_and_mail_only() {
+        for url in [
+            "https://example.com/path?q=1#frag",
+            "http://example.com",
+            "mailto:support@example.org",
+            "HTTPS://EXAMPLE.COM",
+            "Https://example.com",
+        ] {
+            assert!(is_allowed_external_url(url), "url {url:?}");
+        }
+    }
+
+    #[test]
+    fn external_url_whitelist_rejects_everything_else() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "tel:+123",
+            "keel://message/1",
+            "ftp://example.com",
+            "//example.com",
+            "https",
+            "",
+            "https://example.com\nfile:///etc/passwd",
+            "https://example.com path",
+            " https://example.com",
+            "1https://example.com",
+            "https:",
+            "mailto:",
+        ] {
+            assert!(!is_allowed_external_url(url), "url {url:?}");
+        }
     }
 }

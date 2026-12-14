@@ -412,6 +412,55 @@ pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandEr
         .map_err(|_| crate::error::internal())
 }
 
+/// Opens a whitelisted http/https/mailto link in the system browser. Any other
+/// scheme fails closed as `INVALID_INPUT` before the OS is asked.
+#[tauri::command]
+pub async fn open_external(url: String) -> Result<(), CommandError> {
+    if !permissions::is_allowed_external_url(&url) {
+        return Err(crate::error::invalid_input());
+    }
+    let opened = tauri::async_runtime::spawn_blocking(move || permissions::open_external_url(&url))
+        .await
+        .map_err(|_| crate::error::internal())?;
+    if opened {
+        Ok(())
+    } else {
+        Err(crate::error::internal())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keel_contracts::error::ErrorCode;
+
+    /// A rejected scheme must fail before any OS call.
+    #[tokio::test]
+    async fn open_external_rejects_non_whitelisted_schemes() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "keel://message/1",
+            "https://example.com\nfile:///etc/passwd",
+            "//example.com",
+            "https",
+            "",
+        ] {
+            let error = super::open_external(url.to_string()).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "url {url:?}");
+        }
+    }
+
+    /// Host builds have no browser, so an allowed scheme maps to an internal
+    /// failure instead of claiming success.
+    #[tokio::test]
+    async fn open_external_maps_a_refused_open_to_an_error() {
+        let error = super::open_external("https://example.com".to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+    }
+}
+
 /// Debug-only: shifts the lifecycle clock used for resume decisions so a
 /// 1-hour background can be simulated. Never registered in release builds.
 #[cfg(debug_assertions)]

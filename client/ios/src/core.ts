@@ -104,6 +104,8 @@ export interface IosCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  /** Opens a whitelisted http/https/mailto link in the system browser. */
+  openExternal(url: string): Promise<void>;
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(
     request: ReportSubmitRequest,
@@ -159,6 +161,7 @@ type OptionalVaultMember = {
 export const IOS_CLIENT_CAPABILITIES = [
   "networkEnable",
   "networkProbe",
+  "openExternal",
   "vaultEnableBiometric",
   "vaultDisableBiometric",
   "vaultUnlockBiometric",
@@ -350,6 +353,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    openExternal(url) {
+      return invoke<void>("open_external", { url });
     },
 
     relationsSync(cursor) {
