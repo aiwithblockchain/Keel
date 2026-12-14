@@ -16,6 +16,8 @@ impl MessagingService {
         // pending request stays in `request_list`; accepted peers without any
         // local message still show up and sort last. An expired outbound keeps
         // the row so `lastMessageStatus` can show that the request expired.
+        // A locally blocked peer is hidden entirely (Apple 1.2); the messages
+        // stay in the local database and only the list view drops them.
         let peers: Vec<String> = self
             .db
             .with_connection(|connection| {
@@ -29,7 +31,11 @@ impl MessagingService {
                        SELECT r.peer, (SELECT MAX(m.sent_at) FROM messages m \
                                        WHERE m.peer = r.peer AND m.kind IN (?1, ?2)) \
                        FROM relations r WHERE r.relation = 'accepted' \
-                     ) GROUP BY peer ORDER BY last_at DESC",
+                     ) AS visible \
+                     WHERE NOT EXISTS (SELECT 1 FROM relations b \
+                                       WHERE b.peer = visible.peer \
+                                         AND b.relation = 'blocked') \
+                     GROUP BY peer ORDER BY last_at DESC",
                 )?;
                 let iter = statement.query_map(
                     rusqlite::params![rows::KIND_TEXT, rows::KIND_MEDIA, rows::DIRECTION_OUT],

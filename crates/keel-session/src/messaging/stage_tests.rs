@@ -2436,8 +2436,8 @@ async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
 }
 
 #[tokio::test]
-async fn a_blocked_conversation_reports_no_unread_or_inbound_preview() {
-    let harness = harness("blocked-signals", true);
+async fn blocking_hides_the_conversation_and_unblocking_restores_it() {
+    let harness = harness("blocked-hides", true);
     login(&harness).await;
     let own = own_address(&harness);
     let own_public = harness.vault.comm_public_key().expect("own key");
@@ -2474,25 +2474,217 @@ async fn a_blocked_conversation_reports_no_unread_or_inbound_preview() {
         .conversation_list()
         .expect("list")
         .conversations;
+    assert_eq!(conversations.len(), 1);
     assert_eq!(conversations[0].unread, 1);
     assert_eq!(conversations[0].last_preview.as_deref(), Some("theirs"));
 
     harness
+        .mock
+        .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    harness
         .service
-        .set_relation(&peer_address, "blocked", Some(1), None)
+        .block_add(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
         .expect("block");
     let conversations = harness
         .service
         .conversation_list()
         .expect("list")
         .conversations;
+    assert!(
+        conversations.is_empty(),
+        "a blocked peer leaves the conversation list"
+    );
+
+    // History stays local; only the list view hides the peer.
+    let (_, peer_key_canonical) = super::rows::peer_key(&peer_address).expect("peer key");
+    let stored: i64 = harness
+        .service
+        .db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE peer = ?1",
+                [peer_key_canonical.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(stored, 2, "blocking keeps the local message history");
+
+    harness.mock.push(
+        200,
+        json!({"unblockedAt": 222u64, "cooldownUntil": 333u64})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .block_remove(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("unblock");
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
     assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].address, peer_address);
+    // Unblock resets the relationship, so inbound is no longer readable; the
+    // user-initiated thread survives through its outbound message.
     assert_eq!(conversations[0].unread, 0);
     assert_eq!(conversations[0].last_preview.as_deref(), Some("mine"));
     assert_eq!(
         conversations[0].last_message_status,
         Some(MessageStatus::Sent)
     );
+}
+
+#[tokio::test]
+async fn unblocking_keeps_a_pure_inbound_conversation_hidden() {
+    // Decision pin: unblock resets the relationship (the server deletes it
+    // too), so a peer-initiated thread stays out of the list until the peer
+    // re-requests after its cooldown. Restoring it locally would fabricate a
+    // writable conversation the server no longer accepts.
+    let harness = harness("blocked-inbound", true);
+    login(&harness).await;
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        [0x6Du8; 16],
+        1_700_000_667_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("theirs"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 10)
+        .expect("apply");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].unread, 1);
+
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    harness
+        .service
+        .block_add(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("block");
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert!(conversations.is_empty(), "a blocked peer leaves the list");
+
+    harness.mock.push(
+        200,
+        json!({"unblockedAt": 222u64, "cooldownUntil": 333u64})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .block_remove(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("unblock");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        Relation::None
+    );
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert!(
+        conversations.is_empty(),
+        "unblocking resets the relationship; the peer must re-request"
+    );
+
+    // The inbound message itself is never erased locally.
+    let (_, peer_key_canonical) = super::rows::peer_key(&peer_address).expect("peer key");
+    let stored: i64 = harness
+        .service
+        .db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE peer = ?1",
+                [peer_key_canonical.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(stored, 1, "unblocking keeps the local message history");
+}
+
+#[tokio::test]
+async fn a_peer_side_block_has_no_local_signal_and_keeps_the_conversation() {
+    let harness = harness("blocked-by-peer", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "mine"))
+        .await
+        .expect("send");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    // The server hides an actively blocked pair from /v1/relations and never
+    // notifies the blocked side, so an empty page is all the client sees.
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    let synced = harness
+        .service
+        .relations_sync(RelationsSyncRequest { cursor: None })
+        .await
+        .expect("sync");
+    assert_eq!(synced.updated, 0);
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        Relation::Accepted
+    );
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("list")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].address, peer_address);
 }
 
 #[tokio::test]
