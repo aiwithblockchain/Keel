@@ -296,6 +296,7 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
         categories,
         user_data: CacheUserDataStats {
             database_bytes: cache_database_bytes(db_path),
+            media_objects_bytes: 0,
             draft_bytes: drafts.bytes,
         },
         precise: view.precise

@@ -98,9 +98,12 @@
 - 阶段 2（存储层，**已实施**）：schema v6 加列 + `media_files` 文件模块 + 读写一次切换
   （Q1=B，无双读、无全量迁移）+ 旧内容行后台作废 + 入站 id 字符集校验；BLOB 列保留、
   恒 NULL。
-- 阶段 4（空间与清理）：孤儿清扫、存储统计 additive `mediaObjectsBytes`（契约由主 PM
-  提交，UI 展示随后）、Android 擦除路径。**孤儿清扫是发布前必做项**（替换待传行与
-  崩溃窗口都会留下无行引用文件）。
+- 阶段 4（空间与清理）：孤儿清扫、存储统计 additive `mediaObjectsBytes`（`userData`
+  字段，内核遍历求和、含 `tmp/`）、Android 擦除路径。**孤儿清扫是发布前必做项**（替换
+  待传行与崩溃窗口都会留下无行引用文件）。实现时机：解锁后独立线程
+  `keel-media-sweep`，与 purge 并发、各自小批持锁；sweep 可能先于 purge 删掉已替换/
+  作废行对应的文件——读路径 `load_if_present` 返回 None 走重取，属可接受语义，相关行
+  下一轮 purge 删除。
 - 阶段 5（收尾，可选）：删 BLOB 列（新库直接建无 BLOB 表）；契约文档 §2.4 措辞与设计稿
   同批由主 PM 提交口径。
 - 测试计划：

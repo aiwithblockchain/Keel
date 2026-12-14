@@ -90,7 +90,8 @@ impl AccountDeleteMarker {
 }
 
 pub use cache::{
-    CacheViewClear, CacheViewStats, cache_database_bytes, cache_view_clear, cache_view_stats,
+    CacheViewClear, CacheViewStats, cache_database_bytes, cache_media_objects_bytes,
+    cache_view_clear, cache_view_stats,
 };
 pub use network::NetworkGate;
 pub use settings::{CleanupResult, SettingsStore};

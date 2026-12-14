@@ -18,9 +18,11 @@
 //! caches that the shell and cache clear own, while these are user data with
 //! the same lifetime as the database.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use keel_contracts::error::{CommandError, ErrorCode};
 
@@ -30,6 +32,17 @@ const TMP_DIR: &str = "tmp";
 const SUFFIX: &str = ".ct";
 const ROOT_DIR: &str = "media-objects";
 pub(crate) const MAX_OBJECT_ID_BYTES: usize = 128;
+/// Files younger than this are never swept: they may belong to an in-flight
+/// write whose database row has not landed yet (design §3).
+pub(crate) const ORPHAN_GRACE_MS: u64 = 10 * 60 * 1000;
+
+/// Outcome of one orphan sweep. `skipped` counts entries that could not be
+/// inspected or deleted; the sweep never fails the caller.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SweepStats {
+    pub deleted: u64,
+    pub skipped: u64,
+}
 
 fn internal_error() -> CommandError {
     CommandError::new(ErrorCode::Internal)
@@ -150,6 +163,138 @@ impl MediaFiles {
         if let Ok(path) = self.resolve(relative) {
             let _ = fs::remove_file(path);
         }
+    }
+
+    /// Deletes stored objects no live row references and stale `*.part`
+    /// leftovers (design §3). A file is only removed when it is a regular
+    /// file inside a real directory, matches the store's naming, and is older
+    /// than [`ORPHAN_GRACE_MS`]. Any untrusted directory aborts the whole run
+    /// before a single file is touched; a failed delete is counted and the
+    /// sweep continues.
+    pub(crate) fn sweep_orphans(&self, now_ms: u64, referenced: &HashSet<String>) -> SweepStats {
+        let mut stats = SweepStats::default();
+        if !real_directory(&self.root) {
+            return stats;
+        }
+        let dirs = [SENT_DIR, RECV_DIR, TMP_DIR];
+        for name in dirs {
+            if !real_directory(&self.root.join(name)) {
+                return SweepStats::default();
+            }
+        }
+        for name in dirs {
+            let dir = self.root.join(name);
+            let Ok(entries) = fs::read_dir(&dir) else {
+                stats.skipped += 1;
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    stats.skipped += 1;
+                    continue;
+                };
+                match self.sweep_entry(name, entry, now_ms, referenced) {
+                    Ok(Some(deleted)) => {
+                        if deleted {
+                            stats.deleted += 1;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(()) => stats.skipped += 1,
+                }
+            }
+        }
+        stats
+    }
+
+    /// One directory entry: `Ok(Some(true))` deleted, `Ok(Some(false))`
+    /// eligible but too young, `Ok(None)` not part of the sweep, `Err` an
+    /// entry that could not be inspected or deleted.
+    fn sweep_entry(
+        &self,
+        dir_name: &str,
+        entry: fs::DirEntry,
+        now_ms: u64,
+        referenced: &HashSet<String>,
+    ) -> Result<Option<bool>, ()> {
+        let file_type = entry.file_type().map_err(|_| ())?;
+        if !file_type.is_file() {
+            return Err(());
+        }
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(())?;
+        let eligible = if dir_name == TMP_DIR {
+            name.ends_with(".part")
+        } else {
+            let Some(id) = name.strip_suffix(SUFFIX) else {
+                return Ok(None);
+            };
+            if !valid_object_id(id) {
+                return Ok(None);
+            }
+            !referenced.contains(&format!("{dir_name}/{name}"))
+        };
+        if !eligible {
+            return Ok(None);
+        }
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| ())?;
+        let modified = metadata.modified().map_err(|_| ())?;
+        let modified_ms = modified
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ())?
+            .as_millis();
+        let modified_ms = u64::try_from(modified_ms).unwrap_or(u64::MAX);
+        if now_ms.saturating_sub(modified_ms) < ORPHAN_GRACE_MS {
+            return Ok(Some(false));
+        }
+        fs::remove_file(entry.path()).map_err(|_| ())?;
+        Ok(Some(true))
+    }
+
+    /// Sums the store's regular files (sent, recv and in-progress temp).
+    /// `precise` is false when any entry was skipped (symlink, unreadable), so
+    /// the total is a lower bound. Missing directories count as zero.
+    pub(crate) fn total_bytes(&self) -> (u64, bool) {
+        let mut bytes = 0u64;
+        let mut precise = true;
+        for name in [SENT_DIR, RECV_DIR, TMP_DIR] {
+            let dir = self.root.join(name);
+            match fs::symlink_metadata(&dir) {
+                Ok(metadata) if metadata.file_type().is_dir() => {}
+                Ok(_) => {
+                    precise = false;
+                    continue;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    precise = false;
+                    continue;
+                }
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                precise = false;
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    precise = false;
+                    continue;
+                };
+                let Ok(file_type) = entry.file_type() else {
+                    precise = false;
+                    continue;
+                };
+                if !file_type.is_file() {
+                    precise = false;
+                    continue;
+                }
+                match fs::symlink_metadata(entry.path()) {
+                    Ok(metadata) => bytes = bytes.saturating_add(metadata.len()),
+                    Err(_) => precise = false,
+                }
+            }
+        }
+        (bytes, precise)
     }
 
     /// Rejects anything outside `sent/` or `recv/` with a well-formed name, so
@@ -369,5 +514,137 @@ mod tests {
         files.store(&rel, &[1, 2]).expect("first");
         files.store(&rel, &[3]).expect("second");
         assert_eq!(files.load(&rel).expect("load"), vec![3]);
+    }
+
+    fn backdate(path: &Path, ms: u64) {
+        let file = File::options().write(true).open(path).expect("open");
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(ms))
+            .expect("set mtime");
+    }
+
+    fn now_ms() -> u64 {
+        let ms = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("now")
+            .as_millis();
+        u64::try_from(ms).unwrap_or(u64::MAX)
+    }
+
+    #[test]
+    fn sweep_removes_only_unreferenced_aged_objects() {
+        let dir = TestDir::new("sweep-unreferenced");
+        let files = store(&dir);
+        let now = now_ms();
+        let old = now - ORPHAN_GRACE_MS - 1;
+        for (relative, bytes) in [
+            ("sent/live.ct", &b"a"[..]),
+            ("sent/dead.ct", b"b"),
+            ("recv/live.ct", b"c"),
+            ("recv/dead.ct", b"d"),
+        ] {
+            files.store(relative, bytes).expect("store");
+            backdate(&files.root.join(relative), old);
+        }
+
+        let referenced = HashSet::from(["sent/live.ct".to_owned(), "recv/live.ct".to_owned()]);
+        let stats = files.sweep_orphans(now, &referenced);
+
+        assert_eq!(
+            stats,
+            SweepStats {
+                deleted: 2,
+                skipped: 0
+            }
+        );
+        assert!(files.exists("sent/live.ct"));
+        assert!(files.exists("recv/live.ct"));
+        assert!(!files.exists("sent/dead.ct"));
+        assert!(!files.exists("recv/dead.ct"));
+    }
+
+    #[test]
+    fn sweep_keeps_young_objects_and_clears_only_old_parts() {
+        let dir = TestDir::new("sweep-young");
+        let files = store(&dir);
+        let now = now_ms();
+        files.store("sent/young.ct", b"x").expect("store");
+        let tmp = files.root.join(TMP_DIR);
+        fs::write(tmp.join("old.part"), b"y").expect("old part");
+        backdate(&tmp.join("old.part"), now - ORPHAN_GRACE_MS - 1);
+        fs::write(tmp.join("young.part"), b"z").expect("young part");
+
+        let stats = files.sweep_orphans(now, &HashSet::new());
+
+        assert_eq!(
+            stats,
+            SweepStats {
+                deleted: 1,
+                skipped: 0
+            }
+        );
+        assert!(
+            files.exists("sent/young.ct"),
+            "the grace window protects it"
+        );
+        assert!(!tmp.join("old.part").exists());
+        assert!(tmp.join("young.part").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_skips_symlinks_and_aborts_on_a_linked_directory() {
+        let dir = TestDir::new("sweep-symlink");
+        let files = store(&dir);
+        let now = now_ms();
+        let outside = dir.0.join("outside.txt");
+        fs::write(&outside, b"secret").expect("outside");
+        std::os::unix::fs::symlink(&outside, files.root.join(RECV_DIR).join("link.ct"))
+            .expect("symlink");
+        let stats = files.sweep_orphans(now, &HashSet::new());
+        assert!(stats.skipped >= 1, "the link is never followed or deleted");
+        assert!(outside.exists());
+
+        let dir = TestDir::new("sweep-linked-dir");
+        let files = store(&dir);
+        files.store("sent/dead.ct", b"x").expect("store");
+        backdate(&files.root.join("sent/dead.ct"), now - ORPHAN_GRACE_MS - 1);
+        fs::remove_dir_all(files.root.join(RECV_DIR)).expect("remove recv");
+        let outside_dir = dir.0.join("outside-dir");
+        fs::create_dir_all(&outside_dir).expect("outside dir");
+        std::os::unix::fs::symlink(&outside_dir, files.root.join(RECV_DIR)).expect("dir symlink");
+
+        let stats = files.sweep_orphans(now, &HashSet::new());
+
+        assert_eq!(stats.deleted, 0, "an untrusted layout deletes nothing");
+        assert!(files.exists("sent/dead.ct"));
+    }
+
+    #[test]
+    fn total_bytes_of_a_missing_store_is_an_exact_zero() {
+        let dir = TestDir::new("total-bytes-missing");
+        let files = MediaFiles::new(&dir.db_path());
+        assert_eq!(files.total_bytes(), (0, true));
+    }
+
+    #[test]
+    fn total_bytes_sums_regular_files() {
+        let dir = TestDir::new("total-bytes");
+        let files = store(&dir);
+        files.store("sent/a.ct", &[1, 2, 3]).expect("store");
+        files.store("recv/b.ct", &[4; 5]).expect("store");
+        fs::write(files.root.join(TMP_DIR).join("c.part"), b"12").expect("part");
+        assert_eq!(files.total_bytes(), (10, true));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                dir.0.join("outside"),
+                files.root.join(SENT_DIR).join("link.ct"),
+            )
+            .expect("symlink");
+            let (bytes, precise) = files.total_bytes();
+            assert_eq!(bytes, 10);
+            assert!(!precise, "a skipped entry makes the total a lower bound");
+        }
     }
 }

@@ -25,6 +25,8 @@ export interface CacheCategoryStats {
 export interface CacheUserDataStats {
   /** Message database files (main file plus WAL/SHM). */
   databaseBytes: number;
+  /** Protected media ciphertext store (`media-objects/`); missing on older shells. */
+  mediaObjectsBytes?: number;
   /** Shell-measured drafts; 0 when unavailable. */
   draftBytes: number;
 }

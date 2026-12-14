@@ -243,6 +243,7 @@ fn cache_stats_response(
         categories,
         user_data: CacheUserDataStats {
             database_bytes,
+            media_objects_bytes: 0,
             draft_bytes: drafts.bytes,
         },
         precise: kernel.precise

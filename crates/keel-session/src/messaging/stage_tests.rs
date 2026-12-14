@@ -3132,6 +3132,87 @@ async fn a_missing_ciphertext_file_is_refetched_and_rewritten() {
 }
 
 #[tokio::test]
+async fn purge_and_sweep_interleave_and_reads_stay_healthy() {
+    let harness = harness("media-purge-sweep-race", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("inbound");
+    serve_inbound_download(&harness, ciphertext);
+    harness
+        .service
+        .media_download(inbound_download_request("task-a"))
+        .await
+        .expect("download");
+    let stored = harness._dir.path().join("media-objects/recv/media-in.ct");
+    assert!(stored.is_file());
+
+    // A legacy BLOB row for the purge, and an aged orphan for the sweep.
+    // The harness construction already ran its own purge and wrote the
+    // completion marker; clear it so this seeded row is still eligible.
+    let db = Arc::clone(harness.service.db());
+    db.with_connection(|connection| {
+        connection.execute(
+            "DELETE FROM sync_state WHERE scope = ?1",
+            [super::db::MEDIA_FILES_SCOPE],
+        )?;
+        Ok(())
+    })
+    .expect("clear purge marker");
+    seed_legacy_media(&db, "legacy-race", "legacy-race", Some(vec![1, 2, 3]));
+    let orphan = harness._dir.path().join("media-objects/sent/orphan.ct");
+    std::fs::write(&orphan, b"orphan").expect("orphan");
+    let old = std::time::SystemTime::now()
+        - std::time::Duration::from_millis(super::media_files::ORPHAN_GRACE_MS + 1);
+    std::fs::File::options()
+        .write(true)
+        .open(&orphan)
+        .expect("open")
+        .set_modified(old)
+        .expect("backdate");
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("now")
+        .as_millis() as u64;
+    let purge = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.purge_legacy_media(1))
+    };
+    let sweep = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || {
+            let referenced = db.referenced_media_paths().expect("references");
+            super::media_files::MediaFiles::new(db.path()).sweep_orphans(now_ms, &referenced)
+        })
+    };
+    purge.join().expect("purge thread").expect("purge");
+    let stats = sweep.join().expect("sweep thread");
+
+    assert_eq!(stats.deleted, 1, "the aged orphan goes");
+    assert!(!orphan.exists());
+    assert!(stored.is_file(), "a referenced file is never swept");
+    let left: i64 = db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM media_objects WHERE upload_id = 'legacy-race'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(left, 0, "the purge still drops the legacy row");
+
+    // Reads stay healthy: the persisted object still opens offline.
+    let before = harness.mock.requests().len();
+    harness
+        .service
+        .media_download(inbound_download_request("task-b"))
+        .await
+        .expect("read after the race");
+    assert_eq!(harness.mock.requests().len(), before);
+}
+
+#[tokio::test]
 async fn download_fails_closed_when_persistence_fails() {
     let harness = harness("media-persist-fail", true);
     login(&harness).await;
@@ -3336,6 +3417,39 @@ async fn media_upload_stores_the_ciphertext_in_a_file() {
         std::fs::read(&stored).expect("stored ciphertext"),
         body,
         "the file holds exactly the ciphertext that was uploaded"
+    );
+}
+
+#[tokio::test]
+async fn referenced_media_paths_lists_only_stored_objects() {
+    let harness = harness("media-referenced-paths", true);
+    login(&harness).await;
+    let (_, peer) = peer();
+    harness.mock.push_fn(upload_accepted);
+
+    assert!(
+        harness
+            .service
+            .db()
+            .referenced_media_paths()
+            .expect("paths")
+            .is_empty(),
+        "a fresh database references no objects"
+    );
+
+    harness
+        .service
+        .media_upload(media_upload_request(&peer))
+        .await
+        .expect("upload");
+
+    assert_eq!(
+        harness
+            .service
+            .db()
+            .referenced_media_paths()
+            .expect("paths"),
+        std::collections::HashSet::from(["sent/upload-1.ct".to_owned()])
     );
 }
 

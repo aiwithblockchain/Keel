@@ -37,6 +37,9 @@ pub struct CacheCategoryStats {
 pub struct CacheUserDataStats {
     /// Message database files (main file plus WAL/SHM).
     pub database_bytes: u64,
+    /// Protected media ciphertext store (`media-objects/`); 0 when unavailable.
+    #[serde(default)]
+    pub media_objects_bytes: u64,
     /// Shell-measured drafts; 0 when unavailable.
     pub draft_bytes: u64,
 }
@@ -118,6 +121,7 @@ mod tests {
             }],
             user_data: CacheUserDataStats {
                 database_bytes: 1_048_576,
+                media_objects_bytes: 4096,
                 draft_bytes: 0,
             },
             precise: true,
@@ -126,10 +130,19 @@ mod tests {
         let value = serde_json::to_value(&response).expect("serialize");
         assert_eq!(value["categories"][0]["id"], "viewCache");
         assert_eq!(value["userData"]["databaseBytes"], 1_048_576);
+        assert_eq!(value["userData"]["mediaObjectsBytes"], 4096);
         assert_eq!(
             serde_json::from_value::<CacheStatsResponse>(value).expect("deserialize"),
             response
         );
+    }
+
+    #[test]
+    fn user_data_without_media_bytes_deserializes_as_zero() {
+        let stats: CacheUserDataStats =
+            serde_json::from_value(json!({"databaseBytes": 1, "draftBytes": 2}))
+                .expect("deserialize");
+        assert_eq!(stats.media_objects_bytes, 0);
     }
 
     #[test]

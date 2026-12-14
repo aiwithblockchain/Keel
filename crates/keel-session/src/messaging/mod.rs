@@ -82,6 +82,27 @@ fn start_legacy_media_purge(db: Arc<MessageDb>, now_ms: u64) {
         });
 }
 
+/// Starts the stage-4 orphan sweep on a background thread. Best-effort by
+/// design: when the reference set cannot be read nothing is deleted, and the
+/// next unlock simply tries again.
+fn start_media_sweep(db: Arc<MessageDb>, files: media_files::MediaFiles, now_ms: u64) {
+    let _ = std::thread::Builder::new()
+        .name("keel-media-sweep".to_owned())
+        .spawn(move || {
+            let Ok(referenced) = db.referenced_media_paths() else {
+                return;
+            };
+            let stats = files.sweep_orphans(now_ms, &referenced);
+            #[cfg(debug_assertions)]
+            if stats.deleted > 0 || stats.skipped > 0 {
+                eprintln!(
+                    "{{\"m\":\"media.sweep\",\"deleted\":{},\"skipped\":{}}}",
+                    stats.deleted, stats.skipped
+                );
+            }
+        });
+}
+
 /// Wires the messaging layer to the vault session.
 pub struct MessagingService {
     vault: Arc<VaultSession>,
@@ -205,6 +226,9 @@ impl MessagingService {
             // The v6 upgrade discards legacy BLOB media; sweep it off the
             // command path so unlock never waits on the table scan.
             start_legacy_media_purge(Arc::clone(&db), clock.now_ms());
+            // Stage 4: reclaim objects no live row references (replaced
+            // pending rows, crash leftovers) and stale `*.part` files.
+            start_media_sweep(Arc::clone(&db), media_files.clone(), clock.now_ms());
         }
 
         let network = vault.network_gate();

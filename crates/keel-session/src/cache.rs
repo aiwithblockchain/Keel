@@ -233,6 +233,15 @@ pub fn cache_database_bytes(db_path: &Path) -> u64 {
     bytes
 }
 
+/// Total bytes of the protected media ciphertext store (`media-objects/`
+/// beside the database). User data like the database itself: measured for the
+/// storage screen, never cleared by the cache commands. Pure filesystem, so
+/// it never opens the database or the vault. `precise` is false when any
+/// entry was skipped (symlink, unreadable), making the total a lower bound.
+pub fn cache_media_objects_bytes(db_path: &Path) -> (u64, bool) {
+    crate::messaging::media_files::MediaFiles::new(db_path).total_bytes()
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);

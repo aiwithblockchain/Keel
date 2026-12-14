@@ -7,6 +7,7 @@
 //! an LSK-encrypted inner payload, so plaintext never hits the disk. The schema
 //! stores metadata only otherwise.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -421,6 +422,26 @@ impl MessageDb {
             }
         }
         Err(last)
+    }
+
+    /// Every ciphertext path a live row still references, for the stage-4
+    /// orphan sweep. Callers must not delete anything when this fails: there
+    /// is no safe empty set unless the table is actually empty.
+    pub(crate) fn referenced_media_paths(&self) -> Result<HashSet<String>, DbError> {
+        let mut out = HashSet::new();
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT ciphertext_path FROM media_objects WHERE ciphertext_path IS NOT NULL",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(path) = row.get::<_, Option<String>>(0)? {
+                    out.insert(path);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Runs `read` against the open connection.
