@@ -345,6 +345,25 @@ export interface Strings {
     errorRef: (code: string) => string;
   };
 
+  /** Demo package only; production bundles never register these rows. */
+  demo: {
+    badge: string;
+    localOnly: string;
+    chatNotice: string;
+    settingsRow: string;
+    title: string;
+    explain: string;
+    restart: string;
+    restartHint: string;
+    reset: string;
+    resetDone: string;
+    requestPreview: string;
+    spamPreview: string;
+    reportedTag: string;
+    incoming: readonly string[];
+    outgoing: readonly string[];
+  };
+
   report: {
     title: string;
     close: string;
@@ -893,6 +912,28 @@ const en: Strings = {
     errorNetwork: "Network error. Nothing was changed.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
+  },
+  demo: {
+    badge: "Demo",
+    localOnly: "Demo data, local only",
+    chatNotice: "Demo data — local only. Nothing here is sent.",
+    settingsRow: "Demo mode",
+    title: "Demo mode",
+    explain:
+      "This build shows sample chats, requests and blocked accounts. Everything stays on this device: no message is sent and no server is contacted.",
+    restart: "Restart demo",
+    restartHint:
+      "Erases the local vault and clears the sample demo data, then returns to onboarding. The consent record is kept.",
+    reset: "Reset demo data",
+    resetDone: "Demo data reset.",
+    requestPreview: "Hi! Are we still on for coffee tomorrow?",
+    spamPreview: "Claim your free gift card at bit.ly/demo-claim",
+    reportedTag: "Reported",
+    incoming: [
+      "Hey, this is the demo conversation.",
+      "Try the request and blocked lists too.",
+    ],
+    outgoing: ["Got it — everything here is local."],
   },
   report: {
     title: "Report",
@@ -1454,6 +1495,25 @@ const zhHans: Strings = {
     errorNetwork: "网络错误，未做任何更改。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
+  },
+  demo: {
+    badge: "演示",
+    localOnly: "演示数据，仅本地",
+    chatNotice: "演示数据，仅本地；不会发送任何内容。",
+    settingsRow: "演示模式",
+    title: "演示模式",
+    explain:
+      "此版本展示示例会话、请求与黑名单。所有内容只留在这台设备：不发送消息，也不连接服务器。",
+    restart: "重新开始演示",
+    restartHint:
+      "与删除账号相同，先擦除本地保险库并清空示例演示数据，然后回到首启引导；条款记录会保留。",
+    reset: "重置演示数据",
+    resetDone: "演示数据已重置。",
+    requestPreview: "你好！明天咖啡还约吗？",
+    spamPreview: "免费礼品卡领取：bit.ly/demo-claim",
+    reportedTag: "已举报",
+    incoming: ["嗨，这是演示会话。", "也可以看看请求和黑名单列表。"],
+    outgoing: ["收到——这里的一切都只在本地。"],
   },
   report: {
     title: "举报",

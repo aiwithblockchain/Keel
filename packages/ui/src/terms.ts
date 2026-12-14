@@ -71,3 +71,15 @@ export function consentNext(
 export function canEnterFlow(state: ConsentState): boolean {
   return state.accepted && !state.busy;
 }
+
+/**
+ * The consent gate modal follows the consent state: once the record lands —
+ * through the modal's own button or the checkbox underneath — the modal has
+ * no reason to stay up, so it closes without a separate "not now" tap.
+ */
+export function gateOpenAfterConsent(
+  gateOpen: boolean,
+  accepted: boolean,
+): boolean {
+  return accepted ? false : gateOpen;
+}

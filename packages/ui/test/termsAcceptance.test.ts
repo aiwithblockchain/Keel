@@ -10,6 +10,7 @@ import {
   TERMS_GATE_EXITS,
   canEnterFlow,
   consentNext,
+  gateOpenAfterConsent,
   termsGateVisible,
 } from "../src/terms.ts";
 
@@ -66,6 +67,25 @@ test("a failed acceptance stays on the page and keeps the flow closed", () => {
   function writing() {
     return consentNext(INITIAL_CONSENT, "start");
   }
+});
+
+test("a successful acceptance closes the consent gate modal", () => {
+  // The modal follows the record: once accepted it is closed, whether it was
+  // recorded through the gate button or the checkbox underneath.
+  assert.equal(gateOpenAfterConsent(true, true), false);
+  assert.equal(gateOpenAfterConsent(false, true), false);
+  // While not accepted it keeps whatever the page decided.
+  assert.equal(gateOpenAfterConsent(true, false), true);
+  assert.equal(gateOpenAfterConsent(false, false), false);
+  // Wiring: Onboarding applies the rule on every consent change.
+  const onboarding = readFileSync(
+    new URL("../src/Onboarding.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    onboarding,
+    /setGateOpen\(\(open\) => gateOpenAfterConsent\(open, consent\.accepted\)\)/,
+  );
 });
 
 test("the contract version is the bundled placeholder", () => {

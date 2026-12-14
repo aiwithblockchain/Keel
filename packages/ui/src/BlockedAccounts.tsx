@@ -5,8 +5,17 @@ import type { BlockedAddress, CommandError } from "@keel/contracts";
 import { displayAddress, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
+import {
+  demoBlocked,
+  demoUnblock,
+  isDemoAddress,
+  subscribeDemo,
+} from "./demo/demoStore.ts";
 
 type Phase = "loading" | "ready" | "empty" | "error";
+
+// Host-injected demo-build flag; see AppTabs for the declaration rationale.
+declare const __KEEL_DEMO__: boolean;
 
 /**
  * ST-05 blocked accounts, hosted by the Settings Security & Privacy page.
@@ -49,12 +58,25 @@ export function BlockedAccounts({
       if (!mounted.current) {
         return;
       }
-      setBlocks(list.blocks);
+      const merged = [
+        ...list.blocks,
+        ...(__KEEL_DEMO__ === true ? demoBlocked() : []),
+      ];
+      setBlocks(merged);
       setErrorCode("");
-      setPhase(list.blocks.length > 0 ? "ready" : "empty");
+      setPhase(merged.length > 0 ? "ready" : "empty");
     } catch (failure) {
       if (!mounted.current) {
         return;
+      }
+      // Demo rows are local; they survive a relay failure.
+      if (__KEEL_DEMO__ === true) {
+        const demo = demoBlocked();
+        if (demo.length > 0) {
+          setBlocks(demo);
+          setPhase("ready");
+          return;
+        }
       }
       const code = (failure as CommandError | null)?.code ?? "INTERNAL";
       // An expired session has no retry that can pass; hand the user back to
@@ -94,6 +116,16 @@ export function BlockedAccounts({
     };
   }, [core, refresh]);
 
+  // Accept/reject on the requests page changes the demo blocked list too.
+  useEffect(() => {
+    if (__KEEL_DEMO__ === true) {
+      return subscribeDemo(() => {
+        void refresh();
+      });
+    }
+    return undefined;
+  }, [refresh]);
+
   useEffect(() => {
     if (!toast) {
       return;
@@ -104,6 +136,14 @@ export function BlockedAccounts({
 
   async function unblock(address: string) {
     if (busy !== null) {
+      return;
+    }
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      demoUnblock(address);
+      const next = blocks.filter((row) => row.address !== address);
+      setBlocks(next);
+      setPhase(next.length > 0 ? "ready" : "empty");
+      setToast(t.blocked.unblocked);
       return;
     }
     setBusy(address);
@@ -193,7 +233,12 @@ export function BlockedAccounts({
                   {shortAddress(row.address).slice(0, 1).toUpperCase()}
                 </span>
                 <div className="req-main">
-                  <div className="req-name">{shortAddress(row.address)}</div>
+                  <div className="req-name">
+                    {shortAddress(row.address)}
+                    {__KEEL_DEMO__ === true && isDemoAddress(row.address) ? (
+                      <span className="demo-tag">{t.demo.badge}</span>
+                    ) : null}
+                  </div>
                   <div className="req-addr mono">{displayAddress(row.address)}</div>
                 </div>
                 <button

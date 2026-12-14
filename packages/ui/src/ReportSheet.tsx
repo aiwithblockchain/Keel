@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type {
   CommandError,
   ReportCategory,
+  ReportSubmitRequest,
   ReportSubmitResponse,
   ReportTarget,
 } from "@keel/contracts";
@@ -25,6 +26,8 @@ export function ReportSheet({
   address,
   target,
   allowEvidence = false,
+  demoSubmit,
+  demoBlock,
   onClose,
 }: {
   core: VaultCoreClient;
@@ -35,6 +38,10 @@ export function ReportSheet({
   target: ReportTarget;
   /** Media messages cannot carry plaintext, so the opt-in is hidden. */
   allowEvidence?: boolean;
+  /** Demo builds submit locally; the real core path is untouched. */
+  demoSubmit?: (request: ReportSubmitRequest) => Promise<ReportSubmitResponse>;
+  /** Demo builds block locally too, so the same sheet offers the opt-in. */
+  demoBlock?: (address: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
@@ -60,18 +67,27 @@ export function ReportSheet({
     setSubmitting(true);
     setError("");
     try {
-      const response = await core.reportSubmit({
+      const request: ReportSubmitRequest = {
         target,
         category,
         ...(messageTarget && includePlaintext
           ? { includePlaintext: true }
           : {}),
-      });
+      };
+      const response = demoSubmit
+        ? await demoSubmit(request)
+        : await core.reportSubmit(request);
       // The report already landed; a failed block never hides the receipt.
-      if (alsoBlock && typeof core.blockAdd === "function") {
-        await core.blockAdd({ address }).catch(() => {
-          setBlockFailed(true);
-        });
+      if (alsoBlock) {
+        if (demoBlock) {
+          await demoBlock(address).catch(() => {
+            setBlockFailed(true);
+          });
+        } else if (typeof core.blockAdd === "function") {
+          await core.blockAdd({ address }).catch(() => {
+            setBlockFailed(true);
+          });
+        }
       }
       setReceipt(response);
     } catch (failure) {
@@ -156,7 +172,7 @@ export function ReportSheet({
               ))}
             </div>
 
-            {typeof core.blockAdd === "function" ? (
+            {demoBlock || typeof core.blockAdd === "function" ? (
               <label className="report-evidence">
                 <input
                   type="checkbox"

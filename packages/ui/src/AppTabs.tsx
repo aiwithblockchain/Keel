@@ -21,6 +21,8 @@ import {
 import { ChatScreen } from "./ChatScreen.tsx";
 import { ChatsScreen } from "./ChatsScreen.tsx";
 import { displayAddress } from "./chats.ts";
+import { DemoChatScreen } from "./demo/DemoChatScreen.tsx";
+import { isDemoAddress } from "./demo/demoStore.ts";
 import { NewChatScreen } from "./NewChatScreen.tsx";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import { RequestsScreen } from "./RequestsScreen.tsx";
@@ -32,6 +34,10 @@ import type { VaultCoreClient } from "./types.ts";
 /** Second press within this window leaves the app (§1.1 root back rule). */
 export const EXIT_PRESS_WINDOW_MS = 2000;
 export const DESKTOP_TABS_QUERY = "(min-width: 900px)";
+
+// Host-injected demo-build flag. A module-local declaration keeps packages/ui
+// typecheckable on its own; hosts that declare it globally still compile.
+declare const __KEEL_DEMO__: boolean;
 
 /** Inactive tabs must not see the system back key. */
 function withoutBack(platform: PlatformAdapter): PlatformAdapter {
@@ -340,6 +346,16 @@ export function AppTabs({
         />
       );
     }
+    // Demo chats are read-only replays; they never reach the kernel.
+    if (__KEEL_DEMO__ === true && isDemoAddress(page.address)) {
+      return (
+        <DemoChatScreen
+          t={t}
+          address={page.address}
+          onBack={() => pop(tab)}
+        />
+      );
+    }
     return (
       <ChatScreen
         core={core}
@@ -433,6 +449,9 @@ export function AppTabs({
     <nav className="tabbar" role="tablist" aria-label={t.tabs.label}>
       <div className="tabbar-brand" aria-hidden="true">
         {t.brand}
+        {__KEEL_DEMO__ === true ? (
+          <span className="demo-badge">{t.demo.badge}</span>
+        ) : null}
       </div>
       {TAB_IDS.map((tab) => (
         <button

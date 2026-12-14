@@ -18,6 +18,7 @@ import {
   INITIAL_CONSENT,
   canEnterFlow,
   consentNext,
+  gateOpenAfterConsent,
   type TermsAccept,
 } from "./terms.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -414,6 +415,13 @@ export function Onboarding({
     }
     void enterMode(next);
   }
+
+  // A successful acceptance lifts the consent modal even when the checkbox
+  // underneath recorded it — the modal never stays over a page that is
+  // already past consent, and "not now" is not needed to dismiss it.
+  useEffect(() => {
+    setGateOpen((open) => gateOpenAfterConsent(open, consent.accepted));
+  }, [consent.accepted]);
 
   async function acceptGate() {
     const accepted = await recordAcceptance();

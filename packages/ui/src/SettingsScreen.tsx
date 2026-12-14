@@ -8,8 +8,12 @@ import type {
 } from "@keel/contracts";
 
 import type { DocContent, Strings } from "./i18n.ts";
+import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
+import { DemoModePage } from "./demo/DemoModePage.tsx";
+import { demoSettingsEntry } from "./demo/demoSection.ts";
+import { resetDemoData } from "./demo/demoStore.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   PERMISSION_ROWS,
@@ -31,6 +35,9 @@ import {
   vaultCommandError,
   vaultFormProblemMessage,
 } from "./vaultForms.ts";
+
+// Host-injected demo-build flag; see AppTabs for the declaration rationale.
+declare const __KEEL_DEMO__: boolean;
 
 /**
  * Minimal Settings surface for B1. The full account/notification/membership
@@ -109,6 +116,13 @@ export function SettingsScreen({
   const [lockError, setLockError] = useState("");
   const storageBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
+  const demoBackRef = useRef<(() => boolean) | null>(null);
+  // Restart demo reuses the deletion page (local erase) in demo builds only.
+  const [restartOpen, setRestartOpen] = useState(false);
+  const restartRef = useRef(false);
+  useEffect(() => {
+    restartRef.current = restartOpen;
+  }, [restartOpen]);
   const { loggedIn } = useSessionView();
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
@@ -176,6 +190,14 @@ export function SettingsScreen({
     return subscribeSettingsBack(
       (handler) =>
         platform.subscribeBackButton(() => {
+          // The restart-demo deletion page owns its own dialogs first.
+          if (restartRef.current) {
+            if (demoBackRef.current?.()) {
+              return true;
+            }
+            setRestartOpen(false);
+            return true;
+          }
           // An open storage confirmation closes first, then the logout one.
           if (storageBackRef.current?.()) {
             return true;
@@ -569,7 +591,44 @@ export function SettingsScreen({
         return t.settings.storage.title;
       case "account":
         return t.account.title;
+      case "demo":
+        return t.demo.title;
     }
+  }
+
+  // The demo row is registered only in a demo build where the adapter agrees;
+  // production never sees it. The About section gains one row, nothing else.
+  const demoOn = __KEEL_DEMO__ === true && platform.demoMode === true;
+  const sections = demoOn
+    ? SETTINGS_SECTIONS.map((section) =>
+        section.id === "about"
+          ? { ...section, entries: [...section.entries, demoSettingsEntry()] }
+          : section,
+      )
+    : SETTINGS_SECTIONS;
+
+  // Restart demo: the ordinary local-erase page, then the app-wide reset.
+  if (__KEEL_DEMO__ === true && restartOpen) {
+    return (
+      <div className="page">
+        <div className="content">
+          <AccountDeletionPage
+            core={core}
+            t={t}
+            backRef={demoBackRef}
+            onBack={() => setRestartOpen(false)}
+            onDone={() => {
+              // Restart means a fresh demo: clear the sample world before the
+              // app-wide erase reset runs. The terms record is install-level
+              // and survives, exactly like a real account deletion.
+              resetDemoData();
+              setRestartOpen(false);
+              onAccountDeleted();
+            }}
+          />
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -603,6 +662,9 @@ export function SettingsScreen({
             </button>
           ) : null}
             <h1>{title()}</h1>
+            {demoOn ? (
+              <span className="demo-badge">{t.demo.badge}</span>
+            ) : null}
           </div>
         ) : null}
 
@@ -652,7 +714,7 @@ export function SettingsScreen({
               </p>
             ) : null}
 
-            {SETTINGS_SECTIONS.map((section) => (
+            {sections.map((section) => (
               <section
                 className="settings-section"
                 key={section.id}
@@ -1151,6 +1213,10 @@ export function SettingsScreen({
             )}
             {error ? <p className="lock-error">{error}</p> : null}
           </div>
+        ) : null}
+
+        {page === "demo" && __KEEL_DEMO__ === true ? (
+          <DemoModePage t={t} onRestart={() => setRestartOpen(true)} />
         ) : null}
 
         {page === "storage" ? (

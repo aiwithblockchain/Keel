@@ -5,6 +5,11 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    // Host shells inject their own value; the standalone harness and the
+    // library build default to a non-demo bundle.
+    __KEEL_DEMO__: JSON.stringify(process.env.KEEL_DEMO === "1"),
+  },
   server: {
     port: 1420,
     strictPort: true,

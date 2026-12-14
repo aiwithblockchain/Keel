@@ -30,8 +30,17 @@ import {
 import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
 import { updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
+import {
+  demoConversations,
+  demoRequests,
+  isDemoAddress,
+  subscribeDemo,
+} from "./demo/demoStore.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
+
+// Host-injected demo-build flag; see AppTabs for the declaration rationale.
+declare const __KEEL_DEMO__: boolean;
 
 /**
  * CH-00 conversation list. Rows are read-only except for opening; requests and
@@ -213,15 +222,27 @@ export function ChatsScreen({
               (row) => !blocked.has(row.address.toLowerCase()),
             )
           : list.conversations;
-      setConversations(visible);
+      // Demo rows are appended, never sent to the kernel (demo package only).
+      const shown =
+        __KEEL_DEMO__ === true ? [...visible, ...demoConversations()] : visible;
+      setConversations(shown);
+      const demoCount =
+        __KEEL_DEMO__ === true
+          ? demoRequests({
+              carol: t.demo.requestPreview,
+              dave: t.demo.spamPreview,
+            }).length
+          : 0;
       if (requests) {
-        setRequestCount(requests.requests.length);
+        setRequestCount(requests.requests.length + demoCount);
+      } else if (demoCount > 0) {
+        setRequestCount(demoCount);
       }
       setErrorCode("");
       // The kernel's conversation_list already excludes inbound unaccepted
       // requests; a list that is empty while requests are pending renders the
       // entry above the empty state (empty-with-requests).
-      setPhase(visible.length > 0 ? "ready" : "empty");
+      setPhase(shown.length > 0 ? "ready" : "empty");
     } catch (failure) {
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
@@ -236,9 +257,25 @@ export function ChatsScreen({
         return;
       }
       setErrorCode(code ?? "INTERNAL");
+      // The demo package must stay usable offline: sample rows and requests do
+      // not depend on the relay.
+      if (__KEEL_DEMO__ === true) {
+        const shown = demoConversations();
+        if (shown.length > 0) {
+          setConversations(shown);
+          setRequestCount(
+            demoRequests({
+              carol: t.demo.requestPreview,
+              dave: t.demo.spamPreview,
+            }).length,
+          );
+          setPhase("ready");
+          return;
+        }
+      }
       setPhase("error");
     }
-  }, [core, openGate, syncRelations, mounted]);
+  }, [core, openGate, syncRelations, mounted, t]);
 
   // Returns a promise that settles after every queued rerun has finished, so
   // callers (the push-wake checking strip in particular) can wait for the data
@@ -258,6 +295,18 @@ export function ChatsScreen({
     drain.current = cycle;
     return cycle;
   }, [runOnce]);
+
+  // Another demo screen (requests, blocked list) may change the demo world.
+  useEffect(() => {
+    if (__KEEL_DEMO__ === true) {
+      return subscribeDemo(() => {
+        if (signedIn.current) {
+          void refreshList();
+        }
+      });
+    }
+    return undefined;
+  }, [refreshList]);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -485,6 +534,9 @@ export function ChatsScreen({
       <div className="content chats">
         <div className="chats-head">
           <h1>{t.chats.title}</h1>
+          {__KEEL_DEMO__ === true ? (
+            <span className="demo-badge">{t.demo.badge}</span>
+          ) : null}
         </div>
 
         {phase === "session" || phase === "loading" ? (
@@ -612,6 +664,10 @@ export function ChatsScreen({
                   <span className="convo-main">
                     <span className="convo-name">
                       <span className="convo-name-text">{title}</span>
+                      {__KEEL_DEMO__ === true &&
+                      isDemoAddress(conversation.address) ? (
+                        <span className="demo-tag">{t.demo.badge}</span>
+                      ) : null}
                       {expired ? (
                         <span className="badge expired">
                           {t.chats.requestExpired}

@@ -13,9 +13,22 @@ import { usePlatform } from "./PlatformProvider.tsx";
 import { ReportSheet } from "./ReportSheet.tsx";
 import { isPossibleSpam } from "./spamFilter.ts";
 import type { VaultCoreClient } from "./types.ts";
+import {
+  demoAccept,
+  demoBlock,
+  demoReject,
+  demoReported,
+  demoRequests,
+  demoSubmitReport,
+  isDemoAddress,
+  subscribeDemo,
+} from "./demo/demoStore.ts";
 
 type Phase = "loading" | "ready" | "empty" | "error";
 type Busy = { peer: string; action: "accept" | "reject" } | null;
+
+// Host-injected demo-build flag; see AppTabs for the declaration rationale.
+declare const __KEEL_DEMO__: boolean;
 
 /**
  * CH-01 message requests. Accept opens the new conversation (CH-02); reject is
@@ -48,7 +61,6 @@ export function RequestsScreen({
   const reportReturnRef = useRef<HTMLButtonElement | null>(null);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState("");
-
   const platform = usePlatform();
   const mounted = useRef(true);
   useEffect(() => {
@@ -73,14 +85,35 @@ export function RequestsScreen({
         if (!mounted.current) {
           return;
         }
-        setRequests(list.requests);
+        const rows = [
+          ...list.requests,
+          ...(__KEEL_DEMO__ === true
+            ? demoRequests({
+                carol: t.demo.requestPreview,
+                dave: t.demo.spamPreview,
+              })
+            : []),
+        ];
+        setRequests(rows);
         setErrorCode("");
-        setPhase(list.requests.length > 0 ? "ready" : "empty");
+        setPhase(rows.length > 0 ? "ready" : "empty");
       } catch (failure) {
         if (!mounted.current) {
           return;
         }
         const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+        // Demo samples keep working without the relay.
+        if (__KEEL_DEMO__ === true) {
+          const demo = demoRequests({
+            carol: t.demo.requestPreview,
+            dave: t.demo.spamPreview,
+          });
+          if (demo.length > 0) {
+            setRequests(demo);
+            setPhase("ready");
+            return;
+          }
+        }
         // An expired session has no retry that can succeed; CH-00 owns the
         // sign-in entry, so hand the user back there.
         if (code === "AUTH_FAILED") {
@@ -91,7 +124,7 @@ export function RequestsScreen({
         setPhase("error");
       }
     },
-    [core],
+    [core, t],
   );
 
   useEffect(() => {
@@ -128,6 +161,17 @@ export function RequestsScreen({
       }),
     [core, refresh],
   );
+
+  // Demo decisions (accept/reject) happen in the local store; keep the list
+  // in step when another demo screen changes it.
+  useEffect(() => {
+    if (__KEEL_DEMO__ === true) {
+      return subscribeDemo(() => {
+        void refresh();
+      });
+    }
+    return undefined;
+  }, [refresh]);
 
   // A request page always consumes the system back press; with the reject
   // confirmation open, back closes the dialog instead of leaving the page.
@@ -169,6 +213,11 @@ export function RequestsScreen({
     if (busy) {
       return;
     }
+    if (__KEEL_DEMO__ === true && isDemoAddress(request.peer)) {
+      demoAccept(request.peer);
+      onOpenConversation(request.peer, "accepted");
+      return;
+    }
     setBusy({ peer: request.peer, action: "accept" });
     setActionError("");
     try {
@@ -190,6 +239,14 @@ export function RequestsScreen({
 
   async function reject(peer: string) {
     if (busy) {
+      return;
+    }
+    if (__KEEL_DEMO__ === true && isDemoAddress(peer)) {
+      demoReject(peer);
+      const next = requests.filter((request) => request.peer !== peer);
+      setRequests(next);
+      setPhase(next.length > 0 ? "ready" : "empty");
+      setConfirmPeer(null);
       return;
     }
     setBusy({ peer, action: "reject" });
@@ -315,6 +372,14 @@ export function RequestsScreen({
                       <div className="req-name">{title}</div>
                       <div className="req-addr mono">{displayAddress(request.peer)}</div>
                     </div>
+                    {__KEEL_DEMO__ === true &&
+                    isDemoAddress(request.peer) ? (
+                      <span className="demo-tag">
+                        {demoReported(request.peer)
+                          ? t.demo.reportedTag
+                          : t.demo.badge}
+                      </span>
+                    ) : null}
                     {folded ? (
                       <span className="badge">{t.requests.filtered}</span>
                     ) : (
@@ -451,6 +516,18 @@ export function RequestsScreen({
           locale={locale}
           address={reportPeer}
           target={{ peer: reportPeer }}
+          demoSubmit={
+            __KEEL_DEMO__ === true && isDemoAddress(reportPeer)
+              ? async () => demoSubmitReport(reportPeer)
+              : undefined
+          }
+          demoBlock={
+            __KEEL_DEMO__ === true && isDemoAddress(reportPeer)
+              ? async () => {
+                  demoBlock(reportPeer);
+                }
+              : undefined
+          }
           onClose={closeReport}
         />
       ) : null}
