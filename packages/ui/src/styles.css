@@ -1659,6 +1659,12 @@ html.keel-keyboard-open .content.new-chat {
   border-bottom-left-radius: 5px;
 }
 
+/* Deep-link/notification target: a static ring, no animation. */
+.msg.msg-target {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
 /* Keyboard entry into the message menu (Context Menu / Shift+F10). */
 .msg.them:focus-visible,
 .msg.me:focus-visible {

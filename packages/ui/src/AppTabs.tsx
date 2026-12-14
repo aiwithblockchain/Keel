@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
-import type { PlatformAdapter, VaultStatus } from "@keel/contracts";
+import type { PlatformAdapter, Relation, VaultStatus } from "@keel/contracts";
 
 import {
   TAB_IDS,
+  activateTab,
   activePage,
   atTabRoot,
   initialTabsState,
+  openChatPage,
   popPage,
   pushPage,
   resetStack,
@@ -216,6 +218,37 @@ export function AppTabs({
     setTabs((current) => pushPage(current, tab, page));
   }
 
+  // Monotonic per open signal: the ChatScreen effect keys on this, not the
+  // message id, so repeating the same notification still relocates.
+  const focusNonce = useRef(0);
+
+  /**
+   * The one path into a chat page. Every list row, accepted request, send and
+   * future notification/deep link goes through here; a duplicate open of the
+   * page already on top adds no layer.
+   */
+  function openChat(
+    address: string,
+    options: {
+      relation?: Relation;
+      messageId?: string;
+      resetChatsStack?: boolean;
+    } = {},
+  ) {
+    const focus = options.messageId
+      ? { messageId: options.messageId, nonce: (focusNonce.current += 1) }
+      : undefined;
+    setTabs((current) => {
+      const base = options.resetChatsStack
+        ? resetStack(activateTab(current, "chats"), "chats")
+        : current;
+      return openChatPage(base, address, {
+        ...(options.relation ? { relation: options.relation } : {}),
+        ...(focus ? { focus } : {}),
+      });
+    });
+  }
+
   function pop(tab: TabId) {
     setTabs((current) => {
       const next = popPage(current, tab);
@@ -284,7 +317,7 @@ export function AppTabs({
           syncTick={syncTick}
           onBack={() => pop("chats")}
           onOpenConversation={(address, relation) => {
-            push("chats", { kind: "chat", address, relation });
+            openChat(address, { relation });
           }}
         />
       );
@@ -296,6 +329,7 @@ export function AppTabs({
         locale={locale}
         address={page.address}
         initialRelation={page.relation}
+        focus={page.focus}
         syncTick={syncTick}
         onRead={() => setReadTick((tick) => tick + 1)}
         onBack={() => pop(tab)}
@@ -316,7 +350,7 @@ export function AppTabs({
               locale={locale}
               syncTick={syncTick}
               onOpenConversation={(address, relation) => {
-                push("chats", { kind: "chat", address, relation });
+                openChat(address, { relation });
               }}
               onOpenRequests={() => push("chats", { kind: "requests" })}
               onNewChat={() => openTab("new")}
@@ -335,13 +369,7 @@ export function AppTabs({
                 // open, as the only page above the Chats list; any older chat
                 // is dropped so back returns to the list. New resets too.
                 setNewKey((key) => key + 1);
-                setTabs((current) =>
-                  pushPage(
-                    resetStack(selectTab(current, "chats"), "chats"),
-                    "chats",
-                    { kind: "chat", address, relation },
-                  ),
-                );
+                openChat(address, { relation, resetChatsStack: true });
               }}
             />
           ) : null}

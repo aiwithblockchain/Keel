@@ -50,6 +50,7 @@ import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { locateOutcome, messageDomId } from "./messageLocate.ts";
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
@@ -134,6 +135,7 @@ export function ChatScreen({
   locale,
   address,
   initialRelation,
+  focus,
   onBack,
   onRead,
   syncTick,
@@ -142,7 +144,10 @@ export function ChatScreen({
   t: Strings;
   locale: string;
   address: string;
-  initialRelation: Relation;
+  /** Seed only; the open-time read replaces it. Absent on deep-link opens. */
+  initialRelation?: Relation;
+  /** Scroll to one message; `nonce` changes on every external signal. */
+  focus?: { messageId: string; nonce: number };
   onBack: () => void;
   /** Fired once per mount after `conversation_mark_read` succeeded. */
   onRead?: () => void;
@@ -150,7 +155,9 @@ export function ChatScreen({
   syncTick?: number;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [relation, setRelation] = useState<Relation>(initialRelation);
+  const [relation, setRelation] = useState<Relation>(
+    initialRelation ?? "requested",
+  );
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [errorCode, setErrorCode] = useState("");
   const [draft, setDraft] = useState("");
@@ -204,6 +211,9 @@ export function ChatScreen({
     entries: ViewerEntry[];
     index: number;
   } | null>(null);
+  // The row a notification/deep link asked for, highlighted after the locate
+  // effect scrolls to it.
+  const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   // The click that closes the viewer can be the second half of a double-click
   // and land on a bubble underneath; ignore opens for a moment after closing.
   const viewerClosedAt = useRef(0);
@@ -1201,7 +1211,37 @@ export function ChatScreen({
   }, [loadInitial]);
 
   // Older history pages back from the first loaded row's local sequence; the
-  // page arrives ascending and is deduped by message id.
+  // page arrives ascending and is deduped by message id. The locate effect
+  // below calls the same read, so its bounds and dedupe match the button.
+  async function fetchEarlierPage(beforeSeq: number): Promise<boolean> {
+    const page = await core.messageList({
+      address,
+      limit: MESSAGE_PAGE_SIZE,
+      beforeSeq,
+    });
+    if (!mounted.current) {
+      return false;
+    }
+    const next = mergeOlderMessages(messagesRef.current, page.messages);
+    // Only a page that actually added rows changes the scroll height; a
+    // duplicate-only or empty page must not leave a stale anchor behind.
+    if (next !== messagesRef.current) {
+      const element = scrollRef.current;
+      if (element) {
+        scrollAnchor.current = {
+          height: element.scrollHeight,
+          top: element.scrollTop,
+        };
+      }
+    } else {
+      scrollAnchor.current = null;
+    }
+    applyMessages(next);
+    historyComplete.current = !page.hasMore;
+    setHasMore(page.hasMore);
+    return page.hasMore;
+  }
+
   async function loadEarlier() {
     if (loadingEarlier) {
       return;
@@ -1213,31 +1253,7 @@ export function ChatScreen({
     setLoadingEarlier(true);
     setEarlierError("");
     try {
-      const page = await core.messageList({
-        address,
-        limit: MESSAGE_PAGE_SIZE,
-        beforeSeq,
-      });
-      if (!mounted.current) {
-        return;
-      }
-      const next = mergeOlderMessages(messagesRef.current, page.messages);
-      // Only a page that actually added rows changes the scroll height; a
-      // duplicate-only or empty page must not leave a stale anchor behind.
-      if (next !== messagesRef.current) {
-        const element = scrollRef.current;
-        if (element) {
-          scrollAnchor.current = {
-            height: element.scrollHeight,
-            top: element.scrollTop,
-          };
-        }
-      } else {
-        scrollAnchor.current = null;
-      }
-      applyMessages(next);
-      historyComplete.current = !page.hasMore;
-      setHasMore(page.hasMore);
+      await fetchEarlierPage(beforeSeq);
     } catch {
       if (mounted.current) {
         setEarlierError(t.chat.retryEarlier);
@@ -1248,6 +1264,66 @@ export function ChatScreen({
       }
     }
   }
+
+  // A notification/deep-link focus signal: show the newest page first, then
+  // walk older history until the row appears (bounded), scroll to it and stop
+  // following the bottom once so live messages do not pull the reader back.
+  // Leaving the conversation, locking or a new nonce cancels the walk.
+  useEffect(() => {
+    const target = focus?.messageId;
+    if (!target || phase !== "ready") {
+      return;
+    }
+    let cancelled = false;
+    const runAddress = address;
+    void (async () => {
+      let pages = 0;
+      while (!cancelled && mounted.current && addressRef.current === runAddress) {
+        const outcome = locateOutcome(messagesRef.current, target, {
+          pages,
+          messages: messagesRef.current.length,
+          historyComplete: historyComplete.current,
+        });
+        if (outcome === "found") {
+          requestAnimationFrame(() => {
+            if (
+              cancelled ||
+              !mounted.current ||
+              addressRef.current !== runAddress
+            ) {
+              return;
+            }
+            stickToBottom.current = false;
+            setFocusedMessageId(target);
+            document
+              .getElementById(messageDomId(target))
+              ?.scrollIntoView({ block: "center" });
+          });
+          return;
+        }
+        if (outcome === "exhausted") {
+          return;
+        }
+        const beforeSeq = messagesRef.current[0]?.localSeq;
+        if (typeof beforeSeq !== "number") {
+          return;
+        }
+        pages += 1;
+        try {
+          await fetchEarlierPage(beforeSeq);
+        } catch {
+          return;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [focus?.nonce, focus?.messageId, phase, address]);
+
+  useEffect(() => {
+    setFocusedMessageId(null);
+  }, [address]);
 
   const lastSync = useRef(syncTick);
   useEffect(() => {
@@ -1605,7 +1681,10 @@ export function ChatScreen({
                 : localMedia.current.get(message.id);
               return (
                 <div
-                  className={`msg ${mine ? "me" : "them"}`}
+                  className={`msg ${mine ? "me" : "them"}${
+                    focusedMessageId === message.id ? " msg-target" : ""
+                  }`}
+                  id={messageDomId(message.id)}
                   key={message.id}
                   tabIndex={0}
                   aria-haspopup="dialog"

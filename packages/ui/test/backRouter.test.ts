@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  activateTab,
   activePage,
   createBackRouter,
   initialTabsState,
+  openChatPage,
   popPage,
   pushPage,
   resetStack,
@@ -173,4 +176,124 @@ test("dispatch runs the fallback at most once per press", () => {
   router.dispatch(true);
 
   assert.equal(fallbackCalls, 1);
+});
+
+test("opening a chat activates Chats without resetting stack or tab", () => {
+  let state = pushPage(initialTabsState(), "chats", chatPage);
+  // Another tab's root, same address: only active changes.
+  state = selectTab(state, "new");
+  const opened = openChatPage(state, "kl1peer", { relation: "accepted" });
+  assert.equal(opened.active, "chats");
+  // The existing chat stayed where it was; same top page is a no-op.
+  assert.equal(opened.stacks.chats.length, 1);
+  assert.deepEqual(opened, activateTab(state, "chats"));
+
+  // Settings and New receive a different address normally.
+  const fromSettings = openChatPage(
+    selectTab(initialTabsState(), "settings"),
+    "kl1other",
+    { relation: "requested" },
+  );
+  assert.equal(fromSettings.active, "chats");
+  assert.deepEqual(fromSettings.stacks.chats, [
+    { kind: "chat", address: "kl1other", relation: "requested" },
+  ]);
+});
+
+test("a requests page on top still gets the chat pushed above it", () => {
+  let state = pushPage(initialTabsState(), "chats", { kind: "requests" });
+  state = openChatPage(state, "kl1peer", { relation: "accepted" });
+  assert.equal(state.stacks.chats.length, 2);
+  assert.equal(state.stacks.chats[1]?.kind, "chat");
+});
+
+test("the same address without a new signal adds no layer", () => {
+  let state = openChatPage(initialTabsState(), "kl1peer", {
+    relation: "accepted",
+  });
+  const again = openChatPage(state, "kl1peer", { relation: "accepted" });
+  // Identity: React can bail out when nothing changed.
+  assert.equal(again, state);
+  assert.equal(again.stacks.chats.length, 1);
+});
+
+test("a new focus nonce relocates in place and repeated ids still move", () => {
+  const first = openChatPage(initialTabsState(), "kl1peer", {
+    relation: "accepted",
+    focus: { messageId: "m1", nonce: 1 },
+  });
+  assert.deepEqual(first.stacks.chats[0], {
+    kind: "chat",
+    address: "kl1peer",
+    relation: "accepted",
+    focus: { messageId: "m1", nonce: 1 },
+  });
+
+  // Same message id, fresh signal: the page is replaced, not stacked.
+  const second = openChatPage(first, "kl1peer", {
+    focus: { messageId: "m1", nonce: 2 },
+  });
+  assert.equal(second.stacks.chats.length, 1);
+  assert.deepEqual(second.stacks.chats[0], {
+    kind: "chat",
+    address: "kl1peer",
+    relation: "accepted",
+    focus: { messageId: "m1", nonce: 2 },
+  });
+  // An already-seen nonce is a no-op.
+  assert.equal(openChatPage(second, "kl1peer", {
+    focus: { messageId: "m1", nonce: 2 },
+  }), second);
+});
+
+test("different addresses keep the normal A to B to A back order", () => {
+  let state = openChatPage(initialTabsState(), "kl1a");
+  state = openChatPage(state, "kl1b");
+  state = openChatPage(state, "kl1a");
+  assert.deepEqual(
+    state.stacks.chats.map((page) =>
+      page.kind === "chat" ? page.address : page.kind,
+    ),
+    ["kl1a", "kl1b", "kl1a"],
+  );
+});
+
+test("reset plus open leaves exactly one chat page", () => {
+  let state = openChatPage(initialTabsState(), "kl1old");
+  state = resetStack(state, "chats");
+  state = openChatPage(state, "kl1new");
+  assert.equal(state.stacks.chats.length, 1);
+});
+
+test("two synchronous opens of one address produce one layer", () => {
+  let state = initialTabsState();
+  const apply = (current: typeof state) => openChatPage(current, "kl1peer");
+  state = apply(apply(state));
+  assert.equal(state.stacks.chats.length, 1);
+
+  // Different addresses: the later call wins as the only pushed page.
+  let latest = initialTabsState();
+  latest = openChatPage(latest, "kl1first");
+  latest = openChatPage(latest, "kl1second");
+  assert.equal(latest.stacks.chats.length, 2);
+  assert.equal(
+    latest.stacks.chats[latest.stacks.chats.length - 1]?.kind === "chat"
+      ? (latest.stacks.chats[latest.stacks.chats.length - 1] as {
+          address: string;
+        }).address
+      : null,
+    "kl1second",
+  );
+});
+
+test("openChatPage never borrows the re-tap root reset", () => {
+  const source = readFileSync(
+    new URL("../src/backRouter.ts", import.meta.url),
+    "utf8",
+  );
+  const start = source.indexOf("export function openChatPage(");
+  assert.ok(start >= 0);
+  const body = source.slice(start, source.indexOf("\n}", start));
+  assert.match(body, /activateTab\(state, "chats"\)/);
+  assert.doesNotMatch(body, /selectTab/);
 });

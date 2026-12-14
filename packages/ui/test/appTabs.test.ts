@@ -6,6 +6,7 @@ import {
   TAB_IDS,
   atTabRoot,
   initialTabsState,
+  openChatPage,
   popPage,
   pushPage,
   resetStack,
@@ -134,10 +135,13 @@ test("hidden pages cannot take the back key or input focus", () => {
 });
 
 test("a chat opened in a tab lives in that tab's stack", () => {
-  assert.match(
-    appTabs,
-    /push\("chats", \{ kind: "chat", address, relation \}\)/,
-  );
+  // Every list/request entry goes through the one openChat path…
+  assert.match(appTabs, /openChat\(address, \{ relation \}\)/);
+  assert.match(appTabs, /function openChat\(/);
+  // …and nothing pushes a chat page directly any more.
+  assert.doesNotMatch(appTabs, /push\("chats", \{ kind: "chat"/);
+  const entries = appTabs.match(/openChat\(address, \{ relation \}\)/g) ?? [];
+  assert.equal(entries.length, 2);
   assert.match(appTabs, /onBack=\{\(\) => pop\(tab\)\}/);
   assert.match(appTabs, /onBack=\{\(\) => pop\("chats"\)\}/);
 });
@@ -145,7 +149,7 @@ test("a chat opened in a tab lives in that tab's stack", () => {
 test("sending from New lands in Chats with the chat open and New reset", () => {
   assert.match(
     appTabs,
-    /setNewKey\(\(key\) => key \+ 1\);\s*setTabs\(\(current\) =>\s*pushPage\(\s*resetStack\(selectTab\(current, "chats"\), "chats"\),\s*"chats"/,
+    /setNewKey\(\(key\) => key \+ 1\);\s*openChat\(address, \{\s*relation,\s*resetChatsStack: true,?\s*\}\);/,
   );
   // New never keeps a chat page of its own (design §1.3).
   assert.ok(!appTabs.includes('push("new"'));
@@ -153,9 +157,13 @@ test("sending from New lands in Chats with the chat open and New reset", () => {
   // The same transition on the pure model: active becomes chats, the chat is
   // the only page on the chats stack, New stays at its root.
   let state = selectTab(initialTabsState(), "new");
-  state = pushPage(selectTab(state, "chats"), "chats", chat);
+  state = openChatPage(
+    resetStack(selectTab(state, "chats"), "chats"),
+    "kl1peer",
+    { relation: "accepted" },
+  );
   assert.equal(state.active, "chats");
-  assert.deepEqual(state.stacks.chats, [chat]);
+  assert.equal(state.stacks.chats.length, 1);
   assert.deepEqual(state.stacks.new, []);
   state = popPage(state, "chats");
   assert.equal(topPage(state, "chats"), null);

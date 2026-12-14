@@ -47,7 +47,14 @@ export type TabId = "chats" | "new" | "settings";
 
 export type TabPage =
   | { kind: "requests" }
-  | { kind: "chat"; address: string; relation: Relation };
+  | {
+      kind: "chat";
+      address: string;
+      /** Known on the three in-app entries; deep links resolve it first. */
+      relation?: Relation;
+      /** Set when an external signal must scroll to one message. */
+      focus?: { messageId: string; nonce: number };
+    };
 
 export interface TabsState {
   active: TabId;
@@ -69,6 +76,64 @@ export function selectTab(state: TabsState, tab: TabId): TabsState {
     return { ...state, stacks: { ...state.stacks, [tab]: [] } };
   }
   return { ...state, active: tab };
+}
+
+/**
+ * Chooses a tab without the re-tap root reset: opening a chat from another
+ * tab must not silently drop the pages already on the Chats stack.
+ */
+export function activateTab(state: TabsState, tab: TabId): TabsState {
+  return state.active === tab ? state : { ...state, active: tab };
+}
+
+export interface OpenChatOptions {
+  relation?: Relation;
+  focus?: { messageId: string; nonce: number };
+}
+
+/**
+ * The one way a chat page enters the stack.
+ *
+ * - A chat with the same address already on top is a no-op unless it carries
+ *   a new focus signal (a repeated notification reuses the same messageId).
+ * - Anything else, including a requests page on top, pushes one page; a
+ *   different address keeps the normal A → B → A back order.
+ * - The Chats tab is always activated (never root-reset).
+ */
+export function openChatPage(
+  state: TabsState,
+  address: string,
+  options: OpenChatOptions = {},
+): TabsState {
+  const activated = activateTab(state, "chats");
+  const stack = activated.stacks.chats;
+  const top = stack[stack.length - 1];
+  if (top?.kind === "chat" && top.address === address) {
+    if (!options.focus || top.focus?.nonce === options.focus.nonce) {
+      return activated;
+    }
+    return {
+      ...activated,
+      stacks: {
+        ...activated.stacks,
+        chats: [
+          ...stack.slice(0, -1),
+          {
+            ...top,
+            ...(options.relation ? { relation: options.relation } : {}),
+            focus: options.focus,
+          },
+        ],
+      },
+    };
+  }
+  const page: TabPage = {
+    kind: "chat",
+    address,
+    ...(options.relation ? { relation: options.relation } : {}),
+    ...(options.focus ? { focus: options.focus } : {}),
+  };
+  return pushPage(activated, "chats", page);
 }
 
 export function pushPage(
