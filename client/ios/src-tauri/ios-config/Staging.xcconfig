@@ -1,6 +1,8 @@
 #include "Base.xcconfig"
 
 // Staging messaging API for local/internal debugging only. debug/staging 配置
-// 一律禁外发：归档（ACTION=archive）只允许 release 配置 + 生产地址，staging
-// 不得归档、不得上传 TestFlight/App Store，即使此处被改成生产地址也不行。
+// 一律禁外发：归档判定取任一——ACTION=install（Xcode 归档时 target 阶段）、
+// BUILD_DIR 含 ArchiveIntermediates、或 ARCHIVE_PATH 非空；命中即只允许
+// release 配置 + 生产地址，staging 不得归档、不得上传 TestFlight/App Store，
+// 即使此处被改成生产地址也不行。
 KEEL_MESSAGING_BASE_URL = https:/$()/keel-dev-api.dessage.org

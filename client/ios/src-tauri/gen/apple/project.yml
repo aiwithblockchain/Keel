@@ -111,48 +111,7 @@ targets:
       - sdk: WebKit.framework
     preBuildScripts:
       - script: |
-          case "${KEEL_MESSAGING_BASE_URL:-}" in
-            https://*) ;;
-            http://127.0.0.1:*|http://localhost:*)
-              case "${CONFIGURATION:-}" in
-                [Dd]ebug) ;;
-                *)
-                  echo "error: ${CONFIGURATION} build may only use loopback http in Debug; set an https base URL (see src-tauri/ios-config)"
-                  exit 1
-                  ;;
-              esac
-              ;;
-            *)
-              echo "error: ${CONFIGURATION} build requires an https KEEL_MESSAGING_BASE_URL or a Debug-only loopback http URL (see src-tauri/ios-config)"
-              exit 1
-              ;;
-          esac
-          release_cfg=""
-          case "${CONFIGURATION:-}" in
-            [Rr]elease) release_cfg=1 ;;
-          esac
-          is_archive=""
-          if [ "${ACTION:-}" = "archive" ]; then
-            is_archive=1
-          fi
-          if [ -n "$is_archive" ] && [ -z "$release_cfg" ]; then
-            echo "error: 归档只允许 release 配置 + 生产地址；staging/debug 只能本机调试、不得归档、不得上传（CONFIGURATION=${CONFIGURATION:-<unset>}, ACTION=${ACTION:-<unset>}; see src-tauri/ios-config）" >&2
-            exit 1
-          fi
-          if [ -n "$release_cfg" ] && { [ -z "${KEEL_MESSAGING_PROD_URL:-}" ] || [ "${KEEL_MESSAGING_BASE_URL:-}" != "${KEEL_MESSAGING_PROD_URL}" ]; }; then
-            echo "error: release 构建必须使用生产地址，Staging/Debug 包不得上传；${CONFIGURATION} build resolved KEEL_MESSAGING_BASE_URL=${KEEL_MESSAGING_BASE_URL:-<unset>}, expected KEEL_MESSAGING_PROD_URL=${KEEL_MESSAGING_PROD_URL:-<unset>} (see src-tauri/ios-config)" >&2
-            exit 1
-          fi
-          if [ -n "$is_archive" ] || [ -n "$release_cfg" ]; then
-            plist_val=$(plutil -extract KeelMessagingBaseURL raw "${SRCROOT}/keel-ios_iOS/Info.plist" 2>/dev/null) || plist_val=""
-            case "$plist_val" in
-              '$(KEEL_MESSAGING_BASE_URL)'|"${KEEL_MESSAGING_BASE_URL:-<unset>}"|"${KEEL_MESSAGING_PROD_URL:-<unset>}") ;;
-              *)
-                echo "error: Info.plist 实际基址与 xcconfig 不一致，禁止用 staging Info.plist 覆盖归档（Info.plist=${plist_val:-<missing>}, xcconfig=${KEEL_MESSAGING_BASE_URL:-<unset>}; see src-tauri/ios-config）" >&2
-                exit 1
-                ;;
-            esac
-          fi
+          SCRIPT="${SRCROOT}/../../ios-config/assert-messaging-base.sh"; [ -f "$SCRIPT" ] || { echo "error: gate script missing: $SCRIPT" >&2; exit 1; }; CONFIGURATION="${CONFIGURATION:-}" ACTION="${ACTION:-}" ARCHIVE_PATH="${ARCHIVE_PATH:-}" KEEL_MESSAGING_BASE_URL="${KEEL_MESSAGING_BASE_URL:-}" KEEL_MESSAGING_PROD_URL="${KEEL_MESSAGING_PROD_URL:-}" SRCROOT="${SRCROOT:-}" bash "$SCRIPT"
         name: Assert Messaging Base URL
         basedOnDependencyAnalysis: false
       - script: |
