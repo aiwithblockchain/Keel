@@ -31,6 +31,7 @@ import type {
   PasswordRequest,
   ReportSubmitRequest,
   ReportSubmitResponse,
+  RelationsSyncResponse,
   RequestAcceptRequest,
   RequestListResponse,
   RequestRejectRequest,
@@ -103,6 +104,7 @@ export interface IosCoreClient extends VaultCoreClient {
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockList(): Promise<BlockListResponse>;
+  relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(
     request: ReportSubmitRequest,
   ): Promise<ReportSubmitResponse>;
@@ -347,6 +349,12 @@ export function createIosCoreClient(): IosCoreClient {
 
     blockList() {
       return invoke<BlockListResponse>("block_list");
+    },
+
+    relationsSync(cursor) {
+      return invoke<RelationsSyncResponse>("relations_sync", {
+        request: { cursor },
+      });
     },
 
     reportSubmit(request) {

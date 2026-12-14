@@ -11,7 +11,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationSummary, DirectoryLookupRequest,
     DirectoryLookupResponse, MessageAckRequest, MessageAckResponse, MessageListRequest,
     MessageListResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
-    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RequestAcceptRequest,
+    MessageSendResponse, NetworkEnableResponse, NetworkProbeResponse, RelationsSyncRequest,
+    RelationsSyncResponse, RequestAcceptRequest,
     RequestListResponse, RequestRejectRequest, RequestRejectResponse, SessionLogoutResponse,
     SessionStatus, SyncPullRequest, SyncPullResponse,
 };
@@ -212,6 +213,14 @@ pub async fn block_remove(
 #[tauri::command]
 pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
     state.block_list().await
+}
+
+#[tauri::command]
+pub async fn relations_sync(
+    state: State<'_, CoreState>,
+    request: RelationsSyncRequest,
+) -> Result<RelationsSyncResponse, CommandError> {
+    state.relations_sync(request).await
 }
 
 #[tauri::command]
