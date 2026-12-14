@@ -15,6 +15,11 @@
 #    archive. Archives are allowed only for the release configuration,
 #    whatever the address. Note: `xcodebuild install` also counts as an
 #    archive; local install flows that fail are accepted and documented.
+#    Simulator archives are exempt: Tauri's debug simulator build archives
+#    first, and SDK_NAME (falling back to PLATFORM_NAME) containing
+#    "simulator" marks a local simulator artifact that never ships. When both
+#    are absent the gate stays fail-closed and treats the run as a device
+#    archive.
 # 3. Release builds must resolve KEEL_MESSAGING_BASE_URL to
 #    KEEL_MESSAGING_PROD_URL.
 # 4. Archives and release builds also compare the generated Info.plist value
@@ -22,7 +27,7 @@
 #    is fine; a staging literal or a missing key fails closed).
 set -u
 
-echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>}" >&2
+echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>} SDK_NAME=${SDK_NAME:-<unset>} PLATFORM_NAME=${PLATFORM_NAME:-<unset>}" >&2
 
 case "${KEEL_MESSAGING_BASE_URL:-}" in
   https://*) ;;
@@ -59,8 +64,16 @@ case "${ARCHIVE_PATH:-}" in
   *) is_archive=1 ;;
 esac
 
-if [ -n "$is_archive" ] && [ -z "$release_cfg" ]; then
-  echo "error: 归档只允许 release 配置 + 生产地址；staging/debug 只能本机调试、不得归档、不得上传（CONFIGURATION=${CONFIGURATION:-<unset>}, ACTION=${ACTION:-<unset>}; see src-tauri/ios-config）" >&2
+# A simulator platform can never produce a shippable package, so simulator
+# archives are exempt from the device-archive rule below. Both variables
+# missing keeps the fail-closed device behavior.
+is_simulator=""
+case "${SDK_NAME:-${PLATFORM_NAME:-}}" in
+  *[Ss]imulator*) is_simulator=1 ;;
+esac
+
+if [ -n "$is_archive" ] && [ -z "$release_cfg" ] && [ -z "$is_simulator" ]; then
+  echo "error: 设备归档只允许 release 配置 + 生产地址；staging/debug 只能本机调试、不得归档、不得上传（CONFIGURATION=${CONFIGURATION:-<unset>}, ACTION=${ACTION:-<unset>}, SDK_NAME=${SDK_NAME:-<unset>}, PLATFORM_NAME=${PLATFORM_NAME:-<unset>}; see src-tauri/ios-config）" >&2
   exit 1
 fi
 
