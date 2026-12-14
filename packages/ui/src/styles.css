@@ -2668,15 +2668,16 @@ html.keel-keyboard-open .composer {
 }
 
 .profile-row-label {
-  flex: 1;
-  min-width: 0;
+  flex: none;
+  white-space: nowrap;
   font-size: 14px;
   color: var(--ice);
-  overflow-wrap: anywhere;
 }
 
 .profile-row-value {
+  flex: 1;
   min-width: 0;
+  text-align: right;
   font-size: 14px;
   color: var(--muted);
   overflow-wrap: anywhere;
