@@ -9,11 +9,15 @@ const FOCUSABLE =
  * Escape, initial focus and a Tab trap for the chat sheets (design §7.3).
  * Focusables are recomputed per Tab press so a button that disables while
  * work runs drops out of the cycle. Callers restore focus to the trigger.
+ *
+ * `initialFocusSelector` optionally picks the starting element (e.g. the first
+ * enabled menu item); without it the first focusable is used, as before.
  */
 export function useDialogFocus(
   open: boolean,
   dialogRef: RefObject<HTMLElement | null>,
   onEscape: () => void,
+  initialFocusSelector?: string,
 ) {
   const escapeRef = useRef(onEscape);
   useEffect(() => {
@@ -27,7 +31,11 @@ export function useDialogFocus(
       Array.from(
         dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [],
       );
-    focusables()[0]?.focus();
+    const preferred = initialFocusSelector
+      ? (dialogRef.current.querySelector<HTMLElement>(initialFocusSelector) ??
+        focusables()[0])
+      : focusables()[0];
+    preferred?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -50,5 +58,5 @@ export function useDialogFocus(
     return () => {
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, dialogRef]);
+  }, [open, dialogRef, initialFocusSelector]);
 }

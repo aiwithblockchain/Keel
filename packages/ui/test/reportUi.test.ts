@@ -101,9 +101,12 @@ test("only clicks after the menu opens are suppressed, not auto downloads", () =
 test("all chat sheets share Escape, focus entry and focus return", () => {
   assert.match(dialog, /event\.key === "Escape"/);
   assert.match(dialog, /nextFocusIndex/);
-  assert.match(dialog, /focusables\(\)\[0\]\?\.focus\(\)/);
+  // Initial focus: the caller's selector when given, else the first focusable.
+  assert.match(dialog, /const preferred = initialFocusSelector/);
+  assert.match(dialog, /preferred\?\.focus\(\)/);
+  assert.match(dialog, /focusables\(\)\[0\]/);
   assert.match(chat, /useDialogFocus\(messageMenu !== null/);
-  assert.match(chat, /useDialogFocus\(headerMenu/);
+  assert.match(chat, /useDialogFocus\(\s*headerMenu/);
   assert.match(sheet, /useDialogFocus\(true/);
   assert.match(chat, /messageReturnRef\.current\?\.focus\(\)/);
   assert.match(chat, /headerButtonRef\.current\?\.focus\(\)/);

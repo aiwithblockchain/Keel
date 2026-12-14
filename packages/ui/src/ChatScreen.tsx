@@ -314,7 +314,12 @@ export function ChatScreen({
 
   // Escape, initial focus and Tab trapping for the chat dialogs.
   useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
-  useDialogFocus(headerMenu, headerDialogRef, closeHeaderMenu);
+  useDialogFocus(
+    headerMenu,
+    headerDialogRef,
+    closeHeaderMenu,
+    '[role="menuitem"]:not([disabled])',
+  );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
 
   useEffect(() => {
@@ -2445,10 +2450,11 @@ export function ChatScreen({
                 ✕
               </button>
             </div>
-            <div className="report-menu-actions">
+            <div className="report-menu-actions" role="menu">
               <button
                 className="secondary"
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   reportReturnRef.current = headerButtonRef.current;
                   setHeaderMenu(false);
@@ -2462,6 +2468,7 @@ export function ChatScreen({
                   <button
                     className="secondary"
                     type="button"
+                    role="menuitem"
                     disabled={blockBusy}
                     onClick={() => void unblockPeer()}
                   >
@@ -2472,6 +2479,7 @@ export function ChatScreen({
                 <button
                   className="secondary"
                   type="button"
+                  role="menuitem"
                   disabled={blockBusy}
                   onClick={openBlockConfirm}
                 >
@@ -2481,6 +2489,7 @@ export function ChatScreen({
               <button
                 className="ghost"
                 type="button"
+                role="menuitem"
                 onClick={closeHeaderMenu}
               >
                 {t.report.cancel}
