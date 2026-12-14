@@ -593,11 +593,19 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   // the bundled version blocks; a missing record is the grandfathered path.
   const termsStale = termsRecord !== null && termsGateVisible(termsRecord);
 
-  /** Shared reset after the vault is erased (tabs path and the gate's exit). */
+  /**
+   * Shared reset after the vault is erased (tabs path and the gate's exit).
+   * The terms record is installation-level and survives, so it is re-read
+   * rather than nulled — a null record would render no gate at all.
+   */
   function resetAfterErase() {
     syncCursor.clear();
     discardOutbox();
     setTermsDeleteOpen(false);
+    void core.termsStatus().then(setTermsRecord).catch(() => undefined);
+    networkPermission.reset();
+    setNetworkFailed(false);
+    clearSessionView();
     dispatch({ type: "status", state: "uninitialized" });
     setBioInvalid(false);
   }
@@ -676,6 +684,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         <Onboarding
           core={core}
           t={t}
+          termsStatus={termsRecord}
           acceptTerms={async (request) => {
             const record = await core.termsAccept(request);
             setTermsRecord(record);

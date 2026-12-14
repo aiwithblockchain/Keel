@@ -164,10 +164,13 @@ test("deletion dialogs share Escape and focus with the rest of the app", () => {
   // Both erase exits hand off to the same named reset.
   assert.match(app, /onAccountDeleted=\{resetAfterErase\}/);
   assert.match(app, /onDone=\{resetAfterErase\}/);
-  // The shared reset still wipes the session in order: cursor, outbox, page.
+  // The shared reset pins every state the erased vault could leak into the
+  // next one, in order: cursor, outbox, the gate flags, the terms record
+  // (re-read, never nulled), the network judgments, the session address and
+  // the vault state itself. The gate-exit reset is mandatory, not optional.
   assert.match(
     app,
-    /function resetAfterErase\(\) \{\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n(\s*setTermsDeleteOpen\(false\);\s*\n)?\s*dispatch\(\{ type: "status", state: "uninitialized" \}\)/,
+    /function resetAfterErase\(\) \{\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n\s*setTermsDeleteOpen\(false\);\s*\n\s*void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);\s*\n\s*networkPermission\.reset\(\);\s*\n\s*setNetworkFailed\(false\);\s*\n\s*clearSessionView\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);\s*\n\s*setBioInvalid\(false\);\s*\n\s*\}/,
   );
 });
 

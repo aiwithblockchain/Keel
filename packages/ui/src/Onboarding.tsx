@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { CommandError } from "@keel/contracts";
+import type { CommandError, TermsStatus } from "@keel/contracts";
 import { TERMS_VERSION } from "@keel/contracts";
 
 import { displayAddress } from "./chats.ts";
@@ -19,6 +19,7 @@ import {
   canEnterFlow,
   consentNext,
   gateOpenAfterConsent,
+  termsAlreadyAccepted,
   type TermsAccept,
 } from "./terms.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -76,6 +77,7 @@ export function Onboarding({
   t,
   onComplete,
   acceptTerms,
+  termsStatus,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -87,6 +89,8 @@ export function Onboarding({
    * pretending it was accepted.
    */
   acceptTerms?: TermsAccept;
+  /** Installation-level record read by the app root; presets the checkbox. */
+  termsStatus?: TermsStatus | null;
 }) {
   const copy = t.onboarding;
   const platform = usePlatform();
@@ -94,6 +98,14 @@ export function Onboarding({
   const [step, setStep] = useState<Step>(1);
   const [mode, setMode] = useState<Mode | null>(null);
   const [consent, dispatchConsent] = useReducer(consentNext, INITIAL_CONSENT);
+  // O2: a current installation record presets the box as already accepted.
+  // The box still reads checked only from this recorded consent state.
+  const presetAccepted = termsAlreadyAccepted(termsStatus);
+  useEffect(() => {
+    if (presetAccepted) {
+      dispatchConsent("ok");
+    }
+  }, [presetAccepted]);
   const [nudge, setNudge] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<Mode | null>(null);

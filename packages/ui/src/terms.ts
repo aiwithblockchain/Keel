@@ -83,3 +83,16 @@ export function gateOpenAfterConsent(
 ): boolean {
   return accepted ? false : gateOpen;
 }
+
+/**
+ * Whether this installation already carries a current acceptance. Only a real
+ * record counts, so the onboarding box may preset checked from this but never
+ * from an unrecorded tap.
+ */
+export function termsAlreadyAccepted(status?: TermsStatus | null): boolean {
+  return (
+    status != null &&
+    status.acceptedVersion !== undefined &&
+    !termsGateVisible(status)
+  );
+}

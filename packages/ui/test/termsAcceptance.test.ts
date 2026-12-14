@@ -11,6 +11,7 @@ import {
   canEnterFlow,
   consentNext,
   gateOpenAfterConsent,
+  termsAlreadyAccepted,
   termsGateVisible,
 } from "../src/terms.ts";
 
@@ -85,6 +86,42 @@ test("a successful acceptance closes the consent gate modal", () => {
   assert.match(
     onboarding,
     /setGateOpen\(\(open\) => gateOpenAfterConsent\(open, consent\.accepted\)\)/,
+  );
+});
+
+test("a current installation record presets the onboarding checkbox", () => {
+  // Only a real, current record counts: missing, grandfathered and older
+  // records keep the box unchecked.
+  assert.equal(termsAlreadyAccepted(undefined), false);
+  assert.equal(termsAlreadyAccepted(null), false);
+  assert.equal(termsAlreadyAccepted({ currentVersion: 2 }), false);
+  assert.equal(
+    termsAlreadyAccepted({ currentVersion: 2, acceptedVersion: 1 }),
+    false,
+  );
+  assert.equal(
+    termsAlreadyAccepted({ currentVersion: 2, acceptedVersion: 2 }),
+    true,
+  );
+  assert.equal(
+    termsAlreadyAccepted({ currentVersion: 2, acceptedVersion: 3 }),
+    true,
+  );
+  // Wiring: the root hands the record down, and the page presets through the
+  // same tested consent machine the checkbox reads.
+  const app = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(app, /termsStatus=\{termsRecord\}/);
+  const onboarding = readFileSync(
+    new URL("../src/Onboarding.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(onboarding, /termsAlreadyAccepted\(termsStatus\)/);
+  assert.match(
+    onboarding,
+    /if \(presetAccepted\) \{\s*dispatchConsent\("ok"\);\s*\}/,
   );
 });
 
