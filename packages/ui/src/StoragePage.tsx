@@ -51,8 +51,8 @@ function intervalLabel(value: CacheCleanupInterval, t: Strings): string {
 }
 
 /**
- * Settings → Storage & data (S7 §7). The cache commands work while the
- * vault is locked; a runtime stats failure renders as an unreadable
+ * Settings → Storage & data (settings redesign S4). The cache commands work
+ * while the vault is locked; a runtime stats failure renders as an unreadable
  * measurement instead of a fake zero.
  */
 export function StoragePage({
@@ -284,7 +284,7 @@ export function StoragePage({
             ))}
           </div>
         ) : null}
-        <p className="hint">{t.settings.storage.note}</p>
+        <p className="hint">{t.settings.storage.cacheNote}</p>
       </section>
 
       <section
@@ -334,15 +334,15 @@ export function StoragePage({
         aria-label={t.settings.storage.autoCleanup}
       >
         <h2>{t.settings.storage.autoCleanup}</h2>
-        <div className="settings-card storage-options-card">
+        <div className="settings-card storage-seg-card">
           <div
-            className="storage-options"
+            className="seg"
             role="radiogroup"
             aria-label={t.settings.storage.autoCleanup}
           >
             {INTERVALS.map((value) => (
               <button
-                className="secondary"
+                className={cleanupInterval === value ? "on" : undefined}
                 type="button"
                 role="radio"
                 key={value}

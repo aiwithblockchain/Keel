@@ -351,20 +351,20 @@ export function AccountPage({
                     </p>
                     <div className="profile-actions">
                       <button
-                        className="secondary"
-                        type="button"
-                        disabled={savingNickname}
-                        onClick={cancelEditing}
-                      >
-                        {t.profile.cancel}
-                      </button>
-                      <button
                         className="primary"
                         type="button"
                         disabled={!check.ok || savingNickname}
                         onClick={() => void saveNickname()}
                       >
                         {t.profile.save}
+                      </button>
+                      <button
+                        className="secondary"
+                        type="button"
+                        disabled={savingNickname}
+                        onClick={cancelEditing}
+                      >
+                        {t.profile.cancel}
                       </button>
                     </div>
                   </>

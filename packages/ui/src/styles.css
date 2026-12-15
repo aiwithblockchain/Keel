@@ -1413,8 +1413,8 @@ html.keel-keyboard-open .content.new-chat {
   padding: 0 14px;
 }
 
-.storage-options-card {
-  padding: 14px;
+.storage-seg-card {
+  padding: 12px 14px;
 }
 
 .storage-section .hint {
@@ -1427,15 +1427,25 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--muted-2);
 }
 
-.storage-options {
+/* Single-row segmented control (prototype .seg): Daily / Weekly / Monthly. */
+.seg {
   display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.storage-options .secondary[aria-checked="true"] {
+.seg > button {
+  flex: 1;
+  padding: 9px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.seg > button.on {
   border-color: var(--signal);
-  color: var(--signal);
+  background: var(--signal-dim);
+  color: var(--ice);
 }
 
 .storage-clear {
@@ -3112,13 +3122,28 @@ html.keel-keyboard-open .composer {
   text-align: right;
 }
 
+/* Inline editor actions are content-sized (prototype .nickname-actions /
+   .btn-sm): Save on the left carries the primary-sm outline, Cancel follows
+   as a neutral outline. */
 .profile-actions {
   display: flex;
   gap: 8px;
+  margin-top: 8px;
 }
 
 .profile-actions > button {
-  flex: 1;
+  width: auto;
+  flex: none;
+  padding: 9px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.profile-actions > .primary {
+  border: 1px solid var(--signal);
+  background: var(--signal-dim);
+  color: var(--signal);
+  font-weight: 400;
 }
 
 .profile-note {

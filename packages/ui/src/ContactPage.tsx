@@ -155,20 +155,20 @@ export function ContactPage({
           </p>
           <div className="profile-actions">
             <button
-              className="secondary"
-              type="button"
-              disabled={saving}
-              onClick={cancelEditing}
-            >
-              {t.profile.cancel}
-            </button>
-            <button
               className="primary"
               type="button"
               disabled={!check.ok || saving}
               onClick={() => void saveNote()}
             >
               {t.profile.save}
+            </button>
+            <button
+              className="secondary"
+              type="button"
+              disabled={saving}
+              onClick={cancelEditing}
+            >
+              {t.profile.cancel}
             </button>
           </div>
         </div>

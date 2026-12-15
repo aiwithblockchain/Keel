@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { SETTINGS_SECTIONS, biometryLabel } from "../src/settingsSections.ts";
+import type { PermissionState, PermissionStatus } from "@keel/contracts";
+
+import {
+  SETTINGS_SECTIONS,
+  biometryLabel,
+  notificationRootValue,
+  notificationRowKind,
+} from "../src/settingsSections.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 function source(path: string): string {
@@ -26,7 +33,7 @@ test("the root keeps five blocks in the fixed order with their rows", () => {
     );
 
   assert.deepEqual(rowIds("membership"), ["membership"]);
-  assert.deepEqual(rowIds("general"), ["storage"]);
+  assert.deepEqual(rowIds("general"), ["notifications", "storage"]);
   assert.deepEqual(rowIds("security"), [
     "security",
     "blocked",
@@ -261,6 +268,66 @@ test("the security group splits into three direct pages", () => {
   assert.ok(!settings.includes("{value ? ("));
 });
 
+test("notifications is one state row on General and in its own page", () => {
+  const general = SETTINGS_SECTIONS.find(
+    (section) => section.id === "general",
+  )!;
+  const [notifications, storage] = general.entries;
+  assert.equal(notifications.kind, "page");
+  assert.equal(storage.kind, "page");
+  if (notifications.kind === "page" && storage.kind === "page") {
+    assert.equal(notifications.page, "notifications");
+    assert.equal(notifications.value, "notifications");
+    assert.equal(storage.page, "storage");
+  }
+  // The root row resolves On / Not asked / System off from one read.
+  assert.match(settings, /t\.settings\.notificationsPage\.on/);
+  assert.match(settings, /t\.settings\.notificationsPage\.notAsked/);
+  assert.match(settings, /t\.settings\.notificationsPage\.systemOff/);
+  // The page asks only on an explicit tap, otherwise opens system settings.
+  assert.match(settings, /platform\.requestNotificationPermission\(\)/);
+  assert.match(settings, /openSystemSettings\("notifications"\)/);
+  assert.match(settings, /t\.settings\.notificationsPage\.hint/);
+  // No push/preview/sound switches or preview copy before S6.
+  assert.ok(!settings.includes("pushSetEnabled"));
+  assert.ok(!settings.includes("Notification preview"));
+  assert.ok(!settings.includes("previewHint"));
+  // Permission states map onto the one row (design ruling 2026-12-15).
+  const state = (
+    status: PermissionStatus,
+    supported = true,
+  ): PermissionState => ({
+    kind: "notifications",
+    status,
+    supported,
+    canRequest: true,
+  });
+  assert.equal(notificationRowKind(state("granted")), "on");
+  assert.equal(notificationRowKind(state("limited")), "on");
+  assert.equal(notificationRowKind(state("notDetermined")), "request");
+  assert.equal(notificationRowKind(state("denied")), "systemOff");
+  assert.equal(notificationRowKind(state("restricted")), "systemOff");
+  assert.equal(notificationRowKind(state("unknown")), "open");
+  assert.equal(notificationRowKind(null), "unavailable");
+  assert.equal(notificationRowKind(state("granted", false)), "unavailable");
+  // Root row value: blank for unknown and unavailable.
+  const t = STRINGS.en;
+  assert.equal(notificationRootValue("on", t), t.settings.notificationsPage.on);
+  assert.equal(
+    notificationRootValue("request", t),
+    t.settings.notificationsPage.notAsked,
+  );
+  assert.equal(
+    notificationRootValue("systemOff", t),
+    t.settings.notificationsPage.systemOff,
+  );
+  assert.equal(notificationRootValue("open", t), undefined);
+  assert.equal(notificationRootValue("unavailable", t), undefined);
+  // The unavailable page is a single hint line.
+  assert.match(settings, /t\.settings\.notificationsPage\.unavailable/);
+  assert.match(settings, /notificationKind === "systemOff"/);
+});
+
 test("Lock & password keeps one group and no explanatory copy", () => {
   assert.match(settings, /t\.settings\.securityGroups\.lock/);
   assert.ok(!settings.includes("securityGroups.privacy"));
@@ -389,6 +456,13 @@ test("the five groups and their labels exist in both locales", () => {
       t.settings.biometryWindows,
       t.settings.biometryUnavailable,
       t.settings.biometryNotEnrolled,
+      t.settings.notificationsPage.title,
+      t.settings.notificationsPage.systemOffTitle,
+      t.settings.notificationsPage.on,
+      t.settings.notificationsPage.notAsked,
+      t.settings.notificationsPage.systemOff,
+      t.settings.notificationsPage.unavailable,
+      t.settings.notificationsPage.hint,
       t.settings.biometricConfirmTitle(t.settings.biometry, true),
       t.settings.biometricConfirmTitle(t.settings.biometry, false),
       t.settings.biometricTurnOn,

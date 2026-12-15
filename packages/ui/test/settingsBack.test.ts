@@ -13,8 +13,14 @@ test("the change-password form returns to Lock & password", () => {
     type: "page",
     page: "security",
   });
-  // §5 split: the three security pages are direct children of the root.
-  for (const page of ["security", "blocked", "permissions"] as const) {
+  // Security, blocked, permissions and notifications are direct children of
+  // the settings root.
+  for (const page of [
+    "security",
+    "blocked",
+    "permissions",
+    "notifications",
+  ] as const) {
     assert.deepEqual(settingsBackAction(page), {
       type: "page",
       page: "root",

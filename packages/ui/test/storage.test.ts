@@ -136,4 +136,12 @@ test("storage copy matches the design wording", () => {
     STRINGS["zh-Hans"].settings.storage.approx("1 KB"),
     "约 1 KB",
   );
+  assert.equal(
+    STRINGS.en.settings.storage.cacheNote,
+    "Only rebuildable files. Messages, media and keys stay.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.storage.cacheNote,
+    "只包含可再生成的文件。消息、媒体和密钥不受影响。",
+  );
 });

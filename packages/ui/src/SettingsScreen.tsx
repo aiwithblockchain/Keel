@@ -40,6 +40,8 @@ import {
 import { copyAddressText } from "./settingsAddress.ts";
 import {
   biometryLabel,
+  notificationRootValue,
+  notificationRowKind,
   SETTINGS_SECTIONS,
   type SettingsDocument,
 } from "./settingsSections.ts";
@@ -148,6 +150,8 @@ export function SettingsScreen({
     null,
   );
   const [permissionError, setPermissionError] = useState("");
+  const [requestingNotifications, setRequestingNotifications] =
+    useState(false);
   // The blocked row shows a count; a failed read leaves the value blank
   // instead of surfacing an error on the root (§5.2).
   const [blockedCount, setBlockedCount] = useState<number | undefined>(
@@ -307,7 +311,11 @@ export function SettingsScreen({
   }, [platform, t]);
 
   useEffect(() => {
-    if (page !== "permissions") {
+    if (
+      page !== "permissions" &&
+      page !== "notifications" &&
+      page !== "root"
+    ) {
       return;
     }
     void refreshPermissions();
@@ -622,6 +630,24 @@ export function SettingsScreen({
     }
   }
 
+  // The only place a system prompt can appear from Settings; called by an
+  // explicit row tap, never on page entry.
+  async function requestNotifications() {
+    if (requestingNotifications) {
+      return;
+    }
+    setRequestingNotifications(true);
+    setPermissionError("");
+    try {
+      await platform.requestNotificationPermission();
+    } catch {
+      setPermissionError(t.settings.actionFailed);
+    } finally {
+      await refreshPermissions();
+      setRequestingNotifications(false);
+    }
+  }
+
   function permissionName(state: PermissionState): string {
     switch (state.kind) {
       case "notifications":
@@ -693,6 +719,8 @@ export function SettingsScreen({
         return t.settings.lockPassword;
       case "permissions":
         return t.settings.permissions;
+      case "notifications":
+        return t.settings.notificationsPage.title;
       case "password":
         return t.settings.changePassword;
       case "blocked":
@@ -733,6 +761,17 @@ export function SettingsScreen({
   const notificationPermissionRows = permissionStates.filter(
     (state) => state.kind === "notifications",
   );
+
+  // Notifications (S4): one state row on the page and its value on the root.
+  // The read never prompts; until the first read lands both stay empty.
+  const notificationState =
+    permissions?.find((state) => state.kind === "notifications") ?? null;
+  const notificationKind =
+    permissions === null ? null : notificationRowKind(notificationState);
+  const notificationValue =
+    notificationKind === null
+      ? undefined
+      : notificationRootValue(notificationKind, t);
 
   function permissionRow(state: PermissionState) {
     const action = permissionRowAction(state);
@@ -838,8 +877,12 @@ export function SettingsScreen({
                 } else if (page === "about") {
                   // Direct child of the settings root as well.
                   setPage("root");
-                } else if (page === "blocked" || page === "permissions") {
-                  // Both are direct children of the root after the §5 split.
+                } else if (
+                  page === "blocked" ||
+                  page === "permissions" ||
+                  page === "notifications"
+                ) {
+                  // Direct children of the root after the §5/S4 splits.
                   setPage("root");
                 } else {
                   backToSecurity();
@@ -922,7 +965,9 @@ export function SettingsScreen({
                               ? blockedCount === undefined
                                 ? undefined
                                 : String(blockedCount)
-                              : undefined;
+                              : entry.value === "notifications"
+                                ? notificationValue
+                                : undefined;
                       const label =
                         entry.value === "membership"
                           ? membershipActive
@@ -1110,6 +1155,67 @@ export function SettingsScreen({
               ) : null}
             </div>
             {notice ? <p className="hint">{notice}</p> : null}
+          </>
+        ) : null}
+
+        {page === "notifications" ? (
+          <>
+            {notificationKind === null ? null : notificationKind ===
+              "unavailable" ? (
+              <p className="hint">
+                {t.settings.notificationsPage.unavailable}
+              </p>
+            ) : (
+              <>
+                <div className="settings-card">
+                  {notificationKind === "on" ? (
+                    <div className="settings-row">
+                      <span>{t.settings.notificationsPage.title}</span>
+                      <span className="settings-value">
+                        {t.settings.notificationsPage.on}
+                      </span>
+                    </div>
+                  ) : notificationKind === "request" ? (
+                    <button
+                      className="settings-row"
+                      type="button"
+                      disabled={requestingNotifications}
+                      onClick={() => void requestNotifications()}
+                    >
+                      <span>{t.settings.notificationsPage.title}</span>
+                      <span className="settings-value">
+                        {t.settings.notificationsPage.notAsked}
+                      </span>
+                      <span className="settings-chevron">›</span>
+                    </button>
+                  ) : (
+                    <button
+                      className="settings-row"
+                      type="button"
+                      onClick={() => void openSystemSettings("notifications")}
+                    >
+                      <span>
+                        {notificationKind === "systemOff"
+                          ? t.settings.notificationsPage.systemOffTitle
+                          : t.settings.notificationsPage.title}
+                      </span>
+                      <span className="settings-value link">
+                        {t.settings.permissionOpenSettings}
+                      </span>
+                      <span className="settings-chevron">›</span>
+                    </button>
+                  )}
+                </div>
+                {notificationKind !== "on" ? (
+                  <p className="hint">{t.settings.notificationsPage.hint}</p>
+                ) : null}
+              </>
+            )}
+            {permissionError ? (
+              <p className="lock-error" role="alert">
+                {permissionError}
+              </p>
+            ) : null}
           </>
         ) : null}
 

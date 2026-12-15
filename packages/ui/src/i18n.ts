@@ -587,6 +587,15 @@ export interface Strings {
     permissionUnknown: string;
     permissionOpenSettings: string;
     permissionReadFailed: string;
+    notificationsPage: {
+      title: string;
+      systemOffTitle: string;
+      on: string;
+      notAsked: string;
+      systemOff: string;
+      unavailable: string;
+      hint: string;
+    };
     storage: {
       title: string;
       cache: string;
@@ -615,7 +624,7 @@ export interface Strings {
       partial: (size: string) => string;
       skipped: (count: number) => string;
       failed: string;
-      note: string;
+      cacheNote: string;
       approx: (size: string) => string;
       statsUnavailable: string;
     };
@@ -1231,6 +1240,15 @@ const en: Strings = {
     permissionUnknown: "Unknown",
     permissionOpenSettings: "Open Settings",
     permissionReadFailed: "Couldn’t read permission status.",
+    notificationsPage: {
+      title: "Notifications",
+      systemOffTitle: "System notifications off",
+      on: "On",
+      notAsked: "Not asked",
+      systemOff: "System off",
+      unavailable: "Notifications are not available on this device.",
+      hint: "System-controlled; Keel can’t switch it on from here.",
+    },
     storage: {
       title: "Storage & data",
       cache: "Cache",
@@ -1262,7 +1280,7 @@ const en: Strings = {
         `Freed ${size}; some cache couldn’t be cleared. Try again later.`,
       skipped: (count) => `${count} files are in use and were kept`,
       failed: "Couldn’t clear the cache. Try again.",
-      note: "Cache holds regenerable temporary files only",
+      cacheNote: "Only rebuildable files. Messages, media and keys stay.",
       approx: (size) => `about ${size}`,
       statsUnavailable: "Couldn’t read cache stats.",
     },
@@ -1856,6 +1874,15 @@ const zhHans: Strings = {
     permissionUnknown: "未知",
     permissionOpenSettings: "打开设置",
     permissionReadFailed: "无法读取权限状态。",
+    notificationsPage: {
+      title: "通知",
+      systemOffTitle: "系统通知已关闭",
+      on: "已开启",
+      notAsked: "未询问",
+      systemOff: "系统关闭",
+      unavailable: "此设备不支持通知。",
+      hint: "由系统控制，Keel 无法在此开启。",
+    },
     storage: {
       title: "存储与数据",
       cache: "缓存",
@@ -1885,7 +1912,7 @@ const zhHans: Strings = {
       partial: (size) => `已释放 ${size}，部分缓存未能清理，请稍后重试。`,
       skipped: (count) => `有 ${count} 个文件正在使用，未清理`,
       failed: "清理失败，请稍后重试",
-      note: "缓存仅包含可再生的临时文件",
+      cacheNote: "只包含可再生成的文件。消息、媒体和密钥不受影响。",
       approx: (size) => `约 ${size}`,
       statsUnavailable: "无法读取",
     },
