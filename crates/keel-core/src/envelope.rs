@@ -642,10 +642,7 @@ fn profile_fields(entries: &[(Value, Value)], kind: u64) -> Option<ProfileFields
 }
 
 /// Decodes the payload structure for a known inner type.
-fn parse_payload(
-    entries: &[(Value, Value)],
-    kind: u64,
-) -> Result<InnerPayload, EnvelopeError> {
+fn parse_payload(entries: &[(Value, Value)], kind: u64) -> Result<InnerPayload, EnvelopeError> {
     match kind {
         INNER_TEXT => {
             let text = field(entries, "b")
@@ -1222,7 +1219,10 @@ mod tests {
             nickname: None,
             avatar_id: None,
         };
-        assert_eq!(hex::encode(text_inner_with_profile("hi", Some(&empty))), bare);
+        assert_eq!(
+            hex::encode(text_inner_with_profile("hi", Some(&empty))),
+            bare
+        );
         let empty_nick = ProfileFields {
             nickname: Some(String::new()),
             avatar_id: None,

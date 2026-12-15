@@ -4998,536 +4998,537 @@ async fn relations_sync_failures_leave_local_state_untouched() {
     );
 }
 
-    // ---- profile in outgoing/incoming frames (phase 2b) ------------------
+// ---- profile in outgoing/incoming frames (phase 2b) ------------------
 
-    fn set_own_profile(harness: &Harness, nickname: Option<&str>, avatar_id: Option<u32>) {
-        harness
-            .service
-            .profile_set(ProfileSetRequest {
-                nickname: Some(nickname.map(str::to_owned)),
-                avatar_id: Some(avatar_id),
-            })
-            .expect("set profile");
-    }
+fn set_own_profile(harness: &Harness, nickname: Option<&str>, avatar_id: Option<u32>) {
+    harness
+        .service
+        .profile_set(ProfileSetRequest {
+            nickname: Some(nickname.map(str::to_owned)),
+            avatar_id: Some(avatar_id),
+        })
+        .expect("set profile");
+}
 
-    fn open_text_inner(harness: &Harness, request: &HttpRequest) -> envelope::ParsedInner {
-        let (peer_key, _) = peer();
-        let envelope = wire_envelope(request);
-        let sender_public = harness.vault.comm_public_key().expect("own key");
-        let (_, inner) = envelope::open(&peer_key, &sender_public, &envelope).expect("open");
-        envelope::parse_inner_with_meta(&inner).expect("inner")
-    }
+fn open_text_inner(harness: &Harness, request: &HttpRequest) -> envelope::ParsedInner {
+    let (peer_key, _) = peer();
+    let envelope = wire_envelope(request);
+    let sender_public = harness.vault.comm_public_key().expect("own key");
+    let (_, inner) = envelope::open(&peer_key, &sender_public, &envelope).expect("open");
+    envelope::parse_inner_with_meta(&inner).expect("inner")
+}
 
-    #[tokio::test]
-    async fn text_send_carries_nickname_and_avatar() {
-        let harness = harness("send-profile-text", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        set_own_profile(&harness, Some("Alice"), Some(7));
-        harness.mock.push_fn(accepted(5));
+#[tokio::test]
+async fn text_send_carries_nickname_and_avatar() {
+    let harness = harness("send-profile-text", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    set_own_profile(&harness, Some("Alice"), Some(7));
+    harness.mock.push_fn(accepted(5));
 
-        harness
-            .service
-            .message_send(send_request(&peer_address, "c1", "hello"))
-            .await
-            .expect("send");
+    harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "hello"))
+        .await
+        .expect("send");
 
-        let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
-        assert_eq!(parsed.payload, envelope::InnerPayload::Text("hello".into()));
-        let profile = parsed.profile.expect("profile");
-        assert_eq!(profile.nickname.as_deref(), Some("Alice"));
-        assert_eq!(profile.avatar_id, Some(7));
-    }
+    let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
+    assert_eq!(parsed.payload, envelope::InnerPayload::Text("hello".into()));
+    let profile = parsed.profile.expect("profile");
+    assert_eq!(profile.nickname.as_deref(), Some("Alice"));
+    assert_eq!(profile.avatar_id, Some(7));
+}
 
-    #[tokio::test]
-    async fn media_send_carries_nickname_and_avatar() {
-        let harness = harness("send-profile-media", true);
-        login(&harness).await;
-        let (peer_key, peer_address) = peer();
-        set_own_profile(&harness, Some("Alice"), Some(7));
+#[tokio::test]
+async fn media_send_carries_nickname_and_avatar() {
+    let harness = harness("send-profile-media", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    set_own_profile(&harness, Some("Alice"), Some(7));
 
-        harness.mock.push_fn(upload_accepted);
-        harness
-            .service
-            .media_upload(media_upload_request(&peer_address))
-            .await
-            .expect("upload");
-        harness
-            .service
-            .set_relation(&peer_address, "accepted", None, None)
-            .expect("relation");
-        harness.mock.push_fn(accepted(7));
-        harness
-            .service
-            .message_send(MessageSendRequest {
-                to: peer_address.clone(),
-                client_id: "client-media".into(),
-                kind: MessageKind::Media,
-                text: Some("caption".into()),
-                attachments: Some(vec![MessageAttachment {
-                    attachment_id: "att-1".into(),
-                    kind: MediaKind::Image,
-                    mime: "image/jpeg".into(),
-                    plaintext_size: 3,
-                    media_id: "media-1".into(),
-                    preview_media_id: None,
-                    duration_ms: None,
-                    width: Some(1),
-                    height: Some(1),
-                }]),
-            })
-            .await
-            .expect("send");
+    harness.mock.push_fn(upload_accepted);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("upload");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("relation");
+    harness.mock.push_fn(accepted(7));
+    harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "client-media".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .expect("send");
 
-        let request = harness
-            .mock
-            .requests()
-            .into_iter()
-            .rev()
-            .find(|request| request.url.ends_with("/v1/messages"))
-            .expect("message request");
-        let envelope = wire_envelope(&request);
-        assert_eq!(envelope.header.kind, envelope::KIND_MEDIA);
-        let sender_public = harness.vault.comm_public_key().expect("own key");
-        let (_, inner) = envelope::open(&peer_key, &sender_public, &envelope).expect("open");
-        let parsed = envelope::parse_inner_with_meta(&inner).expect("inner");
-        assert!(matches!(parsed.payload, envelope::InnerPayload::Media(_)));
-        let profile = parsed.profile.expect("profile");
-        assert_eq!(profile.nickname.as_deref(), Some("Alice"));
-        assert_eq!(profile.avatar_id, Some(7));
-    }
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("message request");
+    let envelope = wire_envelope(&request);
+    assert_eq!(envelope.header.kind, envelope::KIND_MEDIA);
+    let sender_public = harness.vault.comm_public_key().expect("own key");
+    let (_, inner) = envelope::open(&peer_key, &sender_public, &envelope).expect("open");
+    let parsed = envelope::parse_inner_with_meta(&inner).expect("inner");
+    assert!(matches!(parsed.payload, envelope::InnerPayload::Media(_)));
+    let profile = parsed.profile.expect("profile");
+    assert_eq!(profile.nickname.as_deref(), Some("Alice"));
+    assert_eq!(profile.avatar_id, Some(7));
+}
 
-    #[tokio::test]
-    async fn blank_nickname_and_out_of_pool_avatar_are_not_attached() {
-        let harness = harness("send-profile-blank", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        // Bypass profile_set validation to stage a blank nickname and an
-        // out-of-pool avatar in the stored row.
-        harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                connection.execute(
-                    "INSERT INTO profile (id, nickname, avatar_id, updated_at) VALUES (1, ?1, ?2, 1)",
-                    rusqlite::params!["   ", 999i64],
-                )?;
-                Ok(())
-            })
-            .expect("seed profile");
-        harness.mock.push_fn(accepted(5));
-        harness
-            .service
-            .message_send(send_request(&peer_address, "c1", "hello"))
-            .await
-            .expect("send");
+#[tokio::test]
+async fn blank_nickname_and_out_of_pool_avatar_are_not_attached() {
+    let harness = harness("send-profile-blank", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    // Bypass profile_set validation to stage a blank nickname and an
+    // out-of-pool avatar in the stored row.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO profile (id, nickname, avatar_id, updated_at) VALUES (1, ?1, ?2, 1)",
+                rusqlite::params!["   ", 999i64],
+            )?;
+            Ok(())
+        })
+        .expect("seed profile");
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "hello"))
+        .await
+        .expect("send");
 
-        let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
-        assert_eq!(
-            parsed.profile,
-            Some(envelope::ProfileFields::default()),
-            "blank nickname and out-of-pool avatar are omitted"
-        );
-    }
+    let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
+    assert_eq!(
+        parsed.profile,
+        Some(envelope::ProfileFields::default()),
+        "blank nickname and out-of-pool avatar are omitted"
+    );
+}
 
-    #[test]
-    fn first_request_cap_boundary_is_3838() {
-        assert!(super::messages::first_request_fits(3838));
-        assert!(!super::messages::first_request_fits(3839));
-        // A tiny message and an over-cap one, for direction.
-        assert!(super::messages::first_request_fits(0));
-        assert!(!super::messages::first_request_fits(MAX_TEXT_BYTES_FOR_TEST));
-    }
+#[test]
+fn first_request_cap_boundary_is_3838() {
+    assert!(super::messages::first_request_fits(3838));
+    assert!(!super::messages::first_request_fits(3839));
+    // A tiny message and an over-cap one, for direction.
+    assert!(super::messages::first_request_fits(0));
+    assert!(!super::messages::first_request_fits(
+        MAX_TEXT_BYTES_FOR_TEST
+    ));
+}
 
-    const MAX_TEXT_BYTES_FOR_TEST: usize = 15 * 1024;
+const MAX_TEXT_BYTES_FOR_TEST: usize = 15 * 1024;
 
-    #[tokio::test]
-    async fn an_over_long_first_request_is_rejected_before_enqueue() {
-        let harness = harness("first-request-limit", true);
-        let (_, peer_address) = peer();
-        let long = "x".repeat(4000);
-        let error = harness
-            .service
-            .message_send(send_request(&peer_address, "c1", &long))
-            .await
-            .expect_err("over-long first request");
-        assert_eq!(error.code, ErrorCode::InvalidInput);
-        assert_eq!(
-            error.message.as_deref(),
-            Some("消息过长，请缩短后重发（首条请求上限 4 KiB）")
-        );
-        // Rejected before enqueue and before any network call.
-        let count: i64 = harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                Ok(connection.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE peer = ?1",
-                    [&peer_address],
-                    |row| row.get(0),
-                )?)
-            })
-            .expect("count");
-        assert_eq!(count, 0);
-        assert_eq!(harness.mock.requests().len(), 0);
-    }
+#[tokio::test]
+async fn an_over_long_first_request_is_rejected_before_enqueue() {
+    let harness = harness("first-request-limit", true);
+    let (_, peer_address) = peer();
+    let long = "x".repeat(4000);
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "c1", &long))
+        .await
+        .expect_err("over-long first request");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        error.message.as_deref(),
+        Some("消息过长，请缩短后重发（首条请求上限 4 KiB）")
+    );
+    // Rejected before enqueue and before any network call.
+    let count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(count, 0);
+    assert_eq!(harness.mock.requests().len(), 0);
+}
 
-    #[tokio::test]
-    async fn accepted_conversation_is_not_capped_at_4_kib() {
-        let harness = harness("accepted-long", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        harness
-            .service
-            .set_relation(&peer_address, "accepted", None, None)
-            .expect("relation");
-        harness.mock.push_fn(accepted(5));
-        let long = "x".repeat(4000);
-        let sent = harness
-            .service
-            .message_send(send_request(&peer_address, "c1", &long))
-            .await
-            .expect("send");
-        assert_eq!(sent.status, MessageStatus::Sent);
-    }
+#[tokio::test]
+async fn accepted_conversation_is_not_capped_at_4_kib() {
+    let harness = harness("accepted-long", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("relation");
+    harness.mock.push_fn(accepted(5));
+    let long = "x".repeat(4000);
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "c1", &long))
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Sent);
+}
 
-    #[tokio::test]
-    async fn a_later_send_skips_the_first_request_cap() {
-        let harness = harness("second-send", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        // The first small send leaves a local outbound row and a requested
-        // relation, so the second send is no longer a first request.
-        harness.mock.push_fn(accepted(5));
-        harness
-            .service
-            .message_send(send_request(&peer_address, "c1", "hi"))
-            .await
-            .expect("first");
-        harness.mock.push_fn(accepted(6));
-        let long = "x".repeat(4000);
-        let sent = harness
-            .service
-            .message_send(send_request(&peer_address, "c2", &long))
-            .await
-            .expect("second");
-        assert_eq!(sent.status, MessageStatus::Sent);
-    }
+#[tokio::test]
+async fn a_later_send_skips_the_first_request_cap() {
+    let harness = harness("second-send", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    // The first small send leaves a local outbound row and a requested
+    // relation, so the second send is no longer a first request.
+    harness.mock.push_fn(accepted(5));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "hi"))
+        .await
+        .expect("first");
+    harness.mock.push_fn(accepted(6));
+    let long = "x".repeat(4000);
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "c2", &long))
+        .await
+        .expect("second");
+    assert_eq!(sent.status, MessageStatus::Sent);
+}
 
-    fn inbound_text_with_profile(
-        harness: &Harness,
-        id: [u8; 16],
-        ts: u64,
-        text: &str,
-        profile: Option<&envelope::ProfileFields>,
-    ) -> Vec<u8> {
-        let own = own_address(harness);
-        let own_public = harness.vault.comm_public_key().expect("own key");
-        let (peer_key, peer_address) = peer();
-        let inner = envelope::text_inner_with_profile(text, profile);
-        let sealed = envelope::seal(
-            &peer_key,
-            &peer_address,
-            &own,
-            &own_public,
-            id,
-            ts,
-            envelope::KIND_TEXT,
-            &inner,
-        )
-        .expect("seal");
-        envelope::encode(&sealed)
-    }
+fn inbound_text_with_profile(
+    harness: &Harness,
+    id: [u8; 16],
+    ts: u64,
+    text: &str,
+    profile: Option<&envelope::ProfileFields>,
+) -> Vec<u8> {
+    let own = own_address(harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let inner = envelope::text_inner_with_profile(text, profile);
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        id,
+        ts,
+        envelope::KIND_TEXT,
+        &inner,
+    )
+    .expect("seal");
+    envelope::encode(&sealed)
+}
 
-    #[tokio::test]
-    async fn inbound_profile_uses_strict_sent_at_order() {
-        let harness = harness("inbound-profile-order", true);
-        let (_, peer_address) = peer();
-        let newer = envelope::ProfileFields {
-            nickname: Some("New".into()),
-            avatar_id: Some(9),
-        };
-        let older = envelope::ProfileFields {
-            nickname: Some("Old".into()),
-            avatar_id: Some(3),
-        };
-        // Apply the newer frame first, then an older one: the stale frame must
-        // not clobber the newer value.
-        let bytes = inbound_text_with_profile(&harness, [0xA1; 16], 200, "new", Some(&newer));
-        harness.service.apply_inbound(&bytes, 5).expect("new");
-        let bytes = inbound_text_with_profile(&harness, [0xA2; 16], 100, "old", Some(&older));
-        harness.service.apply_inbound(&bytes, 6).expect("old");
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest {
-                peer: peer_address.clone(),
-            })
-            .expect("get");
-        assert_eq!(got.nickname.as_deref(), Some("New"));
-        assert_eq!(got.avatar_id, Some(9));
+#[tokio::test]
+async fn inbound_profile_uses_strict_sent_at_order() {
+    let harness = harness("inbound-profile-order", true);
+    let (_, peer_address) = peer();
+    let newer = envelope::ProfileFields {
+        nickname: Some("New".into()),
+        avatar_id: Some(9),
+    };
+    let older = envelope::ProfileFields {
+        nickname: Some("Old".into()),
+        avatar_id: Some(3),
+    };
+    // Apply the newer frame first, then an older one: the stale frame must
+    // not clobber the newer value.
+    let bytes = inbound_text_with_profile(&harness, [0xA1; 16], 200, "new", Some(&newer));
+    harness.service.apply_inbound(&bytes, 5).expect("new");
+    let bytes = inbound_text_with_profile(&harness, [0xA2; 16], 100, "old", Some(&older));
+    harness.service.apply_inbound(&bytes, 6).expect("old");
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest {
+            peer: peer_address.clone(),
+        })
+        .expect("get");
+    assert_eq!(got.nickname.as_deref(), Some("New"));
+    assert_eq!(got.avatar_id, Some(9));
 
-        // A strictly newer frame does overwrite.
-        let newest = envelope::ProfileFields {
-            nickname: Some("Newer".into()),
-            avatar_id: Some(11),
-        };
-        let bytes = inbound_text_with_profile(&harness, [0xA3; 16], 300, "newer", Some(&newest));
-        harness.service.apply_inbound(&bytes, 7).expect("newer");
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
-            .expect("get");
-        assert_eq!(got.nickname.as_deref(), Some("Newer"));
-        assert_eq!(got.avatar_id, Some(11));
-    }
+    // A strictly newer frame does overwrite.
+    let newest = envelope::ProfileFields {
+        nickname: Some("Newer".into()),
+        avatar_id: Some(11),
+    };
+    let bytes = inbound_text_with_profile(&harness, [0xA3; 16], 300, "newer", Some(&newest));
+    harness.service.apply_inbound(&bytes, 7).expect("newer");
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
+        .expect("get");
+    assert_eq!(got.nickname.as_deref(), Some("Newer"));
+    assert_eq!(got.avatar_id, Some(11));
+}
 
-    #[tokio::test]
-    async fn inbound_out_of_pool_avatar_is_ignored() {
-        let harness = harness("inbound-avatar-range", true);
-        let (_, peer_address) = peer();
-        let profile = envelope::ProfileFields {
-            nickname: Some("Zed".into()),
-            avatar_id: Some(AVATAR_POOL_SIZE_FOR_TEST),
-        };
-        let bytes = inbound_text_with_profile(&harness, [0xB1; 16], 100, "hi", Some(&profile));
-        harness.service.apply_inbound(&bytes, 5).expect("apply");
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
-            .expect("get");
-        assert_eq!(got.nickname.as_deref(), Some("Zed"));
-        assert_eq!(got.avatar_id, None);
-        assert_eq!(got.avatar_source, AvatarSource::Derived);
-    }
+#[tokio::test]
+async fn inbound_out_of_pool_avatar_is_ignored() {
+    let harness = harness("inbound-avatar-range", true);
+    let (_, peer_address) = peer();
+    let profile = envelope::ProfileFields {
+        nickname: Some("Zed".into()),
+        avatar_id: Some(AVATAR_POOL_SIZE_FOR_TEST),
+    };
+    let bytes = inbound_text_with_profile(&harness, [0xB1; 16], 100, "hi", Some(&profile));
+    harness.service.apply_inbound(&bytes, 5).expect("apply");
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
+        .expect("get");
+    assert_eq!(got.nickname.as_deref(), Some("Zed"));
+    assert_eq!(got.avatar_id, None);
+    assert_eq!(got.avatar_source, AvatarSource::Derived);
+}
 
-    const AVATAR_POOL_SIZE_FOR_TEST: u32 = 144;
+const AVATAR_POOL_SIZE_FOR_TEST: u32 = 144;
 
-    #[tokio::test]
-    async fn inbound_invalid_nickname_drops_only_that_field() {
-        let harness = harness("inbound-bad-nick", true);
-        let (_, peer_address) = peer();
-        let profile = envelope::ProfileFields {
-            nickname: Some("bad\nnick".into()),
-            avatar_id: Some(5),
-        };
-        let id = [0xC1u8; 16];
-        let bytes = inbound_text_with_profile(&harness, id, 100, "body", Some(&profile));
-        harness.service.apply_inbound(&bytes, 5).expect("apply");
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
-            .expect("get");
-        assert_eq!(got.nickname, None, "the invalid nickname is dropped");
-        assert_eq!(got.avatar_id, Some(5), "the avatar still lands");
-        // The message itself is still stored.
-        let count: i64 = harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                Ok(connection.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id = ?1",
-                    [http::base64url_encode(&id)],
-                    |row| row.get(0),
-                )?)
-            })
-            .expect("count");
-        assert_eq!(count, 1);
-    }
+#[tokio::test]
+async fn inbound_invalid_nickname_drops_only_that_field() {
+    let harness = harness("inbound-bad-nick", true);
+    let (_, peer_address) = peer();
+    let profile = envelope::ProfileFields {
+        nickname: Some("bad\nnick".into()),
+        avatar_id: Some(5),
+    };
+    let id = [0xC1u8; 16];
+    let bytes = inbound_text_with_profile(&harness, id, 100, "body", Some(&profile));
+    harness.service.apply_inbound(&bytes, 5).expect("apply");
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
+        .expect("get");
+    assert_eq!(got.nickname, None, "the invalid nickname is dropped");
+    assert_eq!(got.avatar_id, Some(5), "the avatar still lands");
+    // The message itself is still stored.
+    let count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [http::base64url_encode(&id)],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(count, 1);
+}
 
-    #[tokio::test]
-    async fn request_list_reports_peer_nickname_from_peer_profiles() {
-        let harness = harness("request-nick", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                connection.execute(
-                    "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
+#[tokio::test]
+async fn request_list_reports_peer_nickname_from_peer_profiles() {
+    let harness = harness("request-nick", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
                      VALUES (?1, ?2, ?3, 1)",
-                    rusqlite::params![&peer_address, "Rita", 8i64],
-                )?;
-                Ok(())
-            })
-            .expect("seed peer profile");
-        let request_id = http::base64url_encode(&[0x44u8; 16]);
-        harness.mock.push(
-            200,
-            json!({"requests": [{"peer": peer_address, "receivedAt": 10u64, "id": request_id}]})
-                .to_string()
-                .into_bytes(),
-        );
-        let listed = harness.service.request_list().await.expect("requests");
-        assert_eq!(listed.requests.len(), 1);
-        assert_eq!(listed.requests[0].peer_nickname.as_deref(), Some("Rita"));
-    }
+                rusqlite::params![&peer_address, "Rita", 8i64],
+            )?;
+            Ok(())
+        })
+        .expect("seed peer profile");
+    let request_id = http::base64url_encode(&[0x44u8; 16]);
+    harness.mock.push(
+        200,
+        json!({"requests": [{"peer": peer_address, "receivedAt": 10u64, "id": request_id}]})
+            .to_string()
+            .into_bytes(),
+    );
+    let listed = harness.service.request_list().await.expect("requests");
+    assert_eq!(listed.requests.len(), 1);
+    assert_eq!(listed.requests[0].peer_nickname.as_deref(), Some("Rita"));
+}
 
-    fn seed_peer_profile_row(
-        harness: &Harness,
-        peer: &str,
-        nickname: Option<&str>,
-        avatar: i64,
-        updated_at: i64,
-    ) {
-        harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                connection.execute(
-                    "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
+fn seed_peer_profile_row(
+    harness: &Harness,
+    peer: &str,
+    nickname: Option<&str>,
+    avatar: i64,
+    updated_at: i64,
+) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
                      VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![peer, nickname, avatar, updated_at],
-                )?;
-                Ok(())
-            })
-            .expect("seed peer profile");
-    }
+                rusqlite::params![peer, nickname, avatar, updated_at],
+            )?;
+            Ok(())
+        })
+        .expect("seed peer profile");
+}
 
-    fn peer_profile_updated_at(harness: &Harness, peer: &str) -> i64 {
-        harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                Ok(connection.query_row(
-                    "SELECT updated_at FROM peer_profiles WHERE peer = ?1",
-                    [peer],
-                    |row| row.get(0),
-                )?)
-            })
-            .expect("updated_at")
-    }
+fn peer_profile_updated_at(harness: &Harness, peer: &str) -> i64 {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT updated_at FROM peer_profiles WHERE peer = ?1",
+                [peer],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("updated_at")
+}
 
-    #[tokio::test]
-    async fn outgoing_nickname_is_trimmed_in_the_inner() {
-        let harness = harness("send-profile-trim", true);
-        login(&harness).await;
-        let (_, peer_address) = peer();
-        // Bypass `profile_set` so the stored row keeps the padding; the send
-        // path re-validates and trims before writing the inner `n`.
-        harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                connection.execute(
-                    "INSERT INTO profile (id, nickname, avatar_id, updated_at) \
+#[tokio::test]
+async fn outgoing_nickname_is_trimmed_in_the_inner() {
+    let harness = harness("send-profile-trim", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    // Bypass `profile_set` so the stored row keeps the padding; the send
+    // path re-validates and trims before writing the inner `n`.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO profile (id, nickname, avatar_id, updated_at) \
                      VALUES (1, ?1, NULL, 1)",
-                    rusqlite::params!["  Alice  "],
-                )?;
-                Ok(())
-            })
-            .expect("seed profile");
-        harness.mock.push_fn(accepted(5));
+                rusqlite::params!["  Alice  "],
+            )?;
+            Ok(())
+        })
+        .expect("seed profile");
+    harness.mock.push_fn(accepted(5));
 
-        harness
-            .service
-            .message_send(send_request(&peer_address, "c1", "hello"))
-            .await
-            .expect("send");
+    harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "hello"))
+        .await
+        .expect("send");
 
-        let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
-        let profile = parsed.profile.expect("profile");
-        assert_eq!(profile.nickname.as_deref(), Some("Alice"));
-    }
+    let parsed = open_text_inner(&harness, harness.mock.requests().last().expect("request"));
+    let profile = parsed.profile.expect("profile");
+    assert_eq!(profile.nickname.as_deref(), Some("Alice"));
+}
 
-    #[tokio::test]
-    async fn inbound_absent_profile_clears_stored_values() {
-        let harness = harness("inbound-snapshot-clear", true);
-        let (_, peer_address) = peer();
-        seed_peer_profile_row(&harness, &peer_address, Some("Mona"), 5, 1);
+#[tokio::test]
+async fn inbound_absent_profile_clears_stored_values() {
+    let harness = harness("inbound-snapshot-clear", true);
+    let (_, peer_address) = peer();
+    seed_peer_profile_row(&harness, &peer_address, Some("Mona"), 5, 1);
 
-        // A strictly newer text frame without `n`/`a` is a snapshot of "no
-        // profile": both stored values are cleared and `updated_at` advances.
-        let bytes = inbound_text_with_profile(&harness, [0xE1; 16], 200, "hi", None);
-        harness.service.apply_inbound(&bytes, 5).expect("apply");
+    // A strictly newer text frame without `n`/`a` is a snapshot of "no
+    // profile": both stored values are cleared and `updated_at` advances.
+    let bytes = inbound_text_with_profile(&harness, [0xE1; 16], 200, "hi", None);
+    harness.service.apply_inbound(&bytes, 5).expect("apply");
 
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest {
-                peer: peer_address.clone(),
-            })
-            .expect("get");
-        assert_eq!(got.nickname, None);
-        assert_eq!(got.avatar_id, None);
-        assert_eq!(got.avatar_source, AvatarSource::Derived);
-        assert_eq!(peer_profile_updated_at(&harness, &peer_address), 200);
-    }
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest {
+            peer: peer_address.clone(),
+        })
+        .expect("get");
+    assert_eq!(got.nickname, None);
+    assert_eq!(got.avatar_id, None);
+    assert_eq!(got.avatar_source, AvatarSource::Derived);
+    assert_eq!(peer_profile_updated_at(&harness, &peer_address), 200);
+}
 
-    #[tokio::test]
-    async fn inbound_out_of_pool_avatar_clears_the_stored_avatar() {
-        let harness = harness("inbound-avatar-clear", true);
-        let (_, peer_address) = peer();
-        seed_peer_profile_row(&harness, &peer_address, Some("Ned"), 5, 1);
+#[tokio::test]
+async fn inbound_out_of_pool_avatar_clears_the_stored_avatar() {
+    let harness = harness("inbound-avatar-clear", true);
+    let (_, peer_address) = peer();
+    seed_peer_profile_row(&harness, &peer_address, Some("Ned"), 5, 1);
 
-        // An out-of-pool `a` is "unset": the stored avatar is cleared and the
-        // kernel falls back to the derived id, while the message still lands.
-        let profile = envelope::ProfileFields {
-            nickname: Some("Ned".into()),
-            avatar_id: Some(AVATAR_POOL_SIZE_FOR_TEST),
-        };
-        let id = [0xE2u8; 16];
-        let bytes = inbound_text_with_profile(&harness, id, 200, "hi", Some(&profile));
-        harness.service.apply_inbound(&bytes, 5).expect("apply");
+    // An out-of-pool `a` is "unset": the stored avatar is cleared and the
+    // kernel falls back to the derived id, while the message still lands.
+    let profile = envelope::ProfileFields {
+        nickname: Some("Ned".into()),
+        avatar_id: Some(AVATAR_POOL_SIZE_FOR_TEST),
+    };
+    let id = [0xE2u8; 16];
+    let bytes = inbound_text_with_profile(&harness, id, 200, "hi", Some(&profile));
+    harness.service.apply_inbound(&bytes, 5).expect("apply");
 
-        let got = harness
-            .service
-            .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
-            .expect("get");
-        assert_eq!(got.nickname.as_deref(), Some("Ned"));
-        assert_eq!(got.avatar_id, None);
-        assert_eq!(got.avatar_source, AvatarSource::Derived);
-        let stored: i64 = harness
-            .service
-            .db()
-            .with_connection(|connection| {
-                Ok(connection.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id = ?1",
-                    [http::base64url_encode(&id)],
-                    |row| row.get(0),
-                )?)
-            })
-            .expect("count");
-        assert_eq!(stored, 1, "the message itself is stored normally");
-    }
+    let got = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest { peer: peer_address })
+        .expect("get");
+    assert_eq!(got.nickname.as_deref(), Some("Ned"));
+    assert_eq!(got.avatar_id, None);
+    assert_eq!(got.avatar_source, AvatarSource::Derived);
+    let stored: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [http::base64url_encode(&id)],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count");
+    assert_eq!(stored, 1, "the message itself is stored normally");
+}
 
-    #[tokio::test]
-    async fn media_never_reaches_the_first_request_cap() {
-        let harness = harness("media-first-cap", true);
-        let (_, peer_address) = peer();
+#[tokio::test]
+async fn media_never_reaches_the_first_request_cap() {
+    let harness = harness("media-first-cap", true);
+    let (_, peer_address) = peer();
 
-        // Media is only sendable in an accepted conversation, so a media request
-        // to a non-accepted peer is refused as plain INVALID_INPUT — the 4 KiB
-        // first-request judgment (which would only run for an unaccepted first
-        // send) never sees it, at any size.
-        let error = harness
-            .service
-            .message_send(MessageSendRequest {
-                to: peer_address,
-                client_id: "c-media".into(),
-                kind: MessageKind::Media,
-                text: Some("c".repeat(3_900)),
-                attachments: Some(vec![]),
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidInput);
-        assert_eq!(
-            error.message, None,
-            "the 4 KiB cap copy never applies to media"
-        );
+    // Media is only sendable in an accepted conversation, so a media request
+    // to a non-accepted peer is refused as plain INVALID_INPUT — the 4 KiB
+    // first-request judgment (which would only run for an unaccepted first
+    // send) never sees it, at any size.
+    let error = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address,
+            client_id: "c-media".into(),
+            kind: MessageKind::Media,
+            text: Some("c".repeat(3_900)),
+            attachments: Some(vec![]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        error.message, None,
+        "the 4 KiB cap copy never applies to media"
+    );
 
-        // A media inner of that size is well past the first-request budget, yet
-        // accepted conversations (the only place media is allowed) are uncapped.
-        let caption = "c".repeat(3_900);
-        let inner = envelope::media_inner(
-            envelope::INNER_IMAGE,
-            Some(&caption),
-            &[media_attachment(0, "obj-large")],
-        );
-        assert!(inner.len() > 3838);
-        assert!(
-            !super::messages::first_request_fits(inner.len()),
-            "a 4 KiB gate would reject this media inner"
-        );
-    }
-
+    // A media inner of that size is well past the first-request budget, yet
+    // accepted conversations (the only place media is allowed) are uncapped.
+    let caption = "c".repeat(3_900);
+    let inner = envelope::media_inner(
+        envelope::INNER_IMAGE,
+        Some(&caption),
+        &[media_attachment(0, "obj-large")],
+    );
+    assert!(inner.len() > 3838);
+    assert!(
+        !super::messages::first_request_fits(inner.len()),
+        "a 4 KiB gate would reject this media inner"
+    );
+}

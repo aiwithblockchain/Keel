@@ -1430,21 +1430,15 @@ mod tests {
             1 => connection.execute_batch(SCHEMA_V3).expect("v1 base"),
             2 => {
                 connection.execute_batch(SCHEMA_V3).expect("v2 base");
-                connection
-                    .execute_batch(MEDIA_SCHEMA_V2)
-                    .expect("v2 media");
+                connection.execute_batch(MEDIA_SCHEMA_V2).expect("v2 media");
             }
             3 => {
                 connection.execute_batch(SCHEMA_V3).expect("v3 base");
-                connection
-                    .execute_batch(MEDIA_SCHEMA_V5)
-                    .expect("v3 media");
+                connection.execute_batch(MEDIA_SCHEMA_V5).expect("v3 media");
             }
             4 => {
                 connection.execute_batch(SCHEMA_V3).expect("v4 base");
-                connection
-                    .execute_batch(MEDIA_SCHEMA_V5)
-                    .expect("v4 media");
+                connection.execute_batch(MEDIA_SCHEMA_V5).expect("v4 media");
                 connection
                     .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
                     .expect("v4 column");

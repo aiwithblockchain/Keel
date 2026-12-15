@@ -6,10 +6,10 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
 use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
-    DeliveryStatus, Message, MessageAckRequest, MessageAckResponse, MessageAttachment,
-    MessageDirection, MessageKind, MessageListRequest, MessageListResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
-    AVATAR_POOL_SIZE,
+    AVATAR_POOL_SIZE, DeliveryStatus, Message, MessageAckRequest, MessageAckResponse,
+    MessageAttachment, MessageDirection, MessageKind, MessageListRequest, MessageListResponse,
+    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    MessageStatus, Relation,
 };
 use serde::Deserialize;
 use serde_json::json;

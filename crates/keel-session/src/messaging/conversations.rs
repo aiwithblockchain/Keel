@@ -2,8 +2,8 @@
 
 use keel_contracts::error::CommandError;
 use keel_contracts::messaging::{
-    ConversationListResponse, ConversationMarkReadResponse, ConversationSummary, Relation,
-    AVATAR_POOL_SIZE,
+    AVATAR_POOL_SIZE, ConversationListResponse, ConversationMarkReadResponse, ConversationSummary,
+    Relation,
 };
 
 use super::MessagingService;

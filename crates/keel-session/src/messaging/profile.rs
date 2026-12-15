@@ -9,9 +9,9 @@
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{
-    AvatarSource, ContactNoteSetRequest, ContactNoteSetResponse, PeerProfileGetRequest,
-    PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest, ProfileSetResponse,
-    AVATAR_POOL_SIZE,
+    AVATAR_POOL_SIZE, AvatarSource, ContactNoteSetRequest, ContactNoteSetResponse,
+    PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest,
+    ProfileSetResponse,
 };
 use keel_core::envelope::ProfileFields;
 
@@ -46,8 +46,8 @@ pub(crate) fn effective_avatar(stored: Option<u32>, address: &str) -> (u32, Avat
 fn is_disallowed_format(c: char) -> bool {
     match c as u32 {
         0x200D => false, // ZWJ (design §1)
-        0x00AD | 0x061C | 0x06DD | 0x070F | 0x08E2 | 0x180E | 0xFEFF | 0x110BD
-        | 0x110CD | 0xE0001 => true,
+        0x00AD | 0x061C | 0x06DD | 0x070F | 0x08E2 | 0x180E | 0xFEFF | 0x110BD | 0x110CD
+        | 0xE0001 => true,
         0x0600..=0x0605
         | 0x0890..=0x0891
         | 0x13430..=0x1343F
@@ -160,10 +160,7 @@ impl MessagingService {
     /// Applies a partial profile update: an absent key leaves the field alone,
     /// an explicit `null` clears it, a value sets it. Only an actual change to
     /// the stored row writes and bumps `updated_at`; otherwise this is a no-op.
-    pub fn profile_set(
-        &self,
-        req: ProfileSetRequest,
-    ) -> Result<ProfileSetResponse, CommandError> {
+    pub fn profile_set(&self, req: ProfileSetRequest) -> Result<ProfileSetResponse, CommandError> {
         // Validate explicit values first: an out-of-range avatar or an illegal
         // nickname is `INVALID_INPUT` even when it would not change the row.
         let requested_nickname = match req.nickname {
@@ -411,8 +408,8 @@ mod tests {
 
     use keel_contracts::error::ErrorCode;
     use keel_contracts::messaging::{
-        AvatarSource, ContactNoteSetRequest, PeerProfileGetRequest, ProfileSetRequest,
-        AVATAR_POOL_SIZE,
+        AVATAR_POOL_SIZE, AvatarSource, ContactNoteSetRequest, PeerProfileGetRequest,
+        ProfileSetRequest,
     };
     use keel_contracts::push::{NotificationPermission, PushState};
     use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
@@ -421,8 +418,8 @@ mod tests {
 
     use crate::messaging::MessagingService;
     use crate::messaging::clock::Clock;
-    use crate::messaging::transport::{HttpTransport, MockHttp};
     use crate::messaging::tokens::MemoryTokenStore;
+    use crate::messaging::transport::{HttpTransport, MockHttp};
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
 
@@ -477,10 +474,8 @@ mod tests {
 
     impl TestDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "keel-profile-{}-{name}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("keel-profile-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("temp dir");
             Self(dir)
@@ -684,10 +679,7 @@ mod tests {
 
         // 24 scalars pass, 25 do not.
         let ok = "a".repeat(24);
-        assert!(harness
-            .service
-            .profile_set(set_nickname(Some(&ok)))
-            .is_ok());
+        assert!(harness.service.profile_set(set_nickname(Some(&ok))).is_ok());
         let too_long = "a".repeat(25);
         assert_eq!(
             harness
@@ -700,10 +692,12 @@ mod tests {
 
         // The limit counts scalars, not bytes: 24 three-byte chars pass.
         let ok_wide = "字".repeat(24);
-        assert!(harness
-            .service
-            .profile_set(set_nickname(Some(&ok_wide)))
-            .is_ok());
+        assert!(
+            harness
+                .service
+                .profile_set(set_nickname(Some(&ok_wide)))
+                .is_ok()
+        );
         let too_long_wide = "字".repeat(25);
         assert_eq!(
             harness
@@ -715,14 +709,18 @@ mod tests {
         );
 
         // ZWJ and a variation selector are allowed.
-        assert!(harness
-            .service
-            .profile_set(set_nickname(Some("A\u{200D}B")))
-            .is_ok());
-        assert!(harness
-            .service
-            .profile_set(set_nickname(Some("A\u{FE0F}B")))
-            .is_ok());
+        assert!(
+            harness
+                .service
+                .profile_set(set_nickname(Some("A\u{200D}B")))
+                .is_ok()
+        );
+        assert!(
+            harness
+                .service
+                .profile_set(set_nickname(Some("A\u{FE0F}B")))
+                .is_ok()
+        );
 
         // Bidi control (RLM, U+200F) and a newline are rejected.
         assert_eq!(
@@ -827,10 +825,7 @@ mod tests {
 
         // Absent key leaves it untouched.
         harness.clock.advance(1_000);
-        let unchanged = harness
-            .service
-            .contact_note_set(req(None))
-            .expect("absent");
+        let unchanged = harness.service.contact_note_set(req(None)).expect("absent");
         assert_eq!(unchanged.note.as_deref(), Some("met at the cafe"));
         assert_eq!(unchanged.updated_at, Some(1_000));
 
@@ -841,12 +836,14 @@ mod tests {
             .expect("empty delete");
         assert!(emptied.note.is_none());
         assert!(emptied.updated_at.is_none());
-        assert!(harness
-            .service
-            .contact_note_set(req(None))
-            .expect("read after delete")
-            .note
-            .is_none());
+        assert!(
+            harness
+                .service
+                .contact_note_set(req(None))
+                .expect("read after delete")
+                .note
+                .is_none()
+        );
 
         // Explicit null deletes too.
         harness
@@ -965,11 +962,13 @@ mod tests {
     #[test]
     fn outgoing_profile_fields_tracks_the_stored_row() {
         let harness = harness("outgoing-fields");
-        assert!(harness
-            .service
-            .outgoing_profile_fields()
-            .expect("none")
-            .is_none());
+        assert!(
+            harness
+                .service
+                .outgoing_profile_fields()
+                .expect("none")
+                .is_none()
+        );
 
         harness
             .service
@@ -993,10 +992,12 @@ mod tests {
                 avatar_id: Some(None),
             })
             .expect("clear");
-        assert!(harness
-            .service
-            .outgoing_profile_fields()
-            .expect("none")
-            .is_none());
+        assert!(
+            harness
+                .service
+                .outgoing_profile_fields()
+                .expect("none")
+                .is_none()
+        );
     }
 }
