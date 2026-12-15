@@ -8,7 +8,7 @@
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ACCOUNT_DELETE_RETENTION_MS,
@@ -20,6 +20,7 @@ import { deriveAddress } from "../src/address";
 import { loginSigningBytes } from "../src/auth";
 import { runAccountDeletionJobs } from "../src/account-delete-worker";
 import type { Env } from "../src/config";
+import { sha256Hex } from "../src/tokens";
 import {
   BASE,
   b64url,
@@ -673,6 +674,20 @@ function failingMediaEnv(): Env {
   }) as Env;
 }
 
+function failingMailboxEnv(): Env {
+  // 原生 DurableObjectNamespace 方法带品牌校验，克隆对象上调用会 Illegal invocation；
+  // 顶号路径只用 idFromName/get，这里给纯函数替身，让 get 稳定抛错。
+  const mailbox = {
+    idFromName: (name: string) => env.MAILBOX.idFromName(name),
+    get: () => {
+      throw new Error("hub boom");
+    },
+  };
+  return Object.create(env, {
+    MAILBOX: { value: mailbox, enumerable: true },
+  }) as Env;
+}
+
 describe("runAccountDeletionJobs", () => {
   it("deletes all account data, keeps reports and the job receipt", async () => {
     const target = await login(0xb1);
@@ -926,6 +941,35 @@ describe("runAccountDeletionJobs", () => {
       await count("report_access_log WHERE report_id = ?", reportId),
     ).toBe(1);
     expect(await env.MEDIA.get(`reports/${reportId}`)).not.toBeNull();
+  });
+
+  it("logs a redacted warning when the hub replacement fails", async () => {
+    const target = await login(0xb7);
+    const taskId = await insertJob(target.address);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      await runAccountDeletionJobs(failingMailboxEnv(), Date.now());
+
+      const job = await jobRow(taskId);
+      expect(job?.status).toBe("done");
+      expect(
+        await count("accounts WHERE address = ?", target.address),
+      ).toBe(0);
+
+      const line = warnSpy.mock.calls
+        .map((call) => String(call[0]))
+        .find((text) => text.includes("session_replaced_failed"));
+      expect(line).toBeDefined();
+      expect(line).toContain("scope=account_delete");
+      expect(line).toContain(
+        `address_sha256_16=${(await sha256Hex(target.address)).slice(0, 16)}`,
+      );
+      expect(line).toContain("hub boom");
+      expect(line).not.toContain(target.address);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("keeps retrying failures within 7 days without turning failed", async () => {

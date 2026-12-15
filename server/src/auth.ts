@@ -298,12 +298,22 @@ export async function handleVerify(
     ).bind(accessTokenHash, address, accessIssuedAt, accessExpiresAt),
   ]);
 
+  // 顶号失败日志要能在日志里定位到地址又不泄露原文：只记 SHA-256 前 16 位。
+  const addressTag = (await sha256Hex(address)).slice(0, 16);
+
   // 新登录替换该地址的旧 WS 连接（4409）；best-effort，失败不影响登录。
   try {
     const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
     await hub.sessionReplaced(address, accessIssuedAt);
-  } catch {
-    // best-effort。
+  } catch (error) {
+    // best-effort：失败只记日志，便于排查「顶号未生效」；不含 token 或地址全文。
+    const message = (error instanceof Error ? error.message : String(error)).replace(
+      /\s+/g,
+      " ",
+    );
+    console.warn(
+      `[keel-server] session_replaced_failed scope=login hub=${WS_HUB_NAME} address_sha256_16=${addressTag} error=${message}`,
+    );
   }
 
   return jsonResponse({

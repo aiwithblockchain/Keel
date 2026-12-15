@@ -28,6 +28,7 @@ import {
   WS_HUB_NAME,
 } from "./config";
 import type { Env } from "./config";
+import { sha256Hex } from "./tokens";
 
 interface DeletionJobRow {
   task_id: string;
@@ -135,11 +136,19 @@ async function deleteMedia(env: Env, address: string): Promise<void> {
 /** 删除单个地址的全部服务端数据（幂等；失败由任务重试）。 */
 async function deleteAccountData(env: Env, address: string): Promise<void> {
   // 先踢已建连接（4409）：关闭失败不影响数据删除（连接可从 D1 重建，后续请求也会被拒）。
+  const addressTag = (await sha256Hex(address)).slice(0, 16);
   try {
     const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
     await hub.sessionReplaced(address, Date.now());
-  } catch {
-    // best-effort
+  } catch (error) {
+    // best-effort：失败只记日志，便于排查「旧连接未被踢下线」；不含 token 或地址全文。
+    const message = (error instanceof Error ? error.message : String(error)).replace(
+      /\s+/g,
+      " ",
+    );
+    console.warn(
+      `[keel-server] session_replaced_failed scope=account_delete hub=${WS_HUB_NAME} address_sha256_16=${addressTag} error=${message}`,
+    );
   }
 
   // 顺序红线：先吊销鉴权面（access/refresh/challenge），再删业务数据。

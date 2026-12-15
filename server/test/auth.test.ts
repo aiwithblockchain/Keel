@@ -1,9 +1,10 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { deriveAddress } from "../src/address";
-import { loginSigningBytes } from "../src/auth";
+import { handleVerify, loginSigningBytes } from "../src/auth";
+import type { Env } from "../src/config";
 import { sha256Hex } from "../src/tokens";
 
 const BASE = "https://keel.test";
@@ -613,5 +614,88 @@ describe("POST /v1/auth/refresh", () => {
       headers: { authorization: `Bearer ${rotated.accessToken}` },
     });
     expect(response.status).toBe(200);
+  });
+});
+
+describe("POST /v1/auth/verify session replacement", () => {
+  it("does not warn when the hub notification succeeds", async () => {
+    const issued = await issueChallenge();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const response = await handleVerify(
+        new Request(`${BASE}/v1/auth/verify`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            challengeId: issued.challengeId,
+            sig: signChallenge(issued.challenge, issued.iat),
+          }),
+        }),
+        env as unknown as Env,
+      );
+
+      expect(response.status).toBe(200);
+      const lines = warnSpy.mock.calls.map((call) => String(call[0]));
+      expect(
+        lines.some((text) => text.includes("session_replaced_failed")),
+      ).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("keeps the login and logs a redacted warning when the hub notification fails", async () => {
+    const issued = await issueChallenge();
+    // 只让顶号通知失败：其余绑定（DB 等）保持真实。
+    const failingEnv = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "MAILBOX") {
+          return {
+            idFromName: (name: string) => target.MAILBOX.idFromName(name),
+            get() {
+              throw new Error("hub unavailable");
+            },
+          };
+        }
+        return Reflect.get(target, prop, target);
+      },
+    }) as unknown as Env;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const response = await handleVerify(
+        new Request(`${BASE}/v1/auth/verify`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            challengeId: issued.challengeId,
+            sig: signChallenge(issued.challenge, issued.iat),
+          }),
+        }),
+        failingEnv,
+      );
+
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        address: string;
+        accessToken: string;
+      };
+      expect(body.address).toBe(ADDRESS);
+
+      const line = warnSpy.mock.calls
+        .map((call) => String(call[0]))
+        .find((text) => text.includes("session_replaced_failed"));
+      expect(line).toBeDefined();
+      expect(line).toContain("scope=login");
+      expect(line).toContain(
+        `address_sha256_16=${(await sha256Hex(ADDRESS)).slice(0, 16)}`,
+      );
+      expect(line).toContain("hub unavailable");
+      expect(line).not.toContain(ADDRESS);
+      expect(line).not.toContain(body.accessToken);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
