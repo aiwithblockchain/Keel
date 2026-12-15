@@ -27,6 +27,7 @@ use keel_contracts::vault::{
     VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
     VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
+use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
 
 use crate::core::CoreState;
@@ -273,6 +274,28 @@ pub async fn account_delete(
     request: AccountDeleteRequest,
 ) -> Result<AccountDeleteResponse, CommandError> {
     state.account_delete(request).await
+}
+
+#[tauri::command]
+pub async fn membership_status(
+    state: State<'_, CoreState>,
+) -> Result<MembershipStatus, CommandError> {
+    state.membership_status().await
+}
+
+#[tauri::command]
+pub async fn membership_app_account_token(
+    state: State<'_, CoreState>,
+) -> Result<AppAccountTokenResponse, CommandError> {
+    state.membership_app_account_token().await
+}
+
+#[tauri::command]
+pub async fn membership_submit_appstore(
+    state: State<'_, CoreState>,
+    request: AppStoreVerifyRequest,
+) -> Result<MembershipStatus, CommandError> {
+    state.membership_submit_appstore(request).await
 }
 
 /// Cache stats and cleanup work while the vault is locked (S7 §4.1).

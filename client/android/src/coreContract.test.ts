@@ -69,6 +69,9 @@ test("the Android shell asserts every optional member it implements", () => {
     "openExternal",
     "blockAdd",
     "relationsSync",
+    "membershipStatus",
+    "membershipAppAccountToken",
+    "membershipSubmitAppstore",
   ]);
 
   const complete = Object.fromEntries(

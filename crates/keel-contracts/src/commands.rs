@@ -28,6 +28,10 @@ pub const SETTINGS_UPDATE: &str = "settings_update";
 pub const TERMS_STATUS: &str = "terms_status";
 pub const TERMS_ACCEPT: &str = "terms_accept";
 
+pub const MEMBERSHIP_STATUS: &str = "membership_status";
+pub const MEMBERSHIP_APP_ACCOUNT_TOKEN: &str = "membership_app_account_token";
+pub const MEMBERSHIP_SUBMIT_APPSTORE: &str = "membership_submit_appstore";
+
 pub const CACHE_STATS_GET: &str = "cache_stats_get";
 pub const CACHE_CLEAR: &str = "cache_clear";
 
@@ -69,7 +73,7 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 54] = [
+pub const COMMANDS: [&str; 57] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
@@ -94,6 +98,9 @@ pub const COMMANDS: [&str; 54] = [
     SETTINGS_UPDATE,
     TERMS_STATUS,
     TERMS_ACCEPT,
+    MEMBERSHIP_STATUS,
+    MEMBERSHIP_APP_ACCOUNT_TOKEN,
+    MEMBERSHIP_SUBMIT_APPSTORE,
     CACHE_STATS_GET,
     CACHE_CLEAR,
     SESSION_STATUS,

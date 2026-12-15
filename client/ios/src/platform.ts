@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppState,
   NotificationPermission,
@@ -86,6 +87,12 @@ async function requestPermissionState(
 export function createIosPlatform(): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
   let attached = false;
+  let appActiveAttached = false;
+  // Bumped on every attach/detach so a listener promise that resolves after a
+  // detach (or a newer attach) unlistens itself instead of replacing the
+  // current release function.
+  let appActiveGeneration = 0;
+  let releaseAppActive: UnlistenFn | null = null;
 
   const appState = (): AppState =>
     typeof document !== "undefined" && document.visibilityState === "hidden"
@@ -97,6 +104,47 @@ export function createIosPlatform(): PlatformAdapter {
     for (const listener of appStateListeners) {
       listener(state);
     }
+  };
+
+  const attachAppActive = () => {
+    if (appActiveAttached) {
+      return;
+    }
+    appActiveAttached = true;
+    const generation = ++appActiveGeneration;
+    // The shell emits `keel:app-active` on every didBecomeActive. An
+    // inactive-cover return (Control Center, notification shade) keeps
+    // `visibilityState` visible, so this event is the only foreground signal
+    // on that path. A real background round-trip fires both signals; shared
+    // UI handlers are idempotent, so no dedupe is needed here.
+    void listen("keel:app-active", () => {
+      for (const listener of appStateListeners) {
+        listener("active");
+      }
+    })
+      .then((unlisten) => {
+        if (appActiveAttached && generation === appActiveGeneration) {
+          releaseAppActive = unlisten;
+        } else {
+          unlisten();
+        }
+      })
+      .catch(() => {
+        // Nothing was attached: allow the next subscribe to try again.
+        if (generation === appActiveGeneration) {
+          appActiveAttached = false;
+        }
+      });
+  };
+
+  const detachAppActive = () => {
+    appActiveGeneration += 1;
+    if (!appActiveAttached) {
+      return;
+    }
+    appActiveAttached = false;
+    releaseAppActive?.();
+    releaseAppActive = null;
   };
 
   return {
@@ -150,11 +198,15 @@ export function createIosPlatform(): PlatformAdapter {
         document.addEventListener("visibilitychange", onVisibilityChange);
         attached = true;
       }
+      attachAppActive();
       return () => {
         appStateListeners.delete(listener);
-        if (attached && appStateListeners.size === 0) {
-          document.removeEventListener("visibilitychange", onVisibilityChange);
-          attached = false;
+        if (appStateListeners.size === 0) {
+          if (attached) {
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            attached = false;
+          }
+          detachAppActive();
         }
       };
     },

@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 54);
+        assert_eq!(COMMANDS.len(), 57);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn error_codes_use_stable_unique_strings() {
-        assert_eq!(ALL_ERROR_CODES.len(), 21);
+        assert_eq!(ALL_ERROR_CODES.len(), 23);
 
         let mut strings: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
         strings.sort_unstable();

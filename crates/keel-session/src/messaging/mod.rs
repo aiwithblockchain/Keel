@@ -31,6 +31,7 @@ pub mod events;
 pub mod http;
 pub mod media;
 pub mod media_files;
+pub mod membership;
 pub mod messages;
 pub mod probe;
 pub mod profile;

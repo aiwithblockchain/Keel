@@ -34,6 +34,32 @@ pub fn url_join(base: &str, path: &str) -> String {
     }
 }
 
+/// Header carrying the client platform to the server's media membership gate.
+const PLATFORM_HEADER: &str = "x-keel-platform";
+
+/// The platform tag for this build. Compile-time only, with no Tauri or
+/// platform SDK: the shared crate compiles to "desktop" on every other target.
+pub fn client_platform() -> &'static str {
+    if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "desktop"
+    }
+}
+
+/// Adds the platform header unless the caller already set one; the name is
+/// compared case-insensitively so a caller-supplied `X-Keel-Platform` wins.
+fn append_platform_header(headers: &mut Vec<(String, String)>) {
+    let present = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(PLATFORM_HEADER));
+    if !present {
+        headers.push((PLATFORM_HEADER.to_owned(), client_platform().to_owned()));
+    }
+}
+
 /// Sends a JSON request and returns the body of a 2xx response.
 pub async fn request_json(
     transport: &dyn HttpTransport,
@@ -69,12 +95,14 @@ async fn request_json_with(
         Some(value) => Some(serde_json::to_vec(value).map_err(|_| TransportError::Protocol)?),
         None => None,
     };
+    let mut headers = Vec::new();
+    append_platform_header(&mut headers);
     let request = HttpRequest {
         method,
         url,
         bearer: bearer.map(|token| Zeroizing::new(token.to_owned())),
         body,
-        headers: Vec::new(),
+        headers,
         content_type: None,
         class: RequestClass::Json,
         deadline,
@@ -103,10 +131,11 @@ pub async fn request_raw(
     url: String,
     bearer: Option<&str>,
     body: Option<Vec<u8>>,
-    headers: Vec<(String, String)>,
+    mut headers: Vec<(String, String)>,
     content_type: Option<String>,
     class: RequestClass,
 ) -> Result<Vec<u8>, TransportError> {
+    append_platform_header(&mut headers);
     let request = HttpRequest {
         method,
         url,
@@ -194,6 +223,119 @@ mod tests {
             url_join("https://example.test/", "/v1/requests"),
             "https://example.test/v1/requests"
         );
+    }
+
+    fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn platform_header_count(headers: &[(String, String)]) -> usize {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(PLATFORM_HEADER))
+            .count()
+    }
+
+    #[test]
+    fn client_platform_matches_the_compile_target() {
+        // Only one branch runs per target; CI covers the desktop case and the
+        // mobile shells compile the other two.
+        let expected = if cfg!(target_os = "ios") {
+            "ios"
+        } else if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "desktop"
+        };
+        assert_eq!(client_platform(), expected);
+    }
+
+    #[test]
+    fn append_platform_header_respects_an_existing_name_case_insensitively() {
+        let mut headers = Vec::new();
+        append_platform_header(&mut headers);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].0, PLATFORM_HEADER);
+        assert_eq!(headers[0].1, client_platform());
+
+        let mut headers = vec![("X-Keel-Platform".to_owned(), "custom".to_owned())];
+        append_platform_header(&mut headers);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].1, "custom");
+    }
+
+    #[tokio::test]
+    async fn request_json_sends_the_platform_header() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_json(
+            &mock,
+            HttpMethod::Get,
+            "https://example.test/v1/membership".into(),
+            None,
+            None,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        let headers = &requests[0].headers;
+        assert_eq!(platform_header_count(headers), 1);
+        assert_eq!(
+            header_value(headers, PLATFORM_HEADER),
+            Some(client_platform())
+        );
+    }
+
+    #[tokio::test]
+    async fn request_raw_sends_the_platform_header() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_raw(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/media".into(),
+            None,
+            Some(vec![1, 2, 3]),
+            vec![("X-Keel-To".to_owned(), "kl1secret".to_owned())],
+            Some("application/octet-stream".to_owned()),
+            RequestClass::Upload,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        let headers = &requests[0].headers;
+        assert_eq!(platform_header_count(headers), 1);
+        assert_eq!(
+            header_value(headers, PLATFORM_HEADER),
+            Some(client_platform())
+        );
+        // The caller's own headers are untouched.
+        assert_eq!(header_value(headers, "X-Keel-To"), Some("kl1secret"));
+    }
+
+    #[tokio::test]
+    async fn request_raw_keeps_a_caller_platform_header_without_duplicating_it() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_raw(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/media".into(),
+            None,
+            None,
+            vec![("X-Keel-Platform".to_owned(), "custom".to_owned())],
+            None,
+            RequestClass::Json,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        let headers = &requests[0].headers;
+        assert_eq!(platform_header_count(headers), 1);
+        assert_eq!(header_value(headers, PLATFORM_HEADER), Some("custom"));
     }
 
     #[tokio::test]

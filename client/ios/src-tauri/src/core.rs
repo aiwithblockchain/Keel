@@ -51,15 +51,16 @@ use keel_platform::{
     LockAction, PlatformError, PlatformErrorCode, SOFT_LOCK_AFTER_MS, evaluate_lock,
 };
 use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup};
-use keel_session::messaging::MessagingService;
 use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
 use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
+use keel_session::messaging::MessagingService;
 use keel_session::{
-    AccountDeleteMarker, BiometricTicket, CacheViewClear, CleanupResult, FileStore, SessionEnv,
-    SettingsStore, TermsStore, VaultSession, MEDIA_OBJECTS_DIR, cache_media_objects_bytes,
-    cache_view_clear, cache_view_stats,
+    cache_media_objects_bytes, cache_view_clear, cache_view_stats, AccountDeleteMarker,
+    AppAccountTokenResponse, AppStoreVerifyRequest, BiometricTicket, CacheViewClear, CleanupResult,
+    FileStore, MembershipStatus, SessionEnv, SettingsStore, TermsStore, VaultSession,
+    MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -545,6 +546,14 @@ struct MessagingWs {
     shutdown: watch::Sender<bool>,
     /// Detached on stop; the task exits once it observes `shutdown == true`.
     _task: tauri::async_runtime::JoinHandle<()>,
+}
+
+/// Whether the slot's supervisor task has already ended. The task's own
+/// cleanup only clears the slot it started under, so a start that lands
+/// between the task ending and that cleanup must replace it by liveness, not
+/// by slot occupancy.
+fn supervisor_finished(ws: &MessagingWs) -> bool {
+    ws._task.inner().is_finished()
 }
 
 /// Shared kernel state owned by the Tauri app.
@@ -1109,6 +1118,26 @@ impl CoreState {
         service.report_submit(request).await
     }
 
+    pub async fn membership_status(&self) -> Result<MembershipStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_status().await
+    }
+
+    pub async fn membership_app_account_token(
+        &self,
+    ) -> Result<AppAccountTokenResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_app_account_token().await
+    }
+
+    pub async fn membership_submit_appstore(
+        &self,
+        request: AppStoreVerifyRequest,
+    ) -> Result<MembershipStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_submit_appstore(request).await
+    }
+
     pub async fn request_list(&self) -> Result<RequestListResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.request_list().await
@@ -1286,9 +1315,16 @@ impl CoreState {
             .await
             .map_err(|_| error::internal())?;
         match &result {
-            // The gate is still closed here; Home's `network_enable` opens it
-            // and starts the supervisor.
-            Ok(status) if matches!(status.state, VaultState::Unlocked) => {}
+            // Unlocking lands on Home, which enables networking on its first
+            // paint; a Home that is already mounted never runs that path
+            // again, so reopen the gate and start messaging from here.
+            Ok(status) if matches!(status.state, VaultState::Unlocked) => {
+                let inner = self.inner.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    inner.resume_messaging_after_unlock();
+                })
+                .await;
+            }
             // A failed attempt, a duress wipe or an already-locked vault must
             // leave no supervisor running.
             _ => self.inner.stop_messaging_ws(),
@@ -1414,9 +1450,15 @@ impl CoreState {
             }
         }
         match &result {
-            // The gate is still closed here; Home's `network_enable` opens it
-            // and starts the supervisor.
-            Ok(status) if matches!(status.state, VaultState::Unlocked) => {}
+            // Same as the password path: unlocking reopens the gate and
+            // resumes messaging without waiting for a fresh Home mount.
+            Ok(status) if matches!(status.state, VaultState::Unlocked) => {
+                let inner = inner.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    inner.resume_messaging_after_unlock();
+                })
+                .await;
+            }
             _ => inner.stop_messaging_ws(),
         }
         result
@@ -2007,7 +2049,14 @@ impl CoreInner {
             return;
         }
         let mut slot = lock(&self.ws);
-        if slot.is_some() {
+        if slot
+            .as_ref()
+            .is_some_and(|existing| !supervisor_finished(existing))
+        {
+            // Idempotent by design: every foreground signal funnels here
+            // (`willEnterForeground` and `didBecomeActive` alike), and a
+            // running supervisor must never be replaced — that would drop a
+            // live connection and reset its backoff.
             return;
         }
         let (shutdown, receiver) = watch::channel(false);
@@ -2056,6 +2105,25 @@ impl CoreInner {
         if self.is_unlocked() {
             self.resume_messaging();
         }
+    }
+
+    /// After an unlock the gate is closed (every lock closes it) and Home's
+    /// `network_enable` would open it — but a Home that is already mounted
+    /// never runs that path again. Enable here and start the supervisor; the
+    /// kernel refuses the enable while locked, so this cannot open networking
+    /// early. A failed enable keeps the supervisor down (fail closed); an
+    /// `Ok { enabled: false }` answer is not a failure and resumes as usual.
+    fn resume_messaging_after_unlock(self: &Arc<Self>) {
+        if !self.is_unlocked() {
+            return;
+        }
+        if let Ok(session) = self.session() {
+            if session.network_enable().is_err() {
+                log_warn("network gate enable failed after unlock; supervisor stays down");
+                return;
+            }
+        }
+        self.resume_messaging();
     }
 
     fn messaging_db_path(&self) -> Result<PathBuf, CommandError> {
@@ -2701,6 +2769,24 @@ pub fn resume_action(
     )
 }
 
+/// What one foreground event triggers. The background interval is optional:
+/// the event pair can be split (Tauri's `Resumed` covers only
+/// `willEnterForeground`, and `lifecycle_watch` supplies the inactive-cover
+/// return, while the system may drop one side entirely), so messaging is
+/// resumed either way and only the lock/session path needs the timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ForegroundAction {
+    lock_elapsed: Option<u64>,
+    resume_messaging: bool,
+}
+
+fn foreground_action(lock_elapsed: Option<u64>) -> ForegroundAction {
+    ForegroundAction {
+        lock_elapsed,
+        resume_messaging: true,
+    }
+}
+
 /// iOS has no screen-lock lifecycle event; Tauri reports suspend/resume from
 /// `applicationWillResignActive`/`applicationWillEnterForeground`, which cover
 /// the background interval. `ScreenLocked` is still handled here in case a
@@ -2725,15 +2811,21 @@ impl LifecycleSink for LifecycleBridge {
             LifecycleEvent::Foregrounded { monotonic_ms } => {
                 // Claim the timestamp on the event thread so the next
                 // background event cannot overwrite it before it is measured.
-                let Some(elapsed) = inner.on_foregrounded(monotonic_ms) else {
-                    return;
-                };
+                let action = foreground_action(inner.on_foregrounded(monotonic_ms));
                 let inner = inner.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    inner.apply_resume(elapsed);
-                    // A hard lock already stopped the supervisor and closed
-                    // the gate; only an unlocked vault reconnects.
-                    inner.resume_messaging_if_unlocked();
+                    if let Some(elapsed) = action.lock_elapsed {
+                        inner.apply_resume(elapsed);
+                    }
+                    // A timestamp-less foreground still has to re-assert
+                    // messaging: the supervisor may have been stopped by a
+                    // split event pair, and leaving it down is worse than a
+                    // redundant start (which is a no-op while one runs).
+                    if action.resume_messaging {
+                        // A hard lock already stopped the supervisor and
+                        // closed the gate; only an unlocked vault reconnects.
+                        inner.resume_messaging_if_unlocked();
+                    }
                     // Periodic cache cleanup keeps its main path on resume;
                     // the startup pass already ran once for this process.
                     inner.cleanup_if_due(SystemClock::new().now_ms());
@@ -3522,6 +3614,155 @@ mod tests {
         inner.on_backgrounded(clock.now_ms()); // t2 == t1
         clock.advance(10_000); // t3 = t2 + 10s
         assert_eq!(inner.on_foregrounded(clock.now_ms()), Some(10_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_foreground_without_a_background_timestamp_still_resumes_messaging() {
+        assert_eq!(
+            foreground_action(Some(30_000)),
+            ForegroundAction {
+                lock_elapsed: Some(30_000),
+                resume_messaging: true
+            }
+        );
+        // A split event pair (Tauri only reports willEnterForeground, or the
+        // system dropped one side) must not leave the supervisor stopped.
+        assert_eq!(
+            foreground_action(None),
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_running_supervisor_slot_blocks_a_restart_and_a_finished_one_does_not() {
+        let (shutdown, _receiver) = watch::channel(false);
+        let live = MessagingWs {
+            shutdown,
+            _task: tauri::async_runtime::spawn(std::future::pending::<()>()),
+        };
+        assert!(
+            !supervisor_finished(&live),
+            "a running supervisor must block a restart"
+        );
+        // The pending task would otherwise outlive the test process.
+        live._task.abort();
+
+        let (shutdown, _receiver) = watch::channel(false);
+        let done = MessagingWs {
+            shutdown,
+            _task: tauri::async_runtime::spawn(async {}),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !supervisor_finished(&done) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the spawned supervisor task never finished"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn unlock_reopens_the_gate_but_starts_nothing_without_a_login() {
+        // A lock-screen cycle closes the gate and clears the in-memory login
+        // state (keel-session messaging/mod.rs:223-233); `start_messaging_ws`
+        // requires `logged_in`, so the unlock reopens the gate but the
+        // supervisor cannot start until Home logs back in.
+        let dir = temp_dir("unlock-gate-reopened");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = CoreState::new(Ok(dir.clone()));
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Background)
+            .expect("lock");
+        assert!(
+            !state.inner.session().expect("session").network_enabled(),
+            "a lock closes the network gate"
+        );
+
+        state.unlock(PASSWORD.to_owned()).await.expect("unlock");
+
+        assert!(
+            state.inner.session().expect("session").network_enabled(),
+            "the unlock reopens the network gate"
+        );
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "the lock cleared login state, so no supervisor starts on unlock"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unlock_with_the_gate_open_and_a_login_starts_the_supervisor() {
+        // Soft-lock equivalent: networking is on and the service is logged in,
+        // so the unlock path starts the supervisor without another Home mount.
+        let dir = temp_dir("unlock-gate-open");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = CoreState::new(Ok(dir.clone()));
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+        let _ = mock_relations_service(&state.inner).await;
+
+        state.inner.resume_messaging_after_unlock();
+
+        assert!(
+            lock(&state.inner.ws).is_some(),
+            "a logged-in session must resume the supervisor"
+        );
+        state.inner.stop_messaging_ws();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_second_unlock_resume_keeps_the_running_supervisor() {
+        // The unlock path is idempotent: a second resume must not replace the
+        // live supervisor and reset its connection.
+        let dir = temp_dir("unlock-resume-idempotent");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = CoreState::new(Ok(dir.clone()));
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+        let _ = mock_relations_service(&state.inner).await;
+
+        state.inner.resume_messaging_after_unlock();
+        let first = lock(&state.inner.ws)
+            .as_ref()
+            .map(|ws| ws.shutdown.clone())
+            .expect("the first resume starts the supervisor");
+
+        state.inner.resume_messaging_after_unlock();
+
+        let second = lock(&state.inner.ws)
+            .as_ref()
+            .map(|ws| ws.shutdown.clone())
+            .expect("the supervisor stays in the slot");
+        assert!(
+            first.same_channel(&second),
+            "a second resume must not stack another supervisor"
+        );
+        state.inner.stop_messaging_ws();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -60,8 +60,9 @@ use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
 use keel_session::messaging::{http_base_url, MessagingService};
 use keel_session::AccountDeleteMarker;
 use keel_session::{
-    BiometricSnapshot, BiometricTicket, CleanupResult, FileStore, SessionEnv, SettingsStore,
-    TermsStore, VaultSession, MEDIA_OBJECTS_DIR,
+    AppAccountTokenResponse, AppStoreVerifyRequest, BiometricSnapshot, BiometricTicket,
+    CleanupResult, FileStore, MembershipStatus, SessionEnv, SettingsStore, TermsStore, VaultSession,
+    MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -867,6 +868,26 @@ impl CoreState {
     ) -> Result<ReportSubmitResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.report_submit(request).await
+    }
+
+    pub async fn membership_status(&self) -> Result<MembershipStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_status().await
+    }
+
+    pub async fn membership_app_account_token(
+        &self,
+    ) -> Result<AppAccountTokenResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_app_account_token().await
+    }
+
+    pub async fn membership_submit_appstore(
+        &self,
+        request: AppStoreVerifyRequest,
+    ) -> Result<MembershipStatus, CommandError> {
+        let service = self.inner.messaging()?;
+        service.membership_submit_appstore(request).await
     }
 
     /// Starts the startup sweep and arms the periodic job off the main

@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AppAccountTokenResponse,
+  AppStoreVerifyRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -28,6 +30,7 @@ import type {
   MessageRetryResponse,
   MessageSendRequest,
   MessageSendResponse,
+  MembershipStatus,
   MnemonicPreviewResponse,
   NetworkProbeResponse,
   PasswordRequest,
@@ -177,6 +180,18 @@ export interface AndroidCoreClient extends VaultCoreClient {
   /** Records the bundled version; a version that differs is INVALID_INPUT. */
   termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
 
+  /**
+   * Server-owned membership entitlement. Android has no purchase channel, so
+   * these wrappers only read/submit; the UI gate never blocks on Android.
+   * Calling them before the Android Rust shell registers the commands fails
+   * with a normal invoke error, which the UI treats as `unknown`.
+   */
+  membershipStatus(): Promise<MembershipStatus>;
+  membershipAppAccountToken(): Promise<AppAccountTokenResponse>;
+  membershipSubmitAppstore(
+    request: AppStoreVerifyRequest,
+  ): Promise<MembershipStatus>;
+
   /** Typed wrappers over `subscribeUiEvent`; same readiness and cancel rules. */
   subscribeMessageReceived(
     handler: (payload: MessageReceivedPayload) => void,
@@ -220,8 +235,11 @@ export function createAndroidCoreClient(): AndroidCoreClient {
     });
     // Keep a rejection handler attached so a failed registration cannot
     // surface as an unhandled rejection. The original promise stays
-    // rejectable so `whenUiEventsReady` can report the failure.
-    void pending.catch(() => undefined);
+    // rejectable so `whenUiEventsReady` can report the failure, and the
+    // failure is logged (event name only) so a silent miss is observable.
+    void pending.catch(() => {
+      console.warn(`[keel] listen failed: ${name}`);
+    });
     pendingUiEventListens.push(pending);
 
     return () => {
@@ -471,6 +489,18 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     termsAccept(request) {
       return invoke<TermsStatus>("terms_accept", { request });
+    },
+
+    membershipStatus() {
+      return invoke<MembershipStatus>("membership_status");
+    },
+
+    membershipAppAccountToken() {
+      return invoke<AppAccountTokenResponse>("membership_app_account_token");
+    },
+
+    membershipSubmitAppstore(request) {
+      return invoke<MembershipStatus>("membership_submit_appstore", { request });
     },
 
     subscribeMessageReceived(handler) {

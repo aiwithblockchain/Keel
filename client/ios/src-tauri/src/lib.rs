@@ -4,6 +4,7 @@ mod commands;
 mod core;
 mod error;
 mod keychain;
+mod lifecycle_watch;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod media;
 mod messaging;
@@ -61,6 +62,10 @@ pub fn run() {
             });
             let maintenance = state.clone();
             app.manage(state);
+            // Tauri's `Resumed` only covers `willEnterForeground`; dispatch
+            // `applicationDidBecomeActive` too, so a return from an inactive
+            // cover still reaches the lifecycle bridge.
+            lifecycle_watch::install(app.handle().clone());
             tauri::async_runtime::spawn_blocking(move || maintenance.startup_maintenance());
             // First paint can happen before the scene/window hooks fire, so
             // the inset is also pushed on a fixed timer.
@@ -102,6 +107,9 @@ pub fn run() {
         commands::session_status,
         commands::terms_status,
         commands::terms_accept,
+        commands::membership_status,
+        commands::membership_app_account_token,
+        commands::membership_submit_appstore,
         commands::session_login,
         commands::session_logout,
         commands::account_delete,
@@ -172,6 +180,9 @@ pub fn run() {
         commands::session_status,
         commands::terms_status,
         commands::terms_accept,
+        commands::membership_status,
+        commands::membership_app_account_token,
+        commands::membership_submit_appstore,
         commands::session_login,
         commands::session_logout,
         commands::account_delete,
@@ -281,6 +292,20 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     }
     match state.sample_clock() {
         Some(clock) => {
+            // Source marker: `lifecycle_watch` logs its own on didBecomeActive.
+            eprintln!(
+                "keel-ios: lifecycle {} source={}",
+                if backgrounded {
+                    "backgrounded"
+                } else {
+                    "foregrounded"
+                },
+                if backgrounded {
+                    "willResignActive"
+                } else {
+                    "willEnterForeground"
+                }
+            );
             let lifecycle = if backgrounded {
                 keel_platform::LifecycleEvent::Backgrounded {
                     monotonic_ms: clock,
@@ -295,6 +320,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         // Without the sleep-aware clock the timeout cannot be evaluated; fail
         // closed instead of mixing clocks.
         None => {
+            eprintln!("keel-ios: lifecycle clock unavailable; locking");
             let _ = state.lock_now(VaultLockReason::Background);
         }
     }

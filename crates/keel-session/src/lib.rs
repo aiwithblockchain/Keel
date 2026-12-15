@@ -95,6 +95,9 @@ pub use cache::{
     cache_view_clear, cache_view_stats,
 };
 pub use messaging::media_files::MEDIA_OBJECTS_DIR;
+pub use messaging::membership::{
+    AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus,
+};
 pub use network::NetworkGate;
 pub use settings::{CleanupResult, SettingsStore};
 pub use store::{FileStore, StoreError};

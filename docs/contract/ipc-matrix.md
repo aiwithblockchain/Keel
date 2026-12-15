@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令后共 54 条）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令后共 57 条）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 4`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12（2026-12-14 修订）：昵称随消息加密内层携带、头像仅限预置池、备注仅存本机，资料命令为 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
 
@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令后为 54 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令、3 条会员命令后为 57 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -17,10 +17,10 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 54 条）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 57 条）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除与 4 条资料命令后为 54 条）
+## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料与 3 条会员命令后为 57 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -94,7 +94,17 @@
 | 20 | `terms_status` | `{}` | `TermsStatus { currentVersion, acceptedVersion?, acceptedAt?, digest? }` | 已进契约；安装级独立 `terms.json`；缺失/损坏视为未接受（fail-closed）；有保险库无记录时内核 grandfather 静默补写 |
 | 21 | `terms_accept` | `{ version, digest? }` | `TermsStatus` | 已进契约；版本不符 `INVALID_INPUT`、写失败 `INTERNAL`；全程不联网 |
 
-> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 54（`CONTRACT_VERSION` 仍为 4）。
+> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 57（`CONTRACT_VERSION` 仍为 4）。
+
+### 1.3 会员命令（v4，2026-12-15）
+
+| # | 命令 | 请求 | 响应 | 状态 |
+|---|---|---|---|---|
+| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截 |
+| 23 | `membership_app_account_token` | `{}` | `AppAccountTokenResponse { token }` | 已进契约；服务端按地址幂等签发 `appAccountToken`（限流 10 次/分钟），购买时随 StoreKit 交易带上 |
+| 24 | `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }`（二选一、trim、≤64 字符） | `MembershipStatus` | 已进契约；服务端调 App Store Server API 校验后返回最新 entitlement；`MEMBERSHIP_CONFLICT`（绑定冲突）、`APPSTORE_UNAVAILABLE`（Apple 暂不可用，带 `retryAfterMs`）；恢复购买提交 `originalTransactionId` |
+
+> 内核只转发、不本地判会员；`invalid_transaction` 映射 `INVALID_INPUT`。`membership_manage`（打开系统订阅页）仍归 `PlatformAdapter`，见 3.6。
 
 ## 2. 页面 / 操作 → IPC
 
@@ -154,7 +164,7 @@
 | ST-00 修改昵称/头像 | `profile_set` | 已进契约（2026-12-14） | `{ nickname?, avatarId? }` → `ProfileGetResponse` | 缺省键=不改，显式 `null`=清除；头像仅预置池 |
 | CH-00/CH-02 显示对方资料 | `peer_profile_get` | 已进契约（2026-12-14） | `{ peer }` → `{ nickname?, avatarId?, effectiveAvatarId, avatarSource, note? }` | 对端收到消息后才可见；备注仅本机 |
 | ST-00 推送状态 | `push_status` | 已有 | `{}` → `PushState` | |
-| ST-00 会员状态 | `account_get` / `membership_get` | 缺失 | `account_get` 已聚合；`membership_get` 可保留为轻量端点 | 见 3.6 |
+| ST-00 会员状态 | `membership_status` | 已进契约（2026-12-15） | `{}` → `MembershipStatus` | 服务端 entitlement 为准；`account_get` 聚合仍待确认，会员读取走本命令（见 1.3、3.6） |
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
 | ST-01 删除账号入口 | `account_delete` | 已进契约（2026-12-12） | 见 3.7 | 入口本身不需要 IPC |
@@ -166,8 +176,8 @@
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
 | ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 24 小时冷却 |
-| ST-06 恢复购买 | `membership_restore` | 缺失 | `{}` → `MembershipState` | iOS StoreKit；错误需可区分 |
-| ST-06 管理订阅 | `membership_manage` | 待确认 | `{}` → `{ opened: boolean }` | 可能属于平台适配器，不是 core IPC |
+| ST-06 恢复购买 | `membership_submit_appstore` | 已进契约（2026-12-15） | `{ originalTransactionId }` → `MembershipStatus` | StoreKit 恢复时逐笔提交原始交易号，服务端校验为准；与购买共用命令，错误需可区分 |
+| ST-06 管理订阅 | `membership_manage` | 待确认 | `{}` → `{ opened: boolean }` | 仍属平台适配器（`PlatformAdapter`），不是 core IPC |
 | ST-07 帮助与举报 | 无（系统邮件/浏览器） | — | — | 邮箱/URL 待运营配置 |
 | ST-08 关于 | `core_init` 已带版本 | 已有 | — | 产品边界文案本地内置 |
 | ST-09 演示模式 | 无（仅演示包） | — | — | 不进生产 IPC；原型本地状态 |
@@ -254,10 +264,11 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `membership_get` | `{}` | `{ active, until, tier, source }` | 缺失 | 服务端 entitlement 为准 |
-| `membership_restore` | `{}` | 同上，或 `{ restored: false }` | 缺失 | iOS StoreKit；需区分“无可恢复项/网络错误” |
+| `membership_status` | `{}` | `{ active, until, tier, source, enforced? }` | 已进契约（2026-12-15） | 服务端 entitlement 为准；`enforced` 可选，为该平台实时门禁状态；见 1.3 |
+| `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }` | 同上 | 已进契约（2026-12-15） | 购买与恢复共用；需区分绑定冲突（409）与 Apple 暂不可用（503，可重试） |
+| `membership_app_account_token` | `{}` | `{ token }` | 已进契约（2026-12-15） | 购买前取 `appAccountToken`，服务端按地址幂等签发 |
 | `membership_purchase` | `{ productId }` | `{ state: "purchasing" \| "active" \| "failed" }` | 待确认 | StoreKit / Google Play Billing；平台层，非 core IPC |
-| `membership_manage` | `{}` | `{ opened: boolean }` | 待确认 | 打开系统订阅页/网页，可能属于 PlatformAdapter |
+| `membership_manage` | `{}` | `{ opened: boolean }` | 待确认 | 打开系统订阅页/网页，归 PlatformAdapter |
 
 ### 3.7 账号
 
@@ -379,7 +390,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - S0a（2026-12-09）已改 `crates/keel-contracts` 与 `packages/contracts`（消息 MVP 18 命令、`FORBIDDEN`、版本 4）；其余切片仍不改 contracts。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、54 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、57 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -390,7 +401,7 @@ interface PlatformAdapter {
 | P0 | `conversations_list`、`messages_list`、`message_send`、`messages_ack` | 没有这些就没有可用的聊天闭环 |
 | P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
 | P0 | `account_delete` | App Store 5.1.1(v) |
-| P1 | `membership_get/restore`、`membership_purchase` | 会员与审核付费墙 |
+| P1 | `membership_status`、`membership_submit_appstore`、`membership_purchase` | 会员与审核付费墙 |
 | P1 | `profile_get/set`、`peer_profile_get`、`contact_note_set` | 设置资料页、联系人展示与本地备注 |
 | P1 | `account_get` | 只保留会员/推送/未读聚合；资料已独立为 `profile_*` |
 | P1 | `PlatformAdapter.openAppSettings` | 通知/麦克风权限被拒后的恢复路径 |
@@ -422,7 +433,7 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | S0a/P0 切片已进契约，其余仍为盘点 |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 54 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4 为新增） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 57 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4、会员 3 为新增） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 资料命令（昵称/头像/备注） | 已进契约（2026-12-14） | D12 修订：昵称随加密内层、头像预置池、备注仅本机；4 条命令已落 Rust/TS，内核与双端待接 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |

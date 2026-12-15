@@ -26,6 +26,7 @@ use keel_contracts::vault::{
     VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
     VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
+use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
 
 use crate::core::CoreState;
@@ -78,6 +79,28 @@ pub fn terms_accept(
     request: TermsAcceptRequest,
 ) -> Result<TermsStatus, CommandError> {
     state.terms_accept(request)
+}
+
+#[tauri::command]
+pub async fn membership_status(
+    state: State<'_, CoreState>,
+) -> Result<MembershipStatus, CommandError> {
+    state.membership_status().await
+}
+
+#[tauri::command]
+pub async fn membership_app_account_token(
+    state: State<'_, CoreState>,
+) -> Result<AppAccountTokenResponse, CommandError> {
+    state.membership_app_account_token().await
+}
+
+#[tauri::command]
+pub async fn membership_submit_appstore(
+    state: State<'_, CoreState>,
+    request: AppStoreVerifyRequest,
+) -> Result<MembershipStatus, CommandError> {
+    state.membership_submit_appstore(request).await
 }
 
 #[tauri::command]

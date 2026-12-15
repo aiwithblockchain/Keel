@@ -82,7 +82,7 @@ impl From<TransportError> for CommandError {
                     None => status_error(status),
                 };
                 let mut error = CommandError::new(code);
-                if code == ErrorCode::RateLimited {
+                if code == ErrorCode::RateLimited || code == ErrorCode::AppstoreUnavailable {
                     error.retry_after_ms = retry_after_ms;
                 }
                 error
@@ -97,6 +97,9 @@ fn code_error(code: &str) -> ErrorCode {
         "unauthorized" => ErrorCode::AuthFailed,
         "forbidden" => ErrorCode::Forbidden,
         "membership_required" => ErrorCode::MembershipRequired,
+        "invalid_transaction" => ErrorCode::InvalidInput,
+        "membership_conflict" => ErrorCode::MembershipConflict,
+        "appstore_unavailable" => ErrorCode::AppstoreUnavailable,
         "media_too_large" => ErrorCode::MediaTooLarge,
         "media_format_unsupported" => ErrorCode::MediaFormatUnsupported,
         "media_expired" => ErrorCode::MediaExpired,
@@ -277,6 +280,43 @@ mod tests {
             .code,
             ErrorCode::Network
         );
+    }
+
+    #[test]
+    fn membership_codes_map_and_keep_the_retry_delay() {
+        assert_eq!(
+            mapped(TransportError::server(
+                400,
+                Some("invalid_transaction"),
+                None
+            ))
+            .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            mapped(TransportError::server(
+                409,
+                Some("membership_conflict"),
+                None
+            ))
+            .code,
+            ErrorCode::MembershipConflict
+        );
+        let error = mapped(TransportError::server(
+            503,
+            Some("appstore_unavailable"),
+            Some(30_000),
+        ));
+        assert_eq!(error.code, ErrorCode::AppstoreUnavailable);
+        assert_eq!(error.retry_after_ms, Some(30_000));
+        // Only rate-limited and App Store outages carry the delay.
+        let error = mapped(TransportError::server(
+            503,
+            Some("unavailable"),
+            Some(30_000),
+        ));
+        assert_eq!(error.code, ErrorCode::Network);
+        assert_eq!(error.retry_after_ms, None);
     }
 
     #[test]

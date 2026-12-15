@@ -19,6 +19,9 @@ export const REQUIRED_CORE_MEMBERS = [
   "openExternal",
   "blockAdd",
   "relationsSync",
+  "membershipStatus",
+  "membershipAppAccountToken",
+  "membershipSubmitAppstore",
 ] as const;
 
 export type RequiredCoreMember = (typeof REQUIRED_CORE_MEMBERS)[number];

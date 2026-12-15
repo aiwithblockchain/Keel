@@ -27,10 +27,12 @@ pub enum ErrorCode {
     MediaTooLarge,
     MediaFormatUnsupported,
     MediaExpired,
+    MembershipConflict,
+    AppstoreUnavailable,
     Internal,
 }
 
-pub const ALL_ERROR_CODES: [ErrorCode; 21] = [
+pub const ALL_ERROR_CODES: [ErrorCode; 23] = [
     ErrorCode::InvalidInput,
     ErrorCode::VaultUninitialized,
     ErrorCode::VaultLocked,
@@ -51,6 +53,8 @@ pub const ALL_ERROR_CODES: [ErrorCode; 21] = [
     ErrorCode::MediaTooLarge,
     ErrorCode::MediaFormatUnsupported,
     ErrorCode::MediaExpired,
+    ErrorCode::MembershipConflict,
+    ErrorCode::AppstoreUnavailable,
     ErrorCode::Internal,
 ];
 
@@ -77,6 +81,8 @@ impl ErrorCode {
             Self::MediaTooLarge => "MEDIA_TOO_LARGE",
             Self::MediaFormatUnsupported => "MEDIA_FORMAT_UNSUPPORTED",
             Self::MediaExpired => "MEDIA_EXPIRED",
+            Self::MembershipConflict => "MEMBERSHIP_CONFLICT",
+            Self::AppstoreUnavailable => "APPSTORE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
         }
     }

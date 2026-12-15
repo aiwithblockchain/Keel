@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AppAccountTokenResponse,
+  AppStoreVerifyRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -27,6 +29,7 @@ import type {
   MessageRetryResponse,
   MessageSendRequest,
   MessageSendResponse,
+  MembershipStatus,
   MnemonicPreviewResponse,
   NetworkEnableResponse,
   NetworkProbeResponse,
@@ -91,6 +94,14 @@ export interface IosCoreClient extends VaultCoreClient {
   /** Local terms-acceptance record; no network. */
   termsStatus(): Promise<TermsStatus>;
   termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
+  /** Server-owned membership entitlement; the only read path. */
+  membershipStatus(): Promise<MembershipStatus>;
+  /** Server-issued per-address token to pass into StoreKit purchases. */
+  membershipAppAccountToken(): Promise<AppAccountTokenResponse>;
+  /** Submits one App Store transaction id for server verification. */
+  membershipSubmitAppstore(
+    request: AppStoreVerifyRequest,
+  ): Promise<MembershipStatus>;
   accountDelete(
     request: AccountDeleteRequest,
   ): Promise<AccountDeleteResponse>;
@@ -185,6 +196,9 @@ export const IOS_CLIENT_CAPABILITIES = [
   "whenUiEventsReady",
   "blockAdd",
   "relationsSync",
+  "membershipStatus",
+  "membershipAppAccountToken",
+  "membershipSubmitAppstore",
 ] as const satisfies readonly OptionalVaultMember[];
 
 /**
@@ -316,6 +330,18 @@ export function createIosCoreClient(): IosCoreClient {
 
     termsAccept(request) {
       return invoke<TermsStatus>("terms_accept", { request });
+    },
+
+    membershipStatus() {
+      return invoke<MembershipStatus>("membership_status");
+    },
+
+    membershipAppAccountToken() {
+      return invoke<AppAccountTokenResponse>("membership_app_account_token");
+    },
+
+    membershipSubmitAppstore(request) {
+      return invoke<MembershipStatus>("membership_submit_appstore", { request });
     },
 
     accountDelete(request) {

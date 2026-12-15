@@ -29,6 +29,10 @@ export const COMMANDS = {
   termsStatus: "terms_status",
   termsAccept: "terms_accept",
 
+  membershipStatus: "membership_status",
+  membershipAppAccountToken: "membership_app_account_token",
+  membershipSubmitAppstore: "membership_submit_appstore",
+
   cacheStatsGet: "cache_stats_get",
   cacheClear: "cache_clear",
 
