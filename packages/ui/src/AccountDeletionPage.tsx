@@ -228,7 +228,7 @@ export function AccountDeletionPage({
         </p>
       ) : null}
 
-      <div className="settings-actions">
+      <div className="settings-actions page-actions">
         <button
           ref={deleteButtonRef}
           className="primary"
@@ -263,7 +263,11 @@ export function AccountDeletionPage({
               >
                 {t.account.confirm}
               </button>
-              <button className="ghost" type="button" onClick={closeConfirm}>
+              <button
+                className="secondary"
+                type="button"
+                onClick={closeConfirm}
+              >
                 {t.account.cancel}
               </button>
             </div>

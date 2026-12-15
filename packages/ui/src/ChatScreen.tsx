@@ -2835,7 +2835,7 @@ export function ChatScreen({
               </button>
               <button
                 ref={blockCancelRef}
-                className="ghost"
+                className="secondary"
                 type="button"
                 disabled={blockBusy}
                 onClick={closeBlockConfirm}

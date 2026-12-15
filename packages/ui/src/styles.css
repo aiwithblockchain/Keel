@@ -1288,17 +1288,20 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-actions {
   display: flex;
-  gap: 10px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.settings-actions .primary {
-  flex: 1 1 auto;
+.settings-actions .primary,
+.settings-actions .ghost,
+.settings-actions .secondary {
+  width: 100%;
+  white-space: normal;
+}
+
+.settings-actions.page-actions > .ghost {
   width: auto;
-}
-
-.settings-actions .ghost {
-  flex: 0 0 auto;
-  white-space: nowrap;
+  align-self: flex-start;
 }
 
 .block-confirm-points {
