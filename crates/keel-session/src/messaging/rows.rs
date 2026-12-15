@@ -4,7 +4,7 @@
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::MessageStatus;
 
-use super::db::{MESSAGE_COLUMNS, StoredMessage};
+use super::db::{MESSAGE_COLUMNS, StoredMessage, guarded_db_error};
 use super::http;
 use super::{MessagingService, internal_error};
 
@@ -135,8 +135,9 @@ impl MessagingService {
         cooldown_until: Option<u64>,
     ) -> Result<(), CommandError> {
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5) \
@@ -153,7 +154,7 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("set_relation", error))
     }
 
     /// Number of locally blocked peers, for `relation-updated` payloads.
@@ -172,8 +173,9 @@ impl MessagingService {
 
     pub(crate) fn ensure_relation_requested(&self, peer: &str) -> Result<(), CommandError> {
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "INSERT INTO relations (peer, relation, updated_at) VALUES (?1, 'requested', ?2) \
                      ON CONFLICT(peer) DO NOTHING",
@@ -181,6 +183,6 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("ensure_relation_requested", error))
     }
 }

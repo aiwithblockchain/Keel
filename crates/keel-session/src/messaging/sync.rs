@@ -5,7 +5,7 @@ use keel_contracts::error::CommandError;
 use keel_contracts::messaging::{SyncChange, SyncPullRequest, SyncPullResponse};
 
 use super::MessagingService;
-use super::db::{MESSAGE_COLUMNS, StoredMessage};
+use super::db::{MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::rows;
 
 impl MessagingService {
@@ -35,8 +35,9 @@ impl MessagingService {
     /// its `server_seq` is cleared so it no longer feeds `sync_pull` or pushes
     /// the cursor back up. Returns the number of rows detached.
     pub(crate) fn reset_inbound_cursor(&self, last_seq: u64) -> Result<u64, CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let cleared = transaction.execute(
                     "UPDATE messages SET server_seq = NULL WHERE direction = ?1",
@@ -52,10 +53,10 @@ impl MessagingService {
                         i64::try_from(last_seq).unwrap_or(i64::MAX)
                     ],
                 )?;
-                transaction.commit()?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(u64::try_from(cleared).unwrap_or(0))
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("reset_inbound_cursor", error))
     }
 
     pub fn sync_pull(&self, request: SyncPullRequest) -> Result<SyncPullResponse, CommandError> {

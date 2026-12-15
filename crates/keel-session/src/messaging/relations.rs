@@ -10,6 +10,7 @@ use keel_contracts::messaging::{RelationsSyncRequest, RelationsSyncResponse};
 use serde::Deserialize;
 
 use super::MessagingService;
+use super::db::{commit_guarded, guarded_db_error};
 use super::http;
 use super::rows;
 use super::transport::HttpMethod;
@@ -92,8 +93,9 @@ impl MessagingService {
         use rusqlite::OptionalExtension;
 
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let mut updated = 0u32;
                 for (peer, state) in entries {
@@ -127,9 +129,9 @@ impl MessagingService {
                     )?;
                     updated = updated.saturating_add(1);
                 }
-                transaction.commit()?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(updated)
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("merge_relations_page", error))
     }
 }

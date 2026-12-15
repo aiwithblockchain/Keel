@@ -1,9 +1,6 @@
 //! S2-4 tests: sending, retry, inbound apply, pagination, sync, requests,
 //! blocks, and receipts. Mock transport only.
 
-// P1b deletes the legacy constructors; remove this allow with them.
-#![allow(deprecated)]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,11 +19,13 @@ use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
 use super::MessagingService;
+use super::ReadyOrigin;
 use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::messages::{InboundFailure, TerminalReason};
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
+use crate::StorageGate;
 use crate::store::FileStore;
 use crate::{BiometricSnapshot, SessionEnv, VaultSession};
 
@@ -109,6 +108,8 @@ struct Harness {
     service: MessagingService,
     mock: Arc<MockHttp>,
     events: Arc<Collector>,
+    /// One fence per data directory; simulated restarts reuse it.
+    gate: Arc<StorageGate>,
     _dir: TestDir,
 }
 
@@ -136,11 +137,17 @@ fn harness(name: &str, network: bool) -> Harness {
     }
     let mock = Arc::new(MockHttp::new());
     let events = Collector::new();
-    let service = MessagingService::with_transport(
+    let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+    let service = MessagingService::open_ready(
         Arc::clone(&vault),
         dir.path().join("messages.db"),
         "https://api.test",
         Arc::clone(&mock) as Arc<dyn HttpTransport>,
+        Arc::new(super::tokens::MemoryTokenStore::new())
+            as Arc<dyn super::tokens::RefreshTokenStore>,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&gate),
+        ReadyOrigin::CommitOrImport,
     )
     .expect("service")
     .with_event_sink(Arc::clone(&events) as Arc<dyn MessagingEventSink>);
@@ -149,6 +156,7 @@ fn harness(name: &str, network: bool) -> Harness {
         service,
         mock,
         events,
+        gate,
         _dir: dir,
     }
 }
@@ -3274,11 +3282,16 @@ async fn persisted_download_survives_restart_without_network() {
 
     // Simulates lock + restart: a fresh service clears the temp view cache
     // and reopens the same library.
-    let restarted = MessagingService::with_transport(
+    let restarted = MessagingService::open_ready(
         Arc::clone(&harness.vault),
         harness._dir.path().join("messages.db"),
         "https://api.test",
         Arc::clone(&harness.mock) as Arc<dyn HttpTransport>,
+        Arc::new(super::tokens::MemoryTokenStore::new())
+            as Arc<dyn super::tokens::RefreshTokenStore>,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&harness.gate),
+        ReadyOrigin::CommitOrImport,
     )
     .expect("restart");
     assert!(!std::path::Path::new(handle).exists());
@@ -3357,9 +3370,13 @@ async fn sweep_removes_an_aged_orphan_and_reads_stay_healthy() {
         .expect("now")
         .as_millis() as u64;
     let db = Arc::clone(harness.service.db());
-    let stats =
-        super::sweep_media_objects(&db, &super::media_files::MediaFiles::new(db.path()), now_ms)
-            .expect("sweep");
+    let stats = super::sweep_media_objects_guarded(
+        &db,
+        &super::media_files::MediaFiles::new(db.path()),
+        &harness.gate,
+        now_ms,
+    )
+    .expect("sweep");
 
     assert_eq!(stats.deleted, 1, "the aged orphan goes");
     assert!(!orphan.exists());
@@ -3378,6 +3395,7 @@ async fn sweep_removes_an_aged_orphan_and_reads_stay_healthy() {
 #[test]
 fn a_closed_database_cancels_the_sweep_without_deleting_anything() {
     let dir = TestDir::new("media-sweep-closed");
+    let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
     let db = super::db::MessageDb::open(dir.path().join("messages.db")).expect("db");
     let files = super::media_files::MediaFiles::new(db.path());
     files.ensure().expect("ensure");
@@ -3397,7 +3415,7 @@ fn a_closed_database_cancels_the_sweep_without_deleting_anything() {
         .expect("now")
         .as_millis() as u64;
     assert!(
-        super::sweep_media_objects(&db, &files, now_ms).is_none(),
+        super::sweep_media_objects_guarded(&db, &files, &gate, now_ms).is_none(),
         "no reference set means the whole round is cancelled"
     );
     assert!(

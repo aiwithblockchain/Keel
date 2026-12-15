@@ -26,18 +26,27 @@ use keel_core::media_stream;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::db::MessageDb;
+use super::db::{MessageDb, commit_guarded, guarded_db_error};
 use super::events::MessagingEvent;
 use super::http;
 use super::media_files::{MediaFiles, recv_rel, sent_rel, valid_object_id};
 use super::rows;
 use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, internal_error};
-use crate::storage::{GuardedError, StorageGate};
+use crate::storage::{GateError, GuardedError, StorageGate};
 
 /// Plaintext limit: 10 MiB by plaintext, matching the media contract.
 pub(crate) const MAX_PLAINTEXT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ID_BYTES: usize = 128;
+
+/// Maps a guarded file-store failure onto the command boundary: a fence
+/// refusal is fail-closed `INTERNAL`; an I/O failure keeps its own shape.
+fn guarded_command_error(error: GuardedError<CommandError>) -> CommandError {
+    match error {
+        GuardedError::Gate(_) => internal_error(),
+        GuardedError::Inner(error) => error,
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,16 +267,22 @@ fn media_path_referenced(db: &MessageDb, relative: &str) -> bool {
 
 /// (P1a) one rule for "a stored object whose row did not land"
 /// (design §5.3② item 5). Replaces the split handling in
-/// `store_pending_media_blocking` and the receive `Ok(_)` branch. The decision
-/// starts from [`StorageGate::check_epoch`] with `captured_epoch`:
+/// `store_pending_media_blocking` and the receive `Ok(_)` branch. The whole
+/// decision runs under the fence read side, so the reference check cannot race
+/// an erase: lock order is fence read side, then the database mutex.
 ///
-/// - `EpochChanged` → delete the file unconditionally (the deletion segment
-///   has already removed the tree or is about to; the remove is a no-op
-///   there), never fall back to "database closed keeps the file";
+/// - epoch changed → delete the file unconditionally, never fall back to
+///   "database closed keeps the file";
 /// - epoch unchanged → keep the file only when a row references it
 ///   ([`media_path_referenced`]); a closed database keeps it, because an
 ///   orphan is reclaimable by the sweep while a lost object is not.
-#[allow(dead_code)]
+///
+/// **Never call this while holding a lease.** A nested write side is a
+/// call-site bug, not a storage condition: debug builds log it loudly and
+/// both build modes keep the file for the orphan sweep rather than deleting
+/// on a bug path. `EraseLatched` is the one refusal that deletes: the
+/// deletion segment owns (and is about to remove) the whole tree, so the
+/// removal is at worst a no-op.
 fn settle_stored_object(
     gate: &StorageGate,
     captured_epoch: u64,
@@ -275,12 +290,22 @@ fn settle_stored_object(
     files: &MediaFiles,
     relative: &str,
 ) {
-    if gate.check_epoch(captured_epoch).is_err() {
-        files.remove(relative);
-        return;
-    }
-    if !media_path_referenced(db, relative) {
-        files.remove(relative);
+    match gate.read() {
+        Ok(guard) => {
+            if guard.check_epoch(captured_epoch).is_err() || !media_path_referenced(db, relative) {
+                files.remove(relative);
+            }
+        }
+        Err(GateError::EraseLatched) => files.remove(relative),
+        Err(GateError::NestedLock) => {
+            // A lease is already held on this thread: the caller is wrong,
+            // the file is not. Keep it for the sweep.
+            #[cfg(debug_assertions)]
+            eprintln!("{{\"m\":\"media.settle\",\"error\":\"nested_lease\"}}");
+        }
+        // `read()` cannot report an epoch change today; if it ever does, the
+        // file belongs to no live generation, so drop it like the stale case.
+        Err(GateError::EpochChanged { .. }) => files.remove(relative),
     }
 }
 
@@ -692,8 +717,11 @@ impl MessagingService {
             // blocking; run them together off the async workers.
             let db = Arc::clone(&self.db);
             let files = self.media_files.clone();
+            let gate = Arc::clone(self.gate());
+            let epoch = self.storage_epoch();
             let sealed = tokio::task::spawn_blocking(move || {
-                Self::store_pending_media_blocking(&db, &files, &row, &sealed).map(|()| sealed)
+                Self::store_pending_media_blocking(&db, &files, &gate, epoch, &row, &sealed)
+                    .map(|()| sealed)
             })
             .await
             .map_err(|_| internal_error())??;
@@ -819,13 +847,17 @@ impl MessagingService {
     fn store_pending_media_blocking(
         db: &MessageDb,
         files: &MediaFiles,
+        gate: &StorageGate,
+        epoch: u64,
         row: &PendingMediaRow,
         sealed: &media_stream::SealedMedia,
     ) -> Result<(), CommandError> {
         let relative = sent_rel(&row.upload_id);
-        files.store(&relative, &sealed.ciphertext[..])?;
+        files
+            .store_guarded(gate, epoch, &relative, &sealed.ciphertext[..])
+            .map_err(guarded_command_error)?;
         let stored = db
-            .with_connection(|connection| {
+            .with_connection_guarded(gate, epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 // The replaced rows' objects stay on disk as unreferenced
                 // orphans; the stage-4 sweep reclaims them by mtime (design §3).
@@ -875,16 +907,13 @@ impl MessagingService {
                         i64::try_from(row.now).unwrap_or(i64::MAX),
                     ],
                 )?;
-                transaction.commit()?;
-                Ok(())
+                commit_guarded(transaction, guard, epoch)
             })
-            .map_err(CommandError::from);
+            .map_err(|error| guarded_db_error("store_pending_media_blocking", error));
         if let Err(error) = stored {
             // The row never landed; drop the object unless a concurrent
             // writer already pointed its row at this same path.
-            if !media_path_referenced(db, &relative) {
-                files.remove(&relative);
-            }
+            settle_stored_object(gate, epoch, db, files, &relative);
             return Err(error);
         }
         Ok(())
@@ -897,8 +926,9 @@ impl MessagingService {
         accepted_at: u64,
         expires_at: u64,
     ) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE media_objects SET media_id = ?2, accepted_at = ?3, expires_at = ?4 \
                      WHERE upload_id = ?1",
@@ -911,7 +941,7 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("finish_upload", error))
     }
 
     fn load_media_by_upload(&self, upload_id: &str) -> Result<Option<StoredMedia>, CommandError> {
@@ -1254,12 +1284,16 @@ impl MessagingService {
             // The file write and the metadata update are both blocking.
             let db = Arc::clone(&self.db);
             let files = self.media_files.clone();
+            let gate = Arc::clone(self.gate());
+            let epoch = self.storage_epoch();
             let media_id = request.media_id.clone();
             let persist_sha = sha.clone();
             tokio::task::spawn_blocking(move || {
                 Self::persist_downloaded_ciphertext_blocking(
                     &db,
                     &files,
+                    &gate,
+                    epoch,
                     &media_id,
                     &ciphertext,
                     &persist_sha,
@@ -1288,7 +1322,9 @@ impl MessagingService {
             None,
         );
         let write_started = std::time::Instant::now();
-        let handle = self.write_temp_media(&stored, &plaintext)?;
+        let handle = self
+            .write_temp_media_guarded(self.gate(), self.storage_epoch(), &stored, &plaintext)
+            .map_err(guarded_command_error)?;
         profile_stage(
             "download",
             "fs_write",
@@ -1327,20 +1363,26 @@ impl MessagingService {
     fn persist_downloaded_ciphertext_blocking(
         db: &MessageDb,
         files: &MediaFiles,
+        gate: &StorageGate,
+        epoch: u64,
         media_id: &str,
         ciphertext: &[u8],
         sha: &str,
     ) -> Result<(), CommandError> {
         let relative = recv_rel(media_id);
-        files.store(&relative, ciphertext)?;
-        let outcome = db.with_connection(|connection| {
-            Ok(connection.execute(
-                "UPDATE media_objects SET ciphertext_path = ?2, ciphertext_sha256 = ?3 \
-                 WHERE media_id = ?1 AND direction = ?4 \
-                 AND (ciphertext_path IS NULL OR ciphertext_path = ?2)",
-                rusqlite::params![media_id, relative, sha, rows::DIRECTION_IN],
-            )?)
-        });
+        files
+            .store_guarded(gate, epoch, &relative, ciphertext)
+            .map_err(guarded_command_error)?;
+        let outcome = db
+            .with_connection_guarded(gate, epoch, |connection, _guard| {
+                Ok(connection.execute(
+                    "UPDATE media_objects SET ciphertext_path = ?2, ciphertext_sha256 = ?3 \
+                     WHERE media_id = ?1 AND direction = ?4 \
+                     AND (ciphertext_path IS NULL OR ciphertext_path = ?2)",
+                    rusqlite::params![media_id, &relative, sha, rows::DIRECTION_IN],
+                )?)
+            })
+            .map_err(|error| guarded_db_error("persist_downloaded_ciphertext_blocking", error));
         match outcome {
             Ok(1) => Ok(()),
             Ok(_) => {
@@ -1351,10 +1393,8 @@ impl MessagingService {
             Err(error) => {
                 // The row never referenced the file; do not leave it behind
                 // unless another writer already did.
-                if !media_path_referenced(db, &relative) {
-                    files.remove(&relative);
-                }
-                Err(CommandError::from(error))
+                settle_stored_object(gate, epoch, db, files, &relative);
+                Err(error)
             }
         }
     }
@@ -1366,7 +1406,6 @@ impl MessagingService {
     /// so a late download can never leave a plaintext view copy after a lock
     /// or erase. The post-write active registration is unchanged; I/O failures
     /// come back as `GuardedError::Inner(CommandError)`.
-    #[allow(dead_code)]
     fn write_temp_media_guarded(
         &self,
         gate: &StorageGate,
@@ -1455,16 +1494,17 @@ impl MessagingService {
             .await?;
         let _accepted: AckAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         let changed = self
             .db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 Ok(connection.execute(
                     "UPDATE media_objects SET acked_at = ?2 \
                      WHERE media_id = ?1 AND acked_at IS NULL",
                     rusqlite::params![&media_id, i64::try_from(now).unwrap_or(i64::MAX)],
                 )?)
             })
-            .map_err(CommandError::from)?;
+            .map_err(|error| guarded_db_error("media_ack", error))?;
         if changed != 1 {
             // The row vanished underneath us (e.g. a concurrent logout); never
             // report a success that no local row records.

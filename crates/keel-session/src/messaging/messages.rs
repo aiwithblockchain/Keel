@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage};
+use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::events::MessagingEvent;
 use super::http;
 use super::media_files::valid_object_id;
@@ -24,6 +24,7 @@ use super::rows;
 use super::transport::HttpMethod;
 use super::{MessagingService, internal_error};
 use crate::OpenEnvelopeFailure;
+use crate::storage::GuardedError;
 
 /// Text plaintext is capped so the padded ciphertext stays under 16 KiB.
 const MAX_TEXT_BYTES: usize = 15 * 1024;
@@ -167,6 +168,16 @@ fn db_failure(error: DbError) -> InboundFailure {
         InboundFailure::Transient
     } else {
         InboundFailure::Stop
+    }
+}
+
+/// Guarded counterpart: a fence refusal (stale generation, erase latch, a
+/// nested write side) means the service is finished; the frame is retried
+/// against the rebuilt service instead of being classified terminal.
+fn guarded_db_failure(error: GuardedError<DbError>) -> InboundFailure {
+    match error {
+        GuardedError::Gate(_) => InboundFailure::Transient,
+        GuardedError::Inner(error) => db_failure(error),
     }
 }
 
@@ -712,14 +723,14 @@ impl MessagingService {
     /// closed, so the session ends as Stop. Harmless: retrying a control frame
     /// only repeats a cursor advance.
     fn consume_control_frame(&self, server_seq: u64) -> Result<(), InboundFailure> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 advance_inbound_cursor(&transaction, server_seq)?;
-                transaction.commit()?;
-                Ok(())
+                commit_guarded(transaction, guard, epoch)
             })
-            .map_err(db_failure)
+            .map_err(guarded_db_failure)
     }
 
     /// Classified apply used by the WS supervisor. A terminal, attributable
@@ -839,9 +850,10 @@ impl MessagingService {
             }
         }
 
+        let epoch = self.storage_epoch();
         let inserted = self
             .db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
@@ -943,10 +955,10 @@ impl MessagingService {
                 // (changed=0) in particular backfills an externally rewound
                 // cursor instead of leaving it behind the frame.
                 advance_inbound_cursor(&transaction, server_seq)?;
-                transaction.commit()?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(changed > 0)
             })
-            .map_err(db_failure)?;
+            .map_err(guarded_db_failure)?;
 
         if !inserted {
             return Ok(None);
@@ -972,9 +984,10 @@ impl MessagingService {
     ) -> Result<Option<MessageReceivedPayload>, InboundFailure> {
         let id = rows::message_id_text(&envelope.header.id);
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         let inserted = self
             .db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
@@ -1003,10 +1016,10 @@ impl MessagingService {
                 // A replayed placeholder is still a consumed frame: backfill
                 // the cursor the same way as a fresh one.
                 advance_inbound_cursor(&transaction, server_seq)?;
-                transaction.commit()?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(changed > 0)
             })
-            .map_err(db_failure)?;
+            .map_err(guarded_db_failure)?;
         Ok(inserted.then_some(MessageReceivedPayload {
             message_id: id,
             server_seq,
@@ -1024,9 +1037,10 @@ impl MessagingService {
         reason: TerminalReason,
     ) -> Result<bool, InboundFailure> {
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         let inserted = self
             .db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let changed = transaction.execute(
                     "INSERT OR IGNORE INTO inbound_quarantine \
@@ -1041,10 +1055,10 @@ impl MessagingService {
                 // The cursor advances even when the row was already stored: the
                 // frame has been handled once and must not be replayed forever.
                 advance_inbound_cursor(&transaction, server_seq)?;
-                transaction.commit()?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(changed > 0)
             })
-            .map_err(db_failure)?;
+            .map_err(guarded_db_failure)?;
         Ok(inserted)
     }
 
@@ -1064,9 +1078,10 @@ impl MessagingService {
         status: DeliveryStatus,
     ) -> Result<bool, CommandError> {
         let target = rows::status_name(status.to_message_status());
+        let epoch = self.storage_epoch();
         let changed = self
             .db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 // A ledger answer is final: mark the kind terminal so the row
                 // leaves the receipt poll even when its status was already
                 // `failed` and does not change.
@@ -1081,7 +1096,7 @@ impl MessagingService {
                     rusqlite::params![id, target],
                 )? > 0)
             })
-            .map_err(CommandError::from)?;
+            .map_err(|error| guarded_db_error("apply_receipt", error))?;
         // Terminal relation effects do not depend on the row's local status:
         // a row already marked `failed` still settles the request when the
         // server reports its terminal receipt. Both helpers check the
@@ -1305,8 +1320,9 @@ impl MessagingService {
         local_blob: &[u8],
         nonce: &[u8],
     ) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
@@ -1334,16 +1350,16 @@ impl MessagingService {
                      VALUES (?1, ?2, ?3)",
                     rusqlite::params![peer, client_id, id],
                 )?;
-                transaction.commit()?;
-                Ok(())
+                commit_guarded(transaction, guard, epoch)
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("insert_outgoing", error))
     }
 
     /// Moves a row to `sent`; terminal delivery states never move back.
     fn mark_sent(&self, id: &str, server_seq: u64, received_at: u64) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE messages SET status = 'sent', server_seq = ?2, received_at = ?3 \
                      WHERE id = ?1 AND status NOT IN ('delivered', 'expired')",
@@ -1355,27 +1371,29 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("mark_sent", error))
     }
 
     /// Clears the previous failure classification before a resend.
     fn reset_failure_kind(&self, id: &str) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE messages SET failure_kind = NULL WHERE id = ?1",
                     [id],
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("reset_failure_kind", error))
     }
 
     /// Local send/retry failure; never downgrades an already accepted row and
     /// never reclassifies one the receipt ledger already settled as terminal.
     fn mark_failed(&self, id: &str, kind: FailureKind) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE messages SET status = 'failed', failure_kind = ?2 WHERE id = ?1 \
                      AND status IN ('sending', 'failed') \
@@ -1384,7 +1402,7 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("mark_failed", error))
     }
 
     /// Whether any outbound message to `peer` already exists. Scopes the 4 KiB

@@ -1,7 +1,7 @@
 # 存储就绪与三通道并发写 · 统一设计
 
 > 2026-12-15 设计（总架构师）。先设计后实现，本文不含代码改动。
-> 版本：v7.1（2026-12-15，bob PASS；P1a 实现评审后修正擦除时序：闩锁置于擦凭证与锁钩子之后）。
+> 版本：v7.2（2026-12-15，P1b-1 clark PASS；擦除失败定 restart-only，壳草稿写者登记为 P1 残差）。
 > 依据：主 PM 2026-12-15 任务；已验收路径
 > [媒体密文阶段 2/4/5](../design/media-ciphertext-storage.md)、
 > [缓存清理 S7](cache-cleanup-design.md)、
@@ -346,6 +346,9 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 **只有 `cache_clear` 的 received 清理跳过活动名**；锁屏、登出、擦除、启动扫除一律不豁免
 （Kotlin 入口保持全删，由 Rust 传空豁免集）。擦除/锁屏的壳清理取栅栏写锁（§5.4）。
 
+实现注记：双端 staging 文件都位于 `drafts/` 顶层、前缀 `stage-`（Android 为
+`drafts/stage-<唯一串>.part`），只由 adopt helper 创建与删除；产物目标仍是 drafts 下既有命名。
+
 ### 5.4 破坏性操作协议
 
 | 操作 | 栅栏 | 代际 | 规则 |
@@ -420,6 +423,9 @@ settings、临时文件）+ 清 token/生物钥匙/WebView → **清闩锁 → �
 - 不确定即不删：引用集读不到、目录不可信、条目无法检查 → 不删，计数上报。
 - 写失败关闭：store/事务/rename 任一失败都返回错误；不得出现"返回成功但没有落盘"。
 - 擦除完整性：任一步失败置 `erase_failed`，进程内不得新建保险库（现有行为保持）。
+- **擦除失败即进程内 fail-closed**：闩锁保持置位，本进程不再接受擦除重试、服务构建或写入；
+  重试只发生在重启后的启动残留补偿（`cleanup_residual_account_data`）。`account_delete_begin`
+  在闩锁置位时按失败返回，不得绕闩锁取租约——闩锁没有进程内的合法清除路径，这是有意的。
 - 不新增错误码：代际不符按 `VaultLocked`/`INTERNAL` 映射到现有语义；如后续需要精确诊断，
   再在 P3 讨论。
 
@@ -504,6 +510,11 @@ settings、临时文件）+ 清 token/生物钥匙/WebView → **清闩锁 → �
    与 `received/` 无文件（内核 temp 目录本身可存在，内容必须为空）。
 7. **擦除与启动清理并发**（Android）：启动清理（`cleanupStale`）与擦除同时触发，断言无崩溃、
    无残留、擦除仍报成功。
+8. **壳草稿写者 vs 擦除**（P1 残差批验收）：iOS 对 `import_file`、`stage_file`、相机 capture、
+   `image_to_jpeg`、语音录制逐个注入「写中触发擦除」，断言代际变更后文件不落 `drafts/`、
+   接口返回失败、擦除后 `drafts/` 无残留；语音用「录中锁屏 → stop 提交」形态验证。
+   Android 对选图/多选、相机、发图重编码、预览 JPEG、录音五处做同形验证，并断言
+   `camera-staging`（或迁移后的 staging 目录）在锁屏、退出、fail-closed 与擦除后无残留。
 2. **锁屏竞态**：上传中锁屏，再解锁；断言无明文残留、消息可重试并最终送达。
 3. **缓存清理竞态**：查看图片的同时手动清理缓存；断言不崩溃，必要时重下载；`skippedActive`
    与 UI 文案一致。
@@ -654,6 +665,13 @@ settings、临时文件）+ 清 token/生物钥匙/WebView → **清闩锁 → �
 |---|---|---|
 | 1 | **PASS**（P1a 实现）。一处设计阻断（P1b 前置）：§5.5 原写「置闩锁 → … → `erase_vault_credentials`（钩子）」，而闩锁拒绝一切新读/租约（`storage.rs:35–39`、`:208`、`:240`）；照此实现，钩子取租约得 `EraseLatched`、静默跳过代际递增，壳体随后也取不到删除租约——自锁 | 采纳：§5.5 改为「擦凭证+钩子（取租约→递增→关库→清 temp）→ 取租约 → 置闩锁 → 删除 → 清闩锁 → 释租约」；§1.2、§5.4 同步；`storage.rs` 模块 doc 整体改写（见回复） |
 | 2 | 钩子的 `EraseLatched` 分支加 debug 日志，区分「擦除进行中」与「顺序用错」 | 已由主 PM 转写者加 |
+
+### clark（2026-12-15，P1b-1 iOS 壳评审）
+
+| # | 意见 | 处置 |
+|---|---|---|
+| 1 | **PASS**。一处语义待拍板（可用性非漏洞）：擦除失败后闩锁保留，进程内再调 `account_delete_begin` 取租约得 `EraseLatched`，与「修复不完整擦除的入口」文档不一致 | 拍板 **A restart-only**：闩锁无进程内合法清除路径；重试只走重启后的启动残留补偿；§5.6 已写明；`core.rs:2750` 注释与 README 改措辞 |
+| 2 | `media/ios.rs:195 import_file`、`media/phpicker.rs:507 stage_file` 明文写 `drafts/` 在栅栏外（iOS 壳域） | 采纳为 **P1 残差批 + 发布门禁**；盘查后实为五处（另含相机 capture `ios.rs:340`、`image_to_jpeg` `ios.rs:407`、语音录制 `ios.rs:541`），修法见 §8.3 第 8 条；Android Kotlin 暂存交 bob 做同样盘查并写明豁免结论 |
 
 ## 12. P1 文件级写入范围（提案，待主 PM 登记）
 

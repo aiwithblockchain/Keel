@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
-use crate::storage::{GuardedError, ReadGuard, StorageGate};
+use crate::storage::{GateError, GuardedError, ReadGuard, StorageGate};
 
 pub const SCHEMA_VERSION: u32 = 8;
 
@@ -401,9 +401,16 @@ impl MessageDb {
         })
     }
 
-    /// Removes every quarantined frame (logout and forced end).
-    pub(crate) fn clear_quarantine(&self) -> Result<u64, DbError> {
-        self.with_connection(|connection| {
+    /// Removes every quarantined frame (logout and forced end). Best effort:
+    /// the callers ignore failures. Like every writer it runs under the fence
+    /// read side, so a lock or erase that already happened fails the delete
+    /// closed instead of touching the next generation's database.
+    pub(crate) fn clear_quarantine(
+        &self,
+        gate: &StorageGate,
+        expected_epoch: u64,
+    ) -> Result<u64, GuardedError<DbError>> {
+        self.with_connection_guarded(gate, expected_epoch, |connection, _guard| {
             Ok(connection.execute("DELETE FROM inbound_quarantine", [])? as u64)
         })
     }
@@ -433,8 +440,9 @@ impl MessageDb {
     /// update, delete, schema change) must go through
     /// [`with_connection_guarded`](Self::with_connection_guarded). The
     /// implementation phase audits the existing call sites to split readers
-    /// from writers (design §5.1). Never take a vault lock or the storage
-    /// lease inside: the message database is last in the fixed lock order.
+    /// from writers (design §5.1). Never take a vault lock, the storage lease
+    /// or the fence read side inside the closure: the message database is
+    /// last in the fixed lock order, so any acquisition here would invert it.
     ///
     /// Documented exception: the build's `purge_quarantine` runs inside the
     /// storage write lease (`open_ready`), where taking the fence again would
@@ -464,21 +472,17 @@ impl MessageDb {
     /// (P1a) runs the writer under the storage fence's read side
     /// and hands the closure the guard captured at entry. The guard is held
     /// for the whole closure — the side-effect operation is covered end to
-    /// end — and the closure must compare `guard.epoch()` before `COMMIT`,
-    /// returning [`DbError::EpochChanged`] when it moved (never `Closed`, so
-    /// a stale-generation abort is not misreported). `expected_epoch` lets the
-    /// caller bail out before touching the connection at all. Lock order:
-    /// fence read side, then the database mutex (design §5.1/§5.3①).
+    /// end — and a transactional closure commits through [`commit_guarded`],
+    /// which re-compares the epoch and abandons with [`DbError::EpochChanged`]
+    /// (never `Closed`, so a stale-generation abort is not misreported).
+    /// `expected_epoch` lets the caller bail out before touching the
+    /// connection at all. Lock order: fence read side, then the database
+    /// mutex (design §5.1/§5.3①).
     ///
     /// Errors are explicit by class: `GuardedError::Gate(GateError::NestedLock)`
     /// when the calling thread already holds the write side,
     /// `Gate(GateError::EpochChanged { .. })` when `expected_epoch` no longer
     /// matches at entry, and `Inner(DbError)` for the connection itself.
-    ///
-    /// P1a is a lazy increment: this entry exists and is exercised by the
-    /// fence tests, but production writers are wired to it in P1b (see
-    /// `MessagingService::require_gate`).
-    #[allow(dead_code)]
     pub(crate) fn with_connection_guarded<'g, T>(
         &self,
         gate: &'g StorageGate,
@@ -500,6 +504,63 @@ impl MessageDb {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+}
+
+/// Maps a guarded database failure onto the command boundary.
+///
+/// Boundary table (P1a, unchanged): every fence refusal —
+/// `GateError::EpochChanged` (entry check), `GateError::EraseLatched`,
+/// `GateError::NestedLock` — and a commit-time `DbError::EpochChanged`
+/// (arriving as `Inner`) all fail closed with `ErrorCode::Internal`; a stale
+/// generation is never reported as a closed database and never becomes a
+/// "retry the command" answer. `Inner` otherwise keeps the existing
+/// `From<DbError>` mapping. The kernel layer keeps the two classes distinct:
+/// [`DbError::is_transient`] still returns `false` for `EpochChanged`, so the
+/// inbound path classifies a commit-time change as `Stop`, while a fence
+/// refusal at entry is `Transient` (the rebuilt service retries the frame).
+///
+/// `site` names the write point and appears in the debug-build log line for a
+/// fence refusal, so a lock-order bug (`nested_lease`) is locatable instead of
+/// failing silently behind `INTERNAL`.
+pub(crate) fn guarded_db_error(site: &'static str, error: GuardedError<DbError>) -> CommandError {
+    match error {
+        GuardedError::Gate(error) => {
+            #[cfg(debug_assertions)]
+            {
+                let kind = match &error {
+                    GateError::NestedLock => "nested_lease",
+                    GateError::EraseLatched => "erase_latched",
+                    GateError::EpochChanged { .. } => "epoch_changed",
+                };
+                eprintln!("{{\"m\":\"db.guard\",\"site\":\"{site}\",\"kind\":\"{kind}\"}}");
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = (site, &error);
+            }
+            CommandError::new(ErrorCode::Internal)
+        }
+        GuardedError::Inner(error) => CommandError::from(error),
+    }
+}
+
+/// Commits a guarded writer transaction after re-comparing the fence
+/// generation it started under (design §5.1). The [`ReadGuard`] is alive, so
+/// the epoch cannot move while the transaction is open; the comparison makes
+/// the contract explicit and keeps a future reordering from committing into a
+/// new generation. A mismatch drops the transaction, which rolls it back.
+pub(crate) fn commit_guarded(
+    transaction: rusqlite::Transaction<'_>,
+    guard: &ReadGuard<'_>,
+    expected_epoch: u64,
+) -> Result<(), DbError> {
+    if guard.epoch() != expected_epoch {
+        return Err(DbError::EpochChanged {
+            expected: expected_epoch,
+            actual: guard.epoch(),
+        });
+    }
+    transaction.commit().map_err(DbError::from)
 }
 
 impl fmt::Debug for MessageDb {

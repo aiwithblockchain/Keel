@@ -59,12 +59,12 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{WsConnectionState, WsStatusPayload};
 
 use crate::{LockSignal, NetworkGate, StorageGate, VaultSession};
-use clock::{Clock, SystemClock};
+use clock::Clock;
 use db::MessageDb;
 use events::{MessagingEvent, MessagingEventSink, NoopSink};
 use session::SessionState;
-use tokens::{MemoryTokenStore, RefreshTokenStore};
-use transport::{HttpTransport, ReqwestTransport};
+use tokens::RefreshTokenStore;
+use transport::HttpTransport;
 use ws::conn::{TungsteniteConnector, WsConnector};
 
 pub(crate) fn internal_error() -> CommandError {
@@ -75,19 +75,8 @@ pub(crate) fn auth_failed() -> CommandError {
     CommandError::new(ErrorCode::AuthFailed)
 }
 
-/// Starts the stage-4 orphan sweep on a background thread. Best-effort by
-/// design: when the reference set cannot be read nothing is deleted, and the
-/// next unlock simply tries again.
-fn start_media_sweep(db: Arc<MessageDb>, files: media_files::MediaFiles, now_ms: u64) {
-    let _ = std::thread::Builder::new()
-        .name("keel-media-sweep".to_owned())
-        .spawn(move || {
-            let _ = sweep_media_objects(&db, &files, now_ms);
-        });
-}
-
-/// Fenced variant of [`start_media_sweep`]: the thread reads the reference set
-/// first and then sweeps in batches under short write leases (design §5.4).
+/// Fenced orphan sweep: the thread reads the reference set first and then
+/// sweeps in batches under short write leases (design §5.4).
 fn start_media_sweep_guarded(
     db: Arc<MessageDb>,
     files: media_files::MediaFiles,
@@ -119,18 +108,14 @@ fn sweep_media_objects_guarded(
     Some(stats)
 }
 
-/// Registers the single messaging lock hook: on a gated service it takes the
-/// storage fence write side, bumps the epoch first, then closes the database,
-/// clears the kernel temp dir, and on a wipe drops the refresh token; always
-/// bumps the session epoch and resets the in-memory session (design §5.4 lock
-/// hook row).
+/// Registers the single messaging lock hook: it takes the storage fence write
+/// side, bumps the epoch first, then closes the database, clears the kernel
+/// temp dir, and on a wipe drops the refresh token; always bumps the session
+/// epoch and resets the in-memory session (design §5.4 lock hook row).
 ///
 /// The lease acquisition blocks, which is why the hook is only ever fired
 /// after the vault slot lock is released: "slot → lease" must not meet the
-/// build's "lease → slot" probe. A legacy service (no gate) keeps the
-/// historical behaviour — no lease, no storage-epoch bump — as a transition
-/// shim only; P1b deletes the legacy constructors and forbids the no-gate
-/// fallback.
+/// build's "lease → slot" probe.
 ///
 /// `Locked` keeps the refresh token — it lives in the platform's protected
 /// store and the network gate is closed while locked. Only a duress wipe
@@ -144,42 +129,39 @@ fn register_messaging_lock_hook(
     session: Arc<Mutex<SessionState>>,
     session_epoch: Arc<AtomicU64>,
     media_temp_dir: PathBuf,
-    gate: Option<Arc<StorageGate>>,
+    gate: Arc<StorageGate>,
 ) {
     vault.register_lock_hook(Arc::new(move |signal: LockSignal| {
         // Taking the write side first is what makes the epoch bump and the
         // close one atomic boundary for late writers (design §5.3①/§5.4).
         // A nested acquisition would mean this thread already holds the
         // fence while locking — a bug; fail closed and keep going.
-        let lease = match &gate {
-            Some(gate) => match gate.maintenance_lease() {
-                Ok(lease) => Some(lease),
-                // Under the v7.1 order the erase's own hook ran before the
-                // latch and already bumped the epoch; an EraseLatched here
-                // can only mean a lock arrived inside the deletion segment,
-                // which serializes it.
-                Err(crate::storage::GateError::EraseLatched) => {
-                    #[cfg(debug_assertions)]
-                    eprintln!("{{\"m\":\"lock.hook\",\"note\":\"erase_deletion_in_progress\"}}");
+        let lease = match gate.maintenance_lease() {
+            Ok(lease) => Some(lease),
+            // Under the v7.1 order the erase's own hook ran before the
+            // latch and already bumped the epoch; an EraseLatched here
+            // can only mean a lock arrived inside the deletion segment,
+            // which serializes it.
+            Err(crate::storage::GateError::EraseLatched) => {
+                #[cfg(debug_assertions)]
+                eprintln!("{{\"m\":\"lock.hook\",\"note\":\"erase_deletion_in_progress\"}}");
+                None
+            }
+            Err(_) => {
+                // This thread already holds the fence while locking: a
+                // lock-order bug, not a legitimate erase overlap. Debug
+                // builds make it loud; release fails closed and keeps
+                // going.
+                #[cfg(debug_assertions)]
+                {
+                    eprintln!("{{\"m\":\"lock.hook\",\"error\":\"nested_lease\"}}");
+                    panic!("lock hook acquired the fence while this thread already held it")
+                }
+                #[cfg(not(debug_assertions))]
+                {
                     None
                 }
-                Err(_) => {
-                    // This thread already holds the fence while locking: a
-                    // lock-order bug, not a legitimate erase overlap. Debug
-                    // builds make it loud; release fails closed and keeps
-                    // going.
-                    #[cfg(debug_assertions)]
-                    {
-                        eprintln!("{{\"m\":\"lock.hook\",\"error\":\"nested_lease\"}}");
-                        panic!("lock hook acquired the fence while this thread already held it")
-                    }
-                    #[cfg(not(debug_assertions))]
-                    {
-                        None
-                    }
-                }
-            },
-            None => None,
+            }
         };
         if let Some(lease) = &lease {
             lease.bump_epoch();
@@ -194,25 +176,6 @@ fn register_messaging_lock_hook(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionState::default();
     }));
-}
-
-/// One sweep pass. `None` means the reference set could not be read; without
-/// it nothing may be deleted, so the whole round is cancelled.
-fn sweep_media_objects(
-    db: &MessageDb,
-    files: &media_files::MediaFiles,
-    now_ms: u64,
-) -> Option<media_files::SweepStats> {
-    let referenced = db.referenced_media_paths().ok()?;
-    let stats = files.sweep_orphans(now_ms, &referenced);
-    #[cfg(debug_assertions)]
-    if stats.deleted > 0 || stats.skipped > 0 {
-        eprintln!(
-            "{{\"m\":\"media.sweep\",\"deleted\":{},\"skipped\":{}}}",
-            stats.deleted, stats.skipped
-        );
-    }
-    Some(stats)
 }
 
 /// Why the service is being built (design §5.2).
@@ -231,6 +194,10 @@ fn sweep_media_objects(
 ///   later. Opening the gate under the fence write side would take the vault
 ///   lock under the lease and break the lock order, so it must wait for the
 ///   build to return.
+///   The Android shell uses this origin; the iOS shell currently builds only
+///   through `CommitOrImport` (its unlock path treats the build like a
+///   first-run ready), so the variant stays until both shells route unlock
+///   the same way.
 /// - [`CommitOrImport`](Self::CommitOrImport): first-run onboarding; build
 ///   only. The caller touches neither the network gate nor the WS, so
 ///   onboarding stays offline until Home's `network_enable`.
@@ -272,102 +239,23 @@ pub struct MessagingService {
     /// refuses to commit after a bump, so a late response cannot resurrect a
     /// cleared session.
     session_epoch: Arc<AtomicU64>,
-    /// Storage fence injected by the shell (design §5.7). `None` only for
-    /// services built through the legacy constructors below; the P1a entry
-    /// [`open_ready`](Self::open_ready) always carries one.
-    gate: Option<Arc<StorageGate>>,
+    /// Storage fence shared with the shell (design §5.7).
+    gate: Arc<StorageGate>,
+    /// Storage epoch captured while the build held the fence write side.
+    /// Every write path passes it to the guarded entries, so a lock or erase
+    /// that bumps the epoch while this service is alive turns its late
+    /// writers into `EpochChanged` failures instead of unfenced writes.
+    epoch: u64,
 }
 
 impl MessagingService {
-    /// Opens (or creates) the local database at `db_path` and registers the
-    /// lock hook: any kernel lock closes the database and forgets the in-memory
-    /// login state; only a duress wipe also clears the refresh token.
-    ///
-    /// Legacy path without a storage fence; build through
-    /// [`open_ready`](Self::open_ready) instead. Deleted in P1b.
-    #[deprecated(note = "build through MessagingService::open_ready; deleted in P1b")]
-    pub fn new(
-        vault: Arc<VaultSession>,
-        db_path: impl Into<PathBuf>,
-        base_url: impl Into<String>,
-    ) -> Result<Self, CommandError> {
-        let transport = ReqwestTransport::new()?;
-        Self::assemble_legacy(
-            vault,
-            db_path,
-            base_url,
-            Arc::new(transport),
-            Arc::new(MemoryTokenStore::new()),
-            Arc::new(SystemClock::new()),
-        )
-    }
-
-    /// Same as [`new`](Self::new) with an injected transport (tests).
-    ///
-    /// Legacy path without a storage fence; deleted in P1b.
-    #[deprecated(note = "build through MessagingService::open_ready; deleted in P1b")]
-    pub fn with_transport(
-        vault: Arc<VaultSession>,
-        db_path: impl Into<PathBuf>,
-        base_url: impl Into<String>,
-        http: Arc<dyn HttpTransport>,
-    ) -> Result<Self, CommandError> {
-        Self::assemble_legacy(
-            vault,
-            db_path,
-            base_url,
-            http,
-            Arc::new(MemoryTokenStore::new()),
-            Arc::new(SystemClock::new()),
-        )
-    }
-
-    /// Full constructor: transports, refresh-token store and clock are
-    /// injected. Platform shells pass an OS-backed [`RefreshTokenStore`]
-    /// (Keystore / Keychain); tests pass the in-memory one.
-    ///
-    /// The base URL is validated once here so neither HTTP nor WS can carry a
-    /// bearer token to a plaintext remote host: `https`/`wss` always (a `wss`
-    /// base is stored as `https` so one base serves both transports), plain
-    /// `http` only for a loopback host in debug builds.
-    ///
-    /// Legacy path without a storage fence; callers must not route writes
-    /// through it (a missing gate fails closed). Deleted in P1b.
-    #[deprecated(note = "build through MessagingService::open_ready; deleted in P1b")]
-    pub fn with_stores(
-        vault: Arc<VaultSession>,
-        db_path: impl Into<PathBuf>,
-        base_url: impl Into<String>,
-        http: Arc<dyn HttpTransport>,
-        tokens: Arc<dyn RefreshTokenStore>,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, CommandError> {
-        Self::assemble_legacy(vault, db_path, base_url, http, tokens, clock)
-    }
-
-    /// Validates the base URL and builds the legacy (ungated) service. Kept
-    /// off the deprecated constructors so they never call each other.
-    fn assemble_legacy(
-        vault: Arc<VaultSession>,
-        db_path: impl Into<PathBuf>,
-        base_url: impl Into<String>,
-        http: Arc<dyn HttpTransport>,
-        tokens: Arc<dyn RefreshTokenStore>,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, CommandError> {
-        let base_url: String = base_url.into();
-        let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
-            .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
-        Self::assemble(vault, db_path.into(), base_url, http, tokens, clock, None)
-    }
-
     /// Shared body of every construction entrance: opens (and migrates) the
     /// database, ensures the media roots, prepares the kernel temp dir,
     /// registers the lock hook and queues the orphan sweep.
     ///
-    /// `gate == Some` means the caller holds the storage fence write side and
-    /// has re-checked the vault `Unlocked` (only [`open_ready`] passes this);
-    /// `None` is the deprecated legacy path.
+    /// The caller holds the storage fence write side (only [`open_ready`]
+    /// reaches this from a shell), so the epoch captured here is the
+    /// generation this service's writers must still be in to commit.
     fn assemble(
         vault: Arc<VaultSession>,
         db_path: PathBuf,
@@ -375,8 +263,9 @@ impl MessagingService {
         http: Arc<dyn HttpTransport>,
         tokens: Arc<dyn RefreshTokenStore>,
         clock: Arc<dyn Clock>,
-        gate: Option<Arc<StorageGate>>,
+        gate: Arc<StorageGate>,
     ) -> Result<Self, CommandError> {
+        let epoch = gate.epoch();
         let db = Arc::new(MessageDb::open(db_path)?);
         // Quarantined poison frames age out after 7 days; best-effort here.
         // This DELETE runs under the caller's write lease when gated
@@ -409,28 +298,22 @@ impl MessagingService {
             Arc::clone(&session),
             Arc::clone(&session_epoch),
             media_temp_dir.clone(),
-            gate.clone(),
+            Arc::clone(&gate),
         );
 
-        match &gate {
-            Some(gate) => start_media_sweep_guarded(
+        // A vault that locked between the build's unlock probe and the hook
+        // registration must not leave the message database open; `open_ready`
+        // re-probes after this and fails the build, so this only closes the
+        // window instead of reporting it.
+        if vault.chat_address().is_err() {
+            db.close();
+        } else {
+            start_media_sweep_guarded(
                 Arc::clone(&db),
                 media_files.clone(),
-                Arc::clone(gate),
+                Arc::clone(&gate),
                 clock.now_ms(),
-            ),
-            None => {
-                // A service constructed while the vault is still locked/absent
-                // must not keep the message database open.
-                if vault.chat_address().is_err() {
-                    db.close();
-                } else {
-                    // Stage 4: reclaim objects no live row references
-                    // (replaced pending rows, crash leftovers) and stale
-                    // `*.part` files.
-                    start_media_sweep(Arc::clone(&db), media_files.clone(), clock.now_ms());
-                }
-            }
+            );
         }
 
         let network = vault.network_gate();
@@ -453,6 +336,7 @@ impl MessagingService {
             ws_status: Mutex::new(None),
             session_epoch,
             gate,
+            epoch,
         })
     }
 
@@ -488,9 +372,9 @@ impl MessagingService {
     /// A failed enable is logged only, never fails the unlock; Home re-sends
     /// `network_enable` later. `CommitOrImport` callers touch neither the
     /// gate nor the WS. Every lazy build path (the shell's `messaging()`
-    /// fallback) must go through this entry, never through
-    /// [`with_stores`](Self::with_stores), otherwise an erase deletion segment
-    /// can be followed by a late rebuild (design §5.2, david blocker).
+    /// fallback) goes through this entry — it is the only constructor left —
+    /// otherwise an erase deletion segment could be followed by a late
+    /// rebuild (design §5.2, david blocker).
     ///
     /// Acquisition order: `erase_ops` (when the caller holds it) → this
     /// method's write lease → `cleanup_ops`; the lease is always taken before
@@ -544,15 +428,7 @@ impl MessagingService {
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
         let vault_probe = Arc::clone(&vault);
-        let service = Self::assemble(
-            vault,
-            db_path.into(),
-            base_url,
-            http,
-            tokens,
-            clock,
-            Some(gate),
-        )?;
+        let service = Self::assemble(vault, db_path.into(), base_url, http, tokens, clock, gate)?;
         // A lock that landed between the first probe and the hook
         // registration would otherwise leave this service with an open
         // database behind a locked vault; fail closed.
@@ -564,27 +440,18 @@ impl MessagingService {
         Ok(service)
     }
 
-    /// The storage fence this service was built under, when it was built
-    /// through [`open_ready`](Self::open_ready).
-    pub fn gate(&self) -> Option<&Arc<StorageGate>> {
-        self.gate.as_ref()
+    /// The storage fence this service was built under (P1b: every service
+    /// carries one; the shell owns the same [`Arc`]).
+    pub fn gate(&self) -> &Arc<StorageGate> {
+        &self.gate
     }
 
-    /// (P1a) fail-closed gate accessor for write paths. A service built
-    /// through a legacy constructor has no fence, and its writers must error
-    /// rather than fall back to the unfenced implementation (design §5.7).
-    ///
-    /// P1a is a **lazy increment**: the guarded variants exist and the build
-    /// / hook / sweep paths use them, but the media and database write chains
-    /// are wired in P1b together with the shells' `open_ready` switch and
-    /// `stage_tests` gate injection. Legacy construction is only the
-    /// transition shim — P1b deletes those constructors and forbids any
-    /// no-gate fallback for writes.
-    #[allow(dead_code)]
-    pub(crate) fn require_gate(&self) -> Result<&Arc<StorageGate>, CommandError> {
-        self.gate
-            .as_ref()
-            .ok_or_else(|| CommandError::new(ErrorCode::Internal))
+    /// The generation captured while the build held the fence write side.
+    /// Guarded writers pass it, so a lock or erase that happened after the
+    /// build makes them fail closed instead of writing into the new
+    /// generation's files.
+    pub(crate) fn storage_epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub fn db(&self) -> &Arc<MessageDb> {
@@ -669,17 +536,17 @@ impl MessagingService {
 
 #[cfg(test)]
 mod tests {
-    // P1b deletes the legacy constructors; remove this allow with them.
-    #![allow(deprecated)]
-
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use keel_contracts::messaging::DeliveryStatus;
     use keel_contracts::push::{NotificationPermission, PushState};
     use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
     use keel_core::Mnemonic;
 
     use super::*;
+    use crate::messaging::clock::SystemClock;
+    use crate::messaging::tokens::MemoryTokenStore;
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv};
 
@@ -732,36 +599,22 @@ mod tests {
     #[test]
     fn locking_the_vault_closes_the_database_but_keeps_the_refresh_token() {
         let dir = TestDir::new("lock-hook");
-        let session = Arc::new(VaultSession::new(
-            FileStore::new(dir.path().join("keystore.v1")),
-            Arc::new(Env),
-        ));
-        let words = Mnemonic::from_entropy(&[0u8; 16])
-            .expect("mnemonic")
-            .phrase()
-            .expect("phrase")
-            .split(' ')
-            .map(str::to_owned)
-            .collect();
-        session
-            .import(VaultImportRequest {
-                words,
-                password: PASSWORD.to_string(),
-            })
-            .expect("import");
-
-        let service = MessagingService::new(
+        let session = imported_session(&dir);
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let service = MessagingService::open_ready(
             Arc::clone(&session),
             dir.path().join("messages.db"),
             "https://127.0.0.1:1",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::Unlock,
         )
         .expect("db");
         service.tokens().store("refresh-token").expect("store");
         assert!(service.db().is_open());
         assert!(service.tokens().load().expect("load").is_some());
-        // Legacy construction carries no gate: the hook keeps its historical
-        // behaviour (no lease, no storage-epoch bump) and still closes the db.
-        assert!(service.gate().is_none());
 
         session.lock().expect("lock");
         assert!(!service.db().is_open());
@@ -776,34 +629,21 @@ mod tests {
     }
 
     #[test]
-    fn with_stores_uses_the_injected_refresh_store() {
+    fn open_ready_uses_the_injected_refresh_store() {
         let dir = TestDir::new("stores");
-        let session = Arc::new(VaultSession::new(
-            FileStore::new(dir.path().join("keystore.v1")),
-            Arc::new(Env),
-        ));
-        let words = Mnemonic::from_entropy(&[0u8; 16])
-            .expect("mnemonic")
-            .phrase()
-            .expect("phrase")
-            .split(' ')
-            .map(str::to_owned)
-            .collect();
-        session
-            .import(VaultImportRequest {
-                words,
-                password: PASSWORD.to_string(),
-            })
-            .expect("import");
+        let session = imported_session(&dir);
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
 
         let store = Arc::new(MemoryTokenStore::new());
-        let service = MessagingService::with_stores(
+        let service = MessagingService::open_ready(
             Arc::clone(&session),
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::new(crate::messaging::transport::MockHttp::new()),
             Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
-            Arc::new(clock::SystemClock::new()),
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
         store.store("refresh-injected").expect("store");
@@ -855,7 +695,7 @@ mod tests {
             ReadyOrigin::Unlock,
         )
         .expect("service");
-        assert!(service.gate().is_some());
+        assert!(Arc::ptr_eq(service.gate(), &gate));
         assert!(service.db().is_open());
 
         let before = gate.epoch();
@@ -878,6 +718,14 @@ mod tests {
                 crate::storage::GateError::EpochChanged { .. }
             ))
         ));
+        // End-to-end: a fenced write point of this now-stale service fails
+        // closed with INTERNAL; the epoch check refuses it before the
+        // connection is touched.
+        let late = service.apply_receipt("late", DeliveryStatus::Delivered);
+        assert_eq!(
+            late.expect_err("a write after the lock must fail").code,
+            ErrorCode::Internal
+        );
         assert!(!service.db().is_open());
     }
 
@@ -909,14 +757,17 @@ mod tests {
     #[test]
     fn a_wss_base_is_stored_as_https_for_the_http_side() {
         let dir = TestDir::new("wss-base");
-        let session = Arc::new(VaultSession::new(
-            FileStore::new(dir.path().join("keystore.v1")),
-            Arc::new(Env),
-        ));
-        let service = MessagingService::new(
+        let session = imported_session(&dir);
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let service = MessagingService::open_ready(
             Arc::clone(&session),
             dir.path().join("messages.db"),
             "wss://api.test/",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
         assert_eq!(service.base_url(), "https://api.test");
@@ -925,14 +776,22 @@ mod tests {
     #[test]
     fn an_insecure_base_url_is_rejected_before_the_database_opens() {
         let dir = TestDir::new("insecure-base");
+        // Locked vault on purpose: URL validation precedes every vault and
+        // fence check, so the build still fails with INVALID_INPUT.
         let session = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
             Arc::new(Env),
         ));
-        let error = match MessagingService::new(
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let error = match MessagingService::open_ready(
             Arc::clone(&session),
             dir.path().join("messages.db"),
             "http://api.example.test",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::CommitOrImport,
         ) {
             Ok(_) => panic!("plaintext remote base must be rejected"),
             Err(error) => error,
@@ -941,19 +800,64 @@ mod tests {
         assert!(!dir.path().join("messages.db").exists());
     }
 
+    /// clark gap ② (kernel side): a build behind a locked vault is refused
+    /// before anything is opened, so no database file is created.
     #[test]
-    fn a_service_built_while_locked_does_not_keep_the_database_open() {
-        let dir = TestDir::new("constructed-locked");
+    fn open_ready_refuses_a_locked_vault_without_creating_the_database() {
+        let dir = TestDir::new("ready-locked");
         let session = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
             Arc::new(Env),
         ));
-        let service = MessagingService::new(
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let error = MessagingService::open_ready(
             Arc::clone(&session),
             dir.path().join("messages.db"),
             "https://api.test",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::CommitOrImport,
         )
-        .expect("construct");
-        assert!(!service.db().is_open());
+        .err()
+        .expect("a locked vault must refuse the build");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(
+            !dir.path().join("messages.db").exists(),
+            "a refused build must not create the database"
+        );
+    }
+
+    /// End-to-end: once the erase latch is set, every fenced write point of a
+    /// live service fails closed with INTERNAL and leaves the database alone.
+    #[test]
+    fn a_write_after_the_erase_latch_fails_closed() {
+        let dir = TestDir::new("write-latched");
+        let session = imported_session(&dir);
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let service = MessagingService::open_ready(
+            Arc::clone(&session),
+            dir.path().join("messages.db"),
+            "https://api.test",
+            Arc::new(crate::messaging::transport::MockHttp::new()),
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::Unlock,
+        )
+        .expect("service");
+        assert!(service.db().is_open());
+
+        gate.set_erase_latched();
+        let refused = service.apply_receipt("latched", DeliveryStatus::Delivered);
+        assert_eq!(
+            refused.expect_err("the latch must refuse writes").code,
+            ErrorCode::Internal
+        );
+        assert!(
+            service.db().is_open(),
+            "a refused write must not touch the database"
+        );
     }
 }

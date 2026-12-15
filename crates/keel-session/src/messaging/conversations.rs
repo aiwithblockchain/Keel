@@ -7,6 +7,7 @@ use keel_contracts::messaging::{
 };
 
 use super::MessagingService;
+use super::db::guarded_db_error;
 use super::profile::effective_avatar;
 use super::rows;
 
@@ -75,15 +76,16 @@ impl MessagingService {
     ) -> Result<ConversationMarkReadResponse, CommandError> {
         self.vault.chat_address()?;
         let (_, peer) = rows::peer_key(address)?;
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE messages SET unread = 0 WHERE peer = ?1 AND direction = ?2",
                     rusqlite::params![peer, rows::DIRECTION_IN],
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)?;
+            .map_err(|error| guarded_db_error("conversation_mark_read", error))?;
         Ok(ConversationMarkReadResponse {
             address: peer,
             unread: 0,

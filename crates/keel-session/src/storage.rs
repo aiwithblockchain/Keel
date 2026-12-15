@@ -264,7 +264,10 @@ impl StorageGate {
     /// and the caller skips its cleanup (design §5.4/§5.7). Timeout is
     /// expressed **only** as `Ok(None)`: it never enters the command boundary
     /// and is never mapped to a `CommandError`; there is no `TimedOut`
-    /// variant to misreport it as "storage broken".
+    /// variant to misreport it as "storage broken". The shells own that
+    /// policy: a command that cannot get the lease in time (the `cache_clear`
+    /// maintenance path) maps `Ok(None)` to `INTERNAL` at its own boundary,
+    /// inside the shell, never here.
     pub fn maintenance_lease_timeout(
         self: &Arc<Self>,
         timeout: Duration,

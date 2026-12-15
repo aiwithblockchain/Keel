@@ -5,9 +5,6 @@
 //! Correctness never depends on the stream: every reconnect resumes from the
 //! local high-water mark, so dropped frames are replayed by the server.
 
-// P1b deletes the legacy constructors; remove this allow with them.
-#![allow(deprecated)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -1025,7 +1022,9 @@ mod tests {
 
     use super::super::conn::{MockWs, MockWsConnector, WsEvent};
     use super::{SessionEnd, backoff_delay, quarantine_session_end};
+    use crate::StorageGate;
     use crate::messaging::MessagingService;
+    use crate::messaging::ReadyOrigin;
     use crate::messaging::clock::SystemClock;
     use crate::messaging::error::TransportError;
     use crate::messaging::events::MessagingEvent;
@@ -1119,6 +1118,9 @@ mod tests {
         /// Survives [`restart`] the way a platform Keychain/Keystore would:
         /// the restarted process still holds the refresh token.
         tokens: Arc<MemoryTokenStore>,
+        /// One fence per data directory; [`restart`] must reuse it so the
+        /// rebuilt service still sees the same storage generation.
+        gate: Arc<StorageGate>,
         _dir: TestDir,
     }
 
@@ -1148,13 +1150,16 @@ mod tests {
         let ws = MockWsConnector::new();
         let events = Collector::new();
         let tokens = Arc::new(MemoryTokenStore::new());
-        let service = MessagingService::with_stores(
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let service = MessagingService::open_ready(
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::clone(&http) as Arc<dyn crate::messaging::transport::HttpTransport>,
             Arc::clone(&tokens) as Arc<dyn crate::messaging::tokens::RefreshTokenStore>,
             Arc::new(SystemClock::new()),
+            Arc::clone(&gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service")
         .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
@@ -1168,6 +1173,7 @@ mod tests {
             ws,
             events,
             tokens,
+            gate,
             _dir: dir,
         }
     }
@@ -1191,13 +1197,15 @@ mod tests {
         );
         let ws = MockWsConnector::new();
         let events = Collector::new();
-        let service = MessagingService::with_stores(
+        let service = MessagingService::open_ready(
             Arc::clone(&harness.vault),
             harness._dir.path().join("messages.db"),
             "https://api.test",
             Arc::clone(&http) as Arc<dyn crate::messaging::transport::HttpTransport>,
             Arc::clone(&harness.tokens) as Arc<dyn crate::messaging::tokens::RefreshTokenStore>,
             Arc::new(SystemClock::new()),
+            Arc::clone(&harness.gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service")
         .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)

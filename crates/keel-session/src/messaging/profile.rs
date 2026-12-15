@@ -7,9 +7,6 @@
 //! validation and for the default avatar derivation; nothing here logs a
 //! nickname or note in the clear.
 
-// P1b deletes the legacy constructors; remove this allow with them.
-#![allow(deprecated)]
-
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, AvatarSource, ContactNoteSetRequest, ContactNoteSetResponse,
@@ -20,6 +17,7 @@ use keel_core::envelope::ProfileFields;
 
 use super::MessagingService;
 use super::conversations::derived_avatar_id;
+use super::db::guarded_db_error;
 use super::rows;
 
 fn invalid_input() -> CommandError {
@@ -183,8 +181,9 @@ impl MessagingService {
         };
 
         let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 use rusqlite::OptionalExtension;
                 let current: Option<(Option<String>, Option<i64>)> = connection
                     .query_row(
@@ -218,7 +217,7 @@ impl MessagingService {
                 )?;
                 Ok(())
             })
-            .map_err(CommandError::from)?;
+            .map_err(|error| guarded_db_error("profile_set", error))?;
         self.profile_get()
     }
 
@@ -296,8 +295,9 @@ impl MessagingService {
                 }
                 let note = validate_note(&raw)?;
                 let now = self.clock.now_ms();
+                let epoch = self.storage_epoch();
                 self.db
-                    .with_connection(|connection| {
+                    .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                         connection.execute(
                             "INSERT INTO contact_notes (peer, note, updated_at) \
                              VALUES (?1, ?2, ?3) \
@@ -307,7 +307,7 @@ impl MessagingService {
                         )?;
                         Ok(())
                     })
-                    .map_err(CommandError::from)?;
+                    .map_err(|error| guarded_db_error("contact_note_set", error))?;
                 Ok(ContactNoteSetResponse {
                     peer,
                     note: Some(note),
@@ -394,12 +394,13 @@ impl MessagingService {
     }
 
     fn delete_note(&self, peer: &str) -> Result<(), CommandError> {
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute("DELETE FROM contact_notes WHERE peer = ?1", [peer])?;
                 Ok(())
             })
-            .map_err(CommandError::from)
+            .map_err(|error| guarded_db_error("delete_note", error))
     }
 }
 
@@ -419,7 +420,9 @@ mod tests {
     use keel_core::Mnemonic;
     use keel_core::keys::comm_key;
 
+    use crate::StorageGate;
     use crate::messaging::MessagingService;
+    use crate::messaging::ReadyOrigin;
     use crate::messaging::clock::Clock;
     use crate::messaging::tokens::MemoryTokenStore;
     use crate::messaging::transport::{HttpTransport, MockHttp};
@@ -521,13 +524,16 @@ mod tests {
             })
             .expect("import");
         let clock = TestClock::new(1_000);
-        let service = MessagingService::with_stores(
+        let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+        let service = MessagingService::open_ready(
             vault,
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::new(MockHttp::new()) as Arc<dyn HttpTransport>,
             Arc::new(MemoryTokenStore::new()),
             Arc::clone(&clock) as Arc<dyn Clock>,
+            gate,
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
         Harness {

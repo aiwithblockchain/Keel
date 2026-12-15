@@ -9,9 +9,6 @@
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
 //! Nothing caller-supplied is ever trusted.
 
-// P1b deletes the legacy constructors; remove this allow with them.
-#![allow(deprecated)]
-
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -293,9 +290,10 @@ impl MessagingService {
         // Only the regenerable decrypted views go; persisted messages, media
         // ciphertext and drafts stay with the device.
         self.clear_media_temp();
-        // Best effort: a closed database (locked vault) must not make logout
-        // fail; the frames stay encrypted at rest.
-        let _ = self.db.clear_quarantine();
+        // Best effort: a closed database (locked vault) or a fence refusal
+        // (`EpochChanged`, `EraseLatched`) must not make logout fail; the
+        // frames stay encrypted at rest and the next build purges them.
+        let _ = self.db.clear_quarantine(self.gate(), self.storage_epoch());
         Ok(SessionLogoutResponse { logged_out: true })
     }
 
@@ -357,12 +355,19 @@ impl MessagingService {
         let _ = self.tokens.clear();
         // A forced end survives the process: decrypted temp media must not.
         self.clear_media_temp();
-        let _ = self.db.clear_quarantine();
+        // Best effort and deliberately swallowed: a lock/erase that won the
+        // race (`EpochChanged`) or a closed database must not surface a failed
+        // forced end.
+        let _ = self.db.clear_quarantine(self.gate(), self.storage_epoch());
         self.forget_session();
     }
 
     /// Deletes every decrypted media temp file and forgets the handles; core
     /// stays the only creator and deleter of this directory (§2.4).
+    ///
+    /// Delete-only and leaseless by design: it never creates anything, so it
+    /// is safe on the erase path (a no-op once the deletion segment removed
+    /// the tree) and is not one of the 23 fenced write points.
     fn clear_media_temp(&self) {
         super::media::clear_temp_dir(&self.media_temp_dir);
         self.media_handles
@@ -736,6 +741,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::StorageGate;
+    use crate::messaging::ReadyOrigin;
     use crate::messaging::clock::SystemClock;
     use crate::messaging::error::NotSentStage;
     use crate::messaging::tokens::{MemoryTokenStore, RefreshTokenStore, TokenError};
@@ -804,6 +811,12 @@ mod tests {
         }
     }
 
+    /// Per-test storage fence. Restart helpers reuse the same instance: a
+    /// fresh gate would be a different generation than the data on disk.
+    fn storage_gate(dir: &TestDir) -> Arc<StorageGate> {
+        Arc::new(StorageGate::new(dir.path().join("storage")))
+    }
+
     struct Harness {
         vault: Arc<VaultSession>,
         service: MessagingService,
@@ -836,11 +849,15 @@ mod tests {
         }
         let address = vault.chat_address().expect("address");
         let mock = Arc::new(MockHttp::new());
-        let service = MessagingService::with_transport(
+        let service = MessagingService::open_ready(
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::clone(&mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            storage_gate(&dir),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
         Harness {
@@ -900,6 +917,7 @@ mod tests {
         mock: Arc<MockHttp>,
         address: String,
         db_path: PathBuf,
+        gate: Arc<StorageGate>,
     }
 
     fn store_harness(name: &str) -> StoreHarness {
@@ -924,6 +942,7 @@ mod tests {
         assert!(vault.network_enable().expect("enable").enabled);
         let address = vault.chat_address().expect("address");
         StoreHarness {
+            gate: storage_gate(&dir),
             db_path: dir.path().join("messages.db"),
             _dir: dir,
             vault,
@@ -935,13 +954,15 @@ mod tests {
 
     impl StoreHarness {
         fn service(&self) -> MessagingService {
-            MessagingService::with_stores(
+            MessagingService::open_ready(
                 Arc::clone(&self.vault),
                 self.db_path.clone(),
                 "https://api.test",
                 Arc::clone(&self.mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
                 Arc::clone(&self.store) as Arc<dyn RefreshTokenStore>,
                 Arc::new(SystemClock::new()),
+                Arc::clone(&self.gate),
+                ReadyOrigin::CommitOrImport,
             )
             .expect("service")
         }
@@ -1418,11 +1439,15 @@ mod tests {
             gate_seen: std::sync::Mutex::new(Some(seen_tx)),
             gate_release: std::sync::Mutex::new(Some(release_rx)),
         });
-        let service = MessagingService::with_transport(
+        let service = MessagingService::open_ready(
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
             http as Arc<dyn HttpTransport>,
+            Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+            Arc::new(SystemClock::new()),
+            storage_gate(&dir),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
         GatedHarness {
@@ -1596,11 +1621,15 @@ mod tests {
             gate_release: std::sync::Mutex::new(Some(release_rx)),
         });
         let service = Arc::new(
-            MessagingService::with_transport(
+            MessagingService::open_ready(
                 Arc::clone(&vault),
                 dir.path().join("messages.db"),
                 "https://api.test",
                 Arc::clone(&http) as Arc<dyn HttpTransport>,
+                Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+                Arc::new(SystemClock::new()),
+                storage_gate(&dir),
+                ReadyOrigin::CommitOrImport,
             )
             .expect("service"),
         );
@@ -1692,11 +1721,15 @@ mod tests {
             gate_release: std::sync::Mutex::new(Some(release_rx)),
         });
         let service = Arc::new(
-            MessagingService::with_transport(
+            MessagingService::open_ready(
                 Arc::clone(&vault),
                 dir.path().join("messages.db"),
                 "https://api.test",
                 Arc::clone(&http) as Arc<dyn HttpTransport>,
+                Arc::new(MemoryTokenStore::new()) as Arc<dyn RefreshTokenStore>,
+                Arc::new(SystemClock::new()),
+                storage_gate(&dir),
+                ReadyOrigin::CommitOrImport,
             )
             .expect("service"),
         );
@@ -1834,13 +1867,15 @@ mod tests {
             unblock: std::sync::Mutex::new(Some(unblock_rx)),
         });
         let service = Arc::new(
-            MessagingService::with_stores(
+            MessagingService::open_ready(
                 Arc::clone(&vault),
                 dir.path().join("messages.db"),
                 "https://api.test",
                 http as Arc<dyn HttpTransport>,
                 Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
                 Arc::new(SystemClock::new()),
+                storage_gate(&dir),
+                ReadyOrigin::CommitOrImport,
             )
             .expect("service"),
         );
@@ -2146,13 +2181,15 @@ mod tests {
 
         let mock = Arc::new(MockHttp::new());
         let store = Arc::new(FlakyClearStore::new());
-        let service = MessagingService::with_stores(
+        let service = MessagingService::open_ready(
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
             Arc::clone(&mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
             Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
             Arc::new(SystemClock::new()),
+            storage_gate(&dir),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
 
@@ -2491,16 +2528,20 @@ mod tests {
     #[test]
     fn a_locked_vault_never_reads_the_token_store() {
         let harness = store_harness("locked-store");
-        harness.vault.lock().expect("lock");
-        let service = MessagingService::with_stores(
+        // Build while unlocked (`open_ready` refuses a locked vault), then
+        // lock: the status path must still never consult the token store.
+        let service = MessagingService::open_ready(
             Arc::clone(&harness.vault),
             harness.db_path.clone(),
             "https://api.test",
             Arc::clone(&harness.mock) as Arc<dyn crate::messaging::transport::HttpTransport>,
             Arc::new(FailingStore) as Arc<dyn RefreshTokenStore>,
             Arc::new(SystemClock::new()),
+            Arc::clone(&harness.gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("service");
+        harness.vault.lock().expect("lock");
 
         let status = service.session_status().expect("status must not fail");
         assert!(!status.logged_in);

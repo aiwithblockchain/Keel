@@ -155,7 +155,6 @@ impl MediaFiles {
     /// [`GateError::EpochChanged`](crate::storage::GateError::EpochChanged) as
     /// `GuardedError::Gate` and creates nothing; plain I/O failures come back
     /// as `GuardedError::Inner(CommandError)`.
-    #[allow(dead_code)]
     pub(crate) fn store_guarded(
         &self,
         gate: &StorageGate,
@@ -205,6 +204,11 @@ impl MediaFiles {
     /// than [`ORPHAN_GRACE_MS`]. Any untrusted directory aborts the whole run
     /// before a single file is touched; a failed delete is counted and the
     /// sweep continues.
+    ///
+    /// Unfenced sweep kept for the store's own unit tests: production builds
+    /// go through [`sweep_orphans_batched`](Self::sweep_orphans_batched),
+    /// which takes a short write lease per batch and re-checks the epoch.
+    #[cfg(test)]
     pub(crate) fn sweep_orphans(&self, now_ms: u64, referenced: &HashSet<String>) -> SweepStats {
         let mut stats = SweepStats::default();
         if !real_directory(&self.root) {
@@ -250,7 +254,6 @@ impl MediaFiles {
     /// `skipped`. Because this takes the lease itself, callers must not
     /// already hold the write side (`NestedLock` aborts the round). Grace and
     /// "untrustworthy directory deletes nothing" rules are unchanged.
-    #[allow(dead_code)]
     pub(crate) fn sweep_orphans_batched(
         &self,
         gate: &Arc<StorageGate>,

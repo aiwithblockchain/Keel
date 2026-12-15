@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::MessagingService;
+use super::db::guarded_db_error;
 use super::http;
 use super::rows;
 use super::transport::HttpMethod;
@@ -52,12 +53,13 @@ impl MessagingService {
             .authorized_json(HttpMethod::Delete, &format!("/v1/block/{peer}"), None)
             .await?;
         let unblocked: UnblockedAt = http::decode_json(&bytes).map_err(CommandError::from)?;
+        let epoch = self.storage_epoch();
         self.db
-            .with_connection(|connection| {
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute("DELETE FROM relations WHERE peer = ?1", [peer.as_str()])?;
                 Ok(())
             })
-            .map_err(CommandError::from)?;
+            .map_err(|error| guarded_db_error("block_remove", error))?;
         Ok(BlockRemoveResponse {
             unblocked_at: unblocked.unblocked_at,
             cooldown_until: unblocked.cooldown_until,

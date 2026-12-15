@@ -208,7 +208,12 @@ fn clear_dir(
 /// files in the in-flight registry are kept and counted. An untrusted root or
 /// an unreadable subtree fails closed with `INTERNAL` and deletes nothing from
 /// that subtree.
-pub fn cache_view_clear(db_path: &Path) -> Result<CacheViewClear, CommandError> {
+///
+/// Crate-internal on purpose (P1b, david): the only public entrance is
+/// [`cache_view_clear_locked`], whose [`Lease`] proves the caller holds the
+/// storage write side. A public un-leased clear would be an unfenced
+/// destructive segment.
+pub(crate) fn cache_view_clear(db_path: &Path) -> Result<CacheViewClear, CommandError> {
     let Some(dir) = validated_kernel_dir(db_path).map_err(|_| internal_error())? else {
         return Ok(CacheViewClear::default());
     };
@@ -233,7 +238,6 @@ pub fn cache_view_clear(db_path: &Path) -> Result<CacheViewClear, CommandError> 
 /// error (the token already proves the write side); only I/O failures surface
 /// as `CommandError`. Non-reentrant: do not call the plain
 /// [`cache_view_clear`] from inside.
-#[allow(dead_code)]
 pub fn cache_view_clear_locked(
     lease: &Lease,
     db_path: &Path,
