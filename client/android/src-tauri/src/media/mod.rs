@@ -272,7 +272,14 @@ pub fn record_start(
     {
         let mut staged = create_stage_files(drafts, 1)?;
         let staged = staged.remove(0);
-        match android::record_start(path_str(&staged)?) {
+        let staged_str = match path_str(&staged) {
+            Ok(path) => path,
+            Err(failure) => {
+                let _ = std::fs::remove_file(&staged);
+                return Err(failure);
+            }
+        };
+        match android::record_start(staged_str) {
             Ok(true) => Ok(Some((expected, staged))),
             Ok(false) => {
                 let _ = std::fs::remove_file(&staged);
@@ -501,15 +508,36 @@ pub(crate) fn capture_storage_epoch(gate: &StorageGate) -> Result<u64, CommandEr
         .map_err(|_| error::internal())
 }
 
+/// Bounded retries when a generated staging name already exists: the file
+/// belongs to whoever created it first, so a lost race never deletes it.
+const STAGE_NAME_ATTEMPTS: usize = 8;
+
 fn create_stage_files(drafts: &Path, count: usize) -> Result<Vec<PathBuf>, CommandError> {
     let mut staged = Vec::with_capacity(count);
     for _ in 0..count {
-        let path = unique_path(drafts, "stage", STAGE_EXTENSION);
-        if std::fs::File::create(&path).is_err() {
-            remove_files(&staged);
-            let _ = std::fs::remove_file(&path);
-            return Err(error::internal());
+        let mut created = None;
+        for _ in 0..STAGE_NAME_ATTEMPTS {
+            let path = unique_path(drafts, "stage", STAGE_EXTENSION);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => {
+                    created = Some(path);
+                    break;
+                }
+                Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => {
+                    remove_files(&staged);
+                    return Err(error::internal());
+                }
+            }
         }
+        let Some(path) = created else {
+            remove_files(&staged);
+            return Err(error::internal());
+        };
         staged.push(path);
     }
     Ok(staged)

@@ -2070,7 +2070,9 @@ impl CoreInner {
 
     /// Drafts directory for the shell's two-phase media writes (P1b-1b).
     fn media_drafts(&self) -> Result<PathBuf, CommandError> {
-        Ok(self.shell_cache_dirs()?.drafts)
+        let drafts = self.shell_cache_dirs()?.drafts;
+        std::fs::create_dir_all(&drafts).map_err(|_| error::internal())?;
+        Ok(drafts)
     }
 
     fn media_pick_image(
@@ -2094,35 +2096,32 @@ impl CoreInner {
         crate::media::image_to_jpeg(&self.gate, &drafts, path)
     }
 
-    /// A new take replaces any abandoned one: its staging file is removed
-    /// before the recorder starts into a fresh one. The take state is never
-    /// held across the bridge call, so cancel stays responsive.
+    /// The bridge is the recorder's source of truth: `Ok(None)` means a cancel
+    /// landed before the take began, and `Err` (BUSY) leaves the running take
+    /// untouched. The state kept here is only the epoch and staged path the
+    /// stop path snapshots; it may lag behind a cleanup that stopped the
+    /// recorder, and the next successful start overwrites it.
     fn media_record_start(&self) -> Result<(), CommandError> {
         let drafts = self.media_drafts()?;
-        let previous = self
-            .record_epoch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some((_, staged)) = previous {
-            let _ = std::fs::remove_file(staged);
-        }
         let Some((epoch, staged)) = crate::media::record_start(&self.gate, &drafts)? else {
             // A cancel landed while the permission prompt was up; the take was
             // dropped and its staging file removed.
             return Ok(());
         };
-        *self
+        let previous = self
             .record_epoch
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((epoch, staged));
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace((epoch, staged));
+        if let Some((_, stale)) = previous {
+            let _ = std::fs::remove_file(stale);
+        }
         Ok(())
     }
 
     /// Stop is the commit point; the state leaves first so a repeated stop
     /// cannot reuse a staged path, and a failed commit removes the take.
     fn media_record_stop(&self) -> Result<crate::media::Recording, CommandError> {
-        let drafts = self.media_drafts()?;
         let Some((epoch, staged)) = self
             .record_epoch
             .lock()
@@ -2130,6 +2129,13 @@ impl CoreInner {
             .take()
         else {
             return Err(error::invalid_input());
+        };
+        let drafts = match self.media_drafts() {
+            Ok(drafts) => drafts,
+            Err(failure) => {
+                let _ = std::fs::remove_file(&staged);
+                return Err(failure);
+            }
         };
         let result = crate::media::record_stop(&self.gate, &drafts, epoch, &staged);
         if result.is_err() {
