@@ -587,7 +587,8 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
     `8e630709-c3ec-42df-96a1-43d9724f9d28`）。
   - 探针：staging（一次性账号）：login 200、`POST /v1/messages` 202、
     `POST /v1/report` 200、匿名 report 401、WS 握手 open；最新举报行
-    `LENGTH(reporter_hash)=64`，`reporter_hash IS NULL` 计数 0（共 12 行）。生产只读：
+    `LENGTH(reporter_hash)=64`，`reporter_hash IS NULL` 计数 0（共 13 行，含本次探针）。
+    生产只读：
     health 200、匿名 report 401、匿名 relations 401，`reports` 0 行，未写入数据。
   - 回滚注意：`wrangler rollback`（staging 加 `--env staging`）后旧代码会重新写
     `reporter_address` 而该列已删，`/v1/report` 将失败；D1 不回滚，如确需回滚代码须
