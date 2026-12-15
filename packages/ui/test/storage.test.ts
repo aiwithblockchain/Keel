@@ -124,8 +124,8 @@ test("the dialog tab trap wraps in both directions", () => {
 });
 
 test("storage copy matches the design wording", () => {
-  assert.equal(STRINGS.en.settings.storage.title, "Storage & cache");
-  assert.equal(STRINGS["zh-Hans"].settings.storage.title, "存储与缓存");
+  assert.equal(STRINGS.en.settings.storage.title, "Storage & data");
+  assert.equal(STRINGS["zh-Hans"].settings.storage.title, "存储与数据");
   assert.equal(STRINGS.en.settings.storage.freed("1 MB"), "Freed 1 MB");
   assert.equal(STRINGS["zh-Hans"].settings.storage.freed("1 MB"), "已释放 1 MB");
   assert.equal(
