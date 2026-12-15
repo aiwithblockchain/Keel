@@ -24,8 +24,9 @@ import {
   MEMBERSHIP_TOKEN_RATE_LIMIT,
   MEMBERSHIP_VERIFY_RATE_LIMIT,
   RATE_LIMIT_MINUTE_WINDOW_MS,
+  mediaMembershipEnforcedFor,
 } from "./config";
-import type { Env } from "./config";
+import type { ClientPlatform, Env } from "./config";
 import {
   appstoreUnavailable,
   invalidRequest,
@@ -40,6 +41,11 @@ export interface MembershipState {
   until: number;
   tier: string;
   source: string;
+  /**
+   * 本请求平台当前是否真的执行会员门禁（总闸 × 平台策略）。
+   * 仅在调用方提供平台时返回，供客户端做与服务端一致的「预判门禁」。
+   */
+  enforced?: boolean;
 }
 
 export interface AppStoreLookup {
@@ -60,26 +66,32 @@ const DEFAULT_LOOKUP: AppStoreLookup = {
   fetchLatestSubscriptionTransaction,
 };
 
-/** 读取自己的会员状态；无行返回 `{active:false, until:0, tier:"", source:""}`。 */
+/**
+ * 读取自己的会员状态；无行返回 `{active:false, until:0, tier:"", source:""}`。
+ * 传入 `platform` 时附带 `enforced`（与服务端门禁同一计算，缺省不带）。
+ */
 export async function readMembership(
   env: Env,
   address: string,
   now: number = Date.now(),
+  platform?: ClientPlatform,
 ): Promise<MembershipState> {
   const row = await env.DB.prepare(
     "SELECT until, tier, source FROM memberships WHERE address = ?",
   )
     .bind(address)
     .first<{ until: number; tier: string | null; source: string | null }>();
-  if (row === null) {
-    return { active: false, until: 0, tier: "", source: "" };
-  }
-  return {
-    active: row.until > now,
-    until: row.until,
-    tier: row.tier ?? "",
-    source: row.source ?? "",
-  };
+  const state: MembershipState =
+    row === null
+      ? { active: false, until: 0, tier: "", source: "" }
+      : {
+          active: row.until > now,
+          until: row.until,
+          tier: row.tier ?? "",
+          source: row.source ?? "",
+        };
+  if (platform === undefined) return state;
+  return { ...state, enforced: mediaMembershipEnforcedFor(env, platform) };
 }
 
 /** 幂等签发 appAccountToken：每地址一枚，已存在原样返回。 */
@@ -290,7 +302,7 @@ export async function handleGetMembership(
   env: Env,
   auth: AccessContext,
 ): Promise<Response> {
-  return jsonResponse(await readMembership(env, auth.address));
+  return jsonResponse(await readMembership(env, auth.address, Date.now(), auth.platform));
 }
 
 /** `POST /v1/membership/app-account-token`：幂等签发购买用 token。 */
@@ -374,5 +386,5 @@ export async function handleSubmitAppStoreTransaction(
   }
 
   await applyAppStoreTransaction(env, auth.address, transaction, now);
-  return jsonResponse(await readMembership(env, auth.address, now));
+  return jsonResponse(await readMembership(env, auth.address, now, auth.platform));
 }

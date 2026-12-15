@@ -99,7 +99,28 @@ describe("GET /v1/membership", () => {
       until: 0,
       tier: "",
       source: "",
+      enforced: false,
     });
+  });
+
+  it("reports enforcement for the request platform header", async () => {
+    const account = await login(0x4d);
+    const authHeader = { authorization: `Bearer ${account.accessToken}` };
+
+    const ios = await SELF.fetch(`${BASE}/v1/membership`, {
+      headers: { ...authHeader, "x-keel-platform": "ios" },
+    });
+    expect(((await ios.json()) as { enforced: boolean }).enforced).toBe(true);
+
+    const android = await SELF.fetch(`${BASE}/v1/membership`, {
+      headers: { ...authHeader, "x-keel-platform": "android" },
+    });
+    expect(((await android.json()) as { enforced: boolean }).enforced).toBe(false);
+
+    const missing = await SELF.fetch(`${BASE}/v1/membership`, {
+      headers: authHeader,
+    });
+    expect(((await missing.json()) as { enforced: boolean }).enforced).toBe(false);
   });
 
   it("returns the membership state after a purchase is applied", async () => {

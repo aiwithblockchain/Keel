@@ -6,6 +6,7 @@ import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { AppStoreTransaction } from "../src/appstore-api";
+import type { Env } from "../src/config";
 import {
   applyAppStoreTransaction,
   ensureAppAccountToken,
@@ -86,6 +87,32 @@ describe("readMembership", () => {
       active: false,
       until: 1_000,
     });
+  });
+});
+
+describe("readMembership enforcement", () => {
+  it("reports enforcement per platform when the kill switch is on", async () => {
+    expect((await readMembership(env, ADDRESS_A, 1_000, "ios")).enforced).toBe(true);
+    expect(
+      (await readMembership(env, ADDRESS_A, 1_000, "android")).enforced,
+    ).toBe(false);
+    expect(
+      (await readMembership(env, ADDRESS_A, 1_000, "unknown")).enforced,
+    ).toBe(false);
+  });
+
+  it("reports false when the kill switch is off", async () => {
+    const off = {
+      ...env,
+      MEDIA_MEMBERSHIP_ENFORCED: "false",
+    } as unknown as Env;
+    expect((await readMembership(off, ADDRESS_A, 1_000, "ios")).enforced).toBe(
+      false,
+    );
+  });
+
+  it("omits enforced when no platform is supplied", async () => {
+    expect(await readMembership(env, ADDRESS_A)).not.toHaveProperty("enforced");
   });
 });
 
