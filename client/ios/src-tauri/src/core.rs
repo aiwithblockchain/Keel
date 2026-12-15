@@ -733,6 +733,14 @@ impl CoreState {
         }
     }
 
+    /// Read-only accessor for the process-wide fence: it clones the existing
+    /// `inner.gate` and never constructs a gate. Shell media writers stage
+    /// drafts under this same instance (design §5.3④); a second gate over the
+    /// directory would split the epoch and latch.
+    pub fn storage_gate(&self) -> Arc<StorageGate> {
+        Arc::clone(&self.inner.gate)
+    }
+
     pub fn vault_unlocked(&self) -> bool {
         self.inner.is_unlocked()
     }

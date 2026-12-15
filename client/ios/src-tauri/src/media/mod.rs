@@ -12,8 +12,10 @@
 //! crate keeps no serde surface of its own), matching the Android shell.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use keel_contracts::error::CommandError;
+use keel_session::StorageGate;
 
 use crate::error;
 
@@ -185,31 +187,40 @@ pub(crate) fn checked_draft_path(data_dir: &Path, wanted: &str) -> Result<PathBu
 }
 
 /// `None` means the user cancelled the picker; a platform failure is `Err`.
-pub fn pick_image(data_dir: &Path, source: &str) -> Result<Option<PickedImage>, CommandError> {
+pub fn pick_image(
+    data_dir: &Path,
+    gate: &StorageGate,
+    source: &str,
+) -> Result<Option<PickedImage>, CommandError> {
     if source != "library" && source != "camera" {
         return Err(error::invalid_input());
     }
     ensure_dirs(data_dir)?;
-    imp::pick_image(data_dir, source)
+    imp::pick_image(data_dir, gate, source)
 }
 
 /// Library multi-select. Successful picks keep the selection order; `usize`
 /// is the number of items that could not be read. Camera is rejected.
 pub fn pick_images(
     data_dir: &Path,
+    gate: Arc<StorageGate>,
     source: &str,
 ) -> Result<(Vec<PickedImage>, usize), CommandError> {
     if source != "library" {
         return Err(error::invalid_input());
     }
     ensure_dirs(data_dir)?;
-    imp::pick_images(data_dir)
+    imp::pick_images(data_dir, gate)
 }
 
-pub fn image_to_jpeg(data_dir: &Path, path: &str) -> Result<ImageFile, CommandError> {
+pub fn image_to_jpeg(
+    data_dir: &Path,
+    gate: &StorageGate,
+    path: &str,
+) -> Result<ImageFile, CommandError> {
     ensure_dirs(data_dir)?;
     let source = checked_draft_path(data_dir, path)?;
-    let file = imp::image_to_jpeg(data_dir, &source, JPEG_MAX_EDGE, JPEG_QUALITY)?;
+    let file = imp::image_to_jpeg(data_dir, gate, &source, JPEG_MAX_EDGE, JPEG_QUALITY)?;
     if file.size_bytes > MAX_PLAINTEXT_BYTES {
         let _ = std::fs::remove_file(&file.path);
         return Err(error::media_too_large());
@@ -217,13 +228,13 @@ pub fn image_to_jpeg(data_dir: &Path, path: &str) -> Result<ImageFile, CommandEr
     Ok(file)
 }
 
-pub fn record_start(data_dir: &Path) -> Result<(), CommandError> {
+pub fn record_start(data_dir: &Path, gate: &StorageGate) -> Result<(), CommandError> {
     ensure_dirs(data_dir)?;
-    imp::record_start(data_dir)
+    imp::record_start(data_dir, gate)
 }
 
-pub fn record_stop() -> Result<Recording, CommandError> {
-    let recording = imp::record_stop()?;
+pub fn record_stop(gate: &StorageGate) -> Result<Recording, CommandError> {
+    let recording = imp::record_stop(gate)?;
     if recording.size_bytes > MAX_PLAINTEXT_BYTES {
         let _ = std::fs::remove_file(&recording.path);
         return Err(error::media_too_large());
@@ -303,6 +314,76 @@ pub(crate) fn unique_path(dir: &Path, prefix: &str, extension: &str) -> PathBuf 
         }
         sequence += 1;
     }
+}
+
+// ---- storage fence (design §5.3④, P1b-1b) --------------------------------
+
+/// Captures the fence epoch before a draft write or a long capture. Fails
+/// closed when the fence refuses (an erase is latched), so no plaintext is
+/// created against a vault that is being destroyed.
+pub(crate) fn capture_storage_epoch(gate: &StorageGate) -> Result<u64, CommandError> {
+    gate.read()
+        .map(|guard| guard.epoch())
+        .map_err(|_| error::internal())
+}
+
+/// Two-phase draft write, mirroring the kernel's `adopt_downloaded`: capture
+/// the epoch, let the caller write a private staging file, then rename it to
+/// `target` only while a read guard confirms the epoch never moved. A moved
+/// epoch (erase/lock won the race) or a failed rename removes both the
+/// staging file and `target` and fails closed.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn adopt_staged<T>(
+    gate: &StorageGate,
+    drafts: &Path,
+    target: &Path,
+    write: impl FnOnce(&Path) -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    let expected = capture_storage_epoch(gate)?;
+    let staged = unique_path(drafts, "stage", "part");
+    let written = match write(&staged) {
+        Ok(written) => written,
+        Err(failure) => {
+            let _ = std::fs::remove_file(&staged);
+            return Err(failure);
+        }
+    };
+    let guard = match gate.read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(target);
+            return Err(error::internal());
+        }
+    };
+    if guard.check_epoch(expected).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(target);
+        return Err(error::internal());
+    }
+    if std::fs::rename(&staged, target).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(target);
+        return Err(error::internal());
+    }
+    drop(guard);
+    Ok(written)
+}
+
+/// Voice stop/commit check: the epoch captured at record start must still be
+/// current. The recorder holds no lease while recording (up to 60 s), so the
+/// stop path is the commit point; the caller deletes the file and fails
+/// closed when this errors.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn check_recording_epoch(
+    gate: &StorageGate,
+    expected: u64,
+) -> Result<(), CommandError> {
+    let guard = gate.read().map_err(|_| error::internal())?;
+    guard
+        .check_epoch(expected)
+        .map(|_| ())
+        .map_err(|_| error::internal())
 }
 
 #[cfg(test)]
@@ -434,11 +515,260 @@ mod tests {
     #[test]
     fn pick_images_rejects_non_library_sources() {
         let root = temp_root("pick-source");
-        let error = pick_images(&root, "camera").unwrap_err();
+        let error = pick_images(&root, test_gate(&root), "camera").unwrap_err();
         assert_eq!(
             error.code,
             keel_contracts::error::ErrorCode::InvalidInput
         );
         assert!(!root.exists(), "rejected before any directory work");
+    }
+
+    // ---- fence: draft writes vs erase (P1b-1b) ---------------------------
+
+    fn test_gate(root: &Path) -> Arc<StorageGate> {
+        Arc::new(StorageGate::new(root.to_path_buf()))
+    }
+
+    /// Names of the files present in `dir`; used to prove a staging file was
+    /// removed rather than left for the next draft reader.
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().is_file())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn adopt_staged_commits_under_an_unchanged_epoch() {
+        let root = temp_root("adopt-ok");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "import", "jpg");
+
+        adopt_staged(&gate, &drafts, &target, |staged| {
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())
+        })
+        .expect("adopt");
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"jpeg");
+        assert_eq!(
+            file_names(&drafts),
+            vec![target.file_name().unwrap().to_string_lossy().into_owned()],
+            "no staging file survives a committed adopt"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_staged_abandons_when_the_epoch_moves_mid_write() {
+        let root = temp_root("adopt-race");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "import", "jpg");
+
+        // The write itself runs the erase's bump, exactly like a lock or an
+        // account erase landing between the capture and the commit check.
+        let result = adopt_staged(&gate, &drafts, &target, |staged| {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.bump_epoch();
+            drop(lease);
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!target.exists(), "the target never appears");
+        assert!(
+            file_names(&drafts).is_empty(),
+            "the staging file is removed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_staged_fails_closed_when_the_erase_is_latched() {
+        let root = temp_root("adopt-latched");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "import", "jpg");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+
+        let wrote = std::cell::Cell::new(false);
+        let result = adopt_staged(&gate, &drafts, &target, |staged| {
+            wrote.set(true);
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!wrote.get(), "no plaintext is written after the latch");
+        assert!(!target.exists());
+        assert!(file_names(&drafts).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_staged_removes_the_staging_file_when_the_write_fails() {
+        let root = temp_root("adopt-write-fail");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "import", "jpg");
+
+        // The closure never returns an `Ok` value, so the adopt's `T` has no
+        // inference source; the annotation pins it.
+        let result: Result<(), CommandError> = adopt_staged(&gate, &drafts, &target, |staged| {
+            std::fs::write(staged, b"partial").map_err(|_| error::internal())?;
+            Err(error::internal())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!target.exists());
+        assert!(file_names(&drafts).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recording_stop_rejects_an_epoch_that_moved_during_the_take() {
+        let root = temp_root("recording-epoch");
+        let gate = test_gate(&root);
+        let captured = capture_storage_epoch(&gate).expect("capture");
+        // The unchanged epoch still commits: nothing erased during the take.
+        check_recording_epoch(&gate, captured).expect("current epoch");
+
+        // A lock/erase during the recording bumps the epoch; the stop path
+        // must refuse the file instead of adopting it.
+        let lease = gate.maintenance_lease().expect("lease");
+        lease.bump_epoch();
+        drop(lease);
+        assert_eq!(
+            check_recording_epoch(&gate, captured).unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recording_stop_fails_closed_when_the_erase_is_latched() {
+        let root = temp_root("recording-latched");
+        let gate = test_gate(&root);
+        let captured = capture_storage_epoch(&gate).expect("capture");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+        assert_eq!(
+            check_recording_epoch(&gate, captured).unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_adopt_abandons_when_the_epoch_moves_mid_write() {
+        let root = temp_root("preview-race");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "preview", "jpg");
+
+        let result = adopt_staged(&gate, &drafts, &target, |staged| {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.bump_epoch();
+            drop(lease);
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!target.exists(), "no preview target appears");
+        assert!(
+            file_names(&drafts).is_empty(),
+            "the preview staging file is removed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Body of the first function whose signature contains `signature`, found
+    /// by brace matching. The gate below asserts per entry, so a helper call
+    /// that only exists elsewhere in the file cannot keep it green.
+    fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
+        let open = start + source[start..].find('{').expect("body opens");
+        let mut depth = 0usize;
+        for (offset, ch) in source[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[start..open + offset + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced body for {signature}")
+    }
+
+    /// The iOS writers are compiled out on the host, so this gate keeps them
+    /// honest by source, per entry: dropping the helper from one function fails
+    /// the assertion naming that file and signature, and reintroducing a
+    /// direct draft write trips the second loop. Renaming a helper fails to
+    /// compile regardless.
+    #[test]
+    fn every_shell_draft_writer_goes_through_the_fenced_helpers() {
+        let ios = include_str!("ios.rs");
+        let phpicker = include_str!("phpicker.rs");
+        assert_eq!(
+            ios.matches("adopt_staged(").count(),
+            4,
+            "import_file, describe_drafted, pick_camera and image_to_jpeg adopt"
+        );
+        for (file, source, signature, helper) in [
+            ("ios.rs", ios, "fn import_file(", "adopt_staged("),
+            ("ios.rs", ios, "fn describe_drafted(", "adopt_staged("),
+            ("ios.rs", ios, "fn pick_camera(", "adopt_staged("),
+            ("ios.rs", ios, "fn image_to_jpeg(", "adopt_staged("),
+            ("ios.rs", ios, "fn build_recorder(", "capture_storage_epoch("),
+            ("ios.rs", ios, "fn record_stop(", "check_recording_epoch("),
+            ("phpicker.rs", phpicker, "fn stage_file(", "adopt_staged("),
+        ] {
+            let body = function_body(source, signature);
+            assert!(
+                body.contains(helper),
+                "{file} {signature} no longer calls {helper}: the writer left the fence"
+            );
+        }
+        for (name, source) in [("ios.rs", ios), ("phpicker.rs", phpicker)] {
+            assert!(
+                !source.contains("std::fs::write(&target"),
+                "{name} writes a draft target outside the fence"
+            );
+        }
     }
 }

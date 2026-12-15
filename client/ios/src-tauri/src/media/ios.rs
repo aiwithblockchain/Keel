@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::ffi::c_uint;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -41,10 +41,11 @@ use objc2_ui_kit::{
 
 use super::recorder::{Cancel, FinishStart, Slot};
 use super::{
-    ImageFile, ImageFormat, PickedImage, Recording, JPEG_QUALITY, MAX_RECORD_MS, PREVIEW_MAX_EDGE,
-    VOICE_MIME_M4A,
+    adopt_staged, capture_storage_epoch, check_recording_epoch, ImageFile, ImageFormat,
+    PickedImage, Recording, JPEG_QUALITY, MAX_RECORD_MS, PREVIEW_MAX_EDGE, VOICE_MIME_M4A,
 };
 use crate::error;
+use keel_session::StorageGate;
 
 /// How long a sheet may stay up before the command gives up.
 const SHEET_TIMEOUT: Duration = Duration::from_secs(180);
@@ -81,7 +82,9 @@ fn pixel_size(image: &UIImage) -> Option<(u32, u32)> {
 }
 
 /// Draws the image onto white (JPEG has no alpha), scales the long edge down
-/// to `max_edge` when given, and writes JPEG bytes to `target`.
+/// to `max_edge` when given, and writes JPEG bytes to `target`. Protection is
+/// the caller's step on the final path: a two-phase adopt writes here into a
+/// staging file that is renamed only after the fence check.
 fn write_jpeg(
     image: &Retained<UIImage>,
     target: &Path,
@@ -129,10 +132,6 @@ fn write_jpeg(
     if !data.writeToFile_atomically(&text, true) {
         return Err(error::internal());
     }
-    if let Err(failure) = protect_file(target) {
-        let _ = std::fs::remove_file(target);
-        return Err(failure);
-    }
     Ok((width.round() as u32, height.round() as u32))
 }
 
@@ -146,8 +145,11 @@ struct Drafted {
     format: Option<ImageFormat>,
 }
 
-fn describe_drafted(drafted: Drafted) -> Result<PickedImage, CommandError> {
-    let image = load_image(&drafted.path).ok_or_else(error::media_format_unsupported)?;
+fn describe_drafted(
+    drafted: Drafted,
+    gate: &StorageGate,
+) -> Result<PickedImage, CommandError> {
+    let image = load_image(&drafted.path).ok_or_else(|| error::media_format_unsupported())?;
     let (width, height) = pixel_size(&image).ok_or_else(error::media_format_unsupported)?;
     let directory = drafted
         .path
@@ -155,7 +157,15 @@ fn describe_drafted(drafted: Drafted) -> Result<PickedImage, CommandError> {
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
     let preview = super::unique_path(&directory, "preview", "jpg");
-    write_jpeg(&image, &preview, Some(PREVIEW_MAX_EDGE), JPEG_QUALITY)?;
+    adopt_staged(gate, &directory, &preview, |staged| {
+        write_jpeg(&image, staged, Some(PREVIEW_MAX_EDGE), JPEG_QUALITY).map(|_| ())
+    })?;
+    // The committed path is protected once more: rename is expected to keep
+    // the attribute, but the final plaintext location must not depend on that.
+    if let Err(failure) = protect_file(&preview) {
+        let _ = std::fs::remove_file(&preview);
+        return Err(failure);
+    }
     Ok(PickedImage {
         path: drafted.path.to_string_lossy().into_owned(),
         preview_path: preview.to_string_lossy().into_owned(),
@@ -173,8 +183,13 @@ fn describe_drafted(drafted: Drafted) -> Result<PickedImage, CommandError> {
 
 /// Stages a picked file in `drafts/`. The shim already read the bytes while
 /// the provider URL was valid; this side owns naming, sniffing and the
-/// protected write.
-fn import_file(file: super::phpicker::PickedFile, drafts: &Path) -> Result<Drafted, CommandError> {
+/// protected write, which goes through the fence's two-phase adopt so a
+/// concurrent erase cannot leave plaintext behind (design §5.3④).
+fn import_file(
+    file: super::phpicker::PickedFile,
+    drafts: &Path,
+    gate: &StorageGate,
+) -> Result<Drafted, CommandError> {
     let format = super::sniff(&file.bytes);
     let extension = match format {
         Some(format) => format.extension().to_owned(),
@@ -192,7 +207,10 @@ fn import_file(file: super::phpicker::PickedFile, drafts: &Path) -> Result<Draft
             .unwrap_or_else(|| "img".to_owned()),
     };
     let target = super::unique_path(drafts, "import", &extension);
-    std::fs::write(&target, &file.bytes).map_err(|_| error::internal())?;
+    adopt_staged(gate, drafts, &target, |staged| {
+        std::fs::write(staged, &file.bytes).map_err(|_| error::internal())
+    })?;
+    // Only the committed target is protected; the staging file never is.
     if let Err(failure) = protect_file(&target) {
         let _ = std::fs::remove_file(&target);
         return Err(failure);
@@ -205,9 +223,9 @@ fn import_file(file: super::phpicker::PickedFile, drafts: &Path) -> Result<Draft
 
 // ---- picker: library (PHPicker) ------------------------------------------
 
-fn pick_library(data_dir: &Path) -> Result<Option<Drafted>, CommandError> {
+fn pick_library(data_dir: &Path, gate: &StorageGate) -> Result<Option<Drafted>, CommandError> {
     match super::phpicker::pick_image() {
-        Ok(Some(file)) => import_file(file, &super::drafts_dir(data_dir)).map(Some),
+        Ok(Some(file)) => import_file(file, &super::drafts_dir(data_dir), gate).map(Some),
         Ok(None) => Ok(None),
         Err(()) => Err(error::internal()),
     }
@@ -302,7 +320,7 @@ fn camera_authorized() -> Result<(), CommandError> {
     }
 }
 
-fn pick_camera(data_dir: &Path) -> Result<Option<PathBuf>, CommandError> {
+fn pick_camera(data_dir: &Path, gate: &StorageGate) -> Result<Option<PathBuf>, CommandError> {
     camera_authorized()?;
     let (tx, rx) = mpsc::channel();
     match run_on_main(move || -> Result<(), ()> {
@@ -337,8 +355,15 @@ fn pick_camera(data_dir: &Path) -> Result<Option<PathBuf>, CommandError> {
     let Some(image) = image else {
         return Ok(None);
     };
-    let target = super::unique_path(&super::drafts_dir(data_dir), "capture", "jpg");
-    write_jpeg(&image, &target, None, 0.9)?;
+    let drafts = super::drafts_dir(data_dir);
+    let target = super::unique_path(&drafts, "capture", "jpg");
+    adopt_staged(gate, &drafts, &target, |staged| {
+        write_jpeg(&image, staged, None, 0.9).map(|_| ())
+    })?;
+    if let Err(failure) = protect_file(&target) {
+        let _ = std::fs::remove_file(&target);
+        return Err(failure);
+    }
     Ok(Some(target))
 }
 
@@ -399,13 +424,21 @@ fn top_view_controller(mtm: MainThreadMarker) -> Option<Retained<UIViewControlle
 
 pub(super) fn image_to_jpeg(
     data_dir: &Path,
+    gate: &StorageGate,
     source: &Path,
     max_edge: u32,
     quality: f64,
 ) -> Result<ImageFile, CommandError> {
     let image = load_image(source).ok_or_else(error::media_format_unsupported)?;
-    let target = super::unique_path(&super::drafts_dir(data_dir), "send", "jpg");
-    let (width, height) = write_jpeg(&image, &target, Some(max_edge), quality)?;
+    let drafts = super::drafts_dir(data_dir);
+    let target = super::unique_path(&drafts, "send", "jpg");
+    let (width, height) = adopt_staged(gate, &drafts, &target, |staged| {
+        write_jpeg(&image, staged, Some(max_edge), quality)
+    })?;
+    if let Err(failure) = protect_file(&target) {
+        let _ = std::fs::remove_file(&target);
+        return Err(failure);
+    }
     let size_bytes = std::fs::metadata(&target)
         .map_err(|_| error::internal())?
         .len();
@@ -424,6 +457,8 @@ struct RecorderState {
     recorder: Retained<AVAudioRecorder>,
     path: PathBuf,
     started: Instant,
+    /// Fence epoch at record start; the stop path commits against it.
+    epoch: u64,
 }
 
 /// The slot is reserved before the permission prompt, so a second start
@@ -489,13 +524,13 @@ fn audio_settings() -> Result<Retained<NSDictionary<NSString, AnyObject>>, Comma
     Ok(NSDictionary::from_slices(&keys, &values))
 }
 
-pub(super) fn record_start(data_dir: &Path) -> Result<(), CommandError> {
+pub(super) fn record_start(data_dir: &Path, gate: &StorageGate) -> Result<(), CommandError> {
     // Reserve the slot before the permission prompt: a concurrent start must
     // see it occupied, not two recorders racing for one session.
     if !recorder().reserve() {
         return Err(error::invalid_input());
     }
-    match build_recorder(data_dir) {
+    match build_recorder(data_dir, gate) {
         Ok(state) => {
             let mut slot = recorder();
             match slot.finish_start(state) {
@@ -524,8 +559,11 @@ pub(super) fn record_start(data_dir: &Path) -> Result<(), CommandError> {
 }
 
 /// Permission, session activation and recorder setup; the caller holds the
-/// reservation while this runs.
-fn build_recorder(data_dir: &Path) -> Result<RecorderState, CommandError> {
+/// reservation while this runs. The fence epoch is captured before the
+/// recorder exists: the take holds no lease (up to 60 s), so the stop path
+/// commits against this value.
+fn build_recorder(data_dir: &Path, gate: &StorageGate) -> Result<RecorderState, CommandError> {
+    let epoch = capture_storage_epoch(gate)?;
     record_permission()?;
     let session = audio_session();
     // SAFETY: the record category is a framework constant; the session is a
@@ -563,6 +601,7 @@ fn build_recorder(data_dir: &Path) -> Result<RecorderState, CommandError> {
         recorder,
         path,
         started: Instant::now(),
+        epoch,
     })
 }
 
@@ -575,7 +614,7 @@ fn stop_and_remove(state: RecorderState) {
     let _ = std::fs::remove_file(&state.path);
 }
 
-pub(super) fn record_stop() -> Result<Recording, CommandError> {
+pub(super) fn record_stop(gate: &StorageGate) -> Result<Recording, CommandError> {
     let state = match recorder().take_recording() {
         Some(state) => state,
         // A start is still in flight and owns cleanup; a stop has nothing to
@@ -587,6 +626,18 @@ pub(super) fn record_stop() -> Result<Recording, CommandError> {
         state.recorder.stop();
         let _ = audio_session().setActive_error(false);
     }
+    // The recording ran without a lease; the stop is its commit point. An
+    // erase or lock during the take bumped the epoch, so the plaintext must
+    // never be adopted (design §5.3④, P1b-1b).
+    if let Err(failure) = check_recording_epoch(gate, state.epoch) {
+        let _ = std::fs::remove_file(&state.path);
+        return Err(failure);
+    }
+    // The final plaintext location is protected even after the epoch check.
+    if let Err(failure) = protect_file(&state.path) {
+        let _ = std::fs::remove_file(&state.path);
+        return Err(failure);
+    }
     let duration_ms = (state.started.elapsed().as_millis() as u64).min(MAX_RECORD_MS);
     let size_bytes = std::fs::metadata(&state.path)
         .map(|meta| meta.len())
@@ -594,10 +645,6 @@ pub(super) fn record_stop() -> Result<Recording, CommandError> {
     if size_bytes == 0 {
         let _ = std::fs::remove_file(&state.path);
         return Err(error::invalid_input());
-    }
-    if let Err(failure) = protect_file(&state.path) {
-        let _ = std::fs::remove_file(&state.path);
-        return Err(failure);
     }
     Ok(Recording {
         path: state.path.to_string_lossy().into_owned(),
@@ -626,18 +673,19 @@ pub(super) fn record_cancel() -> Result<(), CommandError> {
 
 pub(super) fn pick_image(
     data_dir: &Path,
+    gate: &StorageGate,
     source: &str,
 ) -> Result<Option<PickedImage>, CommandError> {
     let drafted = match source {
-        "library" => pick_library(data_dir)?,
-        "camera" => pick_camera(data_dir)?.map(|path| Drafted {
+        "library" => pick_library(data_dir, gate)?,
+        "camera" => pick_camera(data_dir, gate)?.map(|path| Drafted {
             path,
             format: Some(ImageFormat::Jpeg),
         }),
         _ => return Err(error::invalid_input()),
     };
     match drafted {
-        Some(drafted) => describe_drafted(drafted).map(Some),
+        Some(drafted) => describe_drafted(drafted, gate).map(Some),
         None => Ok(None),
     }
 }
@@ -647,8 +695,9 @@ pub(super) fn pick_image(
 /// sniffs and describes each one, dropping only the items that fail.
 pub(super) fn pick_images(
     data_dir: &Path,
+    gate: Arc<StorageGate>,
 ) -> Result<(Vec<PickedImage>, usize), CommandError> {
-    let batch = match super::phpicker::pick_images(&super::drafts_dir(data_dir)) {
+    let batch = match super::phpicker::pick_images(&super::drafts_dir(data_dir), gate.clone()) {
         Ok(batch) => batch,
         Err(()) => return Err(error::internal()),
     };
@@ -669,7 +718,7 @@ pub(super) fn pick_images(
             format: super::sniff(&bytes),
         };
         let drafted_path = drafted.path.clone();
-        match describe_drafted(drafted) {
+        match describe_drafted(drafted, &gate) {
             Ok(image) => picks.push(image),
             Err(_) => {
                 let _ = std::fs::remove_file(&drafted_path);

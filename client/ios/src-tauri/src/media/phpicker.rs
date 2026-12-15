@@ -12,6 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use keel_session::StorageGate;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker};
@@ -261,6 +262,8 @@ struct BatchShared {
     /// is in memory at a time even when the system loads providers eagerly.
     file_lock: Mutex<()>,
     drafts: PathBuf,
+    /// The process-wide fence; each staged file adopts under it.
+    gate: Arc<StorageGate>,
     state: Mutex<BatchState>,
 }
 
@@ -414,7 +417,9 @@ define_class!(
                                     };
                                     if open {
                                         Some(match unsafe { url.as_ref() } {
-                                            Some(url) => stage_file(url, &shared.drafts),
+                                            Some(url) => {
+                                                stage_file(url, &shared.drafts, &shared.gate)
+                                            }
                                             None => Err(()),
                                         })
                                     } else {
@@ -485,7 +490,7 @@ impl MultiPickerDelegate {
     }
 }
 
-fn stage_file(url: &NSURL, drafts: &Path) -> Result<StagedPick, ()> {
+fn stage_file(url: &NSURL, drafts: &Path, gate: &StorageGate) -> Result<StagedPick, ()> {
     let path = url.path().map(|path| path.to_string()).ok_or(())?;
     let source = Path::new(&path);
     let bytes = std::fs::read(source).map_err(|_| ())?;
@@ -504,12 +509,16 @@ fn stage_file(url: &NSURL, drafts: &Path) -> Result<StagedPick, ()> {
         .map(|extension| extension.to_ascii_lowercase())
         .unwrap_or_else(|| "img".to_owned());
     let target = super::unique_path(drafts, "pick", &extension);
-    if std::fs::write(&target, &bytes).is_err() {
-        // A failed write can leave a truncated file behind; never let it feed
-        // conversion as a draft.
-        let _ = std::fs::remove_file(&target);
+    // Two-phase adopt: a failed write can leave a truncated staging file
+    // behind, but it never reaches `drafts/` as a target, and an erase landing
+    // mid-write removes it (design §5.3④, P1b-1b).
+    let adopted = super::adopt_staged(gate, drafts, &target, |staged| {
+        std::fs::write(staged, &bytes).map_err(|_| crate::error::internal())
+    });
+    if adopted.is_err() {
         return Err(());
     }
+    // Only the committed target is protected; the staging file never is.
     if super::ios::protect_file(&target).is_err() {
         let _ = std::fs::remove_file(&target);
         return Err(());
@@ -527,11 +536,12 @@ thread_local! {
 /// settles or the 180s window closes. Cancel is an empty batch with no
 /// failures; a closed window returns the staged files with `abandoned` set so
 /// the caller can still send the partial batch.
-pub(super) fn pick_images(drafts: &Path) -> Result<PickBatch, ()> {
+pub(super) fn pick_images(drafts: &Path, gate: Arc<StorageGate>) -> Result<PickBatch, ()> {
     let shared = Arc::new(BatchShared {
         sender: Mutex::new(None),
         file_lock: Mutex::new(()),
         drafts: drafts.to_path_buf(),
+        gate,
         state: Mutex::new(BatchState {
             total: 0,
             done: 0,

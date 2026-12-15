@@ -564,8 +564,10 @@ pub async fn media_pick_image(
     // Never open the system picker/camera over a locked app.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::media::pick_image(&data_dir, &source).map(|picked| picked.map(|p| p.into_tuple()))
+        crate::media::pick_image(&data_dir, &gate, &source)
+            .map(|picked| picked.map(|p| p.into_tuple()))
     })
     .await
     .map_err(|_| crate::error::internal())?;
@@ -581,8 +583,9 @@ pub async fn media_pick_images(
     // Never open the system picker over a locked app.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::media::pick_images(&data_dir, &source).map(|(picks, failed)| {
+        crate::media::pick_images(&data_dir, gate, &source).map(|(picks, failed)| {
             (
                 picks.into_iter().map(|picked| picked.into_tuple()).collect(),
                 failed,
@@ -602,8 +605,9 @@ pub async fn media_image_to_jpeg(
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
     let started = std::time::Instant::now();
     let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::media::image_to_jpeg(&data_dir, &path).map(|file| file.into_tuple())
+        crate::media::image_to_jpeg(&data_dir, &gate, &path).map(|file| file.into_tuple())
     })
     .await
     .map_err(|_| crate::error::internal())?;
@@ -618,8 +622,9 @@ pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), Comma
     // A locked app must not start the microphone or show its prompt.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
     let result =
-        tauri::async_runtime::spawn_blocking(move || crate::media::record_start(&data_dir))
+        tauri::async_runtime::spawn_blocking(move || crate::media::record_start(&data_dir, &gate))
             .await
             .map_err(|_| crate::error::internal())?;
     state.guard_unlocked(result)
@@ -630,8 +635,9 @@ pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), Comma
 pub async fn media_record_stop(
     state: State<'_, CoreState>,
 ) -> Result<(String, String, u64, u64), CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(|| {
-        crate::media::record_stop().map(|r| r.into_tuple())
+    let gate = state.storage_gate();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::record_stop(&gate).map(|r| r.into_tuple())
     })
     .await
     .map_err(|_| crate::error::internal())?;
