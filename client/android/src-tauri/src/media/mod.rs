@@ -158,7 +158,11 @@ pub fn pick_image(
             drafts,
             expected,
             |staged_main, staged_preview| {
-                match android::import_picked(&reference, staged_main, staged_preview)? {
+                match android::import_picked(
+                    &reference,
+                    path_str(staged_main)?,
+                    path_str(staged_preview)?,
+                )? {
                     ImportOutcome::Picked(info) => Ok(Some(info)),
                     ImportOutcome::Format => Err(error::media_format_unsupported()),
                     ImportOutcome::Failed => Err(error::internal()),
@@ -210,7 +214,11 @@ pub fn pick_images(
                 drafts,
                 expected,
                 |staged_main, staged_preview| {
-                    match android::import_picked(&reference, staged_main, staged_preview)? {
+                    match android::import_picked(
+                        &reference,
+                        path_str(staged_main)?,
+                        path_str(staged_preview)?,
+                    )? {
                         ImportOutcome::Picked(info) => Ok(Some(info)),
                         // A per-image read or format failure never blocks the
                         // rest of the selection.
@@ -264,7 +272,7 @@ pub fn record_start(
     {
         let mut staged = create_stage_files(drafts, 1)?;
         let staged = staged.remove(0);
-        match android::record_start(&staged) {
+        match android::record_start(path_str(&staged)?) {
             Ok(true) => Ok(Some((expected, staged))),
             Ok(false) => {
                 let _ = std::fs::remove_file(&staged);
@@ -339,7 +347,7 @@ pub fn image_to_jpeg(
             gate,
             drafts,
             expected,
-            |staged| android::image_to_jpeg(path, staged),
+            |staged| android::image_to_jpeg(path, path_str(staged)?),
             |_| Ok(unique_path(drafts, "send", "jpg")),
         )?;
         Ok(ImageFile {
@@ -467,6 +475,13 @@ fn unique_path(dir: &Path, prefix: &str, extension: &str) -> PathBuf {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn into_string(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// A filesystem path as the bridge's `&str` argument. Invalid bytes fail the
+/// command instead of being silently replaced.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn path_str(path: &Path) -> Result<&str, CommandError> {
+    path.to_str().ok_or_else(error::internal)
 }
 
 fn extension_for(mime: &str) -> Result<&'static str, CommandError> {

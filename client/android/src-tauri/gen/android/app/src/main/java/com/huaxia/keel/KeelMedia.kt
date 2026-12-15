@@ -368,22 +368,22 @@ object KeelMedia {
         return describeStaged(staged, File(stagedPreview), format.mime)
     }
 
-    private fun openReference(context: Context, reference: String): InputStream? =
+    private fun openReference(context: Context, reference: String): InputStream? {
         if (reference.startsWith("content://") || reference.startsWith("file://")) {
-            try {
+            return try {
                 context.contentResolver.openInputStream(Uri.parse(reference))
             } catch (_: Throwable) {
                 null
             }
-        } else {
-            val file = File(reference)
-            if (!file.isFile) return null
-            try {
-                file.inputStream()
-            } catch (_: Throwable) {
-                null
-            }
         }
+        val file = File(reference)
+        if (!file.isFile) return null
+        return try {
+            file.inputStream()
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun sniff(file: File): ImageFormat? {
         val header = ByteArray(12)
