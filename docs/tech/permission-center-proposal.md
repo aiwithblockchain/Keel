@@ -21,7 +21,7 @@
 
 ### 1.1 网络
 
-当前仓库**没有任何应用网络代码**：`crates/` 与双端壳里没有 `URLSession` / `reqwest` / websocket / `http(s)://` 调用（`keel-session` 无 HTTP/WS 依赖，双端壳只注册 vault 命令）。因此今天不存在「引导期应用联网」的现成路径。
+当前仓库**没有任何应用网络代码**：`crates/` 与双端壳里没有 `URLSession` / `reqwest` / WebSocket / `http(s)://` 调用（`keel-session` 无 HTTP/WS 依赖，双端壳只注册 vault 命令）。因此今天不存在「引导期应用联网」的现成路径。
 
 - iOS 调试构建也**内嵌前端资源**：`client/ios/package.json:12` 的 `tauri:ios:debug` 是 `tauri ios build --debug`，`tauri.debug.conf.json` 只覆盖 `beforeBuildCommand`，没有 `devUrl`；设备包（Xcode archive/export）二进制内嵌 `/assets/index-*.js`，`syslog` 中 `localhost:1420` 出现 0 次。`tauri.conf.json` 的 CSP 只允许 `self`/`ipc`（`client/ios/src-tauri/tauri.conf.json:22`），IPC 走 `ipc://localhost` 自定义 scheme（`tauri-2.12.7/src/ipc/protocol.rs:611`）。
 - push 是桩：iOS `PushRegistrar::status` 恒 `Undetermined`、`set_enabled` 恒 `NotConfigured`（`crates/keel-platform-ios/src/lib.rs:368-386`）；Android 同样是桩，且注释明确「OS notification permission is not queried yet」（`client/android/src-tauri/src/platform/android/mod.rs:103-129`）。`core_init` 只返回 push 状态（`client/ios/src-tauri/src/core.rs:562`、`session_env.rs:55`），不注册、不联网。
