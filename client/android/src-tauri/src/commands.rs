@@ -1,7 +1,7 @@
 use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
-use keel_contracts::error::{CommandError, ErrorCode};
+use keel_contracts::error::CommandError;
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
     MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
@@ -109,18 +109,14 @@ pub fn open_app_settings(
 }
 
 /// A media command that completes after the vault locked must not leave a
-/// draft or received copy behind: wipe the shell media dirs again and fail
-/// closed.
+/// draft or received copy behind. Delegates to the core's fence-aware check
+/// so the erase latch and the bounded write side apply here too (design
+/// §5.4); this module must not carry its own copy of the rule.
 fn guard_unlocked<T>(
     state: &CoreState,
     result: Result<T, CommandError>,
 ) -> Result<T, CommandError> {
-    if state.vault_unlocked() {
-        result
-    } else {
-        crate::media::cleanup_all_best_effort();
-        Err(CommandError::new(ErrorCode::VaultLocked))
-    }
+    state.guard_unlocked(result)
 }
 
 /// Opens the system picker or camera and copies the result into the app's
@@ -191,10 +187,9 @@ pub async fn media_record_cancel() -> Result<(), CommandError> {
 
 /// Deletes unfinished temp files; returns how many were removed.
 #[tauri::command]
-pub async fn media_cleanup_temp() -> Result<u32, CommandError> {
-    tauri::async_runtime::spawn_blocking(crate::media::cleanup_temp)
-        .await
-        .map_err(|_| crate::error::internal())?
+pub async fn media_cleanup_temp(state: State<'_, CoreState>) -> Result<u32, CommandError> {
+    // Core entry: storage fence first, then cleanup_ops (v7.1 order).
+    state.media_cleanup_temp().await
 }
 
 /// Encrypts and uploads one object (main or preview). The plaintext rides as

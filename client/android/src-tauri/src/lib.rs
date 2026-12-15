@@ -33,12 +33,21 @@ pub fn run() {
         })
         .setup(|app| {
             let platform = Arc::new(platform::AndroidPlatform::new());
-            let state = core::CoreState::new(platform.clone());
+            // One storage fence per data directory, created before the core so
+            // the startup residual sweep and every later service build share
+            // the same epoch and latch (design v7 §5.1).
+            let gate = core::CoreState::new_storage_gate(&platform);
+            let state = core::CoreState::new(platform.clone(), gate);
             state.attach_app(app.handle().clone());
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
-            // whitelisted residue before the first paint.
+            // whitelisted residue before the first paint, under the same gate.
             state.cleanup_residual_account_data();
+            // Drafts from a killed process can never be sent. The sweep runs
+            // synchronously here — before commands or the WebView exist — on
+            // the storage write side (design §5.5); the rest of the startup
+            // cache maintenance stays async below.
+            state.cleanup_drafts_on_startup();
             platform.set_sink(Some(state.lifecycle_bridge()));
             platform.dispatch(keel_platform::LifecycleEvent::ProcessStarted);
             app.manage(state.clone());

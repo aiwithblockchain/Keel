@@ -72,8 +72,13 @@ pub fn release_back_guard() {}
 /// Forwards Tauri's mobile foreground/background events into the platform layer.
 pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
     // A destroyed app must not leave media drafts or received copies behind.
+    // The cleanup takes the storage fence with a ~1 s bound: when an erase or
+    // a service build holds it the pass is skipped instead of blocking exit —
+    // the next launch's startup sweep removes the same residue.
     if let RunEvent::Exit = event {
-        crate::media::cleanup_all_best_effort();
+        use tauri::Manager;
+        let state = app.state::<crate::core::CoreState>();
+        state.exit_cleanup();
     }
 
     #[cfg(target_os = "android")]

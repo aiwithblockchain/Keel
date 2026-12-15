@@ -13,6 +13,10 @@
 // for the unit tests, so dead-code analysis must not flag them.
 #![cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
 use keel_contracts::error::CommandError;
 
 use crate::error;
@@ -191,7 +195,12 @@ pub fn cleanup_temp() -> Result<u32, CommandError> {
     {
         android::cleanup_temp()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(test, not(target_os = "android")))]
+    {
+        test_recording::record(test_recording::CleanupKind::Temp);
+        stub::unsupported()
+    }
+    #[cfg(all(not(target_os = "android"), not(test)))]
     {
         stub::unsupported()
     }
@@ -255,6 +264,68 @@ pub fn cleanup_all_best_effort() {
 /// Best-effort received-only cleanup for the explicit logout path.
 pub fn cleanup_received_best_effort() {
     let _ = cleanup_received();
+}
+
+/// Received copies currently being materialized by `adopt_downloaded`: the
+/// target is registered before the rename and released in `finally`, so the
+/// IPC `cache_clear` never deletes a file while it is being adopted (design
+/// §5.3④). Lock, logout, erase, exit and the startup sweep deliberately do
+/// not consult this set — a received copy is regenerable and those paths
+/// delete unconditionally.
+static ACTIVE_RECEIVED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn active_received() -> &'static Mutex<HashSet<PathBuf>> {
+    ACTIVE_RECEIVED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn mark_received_active(path: &Path) {
+    let mut active = active_received()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    active.insert(path.to_path_buf());
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        active.insert(canonical);
+    }
+}
+
+pub(crate) fn mark_received_idle(path: &Path) {
+    let mut active = active_received()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    active.remove(path);
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        active.remove(&canonical);
+    }
+}
+
+/// Snapshot for the cache clear walk; taken once so the adopt path never
+/// waits on a long enumeration holding the registry.
+pub(crate) fn active_received_snapshot() -> HashSet<PathBuf> {
+    active_received()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// RAII form of the adoption window: the target is unmarked on every exit
+/// path, including an early `?` or a panic unwind (design §5.3④).
+pub(crate) struct ReceivedActiveGuard {
+    path: PathBuf,
+}
+
+impl ReceivedActiveGuard {
+    pub(crate) fn new(path: &Path) -> Self {
+        mark_received_active(path);
+        Self {
+            path: path.to_path_buf(),
+        }
+    }
+}
+
+impl Drop for ReceivedActiveGuard {
+    fn drop(&mut self) {
+        mark_received_idle(&self.path);
+    }
 }
 
 /// Splits one `\u{1f}`-separated bridge reply.
@@ -511,6 +582,7 @@ pub(crate) mod test_recording {
     pub(crate) enum CleanupKind {
         All,
         Received,
+        Temp,
     }
 
     static CALLS: Mutex<Vec<(ThreadId, CleanupKind)>> = Mutex::new(Vec::new());

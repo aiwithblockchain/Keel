@@ -605,8 +605,15 @@ awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'receivedD
 if awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'tempDir'; then
   fail "mediaCleanupReceived must never touch drafts/"
 fi
-grep -Fq 'startsWith("received-")' "$KEEL_MEDIA" \
-  || fail "cleanupStale must sweep legacy received-* files at the shell root"
+if grep -Fq 'fun cleanupStale' "$KEEL_MEDIA"; then
+  fail "cleanupStale belongs to the fenced Rust startup sweep, not KeelMedia"
+fi
+grep -Fq 'startsWith("received-")' "$ROOT/src-tauri/src/cache.rs" \
+  || fail "the startup shell sweep must clear legacy received-* files at the shell root"
+grep -Fq 'fn startup_shell_sweep' "$ROOT/src-tauri/src/cache.rs" \
+  || fail "cache.rs must own the synchronous startup shell sweep"
+grep -Fq 'cache::startup_shell_sweep' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core startup must run the shell sweep under its storage lease"
 grep -Fq 'File(context.filesDir, "camera-staging")' "$KEEL_MEDIA" \
   || fail "camera staging must be filesDir/camera-staging (matches the FileProvider files-path)"
 if grep -Eq '"media-tmp/kernel"|"kernel"' "$KEEL_MEDIA"; then

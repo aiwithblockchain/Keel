@@ -756,36 +756,6 @@ object KeelMedia {
         return removed
     }
 
-    /** Startup sweep: a killed process leaves drafts nobody will ever send. */
-    @JvmStatic
-    fun cleanupStale(context: Context) {
-        try {
-            mediaCleanupAll(context)
-        } catch (_: Throwable) {
-        }
-        // Builds before the drafts/received split adopted downloads at the
-        // shell root; sweep only those legacy files (never subdirectories).
-        try {
-            shellDir(context).listFiles()?.forEach { entry ->
-                if (entry.isFile && entry.name.startsWith("received-")) {
-                    entry.delete()
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        // Drafts written by builds before the temp dir moved to the kernel
-        // root would otherwise linger forever.
-        try {
-            File(context.filesDir, "media-tmp").listFiles()?.forEach { it.delete() }
-        } catch (_: Throwable) {
-        }
-        // A process killed mid-camera leaves the staging file behind.
-        try {
-            cameraStagingDir(context).listFiles()?.forEach { it.delete() }
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun ensureMicPermission(activity: Activity): Boolean {
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED

@@ -3,12 +3,14 @@
 //! The kernel owns the decrypted view subtree and the database size; the
 //! shell owns its media directories: `received/` display copies (view cache),
 //! runtime `drafts/` (user data, measured only) and orphan trees —
-//! `camera-staging/` plus the legacy `files/media-tmp` root — that only the
-//! startup maintenance pass removes. Everything here is a pure filesystem
-//! helper: no vault session, no database open, so the commands work while
-//! locked. Roots are canonicalized and must stay inside their whitelist
+//! `camera-staging/` plus the legacy `files/media-tmp` root — that the
+//! synchronous, fenced startup draft sweep in `core::cleanup_drafts_on_startup`
+//! removes before the command channel opens. Everything here is a pure
+//! filesystem helper: no vault session, no database open, so the commands work
+//! while locked. Roots are canonicalized and must stay inside their whitelist
 //! parent; anything else fails closed.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -152,7 +154,13 @@ fn measure(root: &Path, dir: &Path) -> TreeStats {
     }
 }
 
-fn clear_inside(dir: &Path, freed: &mut u64, files: &mut u64) -> std::io::Result<()> {
+fn clear_inside(
+    dir: &Path,
+    active: &HashSet<PathBuf>,
+    freed: &mut u64,
+    files: &mut u64,
+    skipped: &mut u64,
+) -> std::io::Result<()> {
     // Concurrency-safe idempotence (§6.2): a subtree or file that vanished
     // since enumeration counts as already cleaned, not as a failure.
     let entries = match fs::read_dir(dir) {
@@ -177,12 +185,22 @@ fn clear_inside(dir: &Path, freed: &mut u64, files: &mut u64) -> std::io::Result
         }
         let path = entry.path();
         if file_type.is_dir() {
-            clear_inside(&path, freed, files)?;
+            clear_inside(&path, active, freed, files, skipped)?;
             let _ = fs::remove_dir(&path);
             continue;
         }
         if !file_type.is_file() {
             continue;
+        }
+        // An adoption in flight owns its target until `finally` unmarks it
+        // (design §5.3④). Compare both the walked and canonical paths, since
+        // the registry stores both forms.
+        if !active.is_empty() {
+            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if active.contains(&path) || active.contains(&canonical) {
+                *skipped += 1;
+                continue;
+            }
         }
         let len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
         match fs::remove_file(&path) {
@@ -196,18 +214,19 @@ fn clear_inside(dir: &Path, freed: &mut u64, files: &mut u64) -> std::io::Result
     Ok(())
 }
 
-/// Deletes one whitelisted tree. Returns `(bytes, files, ok)`; an untrusted
-/// root deletes nothing and reports `ok = false`.
-fn clear_tree(root: &Path, dir: &Path) -> (u64, u64, bool) {
+/// Deletes one whitelisted tree. Returns `(bytes, files, skipped_active, ok)`;
+/// an untrusted root deletes nothing and reports `ok = false`.
+fn clear_tree(root: &Path, dir: &Path, active: &HashSet<PathBuf>) -> (u64, u64, u64, bool) {
     let target = match validated_dir(root, dir) {
         Ok(Some(path)) => path,
-        Ok(None) => return (0, 0, true),
-        Err(()) => return (0, 0, false),
+        Ok(None) => return (0, 0, 0, true),
+        Err(()) => return (0, 0, 0, false),
     };
     let mut freed = 0u64;
     let mut files = 0u64;
-    let ok = clear_inside(&target, &mut freed, &mut files).is_ok();
-    (freed, files, ok)
+    let mut skipped = 0u64;
+    let ok = clear_inside(&target, active, &mut freed, &mut files, &mut skipped).is_ok();
+    (freed, files, skipped, ok)
 }
 
 fn in_scope(request: &CacheClearRequest, id: CacheCategory) -> bool {
@@ -228,10 +247,11 @@ pub struct MaintenanceOutcome {
     pub ok: bool,
 }
 
-/// The single startup pass: clears the kernel view subtree, the shell
-/// received copies and the orphan trees (`camera-staging/` and the legacy
-/// `files/media-tmp` root). Runtime drafts are the existing Kotlin startup
-/// sweep's job; cache commands never touch them.
+/// The single asynchronous startup pass: clears the kernel view subtree and
+/// the shell received copies. Orphan temp (`camera-staging/`, the legacy
+/// `files/media-tmp` root) and runtime drafts are removed by the synchronous,
+/// fenced startup draft sweep in `core::cleanup_drafts_on_startup`, before the
+/// command channel opens; cache commands never touch drafts.
 pub fn startup_maintenance(db_path: &Path, dirs: &ShellCacheDirs) -> MaintenanceOutcome {
     let mut outcome = MaintenanceOutcome {
         ok: true,
@@ -246,12 +266,79 @@ pub fn startup_maintenance(db_path: &Path, dirs: &ShellCacheDirs) -> Maintenance
         Ok(cleared) => add(cleared.freed_bytes, cleared.files, true),
         Err(_) => add(0, 0, false),
     }
-    let (freed, files, ok) = clear_tree(&dirs.shell_root, &dirs.received);
+    // The startup sweep deletes every received copy, in-flight or not: a copy
+    // still being adopted is regenerable and the viewer re-downloads it.
+    let no_exempt = HashSet::new();
+    let (freed, files, _skipped, ok) = clear_tree(&dirs.shell_root, &dirs.received, &no_exempt);
     add(freed, files, ok);
-    let (freed, files, ok) = clear_tree(&dirs.files_root, &dirs.camera_staging);
-    add(freed, files, ok);
-    let (freed, files, ok) = clear_tree(&dirs.files_root, &dirs.legacy);
-    add(freed, files, ok);
+    outcome
+}
+
+/// Synchronous startup shell sweep, called by
+/// `core::cleanup_drafts_on_startup` while it holds the storage write side
+/// (this entry never takes the fence itself). Clears the legacy `received-*`
+/// files at the shell root plus the orphan temp trees (`camera-staging/` and
+/// the legacy `files/media-tmp` root). The `received/` and `drafts/` children
+/// and every other shell-root file are deliberately untouched.
+pub(crate) fn startup_shell_sweep(dirs: &ShellCacheDirs) -> MaintenanceOutcome {
+    let mut outcome = MaintenanceOutcome {
+        ok: true,
+        ..MaintenanceOutcome::default()
+    };
+    let no_exempt = HashSet::new();
+    for (root, dir) in [
+        (&dirs.files_root, &dirs.camera_staging),
+        (&dirs.files_root, &dirs.legacy),
+    ] {
+        let (freed, files, _skipped, ok) = clear_tree(root, dir, &no_exempt);
+        outcome.freed_bytes = outcome.freed_bytes.saturating_add(freed);
+        outcome.files = outcome.files.saturating_add(files);
+        outcome.ok = outcome.ok && ok;
+    }
+    // Pre-split builds adopted downloads at the shell root; sweep only those
+    // legacy files, never subdirectories or links.
+    let shell_root = match fs::canonicalize(&dirs.shell_root) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                outcome.ok = false;
+            }
+            None
+        }
+    };
+    if let Some(root) = shell_root {
+        match fs::read_dir(&root) {
+            Ok(entries) => {
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        outcome.ok = false;
+                        continue;
+                    };
+                    if !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("received-")
+                    {
+                        continue;
+                    }
+                    if !matches!(entry.file_type(), Ok(kind) if kind.is_file()) {
+                        continue;
+                    }
+                    let len = fs::metadata(entry.path()).map(|meta| meta.len()).unwrap_or(0);
+                    match fs::remove_file(entry.path()) {
+                        Ok(()) => {
+                            outcome.freed_bytes = outcome.freed_bytes.saturating_add(len);
+                            outcome.files = outcome.files.saturating_add(1);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => outcome.ok = false,
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => outcome.ok = false,
+        }
+    }
     outcome
 }
 
@@ -339,10 +426,13 @@ pub fn clear(
             // Untrusted kernel root: skip that subtree, keep the shell part.
             Err(_) => ok = false,
         }
-        let (received_freed, received_files, received_ok) =
-            clear_tree(&dirs.shell_root, &dirs.received);
+        // Only this command honours the adoption registry (design §5.3④).
+        let active = crate::media::active_received_snapshot();
+        let (received_freed, received_files, received_skipped, received_ok) =
+            clear_tree(&dirs.shell_root, &dirs.received, &active);
         view_freed = view_freed.saturating_add(received_freed);
         view_files = view_files.saturating_add(received_files);
+        skipped_active = skipped_active.saturating_add(received_skipped);
         ok = ok && received_ok;
         freed_bytes = freed_bytes.saturating_add(view_freed);
         results.push(CacheCategoryResult {
@@ -381,9 +471,16 @@ mod android_worker {
             let Ok(dir) = data_dir(&mut env, &context) else {
                 return false;
             };
-            // Same lock as the IPC and startup paths (§6.1).
+            // A worker-only process never ran setup: it shares the singleton
+            // fence instead of building a second one. Fixed order — storage
+            // write side, then `cleanup_ops`, then the locked kernel variant.
+            let gate = crate::core::process_storage_gate(dir.clone());
+            let Ok(lease) = gate.maintenance_lease() else {
+                return false;
+            };
             let _guard = super::lock_cleanup();
-            keel_session::cache_view_clear(&dir.join(crate::core::MESSAGES_DB_FILE)).is_ok()
+            keel_session::cache_view_clear_locked(&lease, &dir.join(crate::core::MESSAGES_DB_FILE))
+                .is_ok()
         }))
         .unwrap_or(false);
         jboolean::from(ok)
@@ -500,6 +597,28 @@ mod tests {
     }
 
     #[test]
+    fn clear_skips_a_received_copy_being_adopted() {
+        let root = root("clear-active");
+        let dirs = shell_dirs(&root);
+        let db = populate(&root, &dirs);
+        let active = dirs.received.join("received.bin");
+
+        crate::media::mark_received_active(&active);
+        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        assert_eq!(response.skipped_active, 1);
+        assert!(
+            active.exists(),
+            "an adoption in flight keeps its target"
+        );
+        crate::media::mark_received_idle(&active);
+
+        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        assert_eq!(response.skipped_active, 0);
+        assert!(!active.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn clear_removes_view_cache_but_keeps_drafts_and_orphans() {
         let root = root("clear");
         let dirs = shell_dirs(&root);
@@ -544,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_maintenance_clears_view_and_orphans_but_keeps_drafts() {
+    fn startup_maintenance_clears_view_and_received_but_keeps_drafts() {
         let root = root("startup");
         let dirs = shell_dirs(&root);
         let db = populate(&root, &dirs);
@@ -552,9 +671,10 @@ mod tests {
         let outcome = startup_maintenance(&db, &dirs);
 
         assert!(outcome.ok);
-        assert_eq!(outcome.freed_bytes, 22);
-        // kernel + received + camera-staging + legacy; draft.bin is kept.
-        assert_eq!(outcome.files, 4);
+        assert_eq!(outcome.freed_bytes, 12);
+        // kernel + received; drafts and orphan temp belong to the synchronous
+        // fenced startup sweep.
+        assert_eq!(outcome.files, 2);
         assert!(!db
             .parent()
             .unwrap()
@@ -563,12 +683,44 @@ mod tests {
             .join("view.bin")
             .exists());
         assert!(!dirs.received.join("received.bin").exists());
-        assert!(!dirs.camera_staging.join("capture.bin").exists());
-        assert!(!dirs.legacy.join("legacy.bin").exists());
+        assert!(
+            dirs.camera_staging.join("capture.bin").exists(),
+            "the async pass never touches orphan temp"
+        );
+        assert!(dirs.legacy.join("legacy.bin").exists());
         assert!(
             dirs.drafts.join("draft.bin").exists(),
-            "a process-dead draft sweep belongs to the Kotlin launch path"
+            "runtime drafts belong to the synchronous fenced startup sweep"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_shell_sweep_clears_orphans_and_legacy_received_only() {
+        let root = root("startup-shell");
+        let dirs = shell_dirs(&root);
+        populate(&root, &dirs);
+        put(&dirs.shell_root, "received-old.jpg", 5);
+        put(&dirs.shell_root, "notes.txt", 2);
+
+        let outcome = startup_shell_sweep(&dirs);
+
+        assert!(outcome.ok);
+        // camera 4 + legacy 6 + the legacy shell-root copy 5.
+        assert_eq!(outcome.freed_bytes, 15);
+        assert_eq!(outcome.files, 3);
+        assert!(!dirs.camera_staging.join("capture.bin").exists());
+        assert!(!dirs.legacy.join("legacy.bin").exists());
+        assert!(!dirs.shell_root.join("received-old.jpg").exists());
+        assert!(
+            dirs.shell_root.join("notes.txt").exists(),
+            "only received-* files at the shell root are swept"
+        );
+        assert!(
+            dirs.received.join("received.bin").exists(),
+            "the received subtree stays with the async pass"
+        );
+        assert!(dirs.drafts.join("draft.bin").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
