@@ -160,7 +160,8 @@ test("deletion dialogs share Escape and focus with the rest of the app", () => {
   // A wipe in flight cannot be interrupted.
   assert.match(deletion, /phase === "progress"/);
   assert.match(account, /export function AccountPage/);
-  assert.match(account, /backRef\.current = backFromDeletion/);
+  assert.match(account, /backRef\.current = \(\) => \{/);
+  assert.match(account, /backFromDeletion\(\)/);
   // Both erase exits hand off to the same named reset.
   assert.match(app, /onAccountDeleted=\{resetAfterErase\}/);
   assert.match(app, /onDone=\{resetAfterErase\}/);
@@ -180,7 +181,8 @@ test("account copy exists in both locales", () => {
     const strings = [
       t.account.title,
       t.account.lede,
-      t.account.addressTitle,
+      t.account.addressGroup,
+      t.account.qrTitle,
       t.account.deleteEntry,
       t.account.deleteTitle,
       t.account.passwordLabel,

@@ -51,7 +51,7 @@ function intervalLabel(value: CacheCleanupInterval, t: Strings): string {
 }
 
 /**
- * Settings → Storage & cache (S7 §7). The cache commands work while the
+ * Settings → Storage & data (S7 §7). The cache commands work while the
  * vault is locked; a runtime stats failure renders as an unreadable
  * measurement instead of a fake zero.
  */

@@ -27,7 +27,7 @@ test("the root keeps five blocks in the fixed order with their rows", () => {
 
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), ["storage"]);
-  assert.deepEqual(rowIds("security"), ["security", "logout"]);
+  assert.deepEqual(rowIds("security"), ["security"]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
@@ -74,10 +74,11 @@ test("the root renders the account card and never the address block", () => {
   // helper itself is present for the external-link fallback; the address block
   // markers stay out of the root, and the account page keeps them.
   assert.ok(!settings.includes("settings-address"));
-  assert.ok(!settings.includes("t.account.addressTitle"));
+  assert.ok(!settings.includes("t.account.addressGroup"));
+  assert.ok(!settings.includes("t.account.qrTitle"));
   assert.ok(!settings.includes("displayAddress("));
   assert.match(account, /settings-address/);
-  assert.match(account, /t\.account\.addressTitle/);
+  assert.match(account, /t\.account\.addressGroup/);
 });
 
 test("the About group collapses to one row that opens the About page", () => {
@@ -181,20 +182,53 @@ test("external rows name where the link goes", () => {
   assert.match(settings, /className="settings-value link"/);
 });
 
-test("the security group's Log out only shows while signed in", () => {
-  const logout = SETTINGS_SECTIONS.find(
-    (section) => section.id === "security",
-  )!.entries.find((entry) => entry.kind === "action")!;
-  assert.equal(logout.kind, "action");
-  if (logout.kind === "action") {
-    assert.equal(logout.action, "logout");
-    assert.equal(logout.requiresSession, true);
+test("Log out lives on the account page, not in the security registry", () => {
+  for (const section of SETTINGS_SECTIONS) {
+    for (const entry of section.entries) {
+      assert.notEqual(entry.id, "logout");
+      assert.notEqual((entry as { kind: string }).kind, "action");
+    }
   }
-  assert.match(settings, /entry\.requiresSession && !loggedIn/);
-  assert.match(settings, /setConfirmingLogout\(true\)/);
-  // The existing confirmation dialog and failure copy stay in place.
-  assert.match(settings, /t\.settings\.logoutConfirmTitle/);
-  assert.match(settings, /t\.settings\.logoutFailed/);
+  // The account page owns the confirmation, the failure copy and the lock.
+  assert.match(account, /core\.sessionLogout\(\)/);
+  assert.match(account, /t\.settings\.logoutConfirmTitle/);
+  assert.match(account, /t\.settings\.logoutFailed/);
+  assert.match(account, /t\.settings\.account\.lockFailed/);
+  assert.match(account, /lockVault\(core\)/);
+  // Only a signed-in session sees the row.
+  assert.match(account, /loggedIn \? \(/);
+  assert.ok(!settings.includes("logoutConfirmTitle"));
+  assert.ok(!settings.includes("sessionLogout"));
+});
+
+test("the account page keeps the address, recovery and danger rows", () => {
+  // One address block, displayed uppercase; Copy and the QR sheet share the
+  // canonical lowercase value the kernel handed us.
+  assert.match(account, /\{displayAddress\(address\)\}/);
+  assert.match(account, /copyAddressText\(address\)/);
+  assert.ok(!account.includes("copyAddressText(displayAddress"));
+  assert.ok(!settings.includes("displayAddress("));
+
+  // Nickname edits inline, empty falls back to You, and the counter is n/24.
+  assert.match(account, /t\.settings\.account\.you/);
+  assert.match(account, /t\.profile\.nicknameCount\(count\)/);
+  assert.match(account, /t\.account\.changeNickname/);
+  assert.match(account, /t\.account\.changeAvatar/);
+
+  // Recovery rows: both say "Requires password"; the E2 flow lands behind
+  // the export callback, so the value never changes.
+  assert.equal(account.match(/t\.account\.requiresPassword/g)?.length, 2);
+  assert.match(account, /onExport\("mnemonic"\)/);
+  assert.match(account, /onExport\("walletKey"\)/);
+
+  // Delete is a danger row; logout keeps its muted value.
+  assert.match(account, /className="settings-row danger"/);
+  assert.match(account, /t\.account\.logoutKeeps/);
+  assert.match(account, /t\.account\.deleteEntry/);
+
+  // The merged profile page is gone: the root card opens the account.
+  assert.ok(!settings.includes('page === "profile"'));
+  assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
 });
 
 test("security and privacy hosts three labelled sub-groups", () => {

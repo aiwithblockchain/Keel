@@ -32,6 +32,11 @@ test("subpages go back to Security; Security and Storage go to root", () => {
     type: "page",
     page: "root",
   });
+  // The merged account page is a direct child of the root too.
+  assert.deepEqual(settingsBackAction("account"), {
+    type: "page",
+    page: "root",
+  });
 });
 
 test("root maps to the home action", () => {

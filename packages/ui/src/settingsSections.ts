@@ -29,14 +29,6 @@ export type SettingsEntry =
       value?: "version" | "membership";
     }
   | {
-      kind: "action";
-      id: string;
-      label: (t: Strings) => string;
-      action: "logout";
-      /** Log out only exists while a session is active (§6.2). */
-      requiresSession?: boolean;
-    }
-  | {
       /** Opened by the shell (`openExternal`); the page falls back to copying. */
       kind: "external";
       id: string;
@@ -106,15 +98,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         id: "security",
         label: (t) => t.settings.security,
         page: "security",
-      },
-      {
-        // S2 moves Log out onto the account page; it stays here until then so
-        // the app is never left without a way to sign out.
-        kind: "action",
-        id: "logout",
-        label: (t) => t.settings.logout,
-        action: "logout",
-        requiresSession: true,
       },
     ],
   },

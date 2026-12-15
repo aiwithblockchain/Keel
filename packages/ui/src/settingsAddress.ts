@@ -1,6 +1,7 @@
 /**
- * Helpers for the Settings "my address" block. The address is displayed and
- * copied as one uppercase run; nothing here transforms the stored value.
+ * Helpers for the account page's address block. The address is displayed as
+ * one uppercase run; copying writes the canonical lowercase `kl1…` value the
+ * kernel stores, and nothing here transforms it (ui.md §6.1.1).
  */
 
 export type CopyOutcome = "copied" | "failed";

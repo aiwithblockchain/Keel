@@ -156,11 +156,17 @@ test("ChatsScreen and SettingsScreen wire the bootstrap", () => {
   // Logging out ends the session and locks the vault, so the next unlock
   // signs in silently instead of showing a Sign in card. A failed lock fails
   // closed: the lock screen is not shown while the kernel may stay unlocked.
-  assert.match(
-    settings,
-    /core\.sessionLogout\(\)[\s\S]{0,500}vaultLock\("manual"\)/,
+  // S2 moved both onto the account page.
+  const account = readFileSync(
+    new URL("../src/AccountPage.tsx", import.meta.url),
+    "utf8",
   );
-  assert.match(settings, /catch \{\s*setLogoutError\(t\.settings\.account\.lockFailed\);\s*return;\s*\}/);
+  assert.match(
+    account,
+    /core\.sessionLogout\(\)[\s\S]{0,500}lockVault\(core\)/,
+  );
+  assert.match(account, /catch \{\s*setLogoutError\(t\.settings\.account\.lockFailed\);\s*return;\s*\}/);
+  assert.doesNotMatch(settings, /core\.sessionLogout/);
   // The removed card left no dead CSS behind.
   const styles = readFileSync(
     new URL("../src/styles.css", import.meta.url),

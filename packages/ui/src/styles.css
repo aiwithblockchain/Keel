@@ -955,6 +955,103 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--danger);
 }
 
+/* Account page (design §6.1): identity, the only address block, recovery and
+   the danger zone. The page owns its own spacing so it reads the same inside
+   the settings scroll container on every host. */
+.account-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.account-identity-avatar {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--card-2);
+}
+
+.account-identity-avatar img,
+.account-identity-avatar .avatar-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-identity-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The name is the edit affordance itself; no chevron follows it. */
+.account-identity-name {
+  max-width: 100%;
+  text-align: left;
+  color: var(--ice);
+  font-size: 18px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-identity-links {
+  display: flex;
+  gap: 14px;
+}
+
+.account-link {
+  color: var(--signal);
+  font-size: 13px;
+}
+
+.account-address {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-address-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.account-address-actions .secondary {
+  flex: 1;
+}
+
+/* Show QR sheet: the QR graphic itself is E1; this is its container. */
+.qr-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qr-address {
+  margin: 0;
+  color: var(--ice);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 /* Copy fallback for a link the shell cannot open: wrap, never overflow. */
 .settings-url {
   font-size: 13px;
@@ -2903,6 +3000,14 @@ html.keel-keyboard-open .composer {
 .avatar-picker {
   display: flex;
   flex-direction: column;
+  /* About 86% of the screen: the grid scrolls between fixed head, tabs, hint
+     and actions (design §6.1 avatar picker). */
+  max-height: 86%;
+}
+
+/* Only the grid flexes; everything else keeps its size. */
+.avatar-picker > * {
+  flex: 0 0 auto;
 }
 
 .avatar-picker .avatar-grid {
@@ -2910,6 +3015,11 @@ html.keel-keyboard-open .composer {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.avatar-picker-hint {
+  flex: none;
+  margin: 0 0 10px;
 }
 
 .avatar-tabs {

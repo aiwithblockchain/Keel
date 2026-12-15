@@ -54,12 +54,28 @@ test("the picker opens on the current item and returns focus on close", () => {
   // Initial tab follows the checked item, so it is visible when focus lands.
   assert.match(
     picker,
-    /selectedId < AVATAR_SCENERY_START_ID \? "emoji" : "scenery"/,
+    /const tabOf = \(id: number\): AvatarTab =>\s*id < AVATAR_SCENERY_START_ID \? "emoji" : "scenery";/,
   );
+  assert.match(picker, /useState<AvatarTab>\(\(\) => tabOf\(selectedId\)\)/);
   assert.match(
     picker,
     /useDialogFocus\(\s*true,\s*dialogRef,\s*onClose,\s*'input\[name="avatar"\]:checked',\s*\)/,
   );
+});
+
+test("the picker pins its frame and scrolls the current avatar into view", () => {
+  // Head, tabs, hint and actions keep their size; the grid scrolls.
+  assert.match(picker, /t\.profile\.pickerHint/);
+  assert.match(picker, /className="hint avatar-picker-hint"/);
+  assert.match(styles, /\.avatar-picker \{\n  display: flex;\n  flex-direction: column;\n[^}]*max-height: 86%;/);
+  assert.match(styles, /\.avatar-picker-hint \{\n  flex: none;/);
+  // Opening, tab switches and Shuffle center the pick in the grid.
+  assert.match(picker, /grid\.scrollTop \+=/);
+  assert.match(picker, /cellRefs\.current\.get\(selectedId\)/);
+  assert.match(picker, /\[tab, selectedId\]/);
+  // Shuffle reports a random pick and follows it to its tab.
+  assert.match(picker, /Math\.floor\(Math\.random\(\) \* AVATAR_POOL_SIZE\)/);
+  assert.match(picker, /setTab\(tabOf\(next\)\);\s*onPick\(next\);/);
 });
 
 test("a missing asset renders the placeholder instead of an empty img", () => {
@@ -90,39 +106,31 @@ test("the tab trap skips hidden elements and treats a radio group as one stop", 
 });
 
 test("save alerts follow their nodes across the editor lifecycle", () => {
-  const profile = readFileSync(
-    new URL("../src/ProfilePage.tsx", import.meta.url),
+  const account = readFileSync(
+    new URL("../src/AccountPage.tsx", import.meta.url),
     "utf8",
   );
   const contact = readFileSync(
     new URL("../src/ContactPage.tsx", import.meta.url),
     "utf8",
   );
-  // The avatar row and both address blocks stay mounted, so their alerts are
-  // resident; the nickname/note alerts live inside the editor and unmount with
-  // it.
+  // The avatar alert stays mounted outside the identity editor; the nickname
+  // alert lives inside it and unmounts with the field.
   assert.match(
-    profile,
-    /<\/button>\s*<\/div>\s*<p className="hint" role="alert">\s*\{avatarSaveError\}\s*<\/p>/,
+    account,
+    /<p className="hint" role="alert">\s*\{avatarSaveError\}\s*<\/p>/,
   );
   assert.match(
-    profile,
-    /<p className="hint" role="alert">\s*\{copyNotice\}\s*<\/p>/,
+    account,
+    /<p className="lock-error" role="alert">\s*\{nicknameSaveError \|\| hint\}\s*<\/p>/,
   );
-  assert.match(
-    contact,
-    /<p className="hint" role="alert">\s*\{copyNotice\}\s*<\/p>/,
-  );
-  assert.match(
-    profile,
-    /<p className="lock-error" role="alert">\s*\{nicknameSaveError \|\| shownHint\}\s*<\/p>/,
-  );
+  // Copy feedback is a polite status line on the account page and a resident
+  // alert on the contact page.
+  assert.match(account, /<p className="hint" role="status" aria-live="polite">/);
   assert.match(
     contact,
-    /<p className="lock-error" role="alert">\s*\{noteSaveError \|\| hint\}\s*<\/p>/,
+    /<p className="hint" role="alert">\s*\{copyNotice\}\s*<\/p>/,
   );
-  for (const page of [profile, contact]) {
-    assert.ok(!page.includes('role="status"'));
-    assert.ok(!page.includes("hint ? ("));
-  }
+  assert.ok(!account.includes("hint ? ("));
+  assert.ok(!contact.includes("hint ? ("));
 });

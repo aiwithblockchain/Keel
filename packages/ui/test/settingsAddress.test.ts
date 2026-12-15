@@ -22,15 +22,18 @@ test("display and copy use the same uppercase continuous text", async () => {
   assert.deepEqual(written, [shown]);
 });
 
-test("the account page renders and copies the display form", () => {
+test("the account page displays uppercase and copies the canonical value", () => {
   // Source guard: node:test has no DOM renderer. §6.1 keeps the address and
-  // Copy on the account page, never on the settings root.
+  // Copy on the account page, never on the settings root. Copy and the QR
+  // sheet share the canonical lowercase `kl1…` string; only the display form
+  // is uppercased (ui.md §6.1.1).
   const source = readFileSync(
     new URL("../src/AccountPage.tsx", import.meta.url),
     "utf8",
   );
   assert.match(source, /\{displayAddress\(address\)\}/);
-  assert.match(source, /copyAddressText\(displayAddress\(address\)\)/);
+  assert.match(source, /copyAddressText\(address\)/);
+  assert.ok(!source.includes("copyAddressText(displayAddress"));
   assert.ok(!source.includes("groupAddress"));
   const settings = readFileSync(
     new URL("../src/SettingsScreen.tsx", import.meta.url),
@@ -40,7 +43,7 @@ test("the account page renders and copies the display form", () => {
   // address. The settings root may still use copyAddressText for link
   // fallbacks, so the guard is on the address UI, not the helper.
   assert.ok(!settings.includes("settings-address"));
-  assert.ok(!settings.includes("t.account.addressTitle"));
+  assert.ok(!settings.includes("t.account.addressGroup"));
   assert.ok(!settings.includes("displayAddress("));
 });
 

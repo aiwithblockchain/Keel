@@ -23,7 +23,6 @@ import { MembershipPage } from "./MembershipPage.tsx";
 import { formatMembershipDate, membershipStrings } from "./membershipI18n.ts";
 import { membershipPhase } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
-import { ProfilePage } from "./ProfilePage.tsx";
 import {
   PERMISSION_ROWS,
   permissionRowAction,
@@ -38,7 +37,6 @@ import { SETTINGS_SECTIONS, type SettingsDocument } from "./settingsSections.ts"
 import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
-import { lockVault } from "./vaultLock.ts";
 import {
   validateDuressEnable,
   validatePasswordChange,
@@ -52,7 +50,7 @@ declare const __KEEL_DEMO__: boolean;
 /**
  * Minimal Settings surface for B1. The full account/notification/membership
  * information architecture is a later work item; this file only adds the
- * Settings root and the Security & Privacy page that hosts biometrics,
+ * Settings root and the Privacy & Security page that hosts biometrics,
  * password change and the duress password.
  */
 export function SettingsScreen({
@@ -119,17 +117,14 @@ export function SettingsScreen({
   );
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [permissionError, setPermissionError] = useState("");
-  const [confirmingLogout, setConfirmingLogout] = useState(false);
-  const [logoutBusy, setLogoutBusy] = useState(false);
-  const [logoutError, setLogoutError] = useState("");
-  // Own profile: read when the profile page opens, replaced by every save's
-  // response. `null` while the first read is in flight.
+  // Own profile: read on the root (the card shows nickname and avatar) and on
+  // the account page, replaced by every save's response. `null` while the
+  // first read is in flight.
   const [profile, setProfile] = useState<ProfileGetResponse | null>(null);
   const [profileError, setProfileError] = useState("");
   const profileReading = useRef(false);
   const storageBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
-  const profileBackRef = useRef<(() => boolean) | null>(null);
   const demoBackRef = useRef<(() => boolean) | null>(null);
   // Restart demo reuses the deletion page (local erase) in demo builds only.
   const [restartOpen, setRestartOpen] = useState(false);
@@ -137,7 +132,7 @@ export function SettingsScreen({
   useEffect(() => {
     restartRef.current = restartOpen;
   }, [restartOpen]);
-  const { loggedIn, address } = useSessionView();
+  const { address } = useSessionView();
   const membershipStore = useMembership();
   const membershipSnapshot = useSyncExternalStore(
     membershipStore.subscribe,
@@ -163,10 +158,6 @@ export function SettingsScreen({
           membershipSnapshot.status.until,
         )
       : undefined;
-  const confirmingLogoutRef = useRef(false);
-  useEffect(() => {
-    confirmingLogoutRef.current = confirmingLogout;
-  }, [confirmingLogout]);
   const permissionReading = useRef(false);
 
   // Own profile (§5): read on page open (and on the root, where the account
@@ -189,7 +180,7 @@ export function SettingsScreen({
   }, [core, t]);
 
   useEffect(() => {
-    if (page !== "profile" && page !== "root") {
+    if (page !== "account" && page !== "root") {
       return;
     }
     void loadProfile();
@@ -252,32 +243,21 @@ export function SettingsScreen({
             setRestartOpen(false);
             return true;
           }
-          // An open storage confirmation closes first, then the logout one.
+          // An open storage confirmation closes first.
           if (storageBackRef.current?.()) {
             return true;
           }
-          // The account page owns the back press while a dialog is open.
+          // The account page owns the back press while one of its dialogs,
+          // the QR sheet or the avatar picker is open.
           if (accountBackRef.current?.()) {
             return true;
           }
-          // The profile page owns the back press while the avatar picker is
-          // open: the picker closes and the page stays.
-          if (profileBackRef.current?.()) {
-            return true;
-          }
-          // With the logout confirmation open, back closes the dialog instead
-          // of leaving the page (same rule as the requests confirmation).
           if (docRef.current) {
             setDoc(null);
             return true;
           }
           if (linkRef.current) {
             setLink(null);
-            return true;
-          }
-          if (confirmingLogoutRef.current) {
-            setConfirmingLogout(false);
-            setLogoutError("");
             return true;
           }
           return handler();
@@ -563,40 +543,6 @@ export function SettingsScreen({
     }
   }
 
-  // Logging out must not fake a signed-out state: a failed token clear keeps
-  // the session (kernel returns INTERNAL), so the dialog stays open with a
-  // retry hint and nothing navigates.
-  const logout = useCallback(async () => {
-    if (logoutBusy) {
-      return;
-    }
-    setLogoutBusy(true);
-    setLogoutError("");
-    try {
-      const result = await core.sessionLogout();
-      if (!result.loggedOut) {
-        setLogoutError(t.settings.logoutFailed);
-        return;
-      }
-      // Unlocking the password is the sign-in, so ending the session must not
-      // leave a Sign in card behind. Lock the vault: the next unlock signs in
-      // silently with the vault keys. A failed lock fails closed: never show
-      // the lock screen while the kernel vault may still be unlocked.
-      try {
-        await lockVault(core);
-      } catch {
-        setLogoutError(t.settings.account.lockFailed);
-        return;
-      }
-      setConfirmingLogout(false);
-      onLocked?.();
-    } catch {
-      setLogoutError(t.settings.logoutFailed);
-    } finally {
-      setLogoutBusy(false);
-    }
-  }, [core, logoutBusy, onLocked, t]);
-
   function docContent(key: SettingsDocument): DocContent {
     switch (key) {
       case "terms":
@@ -648,8 +594,6 @@ export function SettingsScreen({
         return t.settings.storage.title;
       case "account":
         return t.account.title;
-      case "profile":
-        return t.profile.title;
       case "membership":
         return membershipStrings(document.documentElement.lang).pageTitle;
       case "about":
@@ -723,12 +667,6 @@ export function SettingsScreen({
                   if (!storageBackRef.current?.()) {
                     setPage("root");
                   }
-                } else if (page === "profile") {
-                  // The picker closes first; the page goes up otherwise. Both
-                  // are one level under the account card.
-                  if (!profileBackRef.current?.()) {
-                    setPage("root");
-                  }
                 } else if (page === "membership") {
                   // Same as system back (settingsBackAction → root); the page
                   // is a direct child of the settings root, not of Security.
@@ -762,7 +700,7 @@ export function SettingsScreen({
               <button
                 className="settings-account-main"
                 type="button"
-                onClick={() => setPage("profile")}
+                onClick={() => setPage("account")}
               >
                 <span className="settings-avatar" aria-hidden="true">
                   {profile ? (
@@ -830,24 +768,6 @@ export function SettingsScreen({
                           </span>
                         ) : null}
                         <span className="settings-chevron">›</span>
-                      </button>
-                    );
-                  }
-                  if (entry.kind === "action") {
-                    if (entry.requiresSession && !loggedIn) {
-                      return null;
-                    }
-                    return (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        key={entry.id}
-                        onClick={() => {
-                          setLogoutError("");
-                          setConfirmingLogout(true);
-                        }}
-                      >
-                        <span>{entry.label(t)}</span>
                       </button>
                     );
                   }
@@ -926,56 +846,24 @@ export function SettingsScreen({
           <AccountPage
             core={core}
             t={t}
+            profile={
+              profile
+                ? {
+                    nickname: profile.nickname ?? null,
+                    // The kernel's effective id already covers "never picked".
+                    avatarId: profile.effectiveAvatarId,
+                  }
+                : null
+            }
+            profileError={profileError}
             backRef={accountBackRef}
+            onReloadProfile={() => void loadProfile()}
+            onSaveNickname={saveProfileNickname}
+            onSaveAvatar={saveProfileAvatar}
             onExit={() => setPage("root")}
             onDeleted={onAccountDeleted}
+            onLocked={onLocked}
           />
-        ) : null}
-
-        {page === "profile" ? (
-          <>
-            {profileError ? (
-              <div className="chats-error" role="alert">
-                <strong>{profileError}</strong>
-                <button
-                  className="secondary"
-                  type="button"
-                  onClick={() => void loadProfile()}
-                >
-                  {t.retry}
-                </button>
-              </div>
-            ) : profile ? (
-              <ProfilePage
-                t={t}
-                profile={{
-                  nickname: profile.nickname ?? null,
-                  // The kernel's effective id already covers "never picked".
-                  avatarId: profile.effectiveAvatarId,
-                }}
-                address={address}
-                backRef={profileBackRef}
-                onSaveNickname={saveProfileNickname}
-                onSaveAvatar={saveProfileAvatar}
-              />
-            ) : (
-              <p className="hint" role="status">
-                {t.profile.loading}
-              </p>
-            )}
-            {/* The account second-level page (address, delete) stays one tap
-                away from the profile the card now opens. */}
-            <section className="settings-section">
-              <button
-                className="settings-row"
-                type="button"
-                onClick={() => setPage("account")}
-              >
-                <span>{t.account.title}</span>
-                <span className="settings-chevron">›</span>
-              </button>
-            </section>
-          </>
         ) : null}
 
         {page === "security" ? (
@@ -1396,42 +1284,6 @@ export function SettingsScreen({
         ) : null}
       </div>
 
-      {confirmingLogout ? (
-        <div
-          className="dialog-wrap show"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.settings.logoutConfirmTitle}
-        >
-          <div className="dialog">
-            <h2>{t.settings.logoutConfirmTitle}</h2>
-            <p>{t.settings.logoutConfirmBody}</p>
-            {logoutError ? (
-              <p className="lock-error" role="alert">
-                {logoutError}
-              </p>
-            ) : null}
-            <div className="dialog-actions">
-              <button
-                className="primary"
-                type="button"
-                disabled={logoutBusy}
-                onClick={() => void logout()}
-              >
-                {t.settings.logoutConfirm}
-              </button>
-              <button
-                className="ghost"
-                type="button"
-                disabled={logoutBusy}
-                onClick={() => setConfirmingLogout(false)}
-              >
-                {t.settings.cancel}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
       {doc ? (
         <div className="sheet-wrap show" role="dialog" aria-modal="true">
           <div className="sheet doc">

@@ -407,6 +407,7 @@ export interface Strings {
     lede: string;
     avatar: string;
     pickerTitle: string;
+    pickerHint: string;
     emoji: string;
     scenery: string;
     reroll: string;
@@ -440,7 +441,18 @@ export interface Strings {
   account: {
     title: string;
     lede: string;
-    addressTitle: string;
+    addressGroup: string;
+    qrTitle: string;
+    changeAvatar: string;
+    changeNickname: string;
+    showQr: string;
+    qrHint: string;
+    exportTitle: string;
+    exportMnemonic: string;
+    exportWalletKey: string;
+    requiresPassword: string;
+    dangerZone: string;
+    logoutKeeps: string;
     deleteEntry: string;
     deleteTitle: string;
     consequences: string[];
@@ -1039,6 +1051,7 @@ const en: Strings = {
       "Your nickname and avatar travel with your messages; until you send one, the other side sees only your address.",
     avatar: "Avatar",
     pickerTitle: "Choose an avatar",
+    pickerHint: "Nickname and avatar travel with your messages.",
     emoji: "Emoji",
     scenery: "Scenery",
     reroll: "Shuffle",
@@ -1072,7 +1085,18 @@ const en: Strings = {
   account: {
     title: "Account",
     lede: "Your identity on this device.",
-    addressTitle: "My address",
+    addressGroup: "Address",
+    qrTitle: "Your address",
+    changeAvatar: "Change avatar",
+    changeNickname: "Change nickname",
+    showQr: "Show QR",
+    qrHint: "Let them scan this code, or copy the address",
+    exportTitle: "Recovery",
+    exportMnemonic: "Export recovery phrase",
+    exportWalletKey: "Export wallet private key",
+    requiresPassword: "Requires password",
+    dangerZone: "Danger zone",
+    logoutKeeps: "Keeps chats",
     deleteEntry: "Delete account",
     deleteTitle: "Delete account",
     consequences: [
@@ -1681,6 +1705,7 @@ const zhHans: Strings = {
     lede: "昵称与头像随消息发送；在你发出消息前，对方只看到你的地址。",
     avatar: "头像",
     pickerTitle: "选择头像",
+    pickerHint: "昵称与头像随消息发送。",
     emoji: "表情",
     scenery: "风景",
     reroll: "换一个",
@@ -1713,7 +1738,18 @@ const zhHans: Strings = {
   account: {
     title: "账号",
     lede: "查看此设备上的身份并删除账号。",
-    addressTitle: "我的地址",
+    addressGroup: "地址",
+    qrTitle: "你的地址",
+    changeAvatar: "更换头像",
+    changeNickname: "修改昵称",
+    showQr: "显示二维码",
+    qrHint: "让对方扫描这个二维码，或复制地址发给他",
+    exportTitle: "导出",
+    exportMnemonic: "导出恢复短语",
+    exportWalletKey: "导出钱包私钥",
+    requiresPassword: "需要密码",
+    dangerZone: "危险操作",
+    logoutKeeps: "聊天保留",
     deleteEntry: "删除账号",
     deleteTitle: "删除账号",
     consequences: [
