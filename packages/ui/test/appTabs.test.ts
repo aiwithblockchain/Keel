@@ -302,14 +302,17 @@ test("desktop renders the sidebar before the content in DOM order", () => {
   assert.match(appTabs, /displayAddress\(address\)/);
 });
 
-test("lock now sits on the settings account card and reports success upward", () => {
-  assert.match(settings, /t\.settings\.account\.lockNow/);
-  assert.match(settings, /core\.vaultLock\("manual"\)/);
-  assert.match(settings, /t\.settings\.account\.lockFailed/);
-  assert.match(settings, /onLocked\?\.\(\)/);
+test("lock now sits on the Chats header and reports success upward", () => {
+  // S1 moved Lock now out of Settings: the Chats list owns the button, the
+  // shell owns the lock call and the failure overlay.
+  assert.match(chats, /t\.settings\.account\.lockNow/);
+  assert.match(chats, /onLockNow/);
+  assert.match(appTabs, /onLockNow=\{\(\) => void lockNow\(\)\}/);
+  assert.match(appTabs, /lockVault\(core\)/);
   assert.match(appTabs, /onLocked=\{onLocked\}/);
   assert.match(app, /dispatch\(\{ type: "lock-self", reason: "manual", failed: false \}\)/);
-  // §6.1: Lock now is only on the settings card, not the account page.
+  // §6.1: Lock now is on neither the settings root nor the account page.
+  assert.ok(!settings.includes("t.settings.account.lockNow"));
   assert.ok(!account.includes("lockNow"));
 });
 
