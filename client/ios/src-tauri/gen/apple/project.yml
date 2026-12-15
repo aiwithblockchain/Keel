@@ -71,8 +71,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.0
-        CFBundleVersion: "0.1.0"
+        CFBundleShortVersionString: 0.2.0
+        CFBundleVersion: "1"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
         # placeholder that messaging.rs expands at build time.
         KeelMessagingBaseURL: "$(KEEL_MESSAGING_BASE_URL)"
