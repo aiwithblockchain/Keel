@@ -1,7 +1,7 @@
 # 存储就绪与三通道并发写 · 统一设计
 
 > 2026-12-15 设计（总架构师）。先设计后实现，本文不含代码改动。
-> 版本：v2（2026-12-15，回填 bob/clark/david 评审与主 PM 转达意见，见 §11）。
+> 版本：v3（2026-12-15，回填 bob/clark/david 评审、主 PM 转达意见与 clark 的钩子路径复核；见 §11）。
 > 依据：主 PM 2026-12-15 任务；已验收路径
 > [媒体密文阶段 2/4/5](../design/media-ciphertext-storage.md)、
 > [缓存清理 S7](cache-cleanup-design.md)、
@@ -266,8 +266,14 @@ struct StorageGate {
 - **锁序固定为：存储栅栏 → 消息库互斥 →（不得再取 vault 锁）**。擦除需要 vault 的操作
   （擦凭证、触发锁钩子）在取得栅栏写锁**之前**完成，避免"栅栏 → vault"与别处的
   "vault → 栅栏"成环。已核对（david）：现有路径不持 DB 锁取 vault（加密/签名在取库锁前，
-  解密在闭包后）；锁钩子的三处调用点（`lock_with_transition`、胁迫解锁、`erase_vault_credentials`）
-  均在 vault 槽锁释放后触发。该约定写入代码注释并加回归测试（§8.1）。
+  解密在闭包后）。
+- **钩子并非全部在 vault 槽锁外触发**（clark 2026-12-15 指出，已核实）：`apply_and_persist`
+  的两个失败分支（`lib.rs:1261`、`1268`）在调用方持有 `lock_vault()` 槽锁、借用 `&mut Vault`
+  时直接触发；调用点为生物钥匙安装（`:903`）、改密码（`:1150`）、启用/禁用胁迫（`:1167`、`:1181`）。
+  其余三处（`lock_with_transition`、胁迫解锁、`erase_vault_credentials`）确实在槽锁释放后触发。
+  **P1 修法**：失败分支不直接 fire，把"需发 Locked 信号"作为返回值交给调用方，在槽锁析构后触发
+  （与 `lock_with_transition` 同构），四处调用点一并调整。理由：`LockHook` 的"非阻塞"契约
+  （`lib.rs:330` 注释）与栅栏写锁的阻塞性冲突；在 vault 锁内阻塞会拖住所有需要 vault 锁的命令。
 - 壳层固定为 `erase_ops → maintenance_lease → cleanup_ops → 消息库`，禁止任何反向取值；
   守卫以租约 token 形式传递（`*_locked` 变体），不靠命名约定。
 
@@ -302,9 +308,11 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 （`address: None`、`logged_in: false`），**不构建服务**。这与今天的可观测结果一致
 （锁屏时凭证读取本就返回未登录）。
 
-**失败语义**：构建失败按代际闩锁，记录日志；该代际内普通命令直接返回构建错误（沿用现有
-`INTERNAL` 映射），不在每条命令上反复建服务。允许 `network_enable` 与前台恢复各触发**一次显式重试**
-（bob 建议：避免一次瞬时失败把本会话锁死）；重试仍失败则保持闩锁到下一次进入 `Unlocked`。
+**失败语义**：构建失败按代际闩锁（**闩锁键=vault 解锁代际**，即 `lock_generation`/`state_generation`
+的等价组合），记录日志；该代际内普通命令直接返回构建错误（沿用现有 `INTERNAL` 映射），不在每条
+命令上反复建服务。允许 `network_enable` 与前台恢复各触发**一次显式重试**（bob 建议：避免一次瞬时
+失败把本会话锁死）；重试仍失败则保持闩锁到下一次进入 `Unlocked`。`messaging_for_remediation`
+（账号删除修复）不受"锁屏不构建"限制。
 
 **为什么不做 UI 可见的就绪门**：进入 Unlocked 已有一个必须等待的加载态（解锁/首启），
 就绪建立被吸收在其中；开发期 DB 规模小，迁移耗时可忽略。若真机抽测出现 > 1 s 的迁移，
@@ -331,8 +339,9 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 
 **④ 壳写入**：`received/` 物化与草稿采纳（选图、相机、录音、转码）都是创建点，采用两阶段：
 先在 staging 生成，再在**读锁**内校验代际后 adopt；代际不符则丢弃并失败关闭（david 阻断项）。
-物化期间登记活动文件（补 Android，G2），缓存清理跳过活动名；**擦除/锁屏的删除不受活动登记豁免**。
-擦除/锁屏的壳清理取栅栏写锁（§5.4）。
+活动集放在**壳 Rust**（对齐 iOS）：`adopt_downloaded` 在 rename 前 mark、`finally` unmark。
+**只有 `cache_clear` 的 received 清理跳过活动名**；锁屏、登出、擦除、启动扫除一律不豁免
+（Kotlin 入口保持全删，由 Rust 传空豁免集）。擦除/锁屏的壳清理取栅栏写锁（§5.4）。
 
 ### 5.4 破坏性操作协议
 
@@ -349,14 +358,15 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 
 - 擦除的删除段若调用内核 `cache_view_clear`，必须使用 `*_locked` 变体，避免同一线程二次取写锁；
   租约以 token 参数传入（david 建议），不靠命名约定；或提供线程内可重入的租约（文档化）。
-- 擦除**不得**在持有租约时调用任何 vault 操作（`erase_vault_credentials`、锁钩子）；锁钩子必须
-  在 vault 锁外触发（现状成立：`lock_with_transition` 在释放锁后触发，胁迫路径与
-  `erase_vault_credentials` 同样在锁外），实现时加回归断言防止回退。
+- 擦除**不得**在持有租约时调用任何 vault 操作（`erase_vault_credentials`、锁钩子）；钩子必须在
+  vault 槽锁外触发——现状除 `apply_and_persist` 的失败分支外成立（见 §5.1），P1 把该分支改为
+  返回信号、调用方在槽锁释放后触发；§8.1 增加"钩子执行时 vault 锁未被持有"的注入断言
+  （探针内 `try_lock` 成功）。
 - 壳的取锁顺序固定为 `erase_ops → maintenance_lease → cleanup_ops → 消息库`，禁止反向；缓存清理
   入口必须先取租约再取 `cleanup_ops`（现状是先取 `cleanup_ops`，需调整）。`lock_ops`/`erase_ops`
   今天互不排他，后台锁可与擦除并发；栅栏 + 擦除闩锁收口这一并发，文档明写。
-- 壳写入的删除入口必须跳过活动名：Android Kotlin `removeFiles` 现为全删，须接收/查询活动集；
-  擦除与锁屏路径显式忽略活动集（一律删除）。
+- 壳写入的删除与豁免：活动集在壳 Rust；只有 `cache_clear` 的 received 清理跳过活动名；锁屏、
+  登出、擦除、启动扫除一律全删（Kotlin `removeFiles` 路径不变，由 Rust 入口决定豁免集）。
 - `MainActivity.kt:46/107` 直接调用 `KeelMedia.cleanupStale`，绕过 Rust 锁与租约：P1 归一到一个
   Rust 入口；若保留直调，须以"core 尚未并发"为前提并写明。
 - 清扫分批（david 建议）：先读引用集（不持写锁），再按批取写锁删除，取锁前后校验代际，变了即中止。
@@ -393,11 +403,19 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 - 不新增错误码：代际不符按 `VaultLocked`/`INTERNAL` 映射到现有语义；如后续需要精确诊断，
   再在 P3 讨论。
 
-### 5.7 壳/内核边界
+### 5.7 壳/内核边界与 API 契约
 
-- 内核导出：栅栏句柄（或 `maintenance_lease`）、`cache_view_clear_locked`、服务的"已就绪"构建入口。
-- 壳负责：在 Unlocked 转换上调用构建；擦除与缓存清理取租约；壳自己的 `received/drafts` 删除；
-  Android 补活动登记；两个平台保持同一顺序。
+- **所有权**：壳按数据目录创建唯一 `StorageGate` 句柄并持有 `Arc`；构建服务时 clone 注入；
+  擦除在服务槽为空时也必须能取写锁（句柄不依赖服务存活）。内核不提供全局注册表（§10.1）。
+- **租约**：`maintenance_lease()` 返回不可克隆的写守卫；`cache_view_clear_locked(&Lease, ..)`
+  等以 token 参数接收；禁止同线程二次取写锁（壳保证不嵌套；检出时返回错误而非死锁）。
+- **构建**：壳调用内核的已就绪构建入口（内部持写锁、查闩锁、复核 Unlocked）；失败返回错误，
+  由壳按 §5.2 的重试策略处理。
+- **WorkManager/冷进程**：无 core 时不构建服务、不开库；只调用内核 `cache_view_clear`
+  （内部自带租约），失败仅记录、不重试。
+- **壳负责**：在 Unlocked 转换上调用构建；擦除与缓存清理取租约；`received/drafts` 删除；
+  活动登记放在壳 Rust（对齐 iOS）；两平台保持同一顺序。
+- **接线**：`erase_ops → maintenance_lease → cleanup_ops → 消息库` 单向，任何入口不得反向。
 - 内核不得依赖任何平台 SDK；栅栏与代际都在 `keel-session` 内实现，桌面版同样受益。
 
 ## 6. 对已验收路径的风险与兼容
@@ -435,7 +453,8 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
   `.part` 超过宽限被删。
 - 迁移：v5/v6/v7 夹具迁移结果不变；锁屏态 `session_status` 不打开库（用文件句柄/观测目录断言）。
 - 清理：内核清理跳过活动文件；壳 received 清理在两端的活动登记均生效；栅栏嵌套不死锁。
-- 锁钩子：注入探针断言钩子在 vault 锁外触发（不得持 vault 锁取栅栏）。
+- 锁钩子：注入探针断言钩子在 vault 锁外触发（探针内 `try_lock` 成功），覆盖 `apply_and_persist`
+  的两个失败分支与四处调用点。
 - 首启：commit/import 完成后服务已就绪，但网络闸保持关闭（引导期零网络）。
 - 构建 vs 擦除：构建在写锁外/内两种时序与擦除并发，断言擦除后无 DB 文件、`media-objects/`、
   `media-tmp/kernel` 被重建。
@@ -449,6 +468,9 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 - Android Unlocked 转换后，第一个 `conversation_list` 不再触发打开（用构建计数断言）。
 
 ### 8.3 真机验收（按设备分列，Android 真机优先，iOS 模拟器优先）
+
+> Android 可执行性：`run-as` 仅对 debug 包；窗口用例用 debug 双门注入；计时用 logcat；
+> 清扫宽限用例用 debug 覆写 `ORPHAN_GRACE_MS`，验收后还原。
 
 1. **擦除残留**：发起一次图片上传，用 debug 双门延迟注入把"加密完成、尚未落行"窗口放大，
    触发删号；完成后检查 App 数据目录不存在 `media-objects/` 与 `media-tmp/kernel` 下的任何文件。
@@ -513,7 +535,7 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 |---|---|---|
 | 1 | 首启 commit/import 不建服务（`core.rs:940`、`950`），首次构建落在 Home 的 async 路径（`core.rs:892`），"iOS 已是此形态"不准确；名单要补 commit/import，且只建服务不开闸 | **采纳（阻断项已修）**：§2.5、§5.2、§5.5 已改；commit/import 明确为"只构建、不开闸、不启 WS"，网络闸留给 Home |
 | 2 | G1 成立：view_clear 只清内容不删目录，迟到 `fs::write` 能成功；store 的 `create_dir_all` 会重建；FileProtection 不改变结论；screen_guard 无交互 | 采纳，§3.2 G1 已按此表述 |
-| 3 | 擦除若在写锁内调 `erase_vault_credentials` 会自锁；钩子由 vault 内触发会成环 | 采纳为不变量：§5.4 增加"擦除不得持租约调 vault 操作"与锁序；核对现状：`lock_with_transition`、胁迫路径、`erase_vault_credentials` 的钩子均在 vault 锁外触发，§8.1 加回归断言 |
+| 3 | 擦除若在写锁内调 `erase_vault_credentials` 会自锁；钩子由 vault 内触发会成环 | 采纳为不变量：§5.4 增加"擦除不得持租约调 vault 操作"与锁序。**复核修正（clark 第二轮）**：钩子并非全部在槽锁外——`apply_and_persist` 失败分支（`lib.rs:1261`、`1268`）在槽锁内触发，调用点为生物安装/改密码/启停胁迫四处；P1 改为返回信号、槽锁外触发（§5.1），§8.1 用 `try_lock` 探针覆盖 |
 | 4 | iOS `cleanup_ops` 与擦除 `erase_ops` 不互斥（G7）；建议擦除兼取 `cleanup_ops`，锁序 `erase_ops→cleanup_ops→lease→DB` | 采纳，§5.4 已写入锁序 |
 | 5 | 同意 P1/P2 分拆；P1 与阶段 2/4/5 同文件，需单写者排序先落 P1 | 接受，排期由主 PM 按单写者规则登记 |
 
@@ -552,3 +574,40 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 关于锁序方向：clark 第二轮建议 `cleanup_ops → lease`，bob 要求 `lease → cleanup_ops`；为保持
 全局单向，采用 **lease 在前**（缓存清理入口先取租约再取 `cleanup_ops`），clark 的建议不采纳并
 在此说明理由。
+
+### bob 第二轮（经主 PM 转达，2026-12-15）
+
+| # | 意见 | 处置 |
+|---|---|---|
+| 1 | Kotlin 删除入口绕过 Rust 锁；§7 补"所有 Kotlin 删除入口经 Rust 包装取 `cleanup_ops`（再取租约）"；启动/退出扫除写明例外或改走 JNI 包装；擦除兼取 `cleanup_ops` | 采纳：§5.4、§5.7、§7 已写明入口归一与锁序；`MainActivity` 直调列入 P1 |
+| 2 | §5.7 仍写"句柄或 lease"二选一，与 §10.1 冲突；需补 API 契约 | 已改：§5.7 重写为所有权/租约/构建/WorkManager/接线六条 |
+| 3 | G2 落点：活动集在壳 Rust；`adopt_downloaded` rename 前 mark、finally unmark；只有 `cache_clear` 豁免 | 采纳：§5.3④、§5.4 已写明 |
+| 4 | §5.2 闩锁键未定义；建议=vault 解锁代际，允许 `network_enable`/前台各重试一次，`messaging_for_remediation` 例外 | 采纳：§5.2 |
+| 5 | §8 Android 可执行性（run-as 仅 debug、双门注入、logcat 计时、宽限覆写） | 采纳：§8.3 注 |
+| 6 | 勘误 `media.rs:247` 应为 `:255` | 已改 |
+
+### 主 PM（2026-12-15，v2 确认）
+
+- 设计层面接受 v2，可送实现排期；开工时间由用户定。
+- P1/P2 分批判审；P1 内核交 iOS PM 组共享内核写者、Android 壳交 Android PM、iOS 壳交 iOS PM；
+  评审 david/clark/bob；验收含 §8.4 的 1/2/6。
+- P1 开工前提交文件级写入范围与拟派会话，登记并行批次后放行；设计定稿后不再自行动代码。
+
+## 12. P1 文件级写入范围（提案，待主 PM 登记）
+
+| 批次 | 拟派 | 文件 | 说明 |
+|---|---|---|---|
+| P1a 内核 | iOS PM 组共享内核写者 | `crates/keel-session/src/storage.rs`（新增）、`messaging/mod.rs`、`messaging/db.rs`、`messaging/media.rs`、`messaging/media_files.rs`、`cache.rs`、`lib.rs` | 栅栏/代际/租约、构建入口与闩锁、写者检查点、清扫分批、钩子信号化；API 先行 |
+| P1b-iOS 壳 | iOS PM 组 | `client/ios/src-tauri/src/core.rs`、`media/cache.rs`、`media/mod.rs`、`lib.rs`（启动维护取租约） | 构建注入、擦除/清理锁序、adopt 两阶段；不改 `commands.rs` |
+| P1b-Android 壳 | Android PM 组 | `client/android/src-tauri/src/core.rs`、`cache.rs`、`media/mod.rs`、`media/android.rs`、`gen/android/.../MainActivity.kt`、`KeelMedia.kt`、`KeelCache.kt` | 同上 + 删除入口归一 + 活动集跳过 |
+| 共享 UI / 契约 | 无 | — | P1 无契约与 UI 改动 |
+
+排序与并行：
+
+- **P1a 先落**：P1b 依赖新 API（`StorageGate`/`Lease`/`*_locked`/构建入口）；P1a 评审通过后再放 P1b。
+- P1b-iOS 与 P1b-Android 文件完全不重叠（同名 `core.rs`/`cache.rs` 位于不同目录），可并行。
+- 无人改动根清单（`Cargo.toml`、`package.json`/lock、`packages/ui` 清单）。
+- 测试通常与实现同文件（`#[cfg(test)] mod tests`），不另占写入范围。
+- 评审线：P1a→david；P1b-iOS→clark；P1b-Android→bob。
+- 潜在重叠面：`media.rs`/`mod.rs`/`core.rs`/`cache.rs` 在 P1 与后续阶段 2/4/5 补丁之间；
+  已实现阶段不再改动，若需追加按单写者规则重新登记。
