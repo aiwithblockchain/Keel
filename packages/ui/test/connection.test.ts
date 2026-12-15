@@ -995,6 +995,32 @@ test("a foreground snapshot cannot overwrite a live event in flight", async () =
   monitor.stop();
 });
 
+test("a snapshot cannot overwrite an event that lands inside the publish", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "stopped", closeCode: 4400 }),
+  });
+  monitor.start();
+  await flush();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  // The foreground publish runs its listeners synchronously, and one of them
+  // can deliver a live event. `gen`/`seen` are captured before that publish,
+  // so the snapshot read that follows must be discarded (bob N5).
+  let injected = false;
+  const unsubscribe = monitor.subscribe(() => {
+    if (!injected) {
+      injected = true;
+      ws({ state: "connected" });
+    }
+  });
+  await monitor.noteForeground();
+  unsubscribe();
+  assert.equal(injected, true, "the listener ran inside the publish");
+  assert.equal(monitor.getView().state, "connected");
+  assert.equal(monitor.getView().closeCode, undefined);
+  monitor.stop();
+});
+
 test("a foreground return reseeds read-only from the app root", () => {
   const app = readFileSync(
     new URL("../src/KeelApp.tsx", import.meta.url),
@@ -1317,10 +1343,30 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   }
   // Every event goes through the pure gesture machine.
   assert.match(app, /pullGestureEvent\(pullRef\.current/);
-  // Mouse/pen capture waits for a real drag and is wrapped.
+  // Option A capture: the press itself never captures (an ordinary click
+  // keeps its target); the root captures when the drag engages and when the
+  // pointer leaves it mid-gesture.
+  const downBlock = app.slice(
+    app.indexOf("onPointerDown={"),
+    app.indexOf("onPointerMove={"),
+  );
+  assert.ok(
+    !downBlock.includes("setPointerCapture"),
+    "the press itself never captures",
+  );
   assert.match(
     app,
     /if \(outcome\.capture\) \{[\s\S]*?try \{\s*event\.currentTarget\.setPointerCapture\(event\.pointerId\);\s*\} catch \{/,
+  );
+  assert.match(
+    app,
+    /onPointerOut=\{\(event\) => \{[\s\S]*?pullRef\.current\.pointerId !== event\.pointerId[\s\S]*?event\.currentTarget\.contains\(to\)[\s\S]*?setPointerCapture\(event\.pointerId\)/,
+  );
+  // A press the page never saw released (mouse up over the window chrome) is
+  // finished by the window listeners, as a cancel.
+  assert.match(
+    app,
+    /window\.addEventListener\("pointerup", abandon\);\s*window\.addEventListener\("pointercancel", abandon\);/,
   );
   // Touch is driven by the native listeners, so pointer handlers bow out.
   assert.match(app, /if \(event\.pointerType === "touch"\) \{\s*return;\s*\}/);
@@ -1358,7 +1404,7 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   );
   assert.match(
     captureBlock,
-    /shouldUnlockOnClick\(\s*pullRef\.current\.lastPointerUpAt,/,
+    /shouldActivateOnClick\(\s*pullRef\.current\.lastPointerUpAt,/,
   );
   assert.match(captureBlock, /event\.preventDefault\(\);/);
   assert.match(captureBlock, /event\.stopPropagation\(\);/);
@@ -1386,9 +1432,30 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   // Hooks must run on every render: `boot` starts as "loading" and the
   // component returns early, so a hook declared after those early returns
   // would change the hook count between renders and crash on cold start.
+  const pullTierAt = app.indexOf("const [pullTier");
+  const failedReturnAt = app.indexOf('if (boot === "failed")');
+  const loadingReturnAt = app.indexOf('if (boot === "loading")');
+  const lockModeAt = app.indexOf("const lockMode =");
+  assert.ok(pullTierAt > 0, "the pull-tier state anchor exists");
   assert.ok(
-    app.indexOf("const [pullTier") < app.indexOf('if (boot === "failed")'),
-    "pull state must be declared before the boot early returns",
+    failedReturnAt > 0 &&
+      loadingReturnAt > failedReturnAt &&
+      lockModeAt > loadingReturnAt,
+    "both boot early returns and the lockMode anchor exist, in order",
+  );
+  assert.ok(
+    pullTierAt < failedReturnAt && pullTierAt < loadingReturnAt,
+    "pull state is declared before both boot early returns",
+  );
+  // No hook call may sit between an early return and the component's main
+  // return: on the renders that return early it would not run, changing the
+  // hook order (bob N1) — a slice that stopped at lockMode would miss a hook
+  // declared between lockMode and the main return.
+  const mainReturnAt = app.indexOf("\n  return (", lockModeAt);
+  assert.ok(mainReturnAt > lockModeAt, "the main return follows lockMode");
+  assert.doesNotMatch(
+    app.slice(failedReturnAt, mainReturnAt),
+    /\buse[A-Z][A-Za-z0-9_]*\(/,
   );
   // The banner is one fixed red line: one icon slot plus copy, no drag, no
   // button and no rail. Past the pull threshold that slot becomes a spinning

@@ -1,17 +1,15 @@
 /**
  * Unlock-button activation.
  *
- * Measured on the iOS shell (build 43dff04f, 2026-12-13): after the button's
- * pointerdown was cancelled to keep the password field focused, the following
- * click never reached the button. Activation therefore fires from pointerup,
- * with click kept as the fallback for keyboard and VoiceOver activation. A
- * click that trails a pointerup activation is suppressed, and only a pointerup
- * released inside the button's live rect counts: the page may shift between
- * down and up.
+ * The trailing-click suppression itself lives in the neutral `clickGuard`
+ * module (the page-level pull shares it); the names below are kept as
+ * unlock-specific aliases for existing callers.
  */
 
-/** A click this soon after a pointerup activation is the same gesture. */
-export const UNLOCK_CLICK_SUPPRESS_MS = 600;
+export {
+  POINTER_UP_CLICK_SUPPRESS_MS as UNLOCK_CLICK_SUPPRESS_MS,
+  shouldActivateOnClick as shouldUnlockOnClick,
+} from "./clickGuard.ts";
 
 export interface UnlockGesture {
   pointerId: number;
@@ -47,15 +45,5 @@ export function shouldUnlockOnPointerUp(
     gesture !== null &&
     gesture.pointerId === pointerId &&
     isPointInRect(rect, x, y)
-  );
-}
-
-/** True when this click is the first activation (keyboard/VoiceOver) or a new gesture. */
-export function shouldUnlockOnClick(
-  lastPointerUpAt: number | null,
-  now: number,
-): boolean {
-  return (
-    lastPointerUpAt === null || now - lastPointerUpAt >= UNLOCK_CLICK_SUPPRESS_MS
   );
 }

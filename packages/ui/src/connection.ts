@@ -478,12 +478,15 @@ export function createConnectionMonitor(
     // 4 s. The startup seed passes grace:false — it still strips the gate and
     // arms the 4 s cold-start timer, but live events settle it immediately
     // (boot is not a return; a terminal stop must not wait the window out).
+    // The generation and event count are captured before the synchronous
+    // publish below: a listener may run inside it, and a live event that lands
+    // there must still disqualify the snapshot (N5).
+    const gen = generation;
+    const seen = wsEvents;
     settled = false;
     foregroundGrace = options?.grace !== false;
     armDebounce();
     publish(withoutSettled(view));
-    const gen = generation;
-    const seen = wsEvents;
     let payload: WsStatusPayload | undefined;
     try {
       payload = await read();

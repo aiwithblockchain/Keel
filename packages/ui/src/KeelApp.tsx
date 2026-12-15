@@ -35,7 +35,7 @@ import {
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
-import { shouldUnlockOnClick } from "./lockGesture.ts";
+import { shouldActivateOnClick } from "./clickGuard.ts";
 import {
   INITIAL_PULL_GESTURE,
   pullGestureEvent,
@@ -823,6 +823,34 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     // `connectionView` matters: canStartPull depends on the live banner state.
   }, [bannerVisible, boot, connectionView]);
 
+  // A mouse released outside the window may deliver no pointerup to the page
+  // at all; the gesture would stay down until the next press. This window
+  // listener finishes such a press as a cancel — same reset, no probe. A
+  // press the root already handled is a no-op here, because its handler runs
+  // first and clears the pointer id.
+  useEffect(() => {
+    const abandon = (event: PointerEvent) => {
+      if (event.pointerType === "touch") {
+        return;
+      }
+      if (pullRef.current.pointerId !== event.pointerId) {
+        return;
+      }
+      pullRef.current = pullGestureEvent(pullRef.current, {
+        type: "cancel",
+        pointerId: event.pointerId,
+      }).state;
+      pullScrollRef.current = null;
+      resetPullVisual();
+    };
+    window.addEventListener("pointerup", abandon);
+    window.addEventListener("pointercancel", abandon);
+    return () => {
+      window.removeEventListener("pointerup", abandon);
+      window.removeEventListener("pointercancel", abandon);
+    };
+  }, []);
+
   if (boot === "failed") {
     return (
       <div className="keel-app">
@@ -898,14 +926,15 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           }).state;
         }
         pullScrollRef.current = scrollableAncestor(event.target);
-        pullRef.current = pullGestureEvent(pullRef.current, {
+        const down = pullGestureEvent(pullRef.current, {
           type: "down",
           pointerId: event.pointerId,
           x: event.clientX,
           y: event.clientY,
           canPull: canStartPull(),
           now: Date.now(),
-        }).state;
+        });
+        pullRef.current = down.state;
       }}
       onPointerMove={(event) => {
         if (event.pointerType === "touch") {
@@ -921,6 +950,9 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         });
         pullRef.current = outcome.state;
         if (outcome.capture) {
+          // Engaged: the drag owns the pointer so it keeps tracking when the
+          // cursor leaves the page (Option A — the press itself never
+          // captures, so an ordinary click keeps its target).
           try {
             event.currentTarget.setPointerCapture(event.pointerId);
           } catch {
@@ -929,6 +961,27 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         }
         if (outcome.state.engaged) {
           syncPullVisual(outcome.state.rawPx);
+        }
+      }}
+      onPointerOut={(event) => {
+        // The pointer left the page mid-gesture (or left the window): capture
+        // it so the drag keeps reporting here instead of stalling outside
+        // (Option A). Child-to-child moves stay inside the root and are not a
+        // leave.
+        if (event.pointerType === "touch") {
+          return;
+        }
+        if (pullRef.current.pointerId !== event.pointerId) {
+          return;
+        }
+        const to = event.relatedTarget;
+        if (to instanceof Node && event.currentTarget.contains(to)) {
+          return;
+        }
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // A synthetic pointer that already ended cannot be captured.
         }
       }}
       onPointerUp={(event) => {
@@ -991,7 +1044,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         // ordinary taps are untouched.
         if (
           event.detail > 0 &&
-          !shouldUnlockOnClick(pullRef.current.lastPointerUpAt, Date.now())
+          !shouldActivateOnClick(pullRef.current.lastPointerUpAt, Date.now())
         ) {
           event.preventDefault();
           event.stopPropagation();

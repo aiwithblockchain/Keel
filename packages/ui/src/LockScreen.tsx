@@ -8,8 +8,8 @@ import {
 import type { CommandError, VaultLockReason, VaultStatus } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { shouldActivateOnClick } from "./clickGuard.ts";
 import {
-  shouldUnlockOnClick,
   shouldUnlockOnPointerUp,
   startUnlockGesture,
   type UnlockGesture,
@@ -219,7 +219,7 @@ export function LockScreen({
       return;
     }
     if (
-      !shouldUnlockOnClick(lastUnlockPointerUp.current, performance.now())
+      !shouldActivateOnClick(lastUnlockPointerUp.current, performance.now())
     ) {
       return;
     }
