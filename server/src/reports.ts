@@ -13,8 +13,8 @@
  * - 明文默认不附：仅 messageId 目标、`includePlaintext=true` 且必须带 `plaintext`
  *   （base64url，解码后 ≤16 KiB），写 R2 `reports/{reportId}/plaintext`。
  * - `csam` 直接进入 `escalated`；其余 `received`。
- * - 响应/日志不含 `reporter_address`（受限列）；重复请求按每次独立举报处理，
- *   不建立客户端可查询的关联。
+ * - 响应/日志不含举报人地址；存储只保留 `reporter_hash`（HMAC，0015 起明文列已删除）；
+ *   重复请求按每次独立举报处理，不建立客户端可查询的关联。
  */
 import { parseAddress } from "./address";
 import type { AccessContext } from "./auth";
@@ -347,18 +347,17 @@ export async function handleReport(
   }
 
   // R2 先写后插：D1 失败时 best-effort 删除刚写的证据，避免孤儿对象。
-  // 过渡期同时写旧明文列 reporter_address（NOT NULL）；回填核对后由 0015 删列并停写。
+  // 0015 起只写 reporter_hash，不再落明文地址。
   try {
     await env.DB.prepare(
       `INSERT INTO reports
-         (report_id, category, reporter_address, reporter_hash, reported_address,
+         (report_id, category, reporter_hash, reported_address,
           message_id, envelope_sha256, contains_plaintext, evidence_key, created_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         reportId,
         category,
-        auth.address,
         reporterHash,
         reportedAddress,
         messageId,

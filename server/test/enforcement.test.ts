@@ -44,9 +44,9 @@ function insertReport(
   hashSeed += 1;
   return env.DB.prepare(
     `INSERT INTO reports
-       (report_id, category, reporter_address, reporter_hash, reported_address,
+       (report_id, category, reporter_hash, reported_address,
         contains_plaintext, created_at, status)
-     VALUES (?, ?, 'kl1reporter', ?, ?, 0, ?, ?)`,
+     VALUES (?, ?, ?, ?, 0, ?, ?)`,
   ).bind(
     crypto.randomUUID(),
     category,

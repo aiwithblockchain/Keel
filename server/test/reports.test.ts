@@ -105,7 +105,6 @@ async function errorCode(response: Response): Promise<string> {
 interface ReportRow {
   report_id: string;
   category: string;
-  reporter_address: string;
   reporter_hash: string | null;
   reported_address: string;
   message_id: string | null;
@@ -121,6 +120,17 @@ async function reportRow(reportId: string): Promise<ReportRow | null> {
     .bind(reportId)
     .first<ReportRow>();
 }
+
+describe("reports schema after 0015", () => {
+  it("no longer has the plaintext reporter_address column", async () => {
+    const info = await env.DB.prepare("PRAGMA table_info(reports)").all<{
+      name: string;
+    }>();
+    const columns = info.results.map((row) => row.name);
+    expect(columns).not.toContain("reporter_address");
+    expect(columns).toContain("reporter_hash");
+  });
+});
 
 describe("POST /v1/report", () => {
   it("requires an access token", async () => {
@@ -194,7 +204,7 @@ describe("POST /v1/report", () => {
     const row = await reportRow(body.reportId);
     expect(row).toMatchObject({
       category: "harassment",
-      reporter_address: reporter.address,
+      reporter_hash: await hashedAddress(reporter.address),
       reported_address: peer.address, // 全大写输入规范化为小写
       message_id: null,
       envelope_sha256: null,
@@ -202,6 +212,7 @@ describe("POST /v1/report", () => {
       evidence_key: null,
       status: "received",
     });
+    expect(row).not.toHaveProperty("reporter_address");
   });
 
   it("copies the message envelope to R2 with its sha256", async () => {
@@ -646,15 +657,14 @@ describe("expired report cleanup", () => {
     const cutoff = now - REPORT_RETENTION_MS;
     const insert = env.DB.prepare(
       `INSERT INTO reports
-         (report_id, category, reporter_address, reporter_hash, reported_address,
+         (report_id, category, reporter_hash, reported_address,
           contains_plaintext, evidence_key, created_at, status)
-       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
     );
     await env.DB.batch([
       insert.bind(
         "old-spam",
         "spam",
-        "kl1oldspam",
         "kl1peer",
         1,
         "reports/old-spam",
@@ -664,7 +674,6 @@ describe("expired report cleanup", () => {
       insert.bind(
         "old-csam",
         "csam",
-        "kl1oldcsam",
         "kl1peer",
         0,
         "reports/old-csam",
@@ -674,7 +683,6 @@ describe("expired report cleanup", () => {
       insert.bind(
         "recent",
         "spam",
-        "kl1recent",
         "kl1peer",
         0,
         "reports/recent",

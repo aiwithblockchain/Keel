@@ -782,10 +782,10 @@ describe("runAccountDeletionJobs", () => {
     const reportId = crypto.randomUUID();
     await env.DB.prepare(
       `INSERT INTO reports
-         (report_id, category, reporter_address, reported_address, created_at, status)
-       VALUES (?, 'spam', ?, ?, ?, 'received')`,
+         (report_id, category, reporter_hash, reported_address, created_at, status)
+       VALUES (?, 'spam', 'hash-fixture', ?, ?, 'received')`,
     )
-      .bind(reportId, target.address, peer.address, now)
+      .bind(reportId, peer.address, now)
       .run();
     await env.DB.prepare(
       "INSERT INTO report_access_log (report_id, actor, action, at) VALUES (?, 'ops', 'view', ?)",

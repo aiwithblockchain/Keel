@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// 一次性回填：reports.reporter_hash = HMAC-SHA256(REPORT_HASH_SECRET, reporter_address)。
+// 历史一次性脚本（2026-12-15）：reports.reporter_hash = HMAC-SHA256(REPORT_HASH_SECRET, reporter_address)。
+// 仅用于 0013 加列后、0015 删列前的过渡窗口（keel-staging 已执行完毕，keel 无历史行）。
+// 0015（DROP COLUMN reporter_address）应用后再运行会因列不存在而报错，属预期；
+// 在此期间不要把它重新排进任何例行流程。
 //
 // 用法（在 server/ 目录，需与目标环境同一 secret、需外网）：
 //   REPORT_HASH_SECRET=<32B base64url> node scripts/backfill-report-hashes.mjs --db keel-staging
