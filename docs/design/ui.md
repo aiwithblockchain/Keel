@@ -576,7 +576,7 @@
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
 | 通用 | Appearance、Default disappearing messages | 2 | Appearance 只有 Dark，Light 置灰标 “Coming later”；Disappearing 默认 Off；语言跟随系统，不在此组 |
-| 安全 | 根页三行：锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 每行各自二级页，不再有「隐私与安全」混合页。Lock & password 页只有一组：生物识别开关（按设备能力显示，不支持时 “Not available on this device”）、Change password、Duress password；改密需当前密码 + 新密码 + 确认，新密码最少 8 位，不校验字符类型与大小写，且不得等于自毁密码；Duress 默认 Off，开启/关闭走确认弹层（说明只在弹层内）。Blocked accounts 为独立页（地址、Unblock、24 小时冷却）；System permissions 只读展示系统状态与去设置入口。Log out 只在账号页，需再次验证密码导出也只在账号页 |
+| 安全 | 根页三行：锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 每行各自二级页，不再有「隐私与安全」混合页。Lock & password 页只有一组：生物识别开关（按设备能力显示，不支持时 “Not available on this device”）、Change password、Duress password；改密需当前密码 + 新密码 + 确认，新密码最少 8 位，不校验字符类型与大小写，且不得等于自毁密码；Duress 默认 Off，开启/关闭走确认弹层（说明只在弹层内）。Blocked accounts 为独立页（缓存头像/剪影、缓存昵称或短地址、Unblock、24 小时冷却；只读缓存不联网拉取，见 §2.12）；System permissions 只读展示系统状态与去设置入口。Log out 只在账号页，需再次验证密码导出也只在账号页 |
 | 通知 | Push notifications、Notification preview、Sound | 3 | 未请求时显示 Not asked 行，点按直接弹系统框；被拒/受限时显示 System notifications off + Open Settings；两种情况都不显示 App 推送开关；允许后 Push 默认 On；Preview 锁定/推送态通用文案，解锁后本地摘要待实现；Sound 默认 On |
 | 会员 | Membership | 1 | 行内只显示 Manage · 到期日（非会员为 Upgrade / 价格），不重复等级字样；会员操作统一从本行进入会员页；Plus 徽标与到期日可用 Brass，整行不加暖色底；Free 用中性色；iOS：Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准 |
 | 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；说明 E2E 与举报需主动附明文 |
