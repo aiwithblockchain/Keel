@@ -1,6 +1,8 @@
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AppAccountTokenResponse,
+  AppStoreVerifyRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -26,6 +28,7 @@ import type {
   MessageRetryResponse,
   MessageSendRequest,
   MessageSendResponse,
+  MembershipStatus,
   MnemonicPreviewResponse,
   NetworkProbeResponse,
   PasswordRequest,
@@ -180,6 +183,18 @@ export interface VaultCoreClient extends CoreClient {
   termsStatus(): Promise<TermsStatus>;
   /** Records the bundled version; a version that differs is INVALID_INPUT. */
   termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
+
+  /**
+   * StoreKit membership entitlement. The server owns it: `membershipStatus`
+   * is the only read path, and a purchase is confirmed by submitting the App
+   * Store transaction id. Optional until a shell wires the commands; absent
+   * means "unknown", which never blocks media.
+   */
+  membershipStatus?(): Promise<MembershipStatus>;
+  membershipAppAccountToken?(): Promise<AppAccountTokenResponse>;
+  membershipSubmitAppstore?(
+    request: AppStoreVerifyRequest,
+  ): Promise<MembershipStatus>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;

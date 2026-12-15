@@ -19,6 +19,7 @@ import {
   messageBodyKind,
   newClientId,
   outgoingRequestExpired,
+  peerTitle,
   requestCardBody,
   shortAddress,
   sortConversations,
@@ -94,6 +95,17 @@ test("the address fallback uppercases then shortens long addresses", () => {
     shortAddress("kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u2c6f8j0l2n4q6s8u0w2y4a6c8e0"),
     "KL1QDEV0ALIC…6C8E0",
   );
+});
+
+test("the peer title prefers the nickname and falls back to the short address", () => {
+  const address =
+    "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u2c6f8j0l2n4q6s8u0w2y4a6c8e0";
+  // A nickname is shown trimmed; absent or blank nicknames fall back.
+  assert.equal(peerTitle("Alice", address), "Alice");
+  assert.equal(peerTitle("  Alice  ", address), "Alice");
+  assert.equal(peerTitle(undefined, address), shortAddress(address));
+  assert.equal(peerTitle("   ", address), shortAddress(address));
+  assert.equal(peerTitle(undefined, "short"), "SHORT");
 });
 
 test("conversation rows show a fixed label only when unread, never content", () => {

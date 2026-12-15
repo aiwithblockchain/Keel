@@ -6,12 +6,20 @@ import type { WsStatusPayload } from "@keel/contracts";
 
 import {
   CONNECTING_DEBOUNCE_MS,
+  PROBE_UI_TIMEOUT_MS,
+  PULL_MAX_PX,
+  PULL_START_PX,
+  PULL_TRIGGER_PX,
+  RETRY_BANNER_ATTEMPT_THRESHOLD,
+  SNAPSHOT_SEED_RETRY_MS,
   connectionBanner,
   createConnectionMonitor,
   createNetworkProbe,
+  pullBannerState,
+  pullRetryEnabled,
   reduceConnection,
-  remainingRetrySeconds,
   type ConnectionMonitorDeps,
+  type ConnectionView,
 } from "../src/connection.ts";
 
 const flush = (): Promise<void> =>
@@ -83,14 +91,340 @@ test("the banner waits for the debounce window before connecting", () => {
   const { clock, monitor } = setup();
   monitor.start();
   assert.equal(monitor.getView().state, "initial");
-  assert.equal(connectionBanner(monitor.getView()), null);
+  assert.equal(connectionBanner(monitor.getView()), false);
 
   clock.advance(CONNECTING_DEBOUNCE_MS - 1);
   assert.equal(monitor.getView().state, "initial");
 
   clock.advance(1);
   assert.equal(monitor.getView().state, "connecting");
-  assert.equal(connectionBanner(monitor.getView()), "retrying");
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("a seeded disconnected state stays quiet when the stream connects inside the window", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  await flush();
+  // The snapshot still carries the previous disconnected state, but a seed
+  // alone is not authoritative: the banner stays gated until a live event or
+  // 4 s.
+  assert.equal(monitor.getView().state, "disconnected");
+  assert.equal(monitor.getView().settled, undefined);
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  clock.advance(1000);
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().state, "connected");
+  assert.equal(connectionBanner(monitor.getView()), false, "no banner ever shows");
+  monitor.stop();
+});
+
+test("silence past the window settles the view and lets the banner speak", async () => {
+  const { clock, monitor } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  await flush();
+  assert.equal(monitor.getView().settled, undefined);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS - 1);
+  assert.equal(monitor.getView().settled, undefined);
+  clock.advance(1);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(
+    monitor.getView().state,
+    "disconnected",
+    "the seed stays until a live event",
+  );
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("a foreground reseed does not cancel the silence window", async () => {
+  const { clock, monitor } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  await flush();
+  // The app foregrounds immediately; the reseed is snapshot data, not a live
+  // event, so the 4 s window must still be running.
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().state, "disconnected");
+  assert.equal(monitor.getView().settled, undefined);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(
+    monitor.getView().settled,
+    true,
+    "silence still settles the view at 4 s",
+  );
+  monitor.stop();
+});
+
+test("settled is sticky until a foreground return reopens the window", async () => {
+  let snapshot: WsStatusPayload | undefined = { state: "connected" };
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => snapshot,
+  });
+  monitor.start();
+  await flush();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().state, "connected");
+
+  // A later offline event cannot unset the gate.
+  ws({ state: "stopped", closeCode: 4400 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().settled, true);
+
+  // A foreground return starts a new window: only live data or another 4 s of
+  // silence settles it again.
+  snapshot = { state: "stopped", closeCode: 4400 };
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().settled, undefined);
+  assert.equal(monitor.getView().closeCode, 4400);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+
+  monitor.stop();
+  assert.equal(monitor.getView().settled, undefined);
+});
+
+test("a normal close is a recoverable offline, not a terminal stop", () => {
+  const { monitor, ws } = setup();
+  monitor.start();
+  ws({ state: "stopped", closeCode: 1000 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, undefined);
+  assert.equal(pullRetryEnabled(monitor.getView()), true);
+
+  // A real terminal code keeps its terminal meaning.
+  ws({ state: "stopped", closeCode: 4403 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, 4403);
+  assert.equal(pullRetryEnabled(monitor.getView()), false);
+  monitor.stop();
+});
+
+test("a foreground return hides a terminal banner and reopens the window", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "stopped", closeCode: 4403 }),
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4403 });
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().closeCode, 4403);
+
+  const pending = monitor.noteForeground();
+  // Same frame: the settled flag is gone before the read resolves.
+  assert.equal(monitor.getView().settled, undefined);
+  await pending;
+  // The snapshot may keep the terminal state; the window gates the banner.
+  assert.equal(monitor.getView().closeCode, 4403);
+  assert.equal(monitor.getView().settled, undefined);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  monitor.stop();
+});
+
+test("a live connected event inside the grace window applies but does not settle it", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "stopped", closeCode: 4403 }),
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4403 });
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().settled, undefined);
+
+  // Foreground grace (增量 2): the event updates the view — connected shows no
+  // banner — but it neither settles the gate nor cancels the 4 s timer.
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().state, "connected");
+  assert.equal(monitor.getView().settled, undefined);
+  assert.equal(connectionBanner(monitor.getView()), false);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true, "the grace timer still settles");
+  assert.equal(connectionBanner(monitor.getView()), false);
+  monitor.stop();
+});
+
+test("a grace window holds back a disconnected event until it closes", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().state, "connecting");
+
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().settled, undefined, "the window reopens at once");
+
+  // The kernel reports the attempt it accumulated in the background; the
+  // banner would be due (attempt >= threshold) but the gate keeps it hidden.
+  ws({ state: "disconnected", attempt: 5 });
+  assert.equal(monitor.getView().state, "disconnected");
+  assert.equal(monitor.getView().settled, undefined, "live events do not settle");
+  assert.equal(connectionBanner(monitor.getView()), true, "only the gate hides it");
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true, "silence settles at 4 s");
+  assert.equal(connectionBanner(monitor.getView()), true, "the banner speaks now");
+  monitor.stop();
+});
+
+test("repeated foreground returns reset the grace timer", async () => {
+  const { clock, monitor } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+
+  await monitor.noteForeground();
+  clock.advance(3000);
+  assert.equal(monitor.getView().settled, undefined);
+  // The second return (the other of the two channels) restarts the 4 s.
+  await monitor.noteForeground();
+  clock.advance(3000);
+  assert.equal(monitor.getView().settled, undefined, "the first timer was replaced");
+  clock.advance(1000);
+  assert.equal(monitor.getView().settled, true);
+  monitor.stop();
+});
+
+test("a live event inside the grace window does not cancel its timer", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+
+  await monitor.noteForeground();
+  clock.advance(1000);
+  ws({ state: "disconnected", attempt: 1 });
+  assert.equal(monitor.getView().settled, undefined);
+  // Unlike the cold-start window, the live event leaves the timer running.
+  clock.advance(3000);
+  assert.equal(monitor.getView().settled, true);
+  monitor.stop();
+});
+
+test("stop cancels an open grace window", async () => {
+  const { clock, monitor } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().settled, undefined);
+  monitor.stop();
+  assert.equal(monitor.getView().state, "initial");
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().state, "initial", "the grace timer is gone");
+  assert.equal(monitor.getView().settled, undefined);
+});
+
+test("the startup seed settles a live event immediately", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "disconnected" }),
+  });
+  monitor.start();
+  // The startup seed opts out of the grace window (spec 更正 bob): it still
+  // strips the gate and arms the 4 s cold-start timer…
+  await monitor.noteForeground({ grace: false });
+  assert.equal(monitor.getView().settled, undefined);
+
+  // …but a terminal live event settles at once: boot is not a return.
+  ws({ state: "stopped", closeCode: 4403 });
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().closeCode, 4403);
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(connectionBanner(monitor.getView()), true, "stays terminal");
+  monitor.stop();
+});
+
+test("a stopped(1000) snapshot becomes a pullable offline after the window", async () => {
+  const { clock, monitor } = setup({
+    readSnapshot: async () => ({ state: "stopped", closeCode: 1000 }),
+  });
+  monitor.start();
+  await flush();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, undefined);
+  assert.equal(monitor.getView().settled, undefined);
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(pullRetryEnabled(monitor.getView()), true);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("two foreground returns reset one window without a flash", async () => {
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => ({ state: "stopped", closeCode: 4403 }),
+  });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 4403 });
+  assert.equal(monitor.getView().settled, true);
+  const seen: (boolean | undefined)[] = [];
+  monitor.subscribe(() => {
+    seen.push(monitor.getView().settled);
+  });
+
+  const first = monitor.noteForeground();
+  const second = monitor.noteForeground();
+  await first;
+  await second;
+  assert.equal(monitor.getView().settled, undefined);
+  assert.ok(
+    seen.every((settled) => settled !== true),
+    "the window never re-settles mid-flight",
+  );
+
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  monitor.stop();
+});
+
+test("stop resets the settled gate for the next start", () => {
+  const { clock, monitor } = setup();
+  monitor.start();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+
+  monitor.stop();
+  assert.equal(monitor.getView().settled, undefined);
+  monitor.start();
+  assert.equal(monitor.getView().settled, undefined, "a restart starts unsettled");
+  monitor.stop();
+});
+
+test("a live connected event settles without ever showing the banner", () => {
+  const { monitor, ws } = setup();
+  const seen: boolean[] = [];
+  monitor.subscribe(() => {
+    seen.push(connectionBanner(monitor.getView()));
+  });
+  monitor.start();
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().state, "connected");
+  assert.ok(seen.every((visible) => visible === false));
   monitor.stop();
 });
 
@@ -99,14 +433,14 @@ test("a ws connected event clears the banner and resumes the outbox", () => {
   monitor.start();
   ws({ state: "connected" });
   assert.equal(monitor.getView().state, "connected");
-  assert.equal(connectionBanner(monitor.getView()), null);
+  assert.equal(connectionBanner(monitor.getView()), false);
   assert.equal(connected(), 1);
   ws({ state: "connected" });
   assert.equal(connected(), 1, "repeated connected events resume once");
   monitor.stop();
 });
 
-test("disconnected carries the kernel countdown into the view", () => {
+test("disconnected carries the kernel retry delay into the view", () => {
   const view = reduceConnection(
     { state: "connecting" },
     { type: "ws", payload: { state: "disconnected", attempt: 3, retryInMs: 8000 } },
@@ -116,18 +450,16 @@ test("disconnected carries the kernel countdown into the view", () => {
     attempt: 3,
     retryInMs: 8000,
   });
-  assert.equal(connectionBanner(view), "retrying");
-  assert.equal(remainingRetrySeconds(view, 1_000, 1_000), 8);
-  assert.equal(remainingRetrySeconds(view, 10_000, 1_000), 0);
+  assert.equal(connectionBanner(view), true);
 });
 
-test("stopped renders the blocked banner", () => {
+test("stopped shows the terminal banner", () => {
   const { monitor, ws } = setup();
   monitor.start();
   ws({ state: "stopped", closeCode: 4401 });
   assert.equal(monitor.getView().state, "offline");
   assert.equal(monitor.getView().closeCode, 4401);
-  assert.equal(connectionBanner(monitor.getView()), "blocked");
+  assert.equal(connectionBanner(monitor.getView()), true);
   monitor.stop();
 });
 
@@ -138,6 +470,154 @@ test("the snapshot seeds a cold start while no event arrived", async () => {
   monitor.start();
   await flush();
   assert.equal(monitor.getView().state, "disconnected");
+  monitor.stop();
+});
+
+test("a late snapshot still seeds after the debounce moved the view", async () => {
+  let resolveRead: (payload: WsStatusPayload | undefined) => void = () => {};
+  const { clock, monitor } = setup({
+    readSnapshot: () =>
+      new Promise<WsStatusPayload | undefined>((resolve) => {
+        resolveRead = resolve;
+      }),
+  });
+  monitor.start();
+  // The cold-start debounce wins the race and shows "connecting".
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().state, "connecting");
+  // The seed is no longer restricted to an untouched view: a terminal stop
+  // that arrives late must still replace the placeholder.
+  resolveRead({ state: "disconnected", attempt: 3, retryInMs: 5000 });
+  await flush();
+  assert.equal(monitor.getView().state, "disconnected");
+  assert.equal(monitor.getView().attempt, 3);
+  monitor.stop();
+});
+
+test("a snapshot read that throws retries exactly once", async () => {
+  let reads = 0;
+  const { clock, monitor } = setup({
+    readSnapshot: async () => {
+      reads += 1;
+      if (reads === 1) {
+        throw new Error("ipc not ready");
+      }
+      return { state: "disconnected", attempt: 3, retryInMs: 5000 };
+    },
+  });
+  monitor.start();
+  await flush();
+  assert.equal(reads, 1);
+  assert.equal(monitor.getView().state, "initial");
+
+  clock.advance(SNAPSHOT_SEED_RETRY_MS);
+  await flush();
+  assert.equal(reads, 2);
+  assert.equal(monitor.getView().state, "disconnected");
+
+  // One retry only: nothing reads again, even long after.
+  clock.advance(60_000);
+  await flush();
+  assert.equal(reads, 2);
+  monitor.stop();
+});
+
+test("a live event that lands during the seed read wins", async () => {
+  let resolveRead: (payload: WsStatusPayload | undefined) => void = () => {};
+  const { monitor, ws } = setup({
+    readSnapshot: () =>
+      new Promise<WsStatusPayload | undefined>((resolve) => {
+        resolveRead = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "connected" });
+  resolveRead({ state: "stopped", closeCode: 4400 });
+  await flush();
+  assert.equal(monitor.getView().state, "connected");
+  monitor.stop();
+});
+
+test("a stop during the seed retry reads and publishes nothing", async () => {
+  let reads = 0;
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => {
+      reads += 1;
+      throw new Error("ipc not ready");
+    },
+  });
+  monitor.start();
+  await flush();
+  assert.equal(reads, 1);
+
+  // Give the monitor a non-initial view so stop()'s reset is observable.
+  ws({ state: "connected" });
+  const states: string[] = [];
+  const off = monitor.subscribe(() => {
+    states.push(monitor.getView().state);
+  });
+  monitor.stop();
+  assert.deepEqual(states, ["initial"]);
+
+  clock.advance(SNAPSHOT_SEED_RETRY_MS);
+  await flush();
+  assert.equal(reads, 1, "the canceled retry never reads again");
+  assert.deepEqual(states, ["initial"]);
+  off();
+});
+
+test("a retry after a live event never applies the snapshot", async () => {
+  let reads = 0;
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => {
+      reads += 1;
+      if (reads === 1) {
+        throw new Error("ipc not ready");
+      }
+      return { state: "stopped", closeCode: 4400 };
+    },
+  });
+  monitor.start();
+  await flush();
+  assert.equal(reads, 1);
+
+  // A live event lands before the retry fires; the retry reuses the event
+  // count from the first attempt, so its snapshot stays powerless.
+  ws({ state: "disconnected", attempt: 1, retryInMs: 5000 });
+  clock.advance(SNAPSHOT_SEED_RETRY_MS);
+  await flush();
+  assert.equal(reads, 2);
+  assert.equal(monitor.getView().state, "disconnected");
+  assert.equal(monitor.getView().closeCode, undefined);
+  monitor.stop();
+});
+
+test("a seed from an old generation never lands on a restarted monitor", async () => {
+  let resolveRead: (payload: WsStatusPayload | undefined) => void = () => {};
+  const { monitor } = setup({
+    readSnapshot: () =>
+      new Promise<WsStatusPayload | undefined>((resolve) => {
+        resolveRead = resolve;
+      }),
+  });
+  monitor.start();
+  const firstRead = resolveRead;
+  monitor.stop();
+  // A new generation issues its own seed read.
+  monitor.start();
+  const secondRead = resolveRead;
+
+  firstRead({ state: "stopped", closeCode: 4400 });
+  await flush();
+  assert.equal(
+    monitor.getView().state,
+    "initial",
+    "the old generation's answer must not reach the new view",
+  );
+
+  secondRead({ state: "connected" });
+  await flush();
+  assert.equal(monitor.getView().state, "connected");
   monitor.stop();
 });
 
@@ -160,11 +640,11 @@ test("a terminal stop never probes on its own", async () => {
     assert.equal(probeCalls, 0, "the UI never probes without a user action");
   }
   assert.equal(monitor.getView().state, "offline");
-  assert.equal(connectionBanner(monitor.getView()), "blocked");
+  assert.equal(connectionBanner(monitor.getView()), true);
   monitor.stop();
 });
 
-test("a banner tap probes exactly once and a failure keeps it blocked", async () => {
+test("a page pull probes exactly once and a failure keeps the banner", async () => {
   let probeCalls = 0;
   const { clock, monitor, ws } = setup({
     probe: async () => {
@@ -178,9 +658,9 @@ test("a banner tap probes exactly once and a failure keeps it blocked", async ()
   await monitor.probeNow();
   assert.equal(probeCalls, 1);
   assert.equal(monitor.getView().state, "offline");
-  assert.equal(connectionBanner(monitor.getView()), "blocked");
+  assert.equal(connectionBanner(monitor.getView()), true);
 
-  // The failed user probe does not arm anything behind the tap.
+  // The failed user probe does not arm anything behind the pull.
   clock.advance(60000);
   await flush();
   assert.equal(probeCalls, 1);
@@ -320,6 +800,44 @@ test("failures still report offline while the stream is down", () => {
   );
 });
 
+test("a failed probe keeps a terminal stop terminal", () => {
+  const stopped: ConnectionView = { state: "offline", closeCode: 4409 };
+  const probeFailed = reduceConnection(stopped, { type: "probe-failed" });
+  assert.equal(probeFailed.closeCode, 4409);
+  assert.equal(pullRetryEnabled(probeFailed), false);
+  const networkFailed = reduceConnection(stopped, { type: "network-failure" });
+  assert.equal(networkFailed.closeCode, 4409);
+  assert.equal(pullRetryEnabled(networkFailed), false);
+  // A plain outage has no code to carry.
+  assert.equal(
+    reduceConnection({ state: "connecting" }, { type: "probe-failed" })
+      .closeCode,
+    undefined,
+  );
+});
+
+test("a reachable probe keeps a terminal stop terminal", () => {
+  const stopped: ConnectionView = { state: "offline", closeCode: 4409 };
+  const probeOk = reduceConnection(stopped, { type: "probe-ok" });
+  assert.equal(probeOk.state, "offline");
+  assert.equal(probeOk.closeCode, 4409);
+  assert.equal(pullRetryEnabled(probeOk), false);
+  // Without a close code a reachable probe still moves to connecting.
+  assert.deepEqual(
+    reduceConnection({ state: "offline" }, { type: "probe-ok" }),
+    { state: "connecting" },
+  );
+  assert.deepEqual(
+    reduceConnection({ state: "disconnected", attempt: 3 }, { type: "probe-ok" }),
+    { state: "connecting" },
+  );
+  // A connected stream stays connected.
+  assert.deepEqual(
+    reduceConnection({ state: "connected" }, { type: "probe-ok" }),
+    { state: "connected" },
+  );
+});
+
 test("an account switch stops the old stream and starts clean", async () => {
   let resolveProbe: (value: boolean | null) => void = () => {};
   const { monitor, ws } = setup({
@@ -354,8 +872,11 @@ test("the connection banner never shares the screen with another network prompt"
     new URL("../src/KeelApp.tsx", import.meta.url),
     "utf8",
   );
-  const banner = source.slice(source.indexOf("connectionBanner(connectionView)"));
-  const condition = banner.slice(0, banner.indexOf("return null;"));
+  const start = source.indexOf("const bannerVisible =");
+  const condition = source.slice(
+    start,
+    source.indexOf("const [pullTier", start),
+  );
   assert.match(
     condition,
     /networkPermissionView\.dialogOpen/,
@@ -368,15 +889,31 @@ test("the connection banner never shares the screen with another network prompt"
   );
   assert.match(
     condition,
-    /!sessionView\.loggedIn/,
+    /sessionView\.loggedIn/,
     "a logged-out shell has no relay link to report on",
   );
+  // A seeded offline snapshot alone must not flash the banner: the gate waits
+  // for the first live event or the 4 s silence window.
+  assert.match(condition, /connectionView\.settled === true/);
   // The banner state comes from the shared session view, not a new IPC call.
   assert.match(source, /useSessionView\(\)/);
-  // The one UI-side probe trigger is the banner tap.
+  // UI-side probes stay on the page: both pull finishes probe off the
+  // gesture outcome.
   assert.match(
     source,
-    /onClick=\{\(\) => void connectionMonitor\.probeNow\(\)\}/,
+    /if \(outcome\.probe\) \{\s*void connectionMonitor\.probeNow\(\);/,
+  );
+  // The banner carries no button of its own; the page pull is the only path.
+  assert.ok(
+    !source.includes("connection-banner-action"),
+    "the banner has no retry button",
+  );
+  assert.ok(!source.includes("aria-disabled"), "no banner button to disable");
+  // Two probe sites: the touch finish and the pointer up.
+  assert.equal(
+    (source.match(/connectionMonitor\.probeNow\(\)/g) ?? []).length,
+    2,
+    "the touch finish and the pointer up probe",
   );
 });
 
@@ -426,7 +963,7 @@ test("returning to the foreground reseeds from the snapshot without probing", as
   await monitor.noteForeground();
   assert.equal(monitor.getView().state, "offline");
   assert.equal(monitor.getView().closeCode, 4400);
-  assert.equal(connectionBanner(monitor.getView()), "blocked");
+  assert.equal(connectionBanner(monitor.getView()), true);
 
   clock.advance(60000);
   await flush();
@@ -468,9 +1005,507 @@ test("a foreground return reseeds read-only from the app root", () => {
     /setPageVisible\(visible\);\s*if \(visible\) \{[\s\S]{0,200}noteForeground\(\)/,
   );
   assert.match(app, /state === "active"[\s\S]{0,400}noteForeground\(\)/);
+  // The startup seed opts out of the grace window: boot is not a foreground
+  // return, so a live event (a terminal stop included) settles at once.
+  assert.match(
+    app,
+    /void connectionMonitor\.noteForeground\(\{ grace: false \}\);/,
+  );
   const effect = app.slice(
     app.indexOf("const onVisibility"),
     app.indexOf("}, [platform, reconcile, networkPermission, connectionMonitor]"),
   );
   assert.ok(!effect.includes("probeNow"), "the foreground path never probes");
+});
+
+test("the banner waits for repeated kernel retries", () => {
+  assert.equal(RETRY_BANNER_ATTEMPT_THRESHOLD, 3);
+  // A missing attempt still means the stream is down: prompt rather than
+  // stay silent.
+  assert.equal(connectionBanner({ state: "disconnected" }), true);
+  // A first drop is usually a kernel retry that succeeds; no banner yet.
+  assert.equal(connectionBanner({ state: "disconnected", attempt: 0 }), false);
+  assert.equal(connectionBanner({ state: "disconnected", attempt: 2 }), false);
+  assert.equal(connectionBanner({ state: "disconnected", attempt: 3 }), true);
+  assert.equal(connectionBanner({ state: "disconnected", attempt: 9 }), true);
+  assert.equal(connectionBanner({ state: "connecting" }), true);
+  assert.equal(connectionBanner({ state: "offline" }), true);
+  assert.equal(connectionBanner({ state: "initial" }), false);
+  assert.equal(connectionBanner({ state: "connected" }), false);
+});
+
+test("a probe marks the banner as probing and joins one request", async () => {
+  let probeCalls = 0;
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor, ws } = setup({
+    probe: () => {
+      probeCalls += 1;
+      return new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      });
+    },
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+  let publishes = 0;
+  const off = monitor.subscribe(() => {
+    publishes += 1;
+  });
+
+  const first = monitor.probeNow();
+  assert.equal(publishes, 1, "going probing publishes");
+  assert.equal(monitor.getView().probing, true);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  // A second pull joins the same flight; there is one probe, not two.
+  const second = monitor.probeNow();
+  assert.equal(probeCalls, 1);
+  assert.equal(publishes, 1, "the joined pull publishes nothing");
+
+  resolveProbe(true);
+  await first;
+  await second;
+  assert.equal(probeCalls, 1);
+  assert.equal(monitor.getView().probing, undefined, "settling drops the flag");
+  assert.equal(connectionBanner(monitor.getView()), true);
+  assert.equal(publishes, 3, "probing, the settle and the flag clear publish");
+  off();
+  monitor.stop();
+});
+
+test("a reachable probe moves a live-down view to connecting and resumes the outbox", async () => {
+  let probeOnline = 0;
+  const { monitor, ws } = setup({
+    probe: async () => true,
+    onProbeOnline: () => {
+      probeOnline += 1;
+    },
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+
+  await monitor.probeNow();
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(probeOnline, 1, "the outbox resumes on a reachable probe");
+  assert.equal(monitor.getView().probing, undefined);
+  monitor.stop();
+});
+
+test("a null probe conclusion still clears the ring", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor, ws } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+  const flight = monitor.probeNow();
+  assert.equal(monitor.getView().probing, true);
+
+  resolveProbe(null);
+  await flight;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().state, "disconnected", "null keeps the view");
+  monitor.stop();
+});
+
+test("stop clears an in-flight probe", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  const flight = monitor.probeNow();
+  assert.equal(monitor.getView().probing, true);
+
+  monitor.stop();
+  assert.equal(monitor.getView().probing, undefined);
+
+  // A late answer from the old generation is a no-op on the fresh view.
+  resolveProbe(true);
+  await flight;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().state, "initial");
+});
+
+test("a live ws transition keeps the ring while the probe is in flight", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor, ws } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+  const flight = monitor.probeNow();
+
+  ws({ state: "disconnected", attempt: 4, retryInMs: 3000 });
+  assert.equal(monitor.getView().probing, true, "apply keeps the flag");
+  assert.equal(monitor.getView().attempt, 4);
+
+  resolveProbe(false);
+  await flight;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().state, "offline");
+  monitor.stop();
+});
+
+test("a terminal stop while a probe is in flight stays terminal", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { monitor, ws } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+  const flight = monitor.probeNow();
+  assert.equal(monitor.getView().probing, true);
+
+  // The terminal stop outranks the probe feedback: the view carries both the
+  // close code and the still-in-flight flag, and the UI renders it with the
+  // warning icon and `offlineTerminal` copy (the ring is suppressed).
+  ws({ state: "stopped", closeCode: 4401 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, 4401);
+  assert.equal(monitor.getView().probing, true, "apply keeps the flag");
+  assert.equal(pullRetryEnabled(monitor.getView()), false, "the pull stays off");
+
+  // Settling does not revive the ring, and even a late success cannot
+  // downgrade the terminal stop (the reducer mirrors probe-failed here).
+  resolveProbe(true);
+  await flight;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().closeCode, 4401);
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("the UI drops the ring after the probe safety timeout", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  const { clock, monitor, ws } = setup({
+    probe: () =>
+      new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      }),
+  });
+  monitor.start();
+  ws({ state: "disconnected", attempt: 3 });
+  const flight = monitor.probeNow();
+  assert.equal(monitor.getView().probing, true);
+
+  clock.advance(PROBE_UI_TIMEOUT_MS - 1);
+  assert.equal(monitor.getView().probing, true);
+  clock.advance(1);
+  assert.equal(
+    monitor.getView().probing,
+    undefined,
+    "the ring cannot freeze forever",
+  );
+  assert.equal(monitor.getView().state, "disconnected");
+
+  // A result that lands after the timeout must not revive the ring.
+  resolveProbe(true);
+  await flight;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().state, "connecting");
+  monitor.stop();
+});
+
+test("a probe that lands after stop leaves the new generation untouched", async () => {
+  let resolveProbe: (value: boolean | null) => void = () => {};
+  let probeCalls = 0;
+  const { monitor } = setup({
+    probe: () => {
+      probeCalls += 1;
+      return new Promise<boolean | null>((resolve) => {
+        resolveProbe = resolve;
+      });
+    },
+  });
+  monitor.start();
+  const stale = monitor.probeNow();
+  assert.equal(monitor.getView().probing, true);
+  monitor.stop();
+
+  // A fresh generation starts clean; the old promise settling later must not
+  // touch it, and the new generation's own probe applies normally.
+  monitor.start();
+  resolveProbe(true);
+  await stale;
+  assert.equal(monitor.getView().state, "initial");
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(connectionBanner(monitor.getView()), false);
+
+  const fresh = monitor.probeNow();
+  assert.equal(probeCalls, 2);
+  assert.equal(monitor.getView().probing, true);
+  resolveProbe(true);
+  await fresh;
+  assert.equal(monitor.getView().probing, undefined);
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("the page pull retries only recoverable states", () => {
+  // A plain network outage (no closeCode) is what users pull for.
+  assert.equal(pullRetryEnabled({ state: "offline" }), true);
+  // A terminal kernel stop also maps to offline but carries a closeCode; the
+  // kernel's own reconnect owns that case.
+  assert.equal(pullRetryEnabled({ state: "offline", closeCode: 4409 }), false);
+  assert.equal(pullRetryEnabled({ state: "offline", closeCode: 4401 }), false);
+  // Retrying states qualify; a quiet first drop and healthy states do not.
+  assert.equal(pullRetryEnabled({ state: "connecting" }), true);
+  assert.equal(pullRetryEnabled({ state: "disconnected" }), true);
+  assert.equal(pullRetryEnabled({ state: "disconnected", attempt: 3 }), true);
+  assert.equal(pullRetryEnabled({ state: "disconnected", attempt: 1 }), false);
+  assert.equal(pullRetryEnabled({ state: "connected" }), false);
+  assert.equal(pullRetryEnabled({ state: "initial" }), false);
+});
+
+test("pull travel maps to a damped, armed banner state", () => {
+  assert.equal(PULL_START_PX, 8);
+  assert.equal(PULL_TRIGGER_PX, 56);
+  assert.equal(PULL_MAX_PX, 48);
+  // The offset starts at zero once the start threshold is crossed, and the
+  // cap lands exactly on the trigger (56 - 8 = 48).
+  const cases = [
+    [0, false, 0, false],
+    [8, false, 0, false],
+    [9, true, 1, false],
+    [48, true, 40, false],
+    [55, true, 47, false],
+    [56, true, 48, true],
+    [100, true, 48, true],
+  ] as const;
+  for (const [raw, active, offset, armed] of cases) {
+    assert.deepEqual(pullBannerState(raw), { active, offset, armed });
+  }
+  // Upward travel never moves or arms the banner.
+  assert.deepEqual(pullBannerState(-10), {
+    active: false,
+    offset: 0,
+    armed: false,
+  });
+});
+
+test("the page wires a pull without stealing taps or scrolling", () => {
+  const app = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  const styles = readFileSync(
+    new URL("../src/styles.css", import.meta.url),
+    "utf8",
+  );
+  for (const handler of [
+    "onPointerDown",
+    "onPointerMove",
+    "onPointerUp",
+    "onPointerCancel",
+    "onLostPointerCapture",
+  ]) {
+    assert.ok(app.includes(handler), `missing ${handler}`);
+  }
+  // Every event goes through the pure gesture machine.
+  assert.match(app, /pullGestureEvent\(pullRef\.current/);
+  // Mouse/pen capture waits for a real drag and is wrapped.
+  assert.match(
+    app,
+    /if \(outcome\.capture\) \{[\s\S]*?try \{\s*event\.currentTarget\.setPointerCapture\(event\.pointerId\);\s*\} catch \{/,
+  );
+  // Touch is driven by the native listeners, so pointer handlers bow out.
+  assert.match(app, /if \(event\.pointerType === "touch"\) \{\s*return;\s*\}/);
+  // Engage is the only moment the browser is denied the gesture.
+  assert.match(
+    app,
+    /if \(outcome\.state\.engaged\) \{[\s\S]*?event\.preventDefault\(\);\s*syncPullVisual\(outcome\.state\.rawPx\);/,
+  );
+  assert.match(
+    app,
+    /addEventListener\("touchmove", onTouchMove, \{ passive: false \}\)/,
+  );
+  // The pullable condition is judged once at pointerdown, from the target's
+  // scroll ancestor and the live banner state; engage re-reads the list top
+  // and requires a cancelable move.
+  assert.match(app, /function scrollableAncestor\(/);
+  assert.match(app, /pullRetryEnabled\(connectionView\)/);
+  assert.match(app, /canPull: single && canStartPull\(\)/);
+  assert.match(app, /canPull: canStartPull\(\)/);
+  assert.match(app, /atTop: atTopOf\(pullScrollRef\.current\)/);
+  assert.match(app, /cancelable: event\.cancelable/);
+  // Cancel and lost capture reset without probing (M3).
+  assert.match(app, /type: "cancel"/);
+  assert.match(app, /type: "lost"/);
+  // Only a loss that targeted the page root cancels; a child's
+  // lostpointercapture (its capture moving to the root) bubbles up with a
+  // different target and must not reset the pull.
+  assert.match(app, /self: event\.target === event\.currentTarget,/);
+  // The click trailing an engaged pointerup is swallowed at the root; keyboard
+  // activation (detail 0) and ordinary taps are untouched.
+  const captureStart = app.indexOf("onClickCapture={");
+  const captureBlock = app.slice(
+    captureStart,
+    app.indexOf("\n      }}", captureStart),
+  );
+  assert.match(
+    captureBlock,
+    /shouldUnlockOnClick\(\s*pullRef\.current\.lastPointerUpAt,/,
+  );
+  assert.match(captureBlock, /event\.preventDefault\(\);/);
+  assert.match(captureBlock, /event\.stopPropagation\(\);/);
+  assert.match(app, /event\.detail > 0 &&/);
+  // probeNow stays on the gesture completion only.
+  assert.equal(
+    (app.match(/connectionMonitor\.probeNow\(\)/g) ?? []).length,
+    2,
+    "the touch finish and the pointer up are the only probes",
+  );
+  // React carries only the tier; the drag writes the transform itself (S3).
+  assert.match(app, /pageBodyRef\.current\.style\.transform =/);
+  assert.ok(!app.includes("setPull("), "no per-frame pull state");
+  // The release drops the tier before clearing the transform, so the CSS
+  // transition is back and the body eases home instead of snapping (N1).
+  assert.match(
+    app,
+    /setPullTier\(\(current\) =>[\s\S]*?requestAnimationFrame\(\(\) => \{/,
+  );
+  // A banner that disappears resets leftover pull state (M2).
+  assert.match(
+    app,
+    /if \(bannerVisible\) \{\s*return;\s*\}\s*pullRef\.current = INITIAL_PULL_GESTURE;/,
+  );
+  // Hooks must run on every render: `boot` starts as "loading" and the
+  // component returns early, so a hook declared after those early returns
+  // would change the hook count between renders and crash on cold start.
+  assert.ok(
+    app.indexOf("const [pullTier") < app.indexOf('if (boot === "failed")'),
+    "pull state must be declared before the boot early returns",
+  );
+  // The banner is one fixed red line: one icon slot plus copy, no drag, no
+  // button and no rail. Past the pull threshold that slot becomes a spinning
+  // ring, and the same node carries the in-flight probe.
+  const bannerStart = app.indexOf("const probing = connectionView.probing");
+  const bannerBlock = app.slice(
+    bannerStart,
+    app.indexOf("})()}", bannerStart),
+  );
+  assert.match(bannerBlock, /role="status"/);
+  assert.match(bannerBlock, /className=\{bannerClass\}/);
+  assert.match(
+    bannerBlock,
+    /const bannerClass = `connection-banner\$\{[\s\S]*?terminal \? " is-terminal" : spinning \? " is-armed" : ""[\s\S]*?\}`/,
+  );
+  // A terminal stop short-circuits the pull copy before the tiers are read.
+  assert.ok(
+    bannerBlock.indexOf("closeCode") < bannerBlock.indexOf("pullTier.active"),
+    "the terminal copy outranks the pull tiers",
+  );
+  // One svg node serves both the warning icon and the ring: no key, no second
+  // svg, so armed -> probing keeps the same DOM node and rotation phase.
+  assert.equal(
+    (bannerBlock.match(/<svg/g) ?? []).length,
+    1,
+    "the icon slot is one svg",
+  );
+  assert.match(
+    bannerBlock,
+    /className=\{spinning \? "banner-spinner" : undefined\}/,
+  );
+  assert.ok(!bannerBlock.includes("key="), "no key remounts the spinner");
+  assert.match(
+    bannerBlock,
+    /const spinning = !terminal && \(pullTier\.armed \|\| probing\);/,
+  );
+  assert.match(bannerBlock, /strokeDasharray="30 14"/);
+  assert.match(bannerBlock, /cx=\{9\}\s*cy=\{9\}\s*r=\{7\}/);
+  assert.match(bannerBlock, /aria-hidden="true"/);
+  // Copy priority: terminal > probing > armed > pullHint > offline. A terminal
+  // stop means no automatic reconnect, so it outranks the probe feedback.
+  assert.match(
+    bannerBlock,
+    /const label = terminal\s*\?\s*t\.connection\.offlineTerminal\s*:\s*probing\s*\?\s*t\.connection\.reconnecting[\s\S]*?pullTier\.armed\s*\?\s*t\.connection\.releaseHint[\s\S]*?t\.connection\.pullHint[\s\S]*?t\.connection\.offline;/,
+  );
+  // A terminal window never resolves to the reconnecting copy: the terminal
+  // branch sits between `terminal ?` and the probing branch.
+  assert.match(
+    bannerBlock,
+    /terminal\s*\?\s*t\.connection\.offlineTerminal\s*:\s*probing/,
+  );
+  assert.match(bannerBlock, /M12 3l9 16H3z/);
+  assert.match(bannerBlock, /<span>\{label\}<\/span>/);
+  // Nothing the old banner owned survives.
+  for (const gone of [
+    "<button",
+    "connection-banner-action",
+    "connection-banner-rail",
+    "connection-banner-spinner",
+    "connection-banner-icon",
+    "connection-banner-title",
+    "aria-disabled",
+    "onPointer",
+    "transform",
+  ]) {
+    assert.ok(!bannerBlock.includes(gone), `the banner still has ${gone}`);
+  }
+  // role="status" announces the copy; no aria-live region is added.
+  assert.doesNotMatch(bannerBlock, /aria-live=/);
+  // Styles: the page body moves; the banner stays put.
+  assert.match(styles, /\.page-body \{[^}]*transition: transform 160ms ease;/s);
+  assert.match(
+    styles,
+    /\.page-body\.dragging \{\s*transition: none;\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.connection-banner \{[^}]*gap: 10px;[^}]*min-height: 52px;[^}]*color: var\(--conn-text\);/s,
+  );
+  assert.match(
+    styles,
+    /\.connection-banner\.is-armed \{\s*background: var\(--conn-bg-armed\);\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.connection-banner\.is-terminal \{\s*background: var\(--conn-bg\);\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.connection-banner svg \{[^}]*width: 18px;[^}]*height: 18px;/s,
+  );
+  assert.match(
+    styles,
+    /\.connection-banner \.banner-spinner \{[^}]*animation: keel-banner-spin 0\.9s linear infinite;/s,
+  );
+  assert.match(
+    styles,
+    /@keyframes keel-banner-spin \{\s*to \{\s*transform: rotate\(360deg\);\s*\}\s*\}/,
+  );
+  assert.match(
+    styles,
+    /prefers-reduced-motion: reduce[\s\S]*?\.connection-banner \.banner-spinner \{\s*animation: none;/,
+  );
+  assert.match(styles, /--conn-bg: rgba\(248, 113, 113, 0\.12\);/);
+  assert.match(styles, /--conn-bg-armed: rgba\(248, 113, 113, 0\.18\);/);
+  assert.match(styles, /--conn-border: rgba\(248, 113, 113, 0\.35\);/);
+  assert.match(styles, /--conn-text: #f87171;/);
+  // None of the removed pieces linger in the stylesheet or the component.
+  assert.doesNotMatch(
+    styles,
+    /connection-banner-(action|rail|spinner|icon|copy|title|detail)/,
+  );
+  assert.ok(!styles.includes("connection-banner-in"), "no entrance animation");
+  assert.ok(!styles.includes("connection-spin"), "no spinner keyframes");
+  assert.ok(!app.includes("railBarRef"), "the rail writes are gone");
+  assert.ok(
+    !/\.connection-banner \{[^}]*touch-action: none;/s.test(styles),
+    "the banner no longer owns vertical drags",
+  );
 });

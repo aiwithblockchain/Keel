@@ -275,6 +275,12 @@ test("the network dialog keeps platform shape, button order and back handling", 
     styles,
     /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;[^}]*border-radius:\s*16px;[^}]*border:\s*1px solid var\(--line-strong\);/,
   );
+  // The button block clears the navigation strip the page publishes
+  // (0/absent when there is none, hence the fallback).
+  assert.match(
+    styles,
+    /\.network-dialog\s*\{[^}]*padding-bottom:\s*calc\(22px \+ var\(--keel-nav-safe-bottom, 0px\)\);/,
+  );
   // No new copy: the dialog uses only the existing network keys.
   const used = [...dialog.matchAll(/t\.network(?:\.unreachable)?\.(\w+)/g)].map(
     (match) => match[1],

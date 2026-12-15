@@ -17,6 +17,8 @@ import { shortAddress } from "./chats.ts";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
 import { resetDemoData } from "./demo/demoStore.ts";
+import { MembershipPage } from "./MembershipPage.tsx";
+import { membershipStrings } from "./membershipI18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ProfilePage } from "./ProfilePage.tsx";
 import {
@@ -643,6 +645,8 @@ export function SettingsScreen({
         return t.account.title;
       case "profile":
         return t.profile.title;
+      case "membership":
+        return membershipStrings(document.documentElement.lang).pageTitle;
       case "demo":
         return t.demo.title;
     }
@@ -718,6 +722,10 @@ export function SettingsScreen({
                   if (!profileBackRef.current?.()) {
                     setPage("root");
                   }
+                } else if (page === "membership") {
+                  // Same as system back (settingsBackAction → root); the page
+                  // is a direct child of the settings root, not of Security.
+                  setPage("root");
                 } else {
                   backToSecurity();
                 }
@@ -1361,6 +1369,15 @@ export function SettingsScreen({
 
         {page === "storage" ? (
           <StoragePage core={core} t={t} backRef={storageBackRef} />
+        ) : null}
+
+        {page === "membership" ? (
+          <MembershipPage
+            core={core}
+            platform={platform.kind}
+            t={membershipStrings(document.documentElement.lang)}
+            canPurchase={false}
+          />
         ) : null}
       </div>
 

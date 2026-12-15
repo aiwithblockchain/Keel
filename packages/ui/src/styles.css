@@ -11,6 +11,15 @@
   --card-2: rgba(233, 244, 242, 0.095);
   --signal-dim: rgba(94, 234, 212, 0.14);
   --brass-dim: rgba(232, 184, 109, 0.14);
+  /* Connection banner (dark values are the shipped theme; light reserved). */
+  --conn-bg: rgba(248, 113, 113, 0.12);
+  --conn-bg-armed: rgba(248, 113, 113, 0.18);
+  --conn-border: rgba(248, 113, 113, 0.35);
+  --conn-text: #f87171;
+  /* Bottom safe area: one variable so the shell can neutralise it (Android
+     three-button padding consumes the strip and publishes 0px here). Top and
+     side env() values keep their own inline sites. */
+  --keel-env-bottom: env(safe-area-inset-bottom);
   color-scheme: dark;
 }
 
@@ -93,8 +102,8 @@ p {
   height: var(--keel-vv-height, 100dvh);
   overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    env(safe-area-inset-bottom) env(safe-area-inset-left);
-  padding-bottom: max(env(safe-area-inset-bottom), var(--keel-safe-bottom, 0px));
+    var(--keel-env-bottom) env(safe-area-inset-left);
+  padding-bottom: max(var(--keel-env-bottom), var(--keel-safe-bottom, 0px));
 }
 
 /* With the keyboard open the shell already ends at the keyboard, so the home
@@ -132,21 +141,73 @@ html.keel-keyboard-open .content.new-chat {
   flex: 1;
 }
 
-/* Live-connection banner (1C): in flow above the tab shell, one tap probes. */
+/* Live-connection banner: one fixed red line above the page body. The page
+   pull swaps the copy and the armed tier deepens the background; the banner
+   itself never moves and carries no button, countdown or animation. */
 .connection-banner {
   display: flex;
-  background: var(--card-2);
-  border-bottom: 1px solid var(--line-strong);
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 16px;
+  background: var(--conn-bg);
+  border-bottom: 1px solid var(--conn-border);
+  color: var(--conn-text);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.25;
 }
 
-.connection-banner-action {
+.connection-banner.is-armed {
+  background: var(--conn-bg-armed);
+}
+
+.connection-banner.is-terminal {
+  background: var(--conn-bg);
+}
+
+.connection-banner svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+
+/* The processing ring: one node shared by the armed and probing states, so
+   the rotation never restarts when the finger lifts. */
+.connection-banner .banner-spinner {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  animation: keel-banner-spin 0.9s linear infinite;
+}
+
+@keyframes keel-banner-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connection-banner .banner-spinner {
+    animation: none;
+  }
+}
+
+/*
+ * Page-level pull-to-retry: the body follows the finger while the banner (a
+ * sibling, so it never moves) reports the state.
+ */
+.page-body {
   flex: 1;
-  padding: 8px 14px;
-  font-size: 12.5px;
-  color: var(--muted);
-  text-align: center;
-  background: none;
-  border: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  transition: transform 160ms ease;
+}
+
+/* While a finger is dragging, the body must track it without easing. */
+.page-body.dragging {
+  transition: none;
 }
 
 .page {
@@ -676,6 +737,13 @@ html.keel-keyboard-open .content.new-chat {
   gap: 8px;
 }
 
+/* The page publishes the covered navigation strip as a CSS variable (0/absent
+   when there is none); the dialog's buttons must end above the bar on
+   three-button navigation and keep their spacing under gesture navigation. */
+.network-dialog {
+  padding-bottom: calc(22px + var(--keel-nav-safe-bottom, 0px));
+}
+
 .network-dialog-actions > button {
   width: 100%;
   min-height: 48px;
@@ -770,7 +838,7 @@ html.keel-keyboard-open .content.new-chat {
   position: fixed;
   left: 50%;
   bottom: calc(
-    74px + max(env(safe-area-inset-bottom), var(--keel-nav-safe-bottom, 0px))
+    74px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
   );
   transform: translateX(-50%);
   max-width: 320px;
@@ -1583,6 +1651,8 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .convo-name-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -2515,7 +2585,7 @@ html.keel-keyboard-open .composer {
   position: fixed;
   left: 50%;
   bottom: calc(
-    76px + max(env(safe-area-inset-bottom), var(--keel-nav-safe-bottom, 0px))
+    76px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
   );
   transform: translateX(-50%);
   background: var(--card-2);

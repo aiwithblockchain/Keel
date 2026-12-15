@@ -27,8 +27,11 @@ export interface Strings {
 
   /** Live-connection banner above the tab shell. */
   connection: {
-    lost: string;
-    blocked: string;
+    offline: string;
+    offlineTerminal: string;
+    reconnecting: string;
+    pullHint: string;
+    releaseHint: string;
   };
 
   stepOf: (step: number, total: number) => string;
@@ -620,8 +623,11 @@ const en: Strings = {
   continue: "Continue",
   retry: "Retry",
   connection: {
-    lost: "Connection lost. Retrying…",
-    blocked: "Can't connect",
+    offline: "Can't connect. Pull to reconnect",
+    offlineTerminal: "Can't connect",
+    reconnecting: "Reconnecting…",
+    pullHint: "Pull to reconnect",
+    releaseHint: "Release to reconnect",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -1260,8 +1266,11 @@ const zhHans: Strings = {
   continue: "继续",
   retry: "重试",
   connection: {
-    lost: "网络连接已断开，正在重连…",
-    blocked: "无法连接网络",
+    offline: "无法连接网络，下拉重连",
+    offlineTerminal: "无法连接网络",
+    reconnecting: "正在重连…",
+    pullHint: "下拉重连",
+    releaseHint: "松开重连",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {

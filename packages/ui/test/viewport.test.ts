@@ -6,6 +6,7 @@ import {
   BASELINE_SETTLE_MS,
   KEYBOARD_MIN_INSET_PX,
   MOBILE_POINTER_QUERY,
+  effectiveNavInset,
   keyboardOpenFor,
   nextKeyboardBaseline,
   shouldAnchorViewport,
@@ -280,7 +281,7 @@ test("a hidden page keeps the CSS fallback instead of a zero-height shell", () =
   );
   assert.match(
     viewport,
-    /if \(layout\.height <= 0\) \{\s*root\.style\.removeProperty\("--keel-vv-height"\);\s*root\.style\.removeProperty\("--keel-vv-top"\);\s*root\.classList\.remove\("keel-keyboard-open"\);\s*return;/,
+    /if \(layout\.height <= 0\) \{\s*root\.style\.removeProperty\("--keel-vv-height"\);\s*root\.style\.removeProperty\("--keel-vv-top"\);\s*root\.classList\.remove\("keel-keyboard-open"\);\s*root\.style\.removeProperty\("--keel-nav-safe-bottom"\);\s*return;/,
     "a hidden page drops every override so the CSS fallback is consistent",
   );
   assert.match(viewport, /visibilitychange/);
@@ -297,16 +298,18 @@ test("the shell is fixed to the visual viewport, not 100dvh", () => {
 });
 
 test("the open keyboard leaves exactly one bottom inset", () => {
-  // Closed: the shell owns every safe-area env() inset once; the bar adds its
-  // own 6px pad plus the Android-only navigation inset the shell publishes.
-  // iOS never sets that variable, so its env() inset is not counted twice.
+  // Closed: the shell owns every safe-area inset once through
+  // --keel-env-bottom (top/right/left still read env() inline); the bar adds
+  // its own 6px pad plus the Android-only navigation inset the shell
+  // publishes. iOS never sets either variable, so its env() inset is not
+  // counted twice.
   assert.match(
     styles,
     /\.keel-app \{[^}]*env\(safe-area-inset-top\)[^}]*env\(safe-area-inset-right\)/,
   );
   assert.match(
     styles,
-    /padding-bottom: max\(env\(safe-area-inset-bottom\), var\(--keel-safe-bottom, 0px\)\)/,
+    /padding-bottom: max\(var\(--keel-env-bottom\), var\(--keel-safe-bottom, 0px\)\)/,
   );
   const tabbar = styles.match(/^\.tabbar \{[^}]*\}/m);
   assert.ok(tabbar, "the base tab bar rule exists");
@@ -385,4 +388,123 @@ test("a max-height composer plus the near-limit hint cannot add a bottom band", 
     assert.ok(rule, `${selector} must have a base rule`);
     assert.doesNotMatch(rule![0], /position: (fixed|absolute)/);
   }
+});
+
+test("the three-button inset subtracts the hidden chrome band", () => {
+  // The window rests at 800px but the visual viewport only reaches 752: the
+  // bottom 48px (navigation bar) is already outside what the shell shows.
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: false,
+      rawInsetPx: 48,
+      viewHeightPx: 800,
+      visualOffsetTop: 0,
+      visualHeight: 752,
+    }),
+    0,
+  );
+});
+
+test("a full-height visual viewport keeps the whole raw inset", () => {
+  // Gesture navigation: the visual viewport fills the window, so the raw
+  // inset is still under the shell and must be reserved.
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: false,
+      rawInsetPx: 48,
+      viewHeightPx: 800,
+      visualOffsetTop: 0,
+      visualHeight: 800,
+    }),
+    48,
+  );
+});
+
+test("an open keyboard needs no separate navigation inset", () => {
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: true,
+      rawInsetPx: 48,
+      viewHeightPx: 800,
+      visualOffsetTop: 0,
+      visualHeight: 500,
+    }),
+    0,
+  );
+});
+
+test("a missing view height falls back to the raw inset", () => {
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: false,
+      rawInsetPx: 48,
+      viewHeightPx: null,
+      visualOffsetTop: 0,
+      visualHeight: 800,
+    }),
+    48,
+  );
+});
+
+test("a missing raw inset leaves the CSS fallback alone", () => {
+  // No platform value (iOS, desktop): nothing is written, so the existing
+  // CSS fallbacks keep working.
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: false,
+      rawInsetPx: null,
+      viewHeightPx: 800,
+      visualOffsetTop: 0,
+      visualHeight: 800,
+    }),
+    null,
+  );
+  // A zero or negative raw inset means "no strip": also not written, so a
+  // value left from an earlier state gets removed instead of frozen at 0.
+  for (const rawInsetPx of [0, -4]) {
+    assert.equal(
+      effectiveNavInset({
+        keyboardOpen: false,
+        rawInsetPx,
+        viewHeightPx: 800,
+        visualOffsetTop: 0,
+        visualHeight: 800,
+      }),
+      null,
+    );
+  }
+});
+
+test("a negative hidden band counts as zero", () => {
+  // A pan can make visualOffsetTop + visualHeight overshoot the resting
+  // height; the hidden band never goes negative.
+  assert.equal(
+    effectiveNavInset({
+      keyboardOpen: false,
+      rawInsetPx: 48,
+      viewHeightPx: 800,
+      visualOffsetTop: 40,
+      visualHeight: 800,
+    }),
+    48,
+  );
+});
+
+test("the shell's own inset variables drive the safe-bottom variable", () => {
+  assert.match(viewport, /--keel-nav-inset/);
+  assert.match(viewport, /--keel-view-height/);
+  assert.match(viewport, /setProperty\("--keel-nav-safe-bottom"/);
+  assert.match(viewport, /MutationObserver/);
+  assert.match(viewport, /attributeFilter: \["style"\]/);
+  // A null answer (no platform value) removes the variable instead of
+  // freezing it, so the CSS env()/var() fallbacks stay in charge.
+  assert.match(
+    viewport,
+    /if \(effective === null\) \{[\s\S]{0,300}removeProperty\("--keel-nav-safe-bottom"\)/,
+  );
+  // Cleanup gives the variable back to the CSS fallbacks.
+  assert.match(
+    viewport,
+    /removeEventListener\("focusout", onFocusOut\);[\s\S]{0,300}removeProperty\("--keel-nav-safe-bottom"\)/,
+  );
 });

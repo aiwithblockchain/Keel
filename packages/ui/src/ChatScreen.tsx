@@ -37,22 +37,32 @@ import {
   chatNoticeState,
   composerLocked,
   formatMessageTime,
-  displayAddress,
   isMessageMenuKey,
   mergeMessages,
   mergeOlderMessages,
   messageBodyKind,
   outgoingRequestExpired,
   peerTitle,
+  shortAddress,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { ContactPage } from "./ContactPage.tsx";
+import { useMembership } from "./CoreProvider.tsx";
 import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
-import type { Strings } from "./i18n.ts";
+import { resolveLocale, type Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { MembershipPaywall } from "./MembershipPaywall.tsx";
+import {
+  formatMembershipDate,
+  membershipStrings,
+} from "./membershipI18n.ts";
+import {
+  gateMediaSend,
+  refreshMembership,
+} from "./membershipState.ts";
 import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocate.ts";
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
@@ -72,6 +82,7 @@ import {
   type MediaDownloadState,
   type MediaFlow,
   type MediaSource,
+  type Recording,
 } from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ReportSheet } from "./ReportSheet.tsx";
@@ -177,6 +188,8 @@ export function ChatScreen({
   const [earlierError, setEarlierError] = useState("");
 
   const platform = usePlatform();
+  const membership = useMembership();
+  const membershipT = membershipStrings(locale);
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
   const addressRef = useRef(address);
@@ -229,6 +242,14 @@ export function ChatScreen({
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
   const [membersOnly, setMembersOnly] = useState(false);
+  const [paywallOpen, setPaywallOpen] = useState(false);
+  // A recorded clip the membership gate refused to send stays as a draft:
+  // playable, deletable, and re-gated when the user tries again.
+  const [heldVoice, setHeldVoice] = useState<Recording | null>(null);
+  const heldVoiceRef = useRef<Recording | null>(null);
+  heldVoiceRef.current = heldVoice;
+  const [voicePreviewPlaying, setVoicePreviewPlaying] = useState(false);
+  const voicePreviewAudio = useRef<HTMLAudioElement | null>(null);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   // Contact page (§5): the peer profile is read on open and refreshed with
@@ -318,9 +339,19 @@ export function ChatScreen({
       () =>
         mediaFlowRef.current.phase === "picking" ||
         mediaFlowRef.current.phase === "preview" ||
-        recordingRef.current !== null,
+        recordingRef.current !== null ||
+        heldVoiceRef.current !== null,
     );
   }, []);
+
+  // A held voice draft may still be playing when the chat unmounts.
+  useEffect(
+    () => () => {
+      voicePreviewAudio.current?.pause();
+      voicePreviewAudio.current = null;
+    },
+    [],
+  );
 
   // Escape, initial focus and Tab trapping for the chat dialogs.
   useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
@@ -368,6 +399,20 @@ export function ChatScreen({
     reportTargetRef.current = reportTarget;
   }, [reportTarget]);
 
+  // A 403 membership_required (queue or session) refreshes the entitlement
+  // and surfaces the paywall on iOS; non-iOS keeps the explanatory notice.
+  // The ref keeps subscriptions and the session constructor stable.
+  const handleMembershipRequired = useCallback(() => {
+    void refreshMembership(membership, core);
+    if (platform.kind === "ios") {
+      setPaywallOpen(true);
+    } else {
+      setMembersOnly(true);
+    }
+  }, [core, membership, platform.kind]);
+  const membershipRequiredRef = useRef(handleMembershipRequired);
+  membershipRequiredRef.current = handleMembershipRequired;
+
   // Queue events fan out by address: this page only sees its own bucket, and
   // unmounting removes just its listeners. Accepted events always refresh
   // through the ref so the callback never captures a stale loadInitial.
@@ -384,9 +429,7 @@ export function ChatScreen({
         refreshMessagesRef.current();
       }),
       subscribeOutboxMembership(address, () => {
-        if (mounted.current) {
-          setMembersOnly(true);
-        }
+        membershipRequiredRef.current();
       }),
     ];
     return () => {
@@ -459,6 +502,9 @@ export function ChatScreen({
           setSendError(t.chat.attachFailed);
         }
       },
+      onMembershipRequired: () => {
+        membershipRequiredRef.current();
+      },
     });
     sessionRef.current = session;
     return () => {
@@ -494,6 +540,15 @@ export function ChatScreen({
   }, [recording?.startedAt]);
 
   async function startVoice() {
+    // The gate runs before the microphone opens; a refused press surfaces the
+    // paywall and never asks for a recording.
+    if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!mounted.current || !recordHeld.current) {
+      // The page unmounted, or the finger lifted, while the gate resolved.
+      return;
+    }
     const session = sessionRef.current;
     // The start stays pending while the microphone prompt is up; a repeat
     // press in that window must not reach the recorder again.
@@ -530,6 +585,20 @@ export function ChatScreen({
     setRecording(state);
   }
 
+  /** Full pre-gate; a refusal surfaces the paywall and stops the action. */
+  async function mediaGateAllows(): Promise<boolean> {
+    const decision = await gateMediaSend({
+      store: membership,
+      core,
+      platform: platform.kind,
+    });
+    if (decision === "block") {
+      setPaywallOpen(true);
+      return false;
+    }
+    return true;
+  }
+
   async function finishVoice(cancel: boolean) {
     const current = recordingRef.current;
     if (!current) {
@@ -549,6 +618,12 @@ export function ChatScreen({
     if (!clip) {
       return;
     }
+    if (!(await mediaGateAllows())) {
+      // Ruling: a local refusal keeps the clip as a playable draft instead of
+      // discarding it; `sendHeldVoice` re-runs the gate after an upgrade.
+      setHeldVoice(clip);
+      return;
+    }
     const item = outboxQueue.enqueueVoice({
       to: addressRef.current,
       path: clip.path,
@@ -565,9 +640,112 @@ export function ChatScreen({
     outboxQueue.resumeProbe();
   }
 
+  function stopVoicePreview() {
+    voicePreviewAudio.current?.pause();
+    setVoicePreviewPlaying(false);
+  }
+
+  function toggleVoicePreview() {
+    if (!heldVoice || !media) {
+      return;
+    }
+    const audio = voicePreviewAudio.current ?? new Audio();
+    voicePreviewAudio.current = audio;
+    if (voicePreviewPlaying) {
+      stopVoicePreview();
+      return;
+    }
+    audio.src = media.displayUrl(heldVoice.path);
+    audio.onended = () => setVoicePreviewPlaying(false);
+    audio.currentTime = 0;
+    void audio.play().catch(() => setVoicePreviewPlaying(false));
+    setVoicePreviewPlaying(true);
+  }
+
+  async function discardHeldVoice() {
+    stopVoicePreview();
+    setHeldVoice(null);
+    await sessionRef.current?.releaseVoiceDraft();
+  }
+
+  async function sendHeldVoice() {
+    if (!heldVoice) {
+      return;
+    }
+    if (!(await mediaGateAllows())) {
+      return;
+    }
+    const clip = heldVoice;
+    stopVoicePreview();
+    setHeldVoice(null);
+    const item = outboxQueue.enqueueVoice({
+      to: addressRef.current,
+      path: clip.path,
+      mime: clip.mime,
+      durationMs: clip.durationMs,
+      sizeBytes: clip.sizeBytes,
+    });
+    if (item.state === "failed") {
+      outboxQueue.discard(item.id);
+      setSendError(t.chat.voiceSendFailed);
+      return;
+    }
+    stickToBottom.current = true;
+    outboxQueue.resumeProbe();
+  }
+
+  async function sendImageDraft() {
+    const session = sessionRef.current;
+    if (!session) {
+      return;
+    }
+    // Gate first: a refused send keeps the picker preview as the draft (and
+    // the caption in the composer); after an upgrade the same preview sends.
+    if (!(await mediaGateAllows())) {
+      return;
+    }
+    const image = session.takeImageDraft();
+    if (!image) {
+      return;
+    }
+    // The composer text is this image's caption; it only leaves the composer
+    // once the image reached the queue.
+    const caption = draft;
+    const item = outboxQueue.enqueueImage({
+      to: addressRef.current,
+      path: image.path,
+      previewPath: image.previewPath,
+      mime: image.mime,
+      width: image.width,
+      height: image.height,
+      // PickedImage carries no byte size; the converted file supplies it
+      // before upload.
+      sizeBytes: 0,
+      ...(caption ? { text: caption } : {}),
+    });
+    if (item.state === "failed") {
+      outboxQueue.discard(item.id);
+      setSendError(t.chat.attachFailed);
+      return;
+    }
+    if (caption) {
+      setDraft("");
+    }
+    stickToBottom.current = true;
+    outboxQueue.resumeProbe();
+  }
+
   async function chooseSource(source: MediaSource) {
     setAttachMenu(false);
     setPermissionDenied(null);
+    // The gate runs before any system picker: a refused tap surfaces the
+    // paywall and never opens one. Non-iOS answers allow immediately.
+    if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!mounted.current) {
+      return;
+    }
     const session = sessionRef.current;
     if (!session) {
       return;
@@ -600,7 +778,12 @@ export function ChatScreen({
         await session.adoptImage(plan.image);
         return;
       }
-      // Two or more bypass the preview and enter the queue in tap order.
+      // Two or more bypass the preview and enter the queue in tap order. The
+      // entry gate already ran before the picker; this one is the send-time
+      // fallback required before any upload.
+      if (!(await mediaGateAllows())) {
+        return;
+      }
       const caption = draft;
       let firstFailed = false;
       let dropped = 0;
@@ -1758,7 +1941,7 @@ export function ChatScreen({
             {/* Without a nickname the title is already the address; showing it
                 again in the subtitle would just repeat the same line. */}
             {peerProfile?.nickname?.trim() ? (
-              <div className="chat-address mono">{displayAddress(address)}</div>
+              <div className="chat-address mono">{shortAddress(address)}</div>
             ) : null}
           </div>
           <button
@@ -1831,7 +2014,7 @@ export function ChatScreen({
           </div>
         ) : null}
 
-        {membersOnly ? (
+        {membersOnly && platform.kind !== "ios" ? (
           <div className="notice blocked media-members" role="alert">
             <strong>{t.chat.membersOnlyTitle}</strong>
             <p className="hint">{t.chat.membersOnlyBody}</p>
@@ -2161,43 +2344,7 @@ export function ChatScreen({
                 <button
                   className="primary"
                   type="button"
-                  onClick={() => {
-                    // The queue exists before the draft is taken, and the
-                    // handoff + enqueue are one synchronous step.
-                    const session = sessionRef.current;
-                    if (!session) {
-                      return;
-                    }
-                    const image = session.takeImageDraft();
-                    if (!image) {
-                      return;
-                    }
-                    // The composer text is this image's caption; it only
-                    // leaves the composer once the image reached the queue.
-                    const caption = draft;
-                    const item = outboxQueue.enqueueImage({
-                      to: addressRef.current,
-                      path: image.path,
-                      previewPath: image.previewPath,
-                      mime: image.mime,
-                      width: image.width,
-                      height: image.height,
-                      // PickedImage carries no byte size; the converted file
-                      // supplies it before upload.
-                      sizeBytes: 0,
-                      ...(caption ? { text: caption } : {}),
-                    });
-                    if (item.state === "failed") {
-                      outboxQueue.discard(item.id);
-                      setSendError(t.chat.attachFailed);
-                      return;
-                    }
-                    if (caption) {
-                      setDraft("");
-                    }
-                    stickToBottom.current = true;
-                    outboxQueue.resumeProbe();
-                  }}
+                  onClick={() => void sendImageDraft()}
                 >
                   {t.chat.send}
                 </button>
@@ -2271,6 +2418,41 @@ export function ChatScreen({
                   ? t.chat.recordingSlideToCancel
                   : t.chat.recordingReleaseToSend}
             </span>
+          </div>
+        ) : null}
+
+        {heldVoice ? (
+          <div className="membership-voice-draft" role="status">
+            <button
+              className="secondary"
+              type="button"
+              aria-label={membershipT.voiceDraftPlay}
+              aria-pressed={voicePreviewPlaying}
+              onClick={toggleVoicePreview}
+            >
+              {voicePreviewPlaying ? "■" : "▶"}
+            </button>
+            <span className="voice-time mono">
+              {formatVoiceDuration(heldVoice.durationMs)}
+            </span>
+            <span className="hint">{membershipT.voiceDraftNeedsMembership}</span>
+            <div className="membership-voice-actions">
+              <button
+                className="secondary"
+                type="button"
+                disabled={locked}
+                onClick={() => void sendHeldVoice()}
+              >
+                {t.chat.send}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => void discardHeldVoice()}
+              >
+                {membershipT.voiceDraftDelete}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -2675,6 +2857,29 @@ export function ChatScreen({
           onClose={closeReport}
         />
       ) : null}
+      {paywallOpen
+        ? (() => {
+            const snapshot = membership.getSnapshot();
+            return (
+              <MembershipPaywall
+                platform={platform.kind}
+                t={membershipT}
+                phase={membership.phase()}
+                untilLabel={
+                  snapshot && snapshot.status.until > 0
+                    ? formatMembershipDate(
+                        resolveLocale(locale),
+                        snapshot.status.until,
+                      )
+                    : undefined
+                }
+                product={null}
+                canPurchase={false}
+                onClose={() => setPaywallOpen(false)}
+              />
+            );
+          })()
+        : null}
       {blockToast ? (
         <div className="ob-toast" role="status" aria-live="polite">
           {blockToast}

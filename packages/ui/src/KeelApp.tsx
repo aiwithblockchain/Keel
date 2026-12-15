@@ -15,6 +15,8 @@ import {
   connectionBanner,
   createConnectionMonitor,
   networkProbeFor,
+  pullBannerState,
+  pullRetryEnabled,
   type ConnectionView,
 } from "./connection.ts";
 import { useCore } from "./CoreProvider.tsx";
@@ -33,6 +35,12 @@ import {
 import { usePlatform } from "./PlatformProvider.tsx";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
+import { shouldUnlockOnClick } from "./lockGesture.ts";
+import {
+  INITIAL_PULL_GESTURE,
+  pullGestureEvent,
+  type PullGestureState,
+} from "./pullGesture.ts";
 import { syncCursor } from "./syncState.ts";
 import {
   clearSessionView,
@@ -66,6 +74,33 @@ const RESUME_STATUS_DELAY_MS = 1500;
  * the shell never reports readiness.
  */
 const UI_EVENTS_READY_TIMEOUT_MS = 1000;
+
+/**
+ * The nearest ancestor that can scroll vertically, or null. SVG and other
+ * non-HTML targets participate in the walk, but only HTML elements carry the
+ * scroll metrics we test.
+ */
+function scrollableAncestor(target: EventTarget | null): HTMLElement | null {
+  let node = target instanceof Element ? target : null;
+  while (node) {
+    if (node instanceof HTMLElement) {
+      const overflowY = window.getComputedStyle(node).overflowY;
+      const scrollable =
+        (overflowY === "auto" || overflowY === "scroll") &&
+        node.scrollHeight > node.clientHeight + 1;
+      if (scrollable) {
+        return node;
+      }
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/** No scrolling ancestor (or one that fits) counts as being at the top. */
+function atTopOf(node: HTMLElement | null): boolean {
+  return node === null || node.scrollTop <= 0;
+}
 
 async function waitForUiEvents(client: VaultCoreClient): Promise<void> {
   const ready = client.whenUiEventsReady?.();
@@ -475,6 +510,12 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
       return undefined;
     }
     connectionMonitor.start();
+    // Seed once from the kernel's latest snapshot immediately: the cold-start
+    // debounce alone would keep a terminal stop invisible for four seconds.
+    // grace:false keeps live events settling at once — boot is not a foreground
+    // return, and unlike the visibility/appState calls below it must not hold
+    // a terminal stop back (spec 更正 bob).
+    void connectionMonitor.noteForeground({ grace: false });
     return () => connectionMonitor.stop();
   }, [boot, unlockedNow, connectionMonitor]);
 
@@ -551,6 +592,237 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     };
   }, [platform, reconcile, networkPermission, connectionMonitor]);
 
+  // Everything below this point up to the `boot` early returns must be a hook
+  // or a dependency of one: a hook declared after an early return runs only on
+  // some renders, and React throws when the hook count changes between them
+  // (`boot` starts as "loading", so cold start would hit exactly that).
+  const vault = vaultUi.vault;
+  const lock = vaultUi.lock;
+  const locked = lock !== null || vault === "locked";
+
+  // The banner speaks for a signed-in, unlocked, foreground session only, and
+  // never shares the screen with the network-failed notice. It also waits for
+  // `settled`: a cold-start seed can still hold the previous offline state
+  // while the stream is reconnecting, and that seed must not flash the banner
+  // before the first live event (or the 4 s silence window).
+  const banner = connectionBanner(connectionView);
+  const bannerVisible =
+    banner &&
+    connectionView.settled === true &&
+    !locked &&
+    vault === "unlocked" &&
+    sessionView.loggedIn &&
+    pageVisible &&
+    !networkPermissionView.dialogOpen &&
+    !(homeVisible && networkFailed);
+
+  // Page-level pull-to-retry: the banner only reports status, and a downward
+  // drag from anywhere on the page moves the body. The gesture machine lives in
+  // pullGesture.ts; the drag writes the body's transform straight to the DOM,
+  // so a moving finger never re-renders the tree per frame — React only carries
+  // the tier (banner text and class).
+  const [pullTier, setPullTier] = useState({ active: false, armed: false });
+  const pullRef = useRef<PullGestureState>(INITIAL_PULL_GESTURE);
+  const appRootRef = useRef<HTMLDivElement | null>(null);
+  const pageBodyRef = useRef<HTMLDivElement | null>(null);
+  // The scroll container under the press, re-read on every move: a gesture
+  // that starts scrolling can never become a pull.
+  const pullScrollRef = useRef<HTMLElement | null>(null);
+
+  /**
+   * Judged once at pointerdown: the banner is showing a recoverable state and
+   * the scroll ancestor recorded for this press sits at its top. A terminal
+   * stop (offline with a closeCode) never pulls — the kernel's own reconnect
+   * owns that case.
+   */
+  function canStartPull(): boolean {
+    return (
+      bannerVisible &&
+      pullRetryEnabled(connectionView) &&
+      atTopOf(pullScrollRef.current)
+    );
+  }
+
+  /** Moves the page body and updates the tier only when it changes. */
+  function syncPullVisual(rawPx: number): void {
+    const next = pullBannerState(rawPx);
+    if (pageBodyRef.current) {
+      pageBodyRef.current.style.transform =
+        next.offset > 0 ? `translateY(${next.offset}px)` : "";
+    }
+    setPullTier((current) =>
+      current.active === next.active && current.armed === next.armed
+        ? current
+        : { active: next.active, armed: next.armed },
+    );
+  }
+
+  /**
+   * Releases the pull: drop the tier first (which removes `.dragging` and
+   * restores the 160 ms transition), then clear the transform on the next
+   * frame so the body eases home instead of snapping. A new gesture that
+   * starts before that frame owns the transform itself.
+   */
+  function resetPullVisual(): void {
+    setPullTier((current) =>
+      current.active || current.armed
+        ? { active: false, armed: false }
+        : current,
+    );
+    requestAnimationFrame(() => {
+      if (
+        pageBodyRef.current &&
+        pullRef.current.pointerId === null &&
+        !pullRef.current.engaged
+      ) {
+        pageBodyRef.current.style.transform = "";
+      }
+    });
+  }
+
+  // The banner vanishes for reasons other than a finished gesture (lock, the
+  // vault leaving unlocked, the page hiding, the permission dialog). Any pull
+  // state left behind would resurface as a stale offset when it mounts again.
+  useEffect(() => {
+    if (bannerVisible) {
+      return;
+    }
+    pullRef.current = INITIAL_PULL_GESTURE;
+    pullScrollRef.current = null;
+    if (pageBodyRef.current) {
+      pageBodyRef.current.style.transform = "";
+    }
+    setPullTier((current) =>
+      current.active || current.armed
+        ? { active: false, armed: false }
+        : current,
+    );
+  }, [bannerVisible]);
+
+  // Touch input drives the pull through touch events, not pointer events:
+  // with touch-action left alone, a vertical pan belongs to the browser, which
+  // claims the gesture with pointercancel before the pull can engage. A
+  // non-passive touchmove listener can preventDefault the moment the pull
+  // engages, which both Chromium WebView and WKWebView honour — unlike the
+  // directional touch-action values, which WKWebView does not implement.
+  // Nothing is prevented before engaging, so taps (≤8 px jitter included) and
+  // upward or non-top scrolls keep their native behaviour.
+  useEffect(() => {
+    const root = appRootRef.current;
+    if (!root) {
+      return;
+    }
+    const touchById = (
+      list: TouchList,
+      id: number,
+    ): Touch | null => {
+      for (const touch of Array.from(list)) {
+        if (touch.identifier === id) {
+          return touch;
+        }
+      }
+      return null;
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      const current = pullRef.current.pointerId;
+      if (current !== null && !touchById(event.touches, current)) {
+        // The previous touch never reported its end (the shell can swallow a
+        // touchend when the webview backgrounds): start from a clean state
+        // instead of ignoring every later pull.
+        pullRef.current = pullGestureEvent(pullRef.current, {
+          type: "reset",
+        }).state;
+        pullScrollRef.current = null;
+      }
+      const touch = event.changedTouches[0];
+      if (!touch) {
+        return;
+      }
+      const single = event.touches.length === 1;
+      if (single) {
+        pullScrollRef.current = scrollableAncestor(event.target);
+      }
+      pullRef.current = pullGestureEvent(pullRef.current, {
+        type: "down",
+        pointerId: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        canPull: single && canStartPull(),
+        now: Date.now(),
+      }).state;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const id = pullRef.current.pointerId;
+      if (id === null) {
+        return;
+      }
+      const touch = touchById(event.touches, id);
+      if (!touch) {
+        return;
+      }
+      const outcome = pullGestureEvent(pullRef.current, {
+        type: "move",
+        pointerId: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        // Re-read the list position: once it scrolled, the pull is abandoned,
+        // and a move the browser already claimed cannot start one.
+        atTop: atTopOf(pullScrollRef.current),
+        cancelable: event.cancelable,
+      });
+      pullRef.current = outcome.state;
+      if (outcome.state.engaged) {
+        // The pull owns this gesture now: stop the browser from scrolling it.
+        event.preventDefault();
+        syncPullVisual(outcome.state.rawPx);
+      }
+    };
+    const finishTouch = (event: TouchEvent, cancelled: boolean) => {
+      const id = pullRef.current.pointerId;
+      if (id === null) {
+        return;
+      }
+      const touch = touchById(event.changedTouches, id);
+      if (!touch) {
+        return;
+      }
+      const outcome = cancelled
+        ? pullGestureEvent(pullRef.current, {
+            type: "cancel",
+            pointerId: touch.identifier,
+          })
+        : pullGestureEvent(pullRef.current, {
+            type: "up",
+            pointerId: touch.identifier,
+            y: touch.clientY,
+            now: Date.now(),
+          });
+      pullRef.current = outcome.state;
+      pullScrollRef.current = null;
+      if (outcome.state.pointerId === null) {
+        resetPullVisual();
+        if (outcome.probe) {
+          void connectionMonitor.probeNow();
+        }
+      }
+    };
+    const onTouchEnd = (event: TouchEvent) => finishTouch(event, false);
+    const onTouchCancel = (event: TouchEvent) => finishTouch(event, true);
+    root.addEventListener("touchstart", onTouchStart, { passive: true });
+    root.addEventListener("touchmove", onTouchMove, { passive: false });
+    root.addEventListener("touchend", onTouchEnd, { passive: true });
+    root.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    return () => {
+      root.removeEventListener("touchstart", onTouchStart);
+      root.removeEventListener("touchmove", onTouchMove);
+      root.removeEventListener("touchend", onTouchEnd);
+      root.removeEventListener("touchcancel", onTouchCancel);
+    };
+    // `boot` matters: the loading early return renders without this root, so
+    // the first mount has nothing to attach to. Re-run once the shell is ready.
+    // `connectionView` matters: canStartPull depends on the live banner state.
+  }, [bannerVisible, boot, connectionView]);
+
   if (boot === "failed") {
     return (
       <div className="keel-app">
@@ -584,9 +856,6 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
     );
   }
 
-  const vault = vaultUi.vault;
-  const lock = vaultUi.lock;
-  const locked = lock !== null || vault === "locked";
   const lockMode = lock?.kind ?? "hard";
   const lockReason =
     lock?.kind === "hard" || lock?.kind === "failed" ? lock.reason : "manual";
@@ -612,7 +881,123 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
   }
 
   return (
-    <div className="keel-app">
+    <div
+      className="keel-app"
+      ref={appRootRef}
+      onPointerDown={(event) => {
+        // Touch is driven by the native touch listeners above; pointer events
+        // here serve mouse and pen only.
+        if (event.pointerType === "touch") {
+          return;
+        }
+        if (pullRef.current.pointerId === event.pointerId) {
+          // A missed pointerup (window blur, devtools) left the old gesture
+          // behind; a fresh press starts clean.
+          pullRef.current = pullGestureEvent(pullRef.current, {
+            type: "reset",
+          }).state;
+        }
+        pullScrollRef.current = scrollableAncestor(event.target);
+        pullRef.current = pullGestureEvent(pullRef.current, {
+          type: "down",
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          canPull: canStartPull(),
+          now: Date.now(),
+        }).state;
+      }}
+      onPointerMove={(event) => {
+        if (event.pointerType === "touch") {
+          return;
+        }
+        const outcome = pullGestureEvent(pullRef.current, {
+          type: "move",
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          atTop: atTopOf(pullScrollRef.current),
+          cancelable: event.cancelable,
+        });
+        pullRef.current = outcome.state;
+        if (outcome.capture) {
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // A synthetic or already-released pointer cannot be captured.
+          }
+        }
+        if (outcome.state.engaged) {
+          syncPullVisual(outcome.state.rawPx);
+        }
+      }}
+      onPointerUp={(event) => {
+        if (event.pointerType === "touch") {
+          return;
+        }
+        const outcome = pullGestureEvent(pullRef.current, {
+          type: "up",
+          pointerId: event.pointerId,
+          y: event.clientY,
+          now: Date.now(),
+        });
+        pullRef.current = outcome.state;
+        if (outcome.state.pointerId === null) {
+          pullScrollRef.current = null;
+          resetPullVisual();
+          if (outcome.probe) {
+            void connectionMonitor.probeNow();
+          }
+        }
+      }}
+      onPointerCancel={(event) => {
+        // pointercancel cancels regardless of its target: the pointer itself
+        // was taken away, so there is no `self` judgment here.
+        if (event.pointerType === "touch") {
+          return;
+        }
+        const outcome = pullGestureEvent(pullRef.current, {
+          type: "cancel",
+          pointerId: event.pointerId,
+        });
+        pullRef.current = outcome.state;
+        if (outcome.state.pointerId === null) {
+          pullScrollRef.current = null;
+          resetPullVisual();
+        }
+      }}
+      onLostPointerCapture={(event) => {
+        // Only a loss that targeted the root counts: a child's capture moving
+        // to the root bubbles its own lostpointercapture up here, which is the
+        // transfer we asked for, not a cancel. After a pointerup this is a
+        // no-op, so an engaged pull probes once.
+        if (event.pointerType === "touch") {
+          return;
+        }
+        const outcome = pullGestureEvent(pullRef.current, {
+          type: "lost",
+          pointerId: event.pointerId,
+          self: event.target === event.currentTarget,
+        });
+        pullRef.current = outcome.state;
+        if (outcome.state.pointerId === null) {
+          pullScrollRef.current = null;
+          resetPullVisual();
+        }
+      }}
+      onClickCapture={(event) => {
+        // Swallow only the click this gesture produced: an engaged release
+        // within its 600 ms window. Keyboard activation (detail 0) and
+        // ordinary taps are untouched.
+        if (
+          event.detail > 0 &&
+          !shouldUnlockOnClick(pullRef.current.lastPointerUpAt, Date.now())
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
       {homeVisible && networkFailed ? (
         <div className="network-notice" role="alert">
           <span>{t.home.networkFailed}</span>
@@ -626,34 +1011,70 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
         </div>
       ) : null}
       {(() => {
-        const banner = connectionBanner(connectionView);
-        if (
-          banner === null ||
-          locked ||
-          vault !== "unlocked" ||
-          !sessionView.loggedIn ||
-          !pageVisible ||
-          networkPermissionView.dialogOpen ||
-          (homeVisible && networkFailed)
-        ) {
+        if (!bannerVisible) {
           return null;
         }
-        // A tap probes right away; the countdown itself stays in the state
-        // (retryInMs) and the kernel's next ws-status replaces it.
+        // One red line: the whole-page pull swaps the copy and, past the
+        // threshold, the warning icon for the processing ring. A terminal stop
+        // (closeCode) keeps the banner but fixes the copy and never pulls.
+        // role="status" announces the change; no aria-live region is added.
+        const probing = connectionView.probing === true;
+        const terminal = connectionView.closeCode !== undefined;
+        // Armed and probing share one svg node (no key, same element), so the
+        // rotation continues when the finger lifts instead of restarting.
+        // A terminal stop outranks the probe feedback: it means no further
+        // automatic reconnect, so the ring must not keep spinning.
+        const spinning = !terminal && (pullTier.armed || probing);
+        const label = terminal
+          ? t.connection.offlineTerminal
+          : probing
+            ? t.connection.reconnecting
+            : pullTier.armed
+              ? t.connection.releaseHint
+              : pullTier.active
+                ? t.connection.pullHint
+                : t.connection.offline;
+        const bannerClass = `connection-banner${
+          terminal ? " is-terminal" : spinning ? " is-armed" : ""
+        }`;
         return (
-          <div className="connection-banner" role="status">
-            <button
-              className="connection-banner-action"
-              type="button"
-              onClick={() => void connectionMonitor.probeNow()}
+          <div className={bannerClass} role="status">
+            <svg
+              className={spinning ? "banner-spinner" : undefined}
+              viewBox={spinning ? "0 0 18 18" : "0 0 24 24"}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              aria-hidden="true"
             >
-              {banner === "retrying"
-                ? t.connection.lost
-                : t.connection.blocked}
-            </button>
+              {spinning ? (
+                <circle
+                  cx={9}
+                  cy={9}
+                  r={7}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeDasharray="30 14"
+                />
+              ) : (
+                <>
+                  <path d="M12 3l9 16H3z" />
+                  <path d="M12 10v4" />
+                  <path d="M12 17h.01" />
+                </>
+              )}
+            </svg>
+            <span>{label}</span>
           </div>
         );
       })()}
+      <div
+        ref={pageBodyRef}
+        className={`page-body${pullTier.active ? " dragging" : ""}`}
+      >
       {locked ? (
         <LockScreen
           core={core}
@@ -734,6 +1155,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
           appVersion={appVersion}
         />
       )}
+      </div>
       {!locked && vault === "unlocked" && networkPermissionView.dialogOpen ? (
         <NetworkUnreachableDialog
           t={t}

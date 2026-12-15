@@ -1024,6 +1024,18 @@ export class MediaSession {
   }
 
   /**
+   * Deletes draft files after the caller drops a held voice draft (the clip
+   * kept when the membership gate refused the send). A draft still needed by
+   * an in-flight send is left for that send's own cleanup.
+   */
+  async releaseVoiceDraft(): Promise<void> {
+    if (this.draftsStillNeeded()) {
+      return;
+    }
+    await this.cleanupDrafts();
+  }
+
+  /**
    * Leaving the chat: stop any recorder and drop unfinished drafts. Received
    * display copies are kept; they fall to the shell's lock/logout/exit sweep.
    */

@@ -143,9 +143,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     title: (t) => t.settings.groups.membership,
     entries: [
       {
-        kind: "pending",
+        kind: "page",
         id: "membership",
         label: (t) => t.settings.rows.membership,
+        page: "membership",
       },
     ],
   },

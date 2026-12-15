@@ -91,8 +91,55 @@ export function keyboardOpenFor(input: KeyboardOpenInput): boolean {
   );
 }
 
-export interface ViewportMetrics {
-  /**
+export interface NavInsetInput {
+  /** Result of {@link keyboardOpenFor}: the IME owns the bottom edge. */
+  keyboardOpen: boolean;
+  /** Raw `--keel-nav-inset` the platform publishes, in CSS px. */
+  rawInsetPx: number | null;
+  /** `--keel-view-height` the platform publishes, in CSS px. */
+  viewHeightPx: number | null;
+  /** `visualViewport.offsetTop`; non-zero when the page was panned. */
+  visualOffsetTop: number;
+  /** `visualViewport.height`. */
+  visualHeight: number;
+}
+
+/**
+ * The part of the platform's navigation inset the shell must still reserve.
+ *
+ * The raw inset is measured against the full resting window, but anything the
+ * visual viewport cannot reach (browser chrome, the IME) already sits below
+ * the shell: an inset inside that hidden band would pad twice. A closed
+ * keyboard subtracts nothing; an open one needs no strip at all. A missing or
+ * non-positive raw inset answers null — nothing is written and anything left
+ * from an earlier state is removed, so on iOS (which never publishes the raw
+ * variables) the CSS env()/var() fallbacks stay untouched; desktop never
+ * installs this hook at all. Without a view height the raw value is all there
+ * is to go on.
+ */
+export function effectiveNavInset(input: NavInsetInput): number | null {
+  if (
+    input.rawInsetPx === null ||
+    !Number.isFinite(input.rawInsetPx) ||
+    input.rawInsetPx <= 0
+  ) {
+    return null;
+  }
+  if (input.keyboardOpen) {
+    return 0;
+  }
+  const raw = input.rawInsetPx;
+  if (input.viewHeightPx === null || !Number.isFinite(input.viewHeightPx)) {
+    return raw;
+  }
+  const hidden = Math.max(
+    0,
+    input.viewHeightPx - (input.visualOffsetTop + input.visualHeight),
+  );
+  return Math.max(0, raw - hidden);
+}
+
+export interface ViewportMetrics {  /**
    * `document.documentElement.clientHeight`; the layout viewport, which keeps
    * the pre-keyboard height on iOS. Not `innerHeight`: iOS shrinks that with
    * the keyboard, making the keyboard look like browser chrome.
@@ -159,9 +206,40 @@ export function useVisualViewportLayout(): void {
       root.style.removeProperty("--keel-vv-height");
       root.style.removeProperty("--keel-vv-top");
       root.classList.remove("keel-keyboard-open");
+      root.style.removeProperty("--keel-nav-safe-bottom");
       return;
     }
     const root = document.documentElement;
+    /** The platform's own variables, or null when it did not publish them. */
+    const readCssPx = (name: string): number | null => {
+      const raw = getComputedStyle(root).getPropertyValue(name).trim();
+      if (raw === "") {
+        return null;
+      }
+      const value = Number.parseFloat(raw);
+      return Number.isFinite(value) ? value : null;
+    };
+    /**
+     * What CSS consumes (`--keel-nav-safe-bottom`) is derived here, not in the
+     * platform: the raw inset is measured against the resting window, and any
+     * part the visual viewport already hides must not be padded again.
+     */
+    const writeSafeBottom = (keyboardOpen: boolean): void => {
+      const effective = effectiveNavInset({
+        keyboardOpen,
+        rawInsetPx: readCssPx("--keel-nav-inset"),
+        viewHeightPx: readCssPx("--keel-view-height"),
+        visualOffsetTop: viewport.offsetTop,
+        visualHeight: viewport.height,
+      });
+      if (effective === null) {
+        // No platform value (iOS) or no strip to reserve: leave the CSS
+        // env()/var() fallbacks alone.
+        root.style.removeProperty("--keel-nav-safe-bottom");
+        return;
+      }
+      root.style.setProperty("--keel-nav-safe-bottom", `${effective}px`);
+    };
     let baselineHeight = Math.round(window.innerHeight);
     let focusLostAt: number | null = null;
     let focusTimer = 0;
@@ -188,20 +266,20 @@ export function useVisualViewportLayout(): void {
         root.style.removeProperty("--keel-vv-height");
         root.style.removeProperty("--keel-vv-top");
         root.classList.remove("keel-keyboard-open");
+        root.style.removeProperty("--keel-nav-safe-bottom");
         return;
       }
       root.style.setProperty("--keel-vv-height", `${layout.height}px`);
       root.style.setProperty("--keel-vv-top", `${layout.offsetTop}px`);
-      root.classList.toggle(
-        "keel-keyboard-open",
-        keyboardOpenFor({
-          layoutHeight: document.documentElement.clientHeight,
-          visualHeight: viewport.height,
-          innerHeight,
-          baselineHeight,
-          coarsePointer: coarse,
-        }),
-      );
+      const keyboardOpen = keyboardOpenFor({
+        layoutHeight: document.documentElement.clientHeight,
+        visualHeight: viewport.height,
+        innerHeight,
+        baselineHeight,
+        coarsePointer: coarse,
+      });
+      root.classList.toggle("keel-keyboard-open", keyboardOpen);
+      writeSafeBottom(keyboardOpen);
     };
     // focusout fires before activeElement settles and before the IME resizes
     // the viewport, so re-apply on the next task; the baseline itself waits for
@@ -222,6 +300,14 @@ export function useVisualViewportLayout(): void {
       scheduleApply();
     };
     apply();
+    // The platform rewrites its raw inset variables on insets/layout changes
+    // that do not always fire a resize; recompute whenever the root style
+    // changes. Our own writes are idempotent, so the echo settles at once.
+    const observer =
+      typeof MutationObserver === "undefined"
+        ? null
+        : new MutationObserver(() => apply());
+    observer?.observe(root, { attributes: true, attributeFilter: ["style"] });
     viewport.addEventListener("resize", apply);
     viewport.addEventListener("scroll", apply);
     window.addEventListener("resize", apply);
@@ -233,6 +319,7 @@ export function useVisualViewportLayout(): void {
     return () => {
       clearTimeout(focusTimer);
       clearTimeout(settleTimer);
+      observer?.disconnect();
       viewport.removeEventListener("resize", apply);
       viewport.removeEventListener("scroll", apply);
       window.removeEventListener("resize", apply);
@@ -244,6 +331,7 @@ export function useVisualViewportLayout(): void {
       root.classList.remove("keel-keyboard-open");
       root.style.removeProperty("--keel-vv-height");
       root.style.removeProperty("--keel-vv-top");
+      root.style.removeProperty("--keel-nav-safe-bottom");
     };
   }, []);
 }

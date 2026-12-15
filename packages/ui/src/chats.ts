@@ -26,12 +26,12 @@ export function shortAddress(address: string): string {
 
 /**
  * Row and header title: the peer's nickname when one arrived with a message,
- * otherwise the full uppercase address (§5 visibility rule). A nickname that
- * trims to nothing counts as absent.
+ * otherwise the shortened uppercase address. A nickname that trims to nothing
+ * counts as absent.
  */
 export function peerTitle(nickname: string | undefined, address: string): string {
   const name = nickname?.trim();
-  return name ? name : displayAddress(address);
+  return name ? name : shortAddress(address);
 }
 
 /** Row and tab badges cap at 99+ (2026-12-08 product decision). */

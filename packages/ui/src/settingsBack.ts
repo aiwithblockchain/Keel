@@ -15,6 +15,7 @@ export type SettingsPage =
   | "storage"
   | "account"
   | "profile"
+  | "membership"
   | "demo";
 
 export type SettingsBackAction =
@@ -30,6 +31,8 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
     case "account":
       return { type: "page", page: "root" };
     case "profile":
+      return { type: "page", page: "root" };
+    case "membership":
       return { type: "page", page: "root" };
     case "demo":
       return { type: "page", page: "root" };

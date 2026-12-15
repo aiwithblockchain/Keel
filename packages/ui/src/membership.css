@@ -1,0 +1,103 @@
+/* Membership page and paywall. Scoped classes only; shared tokens come from
+   styles.css (:root variables). This file is imported by the two components so
+   the main stylesheet stays untouched. */
+
+.membership-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px 16px 44px;
+}
+
+.membership-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.membership-section h2 {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0;
+}
+
+.membership-status-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.membership-status-line {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.membership-status-line.active {
+  color: var(--signal);
+}
+
+.membership-status-line.expired {
+  color: var(--muted);
+}
+
+.membership-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.membership-actions > button {
+  min-height: 44px;
+}
+
+.membership-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.membership-paywall .dialog-actions > button {
+  min-height: 44px;
+  width: 100%;
+}
+
+.membership-price {
+  font-size: 13px;
+  color: var(--brass);
+}
+
+.membership-paywall-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.membership-voice-draft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  padding: 10px 12px;
+  margin: 0 12px 8px;
+}
+
+.membership-voice-draft .hint {
+  flex: 1 1 100%;
+  order: 4;
+  margin: 0;
+}
+
+.membership-voice-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
