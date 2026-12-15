@@ -5,8 +5,10 @@
  * - 先断开该地址的已认证 WS（`sessionReplaced`，失败不阻塞数据删除），随后吊销
  *   access/refresh token 与挑战，再删其余数据；
  * - 删除目录/会员、设备、消息与回执、请求、拉黑、序列计数、媒体元数据与 R2
- *   对象（`m/<mediaId>`、头像 `avatar_key`），最后删 `accounts`；
- * - **保留**举报与访问日志（含 `reports/` 证据）与 `deletion_jobs` 本身；
+ *   对象（`m/<mediaId>`、头像 `avatar_key`），StoreKit 交易账本与
+ *   appAccountToken 映射也随账号删除，最后删 `accounts`；
+ * - **保留**举报与访问日志（含 `reports/` 证据）、`app_store_notifications`
+ *   （无地址、180 天自然过期）与 `deletion_jobs` 本身；
  * - 成功置 done；失败 attempts+1、记录 last_error 并保持 pending，退避
  *   `min(attempts × 5min, 60min)` 后在 7 天内持续重试，不设 attempts 上限；
  * - pending 超过 accepted_at+7d 置 failed；done/failed 再等一个 cron 周期
@@ -182,6 +184,12 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
     .run();
 
   await env.DB.prepare("DELETE FROM devices WHERE address = ?")
+    .bind(address)
+    .run();
+  await env.DB.prepare("DELETE FROM app_store_transactions WHERE address = ?")
+    .bind(address)
+    .run();
+  await env.DB.prepare("DELETE FROM app_account_tokens WHERE address = ?")
     .bind(address)
     .run();
   await env.DB.prepare("DELETE FROM memberships WHERE address = ?")

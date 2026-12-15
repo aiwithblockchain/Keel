@@ -170,15 +170,21 @@ async function assertOwnership(
 /**
  * 落交易账本并重算 membership。校验顺序：绑定冲突检查 → 批量写账本与 token
  * 映射 → 计算 `MAX(expires_date)` → 更新 memberships。
+ *
+ * 撤销位默认只增不减：普通事件（含重试的旧快照）不得清掉已有 `revocation_date`；
+ * 只有明确撤销退款的事件（REFUND_REVERSED）才传 `clearRevocation` 置空。
  */
 export async function applyAppStoreTransaction(
   env: Env,
   address: string,
   transaction: AppStoreTransaction,
   now: number = Date.now(),
+  options: { clearRevocation?: boolean } = {},
 ): Promise<void> {
   await assertOwnership(env, address, transaction);
 
+  const clearRevocation = options.clearRevocation === true;
+  const clearFlag = clearRevocation ? 1 : 0;
   const statements: D1PreparedStatement[] = [];
   if (transaction.appAccountToken !== null) {
     statements.push(
@@ -203,8 +209,14 @@ export async function applyAppStoreTransaction(
          environment = excluded.environment,
          purchase_date = excluded.purchase_date,
          expires_date = excluded.expires_date,
-         revocation_date = excluded.revocation_date,
-         revocation_reason = excluded.revocation_reason,
+         revocation_date = CASE
+           WHEN ? THEN NULL
+           ELSE COALESCE(app_store_transactions.revocation_date, excluded.revocation_date)
+         END,
+         revocation_reason = CASE
+           WHEN ? THEN NULL
+           ELSE COALESCE(app_store_transactions.revocation_reason, excluded.revocation_reason)
+         END,
          app_account_token = excluded.app_account_token,
          raw_sha256 = excluded.raw_sha256,
          updated_at = excluded.updated_at
@@ -222,6 +234,8 @@ export async function applyAppStoreTransaction(
       transaction.appAccountToken,
       transaction.rawSha256,
       now,
+      clearFlag,
+      clearFlag,
     ),
   );
   await env.DB.batch(statements);

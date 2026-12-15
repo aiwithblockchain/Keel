@@ -46,6 +46,9 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM media_objects"),
     env.DB.prepare("DELETE FROM media_tombstones"),
     env.DB.prepare("DELETE FROM memberships"),
+    env.DB.prepare("DELETE FROM app_store_transactions"),
+    env.DB.prepare("DELETE FROM app_account_tokens"),
+    env.DB.prepare("DELETE FROM app_store_notifications"),
     env.DB.prepare("DELETE FROM devices"),
     env.DB.prepare("DELETE FROM message_receipts"),
     env.DB.prepare("DELETE FROM messages"),
@@ -696,6 +699,30 @@ describe("runAccountDeletionJobs", () => {
       .bind(target.address, now, now, peer.address, now, now)
       .run();
 
+    // StoreKit：账号的 token 映射与交易账本随账号删除；通知行无地址、保留。
+    const targetToken = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO app_account_tokens (token, address, created_at) VALUES (?, ?, ?)",
+    )
+      .bind(targetToken, target.address, now)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO app_store_transactions
+         (transaction_id, original_transaction_id, address, product_id, environment,
+          purchase_date, expires_date, raw_sha256, updated_at)
+       VALUES ('tx-delete', 'orig-delete', ?, 'com.huaxia.keel.member.annual',
+               'Production', ?, ?, ?, ?)`,
+    )
+      .bind(target.address, now, now + 86_400_000, "d".repeat(64), now)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO app_store_notifications
+         (notification_id, notification_type, signed_date, environment, received_at, status)
+       VALUES ('notif-retained', 'DID_RENEW', ?, 'Production', ?, 'processed')`,
+    )
+      .bind(now, now)
+      .run();
+
     // 消息：目标发出 1 条、收到 1 条；另有一对无关账号的消息。
     const outgoing = await sendMessage(target, peer.address);
     const incoming = await sendMessage(stranger, target.address);
@@ -808,6 +835,15 @@ describe("runAccountDeletionJobs", () => {
     expect(
       await count("memberships WHERE address = ?", target.address),
     ).toBe(0);
+    expect(
+      await count("app_store_transactions WHERE address = ?", target.address),
+    ).toBe(0);
+    expect(
+      await count("app_account_tokens WHERE address = ?", target.address),
+    ).toBe(0);
+    expect(
+      await count("app_store_notifications WHERE notification_id = ?", "notif-retained"),
+    ).toBe(1);
     expect(await count("devices WHERE address = ?", target.address)).toBe(0);
     expect(
       await count(

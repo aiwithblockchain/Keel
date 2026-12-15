@@ -434,6 +434,7 @@ R2：加密媒体
 | GET | `/v1/membership` | access token | 读取自己的 entitlement：`{active, until, tier, source}`；无行时 `{active:false, until:0, tier:"", source:""}`；`cache-control: no-store`；401 语义同其它端点；D1 失败 5xx 失败关闭，不得放行。`/v1/account` 落地后由它取代 |
 | POST | `/v1/membership/appstore` | access token | 提交 `transactionId` 或 `originalTransactionId`（二选一、≤64；限流 10 次/分钟/地址）；服务端调 App Store Server API（生产 host 404 回退 sandbox）校验后落库，返回 `{active, until, tier, source}`；错误码 `invalid_transaction` 400、`membership_conflict` 409、`appstore_unavailable` 503（带 `Retry-After`） |
 | POST | `/v1/membership/app-account-token` | access token | 幂等签发每地址一枚 `appAccountToken`：`{token}`；StoreKit 购买时回传；限流 10 次/分钟/地址 |
+| POST | `/v1/webhooks/appstore` | 无（Apple 调用；按 IP 限流） | ASSN V2 通知：`{signedPayload}`（整包 ≤64 KiB、payload ≤48 KiB）；先验 x5c 链、Apple 叶/中间扩展与签名，再按 `notificationUUID` 幂等处理；非法 400 不落库、D1 失败 500 交 Apple 重试；事件矩阵与保留见 2.5.1 |
 | GET | `/v1/requests` | access token | 拉取消息请求 |
 | GET | `/v1/relations` | access token | 同步关系状态（accepted/requested，keyset 分页；见消息契约 §10.1） |
 | POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
@@ -485,6 +486,12 @@ R2：加密媒体
 - `memberships` 自 0001 已存在，`source` 可空且仅为审计字段（记录购买渠道）；会员资格只看 `until > now`，读取 NULL 时返回 `source:""`，**不得据此判非会员**。P2 新增 0016 三张表（`app_store_transactions` / `app_store_notifications` / `app_account_tokens`），不改既有表。
 - 归属与来源（2026-12-15 拍板）：交易必须带 `appAccountToken` 且等于本地址服务端已签发的 token（`POST /v1/membership/app-account-token`），缺失或不等 → 409 `membership_conflict`，不做「先到先得」认领；`inAppOwnershipType=FAMILY_SHARED` 直接拒绝（400 `invalid_transaction`）。Sandbox 与 Production 交易都入账**并授予会员**（TestFlight/审核内购是 Sandbox），`environment` 落库可审计；残余风险（沙盒 Apple ID 由开发者创建、上线后监控 Sandbox 来源会员数）记录在案。
 - `until` 合并：只取未撤销交易的 `MAX(expires_date)`；既有 `source` 非 `ios`（`web` 或 NULL 的人工发放）视为受保护来源，更高的 `until` 不被 iOS 提交下调。
+- 通知（ASSN V2，P3）：`POST /v1/webhooks/appstore` 由 Apple 调用、无 access token，按 IP 宽松限流（429 不落库）。
+  - 验签：`x5c` 只接受 2–3 张，逐级 ECDSA 验签并 pin Apple Root CA - G3；叶证书必须带非 critical 独立扩展 `1.2.840.113635.100.6.11.1`，中间证书必须带 `1.2.840.113635.100.6.2.1`，非根证书最多 2 张。校验 `bundleId`，Production 还要求 `appAppleId` 与配置一致；`signedDate` 只接受不晚于 now+5 分钟、不早于 now−7 天。
+  - 幂等与重试：`notificationUUID` 为 PK；`processed`/`orphaned` 重放直接 200；`failed` 允许重试；验签或 claims 非法 → 400 且不写任何通知表；D1 异常 → 500 交 Apple 重试。
+  - 事件矩阵：带交易且属权威事件（`SUBSCRIBED`、`DID_RENEW`、`OFFER_REDEEMED`、`ONE_TIME_CHARGE`、`REFUND`、`REVOKE`、`EXPIRED`、`RENEWAL_EXTENDED`、`REFUND_REVERSED`）落账本并重算 `until`；`DID_FAIL_TO_RENEW`、`GRACE_PERIOD_EXPIRED`、`DID_CHANGE_RENEWAL_STATUS` 等只记录、不提前降级，等 `EXPIRED` 才落。`FAMILY_SHARED` 交易合法但不在权益范围：记 `processed` 并忽略。任何通知都不得删除消息或回收已发内容。
+  - 乱序与撤销：陈旧判定只以**同类权威事件**（`SUBSCRIBED/DID_RENEW/OFFER_REDEEMED/ONE_TIME_CHARGE/REFUND/REVOKE/EXPIRED/RENEWAL_EXTENDED/REFUND_REVERSED`）的 `signed_date` 为基准，且入站带 `transaction_id` 时按交易维度比较；只记录事件（如 `DID_CHANGE_RENEWAL_STATUS`）不参与排序，避免把较早的 REFUND 重试误判 stale。更旧快照记 `processed`+`error=stale` 并跳过账本；`received` 行也计入基准以收窄并发窗口。账本撤销位默认只增不减（普通事件不清 `revocation_date`），只有 `REFUND_REVERSED` 显式把该交易 `revocation_date` 置空以恢复权益。`failed` 行 `error` 只存粗粒度错误码，不存 D1 原文。
+  - 归属与保留：交易 token 查不到地址或 `accounts` 已删除 → 记 `orphaned`，绝不重建会员；账号删除不取消 Apple 订阅。通知行不含地址，保留 180 天后由 cron 删除。
 - iOS StoreKit 与网页购买统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，网页购买用 webhook 校验签名并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认）
 - 服务端签发 entitlement：
 

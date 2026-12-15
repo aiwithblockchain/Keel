@@ -600,10 +600,14 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 
 ## 10.12 StoreKit 会员服务端上线（进行中）
 
-- 状态：P1 平台策略与 P2（0016 三表、交易校验、entitlement 读取）已实现待评审/测试；P3 通知验签与 P4 部署待续。
+- 状态：P1 平台策略与 P2（0016 三表、交易校验、entitlement 读取）已提交；P3（ASSN V2 通知验签、180 天清理、账号删除清两表）已实现待评审；P4 部署等外部材料。
 - 开关与 vars：`MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch（只有显式 `"false"` 关闭）；`MEDIA_MEMBERSHIP_PLATFORMS` 为小写逗号枚举（`ios` / `ios,android` / `all`），未设置、空串或非法值 → 不判定任何平台并打告警。
 - **部署硬检查（必须）**：翻 `MEDIA_MEMBERSHIP_ENFORCED` 前，确认 `MEDIA_MEMBERSHIP_PLATFORMS` 已在两环境配置且取值合法；非法/未配置等于全平台不判定（fail-open），门禁形同虚设。
 - secret：`APPSTORE_API_KEY`（.p8）；vars：`APPSTORE_KEY_ID`、`APPSTORE_ISSUER_ID`、`APPSTORE_BUNDLE_ID`、`APPSTORE_APP_APPLE_ID`。
 - 交易端点：`GET /inApps/v1/transactions/{transactionId}`、`GET /inApps/v1/subscriptions/{originalTransactionId}`；生产 `api.storekit.apple.com`，沙盒 `api.storekit-sandbox.apple.com`，生产 404 回退沙盒。Sandbox 交易同样计入并授予会员（TestFlight/审核内购是 Sandbox）；上线后监控 Sandbox 来源会员数量，异常时按人工处置。
 - **客户端必须先取 appAccountToken**：无 token 的已付交易不会被认领（防枚举抢占）；客户端须先调 `POST /v1/membership/app-account-token`，把返回值作为 `appAccountToken` 传入购买。P3 通知落地后核对无 token 的已付交易，并保留人工兜底路径（客服/后台修复）。
 - **0016 索引硬检查（P4 手册）**：apply 0016 后执行 `PRAGMA index_list(app_account_tokens)`，确认 `app_account_tokens_address_idx` 的 `unique=1`；同时确认两环境从未 apply 过旧版 0016（旧版该索引非唯一）。
+- **ASSN V2 通知**：ASC 的生产与沙盒 App Store Server Notifications V2 都填 `https://keel-api.dessage.org/v1/webhooks/appstore`（staging 用 `https://keel-dev-api.dessage.org/v1/webhooks/appstore`）；端点无鉴权头，凭 x5c 链验签（pin Apple Root CA - G3、叶/中间独立扩展），故无需额外 secret。
+- **通知重试语义**：400（验签/claims 非法、payload 超限）不重试且不落库；500（D1 异常）让 Apple 重试；429 只触发 IP 限流、不落库。上线前用一条真实 Apple 通知样本做端到端验签（确认实际 x5c 张数与扩展非 critical）。
+- **orphaned 核对**：上线后定期查 `SELECT COUNT(*) FROM app_store_notifications WHERE status='orphaned'`；无地址或账号已删的通知不重建会员，需客服/后台人工兜底。通知行保留 180 天后由 cron 清理，账号删除不取消 Apple 订阅。
+- **REFUND_REVERSED 是撤销恢复的唯一路径**：账本撤销位只增不减，客户端购买/恢复购买提交路径默认不清撤销；只有 Apple 的 REFUND_REVERSED 通知会清空该交易撤销并恢复权益。因此 ASC 的生产/沙盒通知配置必须正确且可重投（通知丢失等于退款撤销无法自动恢复）。P4 用真实样本核对 REFUND_REVERSED 引用的 `transaction_id` 是否与被撤销交易一致。

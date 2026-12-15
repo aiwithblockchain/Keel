@@ -36,6 +36,10 @@ import { handleMediaUpload } from "./media";
 import { handleMediaDownload, handleMediaSign } from "./media-sign";
 import { handleSendMessage } from "./messages";
 import {
+  cleanupAppStoreNotifications,
+  handleAppStoreWebhook,
+} from "./appstore-notifications";
+import {
   handleGetAppAccountToken,
   handleGetMembership,
   handleSubmitAppStoreTransaction,
@@ -280,6 +284,12 @@ const routes: Route[] = [
   },
   {
     method: "POST",
+    pattern: /^\/v1\/webhooks\/appstore$/,
+    requiresAccess: false,
+    handler: ({ request, env }) => handleAppStoreWebhook(request, env),
+  },
+  {
+    method: "POST",
     pattern: /^\/v1\/account\/delete$/,
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleAccountDelete(request, env, auth!),
@@ -458,6 +468,13 @@ export default {
       await cleanupRateCounters(env, now);
     } catch (error) {
       console.error("rate counter cleanup failed", error);
+    }
+
+    // App Store 通知保留 180 天；独立 try/catch，不阻塞既有清理。
+    try {
+      await cleanupAppStoreNotifications(env, now);
+    } catch (error) {
+      console.error("appstore notification cleanup failed", error);
     }
   },
 } satisfies ExportedHandler<Env>;
