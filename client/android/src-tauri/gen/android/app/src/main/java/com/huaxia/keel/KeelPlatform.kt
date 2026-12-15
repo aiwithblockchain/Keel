@@ -2,6 +2,7 @@ package com.huaxia.keel
 
 import android.Manifest
 import android.app.Activity
+import android.app.Application
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -9,8 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -87,20 +90,53 @@ object KeelPlatform {
     private var activeCallbackId: Long = 0
 
     /**
-     * CSS variable the shell publishes the Android navigation/gesture inset
-     * under. `env(safe-area-inset-bottom)` stays 0 for system bars in Android
-     * WebView, and the window is edge-to-edge, so the page cannot see the nav
-     * area on its own.
+     * CSS variables the shell publishes for the shared UI's viewport math.
+     * `env(safe-area-inset-bottom)` stays 0 for system bars in Android
+     * WebView, so the page cannot see the navigation/gesture area on its own.
+     *
+     * - `--keel-nav-safe-bottom`: first-frame fallback only (the published
+     *   inset). The shared UI overwrites it once it has measured the visual
+     *   viewport.
+     * - `--keel-nav-inset`: the navigation/gesture inset the shell has not
+     *   consumed itself (0 in three-button navigation), in px.
+     * - `--keel-view-height`: WebView view height, in px.
      */
     private const val SAFE_BOTTOM_VAR = "--keel-nav-safe-bottom"
-    /** Latest inset in CSS px (= dp); -1 until the first insets dispatch. */
+    private const val NAV_INSET_VAR = "--keel-nav-inset"
+    private const val VIEW_HEIGHT_VAR = "--keel-view-height"
+    /**
+     * Android's `env(safe-area-inset-bottom)` is always 0 for system bars, and
+     * the shared stylesheet falls back to `env()` when the variable is absent;
+     * that fallback would resolve to the platform default. Pinning the
+     * variable to 0 makes the CSS default explicit and independent of the
+     * navigation mode.
+     */
+    private const val ENV_BOTTOM_VAR = "--keel-env-bottom"
+    /** Latest published nav inset (px); 0 when the shell pads the bar away. */
     @Volatile
-    private var safeBottomCssPx = -1
-    /** The live WebView; only used to push the CSS variable. */
+    private var navInsetPx = 0
+    /** Three-button decision from the last insets dispatch (equal ⇒ three). */
+    @Volatile
+    private var threeButtonNav = true
+    /** Latest IME bottom inset (px). */
+    @Volatile
+    private var imeInsetPx = 0
+    /** Last published raw values in CSS px (= dp); -1 until the first push. */
+    @Volatile
+    private var navInsetCssPx = -1
+    @Volatile
+    private var viewHeightCssPx = -1
+    /** The live WebView; only used to push the CSS variables. */
     @Volatile
     private var webViewRef: WeakReference<WebView>? = null
-    /** Handle of the document-start script, replaced when the inset changes. */
-    private var safeBottomScript: ScriptHandler? = null
+    /** Handle of the document-start script, replaced when the values change. */
+    private var documentStartScript: ScriptHandler? = null
+    /** Separate handler for the constant `--keel-env-bottom` document-start. */
+    private var envBottomScript: ScriptHandler? = null
+    /** Watches Secure "navigation_mode"; only redispatches, never reads. */
+    private var navigationModeObserver: ContentObserver? = null
+    /** Foreground re-dispatch: the cheap double insurance after a return. */
+    private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
 
     /** Longest a recreate/restore may swallow back before the user is let out. */
     private const val BACK_GUARD_TIMEOUT_MS = 5_000L
@@ -179,6 +215,11 @@ object KeelPlatform {
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)
         applySecure(activity, secureRequested)
+        // A recreated Activity dispatches its own insets; values from the old
+        // window must not shape the new frame. The CSS variable keeps its
+        // value until the next dispatch (the doc-start script covers reloads).
+        navInsetPx = 0
+        imeInsetPx = 0
         // Edge-to-edge does not resize the window for the keyboard, so the
         // WebView would keep its full-height viewport and Chrome would pan the
         // visual viewport, pushing the screen header off-screen. Shrink the
@@ -186,28 +227,119 @@ object KeelPlatform {
         val content = activity.findViewById<View>(android.R.id.content)
         if (content != null) {
             ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+                // The listener stays on an old content view after a recreate;
+                // its dispatches must not drive the new WebView with stale
+                // geometry.
+                if (activityRef?.get() !== activity) {
+                    return@setOnApplyWindowInsetsListener insets
+                }
                 val imeBottom =
                     insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                if (view.paddingBottom != imeBottom) {
-                    view.updatePadding(bottom = imeBottom)
-                }
-                // Edge-to-edge also draws the WebView behind the system
-                // navigation bar, and Android WebView reports no safe-area
-                // env() for it. Publish the inset to CSS instead; the tab bar
-                // consumes it. Gesture navigation reports a 24dp
-                // navigationBars inset but reserves a larger 32dp mandatory
-                // gesture strip, so the larger of the two must win.
-                val navigation =
+                val navBottom =
                     insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-                val gestures =
+                val gestureBottom =
                     insets
                         .getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
                         .bottom
-                updateSafeBottom(activity, maxOf(navigation, gestures))
+                // Equal values mean three-button navigation: only gesture
+                // navigation reserves a strip larger than the bar.
+                val threeButton = gestureBottom <= navBottom
+                imeInsetPx = imeBottom
+                // Three-button: the shell pads the bar away itself, so it owns
+                // that area and must publish 0 (see the safe-area semantics
+                // doc). Gesture: the WebView keeps drawing under the strip, so
+                // the raw value goes to the shared UI.
+                val paddingBottom = if (threeButton) maxOf(imeBottom, navBottom) else imeBottom
+                val paddingChanged = view.paddingBottom != paddingBottom
+                if (paddingChanged) {
+                    view.updatePadding(bottom = paddingBottom)
+                }
+                navInsetPx = if (threeButton) 0 else maxOf(navBottom, gestureBottom)
+                if (threeButton != threeButtonNav) {
+                    threeButtonNav = threeButton
+                    // The published values changed meaning; the next publish
+                    // must not be swallowed by the dedupe cache, and the
+                    // document-start script has to be registered again.
+                    navInsetCssPx = -1
+                    viewHeightCssPx = -1
+                }
+                // Never publish with a stale height: after a padding change the
+                // layout listener publishes the new inset and the padded height
+                // together, so no frame pairs a padded WebView with the old
+                // inset. Without a padding change the geometry is final.
+                if (!paddingChanged) {
+                    publishViewport()
+                }
                 insets
             }
             ViewCompat.requestApplyInsets(content)
         }
+        startNavigationModeObserver(activity)
+        startLifecycleCallbacks(activity)
+    }
+
+    /**
+     * Watches the secure navigation-mode setting. The value is never read
+     * here: a redispatch re-runs the one insets path that decides the mode,
+     * so a stale variable cannot survive a switch between overlay and
+     * three-button navigation.
+     */
+    private fun startNavigationModeObserver(activity: Activity) {
+        if (navigationModeObserver != null) {
+            return
+        }
+        val observer =
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    val current = activityRef?.get() ?: return
+                    val content = current.findViewById<View>(android.R.id.content) ?: return
+                    ViewCompat.requestApplyInsets(content)
+                }
+            }
+        activity.contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor("navigation_mode"),
+            false,
+            observer,
+        )
+        navigationModeObserver = observer
+    }
+
+    /**
+     * Cheap double insurance for a return to the foreground: dispatch the
+     * insets again and publish once, in case a mode change arrived while the
+     * app was in the background.
+     */
+    private fun startLifecycleCallbacks(activity: Activity) {
+        if (lifecycleCallbacks != null) {
+            return
+        }
+        val callbacks =
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(resumed: Activity) {
+                    if (activityRef?.get() !== resumed) {
+                        return
+                    }
+                    val content = resumed.findViewById<View>(android.R.id.content) ?: return
+                    // Only redispatch: the insets path updates the inset and
+                    // the padding, and the layout listener publishes both
+                    // values after the re-measure.
+                    ViewCompat.requestApplyInsets(content)
+                }
+
+                override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+
+                override fun onActivityStarted(activity: Activity) {}
+
+                override fun onActivityPaused(activity: Activity) {}
+
+                override fun onActivityStopped(activity: Activity) {}
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+
+                override fun onActivityDestroyed(activity: Activity) {}
+            }
+        activity.application.registerActivityLifecycleCallbacks(callbacks)
+        lifecycleCallbacks = callbacks
     }
 
     /** MainActivity hands over the WebView Wry just created. */
@@ -216,52 +348,129 @@ object KeelPlatform {
         webViewRef = WeakReference(webView)
         // A recreated Activity brings a new WebView; the old handler died
         // with it.
-        safeBottomScript = null
-        applySafeBottom()
-    }
-
-    /**
-     * Publishes the system navigation inset to CSS in CSS px (= dp).
-     *
-     * A device that reports no navigation inset leaves the variable at 0,
-     * which is the previous behavior, so this can never regress a device that
-     * already lays out correctly.
-     */
-    private fun updateSafeBottom(activity: Activity, bottomPx: Int) {
-        val cssPx = Math.round(bottomPx / activity.resources.displayMetrics.density)
-        if (cssPx == safeBottomCssPx) {
-            return
-        }
-        safeBottomCssPx = cssPx
-        applySafeBottom()
-    }
-
-    /**
-     * Pushes the current inset to the live page and installs a document-start
-     * script so a reload, a cold start or an Activity recreate picks up the
-     * same value without waiting for the next insets dispatch.
-     */
-    private fun applySafeBottom() {
-        val view = webViewRef?.get() ?: return
-        val script = safeBottomScriptSource(safeBottomCssPx.coerceAtLeast(0))
+        documentStartScript = null
+        // The constant env fallback never depends on layout, so it is
+        // registered unconditionally — the zero-size guard in
+        // publishViewport must not keep it out of the first frame.
+        envBottomScript = null
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                safeBottomScript?.remove()
-                safeBottomScript =
-                    WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
+                envBottomScript =
+                    WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        envBottomScriptSource(),
+                        setOf("*"),
+                    )
+            } catch (_: Throwable) {
+                // The runtime push below still covers this load.
+            }
+        }
+        webView.evaluateJavascript(envBottomScriptSource(), null)
+        // The new WebView has received none of the published values yet; clear
+        // the dedupe cache so the first publish always runs, even when the
+        // geometry matches the old window.
+        navInsetCssPx = -1
+        viewHeightCssPx = -1
+        // The first insets dispatch can arrive before the WebView has a size;
+        // publish again once layout settles so the first frame never keeps a
+        // stale value.
+        webView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            publishViewport()
+        }
+        // A listener added after the first layout never fires for it; publish
+        // once the view is attached and sized.
+        webView.post { publishViewport() }
+        publishViewport()
+    }
+
+    /**
+     * Publishes the two values the shared UI uses to work out the navigation
+     * coverage from the visual viewport, in CSS px (= dp):
+     * `--keel-nav-inset` (the inset the shell has not consumed; 0 in
+     * three-button navigation) and `--keel-view-height` (WebView view height
+     * after the shell padding). Live updates never touch
+     * `--keel-nav-safe-bottom`; only the document-start script writes that
+     * first-frame fallback.
+     */
+    private fun publishViewport() {
+        val view = webViewRef?.get() ?: return
+        // Before the first layout there is no height to pair with the inset;
+        // the layout listener publishes once the size is known.
+        if (view.width == 0 || view.height == 0) {
+            return
+        }
+        val density = view.resources.displayMetrics.density
+        val insetCssPx = Math.round(navInsetPx / density)
+        val heightCssPx = Math.round(view.height / density)
+        if (insetCssPx == navInsetCssPx && heightCssPx == viewHeightCssPx) {
+            return
+        }
+        navInsetCssPx = insetCssPx
+        viewHeightCssPx = heightCssPx
+        val documentStart =
+            viewportScriptSource(
+                documentStart = true,
+                navInsetCssPx = insetCssPx,
+                viewHeightCssPx = heightCssPx,
+            )
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                documentStartScript?.remove()
+                documentStartScript =
+                    WebViewCompat.addDocumentStartJavaScript(view, documentStart, setOf("*"))
             } catch (_: Throwable) {
                 // The current-document push below still covers this load; the
                 // page guard already rejects WebViews older than Chrome 108.
             }
         }
-        view.evaluateJavascript(script, null)
+        view.evaluateJavascript(
+            viewportScriptSource(
+                documentStart = false,
+                navInsetCssPx = insetCssPx,
+                viewHeightCssPx = heightCssPx,
+            ),
+            null,
+        )
     }
 
-    private fun safeBottomScriptSource(cssPx: Int): String =
-        "(function(){" +
-            "var value='" + cssPx + "px';" +
+    /**
+     * The document-start copy also sets `--keel-nav-safe-bottom` to the value
+     * being published (0 in three-button navigation, the gesture strip
+     * otherwise) so the first frame cannot sit on it; live updates leave that
+     * variable to the shared UI.
+     */
+    private fun viewportScriptSource(
+        documentStart: Boolean,
+        navInsetCssPx: Int,
+        viewHeightCssPx: Int,
+    ): String {
+        val fallback =
+            if (documentStart) {
+                "document.documentElement.style.setProperty('" + SAFE_BOTTOM_VAR + "',nav);"
+            } else {
+                ""
+            }
+        return "(function(){" +
+            "var nav='" + navInsetCssPx + "px';" +
+            "var height='" + viewHeightCssPx + "px';" +
             "function apply(){if(document.documentElement){" +
-            "document.documentElement.style.setProperty('" + SAFE_BOTTOM_VAR + "',value);}};" +
+            fallback +
+            "document.documentElement.style.setProperty('" + NAV_INSET_VAR + "',nav);" +
+            "document.documentElement.style.setProperty('" + VIEW_HEIGHT_VAR + "',height);}};" +
+            "apply();" +
+            "if(document.readyState==='loading'){" +
+            "document.addEventListener('DOMContentLoaded',apply,{once:true});}" +
+            "})();"
+    }
+
+    /**
+     * Constant document-start for `--keel-env-bottom`: written before any page
+     * script runs, and re-applied on DOMContentLoaded when it lands early.
+     */
+    private fun envBottomScriptSource(): String =
+        "(function(){" +
+            "function apply(){if(document.documentElement){" +
+            "document.documentElement.style.setProperty('" + ENV_BOTTOM_VAR + "','0px');}};" +
             "apply();" +
             "if(document.readyState==='loading'){" +
             "document.addEventListener('DOMContentLoaded',apply,{once:true});}" +
@@ -273,7 +482,16 @@ object KeelPlatform {
             if (activityRef?.get() === activity) {
                 activityRef = null
                 webViewRef = null
-                safeBottomScript = null
+                documentStartScript = null
+                envBottomScript = null
+                navigationModeObserver?.let { observer ->
+                    activity.contentResolver.unregisterContentObserver(observer)
+                }
+                navigationModeObserver = null
+                lifecycleCallbacks?.let { callbacks ->
+                    activity.application.unregisterActivityLifecycleCallbacks(callbacks)
+                }
+                lifecycleCallbacks = null
                 activePrompt?.cancelAuthentication()
                 activePrompt = null
                 activeCallbackId = 0
