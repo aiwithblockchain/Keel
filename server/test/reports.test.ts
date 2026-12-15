@@ -640,7 +640,7 @@ describe("reporter address hashing", () => {
           }),
         }),
         withoutSecret,
-        { address: reporter.address, tokenHash: "test" },
+        { address: reporter.address, tokenHash: "test", platform: "ios" },
       ),
     ).rejects.toThrow("REPORT_HASH_SECRET");
 

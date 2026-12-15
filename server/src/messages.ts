@@ -656,7 +656,7 @@ export async function handleSendMessage(
   await enforceOutboundPolicy(env, auth.address, now);
   let mediaIds: string[] = [];
   if (mediaMessage) {
-    await requireMediaMembership(env, auth.address, now);
+    await requireMediaMembership(env, auth.address, auth.platform, now);
     mediaIds = parseMediaIdsField(body.mediaIds);
     await validateMediaIds(env, auth.address, header.to, mediaIds, now);
   }

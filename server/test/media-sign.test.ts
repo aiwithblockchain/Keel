@@ -267,6 +267,7 @@ describe("media URL signing", () => {
         response = await handleMediaSign(mediaId, request, relaxedEnv, {
           address: owner.address,
           tokenHash: "test",
+          platform: "ios",
         });
       } catch (error) {
         // 与 Worker 顶层一致：未知异常统一映射 500 internal。

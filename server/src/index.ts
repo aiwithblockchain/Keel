@@ -8,7 +8,8 @@
  * - 未知路径 → 404 统一错误体
  * - 路径存在但方法不匹配 → 405 统一错误体 + `Allow` 头
  * - WS 非 Upgrade 请求 → 426 统一错误体；升级前按 IP 限流
- * - 所有错误码限定在冻结稿 §2 码表内（无 501）
+ * - 错误码以冻结稿 §2 码表为主；媒体/会员扩展码单列（`media_expired`、
+ *   `invalid_transaction`、`membership_conflict`、`appstore_unavailable`）
  */
 import { handleAck } from "./ack";
 import { handleAccountDelete } from "./account-delete";
@@ -34,6 +35,11 @@ import { cleanupExpiredMedia, purgeMediaTombstones } from "./media-cleanup";
 import { handleMediaUpload } from "./media";
 import { handleMediaDownload, handleMediaSign } from "./media-sign";
 import { handleSendMessage } from "./messages";
+import {
+  handleGetAppAccountToken,
+  handleGetMembership,
+  handleSubmitAppStoreTransaction,
+} from "./membership";
 import { pushReceiptBatch } from "./push";
 import { cleanupRateCounters, clientIp, enforceRateLimit } from "./ratelimit";
 import {
@@ -252,6 +258,25 @@ const routes: Route[] = [
     pattern: /^\/v1\/report$/,
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleReport(request, env, auth!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/membership$/,
+    requiresAccess: true,
+    handler: ({ env, auth }) => handleGetMembership(env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/membership\/appstore$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) =>
+      handleSubmitAppStoreTransaction(request, env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/membership\/app-account-token$/,
+    requiresAccess: true,
+    handler: ({ env, auth }) => handleGetAppAccountToken(env, auth!),
   },
   {
     method: "POST",

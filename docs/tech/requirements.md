@@ -260,7 +260,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 5. 外层只看到 `kind=media` 和 R2 对象大小。
 6. 接收方下载密文，先校验密文大小与密文 SHA-256（传输/幂等用），解密后再校验明文 SHA-256（内层 `sha`，若提供）；成功后发 `media_ack`，服务器删除对象或 7 天 TTL 兜底。两类 SHA-256 不混用：密文 SHA-256 用于传输完整性与 `uploadId` 幂等，明文 SHA-256 只用于解密后内容校验。
 7. 发送方本地保留密文与密钥（用 LSK 加密记录），以便 7 天内重发；不依赖服务器长期保存。
-8. 上传接口只对会员开放；上传前校验大小/配额；对象 key 不得出现在日志/错误上报。未发送的孤儿对象按上传时间 + 7 天清理；消息受理后改按消息服务端接收时间 + 7 天（见 2.4.6）。
+8. 上传接口按 §2.4.7 平台策略只对会员开放；上传前校验大小/配额；对象 key 不得出现在日志/错误上报。未发送的孤儿对象按上传时间 + 7 天清理；消息受理后改按消息服务端接收时间 + 7 天（见 2.4.6）。
 9. 客户端在加密前完成压缩、转码与缩略图生成（含图片预览图）；服务器只接收并存储密文，不做转码、缩略图、格式转换或内容分析，也不依赖 Cloudflare Stream / Images 等需要明文的服务。
 10. 媒体密文保留期与消息一致：消息受理后从服务端接收时间起算，最长 7 天；未发送的孤儿对象从上传时间起算 7 天；接收方 `media_ack` 后服务端立即删除（见 2.4.6）。
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
@@ -324,11 +324,11 @@ R2：加密媒体
 4. 校验 `envelope.to == 目标收件箱地址`（本次投递的目标）；不等返回通用 403。目录存在性与账号可用性不在本步判断，并入步骤 6 的通用 403。
 5. 尺寸、版本与 `kind`：未知 `v/suite/kind` 拒绝（`invalid_request`）；文字密文 > 16 KiB、整个信封 > 64 KiB → 413 `payload_too_large`。16/64 KiB 检查先于步骤 6 的 4 KiB 策略判断。
 6. 会员与关系策略（D1 权威）：
-   - `kind=media` 在任何目录/拉黑/关系判断之前先判会员：非会员一律 403 `membership_required`（不依赖目标状态，避免反推拉黑）；会员继续后续判断。
+   - `kind=media` 在任何目录/拉黑/关系判断之前先判会员：命中所属平台策略（§2.4.7，当前仅 `ios`）且非会员 → 403 `membership_required`（不依赖目标状态，避免反推拉黑）；未命中平台按非会员放行；会员继续后续判断。
    - 目录存在/账号可用/拉黑三类判断，任一不满足 → 通用 403，不泄露「是否存在、是否拉黑」。
-   - 未接受（首条陌生请求）：先判该对是否已有待处理请求，有 → 429（「每对 1 条」）；无待处理再判 text-only：`kind=media`（会员发出）→ 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 通用 403（策略上限）。
+   - 未接受（首条陌生请求）：先判该对是否已有待处理请求，有 → 429（「每对 1 条」）；无待处理再判 text-only：`kind=media`（命中平台策略的会员发出）→ 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 通用 403（策略上限）。
    - 已接受 + `kind=text` → 正常。
-   - 已接受 + `kind=media`（会员）→ 正常。
+   - 已接受 + `kind=media`（命中平台策略的会员）→ 正常。
    - 429 只用于「每对 1 条」与限流/配额。
 7. 限流（D1 权威：全局 + 每对 + 每收件人）；检查收件箱配额（D1）。任何一步不通过直接拒绝，不写库。
 8. 全部校验通过后才写入 D1（按下一步的单批原子分配），成功后通知 `MailboxDO(to)` 推送。
@@ -406,6 +406,16 @@ R2：加密媒体
 
 #### 2.4.7 API 轮廓
 
+**客户端平台头**：共享内核在每个 HTTP 请求上带 `x-keel-platform`（按 `cfg!(target_os)` 统一设置；WebView 不直接访问服务端，不单独设置）。该头**不是鉴权因子，也不是安全边界**，只决定「该平台是否执行会员判定」，属 App Store 合规引导（审核看官方客户端行为）；伪造 `android` 可规避本平台判定，但不会获得任何鉴权或数据权限，残余风险是营收漏损，已记录在案。
+
+- 取值与解析：只接受精确的 `ios` / `android` / `desktop`（大小写不敏感查找、去首尾空白）；多值、逗号合并（如 `ios, android`）、含自造代理头或长度 > 16 字符一律按 `unknown` 处理；缺失同样为 `unknown`。
+- 开关与优先级：`enforced = (MEDIA_MEMBERSHIP_ENFORCED !== "false") && platformAllowed(platform)`。`MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch（只有显式 `"false"` 关闭）；`MEDIA_MEMBERSHIP_PLATFORMS` 只决定平台集合，格式为小写逗号分隔枚举（`ios` / `ios,android` / `all`，允许空白）；**非法或空值按「不判定任何平台」处理并打告警日志**（宁可暂时不强制，也不能因拼写错误打死媒体发送）。未设置（undefined）与空串同义，均视为未配置。`all` 命中所有平台（含 `unknown`/缺失），即不受平台头影响、一律判定；`ios` 时缺头/未知放行。**部署硬检查**：翻 `MEDIA_MEMBERSHIP_ENFORCED` 前必须确认 `MEDIA_MEMBERSHIP_PLATFORMS` 已配置且校验通过（非法/未配置等于全平台不判定，属 fail-open）。
+- 本批期望态：两环境 `MEDIA_MEMBERSHIP_ENFORCED=false` 维持现状；客户端就绪并验收后才翻。
+- 失败关闭：命中平台策略时会话会员查询失败 → 5xx，不放行；未命中平台 → 跳过查询，不产生额外 D1 往返。
+- 日志与隐私：平台值只进聚合日志/指标，**绝不作为限流键的组成部分**（否则伪造头可刷新配额）；错误响应与访问日志不得回显原始头值。
+- 演进：App Store 提审前把「缺失/未知按 `ios` 处理」写进同一策略（一行改动）；网页购买上线后把 `MEDIA_MEMBERSHIP_PLATFORMS` 改为 `all`，不再按平台区分。
+- WS 不消费该头：内核只在两个 HTTP 构造点加头，WS 路径零改动。
+
 | 方法 | 路径 | 鉴权 | 用途 |
 |---|---|---|---|
 | POST | `/v1/auth/challenge` | 无 | 下发一次性挑战（32B，5 分钟，绑定 pk/地址；`purpose` 可选，默认 `login`，删除用 `delete`；响应含 `iat`，Unix 秒整数，由服务端下发） |
@@ -416,17 +426,20 @@ R2：加密媒体
 | POST | `/v1/messages` | access token | 投递信封 |
 | POST | `/v1/messages/status` | access token | 查询自己发出消息的送达状态（`delivered\|undelivered\|expired`，≤200 条） |
 | POST | `/v1/ack` | access token | 批量确认消息 |
-| POST | `/v1/media` | access token + 会员 | 上传加密媒体 |
+| POST | `/v1/media` | access token（按 §2.4.7 平台策略要求会员） | 上传加密媒体 |
 | POST | `/v1/media/{key}/sign` | access token | 签发媒体下载 URL（G4） |
 | GET | `/m/{key}?exp=&kid=&sig=` | 签名 URL | 下载加密媒体 |
 | POST | `/v1/media/ack` | access token | 确认媒体已下载 |
 | GET | `/v1/directory/{addr}` | access token | 精确查询地址是否存在 |
+| GET | `/v1/membership` | access token | 读取自己的 entitlement：`{active, until, tier, source}`；无行时 `{active:false, until:0, tier:"", source:""}`；`cache-control: no-store`；401 语义同其它端点；D1 失败 5xx 失败关闭，不得放行。`/v1/account` 落地后由它取代 |
+| POST | `/v1/membership/appstore` | access token | 提交 `transactionId` 或 `originalTransactionId`（二选一、≤64；限流 10 次/分钟/地址）；服务端调 App Store Server API（生产 host 404 回退 sandbox）校验后落库，返回 `{active, until, tier, source}`；错误码 `invalid_transaction` 400、`membership_conflict` 409、`appstore_unavailable` 503（带 `Retry-After`） |
+| POST | `/v1/membership/app-account-token` | access token | 幂等签发每地址一枚 `appAccountToken`：`{token}`；StoreKit 购买时回传；限流 10 次/分钟/地址 |
 | GET | `/v1/requests` | access token | 拉取消息请求 |
 | GET | `/v1/relations` | access token | 同步关系状态（accepted/requested，keyset 分页；见消息契约 §10.1） |
 | POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
 | POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑 |
 | POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
-| GET | `/v1/account` | access token | 读取自己的账号：昵称、头像地址、签名 entitlement、设备摘要；取代原 `/v1/membership` |
+| GET | `/v1/account` | access token | 读取自己的账号：昵称、头像地址、签名 entitlement、设备摘要；落地后取代本期临时的 `/v1/membership` |
 | PATCH | `/v1/account` | access token | 更新昵称（明文） |
 | PUT | `/v1/account/avatar` | access token | 上传头像（明文图片，≤2 MB，JPEG / PNG / WebP） |
 | DELETE | `/v1/account/avatar` | access token | 恢复默认头像（删除 R2 对象） |
@@ -468,7 +481,10 @@ R2：加密媒体
 
 #### 2.5.1 会员执行
 
-- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`；与 `accounts` 同地址关联，`GET /v1/account` 聚合返回签名 entitlement。
+- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`，`source` 取值 `ios`（StoreKit）/ `web`（网页购买）；与 `accounts` 同地址关联。本期先由 `GET /v1/membership` 返回明文 entitlement `{active, until, tier, source}`（TLS 内、无签名）；`/v1/account` 聚合与 Ed25519 签名 entitlement 留后续批次，落地后复用同一选择器。
+- `memberships` 自 0001 已存在，`source` 可空且仅为审计字段（记录购买渠道）；会员资格只看 `until > now`，读取 NULL 时返回 `source:""`，**不得据此判非会员**。P2 新增 0016 三张表（`app_store_transactions` / `app_store_notifications` / `app_account_tokens`），不改既有表。
+- 归属与来源（2026-12-15 拍板）：交易必须带 `appAccountToken` 且等于本地址服务端已签发的 token（`POST /v1/membership/app-account-token`），缺失或不等 → 409 `membership_conflict`，不做「先到先得」认领；`inAppOwnershipType=FAMILY_SHARED` 直接拒绝（400 `invalid_transaction`）。Sandbox 与 Production 交易都入账**并授予会员**（TestFlight/审核内购是 Sandbox），`environment` 落库可审计；残余风险（沙盒 Apple ID 由开发者创建、上线后监控 Sandbox 来源会员数）记录在案。
+- `until` 合并：只取未撤销交易的 `MAX(expires_date)`；既有 `source` 非 `ios`（`web` 或 NULL 的人工发放）视为受保护来源，更高的 `until` 不被 iOS 提交下调。
 - iOS StoreKit 与网页购买统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，网页购买用 webhook 校验签名并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认）
 - 服务端签发 entitlement：
 
@@ -485,11 +501,11 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | `kind` | 含义 | 会员要求 | 服务端动作 |
 |---|---|---|---|
 | 1 `text` | 纯文字 | 无 | 允许；密文 ≤ 16 KiB |
-| 2 `media` | 已接受会话中的媒体 | 发件人必须是有效会员 | 非会员任何场景一律 403 `membership_required`（先于目录/拉黑判断）；会员的已接受会话允许，首条请求中 media → 通用 403（不能作为首条）；媒体上传接口也拒绝非会员 |
+| 2 `media` | 已接受会话中的媒体 | 发件人必须是有效会员（按 2.4.7 平台策略；策略范围当前仅 iOS，开关未翻前不生效） | 命中平台策略且非会员 → 403 `membership_required`（先于目录/拉黑判断）；未命中平台（当前 `android` / `desktop` / 缺头）放行；会员的已接受会话允许，首条请求中 media → 通用 403（不能作为首条）；媒体上传接口同样按平台策略拒绝 |
 | 3 `control` | 协议控制（预留） | 无 | 只允许已接受会话/已登录设备 |
 
 - 内层 `t` 才是 image/voice/video/file；服务端不解析。
-- 媒体上传双重执行：R2 上传接口只对会员开放；文字密文 16 KiB 上限限制“把图塞进文字”。
+- 媒体上传双重执行：R2 上传接口按同一平台策略只对会员开放；文字密文 16 KiB 上限限制「把图塞进文字」。
 - 客户端在非会员时隐藏图片/语音/视频/文件入口；服务端仍是最终权威。
 - **残余风险**：改过的客户端可把小媒体塞进 text 信封；官方客户端按文字渲染，不会得到图片体验；接受该残余并写进文档。
 

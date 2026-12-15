@@ -1068,7 +1068,7 @@ describe("mailbox push (S1 best-effort)", () => {
     return handleSendMessage(
       request,
       { DB: env.DB, MAILBOX: namespace } as unknown as Env,
-      { address, tokenHash: "fake-token-hash" },
+      { address, tokenHash: "fake-token-hash", platform: "ios" },
     );
   }
 

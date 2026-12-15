@@ -21,7 +21,9 @@
     // S6 媒体：会员强制校验（只作用于上传；sign/ack 只做归属鉴权）。
     // 2026-12-12 用户决定：会员功能暂缓期间生产临时放开，媒体对所有用户可用；
     // 会员/IAP 落地后再改回 "true"。上传已有账号级限流（30/min、300/day）。
-    "MEDIA_MEMBERSHIP_ENFORCED": "false"
+    "MEDIA_MEMBERSHIP_ENFORCED": "false",
+    // 会员门禁平台集合（§2.4.7）：当前仅 iOS；网页购买上线后改 "all"。
+    "MEDIA_MEMBERSHIP_PLATFORMS": "ios"
   },
   "d1_databases": [
     {
@@ -69,7 +71,8 @@
         "DEV_MESSAGE_TTL_SECONDS": "604800",
         "DEV_REQUEST_TTL_SECONDS": "604800",
         // 预发放开会员校验，便于联调；生产为 true。
-        "MEDIA_MEMBERSHIP_ENFORCED": "false"
+        "MEDIA_MEMBERSHIP_ENFORCED": "false",
+        "MEDIA_MEMBERSHIP_PLATFORMS": "ios"
       },
       "d1_databases": [
         {

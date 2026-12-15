@@ -7,8 +7,12 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MEDIA_MAX_CIPHERTEXT_BYTES } from "../src/config";
-import type { Env } from "../src/config";
+import {
+  MEDIA_MAX_CIPHERTEXT_BYTES,
+  mediaMembershipEnforcedFor,
+  parseClientPlatform,
+} from "../src/config";
+import type { ClientPlatform, Env } from "../src/config";
 import { handleMediaUpload } from "../src/media";
 import {
   BASE,
@@ -314,7 +318,7 @@ describe("POST /v1/media", () => {
     );
   });
 
-  it("requires membership when the switch is on", async () => {
+  it("requires membership when the switch is on (iOS platform)", async () => {
     const nonMember = await login(0xdb);
     const recipient = await login(0xdc);
     const body = crypto.getRandomValues(new Uint8Array(8));
@@ -323,12 +327,77 @@ describe("POST /v1/media", () => {
     const response = await uploadRaw(
       nonMember.accessToken,
       body,
-      uploadHeaders("upload-member", sha, recipient.address),
+      {
+        ...uploadHeaders("upload-member", sha, recipient.address),
+        "x-keel-platform": "ios",
+      },
     );
     expect(response.status).toBe(403);
     expect(((await response.json()) as ErrorBody).error.code).toBe(
       "membership_required",
     );
+  });
+
+  it("lets non-iOS platforms through under MEDIA_MEMBERSHIP_PLATFORMS=ios", async () => {
+    const nonMember = await login(0xe7);
+    const recipient = await login(0xe8);
+    const variants: Array<[string, Record<string, string>]> = [
+      ["android", { "x-keel-platform": "android" }],
+      ["desktop", { "x-keel-platform": "desktop" }],
+      ["missing", {}],
+      ["upper+space", { "x-keel-platform": " IOS " }],
+      ["comma", { "x-keel-platform": "ios, android" }],
+      ["too-long", { "x-keel-platform": "ios-".padEnd(17, "x") }],
+    ];
+    for (const [label, platformHeaders] of variants) {
+      const body = crypto.getRandomValues(new Uint8Array(8));
+      const sha = await sha256Hex(body);
+      const response = await uploadRaw(
+        nonMember.accessToken,
+        body,
+        {
+          ...uploadHeaders(`upload-platform-${label}`, sha, recipient.address),
+          ...platformHeaders,
+        },
+      );
+      // 大小写/空白归一后仍是 ios 的那条会被拦下，其余平台/未知值放行。
+      expect(response.status, label).toBe(
+        label === "upper+space" ? 403 : 200,
+      );
+      if (response.status === 403) {
+        expect(((await response.json()) as ErrorBody).error.code).toBe(
+          "membership_required",
+        );
+      }
+    }
+  });
+
+  it("treats invalid MEDIA_MEMBERSHIP_PLATFORMS as no platform gated", async () => {
+    const nonMember = await login(0xe9);
+    const recipient = await login(0xea);
+    const body = crypto.getRandomValues(new Uint8Array(8));
+    const sha = await sha256Hex(body);
+
+    const invalidEnv = Object.create(env) as Env;
+    (invalidEnv as { MEDIA_MEMBERSHIP_PLATFORMS?: string })
+      .MEDIA_MEMBERSHIP_PLATFORMS = "ios,playstation";
+
+    const request = new Request(`${BASE}/v1/media`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-length": String(body.byteLength),
+        "x-keel-platform": "ios",
+        ...uploadHeaders("upload-invalid-platforms", sha, recipient.address),
+      },
+      body,
+    });
+    const response = await handleMediaUpload(request, invalidEnv, {
+      address: nonMember.address,
+      tokenHash: "test",
+      platform: "ios",
+    });
+    expect(response.status).toBe(200);
   });
 
   it("skips the membership check when the switch is off", async () => {
@@ -353,6 +422,7 @@ describe("POST /v1/media", () => {
     const response = await handleMediaUpload(request, relaxedEnv, {
       address: nonMember.address,
       tokenHash: "test",
+      platform: "ios",
     });
     expect(response.status).toBe(200);
     const payload = (await response.json()) as UploadBody;
@@ -419,5 +489,90 @@ describe("POST /v1/media", () => {
     expect(((await limited.json()) as ErrorBody).error.code).toBe(
       "rate_limited",
     );
+  });
+});
+
+describe("platform policy", () => {
+  it("parses x-keel-platform leniently but strictly", () => {
+    const cases: Array<[string | null, ClientPlatform]> = [
+      ["ios", "ios"],
+      [" IOS ", "ios"],
+      ["android", "android"],
+      ["Desktop", "desktop"],
+      ["ios,android", "unknown"],
+      [null, "unknown"],
+      ["", "unknown"],
+      ["ipa", "unknown"],
+      ["iosxxxxxxxxxxxxxxxx", "unknown"],
+    ];
+    for (const [raw, expected] of cases) {
+      expect(parseClientPlatform(raw)).toBe(expected);
+    }
+  });
+
+  it("honours the kill switch and platform scopes", () => {
+    const on = { MEDIA_MEMBERSHIP_ENFORCED: "true" };
+    const off = { MEDIA_MEMBERSHIP_ENFORCED: "false" };
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios" },
+        "ios",
+      ),
+    ).toBe(true);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios" },
+        "android",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios" },
+        "unknown",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "all" },
+        "unknown",
+      ),
+    ).toBe(true);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios, android" },
+        "android",
+      ),
+    ).toBe(true);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...off, MEDIA_MEMBERSHIP_PLATFORMS: "all" },
+        "ios",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "" },
+        "ios",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios," },
+        "ios",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "all,ios" },
+        "ios",
+      ),
+    ).toBe(false);
+    expect(
+      mediaMembershipEnforcedFor(
+        { ...on, MEDIA_MEMBERSHIP_PLATFORMS: "ios,,android" },
+        "ios",
+      ),
+    ).toBe(false);
+    expect(mediaMembershipEnforcedFor({ ...on }, "ios")).toBe(false);
   });
 });

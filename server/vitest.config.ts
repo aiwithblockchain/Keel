@@ -61,6 +61,7 @@ export default defineConfig({
           // 显式绑定优先于 wrangler vars 与本地 .dev.vars（插件把 .dev.vars 当 secret
           // 注入并覆盖同名 vars），保证测试不随本地联调配置漂移。
           MEDIA_MEMBERSHIP_ENFORCED: "true",
+          MEDIA_MEMBERSHIP_PLATFORMS: "ios",
           DEV_MESSAGE_TTL_SECONDS: "604800",
           DEV_REQUEST_TTL_SECONDS: "604800",
           // 本地 .dev.vars 若放开 WS_IP_RATE_LIMIT（双设备联调），不得影响测试。

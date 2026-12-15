@@ -135,7 +135,10 @@ function sendEnvelope(
   from: Account,
   body: Record<string, unknown>,
 ): Promise<Response> {
-  return post("/v1/messages", body, from.accessToken);
+  // 会员门禁按平台策略生效（§2.4.7）：本套用例按 iOS 客户端口径发请求。
+  return post("/v1/messages", body, from.accessToken, {
+    "x-keel-platform": "ios",
+  });
 }
 
 /** 已接受关系的一对账号；默认发件人是会员。 */

@@ -5,7 +5,9 @@
  * （`media-headers.ts`）。服务端不解析 mime/尺寸/明文，只把不透明字节写进 R2。
  *
  * 校验顺序（失败关闭）：
- * 1. 会员开关（`MEDIA_MEMBERSHIP_ENFORCED`，默认开）→ 403 `membership_required`；
+ * 1. 会员门禁（平台策略：`MEDIA_MEMBERSHIP_ENFORCED` 总闸 ×
+ *    `MEDIA_MEMBERSHIP_PLATFORMS`，当前仅 `ios`）→ 403 `membership_required`；
+ *    未命中平台直接跳过（无额外 D1 往返）；
  * 2. `Content-Type`、`X-Keel-*` 头部、`to` canonical 化（非法 400，不查目录存在性）；
  * 3. 限流（30/min、300/day，原子计数，读体前）：每次带合法头的上传尝试都计数，
  *    含 sha/长度不符、409、幂等重放，超限 429（不能用失败请求绕过配额）；
@@ -33,9 +35,9 @@ import {
   MEDIA_UPLOAD_RATE_LIMIT,
   RATE_LIMIT_DAY_WINDOW_MS,
   RATE_LIMIT_MINUTE_WINDOW_MS,
-  mediaMembershipEnforced,
+  mediaMembershipEnforcedFor,
 } from "./config";
-import type { Env } from "./config";
+import type { ClientPlatform, Env } from "./config";
 import { base64UrlEncode } from "./encoding";
 import {
   conflict,
@@ -81,13 +83,18 @@ async function findByIdempotency(
     .first<MediaObjectRow>();
 }
 
-/** 会员强制开关开启时要求 `memberships.until > now`，否则 403。只用于上传（sign/ack 不做会员判定）。 */
+/**
+ * 平台策略命中时要求 `memberships.until > now`，否则 403 `membership_required`
+ * （§2.4.7：当前仅 `ios`；缺头/未知放行）。只用于上传（sign/ack 不做会员判定）。
+ * 命中策略但 D1 查询失败时错误向上抛（5xx 失败关闭，不放行）。
+ */
 export async function requireMediaMembership(
   env: Env,
   address: string,
+  platform: ClientPlatform,
   now: number,
 ): Promise<void> {
-  if (!mediaMembershipEnforced(env)) return;
+  if (!mediaMembershipEnforcedFor(env, platform)) return;
   const row = await env.DB.prepare(
     "SELECT until FROM memberships WHERE address = ? AND until > ?",
   )
@@ -201,7 +208,7 @@ export async function handleMediaUpload(
   auth: AccessContext,
 ): Promise<Response> {
   const now = Date.now();
-  await requireMediaMembership(env, auth.address, now);
+  await requireMediaMembership(env, auth.address, auth.platform, now);
 
   const contentType = request.headers
     .get("content-type")

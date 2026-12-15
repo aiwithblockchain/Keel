@@ -26,9 +26,11 @@ export async function post(
   path: string,
   body: unknown,
   token?: string,
+  extraHeaders: Record<string, string> = {},
 ): Promise<Response> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
+    ...extraHeaders,
   };
   if (token !== undefined) headers.authorization = `Bearer ${token}`;
   return SELF.fetch(`${BASE}${path}`, {

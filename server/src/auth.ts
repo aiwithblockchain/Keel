@@ -23,8 +23,9 @@ import {
   RATE_LIMIT_WINDOW_MS,
   REFRESH_IDEMPOTENCY_WINDOW_MS,
   WS_HUB_NAME,
+  parseClientPlatform,
 } from "./config";
-import type { Env } from "./config";
+import type { ClientPlatform, Env } from "./config";
 import { base64UrlDecode, base64UrlEncode } from "./encoding";
 import { invalidRequest, unauthorized } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
@@ -45,6 +46,8 @@ const LOGIN_DOMAIN = new TextEncoder().encode("keel/auth/v1");
 export interface AccessContext {
   address: string;
   tokenHash: string;
+  /** `x-keel-platform` 解析结果；只用于平台策略（如媒体会员门禁），不是鉴权依据。 */
+  platform: ClientPlatform;
 }
 interface ChallengeRow {
   pk: string;
@@ -565,7 +568,11 @@ export async function resolveAccessToken(
   if (row === null || row.revoked_at !== null || row.expires_at <= Date.now()) {
     throw unauthorized();
   }
-  return { address: row.address, tokenHash };
+  return {
+    address: row.address,
+    tokenHash,
+    platform: parseClientPlatform(request.headers.get("x-keel-platform")),
+  };
 }
 
 /**

@@ -36,9 +36,22 @@ export const FROZEN_ERROR_CODES = [
  */
 export const MEDIA_ERROR_CODES = ["media_expired"] as const;
 
+/**
+ * StoreKit 会员错误码（P2）：沿用冻结码表之外的单列，避免改动冻结码清单。
+ * - `invalid_transaction`：客户端提交的交易找不到/形状非法（400）。
+ * - `membership_conflict`：同一原交易或 appAccountToken 已绑定其他地址（409）。
+ * - `appstore_unavailable`：App Store Server API 不可用/配置缺失（503，可重试）。
+ */
+export const APPSTORE_ERROR_CODES = [
+  "invalid_transaction",
+  "membership_conflict",
+  "appstore_unavailable",
+] as const;
+
 export type ServerErrorCode =
   | (typeof FROZEN_ERROR_CODES)[number]
-  | (typeof MEDIA_ERROR_CODES)[number];
+  | (typeof MEDIA_ERROR_CODES)[number]
+  | (typeof APPSTORE_ERROR_CODES)[number];
 
 /**
  * WS `error` 帧允许服务端发送的 6 个 IPC 错误码（契约 §9）。
@@ -227,6 +240,34 @@ export function membershipRequired(): ApiError {
     status: 403,
     code: "membership_required",
     message: "Membership required",
+  });
+}
+
+/** 400：App Store 交易不存在或形状非法（不泄露细节）。 */
+export function invalidTransaction(): ApiError {
+  return new ApiError({
+    status: 400,
+    code: "invalid_transaction",
+    message: "Invalid transaction",
+  });
+}
+
+/** 409：原交易或 appAccountToken 已绑定其他地址。 */
+export function membershipConflict(): ApiError {
+  return new ApiError({
+    status: 409,
+    code: "membership_conflict",
+    message: "Membership conflict",
+  });
+}
+
+/** 503：App Store Server API 不可用或服务端未配置；客户端可稍后重试。 */
+export function appstoreUnavailable(): ApiError {
+  return new ApiError({
+    status: 503,
+    code: "appstore_unavailable",
+    message: "App Store unavailable",
+    headers: { "retry-after": "60" },
   });
 }
 

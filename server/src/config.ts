@@ -160,8 +160,103 @@ export const ENFORCEMENT_THROTTLE_DAILY_LIMIT = 50;
 /** 下载 URL 有效期：1 小时。 */
 export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;
 
+/** 会员交易校验/恢复购买端点：每地址 10 次/分钟（Apple API 放大保护）。 */
+export const MEMBERSHIP_VERIFY_RATE_LIMIT = 10;
+/** appAccountToken 申领：每地址 10 次/分钟（幂等，正常每次安装只调一次）。 */
+export const MEMBERSHIP_TOKEN_RATE_LIMIT = 10;
+
 /** 会员强制默认值：生产开；本地/预发用 vars 覆盖为 false。 */
 export const MEDIA_MEMBERSHIP_DEFAULT = true;
+
+/** 客户端平台（`x-keel-platform`）；缺失/未知一律 `unknown`。 */
+export type ClientPlatform = "ios" | "android" | "desktop" | "unknown";
+
+const KNOWN_PLATFORMS = ["ios", "android", "desktop"] as const;
+/** 平台头长度上限：超出即 unknown（防代理拼接/异常值）。 */
+const PLATFORM_HEADER_MAX_CHARS = 16;
+
+/**
+ * 解析 `x-keel-platform`：大小写不敏感、去首尾空白；只精确匹配已知平台。
+ * 多值（Headers.get 用 ", " 合并重复头）、逗号合并、超长、缺失、未知值 → `unknown`。
+ */
+export function parseClientPlatform(
+  raw: string | null | undefined,
+): ClientPlatform {
+  if (raw === null || raw === undefined) return "unknown";
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value.length > PLATFORM_HEADER_MAX_CHARS) return "unknown";
+  if (value.includes(",")) return "unknown";
+  for (const platform of KNOWN_PLATFORMS) {
+    if (value === platform) return platform;
+  }
+  return "unknown";
+}
+
+interface MembershipPlatformScope {
+  /** `all`：命中所有平台（含 unknown/缺失），不受平台头影响。 */
+  all: boolean;
+  platforms: ReadonlySet<ClientPlatform>;
+}
+
+const NO_PLATFORMS: MembershipPlatformScope = { all: false, platforms: new Set() };
+/** 每个 isolate 对同一非法配置值只告警一次；告警不打印原始值。 */
+const PLATFORM_WARNED = new Set<string>();
+
+function warnInvalidPlatforms(raw: string | undefined, reason: string): void {
+  const key = raw ?? "(unset)";
+  if (PLATFORM_WARNED.has(key)) return;
+  PLATFORM_WARNED.add(key);
+  console.warn(`[keel-server] MEDIA_MEMBERSHIP_PLATFORMS invalid (${reason}); membership enforcement disabled`);
+}
+
+/**
+ * 解析 `MEDIA_MEMBERSHIP_PLATFORMS`：小写逗号分隔枚举（`ios` / `ios,android` /
+ * `all`，允许空白）。未设置（undefined）与空串同义；非法/空值 → 不判定任何平台
+ * 并告警（宁可暂时不强制，也不能因拼写错误打死媒体发送）。
+ */
+function parseMembershipPlatforms(
+  raw: string | undefined,
+): MembershipPlatformScope {
+  const text = raw?.trim().toLowerCase() ?? "";
+  if (text === "") {
+    warnInvalidPlatforms(raw, "empty");
+    return NO_PLATFORMS;
+  }
+  const parts = text.split(",").map((part) => part.trim());
+  if (parts.some((part) => part === "")) {
+    warnInvalidPlatforms(raw, "empty entry");
+    return NO_PLATFORMS;
+  }
+  if (parts.length === 1 && parts[0] === "all") {
+    return { all: true, platforms: new Set(KNOWN_PLATFORMS) };
+  }
+  const platforms = new Set<ClientPlatform>();
+  for (const part of parts) {
+    if (!(KNOWN_PLATFORMS as readonly string[]).includes(part)) {
+      warnInvalidPlatforms(raw, "unknown entry");
+      return NO_PLATFORMS;
+    }
+    platforms.add(part as ClientPlatform);
+  }
+  return { all: false, platforms };
+}
+
+/**
+ * 媒体会员门禁是否对该平台生效。
+ *
+ * `enforced = (MEDIA_MEMBERSHIP_ENFORCED !== "false") && platformAllowed(platform)`；
+ * `MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch，`MEDIA_MEMBERSHIP_PLATFORMS` 只决定
+ * 平台集合（`all` 含 unknown/缺失；`ios` 时缺头/未知放行）。
+ */
+export function mediaMembershipEnforcedFor(
+  env: Pick<Env, "MEDIA_MEMBERSHIP_ENFORCED" | "MEDIA_MEMBERSHIP_PLATFORMS">,
+  platform: ClientPlatform,
+): boolean {
+  if (!mediaMembershipEnforced(env)) return false;
+  const scope = parseMembershipPlatforms(env.MEDIA_MEMBERSHIP_PLATFORMS);
+  if (scope.all) return true;
+  return scope.platforms.has(platform);
+}
 
 /** 账号删除限流：每地址 10 次/分钟（与举报同量级初始值）。 */
 export const ACCOUNT_DELETE_RATE_LIMIT = 10;
@@ -205,10 +300,15 @@ export interface Env {
   /** R2：媒体密文对象（key `m/<mediaId>`，只存不透明字节）。 */
   MEDIA: R2Bucket;
   /**
-   * 会员强制开关（字符串 "true"/"false"）。
+   * 会员强制开关（字符串 "true"/"false"），kill switch。
    * 未设置按 `MEDIA_MEMBERSHIP_DEFAULT`；只有显式 "false" 关闭。
    */
   MEDIA_MEMBERSHIP_ENFORCED?: string;
+  /**
+   * 会员门禁生效的平台集合：小写逗号枚举（`ios` / `ios,android` / `all`）。
+   * 未设置/非法 → 不判定任何平台（告警）；`all` 含 unknown/缺失。
+   */
+  MEDIA_MEMBERSHIP_PLATFORMS?: string;
   /**
    * 媒体下载 URL 签名 key（32B base64url，`wrangler secret put`）。
    * 缺失/非 32B 时签名端点失败关闭（500 `internal`）。
@@ -221,6 +321,19 @@ export interface Env {
    * 只用于 `reports.reporter_hash` 的 HMAC-SHA256；缺失/非法时举报端点失败关闭（500）。
    */
   REPORT_HASH_SECRET?: string;
+  /** App Store Connect API key id（vars）；缺失时会员校验端点失败关闭（503）。 */
+  APPSTORE_KEY_ID?: string;
+  /** App Store Connect issuer id（vars）。 */
+  APPSTORE_ISSUER_ID?: string;
+  /** 应用 bundle id（vars），用于 JWT `bid` 与交易 bundleId 校验。 */
+  APPSTORE_BUNDLE_ID?: string;
+  /** App Apple ID（数字，ASSN 生产通知校验用；P3 起使用）。 */
+  APPSTORE_APP_APPLE_ID?: string;
+  /**
+   * App Store Connect API 私钥（.p8，PKCS8；`wrangler secret put`）。
+   * 用于 App Store Server API 的 ES256 JWT；缺失/非法时失败关闭（503）。
+   */
+  APPSTORE_API_KEY?: string;
 }
 
 /** 解析开发 TTL：未设置/非法/<=0 回退默认；大于 7 天钳到 7 天。 */
