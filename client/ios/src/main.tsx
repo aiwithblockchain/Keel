@@ -28,7 +28,11 @@ createRoot(container).render(
     <PlatformProvider adapter={createIosPlatform()}>
       <MediaProvider adapter={media}>
         <CoreProvider client={core}>
-          <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
+          <KeelApp
+            appVersion={__APP_VERSION__}
+            appBuild={__APP_BUILD__}
+            locale={navigator.language}
+          />
         </CoreProvider>
       </MediaProvider>
     </PlatformProvider>
