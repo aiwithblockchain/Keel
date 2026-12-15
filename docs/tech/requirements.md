@@ -412,6 +412,7 @@ R2：加密媒体
 - 开关与优先级：`enforced = (MEDIA_MEMBERSHIP_ENFORCED !== "false") && platformAllowed(platform)`。`MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch（只有显式 `"false"` 关闭）；`MEDIA_MEMBERSHIP_PLATFORMS` 只决定平台集合，格式为小写逗号分隔枚举（`ios` / `ios,android` / `all`，允许空白）；**非法或空值按「不判定任何平台」处理并打告警日志**（宁可暂时不强制，也不能因拼写错误打死媒体发送）。未设置（undefined）与空串同义，均视为未配置。`all` 命中所有平台（含 `unknown`/缺失），即不受平台头影响、一律判定；`ios` 时缺头/未知放行。**部署硬检查**：翻 `MEDIA_MEMBERSHIP_ENFORCED` 前必须确认 `MEDIA_MEMBERSHIP_PLATFORMS` 已配置且校验通过（非法/未配置等于全平台不判定，属 fail-open）。
 - 本批期望态：两环境 `MEDIA_MEMBERSHIP_ENFORCED=false` 维持现状；客户端就绪并验收后才翻。
 - 失败关闭：命中平台策略时会话会员查询失败 → 5xx，不放行；未命中平台 → 跳过查询，不产生额外 D1 往返。
+- 客户端 entitlement 推导（P3b UI）：客户端只按 `GET /v1/membership` 的 `until` 与本机时间严格比较（`until > now`，离线宽限 0 秒）判定 active/expired；从未取到过记录为 unknown（放行）。服务端 `active` 当前与 `until` 等价；若未来撤销/退款语义改为「`active=false` 而 `until` 未过」，客户端推导与契约须同批修改。时钟偏移：展示与预判用本机时钟，联网首刷与服务端判定纠偏，安全边界始终在服务端。
 - 日志与隐私：平台值只进聚合日志/指标，**绝不作为限流键的组成部分**（否则伪造头可刷新配额）；错误响应与访问日志不得回显原始头值。
 - 演进：App Store 提审前把「缺失/未知按 `ios` 处理」写进同一策略（一行改动）；网页购买上线后把 `MEDIA_MEMBERSHIP_PLATFORMS` 改为 `all`，不再按平台区分。
 - WS 不消费该头：内核只在两个 HTTP 构造点加头，WS 路径零改动。
@@ -431,7 +432,7 @@ R2：加密媒体
 | GET | `/m/{key}?exp=&kid=&sig=` | 签名 URL | 下载加密媒体 |
 | POST | `/v1/media/ack` | access token | 确认媒体已下载 |
 | GET | `/v1/directory/{addr}` | access token | 精确查询地址是否存在 |
-| GET | `/v1/membership` | access token | 读取自己的 entitlement：`{active, until, tier, source}`；无行时 `{active:false, until:0, tier:"", source:""}`；`cache-control: no-store`；401 语义同其它端点；D1 失败 5xx 失败关闭，不得放行。`/v1/account` 落地后由它取代 |
+| GET | `/v1/membership` | access token | 读取自己的 entitlement：`{active, until, tier, source, enforced?}`；`enforced` 为按请求平台（`x-keel-platform`）实时计算的门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；无行时 `{active:false, until:0, tier:"", source:""}`（有平台头时同样附 `enforced`）；`cache-control: no-store`；401 语义同其它端点；D1 失败 5xx 失败关闭，不得放行。`/v1/account` 落地后由它取代 |
 | POST | `/v1/membership/appstore` | access token | 提交 `transactionId` 或 `originalTransactionId`（二选一、≤64；限流 10 次/分钟/地址）；服务端调 App Store Server API（生产 host 404 回退 sandbox）校验后落库，返回 `{active, until, tier, source}`；错误码 `invalid_transaction` 400、`membership_conflict` 409、`appstore_unavailable` 503（带 `Retry-After`） |
 | POST | `/v1/membership/app-account-token` | access token | 幂等签发每地址一枚 `appAccountToken`：`{token}`；StoreKit 购买时回传；限流 10 次/分钟/地址 |
 | POST | `/v1/webhooks/appstore` | 无（Apple 调用；按 IP 限流） | ASSN V2 通知：`{signedPayload}`（整包 ≤64 KiB、payload ≤48 KiB）；先验 x5c 链、Apple 叶/中间扩展与签名，再按 `notificationUUID` 幂等处理；非法 400 不落库、D1 失败 500 交 Apple 重试；事件矩阵与保留见 2.5.1 |
@@ -482,7 +483,7 @@ R2：加密媒体
 
 #### 2.5.1 会员执行
 
-- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`，`source` 取值 `ios`（StoreKit）/ `web`（网页购买）；与 `accounts` 同地址关联。本期先由 `GET /v1/membership` 返回明文 entitlement `{active, until, tier, source}`（TLS 内、无签名）；`/v1/account` 聚合与 Ed25519 签名 entitlement 留后续批次，落地后复用同一选择器。
+- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`，`source` 取值 `ios`（StoreKit）/ `web`（网页购买）；与 `accounts` 同地址关联。本期先由 `GET /v1/membership` 返回明文 entitlement `{active, until, tier, source}`（TLS 内、无签名）；同响应附可选 `enforced`：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` 总闸与请求平台（`x-keel-platform`，解析规则见 2.4.7）计算，供客户端预判门禁、与实际执行保持一致（总闸关闭或未命中平台时为 `false`，客户端不得本地拦截）；`/v1/account` 聚合与 Ed25519 签名 entitlement 留后续批次，落地后复用同一选择器。
 - `memberships` 自 0001 已存在，`source` 可空且仅为审计字段（记录购买渠道）；会员资格只看 `until > now`，读取 NULL 时返回 `source:""`，**不得据此判非会员**。P2 新增 0016 三张表（`app_store_transactions` / `app_store_notifications` / `app_account_tokens`），不改既有表。
 - 归属与来源（2026-12-15 拍板）：交易必须带 `appAccountToken` 且等于本地址服务端已签发的 token（`POST /v1/membership/app-account-token`），缺失或不等 → 409 `membership_conflict`，不做「先到先得」认领；`inAppOwnershipType=FAMILY_SHARED` 直接拒绝（400 `invalid_transaction`）。Sandbox 与 Production 交易都入账**并授予会员**（TestFlight/审核内购是 Sandbox），`environment` 落库可审计；残余风险（沙盒 Apple ID 由开发者创建、上线后监控 Sandbox 来源会员数）记录在案。
 - `until` 合并：只取未撤销交易的 `MAX(expires_date)`；既有 `source` 非 `ios`（`web` 或 NULL 的人工发放）视为受保护来源，更高的 `until` 不被 iOS 提交下调。
@@ -789,7 +790,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；54 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`）、13 个 UI 事件、21 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；57 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条）、13 个 UI 事件、23 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
 - 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`。事件 payload 不得包含密钥、助记词、token 或完整地址。

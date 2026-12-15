@@ -8,6 +8,12 @@
       "port": 1420
     },
     {
+      "name": "keel-mock",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4179", "--directory", "_meta/ui-redesign-20261215/mock"],
+      "port": 4179
+    },
+    {
       "name": "keel-prototype",
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "4173", "--directory", "prototype"],

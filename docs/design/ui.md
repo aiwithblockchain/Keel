@@ -230,8 +230,9 @@
 |---|---|---|
 | 发送图片（会员） | 打开会话（1）→ 附件（1）→ 相册/拍照（1）→ 预览 Send（1） | 4 + 系统选择 |
 | 发送语音（会员） | 打开会话（1）→ 按住麦克风（手势）→ 松手发送 | 1 次手势 |
-| 非会员点附件/语音 | 打开会话（1）→ 附件/语音（1）→ “Members only” 提示 | 2 |
-| 手动锁定 | Settings（1）→ 账号卡 “Lock now”（1） | 2 |
+| 非会员点附件/语音（iOS） | 打开会话（1）→ 附件/语音（1）→ 会员付费墙 | 2 |
+| 非会员点附件/语音（Android/桌面） | 打开会话（1）→ 附件/语音（1）→ “Members only” 提示 | 2 |
+| 手动锁定 | Chats（1）→ 标题栏锁形图标（1） | 1 |
 | 退出登录 | Settings（1）→ Log out（1）→ Log out（1） | 3 |
 | 修改密码 | Settings（1）→ Security & Privacy（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
 | 开关推送 | Settings（1）→ Notifications（1）→ 开关（1） | 3 |
@@ -249,9 +250,20 @@
 
 - 会话输入区提供两个入口：＋（图片）、麦克风（语音）。
 - 请求被接受前两个入口不可用；输入区仍只允许一条纯文字。
-- 非会员时＋与麦克风**可见但不可用**：入口降低透明度并带小锁标记（Brass 仅用于会员强调），点击只显示 “Members only”，不打开升级页、相册/相机，也不开始录音。接收方不受限制。
-- 会员入口保持可见但禁用，不隐藏；升级仍统一走 Settings → Membership 的三端分流（iOS / Android / Web）；服务端仍是最终权威（非会员上传返回 `membership_required`）。
-- 非会员上传被拒时：图片与语音草稿**一律丢弃**，不保留 Retry；关闭提示后＋/麦克风恢复可用。网络等原因的一般发送失败仍按“失败 + Retry”保留草稿。（2026-12-11 用户拍板，修正图片保留、语音丢弃的不一致）
+- 会员检查前移到入口（2026-12-15 定）：点＋或麦克风时先判断 entitlement，未授权不进入系统相册/相机，也不开始录音。
+  - iOS：非会员点击直接打开会员付费墙（Membership / StoreKit 入口），不再只给 “Members only” 提示。
+  - Android / 桌面：显示 “Members only” 说明，不打开升级页、系统选择器或录音。
+  - 接收方不受限制；入口保持可见但禁用，不隐藏。
+- 非会员入口带小锁标记并降低透明度（Brass 仅用于会员强调）；升级统一走 Settings → Membership 的三端分流。
+- 发送/上传前保留一道会员兜底：入口检查放行后仍以服务端 `membership_required` 为最终权威。
+- 拦截点与草稿处理（2026-12-15 定，两类本地拦截与服务端拒绝分开）：
+
+| 拦截点 | 判定位置 | 草稿处理 |
+|---|---|---|
+| 本地入口拦截 | 点＋/麦克风时，本地 entitlement 判定未授权；未进入系统选择器、未开始录音 | **保留**图片预览与语音草稿；升级为会员后可直接继续发送 |
+| 本地缓存判定拦截 | 发送前用本地缓存的 entitlement 判定未授权；未发出上传请求 | **保留**草稿，升级为会员后可继续发送 |
+| 服务端拒绝 `membership_required` | 上传被服务端拒绝（服务端为最终权威） | **丢弃**图片与语音草稿，不保留 Retry（2026-12-11 口径） |
+| 其它发送失败（网络等） | 与会员无关的失败 | 保留草稿 + Retry（既有口径） |
 - 离线时入口可点，但只提示离线，不承诺排队发送。
 
 **图片组件状态**
@@ -447,7 +459,7 @@
 | 消息请求待处理 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话；取消发送方请求 |
 | 请求待接受（发送方） | 查看已发送请求、进入设置、锁定 | 继续发送、发附件；不提供取消请求 |
 | 会员过期 | 阅读、发送文字、管理/续费 | 发送图片/语音/视频/文件 |
-| 非会员 | 阅读、发送文字、接收媒体 | 发送媒体、进入升级页/系统选择器/录音；入口点击只提示 “Members only” |
+| 非会员 | 阅读、发送文字、接收媒体 | 发送媒体、进入系统选择器/录音；iOS 入口点击打开付费墙，其他平台只提示 “Members only” |
 | 举报提交中 | 等待、返回（不重复提交） | 重复点击提交 |
 | 未送达（发送方） | 查看状态、手动 Retry、进入设置 | 自动重发、伪装已送达 |
 | 已过期（发送方） | 查看状态、进入设置、经 New 新发请求 | 手动 Retry 原消息、伪装已送达 |
@@ -506,9 +518,9 @@
 | 区域 | 行为 | 默认/说明 |
 |---|---|---|
 | 账号卡 | 头像 + 昵称 + Plus/Free 小徽标；整卡点击 → 6.1.1 账号二级页 | 空昵称显示「你 / You」（随系统语言），alice 仅原型稿；头像是默认首字母色块（无昵称用剪影）或已设置的服务端图片；不显示地址；徽标不单独可点、不显示到期日 |
-| Lock now | 设置 → 账号卡上的独立按钮，立即硬锁 | 1 次点击；不进入账号页；不在 Chats 页头或其他位置 |
+| Lock now | 聊天列表标题栏右上角锁形图标，立即硬锁 | 1 次点击；不进入账号页；设置根页与账号页不再放锁定按钮 |
 
-- Lock now 只出现在设置账号卡（2026-12-12 拍板），点它只立即硬锁，不进入账号页；Chats 页头不提供 Lock now。
+- Lock now 只在聊天列表标题栏（2026-12-15 用户改定）：右上角锁形图标，1 次点击立即硬锁；设置根页与账号页不提供 Lock now。
 - 颜色：Plus 小徽标与 Membership 行到期日使用 Brass 暖色；Membership 行不加暖色底；Free 小徽标用中性色，不用暖色暗示付费状态。
 - 根页不得出现“已同步给联系人”之类文案；昵称与头像由中继明文存储，联系人下次打开会话时可见。
 - 完整地址只用于 Copy/二维码与协议字段；Done 与账号页均展示 KL 前缀。
@@ -567,7 +579,7 @@
 | 安全与隐私 | 根页入口行 + Log out | 1 + Log out | 根页入口行下方另有 Log out（仅登录态显示）：确认弹窗说明 refresh token 移除此设备、本地消息保留；失败显示 “Couldn’t log out. Try again.” 并停留弹窗。二级页分 Lock / Privacy / System permissions 三组，含 App lock、Biometrics、Change password、Duress password、Blocked accounts、Permissions；App lock 默认移动 1 小时、桌面 1 天，档位 5m/1h/1d/7d，不可关闭；Biometrics 按设备能力显示，不支持时显示 “Not available on this device”；图案已移除；Change password 需当前密码 + 新密码 + 确认，新密码最少 8 位，不校验字符类型与大小写，且不得等于自毁密码；Duress 默认 Off；导出只在账号页，需再次验证密码 |
 | 通知 | Push notifications、Notification preview、Sound | 3 | 未请求时显示 Not asked 行，点按直接弹系统框；被拒/受限时显示 System notifications off + Open Settings；两种情况都不显示 App 推送开关；允许后 Push 默认 On；Preview 锁定/推送态通用文案，解锁后本地摘要待实现；Sound 默认 On |
 | 会员 | Membership | 1 | 行内只显示 Manage · 到期日（非会员为 Upgrade / 价格），不重复等级字样；会员操作统一从本行进入会员页；Plus 徽标与到期日可用 Brass，整行不加暖色底；Free 用中性色；iOS：Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准 |
-| 帮助与举报 | Support、Report abuse、Community guidelines、How reporting works | 4 | 两个邮箱都直接展示；邮箱/URL 待运营配置；说明 E2E 与举报需主动附明文 |
+| 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；说明 E2E 与举报需主动附明文 |
 | 关于 | Version、Terms、Privacy、Licenses、Product boundary、Demo mode | 6 | 产品边界文案必须出现；Demo mode 仅在演示包显示，正式包不显示该项 |
 
 **硬性约束：**
@@ -593,6 +605,7 @@
 
 - 会员入口：Settings → Membership 一行；账号卡只在昵称旁显示 Free/Plus 小徽标，不显示到期日，不作为独立入口。
 - 会员页：Free 展示平台返回的价格（iOS App Store / Android Google Play / Web·桌面网页，占位 $300/年，不写死）、周期、权益、Upgrade、Restore purchases、Terms/Privacy 链接；Plus 展示等级与到期日、Manage、Restore purchases。
+- 会员页颜色：等级、到期日、价格等会员关键值用 Brass；常规强调才用 Signal；Free 徽标用中性色，不用暖色暗示付费状态。
 - 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
 - 离线时 Upgrade 与 Restore purchases 禁用并显示一句原因；Manage 仍可进入系统订阅页，页面内提示可能需要联网。
 - iOS：Upgrade 打开 StoreKit 购买页；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。
@@ -775,7 +788,7 @@
 - 昵称与头像由中继明文存储、联系人可见（2026-12-07 已确认）；头像由服务端 R2 存储（JPEG/PNG/WebP、≤2 MB、客户端缩到 512×512）；隐私披露包含昵称和头像。
 - 账号删除默认只清本地；联网可选删服务端，签名提交先于本地擦除；离线只清本地。
 - 阶段一媒体（图片/语音）：客户端压缩/转码，服务端只存密文；媒体与消息同一 7 天 TTL，接收方 `media_ack` 后服务端删除。媒体契约 v3 已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`），core/服务端已实现（S6，2026-12-12）；`CONTRACT_VERSION` 现为 4（S0a，2026-12-09），原型只演示 UI 状态。
-- 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口可见但禁用，点击只提示 “Members only”，不进入选择器或录音；接收媒体不受限制。
+- 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口先做本地判定、可见但禁用，不进入选择器或录音；iOS 点击直接打开付费墙，Android/桌面只提示 “Members only”；接收媒体不受限制。
 - 相机/相册/麦克风/通知权限由系统持有：App 只读状态、发起一次系统请求、在被拒后打开本应用设置页；不深链单个开关、不程序化改开关、不做网络权限开关。返回前台重检并继续待办动作。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
 - 会员绑定地址；iOS Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面 Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准；不在 iOS 引导站外购买。
