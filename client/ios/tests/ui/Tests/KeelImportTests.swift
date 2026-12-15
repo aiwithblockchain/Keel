@@ -93,21 +93,6 @@ final class KeelImportTests: XCTestCase {
         _ = XCTWaiter.wait(for: [gone], timeout: 5)
     }
 
-    private func typeText(_ field: XCUIElement, _ text: String) {
-        for _ in 0..<3 {
-            field.tap()
-            let focus = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
-                object: field
-            )
-            if XCTWaiter.wait(for: [focus], timeout: 3) == .completed {
-                field.typeText(text)
-                return
-            }
-        }
-        XCTFail("field did not take keyboard focus\n\(app.debugDescription)")
-    }
-
     /// Opens the import page; the first visit asks for the terms gate.
     private func openImportPage() {
         tap("Import recovery phrase")
@@ -303,8 +288,21 @@ final class KeelImportTests: XCTestCase {
             passwordFields.count, 2,
             "expected two password fields, got \(passwordFields.count)"
         )
-        typeText(passwordFields[0], password)
-        typeText(passwordFields[1], password)
+        XCTAssertTrue(
+            TypedInput.typeVerified(
+                passwordFields[0], password, label: "import password", secret: true
+            ),
+            "could not get all \(password.count) characters into the import password field"
+                + " (value=\(TypedInput.masked(TypedInput.fieldValue(passwordFields[0]))))"
+        )
+        XCTAssertTrue(
+            TypedInput.typeVerified(
+                passwordFields[1], password,
+                label: "import password confirmation", secret: true
+            ),
+            "could not get all \(password.count) characters into the confirmation field"
+                + " (value=\(TypedInput.masked(TypedInput.fieldValue(passwordFields[1]))))"
+        )
         dismissKeyboard()
         shot("i09-password-filled")
         tap("Continue")
@@ -320,7 +318,11 @@ final class KeelImportTests: XCTestCase {
         shot("i12-locked")
         let lockField = app.secureTextFields.firstMatch
         XCTAssertTrue(lockField.waitForExistence(timeout: 10), "lock password field missing")
-        typeText(lockField, password)
+        XCTAssertTrue(
+            TypedInput.typeVerified(lockField, password, label: "lock password", secret: true),
+            "could not get all \(password.count) characters into the lock password field"
+                + " (value=\(TypedInput.masked(TypedInput.fieldValue(lockField))))"
+        )
         dismissKeyboard()
         tap("Unlock")
         waitForStaticText("Unlocked", timeout: 20)
