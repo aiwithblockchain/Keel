@@ -704,9 +704,9 @@
     if(state === "denied" || state === "restricted") return permissionStateLabel(kind, state) + " — Open Settings";
     return normal;
   }
-  function permissionRowHTML(kind, desc){    const state = S.permissions[kind];
+  function permissionRowHTML(kind){    const state = S.permissions[kind];
     const off = state === "denied" || state === "restricted";
-    const body = '<span class="grow perm-copy"><span class="label">' + esc(permissionName(kind)) + '</span><span class="tiny">' + esc(desc) + '</span></span>' +
+    const body = '<span class="grow"><span class="label">' + esc(permissionName(kind)) + '</span></span>' +
       permissionStatusHTML(kind) +
       (off ? '<span class="tiny">Open Settings ›</span>' : "");
     return off
@@ -1453,7 +1453,9 @@
         ]) +
 
         group("Security", [
-          row("Privacy & Security", "", "settings-security")
+          row("Lock & password", "", "settings-security"),
+          row("Blocked accounts", String(S.blocked.length), "settings-blocked"),
+          row("System permissions", "", "settings-permissions")
         ]) +
 
         group("Help & Report", [
@@ -1636,39 +1638,29 @@
     const bioRow = S.bioSupported
       ? switchRow(bioName, S.bioEnabled, "biometric-toggle")
       : row(bioName, "Not available on this device", "", "", true);
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Security & Privacy</h1></div>' +
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Lock &amp; password</h1></div>' +
       '<div class="content">' +
         group("Lock", [
           bioRow,
           row("Change password", "", "modal-change-password"),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
-        group("Privacy", [
-          row("Blocked accounts", String(S.blocked.length), "settings-blocked")
-        ]) +
-        group("System", [
-          row("System permissions", "System-controlled", "settings-permissions")
-        ]) +
       '</div></div>';
   }
 
   function permissionsHTML(){
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Permissions</h1></div>' +
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>System permissions</h1></div>' +
       '<div class="content">' +
-        '<div class="card" style="margin-bottom:14px"><span class="system-badge">System-controlled</span>' +
-          '<p class="hint" style="margin-top:10px">These permissions belong to the operating system. Keel can request them once; after a denial, only system settings can change them. Keel rechecks when you return to the app.</p></div>' +
         '<div class="group-title">Media</div>' +
         '<div class="group">' +
-          permissionRowHTML("camera", "Taking photos in chats") +
-          permissionRowHTML("photos", "Choosing photos from your library") +
-          permissionRowHTML("microphone", "Recording voice messages") +
+          permissionRowHTML("camera") +
+          permissionRowHTML("photos") +
+          permissionRowHTML("microphone") +
         '</div>' +
         '<div class="group-title">Notifications</div>' +
         '<div class="group">' +
-          permissionRowHTML("notifications", "Alerts, badges and sounds") +
+          permissionRowHTML("notifications") +
         '</div>' +
-        '<p class="hint">iOS “Restricted” comes from Screen Time, parental controls or a device policy. Android “Don’t ask again” means the system will no longer show the prompt.</p>' +
-        '<p class="hint">Keel shows these as status labels, never as app switches. Only the system can turn them on or off.</p>' +
       '</div></div>';
   }
 
@@ -1676,9 +1668,9 @@
     const list = S.blocked.length
       ? S.blocked.map(function(b){
           return '<div class="req-card"><div class="top">' + avatarHTML(b.name, b.addr) +
-            '<div class="grow"><div class="name">' + esc(displayNameFor(b.name, b.addr)) + '</div><div class="tiny mono">' + shortAddr(b.addr) + '</div></div>' +
-            '<button class="btn-sm" data-action="unblock" data-addr="' + esc(b.addr) + '">Unblock</button></div>' +
-            '<div class="tiny">Blocked ' + esc(b.at) + '. After unblocking, a new request is possible after 24 hours.</div></div>';
+            '<div class="grow"><div class="name">' + esc(displayNameFor(b.name, b.addr)) + '</div><div class="tiny mono" style="overflow-wrap:anywhere;word-break:break-all">' + esc(String(b.addr).toUpperCase()) + '</div></div>' +
+            '<button class="btn-sm primary-sm" data-action="unblock" data-addr="' + esc(b.addr) + '">Unblock</button></div>' +
+            '<div class="tiny">After unblocking, a new request is possible after 24 hours.</div></div>';
         }).join("")
       : '<div class="empty"><strong>No blocked accounts</strong><p>Blocked addresses appear here.</p></div>';
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Blocked accounts</h1></div>' +
@@ -2883,7 +2875,7 @@
       case "start": S.view = "chats"; render(); break;
 
       case "back": {
-        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", permissions:"security", blocked:"security", membership:"settings", notifications:"settings", storage:"settings" };
+        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
         S.view = parent[S.view] || "chats";
         S.modal = null;
         S.nicknameEditing = false;

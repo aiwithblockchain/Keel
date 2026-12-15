@@ -36,6 +36,39 @@ test("a long address can never push the Unblock button out of the row", () => {
   assert.match(button, /width: auto;/);
 });
 
+test("Unblock wears the brand outline instead of the plain secondary frame", () => {
+  const button = cssRule(".blocked-unblock");
+  assert.match(button, /border-color: var\(--signal\);/);
+  assert.match(button, /color: var\(--signal\);/);
+  assert.match(button, /background: var\(--signal-dim\);/);
+  assert.match(button, /border-radius: 10px;/);
+  assert.match(button, /min-height: 36px;/);
+});
+
+test("the blocked row shows the preset avatar and a name fallback", () => {
+  // §2.12: the cached avatar replaces the old address-initial tile.
+  assert.match(blocked, /<AvatarImage/);
+  assert.match(blocked, /className="blocked-avatar"/);
+  assert.match(blocked, /decoding="async"/);
+  assert.ok(!blocked.includes("slice(0, 1).toUpperCase()"));
+  // Avatar id comes from the local peer_profiles cache, one read per row.
+  assert.match(blocked, /peerProfileGet\(\{ peer: row\.address \}\)/);
+  assert.match(blocked, /effectiveAvatarId/);
+  // A failed read yields -1, which AvatarImage renders as the neutral tile;
+  // the UI must not re-derive what the kernel derives with another hash.
+  assert.match(blocked, /avatarId: -1/);
+  assert.match(blocked, /: -1\)/);
+  // Demo rows skip the kernel and use the store's stable pick.
+  assert.match(blocked, /isDemoAddress\(row\.address\)/);
+  assert.match(blocked, /demoAvatarId\(row\.address\)/);
+  // The name line falls back to the short address.
+  assert.match(blocked, /profile\?\.nickname \?\? shortAddress\(row\.address\)/);
+  const avatar = cssRule(".blocked-avatar");
+  assert.match(avatar, /width: 40px;/);
+  assert.match(avatar, /height: 40px;/);
+  assert.match(avatar, /border-radius: 50%;/);
+});
+
 test("the name line truncates instead of widening the row", () => {
   const name = cssRule(".req-name");
   assert.match(name, /overflow: hidden;/);

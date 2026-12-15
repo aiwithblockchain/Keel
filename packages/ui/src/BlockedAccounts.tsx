@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BlockedAddress, CommandError } from "@keel/contracts";
 
 import { displayAddress, shortAddress } from "./chats.ts";
+import { AvatarImage } from "./AvatarImage.tsx";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
+  demoAvatarId,
   demoBlocked,
   demoUnblock,
   isDemoAddress,
@@ -13,6 +15,9 @@ import {
 } from "./demo/demoStore.ts";
 
 type Phase = "loading" | "ready" | "empty" | "error";
+
+/** Cached peer profile, read from the local peer_profiles store only. */
+type RowProfile = { nickname: string | null; avatarId: number };
 
 // Host-injected demo-build flag; see AppTabs for the declaration rationale.
 declare const __KEEL_DEMO__: boolean;
@@ -34,6 +39,7 @@ export function BlockedAccounts({
   onSignedOut?: () => void;
 }) {
   const [blocks, setBlocks] = useState<BlockedAddress[]>([]);
+  const [profiles, setProfiles] = useState<Map<string, RowProfile>>(new Map());
   const [phase, setPhase] = useState<Phase>("loading");
   const [errorCode, setErrorCode] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -53,7 +59,41 @@ export function BlockedAccounts({
     onSignedOutRef.current = onSignedOut;
   }, [onSignedOut]);
 
+  // §2.12: the row renders the cached avatar and nickname. peerProfileGet only
+  // reads the local peer_profiles store (no network), one call per row. A
+  // failure yields a neutral placeholder rather than a guessed id: the kernel
+  // derives its default with a different hash, so a UI-side stand-in would
+  // show the same peer with two different faces. Demo rows skip the kernel.
   const refresh = useCallback(async (): Promise<void> => {
+    async function loadProfiles(
+      rows: BlockedAddress[],
+    ): Promise<Map<string, RowProfile>> {
+      const entries = await Promise.all(
+        rows.map(async (row): Promise<[string, RowProfile]> => {
+          if (__KEEL_DEMO__ === true && isDemoAddress(row.address)) {
+            return [
+              row.address,
+              { nickname: null, avatarId: demoAvatarId(row.address) },
+            ];
+          }
+          try {
+            const profile = await core.peerProfileGet({ peer: row.address });
+            const nickname = profile.nickname?.trim();
+            return [
+              row.address,
+              {
+                nickname: nickname ? nickname : null,
+                avatarId: profile.effectiveAvatarId,
+              },
+            ];
+          } catch {
+            return [row.address, { nickname: null, avatarId: -1 }];
+          }
+        }),
+      );
+      return new Map(entries);
+    }
+
     try {
       const list = await core.blockList();
       if (!mounted.current) {
@@ -63,7 +103,12 @@ export function BlockedAccounts({
         ...list.blocks,
         ...(__KEEL_DEMO__ === true ? demoBlocked() : []),
       ];
+      const loaded = await loadProfiles(merged);
+      if (!mounted.current) {
+        return;
+      }
       setBlocks(merged);
+      setProfiles(loaded);
       setErrorCode("");
       setPhase(merged.length > 0 ? "ready" : "empty");
     } catch (failure) {
@@ -75,6 +120,7 @@ export function BlockedAccounts({
         const demo = demoBlocked();
         if (demo.length > 0) {
           setBlocks(demo);
+          setProfiles(await loadProfiles(demo));
           setPhase("ready");
           return;
         }
@@ -227,35 +273,55 @@ export function BlockedAccounts({
 
       {phase === "ready" ? (
         <div className="blocked-list">
-          {blocks.map((row) => (
-            <div className="req-card" key={row.address}>
-              <div className="req-top">
-                <span className="avatar" aria-hidden="true">
-                  {shortAddress(row.address).slice(0, 1).toUpperCase()}
-                </span>
-                <div className="req-main">
-                  <div className="req-name">
-                    {shortAddress(row.address)}
-                    {__KEEL_DEMO__ === true && isDemoAddress(row.address) ? (
-                      <span className="demo-tag">{t.demo.badge}</span>
-                    ) : null}
+          {blocks.map((row) => {
+            const profile = profiles.get(row.address);
+            const avatarId =
+              profile?.avatarId ??
+              (__KEEL_DEMO__ === true && isDemoAddress(row.address)
+                ? demoAvatarId(row.address)
+                : -1);
+            const name = profile?.nickname ?? shortAddress(row.address);
+            return (
+              <div className="req-card" key={row.address}>
+                <div className="req-top">
+                  <AvatarImage
+                    id={avatarId}
+                    width={80}
+                    height={80}
+                    className="blocked-avatar"
+                    decoding="async"
+                  />
+                  <div className="req-main">
+                    <div className="req-name">
+                      {name}
+                      {__KEEL_DEMO__ === true && isDemoAddress(row.address) ? (
+                        <span className="demo-tag">{t.demo.badge}</span>
+                      ) : null}
+                    </div>
+                    <div className="req-addr mono">
+                      {displayAddress(row.address)}
+                    </div>
                   </div>
-                  <div className="req-addr mono">{displayAddress(row.address)}</div>
+                  <button
+                    className="secondary blocked-unblock"
+                    type="button"
+                    aria-label={
+                      busy === row.address
+                        ? t.blocked.unblocking
+                        : `${t.blocked.unblock} ${shortAddress(row.address)}`
+                    }
+                    disabled={busy !== null}
+                    onClick={() => void unblock(row.address)}
+                  >
+                    {busy === row.address
+                      ? t.blocked.unblocking
+                      : t.blocked.unblock}
+                  </button>
                 </div>
-                <button
-                  className="secondary blocked-unblock"
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void unblock(row.address)}
-                >
-                  {busy === row.address
-                    ? t.blocked.unblocking
-                    : t.blocked.unblock}
-                </button>
+                <div className="tiny">{t.blocked.note}</div>
               </div>
-              <div className="tiny">{t.blocked.note}</div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
 

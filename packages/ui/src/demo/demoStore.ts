@@ -142,7 +142,7 @@ function without(list: string[], address: string): string[] {
 }
 
 /** Stable per-peer pick so a block/unblock never shifts other rows' art. */
-function demoAvatarId(address: string): number {
+export function demoAvatarId(address: string): number {
   let hash = 0;
   for (let index = 0; index < address.length; index += 1) {
     hash = (hash * 31 + address.charCodeAt(index)) % DEMO_AVATAR_POOL_SIZE;

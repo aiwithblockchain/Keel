@@ -2709,7 +2709,13 @@ html.keel-keyboard-open .composer {
   flex: 0 0 auto;
   width: auto;
   padding: 8px 12px;
+  border-radius: 10px;
+  border-color: var(--signal);
+  color: var(--signal);
+  background: var(--signal-dim);
   font-size: 12px;
+  font-weight: 600;
+  min-height: 36px;
 }
 
 /* CH-02 older-history paging. The control sits at the top of the thread; the
@@ -3222,6 +3228,15 @@ html.keel-keyboard-open .composer {
   width: 100%;
   aspect-ratio: 1;
   background: var(--card-2);
+}
+
+/* ST-05: preset avatar in a blocked row, image or placeholder alike. */
+.blocked-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: 0 0 auto;
 }
 
 .profile-avatar .avatar-placeholder {
