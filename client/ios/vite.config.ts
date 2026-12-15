@@ -62,5 +62,17 @@ export default defineConfig({
   },
   build: {
     target: "es2021",
+    // Keep React + scheduler in a separate vendor chunk so the app chunk stays
+    // below Vite's 500 kB warning limit without raising the threshold.
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) {
+            return "react-vendor";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });
