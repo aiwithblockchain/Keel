@@ -1443,7 +1443,7 @@ mod tests {
                     .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
                     .expect("v4 column");
             }
-            5 | 6 | 7 => {
+            5..=7 => {
                 connection.execute_batch(SCHEMA_V3).expect("base");
                 connection
                     .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")

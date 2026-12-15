@@ -379,10 +379,11 @@ impl MessagingService {
         // Deliberate: a second message to a peer that is still not accepted is
         // NOT size-checked here; the server's rate limiting is the backstop for
         // that case (the 4 KiB cap only covers the genuine first request).
-        if self.relation_of(&peer)? != Relation::Accepted && !self.has_outbound(&peer)? {
-            if !first_request_fits(inner.len()) {
-                return Err(first_request_too_long());
-            }
+        if self.relation_of(&peer)? != Relation::Accepted
+            && !self.has_outbound(&peer)?
+            && !first_request_fits(inner.len())
+        {
+            return Err(first_request_too_long());
         }
         let now = self.clock.now_ms();
         let id_bytes = keel_core::envelope::random_message_id().map_err(|_| internal_error())?;
