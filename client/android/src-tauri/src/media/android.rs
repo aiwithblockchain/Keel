@@ -9,8 +9,8 @@ use keel_contracts::error::CommandError;
 use keel_platform::PlatformError;
 
 use super::{
-    parse_cleanup, parse_image_file, parse_picked_image, parse_picked_images, parse_recording,
-    ImageFile, PickedImage, PickedImages, Recording,
+    parse_cleanup, parse_converted, parse_import, parse_picked_ref, parse_picked_refs,
+    parse_recording, ImportOutcome, Recording,
 };
 use crate::error;
 use crate::platform::android::bridge::{class_by_name, with_env};
@@ -21,26 +21,23 @@ fn jni_failure() -> PlatformError {
     PlatformError::new(keel_platform::PlatformErrorCode::Internal)
 }
 
-fn call_string(
-    name: &str,
-    signature: &str,
-    argument: Option<&str>,
-) -> Result<String, CommandError> {
+/// Calls a `KeelMedia` static whose arguments are the context followed by the
+/// given strings, and returns its reply string.
+fn call_strings(name: &str, signature: &str, arguments: &[&str]) -> Result<String, CommandError> {
     with_env(|env, context| {
         let class = class_by_name(env, &context, MEDIA_CLASS)?;
-        let result = match argument {
-            Some(value) => {
-                let value = env.new_string(value).map_err(|_| jni_failure())?;
-                env.call_static_method(
-                    &class,
-                    name,
-                    signature,
-                    &[JValue::Object(&context), JValue::Object(&value)],
-                )
-            }
-            None => env.call_static_method(&class, name, signature, &[JValue::Object(&context)]),
+        let strings = arguments
+            .iter()
+            .map(|argument| env.new_string(*argument).map_err(|_| jni_failure()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut values: Vec<JValue> = Vec::with_capacity(strings.len() + 1);
+        values.push(JValue::Object(&context));
+        for value in &strings {
+            values.push(JValue::Object(value));
         }
-        .map_err(|_| jni_failure())?;
+        let result = env
+            .call_static_method(&class, name, signature, &values)
+            .map_err(|_| jni_failure())?;
         let object = result.l().map_err(|_| jni_failure())?;
         if object.is_null() {
             return Err(jni_failure());
@@ -71,37 +68,55 @@ fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, Plat
         .map_err(|_| jni_failure())
 }
 
-pub fn pick_image(source: &str) -> Result<Option<PickedImage>, CommandError> {
-    // The Kotlin side blocks on the picker result; a cancel arrives as its own
-    // status rather than an error.
-    let raw = call_string(
+/// Launches the picker or camera and returns the picked reference: a content
+/// URI for the library, or the absolute path of the captured placeholder file
+/// (or its thumbnail fallback) for the camera. `None` means the user cancelled.
+pub fn pick_image(source: &str) -> Result<Option<String>, CommandError> {
+    let raw = call_strings(
         "mediaPickImage",
         "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
-        Some(source),
+        &[source],
     )?;
-    parse_picked_image(&raw)
+    parse_picked_ref(&raw)
 }
 
-pub fn pick_images() -> Result<PickedImages, CommandError> {
-    let raw = call_string(
+/// Library multi-select; returns the picked URIs in selection order. A cancel
+/// comes back as an empty list.
+pub fn pick_images() -> Result<Vec<String>, CommandError> {
+    let raw = call_strings(
         "mediaPickImages",
         "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
-        Some("library"),
+        &["library"],
     )?;
-    parse_picked_images(&raw)
+    parse_picked_refs(&raw)
 }
 
-pub fn record_start() -> Result<(), CommandError> {
-    let raw = call_string(
+/// Copies one picked reference into the staging files the adopt helper made,
+/// rendering the preview; a camera placeholder is deleted after the read.
+pub fn import_picked(
+    reference: &str,
+    staged_main: &str,
+    staged_preview: &str,
+) -> Result<ImportOutcome, CommandError> {
+    let raw = call_strings(
+        "mediaImport",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        &[reference, staged_main, staged_preview],
+    )?;
+    parse_import(&raw)
+}
+
+/// `Ok(true)` when the recorder started, `Ok(false)` when a cancel landed
+/// while the permission prompt was up (the take was dropped).
+pub fn record_start(staged: &str) -> Result<bool, CommandError> {
+    let raw = call_strings(
         "mediaRecordStart",
-        "(Landroid/content/Context;)Ljava/lang/String;",
-        None,
+        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+        &[staged],
     )?;
     match super::fields(&raw).first() {
-        Some(&"OK") => Ok(()),
-        // A cancel landed while the permission prompt was up; the recorder was
-        // stopped and its file deleted before this call returned.
-        Some(&"IDLE") => Ok(()),
+        Some(&"OK") => Ok(true),
+        Some(&"IDLE") => Ok(false),
         Some(&"DENIED") => Err(error::forbidden()),
         Some(&"BUSY") => Err(error::invalid_input()),
         _ => Err(error::internal()),
@@ -125,40 +140,40 @@ pub fn record_cancel() -> Result<(), CommandError> {
     }
 }
 
-pub fn image_to_jpeg(path: &str) -> Result<ImageFile, CommandError> {
-    let raw = call_string(
+pub fn image_to_jpeg(path: &str, staged: &str) -> Result<(u32, u32, u64), CommandError> {
+    let raw = call_strings(
         "mediaImageToJpeg",
-        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
-        Some(path),
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        &[path, staged],
     )?;
-    parse_image_file(&raw)
+    parse_converted(&raw)
 }
 
 pub fn cleanup_temp() -> Result<u32, CommandError> {
-    let raw = call_string(
+    let raw = call_strings(
         "mediaCleanup",
         "(Landroid/content/Context;)Ljava/lang/String;",
-        None,
+        &[],
     )?;
     parse_cleanup(&raw)
 }
 
 /// Drafts plus received display copies; lock/exit/startup/fail-closed only.
 pub fn cleanup_all() -> Result<u32, CommandError> {
-    let raw = call_string(
+    let raw = call_strings(
         "mediaCleanupAll",
         "(Landroid/content/Context;)Ljava/lang/String;",
-        None,
+        &[],
     )?;
     parse_cleanup(&raw)
 }
 
 /// Received display copies only; explicit logout keeps drafts.
 pub fn cleanup_received() -> Result<u32, CommandError> {
-    let raw = call_string(
+    let raw = call_strings(
         "mediaCleanupReceived",
         "(Landroid/content/Context;)Ljava/lang/String;",
-        None,
+        &[],
     )?;
     parse_cleanup(&raw)
 }

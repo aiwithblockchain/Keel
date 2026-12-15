@@ -676,6 +676,9 @@ struct CoreInner {
     erase_failed: AtomicBool,
     /// Serializes shell-side erase runs.
     erase_ops: Mutex<()>,
+    /// Active take for the shell recorder: the epoch captured at start and the
+    /// staging file the recorder writes into. Cleared by stop and cancel.
+    record_epoch: Mutex<Option<(u64, PathBuf)>>,
     /// Set once the Tauri app is attached; used for the best-effort WebView
     /// browsing-data clear during an account erase.
     app: OnceLock<tauri::AppHandle>,
@@ -985,6 +988,73 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    /// Picker/camera entry (P1b-1b): the epoch is captured before the picker
+    /// wait and the pick lands in `drafts/` only under the storage fence.
+    pub async fn media_pick_image(
+        &self,
+        source: String,
+    ) -> Result<Option<crate::media::PickedMediaTuple>, CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_pick_image(&source))
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(|picked| picked.map(crate::media::PickedImage::into_tuple))
+    }
+
+    pub async fn media_pick_images(
+        &self,
+        source: String,
+    ) -> Result<(Vec<crate::media::PickedMediaTuple>, u32), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_pick_images(&source))
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(crate::media::PickedImages::into_tuple)
+    }
+
+    pub async fn media_image_to_jpeg(
+        &self,
+        path: String,
+    ) -> Result<(String, String, u32, u32, u64), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_image_to_jpeg(&path))
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(crate::media::ImageFile::into_tuple)
+    }
+
+    pub async fn media_record_start(&self) -> Result<(), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_record_start())
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+    }
+
+    /// Returns `(path, mime, durationMs, sizeBytes)`.
+    pub async fn media_record_stop(
+        &self,
+    ) -> Result<(String, String, u64, u64), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_record_stop())
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(crate::media::Recording::into_tuple)
+    }
+
+    /// Cancel is a fail-closed deletion path: it removes the take even while
+    /// the vault is locked, so no guard applies.
+    pub async fn media_record_cancel(&self) -> Result<(), CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.media_record_cancel())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     /// Message-count-free cache measurement (S7 §4.2). Works while locked:
     /// the kernel view cache and database files are sized without opening the
     /// database or the vault.
@@ -1011,14 +1081,14 @@ impl CoreState {
     ) -> Result<CacheClearResponse, CommandError> {
         let inner = self.inner.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _lease = inner
+            let lease = inner
                 .gate
                 .maintenance_lease()
                 .map_err(|_| error::internal())?;
             let _guard = crate::cache::lock_cleanup();
             let db_path = inner.messaging_db_path()?;
             let dirs = inner.shell_cache_dirs()?;
-            Ok(crate::cache::clear(&db_path, &dirs, &request))
+            Ok(crate::cache::clear(&lease, &db_path, &dirs, &request))
         })
         .await
         .map_err(|_| error::internal())?
@@ -1711,6 +1781,7 @@ impl CoreInner {
             soft_locked: AtomicBool::new(false),
             erase_failed: AtomicBool::new(false),
             erase_ops: Mutex::new(()),
+            record_epoch: Mutex::new(None),
             app: OnceLock::new(),
             #[cfg(test)]
             soft_lock_gate_override: AtomicBool::new(false),
@@ -1953,7 +2024,7 @@ impl CoreInner {
         let (Ok(db_path), Ok(dirs)) = (self.messaging_db_path(), self.shell_cache_dirs()) else {
             return;
         };
-        let outcome = crate::cache::startup_maintenance(&db_path, &dirs);
+        let outcome = crate::cache::startup_maintenance(&lease, &db_path, &dirs);
         if !outcome.ok {
             log_warn("cache startup maintenance incomplete");
         }
@@ -1997,6 +2068,89 @@ impl CoreInner {
         result
     }
 
+    /// Drafts directory for the shell's two-phase media writes (P1b-1b).
+    fn media_drafts(&self) -> Result<PathBuf, CommandError> {
+        Ok(self.shell_cache_dirs()?.drafts)
+    }
+
+    fn media_pick_image(
+        &self,
+        source: &str,
+    ) -> Result<Option<crate::media::PickedImage>, CommandError> {
+        let drafts = self.media_drafts()?;
+        crate::media::pick_image(&self.gate, &drafts, source)
+    }
+
+    fn media_pick_images(
+        &self,
+        source: &str,
+    ) -> Result<crate::media::PickedImages, CommandError> {
+        let drafts = self.media_drafts()?;
+        crate::media::pick_images(&self.gate, &drafts, source)
+    }
+
+    fn media_image_to_jpeg(&self, path: &str) -> Result<crate::media::ImageFile, CommandError> {
+        let drafts = self.media_drafts()?;
+        crate::media::image_to_jpeg(&self.gate, &drafts, path)
+    }
+
+    /// A new take replaces any abandoned one: its staging file is removed
+    /// before the recorder starts into a fresh one. The take state is never
+    /// held across the bridge call, so cancel stays responsive.
+    fn media_record_start(&self) -> Result<(), CommandError> {
+        let drafts = self.media_drafts()?;
+        let previous = self
+            .record_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some((_, staged)) = previous {
+            let _ = std::fs::remove_file(staged);
+        }
+        let Some((epoch, staged)) = crate::media::record_start(&self.gate, &drafts)? else {
+            // A cancel landed while the permission prompt was up; the take was
+            // dropped and its staging file removed.
+            return Ok(());
+        };
+        *self
+            .record_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((epoch, staged));
+        Ok(())
+    }
+
+    /// Stop is the commit point; the state leaves first so a repeated stop
+    /// cannot reuse a staged path, and a failed commit removes the take.
+    fn media_record_stop(&self) -> Result<crate::media::Recording, CommandError> {
+        let drafts = self.media_drafts()?;
+        let Some((epoch, staged)) = self
+            .record_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        else {
+            return Err(error::invalid_input());
+        };
+        let result = crate::media::record_stop(&self.gate, &drafts, epoch, &staged);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        result
+    }
+
+    fn media_record_cancel(&self) -> Result<(), CommandError> {
+        let previous = self
+            .record_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let result = crate::media::record_cancel();
+        if let Some((_, staged)) = previous {
+            let _ = std::fs::remove_file(staged);
+        }
+        result
+    }
+
     /// Re-arms the periodic job with the persisted interval. Android only;
     /// other targets have no OS scheduler (design §9).
     fn schedule_periodic_cleanup(&self) {
@@ -2022,7 +2176,7 @@ impl CoreInner {
     /// process so a broken directory cannot loop.
     fn cleanup_if_due(&self) {
         // Fixed order: storage write side, then `cleanup_ops` (design §5.4).
-        let Ok(_lease) = self.gate.maintenance_lease() else {
+        let Ok(lease) = self.gate.maintenance_lease() else {
             log_warn("cache cleanup skipped: storage fence unavailable");
             return;
         };
@@ -2040,7 +2194,7 @@ impl CoreInner {
         let (Ok(db_path), Ok(dirs)) = (self.messaging_db_path(), self.shell_cache_dirs()) else {
             return;
         };
-        let response = crate::cache::clear(&db_path, &dirs, &CacheClearRequest::default());
+        let response = crate::cache::clear(&lease, &db_path, &dirs, &CacheClearRequest::default());
         if response.results.iter().all(|result| result.ok) {
             self.cleanup_failures.store(0, Ordering::Relaxed);
             let _ = store.record_cleanup_run(now, CleanupResult::Succeeded);
@@ -3549,6 +3703,59 @@ mod tests {
             .expect("a latched gate must refuse every build");
 
         assert_eq!(error.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn a_failed_take_commit_removes_the_staging_file_and_clears_the_state() {
+        let (inner, _clock, _events) = test_core_ports(temp_dir("record-commit"));
+        let drafts = inner.media_drafts().expect("drafts");
+        std::fs::create_dir_all(&drafts).expect("create drafts");
+        let staged = drafts.join("stage-test.part");
+        std::fs::write(&staged, b"aac").expect("write");
+        let epoch = crate::media::capture_storage_epoch(&inner.gate).expect("epoch");
+        *inner
+            .record_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((epoch, staged.clone()));
+
+        // The host bridge cannot record; the stop path must still fail closed
+        // and drop the take instead of leaving staging behind.
+        assert!(inner.media_record_stop().is_err());
+        assert!(!staged.exists(), "the take is removed");
+        assert!(
+            inner
+                .record_epoch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none(),
+            "a repeated stop cannot reuse the staging path"
+        );
+    }
+
+    #[test]
+    fn a_take_whose_epoch_moved_never_reaches_drafts() {
+        // A lock or erase lands while the recorder runs (the recorder holds no
+        // lease): the stop commit must discard the take and leave no draft.
+        let root = temp_dir("record-race");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let drafts = root.join("drafts");
+        std::fs::create_dir_all(&drafts).expect("create drafts");
+        let staged = drafts.join("stage-race.part");
+        std::fs::write(&staged, b"aac").expect("write");
+        let expected = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.bump_epoch();
+        }
+        let target = drafts.join("voice-1.m4a");
+
+        assert!(
+            crate::media::commit_staged_existing(&gate, &drafts, expected, &staged, &target)
+                .is_err(),
+            "a moved epoch refuses the commit"
+        );
+        assert!(!staged.exists(), "the staging file is removed");
+        assert!(!target.exists(), "no draft appears");
     }
 
     #[test]

@@ -20,7 +20,8 @@ use keel_contracts::cache::{
     CacheStatsResponse, CacheUserDataStats,
 };
 use keel_session::{
-    cache_database_bytes, cache_media_objects_bytes, cache_view_clear, cache_view_stats,
+    cache_database_bytes, cache_media_objects_bytes, cache_view_clear_locked, cache_view_stats,
+    Lease,
 };
 
 /// Canonical measurement order, matching `CACHE_CATEGORIES`.
@@ -251,8 +252,13 @@ pub struct MaintenanceOutcome {
 /// the shell received copies. Orphan temp (`camera-staging/`, the legacy
 /// `files/media-tmp` root) and runtime drafts are removed by the synchronous,
 /// fenced startup draft sweep in `core::cleanup_drafts_on_startup`, before the
-/// command channel opens; cache commands never touch drafts.
-pub fn startup_maintenance(db_path: &Path, dirs: &ShellCacheDirs) -> MaintenanceOutcome {
+/// command channel opens; cache commands never touch drafts. The caller holds
+/// the storage write side (`lease`) and `cleanup_ops` before calling.
+pub fn startup_maintenance(
+    lease: &Lease,
+    db_path: &Path,
+    dirs: &ShellCacheDirs,
+) -> MaintenanceOutcome {
     let mut outcome = MaintenanceOutcome {
         ok: true,
         ..MaintenanceOutcome::default()
@@ -262,7 +268,7 @@ pub fn startup_maintenance(db_path: &Path, dirs: &ShellCacheDirs) -> Maintenance
         outcome.files = outcome.files.saturating_add(files);
         outcome.ok = outcome.ok && ok;
     };
-    match cache_view_clear(db_path) {
+    match cache_view_clear_locked(lease, db_path) {
         Ok(cleared) => add(cleared.freed_bytes, cleared.files, true),
         Err(_) => add(0, 0, false),
     }
@@ -405,7 +411,10 @@ pub fn stats(db_path: &Path, dirs: &ShellCacheDirs, measured_at: u64) -> CacheSt
 /// the shell `received/` display copies. Runtime drafts, received ciphertext
 /// and the database are never touched; orphan temp belongs to startup
 /// maintenance (design §6.2). Kernel in-flight files are skipped and counted.
+/// The caller holds the storage write side (`lease`) and `cleanup_ops` before
+/// calling.
 pub fn clear(
+    lease: &Lease,
     db_path: &Path,
     dirs: &ShellCacheDirs,
     request: &CacheClearRequest,
@@ -417,7 +426,7 @@ pub fn clear(
         let mut ok = true;
         let mut view_freed = 0u64;
         let mut view_files = 0u64;
-        match cache_view_clear(db_path) {
+        match cache_view_clear_locked(lease, db_path) {
             Ok(cleared) => {
                 view_freed = view_freed.saturating_add(cleared.freed_bytes);
                 view_files = view_files.saturating_add(cleared.files);
@@ -540,6 +549,13 @@ mod tests {
         root.join("data").join("messages.db")
     }
 
+    /// A fence token for the clear/startup passes: the production callers
+    /// always hold the storage write side before touching the kernel subtree.
+    fn lease_for(root: &Path) -> Lease {
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(root.to_path_buf()));
+        gate.maintenance_lease().expect("storage lease")
+    }
+
     fn row(stats: &CacheStatsResponse, id: CacheCategory) -> &CacheCategoryStats {
         stats
             .categories
@@ -604,7 +620,7 @@ mod tests {
         let active = dirs.received.join("received.bin");
 
         crate::media::mark_received_active(&active);
-        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
         assert_eq!(response.skipped_active, 1);
         assert!(
             active.exists(),
@@ -612,7 +628,7 @@ mod tests {
         );
         crate::media::mark_received_idle(&active);
 
-        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
         assert_eq!(response.skipped_active, 0);
         assert!(!active.exists());
         let _ = fs::remove_dir_all(&root);
@@ -624,7 +640,7 @@ mod tests {
         let dirs = shell_dirs(&root);
         let db = populate(&root, &dirs);
 
-        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
 
         assert_eq!(response.freed_bytes, 12);
         assert_eq!(response.skipped_active, 0);
@@ -649,6 +665,7 @@ mod tests {
         let db = populate(&root, &dirs);
 
         let response = clear(
+            &lease_for(&root),
             &db,
             &dirs,
             &CacheClearRequest {
@@ -668,7 +685,7 @@ mod tests {
         let dirs = shell_dirs(&root);
         let db = populate(&root, &dirs);
 
-        let outcome = startup_maintenance(&db, &dirs);
+        let outcome = startup_maintenance(&lease_for(&root), &db, &dirs);
 
         assert!(outcome.ok);
         assert_eq!(outcome.freed_bytes, 12);
@@ -740,11 +757,11 @@ mod tests {
         assert!(!stats.precise, "an untrusted tree is only a lower bound");
         assert_eq!(stats.user_data.draft_bytes, 3);
 
-        let response = clear(&db, &dirs, &CacheClearRequest::default());
+        let response = clear(&lease_for(&root), &db, &dirs, &CacheClearRequest::default());
         assert!(!response.results[0].ok);
         assert!(outside.join("secret.bin").exists());
 
-        let outcome = startup_maintenance(&db, &dirs);
+        let outcome = startup_maintenance(&lease_for(&root), &db, &dirs);
         assert!(!outcome.ok);
         assert!(outside.join("secret.bin").exists(), "never follow a link");
         assert!(dirs.drafts.join("draft.bin").exists());

@@ -633,6 +633,46 @@ grep -Fq 'received-{safe}' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs adopted downloads must use deterministic received-<mediaId> names"
 ok "media temp dirs split (shell subtree only)"
 
+# P1b-1b 两阶段壳写入：`stage-` 文件只由 Rust adopt helper 创建/删除；Kotlin 只写
+# 传入路径、不再自行生成 drafts 文件名；锁/登出/退出/fail-closed 都清 camera-staging。
+MEDIA_RS="$ROOT/src-tauri/src/media/mod.rs"
+grep -Fq 'STAGE_PREFIX: &str = "stage-"' "$MEDIA_RS" \
+  || fail "media/mod.rs must declare the stage- staging prefix"
+grep -Fq 'fn commit_staged' "$MEDIA_RS" \
+  || fail "media/mod.rs must own the two-phase commit helper"
+grep -Fq 'fn adopt_staged_pair' "$MEDIA_RS" \
+  || fail "media/mod.rs must own the picker/camera pair adopt helper"
+grep -Fq 'fn commit_staged_existing' "$MEDIA_RS" \
+  || fail "media/mod.rs must own the recorder stop commit helper"
+for entry in 'fn pick_image' 'fn pick_images' 'fn image_to_jpeg' 'fn record_start' 'fn record_stop'; do
+  grep -Fq "$entry" "$MEDIA_RS" || fail "media/mod.rs lost the $entry entry"
+done
+awk '/fn pick_image\(/,/^}/' "$MEDIA_RS" | grep -Fq 'adopt_staged_pair(' \
+  || fail "pick_image must adopt through adopt_staged_pair"
+awk '/fn pick_images\(/,/^}/' "$MEDIA_RS" | grep -Fq 'adopt_staged_pair(' \
+  || fail "pick_images must adopt through adopt_staged_pair"
+awk '/fn image_to_jpeg\(/,/^}/' "$MEDIA_RS" | grep -Fq 'adopt_staged(' \
+  || fail "image_to_jpeg must adopt through adopt_staged"
+awk '/fn record_start\(/,/^}/' "$MEDIA_RS" | grep -Fq 'create_stage_files(' \
+  || fail "record_start must write into a helper-created staging file"
+awk '/fn record_stop\(/,/^}/' "$MEDIA_RS" | grep -Fq 'commit_staged_existing(' \
+  || fail "record_stop must commit through commit_staged_existing"
+awk '/fun mediaImport\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'stagedMain' \
+  || fail "KeelMedia.mediaImport must write into the staged main path"
+awk '/fun mediaCleanupAll\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cameraStagingDir(context)' \
+  || fail "mediaCleanupAll must clear camera-staging (lock/exit/fail-closed)"
+awk '/fun mediaCleanupReceived\(/,/^    }$/' "$KEEL_MEDIA" | grep -Fq 'cameraStagingDir(context)' \
+  || fail "mediaCleanupReceived must clear camera-staging (logout)"
+if grep -Eq 'File\(tempDir\(context\), "(import|send|voice|capture)-' "$KEEL_MEDIA"; then
+  fail "Kotlin must not name drafts files itself (stage- files belong to the adopt helper)"
+fi
+grep -Fq '&dirs.camera_staging, &dirs.legacy' "$ROOT/src-tauri/src/core.rs" \
+  || fail "the erase segment must clear camera-staging and the legacy media tree"
+grep -Fq 'erasing_account_data_clears_camera_staging_and_the_legacy_media_tree' \
+  "$ROOT/src-tauri/src/core.rs" \
+  || fail "the erase camera-staging coverage must stay pinned by its test"
+ok "shell draft writes are two-phase (stage- via adopt helpers)"
+
 # Android HTTPS：reqwest 的 rustls 验证器必须在启动时初始化，否则首次 https
 # 请求会在 tokio worker 上 panic 且命令永不 settle。TLS 未就绪时 messaging
 # 只对 https 失败关闭，debug 的 http loopback 不受影响。
@@ -1103,8 +1143,13 @@ if not re.search(r"@JvmStatic\s+external fun nativeRunKernelCleanup", kotlin):
 export = "Java_com_huaxia_keel_KeelCacheWorker_nativeRunKernelCleanup"
 if export not in strip_comments(rust):
     fail(f"cache.rs must export {export}")
-if "cache_view_clear" not in strip_comments(rust):
-    fail("the worker must clear through the kernel's cache_view_clear")
+if "cache_view_clear_locked(" not in strip_comments(rust):
+    fail("the worker must clear through the kernel's cache_view_clear_locked")
+if "cache_view_clear(" in strip_comments(rust):
+    fail(
+        "cache.rs must not call the public cache_view_clear; the kernel keeps "
+        "only cache_view_clear_locked for fence holders"
+    )
 
 if '"com.huaxia.keel.KeelCache"' not in bridge:
     fail("bridge.rs must call com.huaxia.keel.KeelCache")
@@ -1118,6 +1163,23 @@ if not re.search(
 print("OK: cache scheduling wiring (worker, JNI, REPLACE, pinned WorkManager)")
 PY
 ok "cache scheduling wiring"
+
+# P1b-2 公开面收窄：内核只保留 cache_view_clear_locked(&Lease, ...)，壳的两处
+# 维护入口与 JNI worker 都必须持租约调用 locked 变体；调用方传入已持有的同一租约。
+LOCKED_CALLS=$(grep -Fc 'cache_view_clear_locked(' "$CACHE_RUST" || true)
+[[ "$LOCKED_CALLS" -ge 2 ]] \
+  || fail "cache.rs startup_maintenance and clear must both call cache_view_clear_locked"
+if grep -Fq 'cache_view_clear(' "$CACHE_RUST" "$ROOT/src-tauri/src/core.rs"; then
+  fail "the Android shell must not reference the public cache_view_clear (P1b-2)"
+fi
+grep -Fq 'fn startup_maintenance(' "$CACHE_RUST" || fail "cache.rs lost startup_maintenance"
+grep -Fq 'lease: &Lease' "$CACHE_RUST" \
+  || fail "cache.rs maintenance entries must take the caller's lease"
+grep -Fq 'crate::cache::startup_maintenance(&lease' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core startup maintenance must pass its held lease"
+grep -Fq 'crate::cache::clear(&lease' "$ROOT/src-tauri/src/core.rs" \
+  || fail "core cache clear must pass its held lease"
+ok "kernel view cache clears only through the held lease"
 
 # Release R8 keeps: Room instantiates the generated WorkDatabase_Impl
 # reflectively, and Rust reaches the shell classes by name through JNI, which

@@ -108,31 +108,17 @@ pub fn open_app_settings(
         .map_err(|_| crate::error::internal())
 }
 
-/// A media command that completes after the vault locked must not leave a
-/// draft or received copy behind. Delegates to the core's fence-aware check
-/// so the erase latch and the bounded write side apply here too (design
-/// §5.4); this module must not carry its own copy of the rule.
-fn guard_unlocked<T>(
-    state: &CoreState,
-    result: Result<T, CommandError>,
-) -> Result<T, CommandError> {
-    state.guard_unlocked(result)
-}
-
-/// Opens the system picker or camera and copies the result into the app's
-/// private temp dir. `None` means the user cancelled. The tuple shape matches
-/// `PermissionInfo`'s convention: this crate has no serde dependency, so the
-/// TS adapter rebuilds `{ path, previewPath, mime, width, height }`.
+/// Opens the system picker or camera; the core captures one reference and
+/// adopts it into `drafts/` under the storage fence. `None` means the user
+/// cancelled. The tuple shape matches `PermissionInfo`'s convention: this crate
+/// has no serde dependency, so the TS adapter rebuilds
+/// `{ path, previewPath, mime, width, height }`.
 #[tauri::command]
 pub async fn media_pick_image(
     state: State<'_, CoreState>,
     source: String,
 ) -> Result<Option<crate::media::PickedMediaTuple>, CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_image(&source))
-        .await
-        .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result)
-        .map(|picked| picked.map(crate::media::PickedImage::into_tuple))
+    state.media_pick_image(source).await
 }
 
 /// Library multi-select (up to nine, in selection order). The camera and every
@@ -142,10 +128,7 @@ pub async fn media_pick_images(
     state: State<'_, CoreState>,
     source: String,
 ) -> Result<(Vec<crate::media::PickedMediaTuple>, u32), CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(move || crate::media::pick_images(&source))
-        .await
-        .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result).map(crate::media::PickedImages::into_tuple)
+    state.media_pick_images(source).await
 }
 
 #[tauri::command]
@@ -153,18 +136,12 @@ pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,
     path: String,
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(move || crate::media::image_to_jpeg(&path))
-        .await
-        .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result).map(crate::media::ImageFile::into_tuple)
+    state.media_image_to_jpeg(path).await
 }
 
 #[tauri::command]
 pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(crate::media::record_start)
-        .await
-        .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result)
+    state.media_record_start().await
 }
 
 /// Returns `(path, mime, durationMs, sizeBytes)`.
@@ -172,17 +149,12 @@ pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), Comma
 pub async fn media_record_stop(
     state: State<'_, CoreState>,
 ) -> Result<(String, String, u64, u64), CommandError> {
-    let result = tauri::async_runtime::spawn_blocking(crate::media::record_stop)
-        .await
-        .map_err(|_| crate::error::internal())?;
-    guard_unlocked(state.inner(), result).map(crate::media::Recording::into_tuple)
+    state.media_record_stop().await
 }
 
 #[tauri::command]
-pub async fn media_record_cancel() -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(crate::media::record_cancel)
-        .await
-        .map_err(|_| crate::error::internal())?
+pub async fn media_record_cancel(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.media_record_cancel().await
 }
 
 /// Deletes unfinished temp files; returns how many were removed.

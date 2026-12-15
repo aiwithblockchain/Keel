@@ -20,6 +20,7 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -37,10 +38,13 @@ import kotlin.math.roundToInt
  * `received/` (decrypted receive-side files handed to the UI, cleared only on
  * lock/logout/exit). The shared root is split: the core owns
  * `media-tmp/kernel` and the shell never reads or clears it; this class only
- * ever touches its own `shell` subtree. The camera app
- * writes to `filesDir/camera-staging` through FileProvider, and the capture is
- * moved into `shell/drafts` right after it returns. Nothing here uploads or
- * sends; the messaging flow wires in later.
+ * ever touches its own `shell` subtree. Draft writes are two-phase: the Rust
+ * adopt helper creates a `drafts/stage-<unique>.part` file, this class writes
+ * the bytes into the path it was given, and Rust renames it to the final name
+ * under the storage fence — this class never names or deletes staging files.
+ * The camera app writes to `filesDir/camera-staging` through FileProvider;
+ * `mediaImport` copies that placeholder into staging and deletes it. Nothing
+ * here uploads or sends; the messaging flow wires in later.
  */
 object KeelMedia {
     private const val SEP = "\u001f"
@@ -82,10 +86,10 @@ object KeelMedia {
     @Volatile
     private var autoStopResult: String? = null
 
-    private enum class ImageFormat(val mime: String, val extension: String) {
-        JPEG("image/jpeg", "jpg"),
-        PNG("image/png", "png"),
-        WEBP("image/webp", "webp"),
+    private enum class ImageFormat(val mime: String) {
+        JPEG("image/jpeg"),
+        PNG("image/png"),
+        WEBP("image/webp"),
     }
 
     private class LaunchOutcome(val resultCode: Int, val data: Intent?)
@@ -113,6 +117,13 @@ object KeelMedia {
 
     // ---- picker / camera -------------------------------------------------
 
+    /**
+     * Launches the picker or camera and answers `OK<SEP>reference`: a content
+     * URI for the library, or the absolute path of the camera placeholder (or
+     * its thumbnail fallback) under `filesDir/camera-staging`. The shell copies
+     * the reference into its staging file afterwards (`mediaImport`), so this
+     * call never writes a draft.
+     */
     @JvmStatic
     fun mediaPickImage(context: Context, source: String): String {
         val activity = KeelPlatform.activity() ?: return "ERROR"
@@ -122,7 +133,7 @@ object KeelMedia {
         val result = try {
             when (source) {
                 "camera" -> captureImage(context, activity)
-                "library" -> pickFromLibrary(context, activity)
+                "library" -> pickFromLibrary(activity)
                 else -> "ERROR"
             }
         } catch (_: Throwable) {
@@ -135,10 +146,9 @@ object KeelMedia {
 
     /**
      * Multi-select library picker (problem 14). `mediaPickImage` stays the
-     * single/camera path. Answers `OK<SEP>failed<SEP>count<SEP>` followed by
-     * `path,preview,mime,w,h` per successful pick in selection order, or
-     * `CANCEL`. A per-image read failure counts in `failed` without blocking
-     * the rest; picks beyond the ninth are dropped and never counted failed.
+     * single/camera path. Answers `OK<SEP>count<SEP>` followed by one content
+     * URI per pick in selection order, or `CANCEL`; the shell imports each URI
+     * into its own staging file. Picks beyond the ninth are dropped.
      */
     @JvmStatic
     fun mediaPickImages(context: Context, source: String): String {
@@ -162,7 +172,7 @@ object KeelMedia {
                             if (launched.outcome.resultCode != Activity.RESULT_OK) {
                                 "CANCEL"
                             } else {
-                                importPickedImages(context, launched.outcome.data)
+                                pickedReferences(launched.outcome.data)
                             }
                         break
                     }
@@ -196,7 +206,8 @@ object KeelMedia {
             }
         }
 
-    private fun importPickedImages(context: Context, data: Intent?): String {
+    /** `OK<SEP>count<SEP>[uri]*`; the shell imports each URI into staging. */
+    private fun pickedReferences(data: Intent?): String {
         val uris = ArrayList<Uri>()
         val clip = data?.clipData
         if (clip != null) {
@@ -208,20 +219,11 @@ object KeelMedia {
             data?.data?.let { uris.add(it) }
         }
         if (uris.isEmpty()) return "ERROR"
-        var failed = 0
-        val entries = ArrayList<String>()
-        for (uri in uris) {
-            val encoded = importPicked(context, uri)
-            if (encoded.startsWith("OK$SEP")) {
-                entries.add(encoded.removePrefix("OK$SEP"))
-            } else {
-                failed += 1
-            }
-        }
-        return join("OK", failed.toString(), entries.size.toString(), *entries.toTypedArray())
+        val encoded = uris.map { it.toString() }
+        return join("OK", encoded.size.toString(), *encoded.toTypedArray())
     }
 
-    private fun pickFromLibrary(context: Context, activity: Activity): String {
+    private fun pickFromLibrary(activity: Activity): String {
         val attempts = ArrayList<Intent>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             attempts.add(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"))
@@ -242,7 +244,7 @@ object KeelMedia {
                 is LaunchResult.Settled -> {
                     if (launched.outcome.resultCode != Activity.RESULT_OK) return "CANCEL"
                     val uri = launched.outcome.data?.data ?: return "ERROR"
-                    return importPicked(context, uri)
+                    return join("OK", uri.toString())
                 }
             }
         }
@@ -250,19 +252,18 @@ object KeelMedia {
     }
 
     // The camera writes through FileProvider only; `filesDir/camera-staging`
-    // is that mapped placeholder dir. The capture then moves into the shell
-    // subtree of the shared media root, so only this one step stages under
-    // filesDir.
+    // is that mapped placeholder dir. `mediaImport` copies the placeholder into
+    // the shell staging files and deletes it, and every cleanup path clears
+    // this dir, so only the capture itself ever stages under filesDir.
     private fun cameraStagingDir(context: Context): File =
         File(context.filesDir, "camera-staging").apply { mkdirs() }
 
     private fun captureImage(context: Context, activity: Activity): String {
-        val dir = tempDir(context)
-        val staged = File(cameraStagingDir(context), "capture-${UUID.randomUUID()}.jpg")
+        val placeholder = File(cameraStagingDir(context), "capture-${UUID.randomUUID()}.jpg")
         val uri = try {
-            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", staged)
+            FileProvider.getUriForFile(context, context.packageName + ".fileprovider", placeholder)
         } catch (_: Throwable) {
-            staged.delete()
+            placeholder.delete()
             return "ERROR"
         }
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
@@ -273,52 +274,37 @@ object KeelMedia {
         }
         val outcome = launch(activity, intent)
         if (outcome !is LaunchResult.Settled) {
-            staged.delete()
+            placeholder.delete()
             return "ERROR"
         }
         if (outcome.outcome.resultCode != Activity.RESULT_OK) {
-            staged.delete()
+            placeholder.delete()
             return "CANCEL"
         }
-        if (staged.length() > 0L) {
-            val format = sniff(staged)
-            if (format == null) {
-                staged.delete()
-                return "FORMAT"
-            }
-            val moved = File(dir, "capture-${UUID.randomUUID()}.${format.extension}")
-            if (!staged.renameTo(moved)) {
-                // A cross-volume rename falls back to a byte copy.
-                val copied = try {
-                    staged.inputStream().use { input ->
-                        moved.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    true
-                } catch (_: Throwable) {
-                    false
-                }
-                staged.delete()
-                if (!copied) {
-                    moved.delete()
-                    return "ERROR"
-                }
-            }
-            return describeImage(moved, format.mime)
+        if (placeholder.length() > 0L) {
+            // mediaImport copies this placeholder into the staging files and
+            // then deletes it; the capture itself never lands in drafts.
+            return join("OK", placeholder.absolutePath)
         }
         // A camera app ignored EXTRA_OUTPUT and returned a thumbnail instead.
         val thumb = outcome.outcome.data?.extras?.get("data") as? Bitmap
-        staged.delete()
+        placeholder.delete()
         if (thumb == null) return "ERROR"
-        val saved = File(dir, "capture-${UUID.randomUUID()}.jpg")
-        val written = FileOutputStream(saved).use { out ->
-            thumb.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        val saved = File(cameraStagingDir(context), "capture-thumb-${UUID.randomUUID()}.jpg")
+        val written = try {
+            FileOutputStream(saved).use { out ->
+                thumb.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            thumb.recycle()
         }
-        thumb.recycle()
         if (!written) {
             saved.delete()
             return "ERROR"
         }
-        return describeImage(saved, ImageFormat.JPEG.mime)
+        return join("OK", saved.absolutePath)
     }
 
     /** Blocks the worker thread until the picker/camera activity settles. */
@@ -346,27 +332,58 @@ object KeelMedia {
         return LaunchResult.Settled(settled)
     }
 
-    private fun importPicked(context: Context, uri: Uri): String {
-        val dir = tempDir(context)
-        val raw = File(dir, "import-${UUID.randomUUID()}.tmp")
-        val copied = try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                raw.outputStream().use { output -> input.copyTo(output) }
-            } != null
+    /**
+     * Copies one picked reference into the two staging files the Rust adopt
+     * helper created. `reference` is a content/file URI or an absolute path
+     * (the camera placeholder or its thumbnail); a camera placeholder is
+     * deleted once read. Answers `OK<SEP>mime<SEP>w<SEP>h`, `FORMAT`, or
+     * `ERROR`. Staging files themselves are only removed by the adopt helper.
+     */
+    @JvmStatic
+    fun mediaImport(
+        context: Context,
+        reference: String,
+        stagedMain: String,
+        stagedPreview: String,
+    ): String {
+        val placeholder = File(reference)
+        val isPlaceholder = try {
+            placeholder.canonicalPath
+                .startsWith(cameraStagingDir(context).canonicalPath + File.separator)
         } catch (_: Throwable) {
             false
         }
-        if (!copied || raw.length() == 0L) {
-            raw.delete()
-            return "ERROR"
+        val copied = try {
+            openReference(context, reference)?.use { input ->
+                File(stagedMain).outputStream().use { output -> input.copyTo(output) }
+            } != null
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (isPlaceholder) placeholder.delete()
         }
-        val format = sniff(raw) ?: run {
-            raw.delete()
-            return "FORMAT"
-        }
-        val renamed = rename(raw, format)
-        return describeImage(renamed, format.mime)
+        val staged = File(stagedMain)
+        if (!copied || staged.length() == 0L) return "ERROR"
+        val format = sniff(staged) ?: return "FORMAT"
+        return describeStaged(staged, File(stagedPreview), format.mime)
     }
+
+    private fun openReference(context: Context, reference: String): InputStream? =
+        if (reference.startsWith("content://") || reference.startsWith("file://")) {
+            try {
+                context.contentResolver.openInputStream(Uri.parse(reference))
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            val file = File(reference)
+            if (!file.isFile) return null
+            try {
+                file.inputStream()
+            } catch (_: Throwable) {
+                null
+            }
+        }
 
     private fun sniff(file: File): ImageFormat? {
         val header = ByteArray(12)
@@ -397,32 +414,17 @@ object KeelMedia {
         return null
     }
 
-    private fun rename(file: File, format: ImageFormat): File {
-        val target = File(file.parentFile, "${file.nameWithoutExtension}.${format.extension}")
-        return if (file.renameTo(target)) target else file
-    }
-
-    /** Returns `OK|path|preview|mime|w|h`; the original stays on disk. */
-    private fun describeImage(file: File, mime: String): String {
-        val preview = File(file.parentFile, "preview-${UUID.randomUUID()}.jpg")
+    /** Renders the preview into its staging file; answers `OK|mime|w|h`. */
+    private fun describeStaged(file: File, preview: File, mime: String): String {
         return try {
             val size = dimensions(file) ?: error("undecodable image")
             if (!writeScaledJpeg(file, preview, PREVIEW_MAX_EDGE)) {
                 error("preview failed")
             }
-            join(
-                "OK",
-                file.absolutePath,
-                preview.absolutePath,
-                mime,
-                size.first.toString(),
-                size.second.toString(),
-            )
+            join("OK", mime, size.first.toString(), size.second.toString())
         } catch (_: Throwable) {
-            // A file that can never be previewed (and therefore never sent)
-            // must not linger in the temp dir.
-            preview.delete()
-            file.delete()
+            // The staging files are removed by the Rust adopt helper, which
+            // fails the command when this answer is FORMAT.
             "FORMAT"
         }
     }
@@ -430,33 +432,27 @@ object KeelMedia {
     // ---- image conversion ------------------------------------------------
 
     @JvmStatic
-    fun mediaImageToJpeg(context: Context, path: String): String {
-        val dir = tempDir(context)
+    fun mediaImageToJpeg(context: Context, path: String, staged: String): String {
         val source = try {
             File(path).canonicalFile
         } catch (_: Throwable) {
             return "INVALID"
         }
         val root = try {
-            dir.canonicalPath + File.separator
+            tempDir(context).canonicalPath + File.separator
         } catch (_: Throwable) {
             return "INVALID"
         }
-        // The bridge only converts files it created inside the temp dir; a
+        // The bridge only converts files it created inside the drafts dir; a
         // caller-supplied path must not reach arbitrary storage.
         if (!source.isFile || !source.canonicalPath.startsWith(root)) return "INVALID"
-        val target = File(dir, "send-${UUID.randomUUID()}.jpg")
+        val target = File(staged)
         if (!writeScaledJpeg(source, target, JPEG_MAX_EDGE)) {
-            target.delete()
             return "FORMAT"
         }
-        val size = dimensions(target) ?: run {
-            target.delete()
-            return "FORMAT"
-        }
+        val size = dimensions(target) ?: return "FORMAT"
         return join(
             "OK",
-            target.absolutePath,
             size.first.toString(),
             size.second.toString(),
             target.length().toString(),
@@ -565,7 +561,7 @@ object KeelMedia {
 
     @JvmStatic
     @Suppress("DEPRECATION")
-    fun mediaRecordStart(context: Context): String {
+    fun mediaRecordStart(context: Context, staged: String): String {
         // Claim the recorder atomically; the permission wait counts as busy so
         // a second Start can never pass the check.
         val generation = synchronized(recordingLock) {
@@ -574,18 +570,18 @@ object KeelMedia {
             cancelGeneration
         }
         try {
-            return startInternal(context, generation)
+            return startInternal(generation, File(staged))
         } finally {
             synchronized(recordingLock) { starting = false }
         }
     }
 
+    /** Writes the take into the staging file the Rust adopt helper created. */
     @Suppress("DEPRECATION")
-    private fun startInternal(context: Context, generation: Int): String {
+    private fun startInternal(generation: Int, file: File): String {
         val activity = KeelPlatform.activity() ?: return "ERROR"
         if (!ensureMicPermission(activity)) return "DENIED"
         clearAutoStop()
-        val file = File(tempDir(context), "voice-${UUID.randomUUID()}.m4a")
         val created = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(activity)
@@ -593,7 +589,6 @@ object KeelMedia {
                 MediaRecorder()
             }
         } catch (_: Throwable) {
-            file.delete()
             return "ERROR"
         }
         try {
@@ -618,7 +613,6 @@ object KeelMedia {
                 created.release()
             } catch (_: Throwable) {
             }
-            file.delete()
             return "ERROR"
         }
         val cancelled = synchronized(recordingLock) {
@@ -629,9 +623,9 @@ object KeelMedia {
         }
         if (cancelled) {
             // Cancel landed while the permission prompt or recorder setup was
-            // still in flight; nothing may keep recording or leave a file.
-            val encoded = synchronized(recordingLock) { stopLocked() }
-            encoded?.let { autoStopFile(it)?.delete() }
+            // still in flight; the take is dropped and the shell removes the
+            // staging file.
+            synchronized(recordingLock) { stopLocked() }
             return "IDLE"
         }
         return "OK"
@@ -648,16 +642,13 @@ object KeelMedia {
 
     @JvmStatic
     fun mediaRecordCancel(): String {
-        autoStopResult?.let { result ->
-            autoStopFile(result)?.delete()
-            autoStopResult = null
-        }
+        autoStopResult = null
         synchronized(recordingLock) {
             // Also invalidates a start that is still waiting on the permission
-            // prompt; that call stops and deletes its recorder itself.
+            // prompt; that call stops its recorder itself. The staging file is
+            // removed by the shell, never here.
             cancelGeneration += 1
             val active = recorder
-            val file = recordFile
             recorder = null
             recordFile = null
             recordStartedAt = 0
@@ -671,7 +662,6 @@ object KeelMedia {
                 } catch (_: Throwable) {
                 }
             }
-            file?.delete()
         }
         return "OK"
     }
@@ -688,8 +678,7 @@ object KeelMedia {
             active.stop()
         } catch (_: Throwable) {
             // Too short (< ~1 s) or the encoder never produced a file: the UI
-            // would discard it anyway, so clean up here.
-            file?.delete()
+            // would discard it anyway; the shell removes the staging file.
             try {
                 active.release()
             } catch (_: Throwable) {
@@ -701,7 +690,6 @@ object KeelMedia {
         } catch (_: Throwable) {
         }
         if (file == null || !file.isFile || file.length() == 0L) {
-            file?.delete()
             return null
         }
         val duration = elapsed.coerceIn(0, MAX_RECORD_MS.toLong())
@@ -709,15 +697,7 @@ object KeelMedia {
     }
 
     private fun clearAutoStop() {
-        autoStopResult?.let { result ->
-            autoStopFile(result)?.delete()
-            autoStopResult = null
-        }
-    }
-
-    private fun autoStopFile(encoded: String): File? {
-        val fields = encoded.split(SEP)
-        return if (fields.size > 1) File(fields[1]) else null
+        autoStopResult = null
     }
 
     // ---- cleanup ---------------------------------------------------------
@@ -729,23 +709,31 @@ object KeelMedia {
         return join("OK", removeFiles(tempDir(context)).toString())
     }
 
-    /** Lock/exit/startup/fail-closed: drafts plus received display copies. */
+    /**
+     * Lock/exit/startup/fail-closed: drafts, received display copies, and the
+     * camera placeholder files. The shell takes the storage write side before
+     * calling this.
+     */
     @JvmStatic
     fun mediaCleanupAll(context: Context): String {
         mediaRecordCancel()
         val removed =
-            removeFiles(tempDir(context)) + removeFiles(receivedDir(context))
+            removeFiles(tempDir(context)) +
+                removeFiles(receivedDir(context)) +
+                removeFiles(cameraStagingDir(context))
         return join("OK", removed.toString())
     }
 
     /**
-     * Explicit logout: received display copies only. Drafts belong to the
-     * next session and are cleared only by lock/exit/startup.
+     * Explicit logout: received display copies and camera placeholders. Drafts
+     * belong to the next session and are cleared only by lock/exit/startup.
      */
     @JvmStatic
     fun mediaCleanupReceived(context: Context): String {
         mediaRecordCancel()
-        return join("OK", removeFiles(receivedDir(context)).toString())
+        val removed =
+            removeFiles(receivedDir(context)) + removeFiles(cameraStagingDir(context))
+        return join("OK", removed.toString())
     }
 
     private fun removeFiles(dir: File): Int {

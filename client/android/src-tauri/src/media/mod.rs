@@ -8,6 +8,11 @@
 //! Results leave this module as flat tuples because the shell crate has no
 //! direct serde dependency (same convention as `PermissionInfo`); the TS
 //! adapter in `client/android/src/media.ts` rebuilds the objects.
+//!
+//! Draft writes are two-phase (design §5.3④): the bridge writes a `stage-`
+//! file at the top of `drafts/`, and the adopt helpers rename it to its final
+//! name only while a read guard still sees the epoch captured at task start.
+//! A moved epoch or a failed rename removes every staging file and target.
 
 // The bridge parsers only run on Android; on a host build (stub) they exist
 // for the unit tests, so dead-code analysis must not flag them.
@@ -18,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use keel_contracts::error::CommandError;
+use keel_session::StorageGate;
 
 use crate::error;
 
@@ -76,6 +82,23 @@ impl PickedImages {
     }
 }
 
+/// What one import call produced: the image format and its stored pixel size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportInfo {
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Per-image import result. `Format` and `Failed` never abort a multi-select
+/// batch; a single pick maps them to the command errors it always returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ImportOutcome {
+    Picked(ImportInfo),
+    Format,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     pub path: String,
@@ -112,55 +135,183 @@ impl ImageFile {
 }
 
 /// `None` means the user cancelled the picker; a platform failure is `Err`.
-pub fn pick_image(source: &str) -> Result<Option<PickedImage>, CommandError> {
+/// The epoch is captured before the picker wait, so a lock or erase during the
+/// wait discards whatever the user picked.
+pub fn pick_image(
+    gate: &StorageGate,
+    drafts: &Path,
+    source: &str,
+) -> Result<Option<PickedImage>, CommandError> {
     match source {
         "library" | "camera" => {}
         _ => return Err(error::invalid_input()),
     }
+    let expected = capture_storage_epoch(gate)?;
     #[cfg(target_os = "android")]
     {
-        android::pick_image(source)
+        let Some(reference) = android::pick_image(source)? else {
+            return Ok(None);
+        };
+        let prefix = if source == "camera" { "capture" } else { "import" };
+        let committed = adopt_staged_pair(
+            gate,
+            drafts,
+            expected,
+            |staged_main, staged_preview| {
+                match android::import_picked(&reference, staged_main, staged_preview)? {
+                    ImportOutcome::Picked(info) => Ok(Some(info)),
+                    ImportOutcome::Format => Err(error::media_format_unsupported()),
+                    ImportOutcome::Failed => Err(error::internal()),
+                }
+            },
+            |info| {
+                Ok((
+                    unique_path(drafts, prefix, extension_for(&info.mime)?),
+                    unique_path(drafts, "preview", "jpg"),
+                ))
+            },
+        )?;
+        Ok(committed.map(|(info, path, preview_path)| PickedImage {
+            path: into_string(path),
+            preview_path: into_string(preview_path),
+            mime: info.mime,
+            width: info.width,
+            height: info.height,
+        }))
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = (drafts, expected);
         stub::unsupported()
     }
 }
 
 /// Library multi-select; the camera and every other source stay on
 /// {@link pick_image}. A cancel comes back as zero picks and zero failures.
-pub fn pick_images(source: &str) -> Result<PickedImages, CommandError> {
+/// Every pick is adopted against the epoch captured before the picker wait; a
+/// fence refusal mid-batch removes the picks this call already committed.
+pub fn pick_images(
+    gate: &StorageGate,
+    drafts: &Path,
+    source: &str,
+) -> Result<PickedImages, CommandError> {
     if source != "library" {
         return Err(error::invalid_input());
     }
+    let expected = capture_storage_epoch(gate)?;
     #[cfg(target_os = "android")]
     {
-        android::pick_images()
+        let references = android::pick_images()?;
+        let mut picks = Vec::new();
+        let mut failed = 0u32;
+        for reference in references {
+            let adopted = adopt_staged_pair(
+                gate,
+                drafts,
+                expected,
+                |staged_main, staged_preview| {
+                    match android::import_picked(&reference, staged_main, staged_preview)? {
+                        ImportOutcome::Picked(info) => Ok(Some(info)),
+                        // A per-image read or format failure never blocks the
+                        // rest of the selection.
+                        ImportOutcome::Format | ImportOutcome::Failed => Ok(None),
+                    }
+                },
+                |info| {
+                    Ok((
+                        unique_path(drafts, "import", extension_for(&info.mime)?),
+                        unique_path(drafts, "preview", "jpg"),
+                    ))
+                },
+            );
+            match adopted {
+                Ok(Some((info, path, preview_path))) => picks.push(PickedImage {
+                    path: into_string(path),
+                    preview_path: into_string(preview_path),
+                    mime: info.mime,
+                    width: info.width,
+                    height: info.height,
+                }),
+                Ok(None) => failed += 1,
+                Err(failure) => {
+                    for pick in &picks {
+                        let _ = std::fs::remove_file(&pick.path);
+                        let _ = std::fs::remove_file(&pick.preview_path);
+                    }
+                    return Err(failure);
+                }
+            }
+        }
+        Ok(PickedImages { picks, failed })
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = (drafts, expected);
         stub::unsupported()
     }
 }
 
-pub fn record_start() -> Result<(), CommandError> {
+/// Starts a take into a fresh staging file and returns the epoch the stop path
+/// must still see. `None` means a cancel landed while the permission prompt
+/// was up: nothing is recording and the staging file is already removed. The
+/// recorder holds no fence while recording.
+pub fn record_start(
+    gate: &StorageGate,
+    drafts: &Path,
+) -> Result<Option<(u64, PathBuf)>, CommandError> {
+    let expected = capture_storage_epoch(gate)?;
     #[cfg(target_os = "android")]
     {
-        android::record_start()
+        let mut staged = create_stage_files(drafts, 1)?;
+        let staged = staged.remove(0);
+        match android::record_start(&staged) {
+            Ok(true) => Ok(Some((expected, staged))),
+            Ok(false) => {
+                let _ = std::fs::remove_file(&staged);
+                Ok(None)
+            }
+            Err(failure) => {
+                let _ = std::fs::remove_file(&staged);
+                Err(failure)
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = (drafts, expected);
         stub::unsupported()
     }
 }
 
-pub fn record_stop() -> Result<Recording, CommandError> {
+/// Stop is the commit point: the epoch captured at start must still be current
+/// when the clip is renamed out of staging. A moved epoch or a refused fence
+/// deletes the take.
+pub fn record_stop(
+    gate: &StorageGate,
+    drafts: &Path,
+    expected: u64,
+    staged: &Path,
+) -> Result<Recording, CommandError> {
     #[cfg(target_os = "android")]
     {
-        android::record_stop()
+        check_recording_epoch(gate, expected)?;
+        let recording = android::record_stop()?;
+        if Path::new(&recording.path) != staged {
+            let _ = std::fs::remove_file(staged);
+            return Err(error::internal());
+        }
+        let target = unique_path(drafts, "voice", "m4a");
+        commit_staged_existing(gate, drafts, expected, staged, &target)?;
+        Ok(Recording {
+            path: into_string(target),
+            mime: recording.mime,
+            duration_ms: recording.duration_ms,
+            size_bytes: recording.size_bytes,
+        })
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = (gate, drafts, expected, staged);
         stub::unsupported()
     }
 }
@@ -176,14 +327,32 @@ pub fn record_cancel() -> Result<(), CommandError> {
     }
 }
 
-pub fn image_to_jpeg(path: &str) -> Result<ImageFile, CommandError> {
+pub fn image_to_jpeg(
+    gate: &StorageGate,
+    drafts: &Path,
+    path: &str,
+) -> Result<ImageFile, CommandError> {
+    let expected = capture_storage_epoch(gate)?;
     #[cfg(target_os = "android")]
     {
-        android::image_to_jpeg(path)
+        let ((width, height, size_bytes), target) = adopt_staged(
+            gate,
+            drafts,
+            expected,
+            |staged| android::image_to_jpeg(path, staged),
+            |_| Ok(unique_path(drafts, "send", "jpg")),
+        )?;
+        Ok(ImageFile {
+            path: into_string(target),
+            mime: "image/jpeg".to_owned(),
+            width,
+            height,
+            size_bytes,
+        })
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = path;
+        let _ = (drafts, expected, path);
         stub::unsupported()
     }
 }
@@ -266,6 +435,285 @@ pub fn cleanup_received_best_effort() {
     let _ = cleanup_received();
 }
 
+// ---- storage fence: two-phase draft writes (design §5.3④, P1b-1b) --------
+
+/// Staging files sit at the top of `drafts/` with this prefix and extension.
+/// Only the adopt helpers below create or remove them; final draft names keep
+/// their existing conventions.
+pub(crate) const STAGE_PREFIX: &str = "stage-";
+pub(crate) const STAGE_EXTENSION: &str = "part";
+
+/// A collision-free path inside `dir`; a draft is never overwritten.
+fn unique_path(dir: &Path, prefix: &str, extension: &str) -> PathBuf {
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let mut sequence = 0u32;
+    loop {
+        let name = if sequence == 0 {
+            format!("{prefix}-{suffix}.{extension}")
+        } else {
+            format!("{prefix}-{suffix}-{sequence}.{extension}")
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        sequence += 1;
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn into_string(path: PathBuf) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn extension_for(mime: &str) -> Result<&'static str, CommandError> {
+    match mime {
+        "image/jpeg" => Ok("jpg"),
+        "image/png" => Ok("png"),
+        "image/webp" => Ok("webp"),
+        _ => Err(error::media_format_unsupported()),
+    }
+}
+
+/// Fence epoch captured before a picker wait, a draft write or a recording.
+/// A refused fence (erase latched) fails closed before plaintext exists.
+pub(crate) fn capture_storage_epoch(gate: &StorageGate) -> Result<u64, CommandError> {
+    gate.read()
+        .map(|guard| guard.epoch())
+        .map_err(|_| error::internal())
+}
+
+fn create_stage_files(drafts: &Path, count: usize) -> Result<Vec<PathBuf>, CommandError> {
+    let mut staged = Vec::with_capacity(count);
+    for _ in 0..count {
+        let path = unique_path(drafts, "stage", STAGE_EXTENSION);
+        if std::fs::File::create(&path).is_err() {
+            remove_files(&staged);
+            let _ = std::fs::remove_file(&path);
+            return Err(error::internal());
+        }
+        staged.push(path);
+    }
+    Ok(staged)
+}
+
+fn remove_files(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A plan target must be a bare file name directly inside `drafts`, and must
+/// never look like a staging name.
+fn is_draft_target(drafts: &Path, target: &Path) -> bool {
+    if target.parent() != Some(drafts) {
+        return false;
+    }
+    let Some(name) = target.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    !name.is_empty() && name != "." && name != ".." && !name.starts_with(STAGE_PREFIX)
+}
+
+fn plan_targets(pairs: &[(usize, PathBuf)]) -> Vec<PathBuf> {
+    pairs.iter().map(|(_, target)| target.clone()).collect()
+}
+
+/// Two-phase commit for a batch written by one bridge call. The helper creates
+/// the staging files, the bridge writes their bytes, and only a read guard
+/// that still sees `expected` may rename each planned staging file to its final
+/// name. Any failure removes every staging file and every planned target — a
+/// batch is never half-committed. An empty plan is the cancel path: staging is
+/// removed and nothing is committed.
+pub(crate) fn commit_staged<T>(
+    gate: &StorageGate,
+    drafts: &Path,
+    expected: u64,
+    count: usize,
+    write: impl FnOnce(&[PathBuf]) -> Result<T, CommandError>,
+    plan: impl FnOnce(&T, &[PathBuf]) -> Result<Vec<(usize, PathBuf)>, CommandError>,
+) -> Result<(T, Vec<PathBuf>), CommandError> {
+    // Fail closed before any plaintext exists: a latched fence or an epoch
+    // that already moved since the task-start capture aborts here.
+    let probe = gate.read().map_err(|_| error::internal())?;
+    if probe.epoch() != expected {
+        return Err(error::internal());
+    }
+    drop(probe);
+    let staged = create_stage_files(drafts, count)?;
+    let written = match write(&staged) {
+        Ok(written) => written,
+        Err(failure) => {
+            remove_files(&staged);
+            return Err(failure);
+        }
+    };
+    let pairs = match plan(&written, &staged) {
+        Ok(pairs) => pairs,
+        Err(failure) => {
+            remove_files(&staged);
+            return Err(failure);
+        }
+    };
+    if pairs.is_empty() {
+        remove_files(&staged);
+        return Ok((written, Vec::new()));
+    }
+    let valid = pairs
+        .iter()
+        .all(|(index, target)| *index < count && is_draft_target(drafts, target));
+    if !valid {
+        remove_files(&staged);
+        return Err(error::internal());
+    }
+    let guard = match gate.read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            remove_files(&staged);
+            remove_files(&plan_targets(&pairs));
+            return Err(error::internal());
+        }
+    };
+    if guard.check_epoch(expected).is_err() {
+        remove_files(&staged);
+        remove_files(&plan_targets(&pairs));
+        return Err(error::internal());
+    }
+    let mut committed = Vec::with_capacity(pairs.len());
+    for (index, target) in &pairs {
+        if std::fs::rename(&staged[*index], target).is_err() {
+            remove_files(&staged);
+            remove_files(&plan_targets(&pairs));
+            return Err(error::internal());
+        }
+        committed.push(target.clone());
+    }
+    let used: Vec<usize> = pairs.iter().map(|(index, _)| *index).collect();
+    let leftovers: Vec<PathBuf> = staged
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !used.contains(index))
+        .map(|(_, path)| path.clone())
+        .collect();
+    remove_files(&leftovers);
+    drop(guard);
+    Ok((written, committed))
+}
+
+/// Single draft file (JPEG transcode).
+// 调用点在 cfg(target_os = "android") 内，宿主构建看不到，不是死代码。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn adopt_staged<T>(
+    gate: &StorageGate,
+    drafts: &Path,
+    expected: u64,
+    write: impl FnOnce(&Path) -> Result<T, CommandError>,
+    plan: impl FnOnce(&T) -> Result<PathBuf, CommandError>,
+) -> Result<(T, PathBuf), CommandError> {
+    let (written, mut targets) = commit_staged(
+        gate,
+        drafts,
+        expected,
+        1,
+        |staged| write(&staged[0]),
+        |written, _| Ok(vec![(0usize, plan(written)?)]),
+    )?;
+    let target = targets.pop().ok_or_else(error::internal)?;
+    Ok((written, target))
+}
+
+/// Main image plus preview produced by one import call (picker, camera, or one
+/// multi-select item). `Ok(None)` from the write side means nothing usable was
+/// produced; the caller counts it and the staging files are still removed.
+pub(crate) fn adopt_staged_pair<T>(
+    gate: &StorageGate,
+    drafts: &Path,
+    expected: u64,
+    write: impl FnOnce(&Path, &Path) -> Result<Option<T>, CommandError>,
+    plan: impl FnOnce(&T) -> Result<(PathBuf, PathBuf), CommandError>,
+) -> Result<Option<(T, PathBuf, PathBuf)>, CommandError> {
+    let (written, targets) = commit_staged(
+        gate,
+        drafts,
+        expected,
+        2,
+        |staged| write(&staged[0], &staged[1]),
+        |written, _| match written {
+            Some(value) => {
+                let (main, preview) = plan(value)?;
+                Ok(vec![(0usize, main), (1usize, preview)])
+            }
+            None => Ok(Vec::new()),
+        },
+    )?;
+    match written {
+        Some(value) => {
+            let mut targets = targets.into_iter();
+            let main = targets.next().ok_or_else(error::internal)?;
+            let preview = targets.next().ok_or_else(error::internal)?;
+            Ok(Some((value, main, preview)))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Commits one staging file the recorder already wrote into. The caller passes
+/// the epoch captured at record start; the stop path is the commit point.
+pub(crate) fn commit_staged_existing(
+    gate: &StorageGate,
+    drafts: &Path,
+    expected: u64,
+    staged: &Path,
+    target: &Path,
+) -> Result<(), CommandError> {
+    let stage_ok = staged.parent() == Some(drafts)
+        && staged
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(STAGE_PREFIX) && name.ends_with(".part"));
+    if !stage_ok || !is_draft_target(drafts, target) {
+        let _ = std::fs::remove_file(staged);
+        return Err(error::internal());
+    }
+    let cleanup = || {
+        let _ = std::fs::remove_file(staged);
+        let _ = std::fs::remove_file(target);
+    };
+    let guard = match gate.read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            cleanup();
+            return Err(error::internal());
+        }
+    };
+    if guard.check_epoch(expected).is_err() {
+        cleanup();
+        return Err(error::internal());
+    }
+    if std::fs::rename(staged, target).is_err() {
+        cleanup();
+        return Err(error::internal());
+    }
+    drop(guard);
+    Ok(())
+}
+
+/// The recorder holds no fence while recording (up to 60 s), so the stop path
+/// re-checks the epoch captured at start before the clip may be kept.
+pub(crate) fn check_recording_epoch(
+    gate: &StorageGate,
+    expected: u64,
+) -> Result<(), CommandError> {
+    let guard = gate.read().map_err(|_| error::internal())?;
+    guard
+        .check_epoch(expected)
+        .map(|_| ())
+        .map_err(|_| error::internal())
+}
+
 /// Received copies currently being materialized by `adopt_downloaded`: the
 /// target is registered before the rename and released in `finally`, so the
 /// IPC `cache_clear` never deletes a file while it is being adopted (design
@@ -345,39 +793,27 @@ fn parse_u64(value: &str) -> Result<u64, CommandError> {
     value.parse().map_err(|_| error::internal())
 }
 
-/// Decodes `OK|path|preview|mime|w|h`, `CANCEL`, or `FORMAT`.
-pub(crate) fn parse_picked_image(raw: &str) -> Result<Option<PickedImage>, CommandError> {
-    let mut parts = fields(raw).into_iter();
-    match take(&mut parts)? {
-        "OK" => {
-            let path = take(&mut parts)?.to_owned();
-            let preview_path = take(&mut parts)?.to_owned();
-            let mime = take(&mut parts)?.to_owned();
-            let width = parse_u32(take(&mut parts)?)?;
-            let height = parse_u32(take(&mut parts)?)?;
-            Ok(Some(PickedImage {
-                path,
-                preview_path,
-                mime,
-                width,
-                height,
-            }))
-        }
+/// Decodes the picker/camera answer: `OK|reference`, `CANCEL`, or `ERROR`.
+/// The reference is a content URI (library) or an absolute file path (camera).
+pub(crate) fn parse_picked_ref(raw: &str) -> Result<Option<String>, CommandError> {
+    match raw {
         "CANCEL" => Ok(None),
-        "FORMAT" => Err(error::media_format_unsupported()),
-        _ => Err(error::internal()),
+        "ERROR" => Err(error::internal()),
+        _ => {
+            let mut parts = fields(raw).into_iter();
+            if take(&mut parts)? != "OK" {
+                return Err(error::internal());
+            }
+            Ok(Some(take(&mut parts)?.to_owned()))
+        }
     }
 }
 
-/// Decodes the multi-select envelope:
-/// `OK<SEP>failed<SEP>count<SEP>[path<SEP>preview<SEP>mime<SEP>w<SEP>h]*`.
-/// `CANCEL` is an empty, failure-free result.
-pub(crate) fn parse_picked_images(raw: &str) -> Result<PickedImages, CommandError> {
+/// Decodes the multi-select envelope `OK<SEP>count<SEP>[reference]*`.
+/// `CANCEL` is an empty selection.
+pub(crate) fn parse_picked_refs(raw: &str) -> Result<Vec<String>, CommandError> {
     if raw == "CANCEL" {
-        return Ok(PickedImages {
-            picks: Vec::new(),
-            failed: 0,
-        });
+        return Ok(Vec::new());
     }
     if raw == "INVALID" {
         return Err(error::invalid_input());
@@ -386,30 +822,34 @@ pub(crate) fn parse_picked_images(raw: &str) -> Result<PickedImages, CommandErro
     if all.first() != Some(&"OK") {
         return Err(error::internal());
     }
-    let failed = all
-        .get(1)
-        .map(|v| parse_u32(v))
-        .transpose()?
-        .ok_or_else(error::internal)?;
     let count = all
-        .get(2)
+        .get(1)
         .and_then(|value| value.parse::<usize>().ok())
         .ok_or_else(error::internal)?;
-    if all.len() != 3 + count * 5 {
+    if all.len() != 2 + count {
         return Err(error::internal());
     }
-    let mut picks = Vec::with_capacity(count);
-    for index in 0..count {
-        let at = 3 + index * 5;
-        picks.push(PickedImage {
-            path: all[at].to_owned(),
-            preview_path: all[at + 1].to_owned(),
-            mime: all[at + 2].to_owned(),
-            width: parse_u32(all[at + 3])?,
-            height: parse_u32(all[at + 4])?,
-        });
+    Ok(all[2..].iter().map(|value| (*value).to_owned()).collect())
+}
+
+/// Decodes one import result: `OK|mime|w|h`, `FORMAT`, or `ERROR`.
+pub(crate) fn parse_import(raw: &str) -> Result<ImportOutcome, CommandError> {
+    let mut parts = fields(raw).into_iter();
+    match take(&mut parts)? {
+        "OK" => {
+            let mime = take(&mut parts)?.to_owned();
+            let width = parse_u32(take(&mut parts)?)?;
+            let height = parse_u32(take(&mut parts)?)?;
+            Ok(ImportOutcome::Picked(ImportInfo {
+                mime,
+                width,
+                height,
+            }))
+        }
+        "FORMAT" => Ok(ImportOutcome::Format),
+        "ERROR" => Ok(ImportOutcome::Failed),
+        _ => Err(error::internal()),
     }
-    Ok(PickedImages { picks, failed })
 }
 
 /// Decodes `OK|path|durationMs|size`.
@@ -429,22 +869,15 @@ pub(crate) fn parse_recording(raw: &str) -> Result<Recording, CommandError> {
     })
 }
 
-/// Decodes `OK|path|w|h|size`.
-pub(crate) fn parse_image_file(raw: &str) -> Result<ImageFile, CommandError> {
+/// Decodes `OK|w|h|size` from the JPEG transcode; the caller picks the target.
+pub(crate) fn parse_converted(raw: &str) -> Result<(u32, u32, u64), CommandError> {
     let mut parts = fields(raw).into_iter();
     match take(&mut parts)? {
         "OK" => {
-            let path = take(&mut parts)?.to_owned();
             let width = parse_u32(take(&mut parts)?)?;
             let height = parse_u32(take(&mut parts)?)?;
             let size_bytes = parse_u64(take(&mut parts)?)?;
-            Ok(ImageFile {
-                path,
-                mime: "image/jpeg".to_owned(),
-                width,
-                height,
-                size_bytes,
-            })
+            Ok((width, height, size_bytes))
         }
         "FORMAT" => Err(error::media_format_unsupported()),
         "INVALID" => Err(error::invalid_input()),
@@ -465,28 +898,85 @@ pub(crate) fn parse_cleanup(raw: &str) -> Result<u32, CommandError> {
 mod tests {
     use super::*;
     use keel_contracts::error::ErrorCode;
+    use std::sync::Arc;
+
+    fn test_gate(root: &Path) -> Arc<StorageGate> {
+        Arc::new(StorageGate::new(root.to_path_buf()))
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "keel-android-media-{tag}-{}-{}",
+            std::process::id(),
+            unique_path(Path::new("/tmp"), "n", "x")
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn drafts_for(root: &Path) -> PathBuf {
+        let drafts = root.join("drafts");
+        std::fs::create_dir_all(&drafts).unwrap();
+        drafts
+    }
+
+    /// Names of the files present in `dir`; proves a staging file was removed
+    /// rather than left for the next draft reader. Directories are ignored.
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().is_file())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
 
     #[test]
-    fn picked_images_parse_and_keep_the_tuple_order() {
-        let raw = "OK\u{1f}/tmp/a.jpg\u{1f}/tmp/p.jpg\u{1f}image/jpeg\u{1f}1600\u{1f}1200";
-        let image = parse_picked_image(raw).unwrap().unwrap();
+    fn picker_refs_parse_without_touching_paths() {
         assert_eq!(
-            image.into_tuple(),
-            (
-                "/tmp/a.jpg".to_string(),
-                "/tmp/p.jpg".to_string(),
-                "image/jpeg".to_string(),
-                1600,
-                1200
-            )
+            parse_picked_ref("OK\u{1f}content://media/1").unwrap(),
+            Some("content://media/1".to_string())
         );
-        assert!(parse_picked_image("CANCEL").unwrap().is_none());
+        assert!(parse_picked_ref("CANCEL").unwrap().is_none());
         assert_eq!(
-            parse_picked_image("FORMAT").unwrap_err().code,
-            ErrorCode::MediaFormatUnsupported
+            parse_picked_ref("ERROR").unwrap_err().code,
+            ErrorCode::Internal
         );
         assert_eq!(
-            parse_picked_image("NOPE").unwrap_err().code,
+            parse_picked_refs("OK\u{1f}2\u{1f}content://a\u{1f}content://b").unwrap(),
+            vec!["content://a".to_string(), "content://b".to_string()]
+        );
+        assert!(parse_picked_refs("CANCEL").unwrap().is_empty());
+        assert_eq!(
+            parse_picked_refs("INVALID").unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert!(parse_picked_refs("OK\u{1f}2\u{1f}only-one").is_err());
+    }
+
+    #[test]
+    fn imports_decode_format_and_failures() {
+        assert_eq!(
+            parse_import("OK\u{1f}image/png\u{1f}30\u{1f}40").unwrap(),
+            ImportOutcome::Picked(ImportInfo {
+                mime: "image/png".to_string(),
+                width: 30,
+                height: 40
+            })
+        );
+        assert_eq!(parse_import("FORMAT").unwrap(), ImportOutcome::Format);
+        assert_eq!(parse_import("ERROR").unwrap(), ImportOutcome::Failed);
+        assert_eq!(
+            parse_import("NOPE").unwrap_err().code,
             ErrorCode::Internal
         );
     }
@@ -510,63 +1000,362 @@ mod tests {
     }
 
     #[test]
-    fn converted_images_are_jpeg() {
-        let image =
-            parse_image_file("OK\u{1f}/tmp/send.jpg\u{1f}1200\u{1f}900\u{1f}30000").unwrap();
-        assert_eq!(image.mime, "image/jpeg");
+    fn converted_images_report_their_pixel_size() {
+        let (width, height, size) =
+            parse_converted("OK\u{1f}1200\u{1f}900\u{1f}30000").unwrap();
+        assert_eq!((width, height, size), (1200, 900, 30_000));
         assert_eq!(
-            image.into_tuple(),
-            (
-                "/tmp/send.jpg".to_string(),
-                "image/jpeg".to_string(),
-                1200,
-                900,
-                30000
-            )
+            parse_converted("FORMAT").unwrap_err().code,
+            ErrorCode::MediaFormatUnsupported
         );
         assert_eq!(
-            parse_image_file("INVALID").unwrap_err().code,
+            parse_converted("INVALID").unwrap_err().code,
             ErrorCode::InvalidInput
         );
-    }
-
-    #[test]
-    fn multi_pick_decodes_order_and_failures() {
-        let raw = "OK\u{1f}2\u{1f}2\u{1f}/a.jpg\u{1f}/a-p.jpg\u{1f}image/jpeg\u{1f}10\u{1f}20\u{1f}/b.png\u{1f}/b-p.jpg\u{1f}image/png\u{1f}30\u{1f}40";
-        let result = parse_picked_images(raw).unwrap();
-        assert_eq!(result.failed, 2);
-        assert_eq!(result.picks.len(), 2);
-        assert_eq!(result.picks[0].path, "/a.jpg");
-        assert_eq!(result.picks[1].preview_path, "/b-p.jpg");
-        assert_eq!(result.picks[1].width, 30);
-        assert_eq!(
-            parse_picked_images("CANCEL").unwrap(),
-            PickedImages {
-                picks: Vec::new(),
-                failed: 0
-            }
-        );
-        assert_eq!(
-            parse_picked_images("INVALID").unwrap_err().code,
-            ErrorCode::InvalidInput
-        );
-        assert!(parse_picked_images("OK\u{1f}0\u{1f}2\u{1f}/only.jpg").is_err());
     }
 
     #[test]
     fn pick_images_rejects_non_library_sources() {
         // The guard sits before any picker, directory or JNI call: on a host
         // build a missing guard would fall through to the platform stub.
+        let root = temp_root("pick-source");
+        let gate = test_gate(&root);
         assert_eq!(
-            pick_images("camera").unwrap_err().code,
+            pick_images(&gate, &root.join("drafts"), "camera")
+                .unwrap_err()
+                .code,
             ErrorCode::InvalidInput
         );
+        assert!(
+            !root.join("drafts").exists(),
+            "rejected before any directory work"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn cleanup_counts_removed_files() {
         assert_eq!(parse_cleanup("OK\u{1f}3").unwrap(), 3);
         assert!(parse_cleanup("ERROR").is_err());
+    }
+
+    // ---- fence: draft writes vs erase (P1b-1b) ---------------------------
+
+    #[test]
+    fn pair_adopt_commits_both_files_under_an_unchanged_epoch() {
+        let root = temp_root("adopt-ok");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+
+        let adopted = adopt_staged_pair(
+            &gate,
+            &drafts,
+            expected,
+            |staged_main, staged_preview| {
+                std::fs::write(staged_main, b"jpeg").map_err(|_| error::internal())?;
+                std::fs::write(staged_preview, b"preview").map_err(|_| error::internal())?;
+                Ok(Some((1600u32, 1200u32)))
+            },
+            |(width, height)| {
+                assert_eq!((*width, *height), (1600, 1200));
+                Ok((
+                    unique_path(&drafts, "import", extension_for("image/jpeg")?),
+                    unique_path(&drafts, "preview", "jpg"),
+                ))
+            },
+        )
+        .expect("adopt")
+        .expect("picked");
+
+        let (size, main, preview) = adopted;
+        assert_eq!(size, (1600, 1200));
+        assert_eq!(std::fs::read(&main).unwrap(), b"jpeg");
+        assert_eq!(std::fs::read(&preview).unwrap(), b"preview");
+        assert_eq!(
+            file_names(&drafts),
+            vec![
+                main.file_name().unwrap().to_string_lossy().into_owned(),
+                preview.file_name().unwrap().to_string_lossy().into_owned(),
+            ],
+            "no staging file survives a committed adopt"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pair_adopt_abandons_both_files_when_the_epoch_moves_mid_write() {
+        let root = temp_root("adopt-race");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+
+        // The write itself runs the erase's bump, exactly like a lock landing
+        // between the task-start capture and the commit check.
+        let result = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |staged_main, staged_preview| {
+                std::fs::write(staged_main, b"jpeg").map_err(|_| error::internal())?;
+                std::fs::write(staged_preview, b"preview").map_err(|_| error::internal())?;
+                let lease = gate.maintenance_lease().expect("lease");
+                lease.bump_epoch();
+                drop(lease);
+                Ok(Some(()))
+            },
+            |_| {
+                Ok((
+                    unique_path(&drafts, "import", "jpg"),
+                    unique_path(&drafts, "preview", "jpg"),
+                ))
+            },
+        );
+
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(file_names(&drafts).is_empty(), "staging and targets go");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pair_adopt_fails_closed_when_the_erase_is_latched() {
+        let root = temp_root("adopt-latched");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+
+        let wrote = std::cell::Cell::new(false);
+        let result = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |_, _| {
+                wrote.set(true);
+                Ok(Some(()))
+            },
+            |_| {
+                Ok((
+                    unique_path(&drafts, "import", "jpg"),
+                    unique_path(&drafts, "preview", "jpg"),
+                ))
+            },
+        );
+
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(!wrote.get(), "no plaintext is written after the latch");
+        assert!(file_names(&drafts).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pair_adopt_removes_both_staged_files_when_the_write_fails() {
+        let root = temp_root("adopt-write-fail");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+
+        let result = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |staged_main, _staged_preview| {
+                std::fs::write(staged_main, b"partial").map_err(|_| error::internal())?;
+                Err(error::internal())
+            },
+            |_| {
+                Ok((
+                    unique_path(&drafts, "import", "jpg"),
+                    unique_path(&drafts, "preview", "jpg"),
+                ))
+            },
+        );
+
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(file_names(&drafts).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pair_adopt_removes_the_first_target_when_the_second_rename_fails() {
+        let root = temp_root("adopt-rename-fail");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+        // A directory at the preview target makes the second rename fail after
+        // the main target already moved: the batch must undo both.
+        let blocked = drafts.join("preview-blocked.jpg");
+        std::fs::create_dir_all(&blocked).unwrap();
+
+        let result = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |staged_main, staged_preview| {
+                std::fs::write(staged_main, b"jpeg").map_err(|_| error::internal())?;
+                std::fs::write(staged_preview, b"preview").map_err(|_| error::internal())?;
+                Ok(Some(()))
+            },
+            |_| Ok((unique_path(&drafts, "import", "jpg"), blocked.clone())),
+        );
+
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(
+            file_names(&drafts).is_empty(),
+            "the first target and every staging file are removed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelled_import_removes_staging_and_commits_nothing() {
+        let root = temp_root("adopt-cancel");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+        let planned = std::cell::Cell::new(false);
+
+        let adopted = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |_, _| Ok(None),
+            |_| {
+                planned.set(true);
+                Ok((
+                    unique_path(&drafts, "import", "jpg"),
+                    unique_path(&drafts, "preview", "jpg"),
+                ))
+            },
+        )
+        .expect("cancel");
+
+        assert!(adopted.is_none());
+        assert!(!planned.get(), "a cancel never plans targets");
+        assert!(file_names(&drafts).is_empty(), "staging is removed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recording_stop_rejects_an_epoch_that_moved_during_the_take() {
+        let root = temp_root("recording-epoch");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+        check_recording_epoch(&gate, expected).expect("current epoch");
+
+        let mut staged = create_stage_files(&drafts, 1).expect("stage");
+        let staged = staged.remove(0);
+        std::fs::write(&staged, b"aac").unwrap();
+        let target = drafts.join("voice-target.m4a");
+
+        let lease = gate.maintenance_lease().expect("lease");
+        lease.bump_epoch();
+        drop(lease);
+        assert_eq!(
+            check_recording_epoch(&gate, expected).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            commit_staged_existing(&gate, &drafts, expected, &staged, &target)
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(!staged.exists(), "the take is deleted");
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recording_stop_fails_closed_when_the_erase_is_latched() {
+        let root = temp_root("recording-latched");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+        let mut staged = create_stage_files(&drafts, 1).expect("stage");
+        let staged = staged.remove(0);
+        std::fs::write(&staged, b"aac").unwrap();
+        let target = drafts.join("voice-target.m4a");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+
+        assert_eq!(
+            check_recording_epoch(&gate, expected).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            commit_staged_existing(&gate, &drafts, expected, &staged, &target)
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(!staged.exists());
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Body of the first function whose signature contains `signature`, found
+    /// by brace matching. The gate below asserts per entry, so a helper call
+    /// that only exists elsewhere in the file cannot keep it green.
+    fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing {signature}"));
+        let open = start + source[start..].find('{').expect("body opens");
+        let mut depth = 0usize;
+        for (offset, ch) in source[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[start..open + offset + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced body for {signature}")
+    }
+
+    /// The Kotlin writers cannot run on the host, so this gate keeps the Rust
+    /// entries honest by source: dropping an adopt helper from one entry fails
+    /// the assertion naming that signature, and the counts keep new writers
+    /// from bypassing the shared commit.
+    #[test]
+    fn every_shell_draft_writer_goes_through_the_fenced_helpers() {
+        let source = include_str!("mod.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("tests section")];
+        for (signature, helper) in [
+            ("fn pick_image(", "adopt_staged_pair("),
+            ("fn pick_images(", "adopt_staged_pair("),
+            ("fn image_to_jpeg(", "adopt_staged("),
+            ("fn record_start(", "create_stage_files("),
+            ("fn record_stop(", "check_recording_epoch("),
+            ("fn record_stop(", "commit_staged_existing("),
+        ] {
+            let body = function_body(production, signature);
+            assert!(
+                body.contains(helper),
+                "{signature} no longer calls {helper}: the writer left the fence"
+            );
+        }
+        assert_eq!(
+            production.matches("adopt_staged_pair(").count(),
+            2,
+            "pick_image and pick_images adopt through the pair helper"
+        );
+        assert_eq!(
+            production.matches("commit_staged(").count(),
+            2,
+            "both adopt wrappers share one commit"
+        );
     }
 }
 
