@@ -42,7 +42,17 @@ pub fn run() {
                     storage::ensure_secure_dir(&dir)?;
                     Ok(dir)
                 });
-            let state = crate::core::CoreState::new(data_dir);
+            // One storage fence per data directory, created *before* the core
+            // state so the startup residual cleanup and every later service
+            // build share the same lock and epoch (design §5.7). A failed
+            // directory resolution keeps an empty path: no storage can be
+            // created anyway, so the handle is never exercised.
+            let gate_dir = match &data_dir {
+                Ok(dir) => dir.clone(),
+                Err(_) => std::path::PathBuf::new(),
+            };
+            let gate = std::sync::Arc::new(keel_session::StorageGate::new(gate_dir));
+            let state = crate::core::CoreState::new(data_dir, gate);
             // Attach first: an accepted account-delete erase during residual
             // cleanup also clears WebView storage when a window exists.
             state.attach_app(app.handle().clone());
@@ -264,9 +274,11 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     use tauri::{Manager, RunEvent, WindowEvent};
 
     if let RunEvent::Exit = &event {
-        if let Ok(dir) = app.state::<crate::core::CoreState>().media_data_dir() {
-            crate::media::cleanup_all_best_effort(&dir);
-        }
+        // Bounded fence wait (~1 s): a busy fence skips the sweep instead of
+        // stalling termination; the next startup sweep removes the leftovers
+        // (design §5.4). The shell media and the kernel view cache are cleared
+        // inside that one write segment.
+        app.state::<crate::core::CoreState>().exit_cleanup();
         return;
     }
 

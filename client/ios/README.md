@@ -150,6 +150,12 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
 - App 图标由 `design/logo/export/ios/AppIcon-1024.png` 经 `npm run tauri -- icon ../../design/logo/export/ios/AppIcon-1024.png -o src-tauri/icons` 生成，来源记录在 `src-tauri/icons/icon-manifest.json`。
 - 改图标后，`tauri ios init` 不会覆盖已存在的图标集；需要把 `src-tauri/icons/ios/*.png` 同步到 `src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/`，否则 App 仍显示旧图标。
 
+## 本地存储与账号擦除（P1b-1）
+
+- 壳在 `lib.rs` 启动时、`CoreState::new` 之前按数据目录创建唯一存储栅栏（`keel_session::StorageGate`），并注入每一次服务构建（`MessagingService::open_ready`）。擦除、锁屏、登出、缓存清理、启动维护、fail-closed 清理与退出清理都先取写租约再删除；锁序固定 `erase_ops → 维护租约 → cleanup_ops → 消息库`，删除段内只用 `*_locked` 内核入口。
+- **擦除失败即进程内 fail-closed**：闩锁保持置位，本进程不再接受擦除重试、服务构建或写入；重试只发生在重启后的启动残留补偿（`cleanup_residual_account_data`）。`account_delete_begin` 在闩锁置位时按失败返回，不得绕闩锁取租约。
+- 本批只覆盖壳侧：内核媒体写链仍在 legacy 无 gate 路径，待 P1b-2 接入（G1 未关闭）。
+
 ## 已知坑
 
 - iOS 输入框聚焦时，WKWebView 会因输入字体小于 16px 自动放大页面，且放大状态会带到后续页面。当前壳在 `index.html` 的 viewport 里禁用缩放（`maximum-scale=1, user-scalable=no`），不改共享 UI 外观；代价是禁用双指缩放，阶段 3 评估改为 16px 输入字号或其他方案。

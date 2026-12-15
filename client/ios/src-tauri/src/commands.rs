@@ -645,13 +645,12 @@ pub async fn media_record_cancel() -> Result<(), CommandError> {
         .map_err(|_| crate::error::internal())?
 }
 
-/// Removes unfinished drafts and returns how many files were deleted.
+/// Removes unfinished drafts and returns how many files were deleted. The
+/// lease is taken at the CoreState command entry (before `cleanup_ops`), so
+/// the delete cannot interleave with a two-phase adopt (design §5.4).
 #[tauri::command]
 pub async fn media_cleanup_temp(state: State<'_, CoreState>) -> Result<u32, CommandError> {
-    let data_dir = state.media_data_dir()?;
-    tauri::async_runtime::spawn_blocking(move || crate::media::cleanup_temp(&data_dir))
-        .await
-        .map_err(|_| crate::error::internal())?
+    state.media_cleanup_temp().await
 }
 
 /// Encrypts and uploads one object (main or preview). The plaintext rides as

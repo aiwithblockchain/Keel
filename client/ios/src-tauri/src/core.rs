@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
 
 use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::cache::{
@@ -55,12 +56,12 @@ use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
 use keel_session::messaging::session::AccountDeleteAccepted;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
-use keel_session::messaging::MessagingService;
+use keel_session::messaging::{MessagingService, ReadyOrigin};
 use keel_session::{
-    cache_media_objects_bytes, cache_view_clear, cache_view_stats, AccountDeleteMarker,
-    AppAccountTokenResponse, AppStoreVerifyRequest, BiometricTicket, CacheViewClear, CleanupResult,
-    FileStore, MembershipStatus, SessionEnv, SettingsStore, TermsStore, VaultSession,
-    MEDIA_OBJECTS_DIR,
+    cache_media_objects_bytes, cache_view_clear_locked, cache_view_stats,
+    AccountDeleteMarker, AppAccountTokenResponse, AppStoreVerifyRequest, BiometricTicket,
+    CacheViewClear, CleanupResult, FileStore, Lease, MembershipStatus, SessionEnv, SettingsStore,
+    StorageGate, TermsStore, VaultSession, MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -82,6 +83,22 @@ const SETTINGS_FILE: &str = "settings.json";
 const TERMS_FILE: &str = "terms.json";
 /// Account-delete breakpoint next to the keystore (see [`AccountDeleteMarker`]).
 const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
+
+/// Bounded wait for the storage fence on command paths. The longest holder is
+/// a single in-flight write (one fsync), so a second is generous; on timeout
+/// the caller skips its destructive work instead of stalling the UI thread
+/// (design §5.4/§5.7).
+const MAINTENANCE_LEASE_TIMEOUT: Duration = Duration::from_millis(1_000);
+
+/// `RunEvent::Exit` must not block on the fence: a timeout skips the cleanup
+/// and the next startup sweep removes the leftovers (design §5.4). Only the
+/// iOS exit path uses it (`RunEvent::Exit` → `handle_run_event`, lib.rs:281).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+const EXIT_CLEANUP_LEASE_TIMEOUT: Duration = Duration::from_millis(1_000);
+
+/// Fail-closed cleanup (locked vault after a media command) is best effort too;
+/// the kernel hook and the next lock already cleared the kernel temp.
+const FAIL_CLOSED_LEASE_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 /// Tri-state read of the account-delete breakpoint. `Suspicious` covers every
 /// marker that exists but cannot be trusted (non-regular file, directory,
@@ -277,6 +294,7 @@ fn dedupe_scopes(scopes: Vec<CacheCategory>) -> Vec<CacheCategory> {
 /// failing class reports `ok = false` and keeps its bytes out of the total,
 /// while the other classes still run.
 fn cache_clear_response(
+    lease: &Lease,
     db_path: &Path,
     data_dir: &Path,
     orphans: &mut DraftOrphans,
@@ -286,7 +304,9 @@ fn cache_clear_response(
     let wants_view = scopes.contains(&CacheCategory::ViewCache);
     let wants_orphans = scopes.contains(&CacheCategory::OrphanTemp);
     let (kernel_ok, kernel) = if wants_view {
-        match cache_view_clear(db_path) {
+        // The caller already holds the fence write side; the `*_locked`
+        // variant takes the token instead of re-acquiring it (design §5.4).
+        match cache_view_clear_locked(lease, db_path) {
             Ok(cleared) => (true, cleared),
             Err(_) => (false, CacheViewClear::default()),
         }
@@ -571,6 +591,10 @@ struct CoreInner {
     /// Resolved once at setup. A failure here makes every command fail closed
     /// with `INTERNAL` instead of panicking.
     data_dir: Result<PathBuf, PlatformError>,
+    /// Storage fence created by the shell before [`CoreState::new`] and shared
+    /// with every messaging generation (design §5.7). Destructive shell
+    /// segments take its write side; the handle outlives the service slot.
+    gate: Arc<StorageGate>,
     /// Command semantics shared with the other shells; built lazily because
     /// construction needs the data directory.
     session: OnceLock<Arc<VaultSession>>,
@@ -651,7 +675,10 @@ fn finish_session_logout(
 }
 
 impl CoreState {
-    pub fn new(data_dir: Result<PathBuf, PlatformError>) -> Self {
+    /// `gate` must be the process-wide fence for `data_dir`, created by the
+    /// caller *before* this (design §5.7): the startup residual cleanup and
+    /// every later lazy build share the same lock and epoch.
+    pub fn new(data_dir: Result<PathBuf, PlatformError>, gate: Arc<StorageGate>) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new());
         let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
             app: OnceLock::new(),
@@ -668,6 +695,7 @@ impl CoreState {
                 debug_offset_ms: AtomicI64::new(0),
                 events,
                 data_dir,
+                gate,
                 session: OnceLock::new(),
                 messaging: Mutex::new(None),
                 settings_store: Mutex::new(None),
@@ -718,16 +746,27 @@ impl CoreState {
     }
 
     /// Pre-check for commands that open a system sheet or start the recorder:
-    /// a locked vault must not allow either before the command runs.
+    /// a locked vault must not allow either before the command runs. The
+    /// cleanup is a fail-closed destructive segment, so it takes the fence
+    /// write side (bounded); a busy fence skips the sweep rather than stalling
+    /// the command (design §5.4).
     pub fn ensure_unlocked(&self) -> Result<(), CommandError> {
         if self.vault_unlocked() {
             Ok(())
         } else {
-            if let Ok(dir) = self.media_data_dir() {
-                crate::media::cleanup_all_best_effort(&dir);
-            }
+            self.inner.cleanup_shell_media_fail_closed();
             Err(CommandError::new(ErrorCode::VaultLocked))
         }
+    }
+
+    /// `RunEvent::Exit` cleanup: bounded fence wait, then shell media plus the
+    /// kernel view cache. A timeout skips the work; the next startup sweep
+    /// removes whatever an interrupted session left behind (design §5.4).
+    /// Only the iOS exit path uses it (`RunEvent::Exit` → `handle_run_event`,
+    /// lib.rs:281).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn exit_cleanup(&self) {
+        self.inner.exit_cleanup();
     }
 
     /// A plaintext upload source must be a draft the shell itself staged in
@@ -770,9 +809,13 @@ impl CoreState {
         request: MediaDownloadRequest,
     ) -> Result<MediaDownloadResponse, CommandError> {
         let result = async {
+            // Capture the storage epoch before the kernel decrypts: the adopt
+            // below re-checks it, so a lock or erase that won the race leaves
+            // no plaintext in `received/` (design §5.3④).
+            let expected = self.inner.capture_storage_epoch()?;
             let service = self.inner.messaging()?;
             let mut response = service.media_download(request).await?;
-            self.adopt_downloaded(&mut response)?;
+            self.adopt_downloaded(&mut response, expected)?;
             Ok(response)
         }
         .await;
@@ -780,27 +823,57 @@ impl CoreState {
     }
 
     /// Moves a decrypted download out of the kernel's handle map into the
-    /// shell subtree. `media_ack` rejects without a local ciphertext and
-    /// otherwise drops only the kernel's decrypted view, so the ciphertext
-    /// stays and a later view re-materializes locally (the server copy is
-    /// gone after the ack). Those files fall to the shell's lock/exit cleanup
-    /// like every other draft.
-    fn adopt_downloaded(&self, response: &mut MediaDownloadResponse) -> Result<(), CommandError> {
+    /// shell subtree, two-phase (design §5.3④): the plaintext is first copied
+    /// to a staging name inside `received/`, then adopted by a rename under the
+    /// fence read side after the epoch captured before the download still
+    /// matches. A moved epoch discards the staged copy and fails closed.
+    /// `media_ack` rejects without a local ciphertext and otherwise drops only
+    /// the kernel's decrypted view, so the ciphertext stays and a later view
+    /// re-materializes locally (the server copy is gone after the ack). Those
+    /// files fall to the shell's lock/exit cleanup like every other draft.
+    fn adopt_downloaded(
+        &self,
+        response: &mut MediaDownloadResponse,
+        expected_epoch: u64,
+    ) -> Result<(), CommandError> {
         let MediaPayload::Handle { handle } = &response.payload else {
             return Ok(());
         };
         let source = PathBuf::from(handle);
         let dir = crate::media::received_dir(&self.media_data_dir()?);
         std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
-        let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
+        let name = received_file_name(&response.media_id, &response.meta.mime);
+        let target = dir.join(&name);
+        // Staging keeps the final name invisible until the epoch check passed.
+        // It is a top-level file, so every received cleanup (clear, lock,
+        // erase) removes it like any other regenerable copy.
+        let staged = dir.join(format!(".stage-{name}"));
+        if std::fs::copy(&source, &staged).is_err() {
+            return Err(error::internal());
+        }
+        let guard = match self.inner.gate.read() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let _ = std::fs::remove_file(&staged);
+                return Err(error::internal());
+            }
+        };
+        if guard.check_epoch(expected_epoch).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            log_warn("media adopt discarded: storage epoch moved during download");
+            return Err(error::internal());
+        }
         // A cache clear racing this command must not remove the file while it
         // is being materialized; the viewer re-downloads if it goes later.
         crate::media::cache::mark_received_active(&target);
         let result = (|| {
             // Overwrite the previous view of this object (rename replaces it).
-            if std::fs::rename(&source, &target).is_err() {
+            if std::fs::rename(&staged, &target).is_err() {
+                // The staging copy is gone (a cleanup swept it mid-flight):
+                // materialize straight from the kernel handle under the same
+                // guard instead of failing the view.
                 std::fs::copy(&source, &target).map_err(|_| error::internal())?;
-                let _ = std::fs::remove_file(&source);
+                let _ = std::fs::remove_file(&staged);
             }
             // A received copy that cannot be protected must not reach the
             // WebView: delete it and fail closed rather than serving an
@@ -812,7 +885,10 @@ impl CoreState {
             Ok(())
         })();
         crate::media::cache::mark_received_idle(&target);
+        drop(guard);
         result?;
+        // The kernel handle was consumed by the copy; drop the temp original.
+        let _ = std::fs::remove_file(&source);
         response.payload = MediaPayload::Handle {
             handle: target.to_string_lossy().into_owned(),
         };
@@ -833,6 +909,16 @@ impl CoreState {
     ) -> Result<MediaCancelResponse, CommandError> {
         let service = self.inner.messaging()?;
         service.media_cancel(request)
+    }
+
+    /// Discards unfinished drafts. The command entry takes the storage lease
+    /// before `cleanup_ops` (design §5.4); the fence work runs off the async
+    /// runtime like every other blocking command.
+    pub async fn media_cleanup_temp(&self) -> Result<u32, CommandError> {
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || inner.media_cleanup_temp())
+            .await
+            .map_err(|_| error::internal())?
     }
 
     /// Takes the biometric-key lifecycle gate without blocking an async worker.
@@ -965,6 +1051,20 @@ impl CoreState {
     }
 
     pub async fn session_status(&self) -> Result<SessionStatus, CommandError> {
+        // Locked with no cached service: report the locked shape without
+        // opening the database. `open_ready` refuses a build behind a locked
+        // vault, so this short-circuit is what keeps a lock-screen read from
+        // creating storage (design §5.2).
+        if !self.inner.is_unlocked() && lock(&self.inner.messaging).is_none() {
+            return Ok(SessionStatus {
+                address: None,
+                logged_in: false,
+                access_expires_at: None,
+                refresh_expires_at: None,
+                connection_error: None,
+                connection: None,
+            });
+        }
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.session_status())
             .await
@@ -1033,9 +1133,13 @@ impl CoreState {
             // Signing out ends the session but keeps the device's data: only
             // the regenerable received view cache goes, completed drafts stay.
             // A recording still in progress is cancelled and its partial file
-            // discarded.
-            if let Ok(dir) = self.media_data_dir() {
-                crate::media::cleanup_received_best_effort(&dir);
+            // discarded. The delete holds the fence write side (design §5.4,
+            // logout row) so it cannot interleave with an erase or a build.
+            if let Some(_lease) = self.inner.blocking_maintenance_lease("logout cleanup") {
+                let _cleanup = lock(&self.inner.cleanup_ops);
+                if let Ok(dir) = self.media_data_dir() {
+                    crate::media::cleanup_received_best_effort(&dir);
+                }
             }
         }
         result
@@ -1308,28 +1412,28 @@ impl CoreState {
 
     /// The password is wrapped in `Zeroizing` before crossing into the blocking
     /// worker, so the owned copy is cleared as soon as the command returns.
+    ///
+    /// Unlock timing (design §5.5): the build, the gate open and the WS start
+    /// all run in the same blocking task as the unlock, before the response
+    /// returns. A failed build or enable is logged only — the vault is
+    /// unlocked either way, and Home's `network_enable` retries later.
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        let result = tauri::async_runtime::spawn_blocking(move || inner.unlock(&password))
-            .await
-            .map_err(|_| error::internal())?;
-        match &result {
-            // Unlocking lands on Home, which enables networking on its first
-            // paint; a Home that is already mounted never runs that path
-            // again, so reopen the gate and start messaging from here.
-            Ok(status) if matches!(status.state, VaultState::Unlocked) => {
-                let inner = self.inner.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    inner.resume_messaging_after_unlock();
-                })
-                .await;
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = inner.unlock(&password);
+            match &result {
+                Ok(status) if matches!(status.state, VaultState::Unlocked) => {
+                    inner.resume_after_unlock();
+                }
+                // A failed attempt, a duress wipe or an already-locked vault
+                // must leave no supervisor running.
+                _ => inner.stop_messaging_ws(),
             }
-            // A failed attempt, a duress wipe or an already-locked vault must
-            // leave no supervisor running.
-            _ => self.inner.stop_messaging_ws(),
-        }
-        result
+            result
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     pub async fn enable_biometric(
@@ -1440,26 +1544,24 @@ impl CoreState {
         };
 
         let unlock_inner = inner.clone();
-        let result =
-            tauri::async_runtime::spawn_blocking(move || unlock_inner.unlock_biometric(mwk))
-                .await
-                .map_err(|_| error::internal())?;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            // Same blocking task as the unlock: build, open the gate, start
+            // the supervisor, then return (design §5.5).
+            let result = unlock_inner.unlock_biometric(mwk);
+            match &result {
+                Ok(status) if matches!(status.state, VaultState::Unlocked) => {
+                    unlock_inner.resume_after_unlock();
+                }
+                _ => unlock_inner.stop_messaging_ws(),
+            }
+            result
+        })
+        .await
+        .map_err(|_| error::internal())?;
         if let Err(error) = &result {
             if error.code == ErrorCode::BiometricKeyInvalidated {
                 inner.emit_bio_invalidated();
             }
-        }
-        match &result {
-            // Same as the password path: unlocking reopens the gate and
-            // resumes messaging without waiting for a fresh Home mount.
-            Ok(status) if matches!(status.state, VaultState::Unlocked) => {
-                let inner = inner.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    inner.resume_messaging_after_unlock();
-                })
-                .await;
-            }
-            _ => inner.stop_messaging_ws(),
         }
         result
     }
@@ -1810,6 +1912,11 @@ impl CoreInner {
             crate::screen_guard::refresh();
         }
         self.note_write_outcome(&result);
+        if result.is_ok() {
+            // First-run onboarding: build only — no network gate, no WS; both
+            // wait for Home's `network_enable` (design §5.2).
+            self.prepare_after_onboarding("commit");
+        }
         result
     }
 
@@ -1823,7 +1930,23 @@ impl CoreInner {
             crate::screen_guard::refresh();
         }
         self.note_write_outcome(&result);
+        if result.is_ok() {
+            self.prepare_after_onboarding("import");
+        }
         result
+    }
+
+    /// Builds the ready service after a first-run commit/import, still in the
+    /// blocking task of the command. Failure is logged only: the command
+    /// itself succeeded, and the next lazy build retries through the same
+    /// `open_ready` entrance (design §5.2).
+    fn prepare_after_onboarding(&self, step: &str) {
+        if let Err(error) = self.messaging() {
+            log_warn(&format!(
+                "messaging not ready after {step} ({:?}); it rebuilds on first use",
+                error.code
+            ));
+        }
     }
 
     /// A vault-write failure can leave the session locked. Keep the error for
@@ -1946,12 +2069,103 @@ impl CoreInner {
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
+        // Announce first, then run the destructive segment. The kernel hook
+        // released its lease before this is called, so the shell cleanup is
+        // its own write segment after `emit_app_locked` (design §5.5); it
+        // waits for the longest in-flight write, never for the vault.
+        self.events.emit_app_locked(AppLockedPayload { reason });
         // Locking ends every shell-side media use: drafts and display copies
         // are unreadable under `NSFileProtectionComplete` anyway.
-        if let Ok(dir) = &self.data_dir {
-            crate::media::cleanup_all_best_effort(dir);
+        if let Some(_lease) = self.blocking_maintenance_lease("lock cleanup") {
+            let _cleanup = lock(&self.cleanup_ops);
+            if let Ok(dir) = &self.data_dir {
+                crate::media::cleanup_all_best_effort(dir);
+            }
         }
-        self.events.emit_app_locked(AppLockedPayload { reason });
+    }
+
+    /// Fence write side with a bounded wait. `None` means the fence stayed
+    /// busy (or refuses: erase latched / nested acquisition) and the caller
+    /// must skip its destructive work; it never falls back to an unfenced
+    /// delete (design §5.4/§5.7).
+    fn try_maintenance_lease(&self, timeout: Duration, what: &str) -> Option<Lease> {
+        match self.gate.maintenance_lease_timeout(timeout) {
+            Ok(Some(lease)) => Some(lease),
+            Ok(None) => {
+                log_warn(&format!("{what} skipped: storage fence busy"));
+                None
+            }
+            Err(error) => {
+                log_warn(&format!("{what} skipped: storage fence refused ({error})"));
+                None
+            }
+        }
+    }
+
+    /// Unbounded fence write side for segments that must complete with the
+    /// transition they belong to (lock cleanup, logout, residual cleanup,
+    /// erase). The wait is bounded by the single in-flight write.
+    fn blocking_maintenance_lease(&self, what: &str) -> Option<Lease> {
+        match self.gate.maintenance_lease() {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                log_warn(&format!("{what} skipped: storage fence refused ({error})"));
+                None
+            }
+        }
+    }
+
+    /// Fail-closed cleanup after a media command landed on a locked vault:
+    /// drafts and received copies only, inside the fence. A busy fence skips
+    /// the sweep; the lock hook already cleared the kernel temp.
+    fn cleanup_shell_media_fail_closed(&self) {
+        let Some(_lease) =
+            self.try_maintenance_lease(FAIL_CLOSED_LEASE_TIMEOUT, "fail-closed cleanup")
+        else {
+            return;
+        };
+        let _cleanup = lock(&self.cleanup_ops);
+        if let Ok(dir) = self.media_data_dir() {
+            crate::media::cleanup_all_best_effort(&dir);
+        }
+    }
+
+    /// Epoch captured under the fence read side before a shell-side
+    /// materialization; the adopt re-checks it inside its own read guard.
+    fn capture_storage_epoch(&self) -> Result<u64, CommandError> {
+        let guard = self.gate.read().map_err(|_| error::internal())?;
+        Ok(guard.epoch())
+    }
+
+    /// Media data directory as a `Result` (the setup failure stays one).
+    fn media_data_dir(&self) -> Result<PathBuf, CommandError> {
+        self.data_dir
+            .as_ref()
+            .map(PathBuf::clone)
+            .map_err(|_| error::internal())
+    }
+
+    /// `RunEvent::Exit` cleanup: bounded fence wait, then shell media and the
+    /// kernel view cache. A timeout skips the work; the next startup sweep
+    /// removes whatever an interrupted session left behind (design §5.4).
+    /// Only the iOS exit path uses it (`RunEvent::Exit` → `handle_run_event`,
+    /// lib.rs:281).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    fn exit_cleanup(&self) {
+        let Some(lease) =
+            self.try_maintenance_lease(EXIT_CLEANUP_LEASE_TIMEOUT, "exit cleanup")
+        else {
+            return;
+        };
+        let _cleanup = lock(&self.cleanup_ops);
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return;
+        };
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        if cache_view_clear_locked(&lease, &db).is_err() {
+            log_warn("exit cleanup: kernel view cache could not be cleared");
+        }
+        crate::media::cleanup_all_best_effort(dir);
     }
 
     fn emit_soft_locked(&self) {
@@ -1993,6 +2207,8 @@ impl CoreInner {
     /// Gate-free service access used only by the account-delete command. That
     /// command is itself the remediation for an incomplete or suspicious
     /// erase, so the normal fail-closed gate must not trap the user inside it.
+    /// The build still goes through [`MessagingService::open_ready`]: no path
+    /// constructs a service without the fence (design §5.2, david blocker).
     fn messaging_for_remediation(&self) -> Result<Arc<MessagingService>, CommandError> {
         let unlocked = self.is_unlocked();
         let mut slot = lock(&self.messaging);
@@ -2016,13 +2232,17 @@ impl CoreInner {
                 return Err(error::internal());
             }
         };
-        let service = match MessagingService::with_stores(
+        // The lazy origin only labels the caller's next step; `open_ready`
+        // itself never opens the gate or starts the supervisor.
+        let service = match MessagingService::open_ready(
             session,
             db_path,
             base_url,
             http,
             crate::keychain::refresh_token_store(),
             Arc::new(SystemClock::new()),
+            Arc::clone(&self.gate),
+            ReadyOrigin::CommitOrImport,
         ) {
             Ok(service) => Arc::new(service.with_event_sink(sink)),
             Err(error) => {
@@ -2107,23 +2327,32 @@ impl CoreInner {
         }
     }
 
-    /// After an unlock the gate is closed (every lock closes it) and Home's
-    /// `network_enable` would open it — but a Home that is already mounted
-    /// never runs that path again. Enable here and start the supervisor; the
-    /// kernel refuses the enable while locked, so this cannot open networking
-    /// early. A failed enable keeps the supervisor down (fail closed); an
-    /// `Ok { enabled: false }` answer is not a failure and resumes as usual.
-    fn resume_messaging_after_unlock(self: &Arc<Self>) {
+    /// Unlock tail, run in the same blocking task as the unlock itself
+    /// (design §5.5): build the ready service first, then open the network gate
+    /// and start the supervisor on that service. A failed build — or a failed
+    /// enable — is logged only; the vault stays unlocked and Home's
+    /// `network_enable` retries later.
+    fn resume_after_unlock(self: &Arc<Self>) {
         if !self.is_unlocked() {
             return;
         }
+        let service = match self.messaging() {
+            Ok(service) => service,
+            Err(error) => {
+                log_warn(&format!(
+                    "messaging not ready after unlock ({:?}); gate stays closed",
+                    error.code
+                ));
+                return;
+            }
+        };
         if let Ok(session) = self.session() {
             if session.network_enable().is_err() {
                 log_warn("network gate enable failed after unlock; supervisor stays down");
                 return;
             }
         }
-        self.resume_messaging();
+        self.start_messaging_ws(service);
     }
 
     fn messaging_db_path(&self) -> Result<PathBuf, CommandError> {
@@ -2183,11 +2412,34 @@ impl CoreInner {
     }
 
     fn cache_clear(&self, request: CacheClearRequest) -> Result<CacheClearResponse, CommandError> {
+        // Fixed order: maintenance lease → cleanup_ops (design §5.4). A busy
+        // fence skips the pass instead of stalling the command; the kernel
+        // view cache and received copies are regenerable either way.
+        let Some(lease) =
+            self.try_maintenance_lease(MAINTENANCE_LEASE_TIMEOUT, "cache clear")
+        else {
+            return Err(error::internal());
+        };
         let db = self.messaging_db_path()?;
         let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
-        let _guard = lock(&self.cleanup_ops);
+        let _cleanup = lock(&self.cleanup_ops);
         let mut orphans = lock(&self.startup_orphans);
-        cache_clear_response(&db, dir, &mut orphans, request.scopes)
+        cache_clear_response(&lease, &db, dir, &mut orphans, request.scopes)
+    }
+
+    /// `media_cleanup_temp`: discards unfinished drafts. The lease is taken at
+    /// the command entry (before `cleanup_ops`) so the delete cannot interleave
+    /// with a two-phase adopt (design §5.4, drafts row). A busy fence removes
+    /// nothing this time; the next lock clears drafts as usual.
+    fn media_cleanup_temp(&self) -> Result<u32, CommandError> {
+        let Some(_lease) =
+            self.try_maintenance_lease(MAINTENANCE_LEASE_TIMEOUT, "draft cleanup")
+        else {
+            return Ok(0);
+        };
+        let _cleanup = lock(&self.cleanup_ops);
+        let dir = self.media_data_dir()?;
+        crate::media::cleanup_temp(&dir)
     }
 
     fn account_delete_marker_path(&self) -> Result<PathBuf, CommandError> {
@@ -2417,6 +2669,10 @@ impl CoreInner {
             // an open connection could recreate -wal/-shm during removal.
             service.db().close();
         }
+        // Vault work runs before the fence: `erase_vault_credentials` fires
+        // the kernel lock hook, which takes its own lease, bumps the epoch and
+        // clears the kernel temp (design §5.5). Latching first would make that
+        // lease fail and leave the epoch un-bumped.
         let kernel = session.erase_vault_credentials();
         if kernel.is_err() {
             log_warn("account erase: keystore wipe failed; unlock stays closed");
@@ -2430,63 +2686,85 @@ impl CoreInner {
         self.previewing.store(false, Ordering::SeqCst);
         self.app_locked_reported.store(false, Ordering::SeqCst);
 
-        let mut complete = kernel.is_ok();
-        let Ok(dir) = self.data_dir.as_ref() else {
+        // Deletion segment: take the lease, then latch while holding it. The
+        // latch refuses every new read/lease, so it must come after the hook
+        // (above) and after this lease; it is cleared only once every delete
+        // below succeeded.
+        let Some(lease) = self.blocking_maintenance_lease("account erase") else {
             return Err(error::internal());
         };
-        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
-        if dir.join(SECURE_DIR).exists() && cache_view_clear(&db).is_err() {
-            log_warn("account erase: kernel view cache could not be cleared");
-            complete = false;
-        }
-        if crate::media::cleanup_all(dir).is_err() {
-            log_warn("account erase: shell media could not be cleared");
-            complete = false;
-        }
-        if !remove_media_objects_dir(dir) {
-            log_warn("account erase: media ciphertext store could not be cleared");
-            complete = false;
-        }
-        for path in [
-            db.clone(),
-            with_suffix(&db, "-wal"),
-            with_suffix(&db, "-shm"),
-            with_suffix(&db, "-journal"),
-            dir.join(SECURE_DIR).join(SETTINGS_FILE),
-        ] {
-            if !remove_file_best_effort(&path) {
+        lease.set_erase_latched();
+        let mut complete = kernel.is_ok();
+        {
+            let _cleanup = lock(&self.cleanup_ops);
+            let Ok(dir) = self.data_dir.as_ref() else {
+                return Err(error::internal());
+            };
+            let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+            if dir.join(SECURE_DIR).exists() && cache_view_clear_locked(&lease, &db).is_err() {
+                log_warn("account erase: kernel view cache could not be cleared");
                 complete = false;
             }
+            if crate::media::cleanup_all(dir).is_err() {
+                log_warn("account erase: shell media could not be cleared");
+                complete = false;
+            }
+            if !remove_media_objects_dir(dir) {
+                log_warn("account erase: media ciphertext store could not be cleared");
+                complete = false;
+            }
+            for path in [
+                db.clone(),
+                with_suffix(&db, "-wal"),
+                with_suffix(&db, "-shm"),
+                with_suffix(&db, "-journal"),
+                dir.join(SECURE_DIR).join(SETTINGS_FILE),
+            ] {
+                if !remove_file_best_effort(&path) {
+                    complete = false;
+                }
+            }
+            let (removed_temps, temps_ok) = remove_temp_files(&dir.join(SECURE_DIR), ".settings-");
+            if !temps_ok {
+                log_warn("account erase: a stale settings temp file could not be removed");
+                complete = false;
+            } else if removed_temps > 0 {
+                log_warn("account erase: stale settings temp files removed");
+            }
+            let (removed_marker_temps, marker_temps_ok) =
+                remove_temp_files(&dir.join(SECURE_DIR), ".account-delete-");
+            if !marker_temps_ok {
+                log_warn("account erase: a stale account-delete temp file could not be removed");
+                complete = false;
+            } else if removed_marker_temps > 0 {
+                log_warn("account erase: stale account-delete temp files removed");
+            }
+            // The session already tried; these are explicit idempotent retries
+            // so the erase also covers a session that was never built in this
+            // process.
+            if crate::keychain::refresh_token_store().clear().is_err() {
+                log_warn("account erase: refresh token Keychain item could not be cleared");
+                complete = false;
+            }
+            // Host builds have no biometric Keychain port (a NotConfigured
+            // stub), so only a device failure counts here.
+            #[cfg(target_os = "ios")]
+            if self.platform.delete_biometric_key().is_err() {
+                log_warn("account erase: biometric Keychain item could not be cleared");
+                complete = false;
+            }
+            self.clear_webview_data();
         }
-        let (removed_temps, temps_ok) = remove_temp_files(&dir.join(SECURE_DIR), ".settings-");
-        if !temps_ok {
-            log_warn("account erase: a stale settings temp file could not be removed");
-            complete = false;
-        } else if removed_temps > 0 {
-            log_warn("account erase: stale settings temp files removed");
+        // A complete erase lifts the latch. A failed one keeps it set: the
+        // process stays fail-closed (no erase retry, service build or write is
+        // accepted), and the deletion segment is retried in full by the
+        // startup residual pass of the next process (design §5.6).
+        // `account_delete_begin` reports failure while the latch is set
+        // instead of bypassing it with its own lease.
+        if complete {
+            lease.clear_erase_latched();
         }
-        let (removed_marker_temps, marker_temps_ok) =
-            remove_temp_files(&dir.join(SECURE_DIR), ".account-delete-");
-        if !marker_temps_ok {
-            log_warn("account erase: a stale account-delete temp file could not be removed");
-            complete = false;
-        } else if removed_marker_temps > 0 {
-            log_warn("account erase: stale account-delete temp files removed");
-        }
-        // The session already tried; these are explicit idempotent retries so
-        // the erase also covers a session that was never built in this process.
-        if crate::keychain::refresh_token_store().clear().is_err() {
-            log_warn("account erase: refresh token Keychain item could not be cleared");
-            complete = false;
-        }
-        // Host builds have no biometric Keychain port (a NotConfigured stub),
-        // so only a device failure counts here.
-        #[cfg(target_os = "ios")]
-        if self.platform.delete_biometric_key().is_err() {
-            log_warn("account erase: biometric Keychain item could not be cleared");
-            complete = false;
-        }
-        self.clear_webview_data();
+        drop(lease);
         // A failure anywhere above keeps this process fail-closed: a new
         // vault must not be minted on top of the residue.
         self.erase_failed.store(!complete, Ordering::SeqCst);
@@ -2597,8 +2875,18 @@ impl CoreInner {
             }
         }
         let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+        // Startup residual cleanup is a destructive segment: fence write side
+        // then `cleanup_ops`, never the reverse (design §5.4). The handle was
+        // created before `CoreState::new`, so this shares the lock with every
+        // later build.
+        let Some(lease) = self.blocking_maintenance_lease("residual cleanup") else {
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn("residual cleanup skipped: storage fence unavailable; staying fail-closed");
+            return;
+        };
+        let _cleanup = lock(&self.cleanup_ops);
         let mut complete = true;
-        if cache_view_clear(&db).is_err() {
+        if cache_view_clear_locked(&lease, &db).is_err() {
             complete = false;
         }
         if crate::media::cleanup_all(dir).is_err() {
@@ -2735,6 +3023,12 @@ impl CoreInner {
     }
 
     fn run_maintenance(&self) -> bool {
+        // Fixed order: maintenance lease → cleanup_ops (design §5.4). The
+        // startup pass and the foreground due-check share it, so a background
+        // sweep can never race an erase's deletion segment.
+        let Some(lease) = self.blocking_maintenance_lease("cache maintenance") else {
+            return false;
+        };
         let _guard = lock(&self.cleanup_ops);
         let Ok(dir) = self.data_dir.as_ref() else {
             return false;
@@ -2742,7 +3036,7 @@ impl CoreInner {
         let Ok(db) = self.messaging_db_path() else {
             return false;
         };
-        let kernel_ok = cache_view_clear(&db).is_ok();
+        let kernel_ok = cache_view_clear_locked(&lease, &db).is_ok();
         let received = crate::media::cache::clear_received(dir);
         let orphans = {
             let mut manifest = lock(&self.startup_orphans);
@@ -3220,9 +3514,17 @@ mod tests {
         test_core_ports(data_dir).0
     }
 
+    /// CoreState over a fresh fence for `dir` (the shell creates one per data
+    /// directory before the state; tests mirror that).
+    fn test_state(dir: PathBuf) -> CoreState {
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        CoreState::new(Ok(dir), gate)
+    }
+
     fn test_core_ports(data_dir: PathBuf) -> (CoreInner, Arc<TestClock>, Arc<RecordingSink>) {
         let clock = Arc::new(TestClock::new(0));
         let events = Arc::new(RecordingSink::default());
+        let gate = Arc::new(StorageGate::new(data_dir.clone()));
         let inner = CoreInner {
             platform: Arc::new(IosPlatform::default()),
             clock: clock.clone(),
@@ -3230,6 +3532,7 @@ mod tests {
             debug_offset_ms: AtomicI64::new(0),
             events: events.clone(),
             data_dir: Ok(data_dir),
+            gate,
             session: OnceLock::new(),
             messaging: Mutex::new(None),
             settings_store: Mutex::new(None),
@@ -3319,14 +3622,19 @@ mod tests {
         let vault = inner.session_arc().expect("session");
         assert!(vault.network_enable().expect("network").enabled);
         let http = Arc::new(MockHttp::new());
+        // The import above already built a service; drop it so this test's
+        // mock service is the only open connection on the database.
+        *lock(&inner.messaging) = None;
         let service = Arc::new(
-            MessagingService::with_stores(
+            MessagingService::open_ready(
                 Arc::clone(&vault),
                 inner.messaging_db_path().expect("db path"),
                 "http://127.0.0.1:8787",
                 Arc::clone(&http) as Arc<dyn HttpTransport>,
                 Arc::new(MemoryTokenStore::new()),
                 Arc::new(SystemClock::new()),
+                Arc::clone(&inner.gate),
+                ReadyOrigin::CommitOrImport,
             )
             .expect("service"),
         );
@@ -3360,7 +3668,7 @@ mod tests {
     fn relations_sync_core(name: &str) -> CoreState {
         let dir = temp_dir(name);
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
-        let state = CoreState::new(Ok(dir));
+        let state = test_state(dir);
         state
             .inner
             .import(VaultImportRequest {
@@ -3674,7 +3982,7 @@ mod tests {
         // supervisor cannot start until Home logs back in.
         let dir = temp_dir("unlock-gate-reopened");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         state
             .inner
             .import(VaultImportRequest {
@@ -3710,7 +4018,7 @@ mod tests {
         // so the unlock path starts the supervisor without another Home mount.
         let dir = temp_dir("unlock-gate-open");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         state
             .inner
             .import(VaultImportRequest {
@@ -3720,7 +4028,7 @@ mod tests {
             .expect("import");
         let _ = mock_relations_service(&state.inner).await;
 
-        state.inner.resume_messaging_after_unlock();
+        state.inner.resume_after_unlock();
 
         assert!(
             lock(&state.inner.ws).is_some(),
@@ -3736,7 +4044,7 @@ mod tests {
         // live supervisor and reset its connection.
         let dir = temp_dir("unlock-resume-idempotent");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         state
             .inner
             .import(VaultImportRequest {
@@ -3746,13 +4054,13 @@ mod tests {
             .expect("import");
         let _ = mock_relations_service(&state.inner).await;
 
-        state.inner.resume_messaging_after_unlock();
+        state.inner.resume_after_unlock();
         let first = lock(&state.inner.ws)
             .as_ref()
             .map(|ws| ws.shutdown.clone())
             .expect("the first resume starts the supervisor");
 
-        state.inner.resume_messaging_after_unlock();
+        state.inner.resume_after_unlock();
 
         let second = lock(&state.inner.ws)
             .as_ref()
@@ -3895,7 +4203,7 @@ mod tests {
     #[test]
     fn the_preview_flag_follows_preview_cancel_and_lock() {
         let dir = temp_dir("preview-flag");
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         assert!(!state.is_previewing());
 
         state.preview_mnemonic().expect("preview");
@@ -3921,7 +4229,7 @@ mod tests {
     fn a_successful_import_clears_the_preview_flag() {
         let dir = temp_dir("import-clears-preview");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         state.preview_mnemonic().expect("preview");
         assert!(state.is_previewing());
 
@@ -4155,13 +4463,18 @@ mod tests {
         let kernel = write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1, 2, 3]);
         let received = write_file(&secure.join("media-tmp/shell/received/b.jpg"), &[4]);
         let draft = write_file(&secure.join("media-tmp/shell/drafts/c.jpg"), &[5]);
-        let service = MessagingService::with_stores(
+        // The import built a service; drop it before this test opens its own
+        // connection to the same database.
+        *lock(&inner.messaging) = None;
+        let service = MessagingService::open_ready(
             inner.session_arc().expect("session"),
             db.clone(),
             "https://keel-dev-api.dessage.org",
             Arc::new(ReqwestTransport::new().expect("transport")),
             crate::keychain::refresh_token_store(),
             Arc::new(SystemClock::new()),
+            Arc::clone(&inner.gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("messaging service");
         let cached = Arc::new(service);
@@ -4210,13 +4523,17 @@ mod tests {
         let (dir, inner, _clock, _events) = imported_core("account-erase-live");
         let secure = dir.join(SECURE_DIR);
         let db = secure.join(MESSAGES_DB_FILE);
-        let service = MessagingService::with_stores(
+        // Replace the import-built service with this test's connection.
+        *lock(&inner.messaging) = None;
+        let service = MessagingService::open_ready(
             inner.session_arc().expect("session"),
             db.clone(),
             "https://keel-dev-api.dessage.org",
             Arc::new(ReqwestTransport::new().expect("transport")),
             crate::keychain::refresh_token_store(),
             Arc::new(SystemClock::new()),
+            Arc::clone(&inner.gate),
+            ReadyOrigin::CommitOrImport,
         )
         .expect("messaging service");
         let cached = Arc::new(service);
@@ -4592,9 +4909,14 @@ mod tests {
     fn an_accepted_marker_with_a_failing_erase_keeps_the_marker_and_stays_latched() {
         let (dir, inner, _clock, _events) = imported_core("delete-accepted-fail");
         let secure = dir.join(SECURE_DIR);
-        // A directory at the database path makes the erase incomplete while
-        // the keystore still loads, so password verification succeeds.
-        std::fs::create_dir(secure.join(MESSAGES_DB_FILE)).unwrap();
+        // The import built the service and created the database file; drop the
+        // service and replace the file with a directory at the same path so
+        // the erase cannot complete while the keystore still loads (password
+        // verification therefore succeeds).
+        *lock(&inner.messaging) = None;
+        let db = secure.join(MESSAGES_DB_FILE);
+        std::fs::remove_file(&db).unwrap();
+        std::fs::create_dir(&db).unwrap();
         inner
             .write_account_delete_marker(&AccountDeleteMarker::Accepted {
                 task_id: "task-9".into(),
@@ -4890,6 +5212,9 @@ mod tests {
         write_file(&marker.join("leftover.bin"), b"x");
         inner.cleanup_residual_account_data();
         assert!(inner.erase_failed.load(Ordering::SeqCst));
+        // The import built the service; clear the slot so the assertion below
+        // only measures a build triggered by the delete preflight.
+        *lock(&inner.messaging) = None;
         inner
             .session()
             .expect("session")
@@ -5097,7 +5422,18 @@ mod tests {
     #[tokio::test]
     async fn report_submit_reaches_the_kernel_network_gate() {
         let dir = temp_dir("report-gate");
-        let state = CoreState::new(Ok(dir.clone()));
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        // A service build is fail-closed behind a locked vault, so import
+        // first; the network gate stays closed (a fresh core never enabled
+        // it), leaving the kernel's own gate as the first answerer.
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
         // The shell must forward the typed request to the kernel, whose
         // fail-closed gate answers before any network work when connectivity
         // is off (a fresh core never enabled it).
@@ -5118,7 +5454,7 @@ mod tests {
     #[test]
     fn terms_status_is_unaccepted_on_a_fresh_core() {
         let dir = temp_dir("terms-status");
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         let status = state.terms_status().expect("status");
         assert_eq!(status.current_version, keel_contracts::terms::TERMS_VERSION);
         assert!(status.accepted_version.is_none());
@@ -5131,7 +5467,7 @@ mod tests {
         let dir = temp_dir("terms-grandfather");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         std::fs::write(dir.join(SECURE_DIR).join(KEYSTORE_FILE), b"vault").unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         let status = state.terms_status().expect("status");
         assert_eq!(status.current_version, keel_contracts::terms::TERMS_VERSION);
         assert_eq!(
@@ -5146,7 +5482,7 @@ mod tests {
     #[test]
     fn terms_accept_persists_and_reports_the_record() {
         let dir = temp_dir("terms-accept");
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         let accepted = state
             .terms_accept(TermsAcceptRequest {
                 version: keel_contracts::terms::TERMS_VERSION,
@@ -5161,7 +5497,7 @@ mod tests {
         assert_eq!(accepted.digest.as_deref(), Some("sha256:abc"));
 
         // A fresh process reads the same record back from disk.
-        let reopened = CoreState::new(Ok(dir.clone()));
+        let reopened = test_state(dir.clone());
         let status = reopened.terms_status().expect("status");
         assert_eq!(status.accepted_version, accepted.accepted_version);
         assert_eq!(status.accepted_at, accepted.accepted_at);
@@ -5172,7 +5508,7 @@ mod tests {
     #[test]
     fn terms_accept_rejects_a_mismatched_version() {
         let dir = temp_dir("terms-version");
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         // The kernel owns the version check; the shell must surface it intact.
         let error = state
             .terms_accept(TermsAcceptRequest {
@@ -5190,7 +5526,7 @@ mod tests {
         // A regular file where the secure directory belongs makes the store's
         // create/replace fail instead of writing the record anywhere else.
         std::fs::write(dir.join(SECURE_DIR), b"not a directory").unwrap();
-        let state = CoreState::new(Ok(dir.clone()));
+        let state = test_state(dir.clone());
         let error = state
             .terms_accept(TermsAcceptRequest {
                 version: keel_contracts::terms::TERMS_VERSION,
