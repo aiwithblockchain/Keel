@@ -18,6 +18,7 @@
     --card-2:rgba(233,244,242,.095);
     --signal-dim:rgba(94,234,212,.14);
     --brass-dim:rgba(232,184,109,.14);
+    --danger:#f87171;
   }
   *{box-sizing:border-box}
   html,body{height:100%}
@@ -100,6 +101,7 @@
   .muted{color:var(--muted)}
   .tiny{font-size:11px;color:var(--muted)}
   .hint{font-size:11px;color:var(--muted);line-height:1.5}
+  .membership-lede{font-size:14px;color:rgba(233,244,242,.84);line-height:1.5;margin:8px 0 0}
   .offline{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card-2);border-bottom:1px solid var(--line);font-size:11px;color:var(--ice)}
   .offline i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
   .ob-top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
@@ -145,25 +147,39 @@
   .row .grow{flex:1;min-width:0}
   .row .label{font-size:13px}
   .row .value{font-size:11px;color:var(--muted);text-align:right;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .row .value.brass{color:var(--brass)}
+  .row .value.brass{color:var(--brass);font-weight:600}
+  .row .value.link{color:var(--signal);text-decoration:none}
+  .row .tiny{color:var(--signal)}
+  .account-card .tiny,.identity-row .tiny{color:var(--signal)}
+  .switch{position:relative;flex:0 0 auto;width:44px;height:26px;border-radius:999px;background:var(--card-2);border:1px solid var(--line-strong);transition:background .18s,border-color .18s}
+  .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--ice);transition:transform .18s}
+  .switch.on{background:var(--signal);border-color:var(--signal)}
+  .switch.on::after{transform:translateX(18px);background:var(--navy)}
+  .seg{display:flex;gap:6px}
+  .seg button{flex:1;padding:9px 10px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px;color:var(--muted)}
+  .seg button.on{border-color:var(--signal);background:var(--signal-dim);color:var(--ice)}
   .group{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card);margin-bottom:14px}
-  .group-title{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted-2);padding:0 4px 7px}
+  .group-title{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--signal);padding:0 4px 8px}
   .card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px}
   .account-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px;margin-bottom:14px}
   .addr{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--muted);word-break:break-all;line-height:1.5}
-  .avatar{width:40px;height:40px;border-radius:12px;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--ice);flex:0 0 auto}
-  .avatar-lg{width:56px;height:56px;border-radius:16px;font-size:20px}
-  .avatar-sm{width:32px;height:32px;border-radius:10px;font-size:13px}
+  .avatar{width:40px;height:40px;border-radius:50%;background:var(--card-2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--ice);flex:0 0 auto;overflow:hidden}
+  .avatar img{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
+  .avatar-lg{width:56px;height:56px;border-radius:50%;font-size:20px}
+  .avatar-sm{width:32px;height:32px;border-radius:50%;font-size:13px}
   .avatar svg{width:46%;height:46%}
   .avatar-empty{color:var(--ice);opacity:.92}
-  .av-0{background:#0F766E;border-color:#0F766E}
-  .av-1{background:#115E59;border-color:#115E59}
-  .av-2{background:#134E4A;border-color:#134E4A}
-  .av-3{background:#155E75;border-color:#155E75}
-  .av-4{background:#1E3A8A;border-color:#1E3A8A}
-  .av-5{background:#312E81;border-color:#312E81}
-  .av-6{background:#164E63;border-color:#164E63}
-  .av-7{background:#1E40AF;border-color:#1E40AF}
+  .avatar-tabs{display:flex;gap:8px;margin:12px 0}
+  .avatar-tab{flex:1;padding:9px 10px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px;color:var(--muted)}
+  .avatar-tab.selected{border-color:var(--signal);background:var(--signal-dim);color:var(--ice)}
+  .avatar-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  .avatar-sheet{max-height:86%;display:flex;flex-direction:column}
+  .avatar-sheet > *{flex:0 0 auto}
+  .avatar-sheet .avatar-grid{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-right:2px;grid-auto-rows:max-content;align-content:start}
+  .avatar-cell{position:relative;aspect-ratio:1;padding:0;border:2px solid transparent;border-radius:14px;background:var(--card);overflow:hidden}
+  .avatar-cell img{display:block;width:100%;height:100%;object-fit:cover}
+  .avatar-cell.selected{border-color:var(--signal)}
+  .avatar-picker-actions{display:flex;gap:8px;margin-top:12px}
   .identity-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;color:inherit}
   .identity-row .grow{flex:1;min-width:0}
   .identity-line{display:flex;align-items:center;gap:8px;min-width:0}
@@ -172,6 +188,7 @@
   .nickname-btn{display:block;text-align:left;color:inherit;min-width:0;max-width:100%}
   .identity-actions{display:flex;align-items:center;gap:10px;margin-top:6px;flex-wrap:wrap}
   .identity-photo{padding:0;font-size:12px;color:var(--signal)}
+  .row.danger .label,.row.danger .tiny{color:var(--danger)}
   .avatar-btn{display:flex;padding:0;border:0;background:none;flex:0 0 auto}
   .nickname-actions{display:flex;gap:8px;margin-top:8px}
   .addr-actions{display:flex;gap:8px;margin-top:10px}
@@ -185,9 +202,9 @@
   .convo .meta{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 auto}
   .convo.unread-row .name{font-weight:700}
   .convo.unread-row .preview{color:var(--ice)}
-  .badge{font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted);letter-spacing:.06em}
+  .badge{font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted);letter-spacing:.06em;font-weight:600}
   .badge.signal{border-color:var(--signal);color:var(--signal)}
-  .badge.brass{border-color:var(--brass);color:var(--brass);background:var(--brass-dim)}
+  .badge.brass{border-color:var(--brass);color:var(--brass);background:var(--brass-dim);font-weight:700;letter-spacing:.08em}
   .badge.pending{border-color:var(--muted-2);color:var(--muted)}
   .badge.expired{border-color:var(--line-strong);color:var(--muted);background:var(--card-2)}
   .unread{min-width:18px;height:18px;border-radius:999px;background:var(--signal);color:var(--navy);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px}
@@ -503,8 +520,6 @@
     });
   }
   let CONFIRM = buildConfirm();
-  const LOCK_STEPS = [300,3600,86400,604800];
-  const LOCK_LABEL = {300:"5 min",3600:"1 hour",86400:"1 day",604800:"7 days"};
 
   function makeInitial(){
     return {
@@ -573,16 +588,16 @@
       lockError: "",
       lockBusy: false,
       bioInvalid: false,
+      bioPassword: "",
       deletePassword: "",
       deleteServer: false,
       deleteUnderstood: false,
       deleteError: "",
       deleteTask: null,
       deleteStep: 0,
-      avatar: null,
-      avatarBusy: false,
-      avatarError: "",
-      avatarChoice: null,
+      avatarId: 3,
+      avatarDraft: 3,
+      avatarTab: "emoji",
       imageDraft: null,
       imagePickerError: "",
       imageView: null,
@@ -603,6 +618,7 @@
       logoutError: "",
       logoutFail: false,
       settings: { push: true, preview: false, sound: true, expiry: "Off" },
+      storageInterval: "weekly",
       duress: false,
       lastEvent: "none",
       sidebarOpen: false
@@ -631,7 +647,7 @@
     });
   }
   function displayAddr(addr){
-    return String(addr || "").replace(/^kl1/i, "KL1");
+    return String(addr || "").toUpperCase();
   }
   function platformLabel(){
     return S.platform === "ios" ? "iOS" : S.platform === "android" ? "Android" : "Web";
@@ -702,16 +718,6 @@
     const a = displayAddr(addr);
     return a.length > 22 ? a.slice(0, 12) + "…" + a.slice(-5) : a;
   }
-  function firstGrapheme(s){
-    const str = s || "";
-    try{
-      if(window.Intl && Intl.Segmenter){
-        const seg = new Intl.Segmenter(undefined, {granularity:"grapheme"});
-        for(const it of seg.segment(str)) return it.segment;
-      }
-    }catch(e){}
-    return Array.from(str)[0] || "";
-  }
   function sha256Hex(input){
     const K = [1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
     const H = [1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];
@@ -748,14 +754,35 @@
     }
     return H.map(function(x){ return x.toString(16).padStart(8, "0"); }).join("");
   }
-  function avatarClassFor(addr){
-    const canonical = String(addr || "").trim().toLowerCase();
+  const EMOJI_COUNT = 96;
+  const SCENERY_COUNT = 48;
+  const AVATAR_POOL = (function(){
+    const list = [];
+    for(let i = 1; i <= EMOJI_COUNT; i++) list.push("assets/avatars/emoji/" + String(i).padStart(3, "0") + ".webp");
+    for(let i = 1; i <= SCENERY_COUNT; i++) list.push("assets/avatars/scenery/s" + String(i).padStart(3, "0") + ".webp");
+    return list;
+  })();
+  function avatarSrc(id){
+    const n = AVATAR_POOL.length;
+    return AVATAR_POOL[((id % n) + n) % n];
+  }
+  function avatarIndexFor(key){
+    const canonical = String(key || "").trim().toLowerCase();
     const hex = sha256Hex(canonical);
     const b0 = parseInt(hex.slice(0, 2), 16);
     const b1 = parseInt(hex.slice(2, 4), 16);
-    return "av-" + (((b0 << 8) | b1) % 8);
+    return ((b0 << 8) | b1) % AVATAR_POOL.length;
   }
-  const PERSON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M5 19.5c1-3.5 3.7-5.3 7-5.3s6 1.8 7 5.3"/></svg>';
+  function scrollAvatarIntoView(){
+    requestAnimationFrame(function(){
+      const grid = document.querySelector('.avatar-grid');
+      const sel = grid && grid.querySelector('.avatar-cell.selected');
+      if(!grid || !sel) return;
+      const gr = grid.getBoundingClientRect();
+      const sr = sel.getBoundingClientRect();
+      grid.scrollTop += (sr.top - gr.top) - Math.max(0, (grid.clientHeight - sr.height) / 2);
+    });
+  }
   function displayNameFor(name, addr){
     const nm = (name || "").trim();
     return nm || shortAddr(addr);
@@ -781,13 +808,9 @@
   function deliveryStatusLabel(status){
     return (status === "sent" || status === "delivered" || status === "expired") ? statusLabel(status) : "";
   }
-  function avatarHTML(name, addr, sizeClass){
-    const nm = (name || "").trim();
-    const cls = "avatar " + (sizeClass || "") + " " + avatarClassFor(addr || nm);
-    if(!nm) return '<span class="' + cls + ' avatar-empty" aria-hidden="true">' + PERSON_SVG + '</span>';
-    const ch = firstGrapheme(nm);
-    const letter = /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
-    return '<span class="' + cls + '">' + esc(letter) + '</span>';
+  function avatarHTML(name, addr, sizeClass, id){
+    const aid = id == null ? avatarIndexFor(addr || name) : id;
+    return '<span class="avatar ' + (sizeClass || "") + '"><img src="' + avatarSrc(aid) + '" alt="" loading="lazy" /></span>';
   }
   function capCount(n){
     return n > 99 ? "99+" : String(n);
@@ -910,7 +933,7 @@
     if(el) el.scrollTop = el.scrollHeight;
   }
   function isSettingsView(){
-    return ["settings","account","delete","security","permissions","blocked","membership","help","about","demo"].indexOf(S.view) >= 0;
+    return ["settings","about","account","delete","security","permissions","blocked","membership","notifications","storage"].indexOf(S.view) >= 0;
   }
   function tabForView(){
     if(S.view === "new") return "new";
@@ -1058,6 +1081,7 @@
       case "chat": return chatHTML();
       case "new": return newHTML();
       case "settings": return settingsHTML();
+      case "about": return aboutHTML();
       case "account": return accountHTML();
       case "delete": return deleteHTML();
       case "delete-progress": return deleteProgressHTML();
@@ -1065,9 +1089,8 @@
       case "permissions": return permissionsHTML();
       case "blocked": return blockedHTML();
       case "membership": return membershipHTML();
-      case "help": return helpHTML();
-      case "about": return aboutHTML();
-      case "demo": return demoHTML();
+      case "notifications": return notificationsHTML();
+      case "storage": return storageHTML();
       default: return chatsHTML();
     }
   }
@@ -1233,7 +1256,10 @@
           '<strong>Message requests</strong><span class="badge signal">' + capCount(requestCount) + '</span><span class="grow"></span><span class="tiny">Review ›</span></button>'
       : "";
 
-    return '<div class="page"><div class="appbar"><h1>Chats</h1></div>' +
+    return '<div class="page"><div class="appbar"><h1>Chats</h1>' +
+      '<button class="icon-btn" style="margin-left:auto" data-action="lock-now" aria-label="Lock">' +
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>' +
+      '</button></div>' +
       offlineBar() + checking + reqRow + '<div class="content" style="padding:0">' + body + '</div></div>';
   }
 
@@ -1393,9 +1419,9 @@
   function notificationRowsHTML(){
     const state = S.permissions.notifications;
     if(state === "allowed"){
-      return row("Push notifications", S.settings.push ? "On" : "Off", "toggle", 'data-key="push"') +
-        row("Notification preview", S.settings.preview ? "On" : "Off", "toggle", 'data-key="preview"') +
-        row("Sound", S.settings.sound ? "On" : "Off", "toggle", 'data-key="sound"');
+      return switchRow("Push notifications", S.settings.push, "toggle", 'data-key="push"') +
+        switchRow("Notification preview", S.settings.preview, "toggle", 'data-key="preview"', !S.settings.push) +
+        switchRow("Sound", S.settings.sound, "toggle", 'data-key="sound"', !S.settings.push);
     }
     if(state === "undetermined"){
       return row("Notifications", "Not asked", "request-notifications");
@@ -1404,31 +1430,14 @@
   }
 
   function settingsHTML(){
-    return '<div class="page"><div class="appbar"><h1>Settings</h1><span class="badge signal">DEMO</span></div>' +
+    return '<div class="page"><div class="appbar"><h1>Settings</h1></div>' +
       '<div class="content">' +
         '<button class="account-card identity-row" data-action="settings-account">' +
-          avatarHTML(S.nickname, ADDR.alice, "avatar-lg") +
+          avatarHTML(S.nickname, ADDR.alice, "avatar-lg", S.avatarId) +
           '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span>' +
             '<span class="badge' + (S.membership.active ? " brass" : "") + '">' + (S.membership.active ? "PLUS" : "FREE") + '</span></span></span>' +
-          '<span class="tiny">›</span>' +
+          '<span class="tiny" aria-hidden="true">›</span>' +
         '</button>' +
-        '<div style="display:flex;justify-content:flex-end;margin:-6px 0 12px">' +
-          '<button class="secondary" style="width:auto;padding:7px 14px" data-action="lock-now">Lock now</button>' +
-        '</div>' +
-
-        group("General", [
-          row("Default disappearing messages", S.settings.expiry, "modal-expiry"),
-          row("Appearance", "Dark only (Coming later)", "", "", true)
-        ]) +
-
-        '<div class="group">' +
-          row("Security & Privacy", "Lock, unlock, blocked accounts", "settings-security") +
-          row("Log out", "", "logout-open") +
-        '</div>' +
-
-        group("Notifications", [notificationRowsHTML()]) +
-        (S.permissions.notifications === "allowed" ? "" :
-          '<p class="hint" style="margin:-6px 4px 14px">System notifications are controlled in iOS/Android settings. Keel cannot switch them on from here.</p>') +
 
         group("Membership", [
           row(S.membership.active ? "Manage" : "Upgrade",
@@ -1437,24 +1446,50 @@
             S.membership.active ? "brass" : "")
         ]) +
 
+        group("General", [
+          row("Default disappearing messages", S.settings.expiry, "modal-expiry"),
+          row("Notifications", notificationSummary(), "settings-notifications"),
+          row("Storage & data", STORAGE_DEMO.total, "settings-storage")
+        ]) +
+
+        group("Security", [
+          row("Privacy & Security", "", "settings-security")
+        ]) +
+
         group("Help & Report", [
-          row("Help & Report", "Open", "settings-help"),
-          row("Support", "Coming soon", "", "", true),
-          row("Report abuse", "Coming soon", "", "", true),
-          row("Community guidelines", "Open", "open-doc", 'data-doc="community"'),
-          row("How reporting works", "Open", "open-doc", 'data-doc="how"')
+          row("Support", "keel.dessage.org", "open-external", 'data-url="https://keel.dessage.org/support/"', false, "link"),
+          row("Report abuse", "omniwin@dessage.org", "open-external", 'data-url="mailto:omniwin@dessage.org"', false, "link"),
+          row("Community guidelines & reporting", "", "open-doc", 'data-doc="communityReporting"')
         ]) +
 
         group("About", [
-          row("About", "Open", "settings-about"),
-          row("Version", "0.1.0 (prototype)", "", "", true),
-          row("Terms", "Open", "open-doc", 'data-doc="terms"'),
-          row("Privacy", "Open", "open-doc", 'data-doc="privacy"'),
-          row("Licenses", "Open", "open-doc", 'data-doc="licenses"'),
-          row("Product boundary", "Open", "open-doc", 'data-doc="boundary"'),
-          row("Demo mode", "Active", "settings-demo")
+          row("About Keel", "0.1.0 (108)", "settings-about")
         ]) +
       '</div></div>';
+  }
+
+  function aboutHTML(){
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>About</h1></div>' +
+      '<div class="content">' +
+        group("Version", [
+          staticRow("Keel", "0.1.0 (108)")
+        ]) +
+        group("Legal", [
+          row("Terms of Service", "", "open-doc", 'data-doc="terms"'),
+          row("Privacy Policy", "", "open-doc", 'data-doc="privacy"'),
+          row("Licenses", "", "open-doc", 'data-doc="licenses"')
+        ]) +
+        group("Product", [
+          row("What Keel is", "", "open-doc", 'data-doc="boundary"')
+        ]) +
+      '</div></div>';
+  }
+
+  function notificationSummary(){
+    const state = S.permissions.notifications;
+    if(state === "allowed") return "On";
+    if(state === "undetermined") return "Not asked";
+    return "System off";
   }
 
   function group(title, rows){
@@ -1466,14 +1501,43 @@
     const extra = attrs ? " " + attrs : "";
     return '<button class="row"' + act + extra + (disabled ? " disabled" : "") + '>' +
       '<span class="grow"><span class="label">' + esc(label) + '</span></span>' +
-      '<span class="value' + (valueClass ? " " + valueClass : "") + '">' + esc(value) + '</span>' +
-      (disabled ? '' : '<span class="tiny">›</span>') + '</button>';
+      (value ? '<span class="value' + (valueClass ? " " + valueClass : "") + '">' + esc(value) + '</span>' : '') +
+      (disabled ? '' : '<span class="tiny" aria-hidden="true">›</span>') + '</button>';
+  }
+
+  function switchRow(label, on, action, attrs, disabled){
+    const act = action ? ' data-action="' + action + '"' : "";
+    const extra = attrs ? " " + attrs : "";
+    return '<button class="row"' + act + extra + (disabled ? " disabled" : "") + ' role="switch" aria-checked="' + (on ? "true" : "false") + '"' + (disabled ? ' aria-disabled="true"' : '') + '>' +
+      '<span class="grow"><span class="label">' + esc(label) + '</span></span>' +
+      '<span class="switch' + (on ? " on" : "") + '" aria-hidden="true"></span></button>';
+  }
+
+  function plainGroup(rows){
+    return '<div class="group">' + rows.join("") + '</div>';
+  }
+
+  function staticRow(label, value){
+    return '<div class="row static"><span class="grow"><span class="label">' + esc(label) + '</span></span><span class="value">' + esc(value) + '</span></div>';
+  }
+
+  const STORAGE_DEMO = {
+    total: "18.4 MB",
+    cache: [["View cache", "6.2 MB"], ["Thumbnails", "8.8 MB"], ["Logs", "1.1 MB"], ["Other temporary files", "2.3 MB"]],
+    user: [["Database", "3.2 MB"], ["Media", "42.6 MB"], ["Drafts", "12 KB"]]
+  };
+
+  function biometricName(){
+    if(S.platform === "ios") return "Face ID";
+    if(S.platform === "android") return "Fingerprint";
+    return "Biometrics";
   }
 
   function accountHTML(){
     const nameBlock = S.nicknameEditing
       ? '<div class="grow">' +
-          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name (optional)" autocomplete="nickname" />' +
+          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name (optional)" autocomplete="nickname" maxlength="24" />' +
+          '<div class="tiny">' + (S.nicknameDraft || "").length + '/24</div>' +
           '<div class="nickname-actions">' +
             '<button class="btn-sm primary-sm" data-action="nickname-save">Save</button>' +
             '<button class="btn-sm" data-action="nickname-cancel">Cancel</button>' +
@@ -1481,16 +1545,17 @@
         '</div>'
       : '<div class="grow">' +
           '<button class="nickname-btn" data-action="edit-nickname" aria-label="Edit display name">' +
-            '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span><span class="tiny">›</span></span>' +
+            '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span></span>' +
           '</button>' +
           '<div class="identity-actions">' +
-            '<span class="tiny">Name and photo are shared with your contacts.</span>' +
+            '<button class="identity-photo" data-action="avatar-open">Change avatar</button>' +
+            '<button class="identity-photo" data-action="edit-nickname">Change nickname</button>' +
           '</div>' +
         '</div>';
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Account</h1></div>' +
       '<div class="content">' +
         '<div class="account-card identity-row">' +
-          avatarHTML(S.nickname, ADDR.alice, "avatar-lg") +
+          '<button class="avatar-btn" data-action="avatar-open" aria-label="Choose an avatar">' + avatarHTML(S.nickname, ADDR.alice, "avatar-lg", S.avatarId) + '</button>' +
           nameBlock +
         '</div>' +
         '<div class="group-title">Address</div>' +
@@ -1503,15 +1568,14 @@
         '</div>' +
         '<div class="group-title">Export</div>' +
         '<div class="group">' +
-          '<button class="row" data-action="modal-export"><span class="grow"><span class="label">Export recovery phrase</span></span><span class="value">Requires password</span><span class="tiny">›</span></button>' +
-          '<button class="row" data-action="modal-export"><span class="grow"><span class="label">Export wallet private key</span></span><span class="value">Requires password</span><span class="tiny">›</span></button>' +
+          '<button class="row" data-action="modal-export"><span class="grow"><span class="label">Export recovery phrase</span></span><span class="value">Requires password</span><span class="tiny" aria-hidden="true">›</span></button>' +
+          '<button class="row" data-action="modal-export"><span class="grow"><span class="label">Export wallet private key</span></span><span class="value">Requires password</span><span class="tiny" aria-hidden="true">›</span></button>' +
         '</div>' +
-        '<p class="hint" style="margin:-6px 4px 14px">Anyone with these can control your identity and wallet. Never share them.</p>' +
         '<div class="group-title">Danger zone</div>' +
         '<div class="group">' +
-          '<button class="row" data-action="settings-delete"><span class="grow"><span class="label">Delete account</span></span><span class="value">This device / server</span><span class="tiny">›</span></button>' +
+          '<button class="row" data-action="logout-open"><span class="grow"><span class="label">Log out</span></span><span class="value">Keeps chats</span><span class="tiny" aria-hidden="true">›</span></button>' +
+          '<button class="row danger" data-action="settings-delete"><span class="grow"><span class="label">Delete account</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
         '</div>' +
-        '<p class="hint">You choose whether to delete this device only or the server account too.</p>' +
       '</div></div>';
   }
 
@@ -1568,28 +1632,23 @@
   }
 
   function securityHTML(){
+    const bioName = biometricName();
+    const bioRow = S.bioSupported
+      ? switchRow(bioName, S.bioEnabled, "biometric-toggle")
+      : row(bioName, "Not available on this device", "", "", true);
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Security & Privacy</h1></div>' +
       '<div class="content">' +
         group("Lock", [
-          row("App lock timeout", LOCK_LABEL[S.settings.lockTimeout || 3600], "cycle-lock"),
-          row("Lock now", "Hard lock", "lock-now"),
-          row("Change password", "Verify current password", "modal-change-password")
-        ]) +
-        group("Unlock", [
-          S.bioSupported
-            ? row("Biometrics", S.bioEnabled ? "Enabled" : "Disabled", "biometric-toggle")
-            : row("Biometrics", "Not available on this device", "", "", true),
+          bioRow,
+          row("Change password", "", "modal-change-password"),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
         group("Privacy", [
           row("Blocked accounts", String(S.blocked.length), "settings-blocked")
         ]) +
-        group("System permissions", [
-          row("Permissions", "System-controlled", "settings-permissions")
+        group("System", [
+          row("System permissions", "System-controlled", "settings-permissions")
         ]) +
-        '<p class="hint">Camera, photos, microphone and notifications are controlled by iOS/Android. App switches cannot change them.</p>' +
-        '<p class="hint">Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.</p>' +
-        '<p class="hint">The duress password is silent, local-only and triggered at unlock.</p>' +
       '</div></div>';
   }
 
@@ -1636,10 +1695,10 @@
         '<div class="card ' + (active ? "brass-border" : "") + '" style="margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:8px">' +
             '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
-            (active ? '<span class="tiny brass">Renews ' + esc(S.membership.until) + '</span>' : '<span class="tiny">Upgrade to send media</span>') +
+            (active ? '<span class="tiny brass">Renews ' + esc(S.membership.until) + '</span>' : '<span class="tiny brass" style="font-weight:600">$300 / year</span>') +
           '</div>' +
-          '<h2 style="font-size:22px;margin:10px 0 4px" class="brass">' + (active ? "Plus membership" : "$300 / year") + '</h2>' +
-          '<p class="hint">Send non-text messages. Receiving is never restricted. Membership follows this address.</p>' +
+          '<h2 style="font-size:22px;margin:10px 0 0" class="brass">Plus membership</h2>' +
+          '<p class="membership-lede">Send photos and voice messages. Receiving is always free. Membership follows this address.</p>' +
         '</div>' +
         (failed && S.purchaseError
           ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) +
@@ -1656,61 +1715,46 @@
             : (failed ? "" : '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + (processing ? "Purchasing…" : "Upgrade — $300 / year") + '</button>')) +
           '<button class="secondary" data-action="restore"' + (S.restoreBusy || offline ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
         '</div>' +
-        '<p class="hint" style="margin-top:14px">' + (S.platform === "ios" ? "Purchases use StoreKit. Manage renewals in your App Store account." : S.platform === "android" ? "Purchases use Google Play Billing. Manage renewals in Google Play." : "Purchases open in the browser. Manage renewals on the web.") + '</p>' +
+        '<p class="hint" style="margin-top:14px">' + (S.platform === "ios" ? "Manage renewals in your App Store account." : S.platform === "android" ? "Manage renewals in Google Play." : "Manage renewals on the web.") + '</p>' +
       '</div></div>';
   }
 
-  function helpHTML(){
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Help & Report</h1></div>' +
+  function notificationsHTML(){
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Notifications</h1></div>' +
       '<div class="content">' +
-        group("Contact", [
-          row("Support", "Coming soon", "", "", true),
-          row("Abuse", "Coming soon", "", "", true)
-        ]) +
-        group("Safety", [
-          row("Community guidelines", "Open", "open-doc", 'data-doc="community"'),
-          row("How reporting works", "Open", "open-doc", 'data-doc="how"'),
-          row("Report a message", "From a chat", "", "", true)
-        ]) +
-        '<p class="hint">The server cannot read your messages. Reports act on the sender’s address; attach messages only if you choose.</p>' +
+        '<div class="group">' + notificationRowsHTML() + '</div>' +
+        (S.permissions.notifications === "allowed" ? "" :
+          '<p class="hint">System-controlled; Keel can\'t switch it on from here.</p>') +
+        (S.permissions.notifications === "allowed" && S.settings.push
+          ? '<p class="hint">Sender and message text appear on the lock screen.</p>' : '') +
       '</div></div>';
   }
 
-  function aboutHTML(){
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>About</h1></div>' +
+  function storageHTML(){
+    const rows = function(list){
+      return list.map(function(p){
+        return '<div class="row static"><span class="grow"><span class="label">' + esc(p[0]) + '</span></span><span class="value">' + esc(p[1]) + '</span></div>';
+      }).join("");
+    };
+    const intervals = [["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]];
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Storage & data</h1></div>' +
       '<div class="content">' +
-        '<div class="card" style="margin-bottom:14px"><div style="display:flex;align-items:center;gap:10px"><span class="brand-mark">K</span><div><strong>Keel</strong><div class="tiny">0.1.0 (prototype)</div></div><span class="grow"></span><span class="badge signal">DEMO</span></div>' +
-        '<p class="hint" style="margin-top:10px">Private chat. This build uses demo data.</p></div>' +
-        group("Legal & boundaries", [
-          row("Terms", "Open", "open-doc", 'data-doc="terms"'),
-          row("Privacy", "Open", "open-doc", 'data-doc="privacy"'),
-          row("Licenses", "Open", "open-doc", 'data-doc="licenses"'),
-          row("Product boundary", "Open", "open-doc", 'data-doc="boundary"'),
-          row("Age rating", "17+", "", "", true)
-        ]) +
-        group("Review", [
-          row("Demo mode", "Active", "settings-demo"),
-          row("Report a problem", "Coming soon", "", "", true)
-        ]) +
-      '</div></div>';
-  }
-
-  function demoHTML(){
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Demo mode</h1></div>' +
-      '<div class="content">' +
-        '<div class="card" style="margin-bottom:14px"><span class="badge signal">DEMO ACTIVE</span>' +
-        '<p class="hint" style="margin-top:10px">Sample identity and conversations. Everything stays in this browser.</p>' +
-        '<div class="divider"></div>' +
-        '<div class="kv"><span>Identity</span><b class="mono">' + shortAddr(ADDR.alice) + '</b></div>' +
-        '<div class="kv"><span>Conversations</span><b>' + S.conversations.length + '</b></div>' +
-        '<div class="kv"><span>Requests</span><b>' + S.requests.length + '</b></div>' +
-        '<div class="kv"><span>Blocked</span><b>' + S.blocked.length + '</b></div>' +
+        '<div class="group-title">Cache</div>' +
+        '<div class="group">' +
+          '<div class="row static"><span class="grow"><span class="label">Total cache</span></span><span class="value">' + esc(STORAGE_DEMO.total) + '</span></div>' +
+          rows(STORAGE_DEMO.cache) +
         '</div>' +
-        '<div class="stack-sm">' +
-          '<button class="secondary" data-action="demo-restart">Restart demo (back to onboarding)</button>' +
-          '<button class="secondary" data-action="demo-reset">Reset demo data</button>' +
-        '</div>' +
-        '<p class="hint" style="margin-top:14px">Reviewer note: messages are end-to-end encrypted; reports need opt-in text; blocking has a 24h cooldown.</p>' +
+        '<p class="hint" style="margin:-6px 4px 14px">Only rebuildable files. Messages, media and keys stay.</p>' +
+        '<div class="group-title">Your data</div>' +
+        '<div class="group">' + rows(STORAGE_DEMO.user) + '</div>' +
+        '<div class="group-title">Automatic cleanup</div>' +
+        '<div class="group" style="padding:12px 14px"><div class="seg">' +
+          intervals.map(function(i){
+            const on = S.storageInterval === i[0];
+            return '<button class="' + (on ? "on" : "") + '" data-action="set-storage-interval" data-val="' + i[0] + '" aria-pressed="' + (on ? "true" : "false") + '">' + i[1] + '</button>';
+          }).join("") +
+        '</div></div>' +
+        '<button class="secondary" data-action="storage-clear">Clear cache</button>' +
       '</div></div>';
   }
 
@@ -1786,28 +1830,41 @@
       showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full kl1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "change-password"){
       showDialog('<div class="dialog"><h2>Change password</h2><p>You would verify your current password, then set a new one. The new password must differ from the duress password.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
+    } else if(S.modal === "bio-confirm"){
+      const turningOn = !S.bioEnabled;
+      showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on " : "Turn off ") + esc(biometricName()) + '?</h2>' +
+        '<p>Enter your password to change biometric unlock. When it is on, ' + esc(biometricName()) + ' also re-locks Keel in the background; if biometrics change on this device, Keel asks for your password.</p>' +
+        '<div class="field"><label for="bio-pw">Password</label><input id="bio-pw" type="password" data-field="bioPassword" autocomplete="current-password" /></div>' +
+        '<div class="dialog-actions"><button class="primary" data-action="bio-confirm">' + (turningOn ? "Turn on" : "Turn off") + '</button>' +
+        '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
+    } else if(S.modal === "duress"){
+      const turningOn = !S.duress;
+      showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on duress password?" : "Turn off duress password?") + '</h2>' +
+        '<p>The duress password is silent, local-only and triggered at unlock.</p>' +
+        '<div class="dialog-actions"><button class="primary" data-action="duress-confirm">' + (turningOn ? "Turn on" : "Turn off") + '</button>' +
+        '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "logout"){
       showDialog('<div class="dialog"><h2>Log out?</h2><p>Your refresh token is removed from this device. Chats stored here stay; you can sign in again later.</p>' +
         (S.logoutError ? '<p class="lock-error" role="alert">' + esc(S.logoutError) + '</p>' : "") +
         '<div class="dialog-actions"><button class="primary" data-action="logout-confirm">Log out</button>' +
         '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "avatar"){
-      showSheet('<div class="sheet"><div class="sheet-head"><h2>Profile photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-        (!S.online ? '<p class="hint">Offline — photo changes are disabled.</p>' : "") +
-        '<div class="stack-sm" style="margin-top:8px">' +
-          '<button class="choice" data-action="avatar-pick"><span><strong>Choose from library</strong><span>Demo picker</span></span><span>→</span></button>' +
-          '<button class="choice" data-action="avatar-pick"><span><strong>Take photo</strong><span>Demo camera</span></span><span>→</span></button>' +
-          (S.avatar ? '<button class="choice" data-action="avatar-remove"><span><strong>Remove photo</strong><span>Back to default</span></span><span>→</span></button>' : "") +
+      const ids = S.avatarTab === "scenery"
+        ? Array.from({length: SCENERY_COUNT}, function(_, i){ return EMOJI_COUNT + i; })
+        : Array.from({length: EMOJI_COUNT}, function(_, i){ return i; });
+      showSheet('<div class="sheet avatar-sheet"><div class="sheet-head"><h2>Choose an avatar</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+        '<div class="avatar-tabs">' +
+          '<button class="avatar-tab' + (S.avatarTab === "emoji" ? " selected" : "") + '" data-action="avatar-tab" data-tab="emoji">Emoji</button>' +
+          '<button class="avatar-tab' + (S.avatarTab === "scenery" ? " selected" : "") + '" data-action="avatar-tab" data-tab="scenery">Scenery</button>' +
         '</div>' +
-        '<p class="hint" style="margin-top:12px">Demo only — no camera or photo library opens. Photos upload to Keel’s server so your contacts can see them.</p></div>');
-    } else if(S.modal === "avatar-preview"){
-      showSheet('<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-        '<div style="display:flex;justify-content:center;margin:8px 0 14px">' + avatarHTML(S.nickname, ADDR.alice, "avatar-lg") + '</div>' +
-        '<button class="primary" data-action="avatar-save">Use photo</button>' +
-        '<div style="height:8px"></div>' +
-        '<button class="ghost" data-action="avatar-fail">Simulate upload failure</button>' +
-        '<div style="height:8px"></div>' +
-        '<button class="ghost" data-action="close-overlay">Cancel</button></div>');
+        '<p class="hint" style="margin:2px 2px 10px">Nickname and avatar travel with your messages.</p>' +
+        '<div class="avatar-grid">' + ids.map(function(id){
+          return '<button class="avatar-cell' + (S.avatarDraft === id ? " selected" : "") + '" data-action="avatar-pick" data-id="' + id + '" aria-label="Avatar ' + (id + 1) + '"><img src="' + avatarSrc(id) + '" alt="" loading="lazy" /></button>';
+        }).join("") + '</div>' +
+        '<div class="avatar-picker-actions">' +
+          '<button class="secondary" data-action="avatar-reroll">Shuffle</button>' +
+          '<button class="primary" data-action="avatar-save">Done</button>' +
+        '</div></div>');
     } else if(S.modal === "expiry"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Disappearing messages</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         ['Off','24 hours','7 days'].map(function(v){
@@ -1960,19 +2017,19 @@
   function messageMenuHTML(){
     return '<div class="sheet"><div class="sheet-head"><h2>Message</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
       '<div class="stack-sm">' +
-        '<button class="row" data-action="msg-reply"><span class="grow"><span class="label">Reply</span></span><span class="tiny">›</span></button>' +
-        '<button class="row" data-action="msg-copy"><span class="grow"><span class="label">Copy</span></span><span class="tiny">›</span></button>' +
-        '<button class="row" data-action="report-message"><span class="grow"><span class="label">Report</span></span><span class="tiny">›</span></button>' +
+        '<button class="row" data-action="msg-reply"><span class="grow"><span class="label">Reply</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
+        '<button class="row" data-action="msg-copy"><span class="grow"><span class="label">Copy</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
+        '<button class="row" data-action="report-message"><span class="grow"><span class="label">Report</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
       '</div><p class="hint" style="margin-top:10px"></p></div>';
   }
 
   function chatMenuHTML(){
     return '<div class="sheet"><div class="sheet-head"><h2>Conversation</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
       '<div class="stack-sm">' +
-        '<button class="row" data-action="report-peer"><span class="grow"><span class="label">Report conversation</span></span><span class="tiny">›</span></button>' +
-        '<button class="row" data-action="block-open"><span class="grow"><span class="label">Block</span></span><span class="tiny">›</span></button>' +
-        '<button class="row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span><span class="tiny">›</span></button>' +
-        '<button class="row" data-action="modal-expiry"><span class="grow"><span class="label">Disappearing messages</span></span><span class="tiny">›</span></button>' +
+        '<button class="row" data-action="report-peer"><span class="grow"><span class="label">Report conversation</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
+        '<button class="row" data-action="block-open"><span class="grow"><span class="label">Block</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
+        '<button class="row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
+        '<button class="row" data-action="modal-expiry"><span class="grow"><span class="label">Disappearing messages</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
       '</div></div>';
   }
 
@@ -1988,8 +2045,9 @@
       privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname and profile photo stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
       community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools."],
       licenses: ["Licenses", "Prototype placeholder. Third-party licenses will be listed in the production build."],
-      boundary: ["Product boundary", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
-      how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."]
+      boundary: ["What Keel is", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
+      how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."],
+      communityReporting: ["Community guidelines & reporting", "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours."]
     };
     const item = docs[S.docKey] || docs.terms;
     return '<div class="sheet doc"><div class="sheet-head"><h2>' + esc(item[0]) + '</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
@@ -2825,7 +2883,7 @@
       case "start": S.view = "chats"; render(); break;
 
       case "back": {
-        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", delete:"account", security:"settings", permissions:"security", blocked:"security", membership:"settings", help:"settings", about:"settings", demo:"about" };
+        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", permissions:"security", blocked:"security", membership:"settings", notifications:"settings", storage:"settings" };
         S.view = parent[S.view] || "chats";
         S.modal = null;
         S.nicknameEditing = false;
@@ -2981,7 +3039,8 @@
         break;
       }
 
-      case "settings-account": S.nicknameEditing = false; S.avatarError = ""; S.view = "account"; render(); break;
+      case "settings-account": S.nicknameEditing = false; S.view = "account"; render(); break;
+      case "settings-about": S.view = "about"; render(); break;
       case "settings-security": S.view = "security"; render(); break;
       case "settings-permissions": S.view = "permissions"; S.modal = null; render(); break;
       case "request-notifications": requestPermission("notifications", "notifications"); break;
@@ -3026,9 +3085,11 @@
       case "permission-return-denied": permissionReturn(false); break;
       case "settings-blocked": S.view = "blocked"; render(); break;
       case "settings-membership": S.view = "membership"; S.modal = null; render(); break;
-      case "settings-help": S.view = "help"; render(); break;
-      case "settings-about": S.view = "about"; render(); break;
-      case "settings-demo": S.view = "demo"; render(); break;
+      case "settings-notifications": S.view = "notifications"; render(); break;
+      case "settings-storage": S.view = "storage"; render(); break;
+      case "set-storage-interval": S.storageInterval = el.getAttribute("data-val") || "weekly"; render(); break;
+      case "storage-clear": toast("Cache cleared — " + STORAGE_DEMO.total + " freed (demo)"); render(); break;
+      case "open-external": toast("Would open " + (el.getAttribute("data-url") || "the link") + " (demo)"); break;
       case "settings-delete": S.view = "delete"; S.deleteError = ""; render(); break;
       case "copy-address": {
         const full = ADDR.alice;
@@ -3102,12 +3163,6 @@
         if(key && S.settings[key] !== undefined){ S.settings[key] = !S.settings[key]; render(); }
         break;
       }
-      case "cycle-lock": {
-        const idx = LOCK_STEPS.indexOf(S.settings.lockTimeout || 3600);
-        S.settings.lockTimeout = LOCK_STEPS[(idx + 1) % LOCK_STEPS.length];
-        render();
-        break;
-      }
       case "edit-nickname":
         S.nicknameEditing = true; S.nicknameDraft = S.nickname; render();
         var ne = $('#acct-nickname'); if(ne) ne.focus();
@@ -3127,54 +3182,40 @@
         if(S.logoutFail){ S.logoutError = "Couldn’t log out. Try again."; render(); return; }
         S.modal = null; S.logoutError = ""; render(); toast("Logged out (demo)");
         break;
-      case "avatar-menu": S.modal = "avatar"; S.avatarError = ""; render(); break;
-      case "avatar-pick":
-        if(!S.online){ S.avatarError = "Offline — photo upload disabled."; S.modal = null; render(); return; }
-        S.avatarChoice = "demo";
-        S.modal = "avatar-preview";
+      case "avatar-open": S.avatarDraft = S.avatarId; S.avatarTab = "emoji"; S.modal = "avatar"; render(); scrollAvatarIntoView(); break;
+      case "avatar-tab": S.avatarTab = el.getAttribute("data-tab") || "emoji"; render(); scrollAvatarIntoView(); break;
+      case "avatar-pick": S.avatarDraft = Number(el.getAttribute("data-id")); render(); break;
+      case "avatar-reroll": {
+        const pick = Math.floor(Math.random() * AVATAR_POOL.length);
+        S.avatarDraft = pick === S.avatarDraft ? (pick + 1) % AVATAR_POOL.length : pick;
+        S.avatarTab = S.avatarDraft >= EMOJI_COUNT ? "scenery" : "emoji";
         render();
+        scrollAvatarIntoView();
         break;
-      case "avatar-save":
-        if(!S.online){ S.avatarError = "Offline — photo upload disabled."; S.modal = null; render(); return; }
-        S.modal = null;
-        S.avatarBusy = true;
-        S.avatarError = "";
-        render();
-        setTimeout(function(){
-          S.avatarBusy = false;
-          S.avatar = "demo";
-          toast("Photo uploaded (demo)");
-          render();
-        }, 900);
-        break;
-      case "avatar-fail":
-        S.avatarBusy = false;
-        S.modal = null;
-        S.avatarError = "Photo upload failed. Try again.";
-        render();
-        break;
-      case "avatar-remove":
-        S.avatar = null;
-        S.modal = null;
-        S.avatarError = "";
-        toast("Default avatar restored (demo)");
-        render();
-        break;
+      }
+      case "avatar-save": S.avatarId = S.avatarDraft; S.modal = null; render(); toast("Avatar updated (demo)"); break;
       case "modal-expiry": S.modal = "expiry"; render(); break;
       case "modal-change-password": S.modal = "change-password"; render(); break;
       case "set-expiry": S.settings.expiry = el.getAttribute("data-val"); S.modal = null; render(); break;
       case "modal-export": S.modal = "export"; render(); break;
       case "export-mnemonic": S.modal = null; toast("Mnemonic export would require password (demo)"); render(); break;
-      case "duress-toggle": S.duress = !S.duress; toast(S.duress ? "Duress password enabled (demo)" : "Duress password disabled (demo)"); render(); break;
+      case "duress-toggle": S.modal = "duress"; render(); break;
+      case "duress-confirm": S.duress = !S.duress; S.modal = null; toast(S.duress ? "Duress password enabled (demo)" : "Duress password disabled (demo)"); render(); break;
       case "biometric-toggle":
         if(!S.bioSupported){ toast("No biometrics on this device"); return; }
+        S.bioPassword = "";
+        S.modal = "bio-confirm";
+        render();
+        break;
+      case "bio-confirm":
+        if(!(S.bioPassword || "").trim()){ toast("Enter your password (demo: any password)"); return; }
         S.bioEnabled = !S.bioEnabled;
         if(S.bioEnabled) S.bioInvalid = false;
-        toast(S.bioEnabled ? "Biometrics enabled (demo)" : "Biometrics disabled (demo)");
-        render(); break;
-
-      case "demo-restart": resetDemo(); S.view = "onboarding"; render(); break;
-      case "demo-reset": resetDemo(); S.view = "chats"; render(); break;
+        S.bioPassword = "";
+        S.modal = null;
+        toast(S.bioEnabled ? biometricName() + " enabled (demo)" : biometricName() + " disabled (demo)");
+        render();
+        break;
 
       case "hard-unlock":
         if(S.lockBusy) return;
@@ -3206,6 +3247,7 @@
 
       case "close-overlay":
         if(S.modal === "terms-gate"){ S.termsNudge = true; S.pendingChoice = null; }
+        if(S.modal === "avatar"){ S.avatarDraft = S.avatarId; }
         S.permissionPrompt = null;
         S.permissionPending = null;
         S.permissionBlocked = null;
