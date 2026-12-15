@@ -1,13 +1,14 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
 > **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线；HRP kl 切换 2026-12-12；举报+
-> 账号删除整批 2026-12-12）。** 生产 Worker `keel-server` 当前版本
-> `4d3cd29e-337a-4a4d-aba7-4077746f7e28`（2026-12-12 17:46 CST 上线 `/v1/report`、
-> `/v1/account/delete` 与迁移 0010–0012，执行记录见 §10.9；回滚点为上一版
-> `5bd536c2-7f16-4ec4-be72-341a9eb81932`，即 kl 切换版，见 §10.6），预发
-> `keel-server-staging` 当前版本
-> `37183724-3e50-4104-87ab-4a3e01e3e466`（2026-12-12 与生产同版本部署，回滚点
-> `0a77c671-e663-4801-8d0f-8ab5f52f17d0`）。`MEDIA_MEMBERSHIP_ENFORCED` 保持
+> 账号删除整批 2026-12-12；举报保留/哈希/自动处置 2026-12-15）。** 生产 Worker
+> `keel-server` 当前版本 `8e630709-c3ec-42df-96a1-43d9724f9d28`（2026-12-15 10:23 CST
+> 上线举报 180 天保留、reporter_hash 与阈值自动处置，迁移 0013/0014，执行记录见
+> §10.11；回滚点 `2dbf193e-63b0-4110-a1d6-7d5e18bb6ed0`，上一代码版
+> `1d4c9892-b726-4f20-a7b0-ff0835e56432`），预发 `keel-server-staging` 当前版本
+> `a0b29584-a641-43e2-9097-93510bfc82e4`（回滚点
+> `d919143d-90ad-4a1a-9c9d-3a3deddeffa1`，上一代码版
+> `11c7ef2c-231e-454b-86d7-b5217234e5a1`）。`MEDIA_MEMBERSHIP_ENFORCED` 保持
 > **false**（会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
@@ -547,3 +548,31 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - **已接受风险**：该端点**不做限流**（有意设计：零 D1/R2 成本、固定小响应，D1 故障时
   仍可用）。若后续在 Cloudflare 层加 WAF/机器人限速规则，须确认健康检查源不被误伤
   （例如给探针路径放行或独立规则）。
+
+## 10.11 举报保留 / 地址哈希 / 自动处置上线（2026-12-15）
+
+- 范围：举报 180 天保留清理（CSAM 永久保留）、举报人地址 HMAC-SHA256（迁移 0013，
+  过渡期仍写明文列）、阈值自动处置（迁移 0014，只拦 `POST /v1/messages`）。提交
+  `6e63115`。
+- 前置：CI run 49443957788 @ `1bfb89c` 四 job 全绿；本地 HEAD `44121b2` 仅多一个
+  docs-only 提交，`server/` 树与 origin/main 逐字节一致。
+- 迁移前备份：`/tmp/keel-backups/backup-2026-12-15-keel-staging.sql`（1,083,888 B）、
+  `backup-2026-12-15-keel.sql`（11,814 B）。本机临时目录，不随仓库保留。
+- Secret：两环境已注入 `REPORT_HASH_SECRET`（32B base64url；不回显、不落盘）。
+  缺失/非法时 `/v1/report` 失败关闭 500。
+- 迁移：keel-staging、keel 均应用 `0013_reports_reporter_hash.sql` 与
+  `0014_address_enforcement.sql`，无其它 pending。
+- 部署：staging 版本 `a0b29584-a641-43e2-9097-93510bfc82e4`（回滚点
+  `d919143d-90ad-4a1a-9c9d-3a3deddeffa1`，上一代码版 `11c7ef2c-…`）；生产版本
+  `8e630709-c3ec-42df-96a1-43d9724f9d28`（回滚点 `2dbf193e-…`，上一代码版
+  `1d4c9892-…`）。
+- 探针（staging，一次性账号）：login 200、`POST /v1/messages` 202、`POST /v1/report`
+  200、匿名 report 401、WS 握手 open（含 101；未发 auth/resume，属最小集）。DB 最新
+  举报 `reporter_hash` 为 64 hex，旧明文列仍写入（过渡批预期）。生产只读：health 200、
+  匿名 report 401、匿名 relations 401；生产未写入任何测试数据。
+- 回填：staging 4/4 行，生产无需回填（`reports` 为空）。`reporter_hash IS NULL`
+  两环境均为 **0**。
+- 发布门禁：0015（停写明文 + `DROP COLUMN reporter_address`）尚未提交/应用；官网与
+  商店包在 0015 完成且 `remaining_null=0` 前不得发布（见
+  `docs/product/profile-preset.md`）。0015 不得与 0013/0014 同批提交，否则
+  `migrations apply` 会在回填前删列。
