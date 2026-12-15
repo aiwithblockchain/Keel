@@ -23,7 +23,11 @@ createRoot(container).render(
     <PlatformProvider adapter={createAndroidPlatform()}>
       <MediaProvider adapter={media}>
         <CoreProvider client={createAndroidCoreClient()}>
-          <KeelApp appVersion={__APP_VERSION__} locale={navigator.language} />
+          <KeelApp
+            appVersion={__APP_VERSION__}
+            appBuild={__APP_BUILD__}
+            locale={navigator.language}
+          />
         </CoreProvider>
       </MediaProvider>
     </PlatformProvider>
