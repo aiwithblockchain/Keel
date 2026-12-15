@@ -13,6 +13,7 @@ mod store;
 mod terms;
 
 pub mod messaging;
+pub mod storage;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -92,14 +93,13 @@ impl AccountDeleteMarker {
 
 pub use cache::{
     CacheViewClear, CacheViewStats, cache_database_bytes, cache_media_objects_bytes,
-    cache_view_clear, cache_view_stats,
+    cache_view_clear, cache_view_clear_locked, cache_view_stats,
 };
 pub use messaging::media_files::MEDIA_OBJECTS_DIR;
-pub use messaging::membership::{
-    AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus,
-};
+pub use messaging::membership::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 pub use network::NetworkGate;
 pub use settings::{CleanupResult, SettingsStore};
+pub use storage::{GateError, GuardedError, Lease, ReadGuard, StorageGate};
 pub use store::{FileStore, StoreError};
 pub use terms::TermsStore;
 
@@ -173,11 +173,34 @@ pub enum LockSignal {
     Wiped,
 }
 
-/// Non-blocking notification registered by the messaging layer.
+/// A lock-hook signal produced while the vault slot lock was still held.
 ///
-/// Some paths run the hook while the kernel still holds its vault lock, so it
-/// must only signal (send on a channel, flip an atomic) and must never block
-/// or call back into [`VaultSession`].
+/// [`VaultSession::apply_and_persist_signaled`] runs under the vault slot lock
+/// while borrowing `&mut Vault`; firing `LockSignal::Locked` there would run
+/// the storage fence write side inside a vault lock (design §5.1). It returns
+/// this instead, and the caller fires the signal after the slot guard is
+/// dropped.
+///
+/// Hard ordering (david blocker): the hook takes a maintenance lease, and the
+/// four call sites (`enable_biometric_finish`, `change_password`,
+/// `enable_duress`, `disable_duress`) use the signalled applier together with
+/// that hook change. Keeping an inline "fire inside the slot lock" path
+/// alongside it would let "slot → lease" (hook) race "lease → slot" (a build
+/// probing the vault under its lease).
+#[allow(dead_code)]
+pub(crate) struct PendingLockSignal {
+    pub(crate) error: CommandError,
+    /// `None` when the failure does not require the hook (encoding or apply
+    /// errors); the caller still returns `error`.
+    pub(crate) signal: Option<LockSignal>,
+}
+
+/// Lock-hook notification registered by the messaging layer.
+///
+/// Contract: never fired while the kernel holds its vault slot lock, and it
+/// must not block on the vault or call back into [`VaultSession`]. Blocking on
+/// the storage fence is expected — the kernel hook takes the maintenance
+/// lease — and is bounded by the single storage operation in flight.
 pub type LockHook = Arc<dyn Fn(LockSignal) + Send + Sync>;
 
 /// MWK handed to the shell between the two enable steps.
@@ -890,7 +913,7 @@ impl VaultSession {
         let (snapshot, old_ref) = {
             let mut slot = self.lock_vault();
             self.ensure_loaded(&mut slot)?;
-            let old_ref = match &mut *slot {
+            let applied = match &mut *slot {
                 Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
                 Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
                 Loaded::Ready(vault) => {
@@ -900,12 +923,21 @@ impl VaultSession {
                     if self.state_generation.load(Ordering::SeqCst) != ticket.generation {
                         return Err(invalid_input());
                     }
-                    self.apply_and_persist(vault, |vault| {
+                    self.apply_and_persist_signaled(vault, |vault| {
                         vault.install_biometric_wrap(blob_ref, blob)
-                    })?
+                    })
                 }
             };
-            (self.snapshot_from(&slot), old_ref)
+            match applied {
+                Ok(old_ref) => (self.snapshot_from(&slot), old_ref),
+                Err(pending) => {
+                    drop(slot);
+                    if let Some(signal) = pending.signal {
+                        self.fire_lock_hook(signal);
+                    }
+                    return Err(pending.error);
+                }
+            }
         };
         if let Some(old) = old_ref
             && old != blob_ref
@@ -1042,7 +1074,8 @@ impl VaultSession {
                     if !unchanged {
                         None
                     } else if let Some(blob_ref) = vault.take_biometric_blob() {
-                        // Self-heal uses a plain replace, not apply_and_persist:
+                        // Self-heal uses a plain replace, not the signalled
+                        // applier: no mutation runs, so no restore is needed.
                         // a failed write must not restore the dead wrap.
                         self.state_generation.fetch_add(1, Ordering::SeqCst);
                         let after_removal = self.state_generation.load(Ordering::SeqCst);
@@ -1144,12 +1177,25 @@ impl VaultSession {
     ) -> Result<Option<String>, CommandError> {
         let mut slot = self.lock_vault();
         self.ensure_loaded(&mut slot)?;
-        match &mut *slot {
-            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+        let applied = match &mut *slot {
+            Loaded::Absent => Err(PendingLockSignal {
+                error: CommandError::new(ErrorCode::VaultUninitialized),
+                signal: None,
+            }),
             Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-            Loaded::Ready(vault) => self.apply_and_persist(vault, |vault| {
+            Loaded::Ready(vault) => self.apply_and_persist_signaled(vault, |vault| {
                 vault.change_password(old_password, new_password)
             }),
+        };
+        drop(slot);
+        match applied {
+            Ok(removed) => Ok(removed),
+            Err(pending) => {
+                if let Some(signal) = pending.signal {
+                    self.fire_lock_hook(signal);
+                }
+                Err(pending.error)
+            }
         }
     }
 
@@ -1161,12 +1207,25 @@ impl VaultSession {
     ) -> Result<Option<String>, CommandError> {
         let mut slot = self.lock_vault();
         self.ensure_loaded(&mut slot)?;
-        match &mut *slot {
-            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+        let applied = match &mut *slot {
+            Loaded::Absent => Err(PendingLockSignal {
+                error: CommandError::new(ErrorCode::VaultUninitialized),
+                signal: None,
+            }),
             Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-            Loaded::Ready(vault) => self.apply_and_persist(vault, |vault| {
+            Loaded::Ready(vault) => self.apply_and_persist_signaled(vault, |vault| {
                 vault.enable_duress(password, duress_password)
             }),
+        };
+        drop(slot);
+        match applied {
+            Ok(removed) => Ok(removed),
+            Err(pending) => {
+                if let Some(signal) = pending.signal {
+                    self.fire_lock_hook(signal);
+                }
+                Err(pending.error)
+            }
         }
     }
 
@@ -1174,11 +1233,24 @@ impl VaultSession {
     pub fn disable_duress(&self, password: &str) -> Result<(), CommandError> {
         let mut slot = self.lock_vault();
         self.ensure_loaded(&mut slot)?;
-        match &mut *slot {
-            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
+        let applied = match &mut *slot {
+            Loaded::Absent => Err(PendingLockSignal {
+                error: CommandError::new(ErrorCode::VaultUninitialized),
+                signal: None,
+            }),
             Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
             Loaded::Ready(vault) => {
-                self.apply_and_persist(vault, |vault| vault.disable_duress(password))
+                self.apply_and_persist_signaled(vault, |vault| vault.disable_duress(password))
+            }
+        };
+        drop(slot);
+        match applied {
+            Ok(()) => Ok(()),
+            Err(pending) => {
+                if let Some(signal) = pending.signal {
+                    self.fire_lock_hook(signal);
+                }
+                Err(pending.error)
             }
         }
     }
@@ -1241,32 +1313,76 @@ impl VaultSession {
 
     /// Applies a keystore mutation and persists it. On a write failure the
     /// in-memory vault is restored from the bytes still on disk, so memory and
-    /// storage never disagree.
-    fn apply_and_persist<T>(
+    /// storage never disagree, and the caller gets a [`PendingLockSignal`].
+    ///
+    /// Why the signal (hard ordering, david blocker): callers run this while
+    /// holding the vault slot lock (`lock_vault`), and the lock hook takes the
+    /// storage maintenance lease. Firing the hook inside the slot lock would
+    /// create the cycle "slot → lease", which meets "lease → slot" from a
+    /// build that probes `is_unlocked` under its lease. So the two
+    /// persist-failure branches only *return* the signal; the caller drops the
+    /// slot lock and then fires it.
+    fn apply_and_persist_signaled<T>(
         &self,
         vault: &mut Vault,
         apply: impl FnOnce(&mut Vault) -> Result<T, KeystoreError>,
-    ) -> Result<T, CommandError> {
-        let before = Zeroizing::new(vault.to_bytes().map_err(map_keystore)?);
-        let result = apply(vault).map_err(map_keystore)?;
+    ) -> Result<T, PendingLockSignal> {
+        let before = match vault.to_bytes() {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(error) => {
+                return Err(PendingLockSignal {
+                    error: map_keystore(error),
+                    signal: None,
+                });
+            }
+        };
+        let result = match apply(vault) {
+            Ok(result) => result,
+            Err(error) => {
+                return Err(PendingLockSignal {
+                    error: map_keystore(error),
+                    signal: None,
+                });
+            }
+        };
         let bytes = match vault.to_bytes() {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(error) => {
-                *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+                let restored = match Vault::from_bytes(&before) {
+                    Ok(restored) => restored,
+                    Err(restore) => {
+                        return Err(PendingLockSignal {
+                            error: map_keystore(restore),
+                            signal: None,
+                        });
+                    }
+                };
+                *vault = restored;
                 // The restored vault is locked; the gate and the messaging
-                // database must follow it. A failed `from_bytes` keeps the
-                // mutated vault in memory, whose unlocked state is consistent
-                // with an open gate.
+                // database must follow it.
                 self.network.disable();
-                self.fire_lock_hook(LockSignal::Locked);
-                return Err(map_keystore(error));
+                return Err(PendingLockSignal {
+                    error: map_keystore(error),
+                    signal: Some(LockSignal::Locked),
+                });
             }
         };
         if self.store.replace(&bytes).is_err() {
-            *vault = Vault::from_bytes(&before).map_err(map_keystore)?;
+            let restored = match Vault::from_bytes(&before) {
+                Ok(restored) => restored,
+                Err(restore) => {
+                    return Err(PendingLockSignal {
+                        error: map_keystore(restore),
+                        signal: None,
+                    });
+                }
+            };
+            *vault = restored;
             self.network.disable();
-            self.fire_lock_hook(LockSignal::Locked);
-            return Err(internal());
+            return Err(PendingLockSignal {
+                error: internal(),
+                signal: Some(LockSignal::Locked),
+            });
         }
         self.state_generation.fetch_add(1, Ordering::SeqCst);
         Ok(result)

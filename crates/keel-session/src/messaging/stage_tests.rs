@@ -1,6 +1,9 @@
 //! S2-4 tests: sending, retry, inbound apply, pagination, sync, requests,
 //! blocks, and receipts. Mock transport only.
 
+// P1b deletes the legacy constructors; remove this allow with them.
+#![allow(deprecated)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

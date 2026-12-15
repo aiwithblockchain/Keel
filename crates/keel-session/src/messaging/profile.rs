@@ -7,6 +7,9 @@
 //! validation and for the default avatar derivation; nothing here logs a
 //! nickname or note in the clear.
 
+// P1b deletes the legacy constructors; remove this allow with them.
+#![allow(deprecated)]
+
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, AvatarSource, ContactNoteSetRequest, ContactNoteSetResponse,

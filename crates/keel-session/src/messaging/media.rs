@@ -33,6 +33,7 @@ use super::media_files::{MediaFiles, recv_rel, sent_rel, valid_object_id};
 use super::rows;
 use super::transport::{HttpMethod, RequestClass};
 use super::{MessagingService, internal_error};
+use crate::storage::{GuardedError, StorageGate};
 
 /// Plaintext limit: 10 MiB by plaintext, matching the media contract.
 pub(crate) const MAX_PLAINTEXT_BYTES: u64 = 10 * 1024 * 1024;
@@ -253,6 +254,34 @@ fn media_path_referenced(db: &MessageDb, relative: &str) -> bool {
         )? > 0)
     })
     .unwrap_or(true)
+}
+
+/// (P1a) one rule for "a stored object whose row did not land"
+/// (design §5.3② item 5). Replaces the split handling in
+/// `store_pending_media_blocking` and the receive `Ok(_)` branch. The decision
+/// starts from [`StorageGate::check_epoch`] with `captured_epoch`:
+///
+/// - `EpochChanged` → delete the file unconditionally (the deletion segment
+///   has already removed the tree or is about to; the remove is a no-op
+///   there), never fall back to "database closed keeps the file";
+/// - epoch unchanged → keep the file only when a row references it
+///   ([`media_path_referenced`]); a closed database keeps it, because an
+///   orphan is reclaimable by the sweep while a lost object is not.
+#[allow(dead_code)]
+fn settle_stored_object(
+    gate: &StorageGate,
+    captured_epoch: u64,
+    db: &MessageDb,
+    files: &MediaFiles,
+    relative: &str,
+) {
+    if gate.check_epoch(captured_epoch).is_err() {
+        files.remove(relative);
+        return;
+    }
+    if !media_path_referenced(db, relative) {
+        files.remove(relative);
+    }
 }
 
 fn media_kind_name(kind: MediaKind) -> &'static str {
@@ -1328,6 +1357,27 @@ impl MessagingService {
                 Err(CommandError::from(error))
             }
         }
+    }
+
+    /// (P1a) [`write_temp_media`](Self::write_temp_media) under the
+    /// storage fence read side (design §5.3③). The epoch is re-checked with
+    /// [`ReadGuard::check_epoch`] before `fs::write`; a mismatch fails with
+    /// `GuardedError::Gate(GateError::EpochChanged)` without creating a file,
+    /// so a late download can never leave a plaintext view copy after a lock
+    /// or erase. The post-write active registration is unchanged; I/O failures
+    /// come back as `GuardedError::Inner(CommandError)`.
+    #[allow(dead_code)]
+    fn write_temp_media_guarded(
+        &self,
+        gate: &StorageGate,
+        captured_epoch: u64,
+        stored: &StoredMedia,
+        plaintext: &[u8],
+    ) -> Result<String, GuardedError<CommandError>> {
+        let guard = gate.read()?;
+        guard.check_epoch(captured_epoch)?;
+        self.write_temp_media(stored, plaintext)
+            .map_err(GuardedError::Inner)
     }
 
     fn write_temp_media(

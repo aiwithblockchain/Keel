@@ -1,7 +1,7 @@
 # 存储就绪与三通道并发写 · 统一设计
 
 > 2026-12-15 设计（总架构师）。先设计后实现，本文不含代码改动。
-> 版本：v3（2026-12-15，回填 bob/clark/david 评审、主 PM 转达意见与 clark 的钩子路径复核；见 §11）。
+> 版本：v7.1（2026-12-15，bob PASS；P1a 实现评审后修正擦除时序：闩锁置于擦凭证与锁钩子之后）。
 > 依据：主 PM 2026-12-15 任务；已验收路径
 > [媒体密文阶段 2/4/5](../design/media-ciphertext-storage.md)、
 > [缓存清理 S7](cache-cleanup-design.md)、
@@ -48,7 +48,7 @@
 | 就绪建立 | 解锁/生物解锁/首启 commit/导入 | 见 §2.5（iOS 在解锁时、Android 在 `network_enable` 时、其余在首个命令时） | 进入 Unlocked 时一次建立，早于响应返回 |
 | 锁屏/硬锁 | 锁钩子 + 壳清理 | 关库、清内核 temp、清壳 drafts+received | 顺序固定，期间不产生新文件 |
 | 登出 | `session_logout` | 只清 `received`，保留草稿、DB、密文 | 不变 |
-| 擦除/胁迫擦除 | `erase_local_data` | 关闸 → 停 WS → 擦凭证（触发锁钩子）→ 关库 → 删各通道 → 置闩锁 | 与任何在途写不交叠；残留为零或整体失败 |
+| 擦除/胁迫擦除 | `erase_local_data` | 关闸 → 停 WS → 擦凭证/关库 → `erase_vault_credentials`（触发锁钩子）→ 删各通道（当前无栅栏/闩锁） | 与任何在途写不交叠；残留为零或整体失败 |
 | 迁移 | `MessageDb::open` | 单事务 v→8（含 v7 BLOB 行作废） | 不暴露半迁移状态；不在 async worker 上跑 |
 
 ### 1.3 需要回答的问题
@@ -119,7 +119,7 @@ iOS（`client/ios/src-tauri/src/core.rs:2404`）：
 5. `cache_view_clear`（内核查看副本）→ 壳 `cleanup_all`（drafts+received）→ 删 `media-objects/` 整目录
    → 删 DB 与 sidecar、settings、临时文件；
 6. 清 refresh token、生物钥匙、WebView 存储；
-7. 全部成功才解除闩锁。
+7. 全部成功才解除 fail-closed（`erase_failed = false`）。
 
 Android（`client/android/src-tauri/src/core.rs:2180`）同构，差异：查看副本由锁钩子清，
 壳 `cleanup_all` 走 Kotlin；另删相机暂存与旧版 `files/media-tmp`（`2223`–`2238`）。
@@ -291,7 +291,10 @@ struct StorageGate {
 **建立时点**：每一次进入 `Unlocked` 的状态转换都在 **blocking 池**上构建服务
 （打开+迁移+建目录+排清扫），并在响应返回前完成，但闸门与 WS 的归属不同：
 
-- `vault_unlock`、`vault_unlock_biometric`：构建 + 开网络闸 +（已登录）启动 WS（同 iOS 现状）。
+- `vault_unlock`、`vault_unlock_biometric`：构建 →（**同一 blocking 任务内、`open_ready` 返回后**）
+  `network_enable()` →（已登录）用已就绪的服务启动 WS → 返回响应。`open_ready` 本身**不开闸**，
+  `origin` 只标注调用方下一步；开闸失败不使解锁失败（服务已就绪，记录日志，Home 会再次
+  `network_enable`）。
 - 首启 `commit`、`import`：**只构建，不开闸、不启 WS**——引导期保持零网络；网络闸仍由
   Home 首帧的 `network_enable` 打开，WS 也在那里启动。
 
@@ -351,6 +354,11 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 | 内核查看缓存清理 | 写锁 | 不递增 | 跳过活动文件；不可信根失败关闭 |
 | 壳缓存清理/启动维护 | 写锁（通过内核导出的 `maintenance_lease` + `*_locked` 变体） | 不递增 | 与内核清理同一把锁，避免嵌套死锁；运行期草稿不删 |
 | 锁钩子 | 写锁 | **递增** | 关库 → 清内核 temp →（胁迫擦除时清 token）→ 重置会话；期间写者被挡在锁外 |
+| 启动残留擦除补偿 | 写锁 + `cleanup_ops` | 不递增 | `cleanup_residual_account_data`（启动期、core 就绪前）：删壳媒体、`media-objects/`、DB；栅栏句柄须在 `CoreState::new`/`init` 之前创建，否则与惰性构建共享不到同一句柄 |
+| fail-closed 清理 | 写锁（有界等待） | 不递增 | 三个实际删除点：Android `CoreState::guard_unlocked`（`core.rs:984`）、Android `commands.rs:121`（pick/camera/record 用）、iOS `ensure_unlocked`（`core.rs:727`，`guard_unlocked` 只是包装）；均在租约内清壳 drafts+received |
+| 退出清理 | 写锁，有界等待（约 1 s） | 不递增 | `RunEvent::Exit`：Android `platform/mod.rs:76`、iOS `lib.rs:268`；取到租约则清壳 drafts+received 与内核查看副本（`cache_view_clear_locked(&Lease)`；`platform/mod.rs` 只有 `AppHandle`，需 `app.state::<CoreState>()` 取句柄），超时则跳过——下次启动的 startup sweep 兜底，退出不阻塞在 10 MB 写入上 |
+| 草稿清理命令 | 写锁 + `cleanup_ops` | 不递增 | `media_cleanup_temp`：只删 drafts；纳入租约以与两阶段采纳互斥。两壳入口在 `commands.rs`，改走 CoreState 方法（P1b 范围内） |
+| settings/terms 写入 | **豁免（不取栅栏）** | — | 均不含账号内容；terms 为安装级且擦除本就不删；settings 仅偏好项。如后续要求目录级零残留，再把 `settings.rs::persist_state` 纳入 P1a |
 | 擦除删除段 | 写锁覆盖读全部删除 | 已在钩子内递增 | 删 `media-objects/`、shell 树、DB/sidecar、settings、临时文件；失败置闩锁 |
 | 登出 | 写锁 | 不递增 | 只删 `received`；保留其余 |
 
@@ -361,12 +369,18 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 - 擦除**不得**在持有租约时调用任何 vault 操作（`erase_vault_credentials`、锁钩子）；钩子必须在
   vault 槽锁外触发——现状除 `apply_and_persist` 的失败分支外成立（见 §5.1），P1 把该分支改为
   返回信号、调用方在槽锁释放后触发；§8.1 增加"钩子执行时 vault 锁未被持有"的注入断言
-  （探针内 `try_lock` 成功）。
+  （探针内 `try_lock` 成功）。擦凭证与钩子还必须**先于置闩锁**完成：闩锁会拒绝钩子随后取租约，
+  提前置位等于让钩子静默跳过递增、删除段也取不到租约（§5.5）。
 - 壳的取锁顺序固定为 `erase_ops → maintenance_lease → cleanup_ops → 消息库`，禁止反向；缓存清理
   入口必须先取租约再取 `cleanup_ops`（现状是先取 `cleanup_ops`，需调整）。`lock_ops`/`erase_ops`
   今天互不排他，后台锁可与擦除并发；栅栏 + 擦除闩锁收口这一并发，文档明写。
-- 壳写入的删除与豁免：活动集在壳 Rust；只有 `cache_clear` 的 received 清理跳过活动名；锁屏、
-  登出、擦除、启动扫除一律全删（Kotlin `removeFiles` 路径不变，由 Rust 入口决定豁免集）。
+- fail-closed 清理的重复实现：Android `commands.rs` 的私有 `guard_unlocked`（被 5 个 pick/camera/record
+  命令使用）应直接改调 `CoreState::guard_unlocked`，删掉重复实现，避免两处口径分叉；iOS 的删除
+  统一落在 `ensure_unlocked`。
+- 必须改为"先取租约、再取 `cleanup_ops`"的四个入口（bob 点名）：`cache_clear`（`core.rs:930`）、
+  `startup_maintenance`（`core.rs:1776`）、`cleanup_if_due`（`core.rs:1810`）、
+  `nativeRunKernelCleanup`（`cache.rs:385`，WorkManager）。登出/锁屏入口已在各自行内；
+  `MainActivity` 直调按上一条归一。
 - `MainActivity.kt:46/107` 直接调用 `KeelMedia.cleanupStale`，绕过 Rust 锁与租约：P1 归一到一个
   Rust 入口；若保留直调，须以"core 尚未并发"为前提并写明。
 - 清扫分批（david 建议）：先读引用集（不持写锁），再按批取写锁删除，取锁前后校验代际，变了即中止。
@@ -376,22 +390,28 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 
 ### 5.5 生命周期时序（固定顺序）
 
-**锁屏**：网络关闸 → 存储写锁：递增代际、关库、清内核 temp → 壳清 drafts+received（同一写锁内）
-→ 停 WS。任何在途写要么在递增前完成（产物被清），要么在递增后拒绝。
+**锁屏**：网络关闸 → 存储写锁（钩子内）：递增代际、关库、清内核 temp → 停 WS →
+壳清 drafts+received（**另一段写锁**：`emit_app_locked` 在 `lock_ops` 段结束后才发出，壳清理
+无法与钩子共用同一段）。两段之间由"代际已递增 + 壳写入两阶段（读锁内校验代际）"保证安全：
+迟到的壳写入要么在清理段前完成（被清掉），要么在清理段之后看到新代际而拒绝。
 
-**解锁/生物解锁**：解锁成功 → **blocking 池**：建服务（打开+迁移+ensure+prepare+排清扫）
-→ 开网络闸 →（已登录则）启动 WS → 返回响应。
+**解锁/生物解锁**：解锁成功 → **blocking 池**：`open_ready` 建服务（打开+迁移+ensure+prepare+排清扫）
+→ `open_ready` 返回后在**同一 blocking 任务内**由调用方 `network_enable()` →（已登录则）用已就绪
+服务启动 WS → 返回响应。开闸不在 `open_ready` 内，也不得在栅栏写锁内执行（需取 vault 锁）。
 
 **首启 commit/导入**：提交/导入成功 → **blocking 池**：只建服务（仅就绪；**不开闸、不启 WS**）
 → 返回响应；网络闸与 WS 留给 Home 的 `network_enable`（引导期零网络）。
 
 **登出**：清凭证与内存会话 → 壳清 `received`（写锁）→ 保留 DB、密文、草稿、清扫标记。
 
-**擦除**：置闩锁 → 关闸 → 停 WS → 取缓存服务：擦凭证、关库 → `erase_vault_credentials`
-（内部触发锁钩子：写锁内递增、关库、清内核 temp）→ 丢槽 → 写锁内删除段（内核查看副本、
-壳 trees、`media-objects/`、DB/sidecar、settings、临时文件）→ 清 token/生物钥匙/WebView →
-全部成功才解除闩锁。擦凭证与钩子在任何租约之外完成；账号删除的 accepted 标记由调用方在擦除前
-写入、擦除完成后清理，位于栅栏之外（先标后删），文档注明。
+**擦除**：关闸 → 停 WS → 取缓存服务：擦凭证、关库 → `erase_vault_credentials`
+（内部触发锁钩子：钩子在自己的租约内递增代际、关库、清内核 temp）→ 丢槽 →
+**取租约 → 置闩锁** → 写锁内删除段（内核查看副本、壳 trees、`media-objects/`、DB/sidecar、
+settings、临时文件）+ 清 token/生物钥匙/WebView → **清闩锁 → 释租约**；上述步骤全部成功才解除
+闩锁，任一失败保持闩锁并置 `erase_failed`。**闩锁不得提前置位**：闩锁拒绝一切新的读/租约获取，
+提前置位会让钩子取租约得 `EraseLatched` 而静默跳过递增，壳体随后也取不到删除租约而自锁。
+擦凭证与钩子在任何租约之外完成（故必须先于删除租约）；账号删除的 accepted 标记由调用方在
+擦除前写入、擦除完成后清理，位于栅栏之外（先标后删），文档注明。
 
 **迁移**：只在建服务时发生，单事务；对命令不可见（服务未发布）；迁移失败按就绪失败处理。
 
@@ -405,10 +425,13 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 
 ### 5.7 壳/内核边界与 API 契约
 
-- **所有权**：壳按数据目录创建唯一 `StorageGate` 句柄并持有 `Arc`；构建服务时 clone 注入；
+- **所有权**：壳按数据目录创建唯一 `StorageGate` 句柄并持有 `Arc`；**必须在 `CoreState::new`/`init`
+  之前创建**（启动残留擦除补偿与后续惰性构建要共享同一把锁）；构建服务时 clone 注入；
   擦除在服务槽为空时也必须能取写锁（句柄不依赖服务存活）。内核不提供全局注册表（§10.1）。
-- **租约**：`maintenance_lease()` 返回不可克隆的写守卫；`cache_view_clear_locked(&Lease, ..)`
-  等以 token 参数接收；禁止同线程二次取写锁（壳保证不嵌套；检出时返回错误而非死锁）。
+- **租约**：`maintenance_lease()` 返回不可克隆的写守卫；另提供
+  `maintenance_lease_timeout(Duration) -> Option<Lease>`，供退出与 fail-closed 路径有界等待
+  （超时返回 `None`，调用方跳过清理）。`cache_view_clear_locked(&Lease, ..)` 等以 token 参数
+  接收；禁止同线程二次取写锁（壳保证不嵌套；检出时返回错误而非死锁）。
 - **构建**：壳调用内核的已就绪构建入口（内部持写锁、查闩锁、复核 Unlocked）；失败返回错误，
   由壳按 §5.2 的重试策略处理。
 - **WorkManager/冷进程**：无 core 时不构建服务、不开库；只调用内核 `cache_view_clear`
@@ -593,14 +616,64 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
   评审 david/clark/bob；验收含 §8.4 的 1/2/6。
 - P1 开工前提交文件级写入范围与拟派会话，登记并行批次后放行；设计定稿后不再自行动代码。
 
+### david 补充（2026-12-15）
+
+- 三通道的内核创建点已穷举，**无新增栅栏点**：`media_files::store`（含 `.part`）、
+  `write_temp_media`、`prepare_temp_dir`/`ensure`、`MessageDb::open` 均已在 v2 规则内。
+- 三通道之外：`settings.rs::persist_state`、`terms.rs::persist_record` 可在擦除删除段后重建文件；
+  `store.rs::write_and_rename`（keystore）已由"擦凭证先于删除段 + `wipe_failed` 闩锁"覆盖。
+  处置：settings/terms **明确豁免**（不含账号内容；terms 为安装级且擦除本就不删；settings 仅偏好项），
+  若后续要求目录级零残留，再把 `settings.rs` 作为增量纳入 P1a。
+
+### bob 第三轮（2026-12-15）
+
+| # | 意见 | 处置 |
+|---|---|---|
+| 1 | 锁屏"同一写锁内"与调用栈不符：`emit_app_locked` 在 `lock_ops` 段结束后才发出，壳清理只能另取一段写锁 | 采纳方案 (b)：§5.5 改为两段写锁，中间窗口由"代际已递增 + 壳写入两阶段"保证；不引入 token 传给钩子 |
+| 2 | `cleanup_residual_account_data` 未入表；栅栏须早于 `CoreState::new`/`init` 创建 | 采纳：§5.4 表新增行；§5.7、§12 写明创建时点 |
+| 3 | `guard_unlocked` 属第四类删除入口 | 采纳：§5.4 表新增行 |
+| 4 | `media_cleanup_temp` 删 drafts 未入表 | 采纳：纳入租约 + `cleanup_ops` |
+| 5 | 点名四个"先租约后 `cleanup_ops`"的入口 | 采纳：§5.4 已列 `cache_clear`/`startup_maintenance`/`cleanup_if_due`/`nativeRunKernelCleanup` |
+| 6 | 锁序方向 lease 在前 | 已定，无异议 |
+| 7 | P1b-Android 文件清单缺 `commands.rs`（`media_cleanup_temp`）与 `lib.rs`（gate 创建早于 `init`/残留补偿）；iOS 同理缺 `commands.rs` | 采纳：§12 两壳各补 `commands.rs`，Android 另补 `lib.rs`；§5.4 表注明入口改走 CoreState 方法；主 PM 按此重新登记 |
+| 8 | 消息口径"经 Rust 包装取 `cleanup_ops` 后再取租约"与文面相反 | 以文面为准：**先租约、后 `cleanup_ops`**；此前消息口径作废 |
+| 9 | 退出清理未入表：Android `platform/mod.rs:76`、iOS `lib.rs:268` 的 `RunEvent::Exit → cleanup_all_best_effort` | 采纳：§5.4 新增行——写锁**有界等待约 1 s**，取到则清壳 drafts+received 与内核查看副本，超时跳过，下次启动 startup sweep 兜底；Android `platform/mod.rs` 进 §12 |
+| 10 | `guard_unlocked` 的删除点未点准：Android 两份实现、iOS 真正删除在 `ensure_unlocked` | 采纳：§5.4 行点名三个实际删除点（Android `core.rs:984`、`commands.rs:121`、iOS `core.rs:727`） |
+| 11 | `media_cleanup_temp` 租约落点未定 | 定为**命令入口**（CoreState 方法）取租约；两壳 `commands.rs` 纳入 P1b，`media/mod.rs` 只保留文件操作（§12 补充口径） |
+| 12 | **PASS**；建议租约补超时变体、退出行点名内核入口与句柄取法 | 采纳（v7）：§5.7 增 `maintenance_lease_timeout(Duration) -> Option<Lease>`；§5.4 退出行点名 `cache_view_clear_locked(&Lease)` 与 `app.state::<CoreState>()`。评审可关闭 |
+
+### 主 PM（2026-12-15，P1 登记）
+
+- P1a / P1b-iOS / P1b-Android 三批登记，文件范围与 §12 一致；P1a 先落并过 david 评审后放 P1b；
+  双端零重叠可并行；共享 UI/契约与根清单无改动；与阶段 2/4/5 的追加按单写者重新登记。
+- 暂不放行开工，等用户开工令；设计冻结。
+
+### david（2026-12-15，P1a 实现评审）
+
+| # | 意见 | 处置 |
+|---|---|---|
+| 1 | **PASS**（P1a 实现）。一处设计阻断（P1b 前置）：§5.5 原写「置闩锁 → … → `erase_vault_credentials`（钩子）」，而闩锁拒绝一切新读/租约（`storage.rs:35–39`、`:208`、`:240`）；照此实现，钩子取租约得 `EraseLatched`、静默跳过代际递增，壳体随后也取不到删除租约——自锁 | 采纳：§5.5 改为「擦凭证+钩子（取租约→递增→关库→清 temp）→ 取租约 → 置闩锁 → 删除 → 清闩锁 → 释租约」；§1.2、§5.4 同步；`storage.rs` 模块 doc 整体改写（见回复） |
+| 2 | 钩子的 `EraseLatched` 分支加 debug 日志，区分「擦除进行中」与「顺序用错」 | 已由主 PM 转写者加 |
+
 ## 12. P1 文件级写入范围（提案，待主 PM 登记）
 
 | 批次 | 拟派 | 文件 | 说明 |
 |---|---|---|---|
 | P1a 内核 | iOS PM 组共享内核写者 | `crates/keel-session/src/storage.rs`（新增）、`messaging/mod.rs`、`messaging/db.rs`、`messaging/media.rs`、`messaging/media_files.rs`、`cache.rs`、`lib.rs` | 栅栏/代际/租约、构建入口与闩锁、写者检查点、清扫分批、钩子信号化；API 先行 |
-| P1b-iOS 壳 | iOS PM 组 | `client/ios/src-tauri/src/core.rs`、`media/cache.rs`、`media/mod.rs`、`lib.rs`（启动维护取租约） | 构建注入、擦除/清理锁序、adopt 两阶段；不改 `commands.rs` |
-| P1b-Android 壳 | Android PM 组 | `client/android/src-tauri/src/core.rs`、`cache.rs`、`media/mod.rs`、`media/android.rs`、`gen/android/.../MainActivity.kt`、`KeelMedia.kt`、`KeelCache.kt` | 同上 + 删除入口归一 + 活动集跳过 |
+| P1b-iOS 壳 | iOS PM 组 | `client/ios/src-tauri/src/core.rs`、`lib.rs`、`commands.rs`、`media/cache.rs`、`media/mod.rs` | 构建注入、擦除/清理锁序、adopt 两阶段、`media_cleanup_temp` 入口改走 CoreState 方法 |
+| P1b-Android 壳 | Android PM 组 | `client/android/src-tauri/src/core.rs`、`lib.rs`、`commands.rs`、`cache.rs`、`platform/mod.rs`、`media/mod.rs`、`media/android.rs`、`gen/android/.../MainActivity.kt`、`KeelMedia.kt`、`KeelCache.kt` | 同上 + 删除入口归一 + 活动集跳过；`lib.rs` 负责 gate 创建早于 init/残留补偿；`platform/mod.rs` 为 `RunEvent::Exit` 清理入口 |
 | 共享 UI / 契约 | 无 | — | P1 无契约与 UI 改动 |
+
+补充口径：
+
+- **本表为 v6 修订**：P1b 两壳各增 `commands.rs`，Android 另增 `lib.rs` 与 `platform/mod.rs`；
+  主 PM 需按此重新登记，已登记的旧清单作废。
+- `commands.rs` 纳入 P1b 的原因：`media_cleanup_temp` 的租约在**命令入口**（CoreState 方法）获取；
+  `media/mod.rs` 只保留文件操作。命令层不动就无法保证"先租约、后 `cleanup_ops`"。
+- `settings.rs`/`terms.rs` **不纳入 P1 写入范围**（§5.4 豁免）：两者不含账号内容；terms 为安装级
+  且擦除本就不删；settings 仅偏好项。若后续要求目录级零残留，再作为增量登记。
+- 壳的 `StorageGate` 句柄创建必须早于 `CoreState::new`/`init`，属于两壳 `core.rs`/`lib.rs` 的
+  既有写入范围，不新增文件。
 
 排序与并行：
 

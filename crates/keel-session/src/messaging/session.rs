@@ -9,6 +9,9 @@
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
 //! Nothing caller-supplied is ever trusted.
 
+// P1b deletes the legacy constructors; remove this allow with them.
+#![allow(deprecated)]
+
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 

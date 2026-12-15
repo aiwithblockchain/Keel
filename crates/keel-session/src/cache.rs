@@ -12,6 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use keel_contracts::error::{CommandError, ErrorCode};
 
+use crate::storage::Lease;
+
 /// A measured view cache. `precise` is false when any entry was skipped
 /// (symlink, permission error, unknown file type) and the total is a lower
 /// bound.
@@ -217,6 +219,28 @@ pub fn cache_view_clear(db_path: &Path) -> Result<CacheViewClear, CommandError> 
     let mut result = CacheViewClear::default();
     clear_dir(&dir, &active, &mut result)?;
     Ok(result)
+}
+
+/// (P1a) [`cache_view_clear`] for callers that already hold the
+/// storage fence write side — the lock hook, erase deletion segment, shell
+/// maintenance and exit cleanup (design §5.4/§5.7). The [`Lease`] token is
+/// proof of the write side, so nothing is re-acquired: taking the fence again
+/// on the same thread would be [`crate::storage::GateError::NestedLock`].
+/// Acquisition order is fixed — `erase_ops → maintenance lease → cleanup_ops
+/// → message database` — so the caller takes the lease *before* calling this,
+/// never after. Semantics are identical: missing files succeed, active files
+/// are skipped, an untrusted root deletes nothing. Cannot fail with a gate
+/// error (the token already proves the write side); only I/O failures surface
+/// as `CommandError`. Non-reentrant: do not call the plain
+/// [`cache_view_clear`] from inside.
+#[allow(dead_code)]
+pub fn cache_view_clear_locked(
+    lease: &Lease,
+    db_path: &Path,
+) -> Result<CacheViewClear, CommandError> {
+    // The token is proof of the write side; nothing is re-acquired.
+    let _ = lease;
+    cache_view_clear(db_path)
 }
 
 /// Size of the message database including its WAL and shared-memory files.

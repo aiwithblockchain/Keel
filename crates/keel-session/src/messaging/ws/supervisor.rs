@@ -5,6 +5,9 @@
 //! Correctness never depends on the stream: every reconnect resumes from the
 //! local high-water mark, so dropped frames are replayed by the server.
 
+// P1b deletes the legacy constructors; remove this allow with them.
+#![allow(deprecated)]
+
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;

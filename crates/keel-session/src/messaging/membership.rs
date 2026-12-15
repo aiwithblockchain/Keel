@@ -11,9 +11,9 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::MessagingService;
 use super::http;
 use super::transport::HttpMethod;
-use super::MessagingService;
 
 /// Server response for `GET /v1/membership` and `/v1/membership/appstore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

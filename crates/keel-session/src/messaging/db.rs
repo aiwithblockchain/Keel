@@ -15,6 +15,8 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
 
+use crate::storage::{GuardedError, ReadGuard, StorageGate};
+
 pub const SCHEMA_VERSION: u32 = 8;
 
 /// Marks the one-shot legacy media cleanup done (v7 migration). Kept as data
@@ -280,6 +282,13 @@ pub enum DbError {
     UnsupportedSchema(u32),
     /// The database was closed by the lock hook; the caller must reopen it.
     Closed,
+    /// The storage epoch moved between entry and commit; the write was
+    /// abandoned. Distinct from [`Closed`](Self::Closed) so a guarded writer
+    /// never reports a stale-generation abort as a closed database.
+    EpochChanged {
+        expected: u64,
+        actual: u64,
+    },
 }
 
 impl fmt::Display for DbError {
@@ -290,6 +299,9 @@ impl fmt::Display for DbError {
             Self::Sqlite(error) => write!(f, "database: {error}"),
             Self::UnsupportedSchema(version) => write!(f, "unsupported schema {version}"),
             Self::Closed => f.write_str("database is closed"),
+            Self::EpochChanged { expected, actual } => {
+                write!(f, "storage epoch moved from {expected} to {actual}")
+            }
         }
     }
 }
@@ -299,7 +311,7 @@ impl std::error::Error for DbError {
         match self {
             Self::Io(error) => Some(error),
             Self::Open(error) | Self::Sqlite(error) => Some(error),
-            Self::UnsupportedSchema(_) | Self::Closed => None,
+            Self::UnsupportedSchema(_) | Self::Closed | Self::EpochChanged { .. } => None,
         }
     }
 }
@@ -333,6 +345,9 @@ impl DbError {
                     )
             ),
             Self::UnsupportedSchema(_) => false,
+            // A stale-generation abort is a fence decision, not a frame
+            // fault; retrying the same frame cannot make it transient.
+            Self::EpochChanged { .. } => false,
         }
     }
 }
@@ -413,7 +428,17 @@ impl MessageDb {
         Ok(out)
     }
 
-    /// Runs `read` against the open connection.
+    /// Runs `read` against the open connection. From P1a on this entry is
+    /// **read-only by contract**: every statement with a side effect (insert,
+    /// update, delete, schema change) must go through
+    /// [`with_connection_guarded`](Self::with_connection_guarded). The
+    /// implementation phase audits the existing call sites to split readers
+    /// from writers (design §5.1). Never take a vault lock or the storage
+    /// lease inside: the message database is last in the fixed lock order.
+    ///
+    /// Documented exception: the build's `purge_quarantine` runs inside the
+    /// storage write lease (`open_ready`), where taking the fence again would
+    /// be `NestedLock`; that is the `*_locked` form and is safe.
     pub fn with_connection<T>(
         &self,
         read: impl FnOnce(&mut Connection) -> Result<T, DbError>,
@@ -421,6 +446,52 @@ impl MessageDb {
         let mut guard = self.lock();
         let connection = guard.as_mut().ok_or(DbError::Closed)?;
         read(connection)
+    }
+
+    /// (P1a) explicit read-only entry, same body as
+    /// [`with_connection`](Self::with_connection). The implementation-phase
+    /// audit moves every pure reader to this name, so a remaining
+    /// `with_connection` caller is unambiguously a writer awaiting the guarded
+    /// variant.
+    #[allow(dead_code)]
+    pub(crate) fn with_connection_read<T>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        self.with_connection(read)
+    }
+
+    /// (P1a) runs the writer under the storage fence's read side
+    /// and hands the closure the guard captured at entry. The guard is held
+    /// for the whole closure — the side-effect operation is covered end to
+    /// end — and the closure must compare `guard.epoch()` before `COMMIT`,
+    /// returning [`DbError::EpochChanged`] when it moved (never `Closed`, so
+    /// a stale-generation abort is not misreported). `expected_epoch` lets the
+    /// caller bail out before touching the connection at all. Lock order:
+    /// fence read side, then the database mutex (design §5.1/§5.3①).
+    ///
+    /// Errors are explicit by class: `GuardedError::Gate(GateError::NestedLock)`
+    /// when the calling thread already holds the write side,
+    /// `Gate(GateError::EpochChanged { .. })` when `expected_epoch` no longer
+    /// matches at entry, and `Inner(DbError)` for the connection itself.
+    ///
+    /// P1a is a lazy increment: this entry exists and is exercised by the
+    /// fence tests, but production writers are wired to it in P1b (see
+    /// `MessagingService::require_gate`).
+    #[allow(dead_code)]
+    pub(crate) fn with_connection_guarded<'g, T>(
+        &self,
+        gate: &'g StorageGate,
+        expected_epoch: u64,
+        write: impl FnOnce(&mut Connection, &ReadGuard<'g>) -> Result<T, DbError>,
+    ) -> Result<T, GuardedError<DbError>> {
+        let guard = gate.read()?;
+        guard.check_epoch(expected_epoch)?;
+        let mut connection = self.lock();
+        let conn = connection
+            .as_mut()
+            .ok_or(GuardedError::Inner(DbError::Closed))?;
+        write(conn, &guard).map_err(GuardedError::Inner)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
@@ -826,6 +897,86 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_guarded_writer_with_a_stale_epoch_never_touches_the_connection() {
+        let dir = TestDir::new("guarded-stale-epoch");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        let gate = std::sync::Arc::new(crate::storage::StorageGate::new(dir.path()));
+        let stale = gate.epoch();
+        let lease = gate.maintenance_lease().expect("lease");
+        lease.bump_epoch();
+        drop(lease);
+
+        let result = db.with_connection_guarded(&gate, stale, |_, _| -> Result<(), DbError> {
+            panic!("the connection must not be touched for a stale epoch")
+        });
+        assert!(matches!(
+            result,
+            Err(GuardedError::Gate(
+                crate::storage::GateError::EpochChanged { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_guarded_writer_reports_the_latch_and_nested_acquisition() {
+        let dir = TestDir::new("guarded-gate-errors");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        let gate = std::sync::Arc::new(crate::storage::StorageGate::new(dir.path()));
+
+        {
+            let _lease = gate.maintenance_lease().expect("lease");
+            let nested = db.with_connection_guarded(&gate, gate.epoch(), |_, _| Ok(()));
+            assert!(matches!(
+                nested,
+                Err(GuardedError::Gate(crate::storage::GateError::NestedLock))
+            ));
+        }
+
+        gate.set_erase_latched();
+        let write = |_: &mut Connection, _: &ReadGuard<'_>| -> Result<(), DbError> {
+            panic!("a latched gate must refuse before the connection is touched")
+        };
+        let latched = db.with_connection_guarded(&gate, gate.epoch(), write);
+        assert!(matches!(
+            latched,
+            Err(GuardedError::Gate(crate::storage::GateError::EraseLatched))
+        ));
+    }
+
+    #[test]
+    fn a_guarded_writer_hands_the_guard_to_the_closure() {
+        let dir = TestDir::new("guarded-closure");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        let gate = std::sync::Arc::new(crate::storage::StorageGate::new(dir.path()));
+        let epoch = gate.epoch();
+
+        let count = db
+            .with_connection_guarded(&gate, epoch, |connection, guard| {
+                assert_eq!(guard.epoch(), epoch);
+                Ok(
+                    connection.query_row("SELECT count(*) FROM media_objects", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .expect("guarded read");
+        assert_eq!(count, 0);
+
+        let inner = db
+            .with_connection_guarded(&gate, epoch, |_, guard| {
+                Err::<(), _>(DbError::EpochChanged {
+                    expected: guard.epoch(),
+                    actual: guard.epoch() + 1,
+                })
+            })
+            .err();
+        assert!(matches!(
+            inner,
+            Some(GuardedError::Inner(DbError::EpochChanged { .. }))
+        ));
     }
 
     #[test]

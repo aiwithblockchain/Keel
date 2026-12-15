@@ -22,9 +22,12 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use keel_contracts::error::{CommandError, ErrorCode};
+
+use crate::storage::{GuardedError, StorageGate};
 
 pub(crate) const SENT_DIR: &str = "sent";
 pub(crate) const RECV_DIR: &str = "recv";
@@ -38,13 +41,21 @@ pub(crate) const MAX_OBJECT_ID_BYTES: usize = 128;
 /// Files younger than this are never swept: they may belong to an in-flight
 /// write whose database row has not landed yet (design §3).
 pub(crate) const ORPHAN_GRACE_MS: u64 = 10 * 60 * 1000;
+/// Batched sweep: entries handled under one short write lease, and how long
+/// that lease may wait for the fence before the batch is skipped (design
+/// §5.4).
+const SWEEP_BATCH_SIZE: usize = 128;
+const SWEEP_BATCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Outcome of one orphan sweep. `skipped` counts entries that could not be
-/// inspected or deleted; the sweep never fails the caller.
+/// inspected or deleted; the sweep never fails the caller. `aborted_epoch`
+/// marks the batched variant stopping because the storage epoch moved (an
+/// erase or lock won the race); counts before the stop are still reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SweepStats {
     pub deleted: u64,
     pub skipped: u64,
+    pub aborted_epoch: bool,
 }
 
 fn internal_error() -> CommandError {
@@ -137,6 +148,26 @@ impl MediaFiles {
         result
     }
 
+    /// (P1a) [`store`](Self::store) under the storage fence read
+    /// side. The epoch is re-checked *before* `create_dir_all`, so a store
+    /// that starts after an erase has bumped the epoch never recreates
+    /// `media-objects/` (design §5.3②, david blocker). A mismatch returns
+    /// [`GateError::EpochChanged`](crate::storage::GateError::EpochChanged) as
+    /// `GuardedError::Gate` and creates nothing; plain I/O failures come back
+    /// as `GuardedError::Inner(CommandError)`.
+    #[allow(dead_code)]
+    pub(crate) fn store_guarded(
+        &self,
+        gate: &StorageGate,
+        expected_epoch: u64,
+        relative: &str,
+        bytes: &[u8],
+    ) -> Result<(), GuardedError<CommandError>> {
+        let guard = gate.read()?;
+        guard.check_epoch(expected_epoch)?;
+        self.store(relative, bytes).map_err(GuardedError::Inner)
+    }
+
     pub(crate) fn load(&self, relative: &str) -> Result<Vec<u8>, CommandError> {
         let path = self.resolve(relative)?;
         if !regular_file(&path) {
@@ -208,6 +239,123 @@ impl MediaFiles {
             }
         }
         stats
+    }
+
+    /// (P1a) batched orphan sweep (design §5.4, david). The caller
+    /// reads the reference set first (no fence); this walks the store in
+    /// batches, taking a short write lease per batch and re-checking the epoch
+    /// before and after each one. Any epoch change aborts the round, sets
+    /// [`SweepStats::aborted_epoch`], and returns what was already counted;
+    /// a lease timeout skips that batch the same way it is counted in
+    /// `skipped`. Because this takes the lease itself, callers must not
+    /// already hold the write side (`NestedLock` aborts the round). Grace and
+    /// "untrustworthy directory deletes nothing" rules are unchanged.
+    #[allow(dead_code)]
+    pub(crate) fn sweep_orphans_batched(
+        &self,
+        gate: &Arc<StorageGate>,
+        now_ms: u64,
+        referenced: &HashSet<String>,
+    ) -> SweepStats {
+        let mut stats = SweepStats::default();
+        if !real_directory(&self.root) {
+            return stats;
+        }
+        let dirs = [SENT_DIR, RECV_DIR, TMP_DIR];
+        for name in dirs {
+            if !real_directory(&self.root.join(name)) {
+                return SweepStats::default();
+            }
+        }
+        let round_epoch = gate.epoch();
+        let mut batch = Vec::with_capacity(SWEEP_BATCH_SIZE);
+        for name in dirs {
+            let dir = self.root.join(name);
+            let Ok(entries) = fs::read_dir(&dir) else {
+                stats.skipped += 1;
+                continue;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    stats.skipped += 1;
+                    continue;
+                };
+                batch.push((name, entry));
+                if batch.len() >= SWEEP_BATCH_SIZE {
+                    let round_continues = self.sweep_batch(
+                        gate,
+                        &mut batch,
+                        round_epoch,
+                        now_ms,
+                        referenced,
+                        &mut stats,
+                    );
+                    if !round_continues {
+                        return stats;
+                    }
+                }
+            }
+        }
+        let _ = self.sweep_batch(
+            gate,
+            &mut batch,
+            round_epoch,
+            now_ms,
+            referenced,
+            &mut stats,
+        );
+        stats
+    }
+
+    /// One batch under a short write lease. Returns `false` when the round must
+    /// abort because the epoch moved; a lease timeout skips the batch.
+    fn sweep_batch(
+        &self,
+        gate: &Arc<StorageGate>,
+        batch: &mut Vec<(&'static str, fs::DirEntry)>,
+        round_epoch: u64,
+        now_ms: u64,
+        referenced: &HashSet<String>,
+        stats: &mut SweepStats,
+    ) -> bool {
+        if batch.is_empty() {
+            return true;
+        }
+        if gate.epoch() != round_epoch {
+            stats.aborted_epoch = true;
+            return false;
+        }
+        let lease = match gate.maintenance_lease_timeout(SWEEP_BATCH_TIMEOUT) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => {
+                stats.skipped += batch.len() as u64;
+                batch.clear();
+                if gate.epoch() != round_epoch {
+                    stats.aborted_epoch = true;
+                    return false;
+                }
+                return true;
+            }
+            Err(_) => {
+                // NestedLock or EraseLatched: the round cannot continue.
+                batch.clear();
+                stats.aborted_epoch = true;
+                return false;
+            }
+        };
+        for (name, entry) in std::mem::take(batch) {
+            match self.sweep_entry(name, entry, now_ms, referenced) {
+                Ok(Some(true)) => stats.deleted += 1,
+                Ok(Some(false)) | Ok(None) => {}
+                Err(()) => stats.skipped += 1,
+            }
+        }
+        let unchanged = lease.epoch() == round_epoch;
+        drop(lease);
+        if !unchanged {
+            stats.aborted_epoch = true;
+        }
+        unchanged
     }
 
     /// One directory entry: `Ok(Some(true))` deleted, `Ok(Some(false))`
@@ -404,6 +552,72 @@ mod tests {
     }
 
     #[test]
+    fn guarded_store_rejects_a_stale_epoch_without_creating_directories() {
+        let dir = TestDir::new("guarded-store-stale");
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let stale = gate.epoch();
+        let lease = gate.maintenance_lease().expect("lease");
+        lease.bump_epoch();
+        drop(lease);
+
+        let files = MediaFiles::new(&dir.db_path());
+        let rel = sent_rel("upload-stale");
+        let result = files.store_guarded(&gate, stale, &rel, &[1, 2, 3]);
+        assert!(matches!(
+            result,
+            Err(GuardedError::Gate(
+                crate::storage::GateError::EpochChanged { .. }
+            ))
+        ));
+        assert!(!files.exists(&rel));
+        assert!(
+            !dir.0.join(MEDIA_OBJECTS_DIR).exists(),
+            "a rejected store must not recreate the media roots"
+        );
+    }
+
+    #[test]
+    fn guarded_store_reports_the_latch_and_nested_acquisition() {
+        let dir = TestDir::new("guarded-store-errors");
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let files = MediaFiles::new(&dir.db_path());
+        let rel = sent_rel("upload-errors");
+
+        {
+            let _lease = gate.maintenance_lease().expect("lease");
+            let nested = files.store_guarded(&gate, gate.epoch(), &rel, &[1]);
+            assert!(matches!(
+                nested,
+                Err(GuardedError::Gate(crate::storage::GateError::NestedLock))
+            ));
+        }
+
+        gate.set_erase_latched();
+        let latched = files.store_guarded(&gate, gate.epoch(), &rel, &[1]);
+        assert!(matches!(
+            latched,
+            Err(GuardedError::Gate(crate::storage::GateError::EraseLatched))
+        ));
+        assert!(!files.exists(&rel));
+        assert!(
+            !dir.0.join(MEDIA_OBJECTS_DIR).exists(),
+            "a refused store must not create the media roots"
+        );
+    }
+
+    #[test]
+    fn guarded_store_writes_under_a_current_epoch() {
+        let dir = TestDir::new("guarded-store-ok");
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let files = store(&dir);
+        let rel = sent_rel("upload-ok");
+        files
+            .store_guarded(&gate, gate.epoch(), &rel, &[9])
+            .expect("store");
+        assert!(files.exists(&rel));
+    }
+
+    #[test]
     fn store_and_load_round_trip() {
         let dir = TestDir::new("round-trip");
         let files = store(&dir);
@@ -556,7 +770,8 @@ mod tests {
             stats,
             SweepStats {
                 deleted: 2,
-                skipped: 0
+                skipped: 0,
+                aborted_epoch: false,
             }
         );
         assert!(files.exists("sent/live.ct"));
@@ -582,7 +797,8 @@ mod tests {
             stats,
             SweepStats {
                 deleted: 1,
-                skipped: 0
+                skipped: 0,
+                aborted_epoch: false,
             }
         );
         assert!(
