@@ -27,6 +27,9 @@ import { relationsSyncDue, runRelationPages } from "./relationsSync.ts";
 import {
   autoLoginIfNeeded,
   isSessionEndedCode,
+  rateLimitClock,
+  rateLimitRemaining,
+  rateLimitUntil,
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
@@ -40,6 +43,11 @@ import {
 } from "./demo/demoStore.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error" | "ended";
+
+// The RATE_LIMITED wait outlives a remount (locking and unlocking the vault
+// mounts a fresh screen), so a remount cannot sneak in another login before
+// the server's own wait ends. Memory only; no storage.
+let cooldownUntilMemory: number | null = null;
 
 // Host-injected demo-build flag; see AppTabs for the declaration rationale.
 declare const __KEEL_DEMO__: boolean;
@@ -89,6 +97,13 @@ export function ChatsScreen({
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [requestCount, setRequestCount] = useState(0);
   const [errorCode, setErrorCode] = useState("");
+  // RATE_LIMITED (2026-12-15): the server's wait, kept as an instant so every
+  // automatic trigger can check it without re-reading the error.
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(
+    () => cooldownUntilMemory,
+  );
+  const cooldownUntilRef = useRef<number | null>(cooldownUntilMemory);
+  const [clock, setClock] = useState(() => Date.now());
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
   const relationsLastCompletedAt = useRef(0);
@@ -337,6 +352,19 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
+      // A live RATE_LIMITED cooldown blocks every trigger — mount, network
+      // ready, returning to the page and the manual Retry alike — so the
+      // server is not asked again before its own wait expires. This runs
+      // before the status check on purpose: a 429 answered a login attempt,
+      // so the session was not signed in when it arrived. If one somehow
+      // became valid meanwhile, the wait costs nothing — after it expires the
+      // status-first bootstrap adopts the session without a second request.
+      const cooldown = cooldownUntilRef.current;
+      if (cooldown !== null && rateLimitRemaining(cooldown, Date.now()) > 0) {
+        setErrorCode("RATE_LIMITED");
+        setPhase("error");
+        return;
+      }
       // Unlocking the vault is the sign-in; a missing login token is just a
       // fresh launch, so the session is established silently.
       if (canApply()) {
@@ -366,6 +394,10 @@ export function ChatsScreen({
       }
       if (outcome.outcome === "signed-in") {
         signedIn.current = true;
+        // A passing login ends any older cooldown.
+        cooldownUntilRef.current = null;
+        cooldownUntilMemory = null;
+        setCooldownUntil(null);
         // Login carries the address; publish it at once so a page mounted
         // before the session existed (account page) shows it immediately.
         updateSessionView(outcome.status);
@@ -376,6 +408,19 @@ export function ChatsScreen({
       if (outcome.code === "NETWORK") {
         notifyNetworkFailure();
       }
+      if (outcome.code === "RATE_LIMITED") {
+        const now = Date.now();
+        const until = rateLimitUntil(outcome.retryAfterMs, now);
+        cooldownUntilRef.current = until;
+        cooldownUntilMemory = until;
+        setCooldownUntil(until);
+        setClock(now);
+      }
+      // Login failure log: the code and the server's wait only — never the
+      // password, recovery phrase, address or token.
+      console.warn(
+        `[keel] login failed code=${outcome.code ?? "UNKNOWN"}${outcome.retryAfterMs !== undefined ? ` retryAfterMs=${outcome.retryAfterMs}` : ""}`,
+      );
       setErrorCode(outcome.code ?? "AUTH_FAILED");
       setPhase("error");
     } catch (failure) {
@@ -383,10 +428,22 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
-      const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+      const error = failure as CommandError | null;
+      const code = error?.code ?? "INTERNAL";
       if (code === "NETWORK") {
         notifyNetworkFailure();
       }
+      if (code === "RATE_LIMITED") {
+        const now = Date.now();
+        const until = rateLimitUntil(error?.retryAfterMs, now);
+        cooldownUntilRef.current = until;
+        cooldownUntilMemory = until;
+        setCooldownUntil(until);
+        setClock(now);
+      }
+      console.warn(
+        `[keel] login failed code=${code}${error?.retryAfterMs !== undefined ? ` retryAfterMs=${error.retryAfterMs}` : ""}`,
+      );
       setErrorCode(code);
       setPhase("error");
     }
@@ -395,6 +452,22 @@ export function ChatsScreen({
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // One tick a second while the cooldown runs, so the wait copy and the
+  // disabled Retry label count down; the timer stops at expiry.
+  useEffect(() => {
+    if (cooldownUntil === null) {
+      return;
+    }
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setClock(now);
+      if (rateLimitRemaining(cooldownUntil, now) === 0) {
+        clearInterval(timer);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownUntil]);
 
   // A successful probe (Retry in the neutral dialog, or the silent recheck
   // after Settings) reruns the same bootstrap; the probe never logs in by
@@ -552,6 +625,10 @@ export function ChatsScreen({
   const showRequests =
     requestCount > 0 && (phase === "ready" || phase === "empty");
 
+  const rateLimitLeftMs = rateLimitRemaining(cooldownUntil, clock);
+  const rateLimitWaiting = rateLimitLeftMs > 0;
+  const rateLimitLeft = rateLimitClock(rateLimitLeftMs);
+
   useEffect(() => {
     if (phase === "error" || phase === "ended") {
       onCountsChange?.(0);
@@ -606,18 +683,28 @@ export function ChatsScreen({
 
         {phase === "error" ? (
           <div className="chats-error" role="alert">
-            <strong>{t.chats.errorTitle}</strong>
+            <strong>
+              {errorCode === "RATE_LIMITED"
+                ? t.chats.rateLimitTitle
+                : t.chats.errorTitle}
+            </strong>
             <p className="hint">
               {errorCode === "NETWORK"
                 ? t.chats.errorNetwork
-                : t.chats.errorGeneric}
+                : errorCode === "RATE_LIMITED"
+                  ? t.chats.rateLimitBody
+                  : t.chats.errorGeneric}
             </p>
+            {errorCode === "RATE_LIMITED" && rateLimitWaiting ? (
+              <p className="hint">{t.chats.rateLimitWait(rateLimitLeft)}</p>
+            ) : null}
             <div className="chats-error-ref mono">
               {t.chats.errorRef(errorCode || "INTERNAL")}
             </div>
             <button
               className="secondary"
               type="button"
+              disabled={errorCode === "RATE_LIMITED" && rateLimitWaiting}
               onClick={() => {
                 // A network failure retries through the shared state machine,
                 // so the probe runs first and can show the neutral dialog; any
@@ -629,7 +716,9 @@ export function ChatsScreen({
                 void bootstrap();
               }}
             >
-              {t.retry}
+              {errorCode === "RATE_LIMITED" && rateLimitWaiting
+                ? t.chats.rateLimitRetry(rateLimitLeft)
+                : t.retry}
             </button>
           </div>
         ) : null}

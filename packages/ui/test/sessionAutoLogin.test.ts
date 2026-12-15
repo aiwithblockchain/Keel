@@ -5,6 +5,9 @@ import test from "node:test";
 import {
   autoLoginIfNeeded,
   isSessionEndedCode,
+  rateLimitClock,
+  rateLimitRemaining,
+  rateLimitUntil,
   shouldAutoLogin,
   singleFlight,
 } from "../src/sessionAutoLogin.ts";
@@ -83,6 +86,46 @@ test("a refused or failed login falls back to the Sign in card", async () => {
     }),
     { outcome: "failed" },
   );
+});
+
+test("a rate-limited login carries the server's wait to the UI", async () => {
+  const outcome = await autoLoginIfNeeded({
+    status: async () => ({ loggedIn: false }),
+    login: async () => {
+      throw Object.assign(new Error("limited"), {
+        code: "RATE_LIMITED",
+        retryAfterMs: 42_000,
+      });
+    },
+  });
+  assert.deepEqual(outcome, {
+    outcome: "failed",
+    code: "RATE_LIMITED",
+    retryAfterMs: 42_000,
+  });
+});
+
+test("the rate-limit wait is an instant, and retry unlocks at zero", () => {
+  // No usable wait means no invented cooldown.
+  assert.equal(rateLimitUntil(undefined, 1_000), null);
+  assert.equal(rateLimitUntil(Number.NaN, 1_000), null);
+  assert.equal(rateLimitUntil(0, 1_000), null);
+  assert.equal(rateLimitUntil(-5, 1_000), null);
+  assert.equal(rateLimitUntil(30_000, 1_000), 31_000);
+
+  assert.equal(rateLimitRemaining(null, 5_000), 0);
+  assert.equal(rateLimitRemaining(31_000, 30_999), 1);
+  assert.equal(rateLimitRemaining(31_000, 31_000), 0);
+  assert.equal(rateLimitRemaining(31_000, 40_000), 0);
+});
+
+test("the wait clock formats m:ss and never goes negative", () => {
+  assert.equal(rateLimitClock(0), "0:00");
+  assert.equal(rateLimitClock(-1), "0:00");
+  assert.equal(rateLimitClock(1), "0:01");
+  assert.equal(rateLimitClock(59_001), "1:00");
+  assert.equal(rateLimitClock(299_000), "4:59");
+  assert.equal(rateLimitClock(3_600_000), "60:00");
 });
 
 test("concurrent logins share one request; a settled call can retry", async () => {
@@ -338,6 +381,10 @@ test("the chats screen ends in memory instead of re-dialling", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     assert.ok(STRINGS[locale].chats.sessionEnded.length > 0);
     assert.ok(STRINGS[locale].chats.sessionEndedTitle.length > 0);
+    assert.ok(STRINGS[locale].chats.rateLimitTitle.length > 0);
+    assert.ok(STRINGS[locale].chats.rateLimitBody.length > 0);
+    assert.ok(STRINGS[locale].chats.rateLimitWait("4:59").includes("4:59"));
+    assert.ok(STRINGS[locale].chats.rateLimitRetry("4:59").includes("4:59"));
   }
 });
 
@@ -360,4 +407,52 @@ test("an INTERNAL login failure stays retryable, never 'signed out'", async () =
     chats.indexOf('setPhase("ended")') >
       chats.indexOf("if (isSessionEndedCode(code))"),
   );
+});
+
+test("the chats error state recognizes RATE_LIMITED and honors the wait", () => {
+  const chats = readFileSync(
+    new URL("../src/ChatsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  // The code gets its own title/body with the countdown, and the generic copy
+  // stays as the fallback for every other code.
+  assert.match(chats, /t\.chats\.rateLimitTitle/);
+  assert.match(chats, /t\.chats\.rateLimitBody/);
+  assert.match(chats, /t\.chats\.rateLimitWait\(rateLimitLeft\)/);
+  assert.match(chats, /t\.chats\.rateLimitRetry\(rateLimitLeft\)/);
+  assert.match(chats, /t\.chats\.errorGeneric/);
+  // A live cooldown blocks Retry and every automatic trigger.
+  assert.match(
+    chats,
+    /disabled=\{errorCode === "RATE_LIMITED" && rateLimitWaiting\}/,
+  );
+  assert.match(
+    chats,
+    /rateLimitRemaining\(cooldown, Date\.now\(\)\) > 0/,
+  );
+  assert.match(chats, /rateLimitUntil\(outcome\.retryAfterMs, now\)/);
+  // The failure log carries the code and the wait only. Scan the whole call
+  // block: the template literal sits on the line after `console.warn(`.
+  assert.ok(chats.includes("[keel] login failed code="));
+  const lines = chats.split("\n");
+  const calls: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].includes("console.warn")) {
+      continue;
+    }
+    let block = lines[index];
+    for (let next = index + 1; next < lines.length; next += 1) {
+      block += `\n${lines[next]}`;
+      if (lines[next].includes(");")) {
+        break;
+      }
+    }
+    calls.push(block);
+  }
+  assert.equal(calls.length, 2, "both failure paths log once");
+  for (const call of calls) {
+    assert.doesNotMatch(call, /password|mnemonic|address|token/i);
+    assert.match(call, /code=/);
+    assert.match(call, /retryAfterMs/);
+  }
 });

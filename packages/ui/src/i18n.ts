@@ -203,6 +203,10 @@ export interface Strings {
     errorNetwork: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
+    rateLimitTitle: string;
+    rateLimitBody: string;
+    rateLimitWait: (clock: string) => string;
+    rateLimitRetry: (clock: string) => string;
     sessionEndedTitle: string;
     sessionEnded: string;
   };
@@ -832,6 +836,10 @@ const en: Strings = {
     errorNetwork: "Network error. Nothing was marked as read.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
+    rateLimitTitle: "Too many sign-in attempts",
+    rateLimitBody: "Keel limited sign-in attempts from this network. This is temporary.",
+    rateLimitWait: (clock) => `Retry is available in ${clock}.`,
+    rateLimitRetry: (clock) => `Retry in ${clock}`,
     sessionEndedTitle: "Signed in on another device",
     sessionEnded: "This device has been signed out. Unlock again to use it here.",
   },
@@ -1479,6 +1487,10 @@ const zhHans: Strings = {
     errorNetwork: "网络错误，未标记任何已读。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
+    rateLimitTitle: "登录尝试过于频繁",
+    rateLimitBody: "该网络的登录尝试次数过多，这是临时限制。",
+    rateLimitWait: (clock) => `请在 ${clock} 后重试。`,
+    rateLimitRetry: (clock) => `${clock} 后可重试`,
     sessionEndedTitle: "已在其他设备登录",
     sessionEnded: "此设备已退出登录，重新解锁后即可继续使用。",
   },
