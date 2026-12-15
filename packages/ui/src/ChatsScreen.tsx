@@ -61,6 +61,8 @@ export function ChatsScreen({
   syncTick,
   toast,
   blockedAddress,
+  lockBusy,
+  onLockNow,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -78,6 +80,10 @@ export function ChatsScreen({
   toast?: string;
   /** A peer the chat just blocked, dropped here before the refresh lands. */
   blockedAddress?: { address: string; nonce: number } | null;
+  /** A lock command is in flight from the header button. */
+  lockBusy?: boolean;
+  /** Hard-lock the vault; the shell owns the failure overlay. */
+  onLockNow?: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -565,6 +571,26 @@ export function ChatsScreen({
           {__KEEL_DEMO__ === true ? (
             <span className="demo-badge">{t.demo.badge}</span>
           ) : null}
+          <button
+            className="icon-btn chats-lock"
+            type="button"
+            aria-label={t.settings.account.lockNow}
+            disabled={lockBusy}
+            onClick={onLockNow}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              focusable="false"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            >
+              <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
+              <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+            </svg>
+          </button>
         </div>
 
         {phase === "session" || phase === "loading" ? (

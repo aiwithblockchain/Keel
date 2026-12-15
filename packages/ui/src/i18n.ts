@@ -489,10 +489,14 @@ export interface Strings {
       preview: string;
       sound: string;
       membership: string;
+      manage: string;
+      upgrade: string;
       support: string;
       reportAbuse: string;
       communityGuidelines: string;
       howReportingWorks: string;
+      about: string;
+      communityReporting: string;
       version: string;
       terms: string;
       privacy: string;
@@ -503,6 +507,12 @@ export interface Strings {
       licenses: DocContent;
       productBoundary: DocContent;
       howReportingWorks: DocContent;
+      communityReporting: DocContent;
+    };
+    aboutPage: {
+      version: string;
+      legal: string;
+      product: string;
     };
     linkUnavailable: string;
     account: {
@@ -511,6 +521,9 @@ export interface Strings {
       plus: string;
       lockNow: string;
       lockFailed: string;
+      lockStuckTitle: string;
+      lockStuckBody: string;
+      lockStuckRetry: string;
       comingLater: string;
     };
     securityGroups: {
@@ -1100,10 +1113,10 @@ const en: Strings = {
     title: "Settings",
     groups: {
       general: "General",
-      security: "Security & Privacy",
+      security: "Security",
       notifications: "Notifications",
       membership: "Membership",
-      help: "Help & Reporting",
+      help: "Help & Report",
       about: "About",
     },
     rows: {
@@ -1113,15 +1126,19 @@ const en: Strings = {
       preview: "Notification preview",
       sound: "Sound",
       membership: "Membership",
+      manage: "Manage",
+      upgrade: "Upgrade",
       support: "Support",
       reportAbuse: "Report abuse",
       communityGuidelines: "Community guidelines",
       howReportingWorks: "How reporting works",
+      about: "About Keel",
+      communityReporting: "Community guidelines & reporting",
       version: "Version",
-      terms: "Terms",
-      privacy: "Privacy",
+      terms: "Terms of Service",
+      privacy: "Privacy Policy",
       licenses: "Licenses",
-      productBoundary: "Product boundary",
+      productBoundary: "What Keel is",
     },
     docs: {
       licenses: {
@@ -1129,13 +1146,22 @@ const en: Strings = {
         body: "Keel includes open-source components. Preset avatar artwork uses Microsoft Fluent Emoji (3D), © Microsoft Corporation, licensed under the MIT License. MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. Scenery avatars are CC0-1.0 photographs from Openverse and need no attribution. A full dependency notice list will be published with the release build.",
       },
       productBoundary: {
-        title: "Product boundary",
+        title: "What Keel is",
         body: "Placeholder for review. Keel is an identity wallet and private messenger. It does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction, and it is not a bank or a custodian.",
       },
       howReportingWorks: {
         title: "How reporting works",
         body: "Placeholder for review. Messages are end-to-end encrypted, so the relay cannot read them. A report names the sender's address, not the message content; you may attach plaintext voluntarily, and only that text becomes readable. Reported addresses can be blocked: a block hides your conversation with that address and the relay applies bans where warranted. After unblocking, a 24-hour cooldown runs before the address can contact you again.",
       },
+      communityReporting: {
+        title: "Community guidelines & reporting",
+        body: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.",
+      },
+    },
+    aboutPage: {
+      version: "Version",
+      legal: "Legal",
+      product: "Product",
     },
     linkUnavailable: "This link can't open in the app. Copy it instead.",
     account: {
@@ -1144,6 +1170,10 @@ const en: Strings = {
       plus: "Plus",
       lockNow: "Lock now",
       lockFailed: "Couldn’t lock. Try again.",
+      lockStuckTitle: "Keel is still unlocked",
+      lockStuckBody:
+        "Locking failed. Your vault may still be unlocked. Try again before leaving the app.",
+      lockStuckRetry: "Try again",
       comingLater: "Coming later",
     },
     securityGroups: {
@@ -1723,7 +1753,7 @@ const zhHans: Strings = {
     title: "设置",
     groups: {
       general: "通用",
-      security: "安全与隐私",
+      security: "安全",
       notifications: "通知",
       membership: "会员",
       help: "帮助与举报",
@@ -1736,15 +1766,19 @@ const zhHans: Strings = {
       preview: "通知预览",
       sound: "声音",
       membership: "会员",
+      manage: "管理",
+      upgrade: "升级",
       support: "支持",
       reportAbuse: "举报滥用",
       communityGuidelines: "社区准则",
       howReportingWorks: "举报如何运作",
+      about: "关于 Keel",
+      communityReporting: "社区准则与举报",
       version: "版本",
       terms: "服务条款",
       privacy: "隐私政策",
       licenses: "开源许可",
-      productBoundary: "产品边界",
+      productBoundary: "Keel 是什么",
     },
     docs: {
       licenses: {
@@ -1752,13 +1786,22 @@ const zhHans: Strings = {
         body: "Keel 使用开源组件。预置头像素材：微软 Fluent Emoji（3D），© Microsoft Corporation，依 MIT 许可证授权（以所列英文许可证文本为准）。MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. 风景头像为 Openverse 的 CC0-1.0 照片，无需署名。完整依赖声明将随发布构建一并公布。",
       },
       productBoundary: {
-        title: "产品边界",
+        title: "Keel 是什么",
         body: "占位文本，待法务审阅。Keel 是身份钱包与私密通讯工具，不提供支付、转账、代付矿工费、代币发行或任何链上交易，也不是银行或托管机构。",
       },
       howReportingWorks: {
         title: "举报如何运作",
         body: "占位文本，待法务审阅。消息端到端加密，中继无法读取。举报提交的是对方地址而非消息内容；你可以自愿附带明文，只有附带的明文会被读取。被举报的地址可被拉黑：拉黑后与对方的会话隐藏，中继会视情况封禁。解除拉黑后需等待 24 小时冷却，对方才能再次联系你。",
       },
+      communityReporting: {
+        title: "社区准则与举报",
+        body: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。",
+      },
+    },
+    aboutPage: {
+      version: "版本",
+      legal: "法律",
+      product: "产品",
     },
     linkUnavailable: "无法在应用内打开此链接，请复制后使用。",
     account: {
@@ -1767,6 +1810,9 @@ const zhHans: Strings = {
       plus: "Plus",
       lockNow: "立即锁定",
       lockFailed: "锁定失败，请重试。",
+      lockStuckTitle: "Keel 仍未锁定",
+      lockStuckBody: "锁定失败，保险库可能仍处于解锁状态。离开应用前请重试。",
+      lockStuckRetry: "重试",
       comingLater: "即将推出",
     },
     securityGroups: {

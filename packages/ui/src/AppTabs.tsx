@@ -30,6 +30,7 @@ import { SettingsScreen } from "./SettingsScreen.tsx";
 import { useSessionView } from "./sessionState.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
+import { lockVault } from "./vaultLock.ts";
 
 /** Second press within this window leaves the app (§1.1 root back rule). */
 export const EXIT_PRESS_WINDOW_MS = 2000;
@@ -139,6 +140,47 @@ export function AppTabs({
   // Settings on re-tap); the stacks themselves live in `tabs`.
   const [newKey, setNewKey] = useState(0);
   const [settingsKey, setSettingsKey] = useState(0);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockFailed, setLockFailed] = useState(false);
+  const lockFailedRef = useRef(false);
+  const lockRetryRef = useRef<HTMLButtonElement | null>(null);
+  const lockFocusReturn = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    lockFailedRef.current = lockFailed;
+  }, [lockFailed]);
+  // The overlay is modal for keyboard and screen readers too: focus moves to
+  // its only button and returns to the invoking control once it closes.
+  useEffect(() => {
+    if (lockFailed) {
+      const active = document.activeElement;
+      lockFocusReturn.current = active instanceof HTMLElement ? active : null;
+      lockRetryRef.current?.focus();
+      return;
+    }
+    const previous = lockFocusReturn.current;
+    lockFocusReturn.current = null;
+    if (previous?.isConnected) {
+      previous.focus();
+    }
+  }, [lockFailed]);
+
+  // One tap from the Chats header. The helper retries once; failing twice is
+  // fail-closed: the blocking overlay stays until a retry locks the vault.
+  async function lockNow() {
+    if (lockBusy) {
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await lockVault(core);
+      setLockFailed(false);
+      onLocked();
+    } catch {
+      setLockFailed(true);
+    } finally {
+      setLockBusy(false);
+    }
+  }
 
   // §1.1: a conversation page fills the screen; the mobile tab bar returns
   // with the list. Requests and every other page keep it.
@@ -225,6 +267,10 @@ export function AppTabs({
 
   useEffect(() => {
     return platform.subscribeBackButton(() => {
+      // A failed lock blocks every exit path, including system back.
+      if (lockFailedRef.current) {
+        return true;
+      }
       const current = tabsRef.current;
       if (!atTabRoot(current)) {
         // The page on top consumes it through its own onBack.
@@ -391,6 +437,8 @@ export function AppTabs({
               t={t}
               locale={locale}
               syncTick={syncTick}
+              lockBusy={lockBusy}
+              onLockNow={() => void lockNow()}
               onOpenConversation={(address, relation) => {
                 openChat(address, { relation });
               }}
@@ -446,7 +494,12 @@ export function AppTabs({
   }
 
   const tabbar = (
-    <nav className="tabbar" role="tablist" aria-label={t.tabs.label}>
+    <nav
+      className="tabbar"
+      role="tablist"
+      aria-label={t.tabs.label}
+      inert={lockFailed}
+    >
       <div className="tabbar-brand" aria-hidden="true">
         {t.brand}
         {__KEEL_DEMO__ === true ? (
@@ -491,7 +544,7 @@ export function AppTabs({
   return (
     <div className="app-tabs">
       {desktop ? tabbar : null}
-      <div className="tab-panels">
+      <div className="tab-panels" inert={lockFailed}>
         {TAB_IDS.map((tab) => (
           <div
             className="tab-panel"
@@ -512,6 +565,42 @@ export function AppTabs({
         ))}
       </div>
       {!desktop && !chatOpen ? tabbar : null}
+
+      {lockFailed ? (
+        <div
+          className="lock-block"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="keel-lock-block-title"
+          aria-describedby="keel-lock-block-body"
+          onKeyDown={(event) => {
+            if (event.key !== "Tab") {
+              return;
+            }
+            // The retry button is the only control; keep Tab in the overlay.
+            event.preventDefault();
+            lockRetryRef.current?.focus();
+          }}
+        >
+          <div className="lock-block-card">
+            <h2 id="keel-lock-block-title">
+              {t.settings.account.lockStuckTitle}
+            </h2>
+            <p id="keel-lock-block-body">
+              {t.settings.account.lockStuckBody}
+            </p>
+            <button
+              ref={lockRetryRef}
+              className="primary"
+              type="button"
+              disabled={lockBusy}
+              onClick={() => void lockNow()}
+            >
+              {t.settings.account.lockStuckRetry}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {exitHint ? (
         <div className="tab-exit-hint" role="status" aria-live="assertive">

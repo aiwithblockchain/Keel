@@ -14,18 +14,19 @@ export const SUPPORT_CONTACTS = {
 export type SettingsDocument =
   | "terms"
   | "privacy"
-  | "communityGuidelines"
+  | "communityReporting"
   | "licenses"
-  | "productBoundary"
-  | "howReportingWorks";
+  | "productBoundary";
 
-/** Rows either open a page, run an action, open a link, or wait. */
+/** Rows either open a page, run an action, open a link, or open a document. */
 export type SettingsEntry =
   | {
       kind: "page";
       id: string;
       label: (t: Strings) => string;
       page: SettingsPage;
+      /** A right-aligned value the screen resolves (version, membership). */
+      value?: "version" | "membership";
     }
   | {
       kind: "action";
@@ -41,30 +42,19 @@ export type SettingsEntry =
       id: string;
       label: (t: Strings) => string;
       href: string;
+      /** Right-aligned destination shown on the row (host or address). */
+      value: string;
     }
   | {
       kind: "document";
       id: string;
       label: (t: Strings) => string;
       doc: SettingsDocument;
-    }
-  | {
-      /** Static informational row; the value is filled in by the screen. */
-      kind: "version";
-      id: string;
-      label: (t: Strings) => string;
-    }
-  | {
-      /** No backend yet: the row renders disabled with a Coming later tag. */
-      kind: "pending";
-      id: string;
-      label: (t: Strings) => string;
     };
 
 export type SettingsSectionId =
   | "general"
   | "security"
-  | "notifications"
   | "membership"
   | "help"
   | "about";
@@ -76,25 +66,34 @@ export interface SettingsSection {
 }
 
 /**
- * Settings root registry (design §6.2). The order is fixed — general,
- * security, notifications, membership, help, about — and there is no seventh
- * group, no collapse and no search. Rows without a backend stay registered as
- * pending so they neither vanish nor become dead links.
+ * Settings root registry (design §6.2, 2026-12-15 IA). The order is fixed —
+ * membership, general, security, help, about — with no collapse and no search.
+ * Rows whose feature does not exist yet stay out of the registry entirely
+ * (「未实现不占位」) and are added by the stage that lands them.
  */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  {
+    id: "membership",
+    title: (t) => t.settings.groups.membership,
+    entries: [
+      {
+        kind: "page",
+        id: "membership",
+        label: (t) => t.settings.rows.membership,
+        page: "membership",
+        value: "membership",
+      },
+    ],
+  },
   {
     id: "general",
     title: (t) => t.settings.groups.general,
     entries: [
       {
-        kind: "pending",
-        id: "appearance",
-        label: (t) => t.settings.rows.appearance,
-      },
-      {
-        kind: "pending",
-        id: "disappearing",
-        label: (t) => t.settings.rows.disappearing,
+        kind: "page",
+        id: "storage",
+        label: (t) => t.settings.storage.title,
+        page: "storage",
       },
     ],
   },
@@ -109,44 +108,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         page: "security",
       },
       {
+        // S2 moves Log out onto the account page; it stays here until then so
+        // the app is never left without a way to sign out.
         kind: "action",
         id: "logout",
         label: (t) => t.settings.logout,
         action: "logout",
         requiresSession: true,
-      },
-    ],
-  },
-  {
-    id: "notifications",
-    title: (t) => t.settings.groups.notifications,
-    entries: [
-      {
-        kind: "pending",
-        id: "push",
-        label: (t) => t.settings.rows.push,
-      },
-      {
-        kind: "pending",
-        id: "preview",
-        label: (t) => t.settings.rows.preview,
-      },
-      {
-        kind: "pending",
-        id: "sound",
-        label: (t) => t.settings.rows.sound,
-      },
-    ],
-  },
-  {
-    id: "membership",
-    title: (t) => t.settings.groups.membership,
-    entries: [
-      {
-        kind: "page",
-        id: "membership",
-        label: (t) => t.settings.rows.membership,
-        page: "membership",
       },
     ],
   },
@@ -159,24 +127,20 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         id: "support",
         label: (t) => t.settings.rows.support,
         href: SUPPORT_CONTACTS.supportUrl,
+        value: new URL(SUPPORT_CONTACTS.supportUrl).host,
       },
       {
         kind: "external",
         id: "reportAbuse",
         label: (t) => t.settings.rows.reportAbuse,
         href: `mailto:${SUPPORT_CONTACTS.abuseEmail}?subject=Abuse%20report`,
+        value: SUPPORT_CONTACTS.abuseEmail,
       },
       {
         kind: "document",
-        id: "communityGuidelines",
-        label: (t) => t.settings.rows.communityGuidelines,
-        doc: "communityGuidelines",
-      },
-      {
-        kind: "document",
-        id: "howReportingWorks",
-        label: (t) => t.settings.rows.howReportingWorks,
-        doc: "howReportingWorks",
+        id: "communityReporting",
+        label: (t) => t.settings.rows.communityReporting,
+        doc: "communityReporting",
       },
     ],
   },
@@ -185,36 +149,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     title: (t) => t.settings.groups.about,
     entries: [
       {
-        kind: "version",
-        id: "version",
-        label: (t) => t.settings.rows.version,
+        kind: "page",
+        id: "about",
+        label: (t) => t.settings.rows.about,
+        page: "about",
+        value: "version",
       },
-      {
-        kind: "document",
-        id: "terms",
-        label: (t) => t.settings.rows.terms,
-        doc: "terms",
-      },
-      {
-        kind: "document",
-        id: "privacy",
-        label: (t) => t.settings.rows.privacy,
-        doc: "privacy",
-      },
-      {
-        kind: "document",
-        id: "licenses",
-        label: (t) => t.settings.rows.licenses,
-        doc: "licenses",
-      },
-      {
-        kind: "document",
-        id: "productBoundary",
-        label: (t) => t.settings.rows.productBoundary,
-        doc: "productBoundary",
-      },
-      // Demo mode belongs to the demo package only (§6.2). No build flag
-      // exists yet, so production registers no row at all.
     ],
   },
 ];

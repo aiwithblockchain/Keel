@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
   AppSettingsTarget,
@@ -9,16 +9,19 @@ import type {
 } from "@keel/contracts";
 
 import type { DocContent, Strings } from "./i18n.ts";
+import { resolveLocale } from "./i18n.ts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { shortAddress } from "./chats.ts";
+import { useMembership } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
 import { resetDemoData } from "./demo/demoStore.ts";
 import { MembershipPage } from "./MembershipPage.tsx";
-import { membershipStrings } from "./membershipI18n.ts";
+import { formatMembershipDate, membershipStrings } from "./membershipI18n.ts";
+import { membershipPhase } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ProfilePage } from "./ProfilePage.tsx";
 import {
@@ -35,6 +38,7 @@ import { SETTINGS_SECTIONS, type SettingsDocument } from "./settingsSections.ts"
 import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
+import { lockVault } from "./vaultLock.ts";
 import {
   validateDuressEnable,
   validatePasswordChange,
@@ -118,8 +122,6 @@ export function SettingsScreen({
   const [confirmingLogout, setConfirmingLogout] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
-  const [lockBusy, setLockBusy] = useState(false);
-  const [lockError, setLockError] = useState("");
   // Own profile: read when the profile page opens, replaced by every save's
   // response. `null` while the first read is in flight.
   const [profile, setProfile] = useState<ProfileGetResponse | null>(null);
@@ -136,31 +138,36 @@ export function SettingsScreen({
     restartRef.current = restartOpen;
   }, [restartOpen]);
   const { loggedIn, address } = useSessionView();
+  const membershipStore = useMembership();
+  const membershipSnapshot = useSyncExternalStore(
+    membershipStore.subscribe,
+    membershipStore.getSnapshot,
+    membershipStore.getSnapshot,
+  );
+  // The root row shows the action for the current phase and only an
+  // authoritative active date; no price is derived here (the membership page
+  // owns purchase copy, and S5 will connect store pricing).
+  const membershipActive =
+    !!membershipSnapshot &&
+    membershipPhase(membershipSnapshot, Date.now()) === "active";
+  const membershipValue =
+    membershipSnapshot &&
+    membershipActive &&
+    membershipSnapshot.status.until > 0
+      ? formatMembershipDate(
+          resolveLocale(
+            typeof document !== "undefined"
+              ? document.documentElement.lang
+              : "",
+          ),
+          membershipSnapshot.status.until,
+        )
+      : undefined;
   const confirmingLogoutRef = useRef(false);
   useEffect(() => {
     confirmingLogoutRef.current = confirmingLogout;
   }, [confirmingLogout]);
   const permissionReading = useRef(false);
-
-  // Lock now is a one-tap hard lock; it never opens the account page.
-  async function lockNow() {
-    if (lockBusy) {
-      return;
-    }
-    setLockBusy(true);
-    setLockError("");
-    const attempt = () => core.vaultLock("manual");
-    try {
-      // One retry, then report inline; a dropped event (or a shell without
-      // one) must not leave the settings card looking unlocked.
-      await attempt().catch(() => attempt());
-      onLocked?.();
-    } catch {
-      setLockError(t.settings.account.lockFailed);
-    } finally {
-      setLockBusy(false);
-    }
-  }
 
   // Own profile (§5): read on page open (and on the root, where the account
   // card shows the nickname and avatar); every save replaces it with the
@@ -575,9 +582,8 @@ export function SettingsScreen({
       // leave a Sign in card behind. Lock the vault: the next unlock signs in
       // silently with the vault keys. A failed lock fails closed: never show
       // the lock screen while the kernel vault may still be unlocked.
-      const lock = () => core.vaultLock("manual");
       try {
-        await lock().catch(() => lock());
+        await lockVault(core);
       } catch {
         setLogoutError(t.settings.account.lockFailed);
         return;
@@ -597,11 +603,10 @@ export function SettingsScreen({
         return t.onboarding.docs.terms;
       case "privacy":
         return t.onboarding.docs.privacy;
-      case "communityGuidelines":
-        return t.onboarding.docs.community;
+      case "communityReporting":
+        return t.settings.docs.communityReporting;
       case "licenses":
       case "productBoundary":
-      case "howReportingWorks":
         return t.settings.docs[key];
     }
   }
@@ -647,6 +652,8 @@ export function SettingsScreen({
         return t.profile.title;
       case "membership":
         return membershipStrings(document.documentElement.lang).pageTitle;
+      case "about":
+        return t.settings.groups.about;
       case "demo":
         return t.demo.title;
     }
@@ -726,6 +733,9 @@ export function SettingsScreen({
                   // Same as system back (settingsBackAction → root); the page
                   // is a direct child of the settings root, not of Security.
                   setPage("root");
+                } else if (page === "about") {
+                  // Direct child of the settings root as well.
+                  setPage("root");
                 } else {
                   backToSecurity();
                 }
@@ -771,26 +781,17 @@ export function SettingsScreen({
                 </span>
                 <span className="settings-account-text">
                   <span className="settings-account-name">{accountName}</span>
-                  <span className="tier-badge free">
-                    {t.settings.account.free}
+                  <span
+                    className={`tier-badge ${membershipActive ? "plus" : "free"}`}
+                  >
+                    {membershipActive
+                      ? t.settings.account.plus
+                      : t.settings.account.free}
                   </span>
                 </span>
-                <span className="settings-value">›</span>
-              </button>
-              <button
-                className="secondary settings-account-lock"
-                type="button"
-                disabled={lockBusy}
-                onClick={() => void lockNow()}
-              >
-                {t.settings.account.lockNow}
+                <span className="settings-chevron">›</span>
               </button>
             </section>
-            {lockError ? (
-              <p className="lock-error" role="alert">
-                {lockError}
-              </p>
-            ) : null}
 
             {sections.map((section) => (
               <section
@@ -801,6 +802,18 @@ export function SettingsScreen({
                 <h2 className="settings-group-head">{section.title(t)}</h2>
                 {section.entries.map((entry) => {
                   if (entry.kind === "page") {
+                    const value =
+                      entry.value === "version"
+                        ? appVersion
+                        : entry.value === "membership"
+                          ? membershipValue
+                          : undefined;
+                    const label =
+                      entry.value === "membership"
+                        ? membershipActive
+                          ? t.settings.rows.manage
+                          : t.settings.rows.upgrade
+                        : entry.label(t);
                     return (
                       <button
                         className="settings-row"
@@ -808,8 +821,15 @@ export function SettingsScreen({
                         key={entry.id}
                         onClick={() => setPage(entry.page)}
                       >
-                        <span>{entry.label(t)}</span>
-                        <span className="settings-value">›</span>
+                        <span>{label}</span>
+                        {value ? (
+                          <span
+                            className={`settings-value${entry.value === "membership" ? " brass" : ""}`}
+                          >
+                            {value}
+                          </span>
+                        ) : null}
+                        <span className="settings-chevron">›</span>
                       </button>
                     );
                   }
@@ -840,7 +860,7 @@ export function SettingsScreen({
                         onClick={() => setDoc(entry.doc)}
                       >
                         <span>{entry.label(t)}</span>
-                        <span className="settings-value">›</span>
+                        <span className="settings-chevron">›</span>
                       </button>
                     );
                   }
@@ -853,33 +873,10 @@ export function SettingsScreen({
                         onClick={() => openLink(entry.href, entry.label(t))}
                       >
                         <span>{entry.label(t)}</span>
-                        <span className="settings-value">›</span>
-                      </button>
-                    );
-                  }
-                  if (entry.kind === "version") {
-                    return (
-                      <div className="settings-row" key={entry.id}>
-                        <span>{entry.label(t)}</span>
-                        <span className="settings-value">{appVersion}</span>
-                      </div>
-                    );
-                  }
-                  // Pending rows stay visible and disabled — never a dead
-                  // link and never silently missing (§6.2).
-                  if (entry.kind === "pending") {
-                    return (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        key={entry.id}
-                        disabled
-                        aria-disabled="true"
-                      >
-                        <span>{entry.label(t)}</span>
-                        <span className="settings-tag">
-                          {t.settings.account.comingLater}
+                        <span className="settings-value link">
+                          {entry.value}
                         </span>
+                        <span className="settings-chevron">›</span>
                       </button>
                     );
                   }
@@ -887,23 +884,41 @@ export function SettingsScreen({
                 })}
               </section>
             ))}
+          </>
+        ) : null}
 
-            {/* Storage is implemented (S7) but is not one of the six design
-                groups; ui.md:790 lists it apart, so a divider keeps it from
-                reading as a row of About. */}
-            <section
-              className="settings-section settings-storage"
-              aria-label={t.settings.storage.title}
-            >
+        {page === "about" ? (
+          <>
+            <h2 className="settings-group-head">
+              {t.settings.aboutPage.version}
+            </h2>
+            <div className="settings-row">
+              <span>{t.brand}</span>
+              <span className="settings-value">{appVersion}</span>
+            </div>
+            <h2 className="settings-group-head">{t.settings.aboutPage.legal}</h2>
+            {(["terms", "privacy", "licenses"] as const).map((key) => (
               <button
                 className="settings-row"
                 type="button"
-                onClick={() => setPage("storage")}
+                key={key}
+                onClick={() => setDoc(key)}
               >
-                <span>{t.settings.storage.title}</span>
-                <span className="settings-value">›</span>
+                <span>{t.settings.rows[key]}</span>
+                <span className="settings-chevron">›</span>
               </button>
-            </section>
+            ))}
+            <h2 className="settings-group-head">
+              {t.settings.aboutPage.product}
+            </h2>
+            <button
+              className="settings-row"
+              type="button"
+              onClick={() => setDoc("productBoundary")}
+            >
+              <span>{t.settings.rows.productBoundary}</span>
+              <span className="settings-chevron">›</span>
+            </button>
           </>
         ) : null}
 
@@ -957,7 +972,7 @@ export function SettingsScreen({
                 onClick={() => setPage("account")}
               >
                 <span>{t.account.title}</span>
-                <span className="settings-value">›</span>
+                <span className="settings-chevron">›</span>
               </button>
             </section>
           </>
@@ -1055,7 +1070,7 @@ export function SettingsScreen({
                 onClick={openPassword}
               >
                 <span>{t.settings.changePassword}</span>
-                <span className="settings-value">›</span>
+                <span className="settings-chevron">›</span>
               </button>
             ) : null}
             {showDuress ? (
@@ -1076,7 +1091,7 @@ export function SettingsScreen({
               }}
             >
               <span>{t.settings.blockedAccounts}</span>
-              <span className="settings-value">›</span>
+              <span className="settings-chevron">›</span>
             </button>
             <div className="settings-group-head">
               {t.settings.securityGroups.system}
@@ -1090,7 +1105,7 @@ export function SettingsScreen({
               }}
             >
               <span>{t.settings.permissions}</span>
-              <span className="settings-value">›</span>
+              <span className="settings-chevron">›</span>
             </button>
             {error ? <p className="lock-error">{error}</p> : null}
             {notice ? <p className="hint">{notice}</p> : null}

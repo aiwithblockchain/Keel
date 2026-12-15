@@ -16,6 +16,8 @@
   --conn-bg-armed: rgba(248, 113, 113, 0.18);
   --conn-border: rgba(248, 113, 113, 0.35);
   --conn-text: #f87171;
+  /* Danger copy shares the connection banner red (destructive rows, S2). */
+  --danger: #f87171;
   /* Bottom safe area: one variable so the shell can neutralise it (Android
      three-button padding consumes the strip and publishes 0px here). Top and
      side env() values keep their own inline sites. */
@@ -927,6 +929,32 @@ html.keel-keyboard-open .content.new-chat {
   text-align: right;
 }
 
+/* An external row names where the link goes, so the value is the affordance. */
+.settings-value.link {
+  color: var(--signal);
+  text-decoration: none;
+}
+
+/* An active membership date is Brass; free/unknown values stay muted. */
+.settings-value.brass {
+  color: var(--brass);
+  font-weight: 600;
+}
+
+/* Chevrons are the one affordance colour on a row: Signal, never the value. */
+.settings-chevron {
+  color: var(--signal);
+  font-size: 13px;
+  line-height: 1;
+  text-align: right;
+}
+
+/* A destructive row keeps its value muted; label + chevron take danger. */
+.settings-row.danger > span:first-child,
+.settings-row.danger .settings-chevron {
+  color: var(--danger);
+}
+
 /* Copy fallback for a link the shell cannot open: wrap, never overflow. */
 .settings-url {
   font-size: 13px;
@@ -1002,7 +1030,9 @@ html.keel-keyboard-open .content.new-chat {
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   line-height: 1.6;
 }
 
@@ -1010,26 +1040,17 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--brass);
   border-color: var(--brass-dim);
   background: var(--brass-dim);
-}
-
-.settings-account-lock {
-  align-self: flex-end;
+  font-weight: 700;
 }
 
 .settings-group-head {
   margin: 0;
   padding: 14px 2px 6px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--signal);
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-}
-
-.settings-storage {
-  margin-top: 14px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-strong);
 }
 
 .settings-row:disabled {
@@ -1437,6 +1458,51 @@ html.keel-keyboard-open .content.new-chat {
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.01em;
+}
+
+.chats-lock {
+  flex: none;
+}
+
+.chats-lock svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Fail-closed lock overlay: covers the tabs and every page until a retry
+   locks the vault. Only its retry button is operable. */
+.lock-block {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(11, 18, 32, 0.94);
+}
+
+.lock-block-card {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--navy);
+}
+
+.lock-block-card h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.lock-block-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .chats-loading {

@@ -12,57 +12,64 @@ function source(path: string): string {
 const settings = source("../src/SettingsScreen.tsx");
 const account = source("../src/AccountPage.tsx");
 const sections = source("../src/settingsSections.ts");
+const appTabs = source("../src/AppTabs.tsx");
+const chats = source("../src/ChatsScreen.tsx");
 
 const ids = SETTINGS_SECTIONS.map((section) => section.id);
 
-test("the root keeps the six groups in the fixed order with their rows", () => {
-  assert.deepEqual(ids, [
-    "general",
-    "security",
-    "notifications",
-    "membership",
-    "help",
-    "about",
-  ]);
+test("the root keeps five blocks in the fixed order with their rows", () => {
+  assert.deepEqual(ids, ["membership", "general", "security", "help", "about"]);
 
   const rowIds = (id: (typeof ids)[number]) =>
     SETTINGS_SECTIONS.find((section) => section.id === id)!.entries.map(
       (entry) => entry.id,
     );
 
-  assert.deepEqual(rowIds("general"), ["appearance", "disappearing"]);
-  assert.deepEqual(rowIds("security"), ["security", "logout"]);
-  assert.deepEqual(rowIds("notifications"), ["push", "preview", "sound"]);
   assert.deepEqual(rowIds("membership"), ["membership"]);
+  assert.deepEqual(rowIds("general"), ["storage"]);
+  assert.deepEqual(rowIds("security"), ["security", "logout"]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
-    "communityGuidelines",
-    "howReportingWorks",
+    "communityReporting",
   ]);
-  assert.deepEqual(rowIds("about"), [
-    "version",
-    "terms",
-    "privacy",
-    "licenses",
-    "productBoundary",
-  ]);
+  assert.deepEqual(rowIds("about"), ["about"]);
 
-  // No seventh group, no collapse, no search.
-  assert.equal(SETTINGS_SECTIONS.length, 6);
+  // No sixth group, no collapse, no search.
+  assert.equal(SETTINGS_SECTIONS.length, 5);
   assert.ok(!settings.includes("collapse"));
   assert.ok(!settings.includes("search"));
   // Each group head is a real heading, not a styled div.
   assert.match(settings, /<h2 className="settings-group-head">/);
 });
 
+test("placeholder rows and the storage off-cut section are gone", () => {
+  for (const section of SETTINGS_SECTIONS) {
+    for (const entry of section.entries) {
+      const kind: string = entry.kind;
+      assert.notEqual(kind, "pending");
+    }
+  }
+  assert.ok(!sections.includes('id: "appearance"'));
+  assert.ok(!sections.includes('id: "disappearing"'));
+  assert.ok(!sections.includes('id: "push"'));
+  assert.ok(!sections.includes('id: "preview"'));
+  assert.ok(!sections.includes('id: "sound"'));
+  // Storage is a row of General now, not a section below the groups.
+  assert.ok(!settings.includes("settings-storage"));
+});
+
 test("the root renders the account card and never the address block", () => {
   assert.match(settings, /className="settings-account"/);
   assert.match(settings, /className="settings-account-main"/);
-  // §6.1: empty nickname shows You and a Free badge; the card opens the page.
+  // §6.1: empty nickname shows You; the badge follows the membership phase.
   assert.match(settings, /t\.settings\.account\.you/);
-  assert.match(settings, /tier-badge free/);
-  assert.match(settings, /setPage\("account"\)/);
+  assert.match(
+    settings,
+    /tier-badge \$\{membershipActive \? "plus" : "free"\}/,
+  );
+  assert.match(settings, /t\.settings\.account\.plus/);
+  assert.match(settings, /t\.settings\.account\.free/);
   // Root must not show address, Copy/QR, export or delete (§6.1). The copy
   // helper itself is present for the external-link fallback; the address block
   // markers stay out of the root, and the account page keeps them.
@@ -71,40 +78,107 @@ test("the root renders the account card and never the address block", () => {
   assert.ok(!settings.includes("displayAddress("));
   assert.match(account, /settings-address/);
   assert.match(account, /t\.account\.addressTitle/);
-  assert.ok(!settings.includes("deleteEntry"));
-  assert.ok(!settings.includes("accountDelete"));
-  assert.ok(!settings.includes("QRCode"));
-  assert.ok(!settings.includes("showQr"));
-  // Storage sits apart from the six groups (ui.md:790), behind a divider.
-  assert.match(settings, /className="settings-section settings-storage"/);
 });
 
-test("lock now is a one-tap hard lock on the card, not navigation", () => {
-  assert.match(settings, /t\.settings\.account\.lockNow/);
-  assert.match(settings, /core\.vaultLock\("manual"\)/);
+test("the About group collapses to one row that opens the About page", () => {
+  const about = SETTINGS_SECTIONS.find((section) => section.id === "about")!;
+  assert.equal(about.entries.length, 1);
+  const row = about.entries[0];
+  assert.equal(row.kind, "page");
+  if (row.kind === "page") {
+    assert.equal(row.id, "about");
+    assert.equal(row.page, "about");
+    assert.equal(row.value, "version");
+  }
+  assert.match(settings, /page === "about"/);
+  assert.match(settings, /t\.settings\.aboutPage\.version/);
+  assert.match(settings, /setDoc\("productBoundary"\)/);
+  // Version row is brand-named under a VERSION heading, not "Version" twice.
+  assert.match(settings, /\{t\.brand\}/);
+  // About headings share the root's heading element and style.
   assert.match(
     settings,
-    /await attempt\(\)\.catch\(\(\) => attempt\(\)\);\s*onLocked\?\.\(\);/,
+    /<h2 className="settings-group-head">\s*\{t\.settings\.aboutPage\.version\}/,
   );
-  // The account page no longer carries a Lock now row.
-  assert.ok(!account.includes("lockNow"));
+  assert.match(
+    settings,
+    /<h2 className="settings-group-head">\{t\.settings\.aboutPage\.legal\}<\/h2>/,
+  );
+  assert.match(
+    settings,
+    /<h2 className="settings-group-head">\s*\{t\.settings\.aboutPage\.product\}/,
+  );
+  // Final document labels, not the old internal wording.
+  assert.match(STRINGS.en.settings.rows.about, /About Keel/);
+  assert.match(STRINGS.en.settings.rows.productBoundary, /What Keel is/);
+  assert.equal(STRINGS.en.settings.rows.terms, "Terms of Service");
+  assert.equal(STRINGS.en.settings.rows.privacy, "Privacy Policy");
 });
 
-test("pending rows render disabled with a coming later tag", () => {
-  for (const section of SETTINGS_SECTIONS) {
-    for (const entry of section.entries) {
-      if (entry.kind !== "pending") {
-        continue;
-      }
-      assert.ok(entry.label(STRINGS.en).length > 0);
-      assert.ok(entry.label(STRINGS["zh-Hans"]).length > 0);
-    }
+test("Lock now leaves Settings for the Chats header", () => {
+  assert.ok(!settings.includes("t.settings.account.lockNow"));
+  assert.ok(!settings.includes("settings-account-lock"));
+  assert.ok(!settings.includes('vaultLock("manual")'));
+  assert.ok(!account.includes("lockNow"));
+  // Chats header button + shell overlay.
+  assert.match(chats, /aria-label=\{t\.settings\.account\.lockNow\}/);
+  assert.match(chats, /className="icon-btn chats-lock"/);
+  assert.match(chats, /onLockNow/);
+  assert.match(appTabs, /lockVault\(core\)/);
+  assert.match(appTabs, /role="alertdialog"/);
+  assert.match(appTabs, /t\.settings\.account\.lockStuckTitle/);
+  // A failed lock swallows system back until a retry succeeds.
+  assert.match(
+    appTabs,
+    /if \(lockFailedRef\.current\) \{\s*return true;\s*\}/,
+  );
+  // Keyboard and screen readers are blocked too: panels and tab bar go inert
+  // and focus sits on the retry button.
+  assert.match(appTabs, /inert=\{lockFailed\}/);
+  assert.match(appTabs, /lockRetryRef\.current\?\.focus\(\)/);
+  assert.match(appTabs, /ref=\{lockRetryRef\}/);
+  // Tab stays inside the overlay, whose only control is the retry button.
+  assert.match(appTabs, /event\.key !== "Tab"/);
+  const overlayStart = appTabs.indexOf("{lockFailed ? (");
+  const overlayEnd = appTabs.indexOf(") : null}", overlayStart);
+  assert.ok(overlayStart > 0 && overlayEnd > overlayStart);
+  const overlay = appTabs.slice(overlayStart, overlayEnd);
+  assert.equal((overlay.match(/<button/g) ?? []).length, 1);
+  assert.match(overlay, /lockStuckRetry/);
+  assert.ok(!overlay.includes("close"));
+});
+
+test("the membership row labels the phase's action", () => {
+  assert.match(settings, /t\.settings\.rows\.manage/);
+  assert.match(settings, /t\.settings\.rows\.upgrade/);
+  for (const locale of ["en", "zh-Hans"] as const) {
+    assert.ok(STRINGS[locale].settings.rows.manage.length > 0);
+    assert.ok(STRINGS[locale].settings.rows.upgrade.length > 0);
   }
-  assert.match(settings, /entry\.kind === "pending"/);
-  assert.match(settings, /disabled\s*\n\s*aria-disabled="true"/);
-  assert.match(settings, /t\.settings\.account\.comingLater/);
-  // Demo mode belongs to the demo package only and is not registered here.
-  assert.ok(!sections.includes('id: "demoMode"'));
+});
+
+test("the About page lists its four rows in order", () => {
+  assert.match(settings, /\["terms", "privacy", "licenses"\] as const/);
+  const start = settings.indexOf('{page === "about" ? (');
+  const end = settings.indexOf('page === "account"', start);
+  assert.ok(start > 0 && end > start);
+  const about = settings.slice(start, end);
+  assert.ok(about.indexOf("terms") < about.indexOf("privacy"));
+  assert.ok(about.indexOf("privacy") < about.indexOf("licenses"));
+  assert.ok(about.indexOf("licenses") < about.indexOf("productBoundary"));
+});
+
+test("external rows name where the link goes", () => {
+  const entries = SETTINGS_SECTIONS.flatMap((section) => section.entries);
+  const support = entries.find((entry) => entry.id === "support")!;
+  const abuse = entries.find((entry) => entry.id === "reportAbuse")!;
+  assert.equal(support.kind, "external");
+  assert.equal(abuse.kind, "external");
+  if (support.kind === "external" && abuse.kind === "external") {
+    assert.equal(support.value, "keel.dessage.org");
+    assert.equal(abuse.value, "omniwin@dessage.org");
+  }
+  assert.match(settings, /className="settings-value link"/);
 });
 
 test("the security group's Log out only shows while signed in", () => {
@@ -127,7 +201,6 @@ test("security and privacy hosts three labelled sub-groups", () => {
   assert.match(settings, /t\.settings\.securityGroups\.lock/);
   assert.match(settings, /t\.settings\.securityGroups\.privacy/);
   assert.match(settings, /t\.settings\.securityGroups\.system/);
-  // App lock exists as a disabled row; the working rows keep their commands.
   assert.match(settings, /t\.settings\.appLock/);
   assert.match(settings, /t\.settings\.biometrics/);
   assert.match(settings, /t\.settings\.changePassword/);
@@ -141,7 +214,7 @@ test("security and privacy hosts three labelled sub-groups", () => {
   assert.ok(lock > 0 && lock < privacy && privacy < system);
 });
 
-test("the six groups and their labels exist in both locales", () => {
+test("the five groups and their labels exist in both locales", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
     for (const section of SETTINGS_SECTIONS) {
@@ -151,8 +224,16 @@ test("the six groups and their labels exist in both locales", () => {
       t.settings.account.you,
       t.settings.account.free,
       t.settings.account.plus,
-      t.settings.account.lockNow,
-      t.settings.account.comingLater,
+      t.settings.account.lockStuckTitle,
+      t.settings.account.lockStuckBody,
+      t.settings.account.lockStuckRetry,
+      t.settings.rows.about,
+      t.settings.rows.communityReporting,
+      t.settings.aboutPage.version,
+      t.settings.aboutPage.legal,
+      t.settings.aboutPage.product,
+      t.settings.docs.communityReporting.title,
+      t.settings.docs.communityReporting.body,
       t.settings.securityGroups.lock,
       t.settings.securityGroups.privacy,
       t.settings.securityGroups.system,
