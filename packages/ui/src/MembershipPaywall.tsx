@@ -126,7 +126,12 @@ export function MembershipPaywall({
         ) : null}
         <div className="dialog-actions">
           {show.upgrade ? (
-            <button disabled={busy} onClick={onUpgrade} type="button">
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={onUpgrade}
+              type="button"
+            >
               {t.purchase}
             </button>
           ) : null}

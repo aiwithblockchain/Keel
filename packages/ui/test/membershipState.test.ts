@@ -825,4 +825,38 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
   assert.match(keelApp, /appBuild=\{appBuild\}/);
 });
 
+test("S6 paywall Subscribe is the primary button", () => {
+  const upgradeButton = sliceBetween(
+    paywallSource,
+    "{show.upgrade ? (",
+    ") : null}",
+  );
+  assert.match(upgradeButton, /className="primary"/);
+});
+
+test("S6 Dismiss hides only the failure on screen", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /const lastErrorRef = useRef\(error\)/);
+  assert.match(page, /if \(error !== lastErrorRef\.current\)/);
+  assert.match(
+    page,
+    /if \(error !== lastErrorRef\.current\) \{\s*lastErrorRef\.current = error;\s*setDismissedError\(""\);/,
+    "a new failure clears the previous dismissal",
+  );
+});
+
+test("S6 unknown entitlement keeps Free but disables Upgrade", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /const phase = membershipPhase\(snapshot, Date\.now\(\)\)/);
+  assert.match(page, /const active = phase === "active"/);
+  assert.match(page, /phase !== "unknown"/, "Upgrade waits for a real answer");
+});
+
+
 

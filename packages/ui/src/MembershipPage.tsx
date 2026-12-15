@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { PlatformKind } from "@keel/contracts";
 
@@ -66,12 +66,24 @@ export function MembershipPage({
     store.getSnapshot,
   );
   const [dismissedError, setDismissedError] = useState("");
+  const lastErrorRef = useRef(error);
+
+  // Dismiss hides only the failure that was on screen. A new failure (even
+  // with the same text, once the host clears and re-sets the prop) resets the
+  // dismissal so it is shown again.
+  useEffect(() => {
+    if (error !== lastErrorRef.current) {
+      lastErrorRef.current = error;
+      setDismissedError("");
+    }
+  }, [error]);
 
   const resolvedLocale = resolveLocale(
     locale ??
       (typeof document !== "undefined" ? document.documentElement.lang : ""),
   );
-  const active = membershipPhase(snapshot, Date.now()) === "active";
+  const phase = membershipPhase(snapshot, Date.now());
+  const active = phase === "active";
   const untilLabel =
     snapshot && snapshot.status.until > 0
       ? formatMembershipDate(resolvedLocale, snapshot.status.until)
@@ -107,8 +119,16 @@ export function MembershipPage({
     }
   };
 
+  // While the entitlement is still unknown (no cache yet, first refresh in
+  // flight) the page keeps the Free presentation but disables Upgrade: buying
+  // against an unresolved status could double-charge an active member. The
+  // page's own refresh flips it as soon as an authoritative answer lands.
   const upgradeReady =
-    canPurchase && typeof onUpgrade === "function" && !offline && !purchasing;
+    canPurchase &&
+    typeof onUpgrade === "function" &&
+    !offline &&
+    !purchasing &&
+    phase !== "unknown";
   const restoreReady =
     typeof onRestore === "function" && !restoring && !offline;
   const footer =
