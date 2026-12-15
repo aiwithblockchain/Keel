@@ -5459,6 +5459,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Design §5.2: a lock-screen read must not open storage. A fresh core has
+    /// no vault, no cached service and no database, and `session_status`
+    /// answers the locked shape without building anything.
+    #[tokio::test]
+    async fn a_fresh_core_session_status_reports_locked_without_opening_the_database() {
+        let dir = temp_dir("session-status-locked");
+        let state = test_state(dir.clone());
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+
+        let status = state.session_status().await.expect("status");
+
+        assert!(status.address.is_none());
+        assert!(!status.logged_in);
+        assert!(status.access_expires_at.is_none());
+        assert!(status.refresh_expires_at.is_none());
+        assert!(status.connection_error.is_none());
+        assert!(status.connection.is_none());
+        assert!(
+            lock(&state.inner.messaging).is_none(),
+            "no service is built behind a locked vault"
+        );
+        assert!(
+            !db.exists(),
+            "a lock-screen read never creates the database"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first messaging command on a fresh core reaches `open_ready`, which
+    /// refuses a build behind a locked vault: the command fails closed and
+    /// leaves neither a cached service nor a database file.
+    #[tokio::test]
+    async fn a_fresh_core_messaging_command_fails_closed_without_opening_the_database() {
+        let dir = temp_dir("messaging-locked-fresh");
+        let state = test_state(dir.clone());
+        let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
+
+        let error = state.membership_status().await.unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(
+            lock(&state.inner.messaging).is_none(),
+            "the refused build caches nothing"
+        );
+        assert!(
+            !db.exists(),
+            "a refused build never creates the database"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn terms_status_is_unaccepted_on_a_fresh_core() {
         let dir = temp_dir("terms-status");
