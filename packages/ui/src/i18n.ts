@@ -400,11 +400,9 @@ export interface Strings {
   };
 
   profile: {
-    title: string;
     contactTitle: string;
     loading: string;
     loadFailed: string;
-    lede: string;
     avatar: string;
     pickerTitle: string;
     pickerHint: string;
@@ -412,11 +410,7 @@ export interface Strings {
     scenery: string;
     reroll: string;
     done: string;
-    nicknameLabel: string;
     nicknamePlaceholder: string;
-    nicknameUnset: string;
-    nicknameClearHint: string;
-    nicknameHint: string;
     nicknameCount: (count: number) => string;
     nicknameEmpty: string;
     nicknameTooLong: string;
@@ -440,7 +434,6 @@ export interface Strings {
 
   account: {
     title: string;
-    lede: string;
     addressGroup: string;
     qrTitle: string;
     changeAvatar: string;
@@ -495,21 +488,13 @@ export interface Strings {
       about: string;
     };
     rows: {
-      appearance: string;
-      disappearing: string;
-      push: string;
-      preview: string;
-      sound: string;
       membership: string;
       manage: string;
       upgrade: string;
       support: string;
       reportAbuse: string;
-      communityGuidelines: string;
-      howReportingWorks: string;
       about: string;
       communityReporting: string;
-      version: string;
       terms: string;
       privacy: string;
       licenses: string;
@@ -518,7 +503,6 @@ export interface Strings {
     docs: {
       licenses: DocContent;
       productBoundary: DocContent;
-      howReportingWorks: DocContent;
       communityReporting: DocContent;
     };
     aboutPage: {
@@ -536,28 +520,17 @@ export interface Strings {
       lockStuckTitle: string;
       lockStuckBody: string;
       lockStuckRetry: string;
-      comingLater: string;
     };
     securityGroups: {
       lock: string;
-      privacy: string;
-      system: string;
     };
-    appLock: string;
+    lockPassword: string;
     address: {
       title: string;
       copy: string;
       copied: string;
       copyFailed: string;
     };
-    security: string;
-    securityLede: string;
-    biometrics: string;
-    biometricsEnabled: string;
-    biometricsDisabled: string;
-    biometricsUnavailable: string;
-    enable: string;
-    disable: string;
     passwordPrompt: string;
     passwordLabel: string;
     passwordPlaceholder: string;
@@ -566,6 +539,16 @@ export interface Strings {
     wrongPassword: string;
     actionFailed: string;
     biometricsHint: string;
+    biometry: string;
+    biometryIos: string;
+    biometryAndroid: string;
+    biometryMacos: string;
+    biometryWindows: string;
+    biometryUnavailable: string;
+    biometryNotEnrolled: string;
+    biometricConfirmTitle: (name: string, on: boolean) => string;
+    biometricTurnOn: string;
+    biometricTurnOff: string;
     changePassword: string;
     currentPasswordLabel: string;
     newPasswordLabel: string;
@@ -577,6 +560,10 @@ export interface Strings {
     duressConfirmLabel: string;
     duressEnableNote: string;
     duressDisableNote: string;
+    duressConfirmOn: string;
+    duressConfirmOff: string;
+    duressTurnOn: string;
+    duressTurnOff: string;
     blockedAccounts: string;
     logout: string;
     logoutConfirmTitle: string;
@@ -588,7 +575,7 @@ export interface Strings {
     duressSameAsPassword: string;
     saved: string;
     permissions: string;
-    permissionsLede: string;
+    permissionsMedia: string;
     permissionNotifications: string;
     permissionFaceId: string;
     permissionCellular: string;
@@ -598,13 +585,7 @@ export interface Strings {
     permissionRestricted: string;
     permissionLimited: string;
     permissionUnknown: string;
-    systemControlled: string;
     permissionOpenSettings: string;
-    permissionManage: string;
-    permissionTurnOn: string;
-    notificationsOffHint: string;
-    cellularHint: string;
-    faceIdHint: string;
     permissionReadFailed: string;
     storage: {
       title: string;
@@ -1043,12 +1024,9 @@ const en: Strings = {
     copyFailed: "Couldn’t copy this message.",
   },
   profile: {
-    title: "Profile",
     contactTitle: "Contact",
     loading: "Loading profile…",
     loadFailed: "Couldn’t load your profile.",
-    lede:
-      "Your nickname and avatar travel with your messages; until you send one, the other side sees only your address.",
     avatar: "Avatar",
     pickerTitle: "Choose an avatar",
     pickerHint: "Nickname and avatar travel with your messages.",
@@ -1056,11 +1034,7 @@ const en: Strings = {
     scenery: "Scenery",
     reroll: "Shuffle",
     done: "Done",
-    nicknameLabel: "Nickname",
     nicknamePlaceholder: "Nickname",
-    nicknameUnset: "Not set",
-    nicknameClearHint: "Saving an empty nickname removes it.",
-    nicknameHint: "1–24 characters. No line breaks or invisible characters.",
     nicknameCount: (count) => `${count}/24`,
     nicknameEmpty: "Enter a nickname.",
     nicknameTooLong: "Use 24 characters or fewer.",
@@ -1084,14 +1058,13 @@ const en: Strings = {
   },
   account: {
     title: "Account",
-    lede: "Your identity on this device.",
     addressGroup: "Address",
     qrTitle: "Your address",
     changeAvatar: "Change avatar",
     changeNickname: "Change nickname",
     showQr: "Show QR",
     qrHint: "Let them scan this code, or copy the address",
-    exportTitle: "Recovery",
+    exportTitle: "Export",
     exportMnemonic: "Export recovery phrase",
     exportWalletKey: "Export wallet private key",
     requiresPassword: "Requires password",
@@ -1144,21 +1117,13 @@ const en: Strings = {
       about: "About",
     },
     rows: {
-      appearance: "Appearance",
-      disappearing: "Default disappearing messages",
-      push: "Push notifications",
-      preview: "Notification preview",
-      sound: "Sound",
       membership: "Membership",
       manage: "Manage",
       upgrade: "Upgrade",
       support: "Support",
       reportAbuse: "Report abuse",
-      communityGuidelines: "Community guidelines",
-      howReportingWorks: "How reporting works",
       about: "About Keel",
       communityReporting: "Community guidelines & reporting",
-      version: "Version",
       terms: "Terms of Service",
       privacy: "Privacy Policy",
       licenses: "Licenses",
@@ -1172,10 +1137,6 @@ const en: Strings = {
       productBoundary: {
         title: "What Keel is",
         body: "Placeholder for review. Keel is an identity wallet and private messenger. It does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction, and it is not a bank or a custodian.",
-      },
-      howReportingWorks: {
-        title: "How reporting works",
-        body: "Placeholder for review. Messages are end-to-end encrypted, so the relay cannot read them. A report names the sender's address, not the message content; you may attach plaintext voluntarily, and only that text becomes readable. Reported addresses can be blocked: a block hides your conversation with that address and the relay applies bans where warranted. After unblocking, a 24-hour cooldown runs before the address can contact you again.",
       },
       communityReporting: {
         title: "Community guidelines & reporting",
@@ -1198,28 +1159,17 @@ const en: Strings = {
       lockStuckBody:
         "Locking failed. Your vault may still be unlocked. Try again before leaving the app.",
       lockStuckRetry: "Try again",
-      comingLater: "Coming later",
     },
     securityGroups: {
       lock: "Lock",
-      privacy: "Privacy",
-      system: "System permissions",
     },
-    appLock: "App lock",
+    lockPassword: "Lock & password",
     address: {
       title: "My address",
       copy: "Copy",
       copied: "Copied",
       copyFailed: "Couldn't copy. Select the text manually.",
     },
-    security: "Privacy & Security",
-    securityLede: "Local lock, biometrics and password.",
-    biometrics: "Biometrics",
-    biometricsEnabled: "Enabled",
-    biometricsDisabled: "Disabled",
-    biometricsUnavailable: "Not available on this device",
-    enable: "Enable",
-    disable: "Disable",
     passwordPrompt: "Enter your password to change biometric unlock.",
     passwordLabel: "Password",
     passwordPlaceholder: "Password",
@@ -1229,6 +1179,17 @@ const en: Strings = {
     actionFailed: "Something went wrong. Try again.",
     biometricsHint:
       "Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.",
+    biometry: "Biometrics",
+    biometryIos: "Face ID",
+    biometryAndroid: "Fingerprint",
+    biometryMacos: "Touch ID",
+    biometryWindows: "Windows Hello",
+    biometryUnavailable: "Not available on this device",
+    biometryNotEnrolled: "Not set up",
+    biometricConfirmTitle: (name, on) =>
+      `${on ? "Turn on" : "Turn off"} ${name}?`,
+    biometricTurnOn: "Turn on",
+    biometricTurnOff: "Turn off",
     changePassword: "Change password",
     currentPasswordLabel: "Current password",
     newPasswordLabel: "New password",
@@ -1241,6 +1202,10 @@ const en: Strings = {
     duressEnableNote:
       "Entering the duress password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
     duressDisableNote: "Once disabled, the duress password stops working.",
+    duressConfirmOn: "Turn on duress password?",
+    duressConfirmOff: "Turn off duress password?",
+    duressTurnOn: "Turn on",
+    duressTurnOff: "Turn off",
     blockedAccounts: "Blocked accounts",
     logout: "Log out",
     logoutConfirmTitle: "Log out?",
@@ -1254,8 +1219,7 @@ const en: Strings = {
       "The duress password must be different from your password.",
     saved: "Saved.",
     permissions: "System permissions",
-    permissionsLede:
-      "This page only shows system status. Keel asks for a permission only when you take the action that needs it.",
+    permissionsMedia: "Media",
     permissionNotifications: "Notifications",
     permissionFaceId: "Face ID",
     permissionCellular: "Cellular data",
@@ -1265,15 +1229,7 @@ const en: Strings = {
     permissionRestricted: "Restricted",
     permissionLimited: "Limited",
     permissionUnknown: "Unknown",
-    systemControlled: "System-controlled",
     permissionOpenSettings: "Open Settings",
-    permissionManage: "Manage",
-    permissionTurnOn: "Turn on",
-    notificationsOffHint:
-      "Turn Keel notifications on in system settings.",
-    cellularHint:
-      "If Keel can’t connect on cellular, open Settings → Cellular → Keel.",
-    faceIdHint: "Face ID is managed together with biometrics.",
     permissionReadFailed: "Couldn’t read permission status.",
     storage: {
       title: "Storage & data",
@@ -1625,8 +1581,8 @@ const zhHans: Strings = {
     hint: "应用不会猜测或自动更正地址。",
   },
   blocked: {
-    loading: "正在加载黑名单…",
-    emptyTitle: "没有已拉黑的账号",
+    loading: "正在加载已拉黑账号…",
+    emptyTitle: "暂无已拉黑账号",
     emptyBody: "拉黑的地址会出现在这里。",
     block: "拉黑",
     blocking: "正在拉黑…",
@@ -1639,11 +1595,11 @@ const zhHans: Strings = {
     blockedToast: "已拉黑。对方无法再联系你。",
     unblock: "解除拉黑",
     unblocking: "正在解除…",
-    note: "解除后 24 小时内对方才能重新发送请求。",
+    note: "解除后需等待 24 小时，对方才能重新发送请求。",
     unblocked: "已解除拉黑。对方可在 24 小时后重新发送请求。",
     unblockedHours: (hours) => `已解除拉黑。对方可在 ${hours} 小时后重新发送请求。`,
     actionFailed: "解除失败，请重试。",
-    errorTitle: "黑名单加载失败",
+    errorTitle: "已拉黑账号加载失败",
     errorNetwork: "网络错误，未做任何更改。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
@@ -1698,11 +1654,9 @@ const zhHans: Strings = {
     copyFailed: "复制这条消息失败。",
   },
   profile: {
-    title: "个人资料",
     contactTitle: "联系人",
     loading: "正在加载资料…",
     loadFailed: "资料加载失败。",
-    lede: "昵称与头像随消息发送；在你发出消息前，对方只看到你的地址。",
     avatar: "头像",
     pickerTitle: "选择头像",
     pickerHint: "昵称与头像随消息发送。",
@@ -1710,11 +1664,7 @@ const zhHans: Strings = {
     scenery: "风景",
     reroll: "换一个",
     done: "完成",
-    nicknameLabel: "昵称",
     nicknamePlaceholder: "昵称",
-    nicknameUnset: "未设置",
-    nicknameClearHint: "清空并保存将移除昵称。",
-    nicknameHint: "1–24 个字符，不能含换行或不可见字符。",
     nicknameCount: (count) => `${count}/24`,
     nicknameEmpty: "请输入昵称。",
     nicknameTooLong: "昵称不能超过 24 个字符。",
@@ -1737,7 +1687,6 @@ const zhHans: Strings = {
   },
   account: {
     title: "账号",
-    lede: "查看此设备上的身份并删除账号。",
     addressGroup: "地址",
     qrTitle: "你的地址",
     changeAvatar: "更换头像",
@@ -1796,21 +1745,13 @@ const zhHans: Strings = {
       about: "关于",
     },
     rows: {
-      appearance: "外观",
-      disappearing: "默认消失消息",
-      push: "推送通知",
-      preview: "通知预览",
-      sound: "声音",
       membership: "会员",
       manage: "管理",
       upgrade: "升级",
       support: "支持",
       reportAbuse: "举报滥用",
-      communityGuidelines: "社区准则",
-      howReportingWorks: "举报如何运作",
       about: "关于 Keel",
       communityReporting: "社区准则与举报",
-      version: "版本",
       terms: "服务条款",
       privacy: "隐私政策",
       licenses: "开源许可",
@@ -1824,10 +1765,6 @@ const zhHans: Strings = {
       productBoundary: {
         title: "Keel 是什么",
         body: "占位文本，待法务审阅。Keel 是身份钱包与私密通讯工具，不提供支付、转账、代付矿工费、代币发行或任何链上交易，也不是银行或托管机构。",
-      },
-      howReportingWorks: {
-        title: "举报如何运作",
-        body: "占位文本，待法务审阅。消息端到端加密，中继无法读取。举报提交的是对方地址而非消息内容；你可以自愿附带明文，只有附带的明文会被读取。被举报的地址可被拉黑：拉黑后与对方的会话隐藏，中继会视情况封禁。解除拉黑后需等待 24 小时冷却，对方才能再次联系你。",
       },
       communityReporting: {
         title: "社区准则与举报",
@@ -1849,28 +1786,17 @@ const zhHans: Strings = {
       lockStuckTitle: "Keel 仍未锁定",
       lockStuckBody: "锁定失败，保险库可能仍处于解锁状态。离开应用前请重试。",
       lockStuckRetry: "重试",
-      comingLater: "即将推出",
     },
     securityGroups: {
       lock: "锁定",
-      privacy: "隐私",
-      system: "系统权限",
     },
-    appLock: "应用锁",
+    lockPassword: "锁定与密码",
     address: {
       title: "我的地址",
       copy: "复制",
       copied: "已复制",
       copyFailed: "复制失败，请手动选择文本。",
     },
-    security: "隐私与安全",
-    securityLede: "本地锁定、生物识别与密码。",
-    biometrics: "生物识别",
-    biometricsEnabled: "已开启",
-    biometricsDisabled: "已关闭",
-    biometricsUnavailable: "此设备不可用",
-    enable: "开启",
-    disable: "关闭",
     passwordPrompt: "输入密码以更改生物识别解锁。",
     passwordLabel: "密码",
     passwordPlaceholder: "密码",
@@ -1880,6 +1806,16 @@ const zhHans: Strings = {
     actionFailed: "出了点问题，请重试。",
     biometricsHint:
       "软锁使用生物识别；未开启时，应用在后台后仍保持解锁。设备生物识别发生变化时，应用会要求输入密码。",
+    biometry: "生物识别",
+    biometryIos: "Face ID",
+    biometryAndroid: "指纹",
+    biometryMacos: "Touch ID",
+    biometryWindows: "Windows Hello",
+    biometryUnavailable: "此设备不可用",
+    biometryNotEnrolled: "未录入",
+    biometricConfirmTitle: (name, on) => `${on ? "开启" : "关闭"} ${name}？`,
+    biometricTurnOn: "开启",
+    biometricTurnOff: "关闭",
     changePassword: "修改密码",
     currentPasswordLabel: "当前密码",
     newPasswordLabel: "新密码",
@@ -1892,7 +1828,11 @@ const zhHans: Strings = {
     duressEnableNote:
       "在解锁界面输入 duress 密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
     duressDisableNote: "关闭后，duress 密码不再生效。",
-    blockedAccounts: "黑名单",
+    duressConfirmOn: "开启胁迫密码？",
+    duressConfirmOff: "关闭胁迫密码？",
+    duressTurnOn: "开启",
+    duressTurnOff: "关闭",
+    blockedAccounts: "已拉黑账号",
     logout: "退出登录",
     logoutConfirmTitle: "退出登录？",
     logoutConfirmBody:
@@ -1904,8 +1844,7 @@ const zhHans: Strings = {
     duressSameAsPassword: "duress 密码必须与正常密码不同。",
     saved: "已保存。",
     permissions: "系统权限",
-    permissionsLede:
-      "此页只显示系统状态；只有你执行需要该权限的操作时，Keel 才会发起请求。",
+    permissionsMedia: "媒体",
     permissionNotifications: "通知",
     permissionFaceId: "Face ID",
     permissionCellular: "无线数据",
@@ -1915,13 +1854,7 @@ const zhHans: Strings = {
     permissionRestricted: "受限",
     permissionLimited: "部分允许",
     permissionUnknown: "未知",
-    systemControlled: "由系统控制",
     permissionOpenSettings: "打开设置",
-    permissionManage: "管理",
-    permissionTurnOn: "开启",
-    notificationsOffHint: "请在系统设置中开启 Keel 通知。",
-    cellularHint: "若 Keel 无法使用蜂窝网络，请打开 设置 → 蜂窝网络 → Keel。",
-    faceIdHint: "Face ID 随生物识别一起管理。",
     permissionReadFailed: "无法读取权限状态。",
     storage: {
       title: "存储与数据",

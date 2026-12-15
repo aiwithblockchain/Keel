@@ -118,7 +118,7 @@ test("the account page is mounted from the settings account card", () => {
   assert.match(sections, /export const SETTINGS_SECTIONS/);
   assert.match(sections, /page: "security"/);
   assert.match(settings, /SETTINGS_SECTIONS\.map/);
-  assert.match(settings, /setPage\(entry\.page\)/);
+  assert.match(settings, /openSettingsPage\(entry\.page\)/);
   // §6.1: the card opens the page; no group entry opens it.
   assert.match(settings, /setPage\("account"\)/);
   assert.match(settings, /<AccountPage/);
@@ -180,7 +180,6 @@ test("account copy exists in both locales", () => {
     const t = STRINGS[locale];
     const strings = [
       t.account.title,
-      t.account.lede,
       t.account.addressGroup,
       t.account.qrTitle,
       t.account.deleteEntry,

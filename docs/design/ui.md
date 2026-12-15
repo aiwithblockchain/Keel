@@ -20,7 +20,7 @@
 | 关键动作 | 举报消息 ≤3 次点击；拉黑 4 次点击；删除账号 6 次点击 + 密码 |
 | 行内操作 | 列表行只点击进入；消息长按出上下文菜单；不做滑动操作 |
 | 弹层 | 短上下文用底部弹层；内容型/多步用整页；确认用对话框；禁止层层嵌套 |
-| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 6 个分组：通用、安全与隐私、通知、会员、帮助与举报、关于；语言跟随系统，不设语言项 |
+| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 5 个分组：会员、通用、安全、帮助与举报、关于；语言跟随系统，不设语言项 |
 | 首启 | 4 步；条款与创建/导入合并为第 1 步；条款、助记词、密码不可跳过；Done 只显示昵称 + 地址（KL 前缀），无二维码/徽标；生物识别进 App 后在设置开启 |
 | 非目标 | 不做隐藏手势、不做需要学习的手势、不做多层菜单、不做每屏多个主按钮 |
 
@@ -36,7 +36,7 @@
 |---|---|---|
 | Chats | 消息请求入口 + 已接受会话列表 | 使用频率最高，必须是应用默认落点 |
 | New | 输入/粘贴地址、扫码、最近联系人 | “添加联系人并发出第一条消息”是核心任务；放在 + 按钮或菜单里会降低可发现性 |
-| Settings | 账号卡、通用、安全与隐私、通知、会员、帮助与举报、关于 | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
+| Settings | 账号卡、会员、通用、安全、帮助与举报、关于 | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
 
 - **2 个 tab 的备选**（Chats / Settings，把“新建”做成 Chats 顶部的 + 按钮）：少一个 tab，但 + 按钮的含义不如 “New” 明确，且扫码/粘贴/最近联系人需要一个新的落点；首次使用者更难发现。不推荐。
 - **4 个 tab 的备选**（再加 Contacts）：首期没有通讯录上传；昵称与头像由中继明文存储、联系人可见（2026-12-07 已确认）；联系人只是“已接受会话的地址列表”，单独开一个 tab 收益低，且会让底部栏拥挤。不推荐。
@@ -165,7 +165,7 @@
 |---|---|---|
 | 拉黑 | 打开会话（1）→ 顶部菜单（1）→ Block（1）→ 确认 “Block”（1） | 4 |
 | 解除拉黑（会话内） | 打开会话（1）→ 顶部菜单（1）→ Unblock（1） | 3 |
-| 解除拉黑（设置） | Settings（1）→ Security & Privacy（1）→ Blocked accounts（1）→ Unblock（1） | 4 |
+| 解除拉黑（设置） | Settings（1）→ Blocked accounts（1）→ Unblock（1） | 3 |
 
 - 拉黑入口只在会话顶部菜单；菜单项先打开确认框，确认后才提交，不放在会话行长按、不做滑动、不在三个地方重复。
 - 确认框保留四点：会话从列表隐藏、停止推送、对方无法再发消息、可在设置解除；按钮为 “Block” / “Cancel”。
@@ -234,7 +234,7 @@
 | 非会员点附件/语音（Android/桌面） | 打开会话（1）→ 附件/语音（1）→ “Members only” 提示 | 2 |
 | 手动锁定 | Chats（1）→ 标题栏锁形图标（1） | 1 |
 | 退出登录 | Settings（1）→ Log out（1）→ Log out（1） | 3 |
-| 修改密码 | Settings（1）→ Security & Privacy（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
+| 修改密码 | Settings（1）→ Lock & password（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
 | 开关推送 | Settings（1）→ Notifications（1）→ 开关（1） | 3 |
 | 打开账号页 | Settings（1）→ 账号卡（1） | 2 |
 | 修改昵称 | Settings（1）→ 账号卡（1）→ 昵称（1）→ Save（1） | 4 + 输入 |
@@ -576,7 +576,7 @@
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
 | 通用 | Appearance、Default disappearing messages | 2 | Appearance 只有 Dark，Light 置灰标 “Coming later”；Disappearing 默认 Off；语言跟随系统，不在此组 |
-| 安全与隐私 | 根页入口行 + Log out | 1 + Log out | 根页入口行下方另有 Log out（仅登录态显示）：确认弹窗说明 refresh token 移除此设备、本地消息保留；失败显示 “Couldn’t log out. Try again.” 并停留弹窗。二级页分 Lock / Privacy / System permissions 三组，含 App lock、Biometrics、Change password、Duress password、Blocked accounts、Permissions；App lock 默认移动 1 小时、桌面 1 天，档位 5m/1h/1d/7d，不可关闭；Biometrics 按设备能力显示，不支持时显示 “Not available on this device”；图案已移除；Change password 需当前密码 + 新密码 + 确认，新密码最少 8 位，不校验字符类型与大小写，且不得等于自毁密码；Duress 默认 Off；导出只在账号页，需再次验证密码 |
+| 安全 | 根页三行：锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 每行各自二级页，不再有「隐私与安全」混合页。Lock & password 页只有一组：生物识别开关（按设备能力显示，不支持时 “Not available on this device”）、Change password、Duress password；改密需当前密码 + 新密码 + 确认，新密码最少 8 位，不校验字符类型与大小写，且不得等于自毁密码；Duress 默认 Off，开启/关闭走确认弹层（说明只在弹层内）。Blocked accounts 为独立页（地址、Unblock、24 小时冷却）；System permissions 只读展示系统状态与去设置入口。Log out 只在账号页，需再次验证密码导出也只在账号页 |
 | 通知 | Push notifications、Notification preview、Sound | 3 | 未请求时显示 Not asked 行，点按直接弹系统框；被拒/受限时显示 System notifications off + Open Settings；两种情况都不显示 App 推送开关；允许后 Push 默认 On；Preview 锁定/推送态通用文案，解锁后本地摘要待实现；Sound 默认 On |
 | 会员 | Membership | 1 | 行内只显示 Manage · 到期日（非会员为 Upgrade / 价格），不重复等级字样；会员操作统一从本行进入会员页；Plus 徽标与到期日可用 Brass，整行不加暖色底；Free 用中性色；iOS：Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准 |
 | 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；说明 E2E 与举报需主动附明文 |
@@ -584,8 +584,8 @@
 
 **硬性约束：**
 
-- 分组顺序固定为：通用 → 安全与隐私 → 通知 → 会员 → 帮助与举报 → 关于；不新增第 7 组，不把语言放进设置。
-- 根页每组不超过 6 项；不做折叠面板、不做设置搜索；二级页（如 Security & Privacy）可用分组标题。
+- 分组顺序固定为：会员 → 通用 → 安全 → 帮助与举报 → 关于；不新增第 7 组，不把语言放进设置。
+- 根页每组不超过 6 项；不做折叠面板、不做设置搜索；二级页（如 Lock & password）可用分组标题。
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作。
 - 条件项（Restore/Manage、Demo mode、Duress）按平台/构建/状态显示或隐藏，但同一状态下不重复出现。
 - 危险操作放在组末或账号卡末，不用独立“红区”。
@@ -627,7 +627,7 @@
 
 ### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知 / 无线数据）
 
-入口：Settings → Security & Privacy → System permissions → Permissions。页面只展示系统状态与“去设置”入口，**不出现 App 内权限开关**；App 内开关只用于应用级行为（如推送预览、声音）。
+入口：Settings → System permissions。页面只展示系统状态与“去设置”入口，**不出现 App 内权限开关**；App 内开关只用于应用级行为（如推送预览、声音）。
 
 **四态**
 
@@ -647,7 +647,7 @@
 - 无线数据（仅 iOS）：只做展示与跳转，恒 `unknown`、`canRequest=false`；不尝试请求、不画应用内开关。用户拒绝后后续请求以 `NETWORK` 失败，文案给手动路径，与 [权限中心提案](../tech/permission-center-proposal.md) 一致。
 - 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送内容不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。未请求时通知组只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；两种情况都隐藏 App 推送开关，作为手动兜底；允许后才显示应用级 Push notifications / Preview / Sound 开关。被拒或受限后不重复弹系统框，只留系统状态与去设置。
 - 视觉：权限页用状态胶囊（Allowed 用 Signal；Denied / Restricted 用中性色）+ “System-controlled” 标识，行内不放 switch；系统设置路径用等宽字体独立展示，避免与 App 内开关混淆。
-- 点击预算：Settings（1）→ Security & Privacy（1）→ Permissions（1）= 3；从权限页去系统设置再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
+- 点击预算：Settings（1）→ System permissions（1）= 2；从权限页去系统设置再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
 
 ---
 
@@ -736,7 +736,7 @@
 | 举报证据 | 默认只带 id/密文/时间/分类/地址；用户主动勾选才附明文；处置作用于地址 | — | 未开始 |
 | 举报回执 | 显示编号与受理时间；不承诺结果 | — | 未开始 |
 | 拉黑 | 会话顶部菜单 → Block → 确认 | 4 | 未开始 |
-| 解除拉黑 | Settings → Security & Privacy → Blocked accounts → Unblock | 4 | 未开始 |
+| 解除拉黑 | Settings → Blocked accounts → Unblock | 3 | 未开始 |
 | 条款/隐私/社区准则 | Settings → About → 条目；首启第 1 步 | 3 | 未开始 |
 | 删除账号 | Settings → 账号卡 → 账号页 → Delete account → 密码/勾选/确认；默认只清本地，在线可选删服务端 | 6 + 密码（+1） | 未开始 |
 | 恢复购买/管理订阅 | Settings → Membership → Restore / Manage | 3 | 未开始 |
@@ -769,7 +769,7 @@
 ## 11. 审核演示与商店截图（交互清单）
 
 - 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/管理订阅、图片与语音（含非会员 Members only 门槛、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
-- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含请求入口、未读与 Pending）、会话、图片预览/图片气泡/语音条、Permissions（四态）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标）、Account（头像/昵称/地址/二维码）、Security & Privacy、Delete account、Membership、Help & Report、About。
+- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含请求入口、未读与 Pending）、会话、图片预览/图片气泡/语音条、Permissions（四态）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标）、Account（头像/昵称/地址/二维码）、Lock & password、Delete account、Membership、Help & Report、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
 - 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
 - 状态：演示模式未开始；截图未开始。
@@ -821,7 +821,7 @@
 | 删除账号流程 | 进行中 | UI-B；`account_delete` 契约已落地（`account_delete_status` 已于 2026-12-12 移除），UI 删除页未完成 |
 | 恢复购买/管理订阅 | 未开始 | 依赖 membership 契约与 StoreKit/Play Billing 适配 |
 | 条款/隐私/社区准则页面 | 部分 | 首启文档查看器已实现（正文占位）；Settings → About 三页缺失 |
-| 设置六组 + 账号卡 | 部分 | 现有 Security & Privacy、Storage、Log out、地址块；账号卡、六组、昵称/头像/会员/通知/帮助/关于缺失 |
+| 设置五组 + 账号卡 | 已实现（S3） | 账号卡 + 会员/通用/安全/帮助与举报/关于；安全组三行（锁定与密码、已拉黑账号、系统权限）各自二级页；通知行待 S4 补入通用组 |
 | Change password | 已实现 | 当前密码 + 新密码 + 确认；新密码不得等于自毁密码；离线可改 |
 | 首启四步 | 已实现 | 条款与创建/导入合并为第 1 步；助记词/密码/Done（昵称/地址）；无默认选中、无 Continue；生物识别在设置内开启 |
 | 资料页（头像/昵称） | 未开始 | 依赖 `account_get` / `profile_get`（D12 提案）；当前列表只有地址首字母色块 |

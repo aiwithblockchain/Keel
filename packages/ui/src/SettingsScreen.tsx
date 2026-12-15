@@ -18,7 +18,12 @@ import { shortAddress } from "./chats.ts";
 import { useMembership } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
-import { resetDemoData } from "./demo/demoStore.ts";
+import { useDialogFocus } from "./dialogFocus.ts";
+import {
+  demoBlocked,
+  resetDemoData,
+  subscribeDemo,
+} from "./demo/demoStore.ts";
 import { MembershipPage } from "./MembershipPage.tsx";
 import { formatMembershipDate, membershipStrings } from "./membershipI18n.ts";
 import { membershipPhase } from "./membershipState.ts";
@@ -33,7 +38,11 @@ import {
   type SettingsPage,
 } from "./settingsBack.ts";
 import { copyAddressText } from "./settingsAddress.ts";
-import { SETTINGS_SECTIONS, type SettingsDocument } from "./settingsSections.ts";
+import {
+  biometryLabel,
+  SETTINGS_SECTIONS,
+  type SettingsDocument,
+} from "./settingsSections.ts";
 import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
 import type { VaultCoreClient } from "./types.ts";
@@ -50,7 +59,7 @@ declare const __KEEL_DEMO__: boolean;
 /**
  * Minimal Settings surface for B1. The full account/notification/membership
  * information architecture is a later work item; this file only adds the
- * Settings root and the Privacy & Security page that hosts biometrics,
+ * Settings root and the Lock & password page that hosts biometrics,
  * password change and the duress password.
  */
 export function SettingsScreen({
@@ -87,7 +96,24 @@ export function SettingsScreen({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [askingPassword, setAskingPassword] = useState(false);
+  const [askingDuress, setAskingDuress] = useState(false);
   const [password, setPassword] = useState("");
+  const bioSwitchRef = useRef<HTMLButtonElement | null>(null);
+  const bioDialogRef = useRef<HTMLDivElement | null>(null);
+  const askingPasswordRef = useRef(false);
+  useEffect(() => {
+    askingPasswordRef.current = askingPassword;
+  }, [askingPassword]);
+  useDialogFocus(askingPassword, bioDialogRef, () =>
+    closeBiometricDialog(),
+  );
+  const duressRowRef = useRef<HTMLButtonElement | null>(null);
+  const duressDialogRef = useRef<HTMLDivElement | null>(null);
+  const askingDuressRef = useRef(false);
+  useEffect(() => {
+    askingDuressRef.current = askingDuress;
+  }, [askingDuress]);
+  useDialogFocus(askingDuress, duressDialogRef, () => closeDuressDialog());
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -112,11 +138,21 @@ export function SettingsScreen({
   useEffect(() => {
     pageRef.current = page;
   }, [page]);
+
+  useEffect(() => {
+    if (page !== "account") {
+      setAccountDeleting(false);
+    }
+  }, [page]);
   const [permissions, setPermissions] = useState<PermissionState[] | null>(
     null,
   );
-  const [permissionBusy, setPermissionBusy] = useState(false);
   const [permissionError, setPermissionError] = useState("");
+  // The blocked row shows a count; a failed read leaves the value blank
+  // instead of surfacing an error on the root (§5.2).
+  const [blockedCount, setBlockedCount] = useState<number | undefined>(
+    undefined,
+  );
   // Own profile: read on the root (the card shows nickname and avatar) and on
   // the account page, replaced by every save's response. `null` while the
   // first read is in flight.
@@ -128,6 +164,8 @@ export function SettingsScreen({
   const demoBackRef = useRef<(() => boolean) | null>(null);
   // Restart demo reuses the deletion page (local erase) in demo builds only.
   const [restartOpen, setRestartOpen] = useState(false);
+  // The account page swaps its bar title into the delete page's one.
+  const [accountDeleting, setAccountDeleting] = useState(false);
   const restartRef = useRef(false);
   useEffect(() => {
     restartRef.current = restartOpen;
@@ -185,6 +223,60 @@ export function SettingsScreen({
     }
     void loadProfile();
   }, [page, loadProfile]);
+
+  // Root blocked row (§5.2): merged demo count, debounced on relation changes,
+  // blank on failure. Never blocks the page.
+  const blockedReading = useRef(false);
+  const refreshBlockedCount = useCallback(async () => {
+    if (blockedReading.current) {
+      return;
+    }
+    blockedReading.current = true;
+    try {
+      const list = await core.blockList();
+      const demo = __KEEL_DEMO__ === true ? demoBlocked() : [];
+      setBlockedCount(list.blocks.length + demo.length);
+    } catch {
+      setBlockedCount(undefined);
+    } finally {
+      blockedReading.current = false;
+    }
+  }, [core]);
+
+  useEffect(() => {
+    if (page !== "root") {
+      return;
+    }
+    void refreshBlockedCount();
+  }, [page, refreshBlockedCount]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const stop = core.subscribeUiEvent("relation-updated", () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        void refreshBlockedCount();
+      }, 300);
+    });
+    return () => {
+      stop();
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [core, refreshBlockedCount]);
+
+  useEffect(() => {
+    if (__KEEL_DEMO__ !== true) {
+      return undefined;
+    }
+    return subscribeDemo(() => {
+      void refreshBlockedCount();
+    });
+  }, [refreshBlockedCount]);
 
   // A cleared nickname is sent as null, never as an empty string (§4 wire).
   async function saveProfileNickname(nickname: string | null): Promise<void> {
@@ -250,6 +342,16 @@ export function SettingsScreen({
           // The account page owns the back press while one of its dialogs,
           // the QR sheet or the avatar picker is open.
           if (accountBackRef.current?.()) {
+            return true;
+          }
+          // The biometric confirmation closes before the page changes.
+          if (askingPasswordRef.current) {
+            closeBiometricDialog();
+            return true;
+          }
+          // The duress confirmation does the same, back to its row.
+          if (askingDuressRef.current) {
+            closeDuressDialog();
             return true;
           }
           if (docRef.current) {
@@ -326,12 +428,17 @@ export function SettingsScreen({
   const showDuress = duressAvailable && current?.state === "unlocked";
   const duressEnabled = current?.duressEnabled === true;
 
-  function label(): string {
-    if (!commandsAvailable || !available) {
-      return t.settings.biometricsUnavailable;
-    }
-    return enabled ? t.settings.biometricsEnabled : t.settings.biometricsDisabled;
-  }
+  // §5.1: the row is named after the device's own unlock feature and carries
+  // a switch; unavailable and not-enrolled states show text instead.
+  const bioName = biometryLabel(platform.kind, t);
+  const bioState =
+    !commandsAvailable
+      ? t.settings.biometryUnavailable
+      : current?.biometric === "notEnrolled"
+        ? t.settings.biometryNotEnrolled
+        : !available
+          ? t.settings.biometryUnavailable
+          : null;
 
   function describe(failure: CommandError): string {
     switch (failure?.code) {
@@ -364,12 +471,38 @@ export function SettingsScreen({
   function openDuress() {
     resetForm();
     setNotice("");
-    setPage("duress");
+    setAskingDuress(true);
+  }
+
+  function closeDuressDialog() {
+    setAskingDuress(false);
+    resetForm();
+    requestAnimationFrame(() => duressRowRef.current?.focus());
   }
 
   function backToSecurity() {
     resetForm();
+    setNotice("");
     setPage("security");
+  }
+
+  // Entering Lock & password starts clean: no notice or error from a page the
+  // user visited before.
+  function openSettingsPage(next: SettingsPage) {
+    if (next === "security") {
+      resetForm();
+      setNotice("");
+    }
+    setPage(next);
+  }
+
+  // The confirmation is a dialog (design §5.1): closing it, by button, Escape
+  // or system back, returns focus to the switch.
+  function closeBiometricDialog() {
+    setAskingPassword(false);
+    setPassword("");
+    setError("");
+    requestAnimationFrame(() => bioSwitchRef.current?.focus());
   }
 
   async function submitBiometrics() {
@@ -389,7 +522,7 @@ export function SettingsScreen({
       const next = await command.call(core, { password });
       setCurrent(next);
       onStatus(next);
-      setAskingPassword(false);
+      closeBiometricDialog();
     } catch (failure) {
       setError(describe(failure as CommandError));
     } finally {
@@ -452,8 +585,7 @@ export function SettingsScreen({
       });
       setCurrent(next);
       onStatus(next);
-      resetForm();
-      setPage("security");
+      closeDuressDialog();
       setNotice(t.settings.saved);
     } catch (failure) {
       setError(vaultCommandError(failure as CommandError, t));
@@ -472,35 +604,12 @@ export function SettingsScreen({
       const next = await core.vaultDisableDuress({ password: currentPassword });
       setCurrent(next);
       onStatus(next);
-      resetForm();
-      setPage("security");
+      closeDuressDialog();
       setNotice(t.settings.saved);
     } catch (failure) {
       setError(vaultCommandError(failure as CommandError, t));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function requestNotifications() {
-    if (permissionBusy) {
-      return;
-    }
-    setPermissionBusy(true);
-    setPermissionError("");
-    try {
-      const next = await platform.requestPermission("notifications");
-      setPermissions((current) =>
-        current
-          ? current.map((state) =>
-              state.kind === "notifications" ? next : state,
-            )
-          : [next],
-      );
-    } catch {
-      setPermissionError(t.settings.actionFailed);
-    } finally {
-      setPermissionBusy(false);
     }
   }
 
@@ -581,13 +690,11 @@ export function SettingsScreen({
       case "root":
         return t.settings.title;
       case "security":
-        return t.settings.security;
+        return t.settings.lockPassword;
       case "permissions":
         return t.settings.permissions;
       case "password":
         return t.settings.changePassword;
-      case "duress":
-        return t.settings.duressPassword;
       case "blocked":
         return t.settings.blockedAccounts;
       case "storage":
@@ -613,6 +720,59 @@ export function SettingsScreen({
           : section,
       )
     : SETTINGS_SECTIONS;
+
+  // The permissions page renders only groups with implemented rows; media
+  // arrives with S6.
+  const permissionStates = visiblePermissionRows(permissions ?? []);
+  const mediaPermissionRows = permissionStates.filter(
+    (state) =>
+      state.kind === "camera" ||
+      state.kind === "photos" ||
+      state.kind === "microphone",
+  );
+  const notificationPermissionRows = permissionStates.filter(
+    (state) => state.kind === "notifications",
+  );
+
+  function permissionRow(state: PermissionState) {
+    const action = permissionRowAction(state);
+    const body = (
+      <>
+        <span>{permissionName(state)}</span>
+        <span
+          className={`perm-status${state.status === "granted" ? " allowed" : ""}`}
+        >
+          {permissionStatusLabel(state)}
+        </span>
+        {action === "settings" ? (
+          <>
+            <span className="settings-value link">
+              {t.settings.permissionOpenSettings}
+            </span>
+            <span className="settings-chevron">›</span>
+          </>
+        ) : null}
+      </>
+    );
+    return action === "settings" ? (
+      <button
+        className="settings-row"
+        type="button"
+        key={state.kind}
+        onClick={() =>
+          void openSystemSettings(
+            state.kind === "notifications" ? "notifications" : "app",
+          )
+        }
+      >
+        {body}
+      </button>
+    ) : (
+      <div className="settings-row" key={state.kind}>
+        {body}
+      </div>
+    );
+  }
 
   // Restart demo: the ordinary local-erase page, then the app-wide reset.
   if (__KEEL_DEMO__ === true && restartOpen) {
@@ -647,16 +807,20 @@ export function SettingsScreen({
 
   return (
     <div className="page">
-      <div className="content settings">
-        {page !== "account" ? (
-          <div className="settings-head">
+        <div className="settings-head">
             {page !== "root" ? (
             <button
               className="icon-btn"
               type="button"
               aria-label={t.back}
               onClick={() => {
-                if (page === "security") {
+                if (page === "account") {
+                  // The account page closes its dialogs, the delete page or
+                  // the picker first; otherwise the root is one level up.
+                  if (!accountBackRef.current?.()) {
+                    setPage("root");
+                  }
+                } else if (page === "security") {
                   setPage("root");
                   setAskingPassword(false);
                   setPassword("");
@@ -674,6 +838,9 @@ export function SettingsScreen({
                 } else if (page === "about") {
                   // Direct child of the settings root as well.
                   setPage("root");
+                } else if (page === "blocked" || page === "permissions") {
+                  // Both are direct children of the root after the §5 split.
+                  setPage("root");
                 } else {
                   backToSecurity();
                 }
@@ -682,13 +849,18 @@ export function SettingsScreen({
               ←
             </button>
           ) : null}
-            <h1>{title()}</h1>
+            <h1>
+              {page === "account"
+                ? accountDeleting
+                  ? t.account.deleteTitle
+                  : t.account.title
+                : title()}
+            </h1>
             {demoOn ? (
               <span className="demo-badge">{t.demo.badge}</span>
             ) : null}
           </div>
-        ) : null}
-
+      <div className="content settings">
         {page === "root" ? (
           <>
             {/* §6.1: account card, then the six fixed groups, nothing else.
@@ -738,70 +910,76 @@ export function SettingsScreen({
                 aria-label={section.title(t)}
               >
                 <h2 className="settings-group-head">{section.title(t)}</h2>
-                {section.entries.map((entry) => {
-                  if (entry.kind === "page") {
-                    const value =
-                      entry.value === "version"
-                        ? appVersion
-                        : entry.value === "membership"
-                          ? membershipValue
-                          : undefined;
-                    const label =
-                      entry.value === "membership"
-                        ? membershipActive
-                          ? t.settings.rows.manage
-                          : t.settings.rows.upgrade
-                        : entry.label(t);
-                    return (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        key={entry.id}
-                        onClick={() => setPage(entry.page)}
-                      >
-                        <span>{label}</span>
-                        {value ? (
-                          <span
-                            className={`settings-value${entry.value === "membership" ? " brass" : ""}`}
-                          >
-                            {value}
+                <div className="settings-card">
+                  {section.entries.map((entry) => {
+                    if (entry.kind === "page") {
+                      const value =
+                        entry.value === "version"
+                          ? appVersion
+                          : entry.value === "membership"
+                            ? membershipValue
+                            : entry.value === "blocked"
+                              ? blockedCount === undefined
+                                ? undefined
+                                : String(blockedCount)
+                              : undefined;
+                      const label =
+                        entry.value === "membership"
+                          ? membershipActive
+                            ? t.settings.rows.manage
+                            : t.settings.rows.upgrade
+                          : entry.label(t);
+                      return (
+                        <button
+                          className="settings-row"
+                          type="button"
+                          key={entry.id}
+                          onClick={() => openSettingsPage(entry.page)}
+                        >
+                          <span>{label}</span>
+                          {value !== undefined ? (
+                            <span
+                              className={`settings-value${entry.value === "membership" ? " brass" : ""}`}
+                            >
+                              {value}
+                            </span>
+                          ) : null}
+                          <span className="settings-chevron">›</span>
+                        </button>
+                      );
+                    }
+                    if (entry.kind === "document") {
+                      return (
+                        <button
+                          className="settings-row"
+                          type="button"
+                          key={entry.id}
+                          onClick={() => setDoc(entry.doc)}
+                        >
+                          <span>{entry.label(t)}</span>
+                          <span className="settings-chevron">›</span>
+                        </button>
+                      );
+                    }
+                    if (entry.kind === "external") {
+                      return (
+                        <button
+                          className="settings-row"
+                          type="button"
+                          key={entry.id}
+                          onClick={() => openLink(entry.href, entry.label(t))}
+                        >
+                          <span>{entry.label(t)}</span>
+                          <span className="settings-value link">
+                            {entry.value}
                           </span>
-                        ) : null}
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    );
-                  }
-                  if (entry.kind === "document") {
-                    return (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        key={entry.id}
-                        onClick={() => setDoc(entry.doc)}
-                      >
-                        <span>{entry.label(t)}</span>
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    );
-                  }
-                  if (entry.kind === "external") {
-                    return (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        key={entry.id}
-                        onClick={() => openLink(entry.href, entry.label(t))}
-                      >
-                        <span>{entry.label(t)}</span>
-                        <span className="settings-value link">
-                          {entry.value}
-                        </span>
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    );
-                  }
-                  return null;
-                })}
+                          <span className="settings-chevron">›</span>
+                        </button>
+                      );
+                    }
+                    return null;
+                  })}
+                </div>
               </section>
             ))}
           </>
@@ -812,33 +990,39 @@ export function SettingsScreen({
             <h2 className="settings-group-head">
               {t.settings.aboutPage.version}
             </h2>
-            <div className="settings-row">
-              <span>{t.brand}</span>
-              <span className="settings-value">{appVersion}</span>
+            <div className="settings-card">
+              <div className="settings-row">
+                <span>{t.brand}</span>
+                <span className="settings-value">{appVersion}</span>
+              </div>
             </div>
             <h2 className="settings-group-head">{t.settings.aboutPage.legal}</h2>
-            {(["terms", "privacy", "licenses"] as const).map((key) => (
-              <button
-                className="settings-row"
-                type="button"
-                key={key}
-                onClick={() => setDoc(key)}
-              >
-                <span>{t.settings.rows[key]}</span>
-                <span className="settings-chevron">›</span>
-              </button>
-            ))}
+            <div className="settings-card">
+              {(["terms", "privacy", "licenses"] as const).map((key) => (
+                <button
+                  className="settings-row"
+                  type="button"
+                  key={key}
+                  onClick={() => setDoc(key)}
+                >
+                  <span>{t.settings.rows[key]}</span>
+                  <span className="settings-chevron">›</span>
+                </button>
+              ))}
+            </div>
             <h2 className="settings-group-head">
               {t.settings.aboutPage.product}
             </h2>
-            <button
-              className="settings-row"
-              type="button"
-              onClick={() => setDoc("productBoundary")}
-            >
-              <span>{t.settings.rows.productBoundary}</span>
-              <span className="settings-chevron">›</span>
-            </button>
+            <div className="settings-card">
+              <button
+                className="settings-row"
+                type="button"
+                onClick={() => setDoc("productBoundary")}
+              >
+                <span>{t.settings.rows.productBoundary}</span>
+                <span className="settings-chevron">›</span>
+              </button>
+            </div>
           </>
         ) : null}
 
@@ -860,214 +1044,99 @@ export function SettingsScreen({
             onReloadProfile={() => void loadProfile()}
             onSaveNickname={saveProfileNickname}
             onSaveAvatar={saveProfileAvatar}
-            onExit={() => setPage("root")}
             onDeleted={onAccountDeleted}
             onLocked={onLocked}
+            onDeletingChange={setAccountDeleting}
           />
         ) : null}
 
         {page === "security" ? (
           <>
-            <p className="hint">{t.settings.securityLede}</p>
             <div className="settings-group-head">
               {t.settings.securityGroups.lock}
             </div>
-            <button
-              className="settings-row"
-              type="button"
-              disabled
-              aria-disabled="true"
-            >
-              <span>{t.settings.appLock}</span>
-              <span className="settings-tag">
-                {t.settings.account.comingLater}
-              </span>
-            </button>
-            <div className="settings-row">
-              <span>{t.settings.biometrics}</span>
-              <span className="settings-value">{label()}</span>
-            </div>
-            {canToggle ? (
-              <button
-                className={`secondary${busy ? " disabled" : ""}`}
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setError("");
-                  setAskingPassword(true);
-                }}
-              >
-                {enabled ? t.settings.disable : t.settings.enable}
-              </button>
-            ) : null}
-            {askingPassword ? (
-              <div className="settings-password">
-                <p className="hint">{t.settings.passwordPrompt}</p>
-                <div className="field">
-                  <label htmlFor="keel-bio-password">
-                    {t.settings.passwordLabel}
-                  </label>
-                  <input
-                    id="keel-bio-password"
-                    type="password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={password}
-                    placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="off"
-                    onChange={(event) => setPassword(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        void submitBiometrics();
-                      }
-                    }}
-                  />
-                </div>
-                <div className="settings-actions">
-                  <button
-                    className={`primary${busy ? " disabled" : ""}`}
-                    type="button"
-                    disabled={busy || !password}
-                    onClick={() => void submitBiometrics()}
+            <div className="settings-card">
+              {bioState === null ? (
+                <button
+                  ref={bioSwitchRef}
+                  className="settings-row"
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={bioName}
+                  disabled={!canToggle}
+                  onClick={() => {
+                    setError("");
+                    setAskingPassword(true);
+                  }}
+                >
+                  <span>{bioName}</span>
+                  <span
+                    className={`switch${enabled ? " on" : ""}`}
+                    aria-hidden="true"
                   >
-                    {t.settings.save}
-                  </button>
-                  <button
-                    className="ghost"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setAskingPassword(false);
-                      setPassword("");
-                      setError("");
-                    }}
-                  >
-                    {t.settings.cancel}
-                  </button>
+                    <span className="switch-knob" />
+                  </span>
+                </button>
+              ) : (
+                <div className="settings-row" aria-disabled="true">
+                  <span>{bioName}</span>
+                  <span className="settings-value">{bioState}</span>
                 </div>
-              </div>
-            ) : null}
-            <div className="settings-group-head">
-              {t.settings.securityGroups.privacy}
+              )}
+              {changeAvailable ? (
+                <button
+                  className="settings-row"
+                  type="button"
+                  onClick={openPassword}
+                >
+                  <span>{t.settings.changePassword}</span>
+                  <span className="settings-chevron">›</span>
+                </button>
+              ) : null}
+              {showDuress ? (
+                <button
+                  ref={duressRowRef}
+                  className="settings-row"
+                  type="button"
+                  onClick={openDuress}
+                >
+                  <span>{t.settings.duressPassword}</span>
+                  <span className="settings-value">
+                    {duressEnabled ? t.settings.duressOn : t.settings.duressOff}
+                  </span>
+                  <span className="settings-chevron">›</span>
+                </button>
+              ) : null}
             </div>
-            {changeAvailable ? (
-              <button
-                className="settings-row"
-                type="button"
-                onClick={openPassword}
-              >
-                <span>{t.settings.changePassword}</span>
-                <span className="settings-chevron">›</span>
-              </button>
-            ) : null}
-            {showDuress ? (
-              <button className="settings-row" type="button" onClick={openDuress}>
-                <span>{t.settings.duressPassword}</span>
-                <span className="settings-value">
-                  {duressEnabled ? t.settings.duressOn : t.settings.duressOff}
-                </span>
-              </button>
-            ) : null}
-            <button
-              className="settings-row"
-              type="button"
-              onClick={() => {
-                setError("");
-                setNotice("");
-                setPage("blocked");
-              }}
-            >
-              <span>{t.settings.blockedAccounts}</span>
-              <span className="settings-chevron">›</span>
-            </button>
-            <div className="settings-group-head">
-              {t.settings.securityGroups.system}
-            </div>
-            <button
-              className="settings-row"
-              type="button"
-              onClick={() => {
-                setPermissionError("");
-                setPage("permissions");
-              }}
-            >
-              <span>{t.settings.permissions}</span>
-              <span className="settings-chevron">›</span>
-            </button>
-            {error ? <p className="lock-error">{error}</p> : null}
             {notice ? <p className="hint">{notice}</p> : null}
-            <p className="hint">{t.settings.biometricsHint}</p>
           </>
         ) : null}
 
         {page === "permissions" ? (
           <div className="permissions">
-            <p className="hint">{t.settings.permissionsLede}</p>
-            {visiblePermissionRows(permissions ?? []).map((state) => {
-              const action = permissionRowAction(state);
-              return (
-                <div className="perm-row" key={state.kind}>
-                  <div className="perm-head">
-                    <span>{permissionName(state)}</span>
-                    <span
-                      className={`perm-status${state.status === "granted" ? " allowed" : ""}`}
-                    >
-                      {permissionStatusLabel(state)}
-                    </span>
-                  </div>
-                  {state.kind === "cellularData" ? (
-                    <p className="perm-note">{t.settings.systemControlled}</p>
-                  ) : null}
-                  {state.kind === "notifications" &&
-                  state.status !== "granted" ? (
-                    <p className="perm-note">
-                      {t.settings.notificationsOffHint}
-                    </p>
-                  ) : null}
-                  {state.kind === "cellularData" ? (
-                    <p className="perm-note">{t.settings.cellularHint}</p>
-                  ) : null}
-                  {state.kind === "faceId" ? (
-                    <p className="perm-note">{t.settings.faceIdHint}</p>
-                  ) : null}
-                  {action === "request" ? (
-                    <button
-                      className={`secondary${permissionBusy ? " disabled" : ""}`}
-                      type="button"
-                      disabled={permissionBusy}
-                      onClick={() => void requestNotifications()}
-                    >
-                      {t.settings.permissionTurnOn}
-                    </button>
-                  ) : null}
-                  {action === "settings" ? (
-                    <button
-                      className="secondary"
-                      type="button"
-                      onClick={() =>
-                        void openSystemSettings(
-                          state.kind === "notifications"
-                            ? "notifications"
-                            : "app",
-                        )
-                      }
-                    >
-                      {t.settings.permissionOpenSettings}
-                    </button>
-                  ) : null}
-                  {action === "manage" ? (
-                    <button
-                      className="secondary"
-                      type="button"
-                      onClick={() => setPage("security")}
-                    >
-                      {t.settings.permissionManage}
-                    </button>
-                  ) : null}
+            {mediaPermissionRows.length > 0 ? (
+              <>
+                <div className="settings-group-head">
+                  {t.settings.permissionsMedia}
                 </div>
-              );
-            })}
+                <div className="settings-card">
+                  {mediaPermissionRows.map((state) => permissionRow(state))}
+                </div>
+              </>
+            ) : null}
+            {notificationPermissionRows.length > 0 ? (
+              <>
+                <div className="settings-group-head">
+                  {t.settings.groups.notifications}
+                </div>
+                <div className="settings-card">
+                  {notificationPermissionRows.map((state) =>
+                    permissionRow(state),
+                  )}
+                </div>
+              </>
+            ) : null}
             {permissionError ? (
               <p className="lock-error">{permissionError}</p>
             ) : null}
@@ -1152,62 +1221,152 @@ export function SettingsScreen({
           </div>
         ) : null}
 
-        {page === "duress" ? (
-          <div className="settings-password">
-            {duressEnabled ? (
+        {page === "demo" && __KEEL_DEMO__ === true ? (
+          <DemoModePage t={t} onRestart={() => setRestartOpen(true)} />
+        ) : null}
+
+        {page === "storage" ? (
+          <StoragePage core={core} t={t} backRef={storageBackRef} />
+        ) : null}
+
+        {page === "membership" ? (
+          <MembershipPage
+            core={core}
+            platform={platform.kind}
+            t={membershipStrings(document.documentElement.lang)}
+            canPurchase={false}
+          />
+        ) : null}
+      </div>
+
+      {doc ? (
+        <div className="sheet-wrap show" role="dialog" aria-modal="true">
+          <div className="sheet doc">
+            <div className="sheet-head">
+              <h2>{docContent(doc).title}</h2>
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => setDoc(null)}
+              >
+                {t.close}
+              </button>
+            </div>
+            <p>{docContent(doc).body}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {askingPassword ? (
+        <div
+          ref={bioDialogRef}
+          className="dialog-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.settings.biometricConfirmTitle(bioName, !enabled)}
+        >
+          <div className="dialog">
+            <h2>{t.settings.biometricConfirmTitle(bioName, !enabled)}</h2>
+            <p>{t.settings.passwordPrompt}</p>
+            <p>{t.settings.biometricsHint}</p>
+            <div className="field">
+              <label htmlFor="keel-bio-password">
+                {t.settings.passwordLabel}
+              </label>
+              <input
+                id="keel-bio-password"
+                type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={password}
+                placeholder={t.settings.passwordPlaceholder}
+                autoComplete="off"
+                onChange={(event) => setPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    void submitBiometrics();
+                  }
+                }}
+              />
+            </div>
+            {error ? (
+              <p className="lock-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <div className="dialog-actions">
+              <button
+                className={`primary${busy ? " disabled" : ""}`}
+                type="button"
+                disabled={busy || !password}
+                onClick={() => void submitBiometrics()}
+              >
+                {enabled
+                  ? t.settings.biometricTurnOff
+                  : t.settings.biometricTurnOn}
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy}
+                onClick={closeBiometricDialog}
+              >
+                {t.settings.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {askingDuress ? (
+        <div
+          ref={duressDialogRef}
+          className="dialog-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            duressEnabled
+              ? t.settings.duressConfirmOff
+              : t.settings.duressConfirmOn
+          }
+        >
+          <div className="dialog">
+            <h2>
+              {duressEnabled
+                ? t.settings.duressConfirmOff
+                : t.settings.duressConfirmOn}
+            </h2>
+            <p>
+              {duressEnabled
+                ? t.settings.duressDisableNote
+                : t.settings.duressEnableNote}
+            </p>
+            <div className="field">
+              <label htmlFor="keel-duress-current-password">
+                {t.settings.currentPasswordLabel}
+              </label>
+              <input
+                id="keel-duress-current-password"
+                type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={currentPassword}
+                placeholder={t.settings.passwordPlaceholder}
+                autoComplete="off"
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    if (duressEnabled) {
+                      void submitDuressDisable();
+                    }
+                  }
+                }}
+              />
+            </div>
+            {duressEnabled ? null : (
               <>
-                <p className="hint">{t.settings.duressDisableNote}</p>
-                <div className="field">
-                  <label htmlFor="keel-duress-current-password">
-                    {t.settings.currentPasswordLabel}
-                  </label>
-                  <input
-                    id="keel-duress-current-password"
-                    type="password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={currentPassword}
-                    placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="off"
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        void submitDuressDisable();
-                      }
-                    }}
-                  />
-                </div>
-                <div className="settings-actions">
-                  <button
-                    className={`primary${busy ? " disabled" : ""}`}
-                    type="button"
-                    disabled={busy || !currentPassword}
-                    onClick={() => void submitDuressDisable()}
-                  >
-                    {t.settings.save}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="hint">{t.settings.duressEnableNote}</p>
-                <div className="field">
-                  <label htmlFor="keel-duress-current-password">
-                    {t.settings.currentPasswordLabel}
-                  </label>
-                  <input
-                    id="keel-duress-current-password"
-                    type="password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={currentPassword}
-                    placeholder={t.settings.passwordPlaceholder}
-                    autoComplete="off"
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                  />
-                </div>
                 <div className="field">
                   <label htmlFor="keel-duress-password">
                     {t.settings.duressLabel}
@@ -1245,59 +1404,43 @@ export function SettingsScreen({
                     }}
                   />
                 </div>
-                <div className="settings-actions">
-                  <button
-                    className={`primary${busy ? " disabled" : ""}`}
-                    type="button"
-                    disabled={
-                      busy ||
-                      !currentPassword ||
-                      !duressPassword ||
-                      !duressConfirm
-                    }
-                    onClick={() => void submitDuressEnable()}
-                  >
-                    {t.settings.save}
-                  </button>
-                </div>
               </>
             )}
-            {error ? <p className="lock-error">{error}</p> : null}
-          </div>
-        ) : null}
-
-        {page === "demo" && __KEEL_DEMO__ === true ? (
-          <DemoModePage t={t} onRestart={() => setRestartOpen(true)} />
-        ) : null}
-
-        {page === "storage" ? (
-          <StoragePage core={core} t={t} backRef={storageBackRef} />
-        ) : null}
-
-        {page === "membership" ? (
-          <MembershipPage
-            core={core}
-            platform={platform.kind}
-            t={membershipStrings(document.documentElement.lang)}
-            canPurchase={false}
-          />
-        ) : null}
-      </div>
-
-      {doc ? (
-        <div className="sheet-wrap show" role="dialog" aria-modal="true">
-          <div className="sheet doc">
-            <div className="sheet-head">
-              <h2>{docContent(doc).title}</h2>
+            {error ? (
+              <p className="lock-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <div className="dialog-actions">
               <button
-                className="ghost"
+                className={`primary${busy ? " disabled" : ""}`}
                 type="button"
-                onClick={() => setDoc(null)}
+                disabled={
+                  busy ||
+                  !currentPassword ||
+                  (duressEnabled
+                    ? false
+                    : !duressPassword || !duressConfirm)
+                }
+                onClick={() =>
+                  void (duressEnabled
+                    ? submitDuressDisable()
+                    : submitDuressEnable())
+                }
               >
-                {t.close}
+                {duressEnabled
+                  ? t.settings.duressTurnOff
+                  : t.settings.duressTurnOn}
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy}
+                onClick={closeDuressDialog}
+              >
+                {t.settings.cancel}
               </button>
             </div>
-            <p>{docContent(doc).body}</p>
           </div>
         </div>
       ) : null}

@@ -676,8 +676,11 @@ html.keel-keyboard-open .content.new-chat {
   line-height: 1.5;
 }
 
+/* Modal layers sit on the viewport, not the page content: sheets are mounted
+   inside tab panels, and the tab bar is a later sibling, so an absolute layer
+   would leave the bar visible (and tappable) below it. */
 .dialog-wrap {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 31;
   display: flex;
@@ -696,6 +699,9 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
 }
 
 .dialog h2 {
@@ -715,7 +721,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .sheet-wrap {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 30;
   display: flex;
@@ -730,7 +736,10 @@ html.keel-keyboard-open .content.new-chat {
   background: var(--navy);
   border-top: 1px solid var(--line-strong);
   border-radius: 20px 20px 0 0;
-  padding: 16px 16px 22px;
+  /* The sheet reaches the screen edge now that the layer is viewport-sized;
+     keep its last action clear of the system navigation/gesture area. */
+  padding: 16px 16px
+    calc(22px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px)));
 }
 
 .network-dialog-actions {
@@ -876,31 +885,35 @@ html.keel-keyboard-open .content.new-chat {
   gap: 14px;
 }
 
+/* Page bar: fixed above the scrolling content (prototype .appbar). */
 .settings-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--navy);
 }
 
 .settings-head h1 {
-  font-size: 22px;
+  font-size: 18px;
   line-height: 1.2;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
 }
 
 .icon-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   background: var(--card);
   border: 1px solid var(--line);
   color: var(--ice);
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -909,24 +922,46 @@ html.keel-keyboard-open .content.new-chat {
   background: var(--card-2);
 }
 
+/* A settings group is a card; its title sits outside (design: prototype
+   .group / .group-title). */
+.settings-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
 .settings-row {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 2px;
+  padding: 13px 14px;
   border-bottom: 1px solid var(--line);
 }
 
-.settings-row:first-of-type {
-  border-top: 1px solid var(--line);
+.settings-row:last-child {
+  border-bottom: 0;
+}
+
+/* The label takes the free width; the value and chevron keep theirs. */
+.settings-row > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
 }
 
 .settings-value {
+  flex: 0 0 auto;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 11px;
   text-align: right;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* An external row names where the link goes, so the value is the affordance. */
@@ -941,10 +976,44 @@ html.keel-keyboard-open .content.new-chat {
   font-weight: 600;
 }
 
+/* Biometric switch (design §5.1): 44×26 track, 18px knob, Signal when on. */
+.switch {
+  flex: none;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-2);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.switch.on {
+  border-color: var(--signal);
+  background: var(--signal);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ice);
+  transition: transform 180ms ease, background-color 180ms ease;
+}
+
+.switch.on .switch-knob {
+  transform: translateX(18px);
+  background: var(--navy);
+}
+
 /* Chevrons are the one affordance colour on a row: Signal, never the value. */
 .settings-chevron {
+  flex: 0 0 auto;
   color: var(--signal);
-  font-size: 13px;
+  font-size: 11px;
   line-height: 1;
   text-align: right;
 }
@@ -964,20 +1033,29 @@ html.keel-keyboard-open .content.new-chat {
   gap: 14px;
 }
 
+/* The page gap already spaces the cards. */
+.account-page .settings-card {
+  margin-bottom: 0;
+}
+
+.account-page .settings-group-head {
+  padding-bottom: 0;
+}
+
 .account-identity {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px;
+  gap: 12px;
+  padding: 15px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--card);
 }
 
 .account-identity-avatar {
   flex: none;
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   overflow: hidden;
   background: var(--card-2);
@@ -996,7 +1074,7 @@ html.keel-keyboard-open .content.new-chat {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 /* The name is the edit affordance itself; no chevron follows it. */
@@ -1013,34 +1091,52 @@ html.keel-keyboard-open .content.new-chat {
 
 .account-identity-links {
   display: flex;
-  gap: 14px;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .account-link {
   color: var(--signal);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .account-address {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
+  padding: 15px;
+}
+
+.account-address .settings-address-value {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.account-address .hint {
+  margin-top: 8px;
 }
 
 .account-address-actions {
   display: flex;
   gap: 8px;
+  margin-top: 10px;
 }
 
+/* btn-sm: content-sized, left aligned, 12px (prototype .addr-actions). */
 .account-address-actions .secondary {
-  flex: 1;
+  width: auto;
+  flex: none;
+  padding: 9px 8px;
+  font-size: 12px;
 }
 
-/* Show QR sheet: the QR graphic itself is E1; this is its container. */
-.qr-sheet {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+/* Show QR is a centered dialog (prototype .dialog); E1 fills the QR slot. */
+.qr-frame {
+  width: 180px;
+  height: 180px;
+  margin: 12px auto;
+  border-radius: 10px;
+  background: var(--ice);
 }
 
 .qr-address {
@@ -1048,8 +1144,7 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--ice);
   font-size: 13px;
   line-height: 1.6;
-  text-align: center;
-  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 /* Copy fallback for a link the shell cannot open: wrap, never overflow. */
@@ -1063,10 +1158,11 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
+  padding: 15px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--card);
+  margin-bottom: 14px;
 }
 
 .settings-account-main {
@@ -1082,8 +1178,8 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 48px;
-  height: 48px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   background: var(--card-2);
   border: 1px solid var(--line);
@@ -1091,8 +1187,8 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .settings-avatar svg {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   fill: currentColor;
 }
 
@@ -1114,7 +1210,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .settings-account-name {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1123,7 +1219,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .tier-badge {
   flex: none;
-  padding: 1px 8px;
+  padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--muted);
@@ -1142,7 +1238,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-group-head {
   margin: 0;
-  padding: 14px 2px 6px;
+  padding: 0 4px 8px;
   color: var(--signal);
   font-size: 11px;
   font-weight: 600;
@@ -1155,21 +1251,22 @@ html.keel-keyboard-open .content.new-chat {
   cursor: default;
 }
 
-.settings-tag {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
 .settings-password {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 12px 0 4px;
+}
+
+/* Inside a group card the inline editor keeps its own gutter. */
+.settings-card .settings-password {
+  padding: 12px 14px 14px;
+}
+
+/* A full-width control between rows fills the card edge to edge. */
+.settings-card > .secondary {
+  width: 100%;
+  border-radius: 0;
 }
 
 .settings-actions {
@@ -1251,21 +1348,27 @@ html.keel-keyboard-open .content.new-chat {
 .storage-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 18px;
+  gap: 0;
+  margin-top: 14px;
 }
 
 .storage-section h2 {
   margin: 0;
-  font-size: 12px;
+  padding: 0 4px 8px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--signal);
+}
+
+/* Section spacing comes from the section itself. */
+.storage-section .settings-card {
+  margin-bottom: 0;
 }
 
 .storage-total {
-  margin: 0;
+  margin: 0 4px 10px;
   display: flex;
   align-items: baseline;
 }
@@ -1275,12 +1378,20 @@ html.keel-keyboard-open .content.new-chat {
   font-weight: 600;
 }
 
-.storage-rows .settings-row {
-  padding: 10px 2px;
-}
-
 .storage-muted {
   color: var(--muted-2);
+}
+
+.settings-card .storage-sub {
+  padding: 0 14px;
+}
+
+.storage-options-card {
+  padding: 14px;
+}
+
+.storage-section .hint {
+  margin: 8px 4px 0;
 }
 
 .storage-sub {
@@ -1320,44 +1431,31 @@ html.keel-keyboard-open .content.new-chat {
   gap: 12px;
 }
 
-.perm-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 2px;
-  border-top: 1px solid var(--line);
-}
-
-.perm-row:last-of-type {
-  border-bottom: 1px solid var(--line);
-}
-
-.perm-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .perm-status {
-  padding: 2px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 10px;
   line-height: 1.6;
+  white-space: nowrap;
+}
+
+.perm-status::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .perm-status.allowed {
-  border-color: var(--signal-dim);
+  border-color: var(--signal);
   background: var(--signal-dim);
   color: var(--signal);
-}
-
-.perm-note {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12.5px;
 }
 
 /* In-app BIP-39 keyboard (import screen). No input renders here: the system
@@ -2656,17 +2754,19 @@ html.keel-keyboard-open .composer {
 }
 
 .tabbar {
+  flex: 0 0 auto;
+  min-height: calc(58px + var(--keel-nav-safe-bottom, 0px));
   display: flex;
   flex-direction: row;
   gap: 4px;
   border-top: 1px solid var(--line);
-  background: var(--card);
+  background: var(--navy);
   /* Android's shell publishes the system navigation/gesture inset here
      because env(safe-area-inset-bottom) is 0 for system bars in its WebView.
      The bar background then reaches the screen edge while its buttons clear
      the gesture area. iOS keeps the shell-level env() inset, so this variable
      stays unset there and the padding is the plain 6px. */
-  padding: 6px 0 calc(6px + var(--keel-nav-safe-bottom, 0px));
+  padding: 5px 0 calc(5px + var(--keel-nav-safe-bottom, 0px));
 }
 
 .tabbar-brand {
@@ -2688,6 +2788,7 @@ html.keel-keyboard-open .composer {
   padding: 6px 4px;
   border-radius: 10px;
   color: var(--muted);
+  font-size: 11px;
 }
 
 .tab:hover {
@@ -3019,23 +3120,23 @@ html.keel-keyboard-open .composer {
 
 .avatar-picker-hint {
   flex: none;
-  margin: 0 0 10px;
+  margin: 2px 2px 10px;
 }
 
 .avatar-tabs {
   display: flex;
   gap: 8px;
-  margin-bottom: 12px;
+  margin: 12px 0;
 }
 
 .avatar-tab {
   flex: 1;
-  padding: 9px 12px;
+  padding: 9px 10px;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--card);
+  border: 1px solid var(--line-strong);
+  background: none;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .avatar-tab.selected {
@@ -3118,8 +3219,6 @@ html.keel-keyboard-open .composer {
   flex: none;
   gap: 8px;
   margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
 }
 
 .avatar-picker-actions > button {

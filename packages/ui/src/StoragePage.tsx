@@ -270,7 +270,7 @@ export function StoragePage({
           <strong>{total}</strong>
         </p>
         {stats ? (
-          <div className="storage-rows">
+          <div className="storage-rows settings-card">
             {storageRows(stats).map((row) => (
               <div
                 className={`settings-row${row.muted ? " storage-muted" : ""}`}
@@ -292,39 +292,41 @@ export function StoragePage({
         aria-label={t.settings.storage.userData}
       >
         <h2>{t.settings.storage.userData}</h2>
-        <div className="settings-row">
-          <span>{t.settings.storage.database}</span>
-          <span className="settings-value mono">
-            {stats ? formatBytes(stats.userData.databaseBytes) : "…"}
-          </span>
+        <div className="settings-card storage-data-card">
+          <div className="settings-row">
+            <span>{t.settings.storage.database}</span>
+            <span className="settings-value mono">
+              {stats ? formatBytes(stats.userData.databaseBytes) : "…"}
+            </span>
+          </div>
+          <p className="storage-sub">{t.settings.storage.databaseNote}</p>
+          {stats && (stats.userData.mediaObjectsBytes ?? 0) > 0 ? (
+            <>
+              <div className="settings-row">
+                <span>{t.settings.storage.mediaStore}</span>
+                <span className="settings-value mono">
+                  {formatTotal(
+                    stats.userData.mediaObjectsBytes ?? 0,
+                    stats.precise,
+                    t.settings.storage.approx,
+                  )}
+                </span>
+              </div>
+              <p className="storage-sub">{t.settings.storage.mediaStoreNote}</p>
+            </>
+          ) : null}
+          {stats && stats.userData.draftBytes > 0 ? (
+            <>
+              <div className="settings-row">
+                <span>{t.settings.storage.drafts}</span>
+                <span className="settings-value mono">
+                  {formatBytes(stats.userData.draftBytes)}
+                </span>
+              </div>
+              <p className="storage-sub">{t.settings.storage.draftsNote}</p>
+            </>
+          ) : null}
         </div>
-        <p className="storage-sub">{t.settings.storage.databaseNote}</p>
-        {stats && (stats.userData.mediaObjectsBytes ?? 0) > 0 ? (
-          <>
-            <div className="settings-row">
-              <span>{t.settings.storage.mediaStore}</span>
-              <span className="settings-value mono">
-                {formatTotal(
-                  stats.userData.mediaObjectsBytes ?? 0,
-                  stats.precise,
-                  t.settings.storage.approx,
-                )}
-              </span>
-            </div>
-            <p className="storage-sub">{t.settings.storage.mediaStoreNote}</p>
-          </>
-        ) : null}
-        {stats && stats.userData.draftBytes > 0 ? (
-          <>
-            <div className="settings-row">
-              <span>{t.settings.storage.drafts}</span>
-              <span className="settings-value mono">
-                {formatBytes(stats.userData.draftBytes)}
-              </span>
-            </div>
-            <p className="storage-sub">{t.settings.storage.draftsNote}</p>
-          </>
-        ) : null}
       </section>
 
       <section
@@ -332,25 +334,27 @@ export function StoragePage({
         aria-label={t.settings.storage.autoCleanup}
       >
         <h2>{t.settings.storage.autoCleanup}</h2>
-        <div
-          className="storage-options"
-          role="radiogroup"
-          aria-label={t.settings.storage.autoCleanup}
-        >
-          {INTERVALS.map((value) => (
-            <button
-              className="secondary"
-              type="button"
-              role="radio"
-              key={value}
-              aria-checked={cleanupInterval === value}
-              aria-label={intervalLabel(value, t)}
-              disabled={intervalBusy}
-              onClick={() => void chooseInterval(value)}
-            >
-              {intervalLabel(value, t)}
-            </button>
-          ))}
+        <div className="settings-card storage-options-card">
+          <div
+            className="storage-options"
+            role="radiogroup"
+            aria-label={t.settings.storage.autoCleanup}
+          >
+            {INTERVALS.map((value) => (
+              <button
+                className="secondary"
+                type="button"
+                role="radio"
+                key={value}
+                aria-checked={cleanupInterval === value}
+                aria-label={intervalLabel(value, t)}
+                disabled={intervalBusy}
+                onClick={() => void chooseInterval(value)}
+              >
+                {intervalLabel(value, t)}
+              </button>
+            ))}
+          </div>
         </div>
         {intervalError ? (
           <p className="lock-error" role="alert">

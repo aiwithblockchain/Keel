@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { SETTINGS_SECTIONS } from "../src/settingsSections.ts";
+import { SETTINGS_SECTIONS, biometryLabel } from "../src/settingsSections.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 function source(path: string): string {
@@ -27,7 +27,11 @@ test("the root keeps five blocks in the fixed order with their rows", () => {
 
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), ["storage"]);
-  assert.deepEqual(rowIds("security"), ["security"]);
+  assert.deepEqual(rowIds("security"), [
+    "security",
+    "blocked",
+    "permissions",
+  ]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
@@ -231,21 +235,128 @@ test("the account page keeps the address, recovery and danger rows", () => {
   assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
 });
 
-test("security and privacy hosts three labelled sub-groups", () => {
+test("the security group splits into three direct pages", () => {
+  const security = SETTINGS_SECTIONS.find(
+    (section) => section.id === "security",
+  )!;
+  const [lock, blocked, permissions] = security.entries;
+  assert.equal(lock.kind, "page");
+  assert.equal(blocked.kind, "page");
+  assert.equal(permissions.kind, "page");
+  if (lock.kind === "page" && blocked.kind === "page" && permissions.kind === "page") {
+    assert.equal(lock.page, "security");
+    assert.equal(lock.value, undefined);
+    assert.equal(blocked.page, "blocked");
+    assert.equal(blocked.value, "blocked");
+    assert.equal(permissions.page, "permissions");
+    assert.equal(permissions.value, undefined);
+  }
+  assert.match(settings, /t\.settings\.lockPassword/);
+  // The root counts blocked accounts and leaves the value blank on failure.
+  assert.match(settings, /core\.blockList\(\)/);
+  assert.match(settings, /setBlockedCount\(undefined\)/);
+  assert.match(settings, /String\(blockedCount\)/);
+  // An empty list still shows "0": the row renders on any read value.
+  assert.match(settings, /\{value !== undefined \? \(/);
+  assert.ok(!settings.includes("{value ? ("));
+});
+
+test("Lock & password keeps one group and no explanatory copy", () => {
   assert.match(settings, /t\.settings\.securityGroups\.lock/);
-  assert.match(settings, /t\.settings\.securityGroups\.privacy/);
-  assert.match(settings, /t\.settings\.securityGroups\.system/);
-  assert.match(settings, /t\.settings\.appLock/);
-  assert.match(settings, /t\.settings\.biometrics/);
+  assert.ok(!settings.includes("securityGroups.privacy"));
+  assert.ok(!settings.includes("securityGroups.system"));
+  assert.ok(!settings.includes("securityLede"));
+  assert.ok(!settings.includes("appLock"));
+  // The biometric row is a real switch; its name follows the platform.
+  assert.match(settings, /role="switch"/);
+  assert.match(settings, /aria-checked=\{enabled\}/);
+  assert.match(settings, /t\.settings\.biometryNotEnrolled/);
+  assert.match(settings, /t\.settings\.biometryUnavailable/);
+  // Change password has no prefilled value; duress keeps on/off + arrow.
   assert.match(settings, /t\.settings\.changePassword/);
   assert.match(settings, /t\.settings\.duressPassword/);
-  assert.match(settings, /t\.settings\.blockedAccounts/);
-  assert.match(settings, /t\.settings\.permissions/);
-  // Lock group first, then Privacy, then System permissions in DOM order.
-  const lock = settings.indexOf("securityGroups.lock");
-  const privacy = settings.indexOf("securityGroups.privacy");
-  const system = settings.indexOf("securityGroups.system");
-  assert.ok(lock > 0 && lock < privacy && privacy < system);
+  // The footnote moved into the password confirmation.
+  assert.match(
+    settings,
+    /t\.settings\.passwordPrompt[\s\S]{0,200}t\.settings\.biometricsHint/,
+  );
+});
+
+test("the biometric switch confirms in a dialog, not inline on the card", () => {
+  assert.match(settings, /useDialogFocus\(askingPassword, bioDialogRef/);
+  assert.match(settings, /ref=\{bioSwitchRef\}/);
+  assert.match(settings, /ref=\{bioDialogRef\}/);
+  // Title and accessible name share the platform-aware question.
+  assert.match(
+    settings,
+    /aria-label=\{t\.settings\.biometricConfirmTitle\(bioName, !enabled\)\}/,
+  );
+  assert.match(
+    settings,
+    /<h2>\{t\.settings\.biometricConfirmTitle\(bioName, !enabled\)\}<\/h2>/,
+  );
+  // Primary button names the direction; Cancel and Escape close it.
+  assert.match(settings, /t\.settings\.biometricTurnOn/);
+  assert.match(settings, /t\.settings\.biometricTurnOff/);
+  assert.match(settings, /onClick=\{closeBiometricDialog\}/);
+  // Errors surface inside the dialog, and focus returns to the switch.
+  assert.match(settings, /function closeBiometricDialog\(\) \{/);
+  assert.match(settings, /bioSwitchRef\.current\?\.focus\(\)/);
+  // The Lock & password card itself carries no password field any more.
+  const start = settings.indexOf('{page === "security" ? (');
+  const end = settings.indexOf('page === "permissions"', start);
+  assert.ok(start > 0 && end > start);
+  const securityPage = settings.slice(start, end);
+  assert.ok(!securityPage.includes("settings-password"));
+  assert.ok(!securityPage.includes("<input"));
+});
+
+test("the duress row opens a confirmation dialog, not a third page", () => {
+  assert.ok(!settings.includes('page === "duress"'));
+  assert.match(settings, /useDialogFocus\(askingDuress, duressDialogRef/);
+  assert.match(settings, /ref=\{duressRowRef\}/);
+  assert.match(settings, /ref=\{duressDialogRef\}/);
+  // The dialog title names the direction; the row keeps On/Off + arrow.
+  assert.match(settings, /t\.settings\.duressConfirmOn/);
+  assert.match(settings, /t\.settings\.duressConfirmOff/);
+  assert.match(settings, /t\.settings\.duressTurnOn/);
+  assert.match(settings, /t\.settings\.duressTurnOff/);
+  assert.match(settings, /duressEnabled \? t\.settings\.duressOn : t\.settings\.duressOff/);
+  // Explanations live only in the dialog.
+  assert.match(settings, /t\.settings\.duressEnableNote/);
+  assert.match(settings, /t\.settings\.duressDisableNote/);
+  // Enable takes current + duress + confirm; disable takes the current one.
+  assert.match(settings, /id="keel-duress-current-password"/);
+  assert.match(settings, /id="keel-duress-password"/);
+  assert.match(settings, /id="keel-duress-confirm"/);
+  // Closing returns focus to the row, and the page starts clean on entry.
+  assert.match(settings, /function closeDuressDialog\(\) \{/);
+  assert.match(settings, /duressRowRef\.current\?\.focus\(\)/);
+  assert.match(settings, /function openSettingsPage\(next: SettingsPage\)/);
+  assert.match(settings, /resetForm\(\);\s*setNotice\(""\);/);
+});
+
+test("system permissions drops the lede, badge and subtitles", () => {
+  assert.ok(!settings.includes("permissionsLede"));
+  assert.ok(!settings.includes("systemControlled"));
+  assert.ok(!settings.includes("perm-note"));
+  assert.ok(!settings.includes("permissionTurnOn"));
+  assert.ok(!settings.includes("permissionManage"));
+  assert.match(settings, /t\.settings\.permissionsMedia/);
+  assert.match(settings, /t\.settings\.groups\.notifications/);
+  assert.match(settings, /t\.settings\.permissionOpenSettings/);
+  // Denied/restricted rows are buttons; the badge only carries status.
+  assert.match(settings, /className=\{`perm-status/);
+});
+
+test("biometry names follow the platform", () => {
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const t = STRINGS[locale];
+    assert.equal(biometryLabel("ios", t), t.settings.biometryIos);
+    assert.equal(biometryLabel("android", t), t.settings.biometryAndroid);
+    assert.equal(biometryLabel("macos", t), t.settings.biometryMacos);
+    assert.equal(biometryLabel("windows", t), t.settings.biometryWindows);
+  }
 });
 
 test("the five groups and their labels exist in both locales", () => {
@@ -269,9 +380,23 @@ test("the five groups and their labels exist in both locales", () => {
       t.settings.docs.communityReporting.title,
       t.settings.docs.communityReporting.body,
       t.settings.securityGroups.lock,
-      t.settings.securityGroups.privacy,
-      t.settings.securityGroups.system,
-      t.settings.appLock,
+      t.settings.lockPassword,
+      t.settings.permissionsMedia,
+      t.settings.biometry,
+      t.settings.biometryIos,
+      t.settings.biometryAndroid,
+      t.settings.biometryMacos,
+      t.settings.biometryWindows,
+      t.settings.biometryUnavailable,
+      t.settings.biometryNotEnrolled,
+      t.settings.biometricConfirmTitle(t.settings.biometry, true),
+      t.settings.biometricConfirmTitle(t.settings.biometry, false),
+      t.settings.biometricTurnOn,
+      t.settings.biometricTurnOff,
+      t.settings.duressConfirmOn,
+      t.settings.duressConfirmOff,
+      t.settings.duressTurnOn,
+      t.settings.duressTurnOff,
     ]) {
       assert.ok(value.length > 0, `${locale} settings string is empty`);
     }

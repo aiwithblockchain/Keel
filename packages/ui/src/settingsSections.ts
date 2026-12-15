@@ -1,3 +1,5 @@
+import type { PlatformKind } from "@keel/contracts";
+
 import type { Strings } from "./i18n.ts";
 import type { SettingsPage } from "./settingsBack.ts";
 
@@ -25,8 +27,8 @@ export type SettingsEntry =
       id: string;
       label: (t: Strings) => string;
       page: SettingsPage;
-      /** A right-aligned value the screen resolves (version, membership). */
-      value?: "version" | "membership";
+      /** A right-aligned value the screen resolves (version, membership, count). */
+      value?: "version" | "membership" | "blocked";
     }
   | {
       /** Opened by the shell (`openExternal`); the page falls back to copying. */
@@ -96,8 +98,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
       {
         kind: "page",
         id: "security",
-        label: (t) => t.settings.security,
+        label: (t) => t.settings.lockPassword,
         page: "security",
+      },
+      {
+        kind: "page",
+        id: "blocked",
+        label: (t) => t.settings.blockedAccounts,
+        page: "blocked",
+        value: "blocked",
+      },
+      {
+        kind: "page",
+        id: "permissions",
+        label: (t) => t.settings.permissions,
+        page: "permissions",
       },
     ],
   },
@@ -141,3 +156,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     ],
   },
 ];
+
+/**
+ * The biometric row names the device's own unlock feature (design §6.3);
+ * Touch ID and Windows Hello machines get their own copy.
+ */
+export function biometryLabel(kind: PlatformKind, t: Strings): string {
+  switch (kind) {
+    case "ios":
+      return t.settings.biometryIos;
+    case "android":
+      return t.settings.biometryAndroid;
+    case "macos":
+      return t.settings.biometryMacos;
+    case "windows":
+      return t.settings.biometryWindows;
+    default:
+      return t.settings.biometry;
+  }
+}

@@ -7,17 +7,19 @@ import {
   type SettingsPage,
 } from "../src/settingsBack.ts";
 
-test("subpages go back to Security; Security and Storage go to root", () => {
-  for (const page of ["permissions", "password", "duress", "blocked"] as const) {
+test("the change-password form returns to Lock & password", () => {
+  // The duress password is a dialog on Lock & password, not a page.
+  assert.deepEqual(settingsBackAction("password"), {
+    type: "page",
+    page: "security",
+  });
+  // §5 split: the three security pages are direct children of the root.
+  for (const page of ["security", "blocked", "permissions"] as const) {
     assert.deepEqual(settingsBackAction(page), {
       type: "page",
-      page: "security",
+      page: "root",
     });
   }
-  assert.deepEqual(settingsBackAction("security"), {
-    type: "page",
-    page: "root",
-  });
   assert.deepEqual(settingsBackAction("storage"), {
     type: "page",
     page: "root",
@@ -65,7 +67,7 @@ test("the subscription consumes page presses and can decline the root", () => {
   page = "root";
   assert.equal(handler(), false);
   assert.deepEqual(actions, [
-    JSON.stringify({ type: "page", page: "security" }),
+    JSON.stringify({ type: "page", page: "root" }),
     JSON.stringify({ type: "home" }),
   ]);
 });

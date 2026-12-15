@@ -18,7 +18,8 @@ type Phase = "loading" | "ready" | "empty" | "error";
 declare const __KEEL_DEMO__: boolean;
 
 /**
- * ST-05 blocked accounts, hosted by the Settings Privacy & Security page.
+ * ST-05 blocked accounts, hosted by its own Settings page (root → Blocked
+ * accounts) since the §5 split.
  * Unblocking takes no confirmation (the action is reversible); the toast
  * reports the server's 24-hour cooldown instead.
  */

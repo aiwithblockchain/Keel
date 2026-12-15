@@ -32,10 +32,10 @@ export function AccountPage({
   onReloadProfile,
   onSaveNickname,
   onSaveAvatar,
-  onExit,
   onDeleted,
   onLocked,
   onExport,
+  onDeletingChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -48,18 +48,22 @@ export function AccountPage({
   /** `null` clears a nickname that was set before; it is never sent as "". */
   onSaveNickname: (nickname: string | null) => void | Promise<void>;
   onSaveAvatar: (id: number) => void | Promise<void>;
-  /** Leaves for the settings root. */
-  onExit: () => void;
   /** The vault was erased; the app resets to onboarding. */
   onDeleted: () => void;
   /** Logging out locked the vault; show the lock screen now. */
   onLocked?: () => void;
   /** E2 export flow entry; absent until that flow lands. */
   onExport?: (kind: "mnemonic" | "walletKey") => void;
+  /** The page bar outside the scroll area needs the delete title. */
+  onDeletingChange?: (deleting: boolean) => void;
 }) {
   const { address, loggedIn } = useSessionView();
   const [deleting, setDeleting] = useState(false);
   const deletionBackRef = useRef<(() => boolean) | null>(null);
+
+  useEffect(() => {
+    onDeletingChange?.(deleting);
+  }, [deleting, onDeletingChange]);
 
   const [nickname, setNickname] = useState<string | null>(
     profile?.nickname ?? null,
@@ -285,22 +289,6 @@ export function AccountPage({
 
   return (
     <div className="account-page">
-      <div className="settings-head">
-        <button
-          className="icon-btn"
-          type="button"
-          aria-label={t.back}
-          onClick={() => {
-            if (!backFromDeletion()) {
-              onExit();
-            }
-          }}
-        >
-          ←
-        </button>
-        <h1>{deleting ? t.account.deleteTitle : t.account.title}</h1>
-      </div>
-
       {deleting ? (
         <AccountDeletionPage
           core={core}
@@ -425,7 +413,7 @@ export function AccountPage({
               <h2 className="settings-group-head">
                 {t.account.addressGroup}
               </h2>
-              <div className="account-address">
+              <div className="settings-card account-address">
                 <p className="settings-address-value mono">
                   {displayAddress(address)}
                 </p>
@@ -456,48 +444,52 @@ export function AccountPage({
           ) : null}
 
           <h2 className="settings-group-head">{t.account.exportTitle}</h2>
-          <button
-            className="settings-row"
-            type="button"
-            onClick={onExport ? () => onExport("mnemonic") : undefined}
-          >
-            <span>{t.account.exportMnemonic}</span>
-            <span className="settings-value">{t.account.requiresPassword}</span>
-            <span className="settings-chevron">›</span>
-          </button>
-          <button
-            className="settings-row"
-            type="button"
-            onClick={onExport ? () => onExport("walletKey") : undefined}
-          >
-            <span>{t.account.exportWalletKey}</span>
-            <span className="settings-value">{t.account.requiresPassword}</span>
-            <span className="settings-chevron">›</span>
-          </button>
-
-          <h2 className="settings-group-head">{t.account.dangerZone}</h2>
-          {loggedIn ? (
+          <div className="settings-card">
             <button
               className="settings-row"
               type="button"
-              onClick={() => {
-                setLogoutError("");
-                setConfirmingLogout(true);
-              }}
+              onClick={onExport ? () => onExport("mnemonic") : undefined}
             >
-              <span>{t.settings.logout}</span>
-              <span className="settings-value">{t.account.logoutKeeps}</span>
+              <span>{t.account.exportMnemonic}</span>
+              <span className="settings-value">{t.account.requiresPassword}</span>
               <span className="settings-chevron">›</span>
             </button>
-          ) : null}
-          <button
-            className="settings-row danger"
-            type="button"
-            onClick={() => setDeleting(true)}
-          >
-            <span>{t.account.deleteEntry}</span>
-            <span className="settings-chevron">›</span>
-          </button>
+            <button
+              className="settings-row"
+              type="button"
+              onClick={onExport ? () => onExport("walletKey") : undefined}
+            >
+              <span>{t.account.exportWalletKey}</span>
+              <span className="settings-value">{t.account.requiresPassword}</span>
+              <span className="settings-chevron">›</span>
+            </button>
+          </div>
+
+          <h2 className="settings-group-head">{t.account.dangerZone}</h2>
+          <div className="settings-card">
+            {loggedIn ? (
+              <button
+                className="settings-row"
+                type="button"
+                onClick={() => {
+                  setLogoutError("");
+                  setConfirmingLogout(true);
+                }}
+              >
+                <span>{t.settings.logout}</span>
+                <span className="settings-value">{t.account.logoutKeeps}</span>
+                <span className="settings-chevron">›</span>
+              </button>
+            ) : null}
+            <button
+              className="settings-row danger"
+              type="button"
+              onClick={() => setDeleting(true)}
+            >
+              <span>{t.account.deleteEntry}</span>
+              <span className="settings-chevron">›</span>
+            </button>
+          </div>
         </>
       )}
 
@@ -515,7 +507,7 @@ export function AccountPage({
       {qrOpen ? (
         <div
           ref={qrRef}
-          className="sheet-wrap show"
+          className="dialog-wrap show"
           role="dialog"
           aria-modal="true"
           aria-label={t.account.qrTitle}
@@ -525,29 +517,17 @@ export function AccountPage({
             }
           }}
         >
-          <div className="sheet qr-sheet">
-            <div className="sheet-head">
-              <h2>{t.account.qrTitle}</h2>
-              <button
-                className="icon-btn"
-                type="button"
-                aria-label={t.close}
-                onClick={closeQr}
-              >
-                ✕
-              </button>
-            </div>
+          <div className="dialog">
+            <h2>{t.account.qrTitle}</h2>
             <p className="qr-address mono">
               {displayAddress(address ?? "")}
             </p>
-            <button
-              className="secondary"
-              type="button"
-              onClick={() => void copyAddress()}
-            >
-              {copyNotice ? t.settings.address.copied : t.settings.address.copy}
-            </button>
+            {/* E1 fills this slot with the generated matrix. */}
+            <div className="qr-frame" aria-hidden="true" />
             <p className="hint">{t.account.qrHint}</p>
+            <button className="secondary" type="button" onClick={closeQr}>
+              {t.close}
+            </button>
           </div>
         </div>
       ) : null}
