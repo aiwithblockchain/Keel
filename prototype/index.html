@@ -474,11 +474,11 @@
   // Demo data. Fake addresses, fake words, fake messages. No keys, no network.
   // ---------------------------------------------------------------------------
   const ADDR = {
-    alice: "keel1qdemo0alice9x7k2m4p8s6v3n5t",
-    bob: "keel1qdemo0bob7c4r2y9w5h1j6k3m8",
-    carol: "keel1qdemo0carol2f5t8n1x4p7z3v6k9",
-    unknown: "keel1qdemo0unknown4m7q2w9e5r8t1y6",
-    spam: "keel1qdemo0spam6v3k9x2n5p8w4r7t1"
+    alice: "kl1qdemo0alice9x7k2m4p8s6v3n5t",
+    bob: "kl1qdemo0bob7c4r2y9w5h1j6k3m8",
+    carol: "kl1qdemo0carol2f5t8n1x4p7z3v6k9",
+    unknown: "kl1qdemo0unknown4m7q2w9e5r8t1y6",
+    spam: "kl1qdemo0spam6v3k9x2n5p8w4r7t1"
   };
   const WORDS = ["anchor","brisket","candle","drift","ember","fathom","granite","hollow","ivory","juniper","kettle","lantern"];
   function buildConfirm(){
@@ -631,7 +631,7 @@
     });
   }
   function displayAddr(addr){
-    return String(addr || "").replace(/^keel/, "KL");
+    return String(addr || "").replace(/^kl1/i, "KL1");
   }
   function platformLabel(){
     return S.platform === "ios" ? "iOS" : S.platform === "android" ? "Android" : "Web";
@@ -1378,7 +1378,7 @@
       '<div class="content">' +
         '<h2 class="ob-title" style="font-size:20px">Start a chat</h2>' +
         '<p class="ob-lede">Paste, type or scan a Keel address. First message is text only.</p>' +
-        '<div class="field"><label for="new-address">Keel address</label><input id="new-address" data-field="newAddress" placeholder="keel1…" spellcheck="false" /></div>' +
+        '<div class="field"><label for="new-address">Keel address</label><input id="new-address" data-field="newAddress" placeholder="kl1…" spellcheck="false" /></div>' +
         (S.newError ? '<p class="hint" style="color:var(--ice)">' + esc(S.newError) + '</p>' : "") +
         '<div class="stack-sm" style="margin:12px 0">' +
           '<button class="secondary" data-action="new-paste">Paste demo address</button>' +
@@ -1783,7 +1783,7 @@
       const cta = S.platform === "ios" ? "Continue in StoreKit" : S.platform === "android" ? "Continue in Google Play" : "Continue to checkout";
       showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="purchase-confirm">' + cta + '</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
     } else if(S.modal === "qr"){
-      showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full keel1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
+      showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full kl1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "change-password"){
       showDialog('<div class="dialog"><h2>Change password</h2><p>You would verify your current password, then set a new one. The new password must differ from the duress password.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "logout"){
@@ -2958,8 +2958,8 @@
       case "new-scan": S.newAddress = ADDR.carol; S.newError = ""; toast("QR scanned (demo)"); render(); break;
       case "start-chat": {
         const addr = (S.newAddress || "").trim();
-        if(!/^keel1[a-z0-9]{10,}$/i.test(addr)){
-          S.newError = "Address must start with keel1 and pass the checksum.";
+        if(!/^kl1[a-z0-9]{10,}$/i.test(addr)){
+          S.newError = "Address must start with kl1 and pass the checksum.";
           render();
           return;
         }
@@ -3035,7 +3035,7 @@
         if(navigator.clipboard && navigator.clipboard.writeText){
           navigator.clipboard.writeText(full).catch(function(){});
         }
-        toast("Full keel1 address copied");
+        toast("Full kl1 address copied");
         hideOverlays();
         break;
       }
