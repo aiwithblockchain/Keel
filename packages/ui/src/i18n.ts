@@ -736,7 +736,7 @@ const en: Strings = {
       },
       privacy: {
         title: "Privacy Policy",
-        body: "Placeholder for review. It will describe local metadata, the nickname and profile photo stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration.",
+        body: "Placeholder for review. It will describe local metadata, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration.",
       },
       community: {
         title: "Community Guidelines",
@@ -1005,7 +1005,7 @@ const en: Strings = {
     receiptTitle: "Report received",
     receiptId: (id) => `Report ${id}`,
     receiptTime: (time) => `Received ${time}`,
-    receiptNote: "We won’t promise an outcome, but every report is reviewed.",
+    receiptNote: "Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.",
     blockFailedNote: "The report was submitted, but blocking failed. You can try again from the chat menu.",
     errorNetwork: "Network error. The report wasn’t sent.",
     errorInvalid: "That report couldn’t be sent as requested.",
@@ -1374,7 +1374,7 @@ const zhHans: Strings = {
       },
       privacy: {
         title: "隐私政策",
-        body: "评审占位文本。将说明本地元数据、存储在中继上的昵称与头像、推送令牌、举报证据、保留期、GDPR/CCPA 权利与联系渠道。最终文本待法务审核与运营配置。",
+        body: "评审占位文本。将说明本地元数据、推送令牌、举报证据、保留期、GDPR/CCPA 权利与联系渠道。最终文本待法务审核与运营配置。",
       },
       community: {
         title: "社区准则",
@@ -1631,7 +1631,7 @@ const zhHans: Strings = {
     receiptTitle: "举报已收到",
     receiptId: (id) => `举报编号 ${id}`,
     receiptTime: (time) => `受理时间 ${time}`,
-    receiptNote: "不承诺处理结果，但每条举报都会有人查看。",
+    receiptNote: "举报直接进入中继的自动过滤并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
     blockFailedNote: "举报已提交，但拉黑失败，可在会话菜单重试。",
     errorNetwork: "网络错误，举报未发出。",
     errorInvalid: "该举报无法按所选方式提交。",
