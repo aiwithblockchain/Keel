@@ -600,7 +600,7 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 
 ## 10.12 StoreKit 会员服务端上线（进行中）
 
-- 状态：P1 平台策略与 P2（0016 三表、交易校验、entitlement 读取）已提交；P3（ASSN V2 通知验签、180 天清理、账号删除清两表）已实现待评审；P4 部署等外部材料。
+- 状态：P1 平台策略与 P2（0016 三表、交易校验、entitlement 读取）已提交；P3（ASSN V2 通知验签、180 天清理、账号删除清两表）已提交 `38ac106` 并通过评审；P4 部署待外部材料与用户安排，清单见 §10.12.1。
 - 开关与 vars：`MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch（只有显式 `"false"` 关闭）；`MEDIA_MEMBERSHIP_PLATFORMS` 为小写逗号枚举（`ios` / `ios,android` / `all`），未设置、空串或非法值 → 不判定任何平台并打告警。
 - **部署硬检查（必须）**：翻 `MEDIA_MEMBERSHIP_ENFORCED` 前，确认 `MEDIA_MEMBERSHIP_PLATFORMS` 已在两环境配置且取值合法；非法/未配置等于全平台不判定（fail-open），门禁形同虚设。
 - secret：`APPSTORE_API_KEY`（.p8）；vars：`APPSTORE_KEY_ID`、`APPSTORE_ISSUER_ID`、`APPSTORE_BUNDLE_ID`、`APPSTORE_APP_APPLE_ID`。
@@ -611,3 +611,15 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - **通知重试语义**：400（验签/claims 非法、payload 超限）不重试且不落库；500（D1 异常）让 Apple 重试；429 只触发 IP 限流、不落库。上线前用一条真实 Apple 通知样本做端到端验签（确认实际 x5c 张数与扩展非 critical）。
 - **orphaned 核对**：上线后定期查 `SELECT COUNT(*) FROM app_store_notifications WHERE status='orphaned'`；无地址或账号已删的通知不重建会员，需客服/后台人工兜底。通知行保留 180 天后由 cron 清理，账号删除不取消 Apple 订阅。
 - **REFUND_REVERSED 是撤销恢复的唯一路径**：账本撤销位只增不减，客户端购买/恢复购买提交路径默认不清撤销；只有 Apple 的 REFUND_REVERSED 通知会清空该交易撤销并恢复权益。因此 ASC 的生产/沙盒通知配置必须正确且可重投（通知丢失等于退款撤销无法自动恢复）。P4 用真实样本核对 REFUND_REVERSED 引用的 `transaction_id` 是否与被撤销交易一致。
+
+### 10.12.1 P4 部署清单（2026-12-15 只读核实；尚未部署）
+
+- **缺口（staging 与 prod 一致）**：D1 均停在 `0015`，`0016` 三表（`app_store_transactions` / `app_store_notifications` / `app_account_tokens`）未建；线上 Worker 版本早于 P2 `2c0cb80` / P3 `38ac106`，缺路由 `GET /v1/membership`、`POST /v1/membership/appstore`、`POST /v1/membership/app-account-token`、`POST /v1/webhooks/appstore` 及通知清理 cron；secrets 仅有既有三项，缺 `APPSTORE_API_KEY` 与 4 个 vars。
+- 待部署版本：main HEAD（enforced、顶号失败日志两批可随车；只需会员能力时以 `38ac106` 为下限）。
+- 步骤：① 配 `APPSTORE_API_KEY`（`wrangler secret put`，.p8 走 stdin）与 4 个 vars；② **先迁移后部署（红线）**：`npx wrangler d1 migrations apply keel-staging --remote`，部署前记 Time Travel 回滚点；再 `npx wrangler deploy --env staging`。prod 同序，staging 先。
+- 回滚点：`npx wrangler d1 time-travel` 查 bookmark；`npx wrangler d1 time-travel restore keel-staging --bookmark <bookmark>`（回滚开工前须用户确认）。
+- 校验：`PRAGMA index_list(app_account_tokens)` 中 `app_account_tokens_address_idx` 为 unique=1；`/v1/health` 200；带 token 的 `GET /v1/membership` 200 且 `enforced:false`；cron 无 `no such table`。
+- 风险与降级：顺序反了会让会员端点 5xx（失败关闭）且 cron 每 5 分钟报错；凭据未配齐时 `/v1/membership/appstore` 返回 503 `appstore_unavailable`、ASSN 的 Production 通知因缺 `APPSTORE_APP_APPLE_ID` 返回 503（Sandbox 通知可正常落库），读取会员不受影响；0016 纯新增，回滚代码后新表闲置无害。
+- 开关：staging 部署后保持 `MEDIA_MEMBERSHIP_ENFORCED=false`，媒体上传行为不变、`enforced` 恒 false；翻 true 前按 §10.12 部署硬检查走。
+- 客户端影响：0.1.x 不调用新端点、无感知；0.2.0 的 `/v1/membership` 由 404 变 200（会话列表由内核本地库组装，不依赖服务端列表端点）。
+- 审批：部署由用户统一安排；`.p8`、Issuer ID、Key ID、App Apple ID 为用户外部材料。
