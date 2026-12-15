@@ -719,7 +719,7 @@
 | 举报消息 | 会话 → 长按消息 → Report → 选分类 | ≤3 次点击 + 长按 | 未开始 |
 | 举报消息请求 | Chats → Message requests → Report → 选分类 | 3 | 未开始 |
 | 举报分类 | spam / harassment / csam / other | — | 未开始 |
-| 本地内容过滤 | 请求卡片命中本地关键词/域名后折叠，提示 “Possible spam or harassment”，提供 Show / Report / Block；过滤表随包内置 | — | 未开始 |
+| 本地内容过滤 | 请求卡片命中本地关键词/域名后折叠，提示 “Possible spam or harassment”，提供 Show / Report / Block；过滤表随包内置 | — | 已实现（v1 条目 2026-12-15 定稿） |
 | 举报证据 | 默认只带 id/密文/时间/分类/地址；用户主动勾选才附明文；处置作用于地址 | — | 未开始 |
 | 举报回执 | 显示编号与受理时间；不承诺结果 | — | 未开始 |
 | 拉黑 | 会话顶部菜单 → Block → 确认 | 4 | 未开始 |
