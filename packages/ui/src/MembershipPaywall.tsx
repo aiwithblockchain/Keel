@@ -2,10 +2,32 @@ import { useRef } from "react";
 
 import type { PlatformKind } from "@keel/contracts";
 
+import { useCore } from "./CoreProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
-import type { MembershipStrings } from "./membershipI18n.ts";
+import {
+  membershipManageUrl,
+  type MembershipStrings,
+} from "./membershipI18n.ts";
 import type { MembershipPhase } from "./membershipState.ts";
+
+/**
+ * Which paywall actions stay reachable. `canPurchase` gates the Upgrade path
+ * only: Manage and Restore purchases remain available (and honest about any
+ * missing wiring) so a member can always reach their subscription.
+ */
+export function paywallActions(input: {
+  canPurchase: boolean;
+  hasUpgrade: boolean;
+  hasManage: boolean;
+  manageFallback: boolean;
+}): { upgrade: boolean; restore: boolean; manage: boolean } {
+  return {
+    upgrade: input.canPurchase && input.hasUpgrade,
+    restore: true,
+    manage: input.hasManage || input.manageFallback,
+  };
+}
 
 /**
  * The membership paywall shown when the iOS media gate blocks a send or the
@@ -45,16 +67,36 @@ export function MembershipPaywall({
   onManage?: () => void;
   onClose: () => void;
 }) {
+  const core = useCore();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef, onClose);
 
-  const showPurchase = canPurchase && typeof onUpgrade === "function";
-  const showRestore = canPurchase && typeof onRestore === "function";
-  const showManage = canPurchase && typeof onManage === "function";
-  const price = showPurchase && product ? product.displayPrice : null;
+  const manageUrl = membershipManageUrl(platform);
+  const canOpenManage =
+    manageUrl !== null && typeof core.openExternal === "function";
+  const show = paywallActions({
+    canPurchase,
+    hasUpgrade: typeof onUpgrade === "function",
+    hasManage: typeof onManage === "function",
+    manageFallback: canOpenManage,
+  });
+  const price = show.upgrade && product ? product.displayPrice : null;
+
+  const openManage = (): void => {
+    if (typeof onManage === "function") {
+      onManage();
+      return;
+    }
+    const open = core.openExternal;
+    if (manageUrl && typeof open === "function") {
+      void open.call(core, manageUrl).catch(() => {
+        // The system page refused to open; stay on the paywall silently.
+      });
+    }
+  };
 
   return (
-    <div className="dialog-wrap">
+    <div className="dialog-wrap show">
       <div
         aria-labelledby="membership-paywall-title"
         aria-modal="true"
@@ -83,26 +125,26 @@ export function MembershipPaywall({
           <p className="membership-note">{t.nonIosNote}</p>
         ) : null}
         <div className="dialog-actions">
-          {showPurchase ? (
+          {show.upgrade ? (
             <button disabled={busy} onClick={onUpgrade} type="button">
               {t.purchase}
             </button>
           ) : null}
-          {showRestore ? (
+          {show.restore ? (
             <button
               className="secondary"
-              disabled={busy}
+              disabled={busy || typeof onRestore !== "function"}
               onClick={onRestore}
               type="button"
             >
               {t.paywallRestore}
             </button>
           ) : null}
-          {showManage ? (
+          {show.manage ? (
             <button
               className="secondary"
               disabled={busy}
-              onClick={onManage}
+              onClick={openManage}
               type="button"
             >
               {t.manage}
@@ -117,6 +159,9 @@ export function MembershipPaywall({
             {t.paywallNotNow}
           </button>
         </div>
+        {typeof onRestore !== "function" ? (
+          <p className="membership-note">{t.restoreUnavailable}</p>
+        ) : null}
       </div>
     </div>
   );

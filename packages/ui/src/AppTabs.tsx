@@ -108,6 +108,7 @@ export function AppTabs({
   onAccountDeleted,
   onLocked,
   appVersion,
+  appBuild,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -119,6 +120,8 @@ export function AppTabs({
   onLocked: () => void;
   /** Host-supplied version shown in Settings › About. */
   appVersion?: string;
+  /** Optional build number rendered as `version (build)`. */
+  appBuild?: string;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -477,6 +480,7 @@ export function AppTabs({
               onAccountDeleted={onAccountDeleted}
               onLocked={onLocked}
               appVersion={appVersion}
+              appBuild={appBuild}
             />
           ) : null}
         </div>

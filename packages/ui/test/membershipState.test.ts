@@ -713,3 +713,116 @@ test("the notice and the paywall keep their platform conditions", () => {
     "canPurchase must not decide the note",
   );
 });
+
+// S5: the paywall gates only the Upgrade path. Manage and Restore purchases
+// stay reachable (and honest about missing wiring) whether or not the host can
+// sell yet.
+test("the paywall gates only Upgrade, never Manage or Restore", () => {
+  assert.match(
+    paywallSource,
+    /upgrade: input\.canPurchase && input\.hasUpgrade/,
+    "canPurchase gates Upgrade only",
+  );
+  assert.match(
+    paywallSource,
+    /restore: true/,
+    "Restore purchases is never hidden by canPurchase",
+  );
+  assert.match(
+    paywallSource,
+    /manage: input\.hasManage \|\| input\.manageFallback/,
+    "Manage stays reachable through a handler or the platform page",
+  );
+  assert.doesNotMatch(
+    paywallSource,
+    /showRestore = canPurchase|showManage = canPurchase/,
+    "the old three-buttons-one-gate shape is gone",
+  );
+  assert.match(
+    paywallSource,
+    /disabled=\{busy \|\| typeof onRestore !== "function"\}/,
+    "a missing restore adapter renders disabled, not missing",
+  );
+  assert.match(
+    paywallSource,
+    /\{typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
+    "the disabled Restore button explains itself",
+  );
+});
+
+test("S5 membership copy covers both states with the prototype wording", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(en.plusTitle, "Plus membership");
+  assert.equal(en.badgeFree, "FREE");
+  assert.equal(en.badgePlus, "PLUS");
+  assert.equal(en.priceLine("$300"), "$300 / year");
+  assert.equal(en.upgrade("$300"), "Upgrade — $300 / year");
+  assert.equal(
+    en.lede,
+    "Send photos and voice messages. Receiving is always free. Membership follows this address.",
+  );
+  assert.equal(en.footerIos, "Manage renewals in your App Store account.");
+  assert.equal(en.footerAndroid, "Manage renewals in Google Play.");
+  assert.equal(en.footerWeb, "Manage renewals on the web.");
+  assert.equal(en.manageAppStore, "Manage in App Store");
+  assert.equal(en.manageGooglePlay, "Manage in Google Play");
+  assert.equal(en.manageWeb, "Manage on web");
+  assert.equal(zh.plusTitle, "Plus 会员");
+  assert.equal(zh.upgrade("¥198"), "升级 — ¥198 / 年");
+  assert.equal(zh.badgePlus, "PLUS");
+});
+
+test("S5 membership styles use brass for membership values, never signal", () => {
+  const css = readFileSync(
+    new URL("../src/membership.css", import.meta.url),
+    "utf8",
+  );
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(css, /--signal/, "membership.css has no signal accent");
+  assert.match(
+    css,
+    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--brass\);/,
+    "the Plus card takes the brass border",
+  );
+  assert.match(
+    css,
+    /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--brass\);/,
+    "the PLUS badge is brass",
+  );
+  assert.doesNotMatch(
+    page,
+    /\$300|¥\d/,
+    "the page never hardcodes a price",
+  );
+  assert.match(page, /t\.upgrade\(price\)/, "the price comes from the prop");
+  assert.match(page, /membershipManageUrl\(platform\)/);
+});
+
+test("S5 About renders version (build) and the page opens in-app docs", () => {
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  const appTabs = readFileSync(
+    new URL("../src/AppTabs.tsx", import.meta.url),
+    "utf8",
+  );
+  const keelApp = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    settings,
+    /appBuild \? `\$\{appVersion\} \(\$\{appBuild\}\)` : appVersion/,
+    "the host build number joins the version when supplied",
+  );
+  assert.match(settings, /onOpenDoc=\{\(doc\) => setDoc\(doc\)\}/);
+  assert.match(appTabs, /appBuild=\{appBuild\}/);
+  assert.match(keelApp, /appBuild=\{appBuild\}/);
+});
+
+

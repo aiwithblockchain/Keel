@@ -74,6 +74,7 @@ export function SettingsScreen({
   onAccountDeleted,
   onLocked,
   appVersion = "0.0.0",
+  appBuild,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -91,7 +92,10 @@ export function SettingsScreen({
   onLocked?: () => void;
   /** Shown as the About › Version value; supplied by the host, never typed. */
   appVersion?: string;
+  /** Optional build number rendered as `version (build)` next to it. */
+  appBuild?: string;
 }) {
+  const versionLabel = appBuild ? `${appVersion} (${appBuild})` : appVersion;
   const [page, setPage] = useState<SettingsPage>("root");
   const [current, setCurrent] = useState<VaultStatus | null>(status);
   const [busy, setBusy] = useState(false);
@@ -958,7 +962,7 @@ export function SettingsScreen({
                     if (entry.kind === "page") {
                       const value =
                         entry.value === "version"
-                          ? appVersion
+                          ? versionLabel
                           : entry.value === "membership"
                             ? membershipValue
                             : entry.value === "blocked"
@@ -1038,7 +1042,7 @@ export function SettingsScreen({
             <div className="settings-card">
               <div className="settings-row">
                 <span>{t.brand}</span>
-                <span className="settings-value">{appVersion}</span>
+                <span className="settings-value">{versionLabel}</span>
               </div>
             </div>
             <h2 className="settings-group-head">{t.settings.aboutPage.legal}</h2>
@@ -1341,6 +1345,7 @@ export function SettingsScreen({
             platform={platform.kind}
             t={membershipStrings(document.documentElement.lang)}
             canPurchase={false}
+            onOpenDoc={(doc) => setDoc(doc)}
           />
         ) : null}
       </div>

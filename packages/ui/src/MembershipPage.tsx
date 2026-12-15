@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { PlatformKind } from "@keel/contracts";
 
@@ -7,16 +7,18 @@ import { resolveLocale } from "./i18n.ts";
 import "./membership.css";
 import {
   formatMembershipDate,
+  membershipManageUrl,
   type MembershipStrings,
 } from "./membershipI18n.ts";
 import { membershipPhase, refreshMembership } from "./membershipState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
- * Settings › Membership. Reads the server-owned entitlement through the cached
- * store and shows it read-only. Purchase/restore/manage actions render only
- * when the host says purchases are available (iOS with the StoreKit adapter);
- * price text is never composed here — the host passes the StoreKit product.
+ * Settings › Membership (settings redesign S5). Both states are rendered from
+ * the cached entitlement plus props only: the host owns the StoreKit product
+ * and the purchase/restore/manage wiring, so this page never composes a price
+ * and never claims a purchase happened. It refreshes on open; there is no
+ * manual refresh control.
  */
 export function MembershipPage({
   core,
@@ -24,11 +26,17 @@ export function MembershipPage({
   t,
   locale,
   canPurchase,
-  busy = false,
+  product = null,
+  offline = false,
+  purchasing = false,
+  restoring = false,
   error = "",
+  restoreError = "",
+  restoreResult = null,
   onUpgrade,
   onRestore,
   onManage,
+  onOpenDoc,
 }: {
   core: VaultCoreClient;
   platform: PlatformKind;
@@ -36,12 +44,20 @@ export function MembershipPage({
   /** OS locale from the host; falls back to the document language. */
   locale?: string;
   canPurchase: boolean;
-  busy?: boolean;
-  /** Localized failure text; empty when nothing failed. */
+  /** StoreKit product; only `displayPrice` is read, never synthesized. */
+  product?: { displayPrice: string } | null;
+  offline?: boolean;
+  purchasing?: boolean;
+  restoring?: boolean;
+  /** Localized purchase failure text; empty when nothing failed. */
   error?: string;
+  /** Localized restore failure text; empty when nothing failed. */
+  restoreError?: string;
+  restoreResult?: "restored" | "none" | null;
   onUpgrade?: () => void;
   onRestore?: () => void;
   onManage?: () => void;
+  onOpenDoc?: (doc: "terms" | "privacy") => void;
 }) {
   const store = useMembership();
   const snapshot = useSyncExternalStore(
@@ -49,107 +65,172 @@ export function MembershipPage({
     store.getSnapshot,
     store.getSnapshot,
   );
-  const [refreshing, setRefreshing] = useState(false);
+  const [dismissedError, setDismissedError] = useState("");
 
   const resolvedLocale = resolveLocale(
     locale ??
       (typeof document !== "undefined" ? document.documentElement.lang : ""),
   );
-  const phase = membershipPhase(snapshot, Date.now());
+  const active = membershipPhase(snapshot, Date.now()) === "active";
   const untilLabel =
     snapshot && snapshot.status.until > 0
       ? formatMembershipDate(resolvedLocale, snapshot.status.until)
       : undefined;
 
   useEffect(() => {
-    let alive = true;
-    setRefreshing(true);
-    void refreshMembership(store, core).finally(() => {
-      if (alive) {
-        setRefreshing(false);
-      }
-    });
-    return () => {
-      alive = false;
-    };
+    void refreshMembership(store, core);
   }, [store, core]);
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await refreshMembership(store, core);
-    } finally {
-      setRefreshing(false);
+  const price = product ? product.displayPrice : null;
+  const failure = error && error !== dismissedError ? error : "";
+
+  const manageUrl = membershipManageUrl(platform);
+  const canOpenManage =
+    typeof onManage === "function" ||
+    (manageUrl !== null && typeof core.openExternal === "function");
+  const manageLabel =
+    platform === "ios"
+      ? t.manageAppStore
+      : platform === "android"
+        ? t.manageGooglePlay
+        : t.manageWeb;
+  const openManage = (): void => {
+    if (typeof onManage === "function") {
+      onManage();
+      return;
     }
-  }, [store, core]);
+    const open = core.openExternal;
+    if (manageUrl && typeof open === "function") {
+      void open.call(core, manageUrl).catch(() => {
+        // The system page refused to open; stay on this page silently.
+      });
+    }
+  };
 
-  const showPurchase = canPurchase && typeof onUpgrade === "function";
-  const showRestore = canPurchase && typeof onRestore === "function";
-  const showManage = canPurchase && typeof onManage === "function";
+  const upgradeReady =
+    canPurchase && typeof onUpgrade === "function" && !offline && !purchasing;
+  const restoreReady =
+    typeof onRestore === "function" && !restoring && !offline;
+  const footer =
+    platform === "ios"
+      ? t.footerIos
+      : platform === "android"
+        ? t.footerAndroid
+        : t.footerWeb;
 
   return (
     <div className="membership-page">
-      <section className="membership-section" aria-label={t.sectionStatus}>
-        <h2>{t.sectionStatus}</h2>
-        <div className="membership-status-card" role="status">
-          <span className={`membership-status-line ${phase}`}>
-            {phase === "active"
-              ? untilLabel
-                ? t.statusActive(untilLabel)
-                : t.statusActive("…")
-              : phase === "expired"
-                ? t.statusExpired
-                : t.statusUnknown}
+      <div className={`membership-card${active ? " plus" : ""}`}>
+        <div className="membership-badge-row">
+          <span className={`membership-badge${active ? " plus" : ""}`}>
+            {active ? t.badgePlus : t.badgeFree}
           </span>
+          {active && untilLabel ? (
+            <span className="membership-renew">{t.renews(untilLabel)}</span>
+          ) : !active && price ? (
+            <span className="membership-price-line">{t.priceLine(price)}</span>
+          ) : null}
         </div>
-      </section>
+        <h2 className="membership-title">{t.plusTitle}</h2>
+        <p className="membership-lede">{t.lede}</p>
+      </div>
 
-      {error ? (
-        <p className="lock-error" role="alert">
-          {error}
-        </p>
+      {failure ? (
+        <div className="membership-failure" role="alert">
+          <p>{failure}</p>
+          <div className="membership-failure-actions">
+            <button
+              className="primary"
+              type="button"
+              disabled={!upgradeReady}
+              onClick={onUpgrade}
+            >
+              {t.retryPurchase}
+            </button>
+            <button
+              className="ghost"
+              type="button"
+              onClick={() => setDismissedError(error)}
+            >
+              {t.dismiss}
+            </button>
+          </div>
+        </div>
       ) : null}
 
-      <section className="membership-section" aria-label={t.pageTitle}>
-        <div className="membership-actions">
+      {restoreError ? (
+        <p className="lock-error" role="alert">
+          {restoreError}
+        </p>
+      ) : null}
+      {restoreResult === "restored" ? (
+        <p className="membership-note" role="status">
+          {t.restored}
+        </p>
+      ) : null}
+      {restoreResult === "none" ? (
+        <p className="membership-note" role="status">
+          {t.restoreNone}
+        </p>
+      ) : null}
+      {offline ? <p className="membership-note">{t.offlineNote}</p> : null}
+
+      <div className="membership-actions">
+        {active ? (
+          canOpenManage ? (
+            <button className="primary" type="button" onClick={openManage}>
+              {manageLabel}
+            </button>
+          ) : null
+        ) : failure ? null : (
           <button
-            className="secondary"
-            disabled={refreshing || busy}
-            onClick={() => void refresh()}
+            className="primary"
             type="button"
+            disabled={!upgradeReady}
+            onClick={onUpgrade}
           >
-            {refreshing ? t.refreshing : t.refresh}
+            {purchasing
+              ? t.purchasing
+              : price
+                ? t.upgrade(price)
+                : t.upgradePlain}
           </button>
-          {showPurchase ? (
-            <button disabled={busy} onClick={onUpgrade} type="button">
-              {t.purchase}
-            </button>
-          ) : null}
-          {showRestore ? (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={onRestore}
-              type="button"
-            >
-              {t.restore}
-            </button>
-          ) : null}
-          {showManage ? (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={onManage}
-              type="button"
-            >
-              {t.manage}
-            </button>
-          ) : null}
-        </div>
-        {platform !== "ios" ? (
-          <p className="membership-note">{t.nonIosNote}</p>
+        )}
+        <button
+          className="secondary"
+          type="button"
+          disabled={!restoreReady}
+          onClick={onRestore}
+        >
+          {restoring ? t.restoring : t.restore}
+        </button>
+        {typeof onRestore !== "function" ? (
+          <p className="membership-note">{t.restoreUnavailable}</p>
         ) : null}
-      </section>
+      </div>
+
+      <div className="membership-footer">
+        <p className="membership-note">{footer}</p>
+        {onOpenDoc ? (
+          <p className="membership-links">
+            <button
+              className="membership-link"
+              type="button"
+              onClick={() => onOpenDoc("terms")}
+            >
+              {t.termsLink}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              className="membership-link"
+              type="button"
+              onClick={() => onOpenDoc("privacy")}
+            >
+              {t.privacyLink}
+            </button>
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }

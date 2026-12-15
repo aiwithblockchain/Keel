@@ -135,11 +135,17 @@ async function waitForUiEvents(client: VaultCoreClient): Promise<void> {
 
 export interface KeelAppProps {
   appVersion?: string;
+  /** Optional build number shown next to the version in About. */
+  appBuild?: string;
   /** OS locale from the shell; falls back to navigator.language. */
   locale?: string;
 }
 
-export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
+export function KeelApp({
+  appVersion = "0.0.0",
+  appBuild,
+  locale,
+}: KeelAppProps) {
   const core = useCore();
   const platform = usePlatform();
   // Installation-level acceptance record; the gate lifts as soon as a write
@@ -1206,6 +1212,7 @@ export function KeelApp({ appVersion = "0.0.0", locale }: KeelAppProps) {
             dispatch({ type: "lock-self", reason: "manual", failed: false })
           }
           appVersion={appVersion}
+          appBuild={appBuild}
         />
       )}
       </div>
