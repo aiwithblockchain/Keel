@@ -1,14 +1,15 @@
 # Keel Server 部署方案（DNS 迁 Cloudflare + Worker Custom Domain）
 
 > **状态：已部署（2026-12-10；S6 媒体 2026-12-12 上线；HRP kl 切换 2026-12-12；举报+
-> 账号删除整批 2026-12-12；举报保留/哈希/自动处置 2026-12-15）。** 生产 Worker
-> `keel-server` 当前版本 `8e630709-c3ec-42df-96a1-43d9724f9d28`（2026-12-15 10:23 CST
-> 上线举报 180 天保留、reporter_hash 与阈值自动处置，迁移 0013/0014，执行记录见
-> §10.11；回滚点 `2dbf193e-63b0-4110-a1d6-7d5e18bb6ed0`，上一代码版
-> `1d4c9892-b726-4f20-a7b0-ff0835e56432`），预发 `keel-server-staging` 当前版本
-> `a0b29584-a641-43e2-9097-93510bfc82e4`（回滚点
-> `d919143d-90ad-4a1a-9c9d-3a3deddeffa1`，上一代码版
-> `11c7ef2c-231e-454b-86d7-b5217234e5a1`）。`MEDIA_MEMBERSHIP_ENFORCED` 保持
+> 账号删除整批 2026-12-12；举报保留/哈希/自动处置 2026-12-15；举报明文列移除 0015
+> 2026-12-15）。** 生产 Worker `keel-server` 当前版本
+> `2aa73255-6722-4ac7-9792-2affae31a2b8`（2026-12-15 10:31 CST 上线 0015：举报只存
+> `reporter_hash`、删除明文列，提交 `f65b133`，执行记录见 §10.11；回滚点
+> `8e630709-c3ec-42df-96a1-43d9724f9d28`，上一代码版
+> `2dbf193e-63b0-4110-a1d6-7d5e18bb6ed0`），预发 `keel-server-staging` 当前版本
+> `85cdb8da-5fe9-4fa1-bc0f-c474781d3a13`（回滚点
+> `a0b29584-a641-43e2-9097-93510bfc82e4`，上一代码版
+> `d919143d-90ad-4a1a-9c9d-3a3deddeffa1`）。`MEDIA_MEMBERSHIP_ENFORCED` 保持
 > **false**（会员/IAP 暂缓期间媒体对所有用户开放，会员落地后改回 true）；
 > 两条 Custom Domain 已验证，`workers.dev` 已关闭（返回 1042）。
 > 本文其余内容保留为操作与回滚参考；任何 `wrangler deploy`、
@@ -24,7 +25,8 @@
 > `DEV_REQUEST_TTL_SECONDS`。迁移文件为 0001–0006、0008 与 0009（0007 是空号，不要补建）；
 > 0009 为 S6 媒体对象表，预发已于 2026-12-11 部署（见 §9）；0010 为举报表、0011 增加
 > `messages.envelope_sha256`、0012 为账号删除任务表约束，两环境已于 2026-12-12 应用
-> （见 §10.9）。
+> （见 §10.9）；0013 举报人哈希列、0014 自动处置表、0015 删除举报明文列，两环境已于
+> 2026-12-15 应用（见 §10.11）。
 
 ## 1. 域名与 zone
 
@@ -572,7 +574,25 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
   匿名 report 401、匿名 relations 401；生产未写入任何测试数据。
 - 回填：staging 4/4 行，生产无需回填（`reports` 为空）。`reporter_hash IS NULL`
   两环境均为 **0**。
-- 发布门禁：0015（停写明文 + `DROP COLUMN reporter_address`）尚未提交/应用；官网与
-  商店包在 0015 完成且 `remaining_null=0` 前不得发布（见
-  `docs/product/profile-preset.md`）。0015 不得与 0013/0014 同批提交，否则
-  `migrations apply` 会在回填前删列。
+- 0015 明文列移除（提交 `f65b133`，2026-12-15 10:31 CST 单独批次；按口径不备份、
+  不回填，staging 数据不保留）：
+  - 迁移：keel-staging、keel 均先 `migrations apply`（exit 0，仅
+    `0015_drop_reporter_address.sql`）并立即 `deploy`（背靠背，切换窗口 `/v1/report`
+    500 属预期；插入失败路径会删除刚写的 R2 证据，不留孤儿）；两环境
+    `migrations list` 均无 pending，`pragma_table_info('reports')` 中
+    `reporter_address` 列数 0。
+  - 版本：staging `85cdb8da-5fe9-4fa1-bc0f-c474781d3a13`（回滚点
+    `a0b29584-a641-43e2-9097-93510bfc82e4`）；生产
+    `2aa73255-6722-4ac7-9792-2affae31a2b8`（回滚点
+    `8e630709-c3ec-42df-96a1-43d9724f9d28`）。
+  - 探针：staging（一次性账号）：login 200、`POST /v1/messages` 202、
+    `POST /v1/report` 200、匿名 report 401、WS 握手 open；最新举报行
+    `LENGTH(reporter_hash)=64`，`reporter_hash IS NULL` 计数 0（共 12 行）。生产只读：
+    health 200、匿名 report 401、匿名 relations 401，`reports` 0 行，未写入数据。
+  - 回滚注意：`wrangler rollback`（staging 加 `--env staging`）后旧代码会重新写
+    `reporter_address` 而该列已删，`/v1/report` 将失败；D1 不回滚，如确需回滚代码须
+    接受该端点不可用或另行重建列（无此计划）。
+- 发布门禁（已解除）：0015 已提交 `f65b133` 并两环境应用，
+  `reporter_hash IS NULL` 两环境为 0，官网与商店包可发布（口径见
+  `docs/product/profile-preset.md`）。历史约束保留：0015 必须单独批次，不得与
+  0013/0014 同批提交，否则 `migrations apply` 会在回填前删列。
