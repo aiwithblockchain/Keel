@@ -44,7 +44,7 @@ ceil256(2 + inner_len) + 16 ≤ 4096   ⇔   padded ≤ 3840   ⇔   inner ≤ 3
 
 **进包（P1-c）：** 共享 UI 用 `import.meta.glob("../../assets/avatars/**/manifest.json", ...)` 与图片 URL 导入；两端客户端各自构建（client/ios、client/android 的 Vite）时解析，产出 `dist/assets/*-<hash>.webp`；`frontendDist` 仍为 `client/*/dist`，不用 `public/` 拷贝，离线可用、无运行时下载。桌面同一入口。**TS 类型**：`packages/ui/tsconfig.json` 与 `client/ios/tsconfig.json` 目前 `types:["node"]`，需补 `vite/client`（新增 `env.d.ts` 三斜线引用即可）；Android 同配置一并检查。
 
-**id 与 manifest（P1-d，v3.1）：** id、名称、文件路径一律从 `manifest.json` 读。当前素材 96 表情 + 48 风景 = 144 个、约 1.7 MB（emoji ≈740 KB、scenery ≈1.0 MB），文件名 `emoji/001–096.webp`、`scenery/s001–s048.webp`（manifest 带 creator/source_url）。**整数映射钉死**：emoji manifest 按 id 升序取 `0–95`，scenery manifest 按 id 升序取 `96–143`，全局 0 基下标；`check-avatar-pool` 断言该映射（不允许跳号、不允许重排），manifest 不要求新增整数字段。门禁断言「前 144 条齐全且文件存在」。超过 144 的条目只能作为「可挑选扩展」：需另立 `AVATAR_SELECTABLE_SIZE` 常量并同步内核校验后才能启用；当前内核只校验 0..143，因此 144+ 的 `a` 忽略、回退派生（不覆盖 effective）。**不做「回退到 emoji 段首个可用项」**：派生 id 固定不变，只在渲染层缺图时显示中性占位；`effectiveAvatarId`/`avatarSource` 不受影响。收到 0–143 但本地缺图的 `a` 同样渲染占位、effective id 仍为该 `a`。
+**id 与 manifest（P1-d，v3.1）：** id、名称、文件路径一律从 `manifest.json` 读。当前素材 96 表情 + 48 风景 = 144 个、约 1.6 MB（emoji ≈486 KB、scenery ≈1.1 MB），文件名 `emoji/001–096.webp`、`scenery/s001–s048.webp`（manifest 带 creator/source_url）。**整数映射钉死**：emoji manifest 按 id 升序取 `0–95`，scenery manifest 按 id 升序取 `96–143`，全局 0 基下标；`check-avatar-pool` 断言该映射（不允许跳号、不允许重排），manifest 不要求新增整数字段。门禁断言「前 144 条齐全且文件存在」。超过 144 的条目只能作为「可挑选扩展」：需另立 `AVATAR_SELECTABLE_SIZE` 常量并同步内核校验后才能启用；当前内核只校验 0..143，因此 144+ 的 `a` 忽略、回退派生（不覆盖 effective）。**不做「回退到 emoji 段首个可用项」**：派生 id 固定不变，只在渲染层缺图时显示中性占位；`effectiveAvatarId`/`avatarSource` 不受影响。收到 0–143 但本地缺图的 `a` 同样渲染占位、effective id 仍为该 `a`。
 
 **默认头像（内核派生，v3 修正）：** 派生与校验统一用固定常量 **`AVATAR_POOL_SIZE = 144`**，作为单一真源在 `keel-contracts` 与 `packages/contracts` 同名同值；**manifest 只服务 UI 渲染与发布门禁**，内核不读 manifest，也不按条目数取模（素材从 103 增至 144 时不能引发全站跳变）。算法：canonical 小写 bech32m 字符串 UTF-8 → SHA-256 → 前 8 字节大端 `u64` → `% AVATAR_POOL_SIZE`。`profile_get`、`peer_profile_get`、`ConversationSummary` 都返回 `effectiveAvatarId`（生效值）与 `avatarSource: "set" | "derived"`；派生输入固定 canonical 小写地址。UI 只渲染，不做 `crypto.subtle`。内核单测固定地址→期望 id 向量；扩池只新增可选项、不参与默认派生。
 
@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS contact_notes (
 
 ## 7. 风险与待办
 
-- **已完成**：48 张 CC0 风景照及来源清单已入库（`packages/ui/assets/avatars/scenery/`，manifest 含 creator/source_url），池 144 个齐全、约 1.7 MB。
+- **已完成**：48 张 CC0 风景照及来源清单已入库（`packages/ui/assets/avatars/scenery/`，manifest 含 creator/source_url），池 144 个齐全、约 1.6 MB。
 - **待外部**：Fluent MIT 声明在 About→Licenses 的最终确认；「关于」页文案落地属实现项。
 - 风险：解析侧是「新增 `parse_inner_with_meta` + 入站调用点切换」，**10 处 `InnerPayload` match 全部不改**；迁移须覆盖 v1–v7 全路径测试；昵称/头像体积由 256 填充块吸收，首条请求按 4 KiB 预算。
 - 评审状态：v3.1 已获 bob 终审 PASS 与 david 复核 PASS，可进入实现排期。

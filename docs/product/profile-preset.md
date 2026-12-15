@@ -12,7 +12,7 @@
 
 2. **头像：预置池，只能挑不能传**
    - 96 个微软 Fluent Emoji 3D（MIT，须在「关于」页保留版权声明）。
-   - 48 张 CC0 真实风景照（Openverse 检索，免署名；来源清单只做仓库内溯源，不随 App 发布）。
+   - 48 张 CC0 真实风景照（经 Openverse 聚合检索，原始来源含 Flickr、StockSnap、Wikimedia Commons 等，均 CC0、免署名；来源清单只做仓库内溯源，不随 App 发布）。
    - 用户不能上传、不能修改；属非 UGC → 零审核、零举报、零申诉。
 
 3. **人工：零**
@@ -31,10 +31,10 @@
 | 类别 | 数量 | 规格 | 体积 | 路径 |
 |---|---|---|---|---|
 | 表情 | 96 | 256×256 WebP q82 | ≈486 KB | `packages/ui/assets/avatars/emoji/` |
-| 风景 | 48 | 384×384 方裁 WebP q78 | ≈951 KB（单张 5–46 KB） | `packages/ui/assets/avatars/scenery/` |
+| 风景 | 48 | 384×384 方裁 WebP（多数 q78，实际 q66–100） | ≈1.1 MB（单张 5–45 KB） | `packages/ui/assets/avatars/scenery/` |
 
 分类分布（表情）：情绪/人脸 30、动物 24、自然 12、食物 12、物品 18。
-两个目录各带 `manifest.json`；`packages/ui/assets/avatars/ATTRIBUTION.md` 记录 Fluent Emoji 的 MIT 声明。
+两个目录各带 `manifest.json`；`packages/ui/assets/avatars/ATTRIBUTION.md` 记录 Fluent Emoji 的 MIT 声明与风景 CC0 来源说明。
 
 **已否决的素材路线**（不再回头评估）：程序化生成的几何/风景、DiceBear Lorelei 人像、Open Peeps 手绘人物。
 
