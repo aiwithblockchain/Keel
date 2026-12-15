@@ -74,6 +74,23 @@ textarea {
   outline: none;
 }
 
+/* Native toggles keep their intrinsic size; the text-input frame above must not stretch them. */
+input:where([type="checkbox"], [type="radio"]) {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  accent-color: var(--signal);
+}
+
+/* The cleared frame can no longer show focus, so draw a ring for keyboard users. */
+input:where([type="checkbox"], [type="radio"]):focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
 input:focus,
 textarea:focus {
   border-color: var(--signal);
@@ -1272,6 +1289,16 @@ html.keel-keyboard-open .content.new-chat {
 .settings-actions {
   display: flex;
   gap: 10px;
+}
+
+.settings-actions .primary {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.settings-actions .ghost {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .block-confirm-points {
