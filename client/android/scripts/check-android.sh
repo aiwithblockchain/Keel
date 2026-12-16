@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Keel Android 构建守卫。
-# 用法: bash scripts/check-android.sh [--static] [--gradle-audit|--force-gradle-audit] [apk路径]
+# 用法: bash scripts/check-android.sh [--static] [--text-only] [--gradle-audit|--force-gradle-audit] [apk路径]
 #   --static  只跑不依赖 APK 的静态检查（CI 用），跳过 ELF 对齐与 zipalign；
 #             同时跳过 Gradle 依赖审计（CI 无 JDK/Android SDK），除非显式开启。
+#   --text-only  只跑纯文本扫描（grep/awk/python3/unzip 读文件），比 --static
+#             再退一步：跳过 TypeScript 类型检查，因此不需 node_modules。
+#             这不是验证运行：最后会打印 NOT VERIFIED: text-only scan, typecheck skipped，
+#             退出码只代表文本层结果；与 release 门禁（KEEL_GATE_ENFORCE=1）、
+#             APK 参数、--gradle-audit/--force-gradle-audit 互斥。
+#             文本层 = 本脚本中全部 grep/awk/python3 文本断言（含扫码 JNI/Kotlin
+#             签名与依赖声明扫描、vendored AAR 的 XML 比对）；非文本层 = tsc 类型
+#             检查、Gradle 依赖树、APK/dex/zipalign 二进制检查。
 #   --gradle-audit  显式开启 Gradle 依赖树审计（releaseRuntimeClasspath），断言
 #                   解析结果无 GMS / Play Services / ML Kit。默认开启。
 #   --force-gradle-audit  无视 KEEL_GRADLE_AUDIT=0 强制审计（发布路径用）。
@@ -20,6 +28,8 @@ GRADLE="$APP/build.gradle.kts"
 MANIFEST="$APP/src/main/AndroidManifest.xml"
 
 STATIC=0
+# 纯文本模式：与 --static 同为无 APK 检查，但连 tsc 也不跑。
+TEXT_ONLY=0
 # 依赖审计默认开启；KEEL_GRADLE_AUDIT=0 是本地唯一关闭方式，--force-gradle-audit
 # / KEEL_GATE_ENFORCE=1 会无视它（发布路径）。
 GRADLE_AUDIT=1
@@ -35,12 +45,31 @@ APK_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --static) STATIC=1 ;;
+    --text-only) TEXT_ONLY=1; STATIC=1 ;;
     --gradle-audit) GRADLE_AUDIT=1; GRADLE_AUDIT_EXPLICIT=1 ;;
     --force-gradle-audit) GRADLE_AUDIT=1; GRADLE_AUDIT_FORCED=1 ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) APK_ARG="$arg" ;;
   esac
 done
+# 纯文本扫描不是验证运行，不能顶替任何发布/构建门禁。KEEL_GATE_ENFORCE=1 是
+# release 路径的标记（build-android.sh 注入），--gradle-audit 与 APK 参数同样
+# 要求外部工具链——三者与 --text-only 同时出现都是调用方错误，直接拒绝。
+if [[ "$TEXT_ONLY" -eq 1 ]]; then
+  if [[ "${KEEL_GATE_ENFORCE:-0}" == "1" ]]; then
+    printf 'FAIL: --text-only cannot serve a release gate (KEEL_GATE_ENFORCE=1)\n' >&2
+    exit 1
+  fi
+  if [[ "$GRADLE_AUDIT_EXPLICIT" -eq 1 || "$GRADLE_AUDIT_FORCED" -eq 1 ]]; then
+    printf 'FAIL: --text-only cannot be combined with --gradle-audit or --force-gradle-audit\n' >&2
+    exit 1
+  fi
+  if [[ -n "$APK_ARG" ]]; then
+    printf 'FAIL: --text-only does not inspect an APK; drop the path argument\n' >&2
+    exit 1
+  fi
+  printf '[gate] text-only scan: typecheck skipped (not a verification run)\n'
+fi
 if [[ "$GRADLE_AUDIT_FORCED" -eq 1 ]]; then
   GRADLE_AUDIT=1
 elif [[ "$STATIC" -eq 1 && "$GRADLE_AUDIT_EXPLICIT" -eq 0 ]]; then
@@ -73,6 +102,11 @@ skip() {
   LAST_CHECK_OK=1
 }
 finish() {
+  # 纯文本模式不是验证运行：这一行是给日志与 CI 阅读者的固定标记，出现即表示
+  # 类型检查没有跑过，退出码只覆盖文本层。
+  if [[ "$TEXT_ONLY" -eq 1 ]]; then
+    printf 'NOT VERIFIED: text-only scan, typecheck skipped\n'
+  fi
   printf 'SUMMARY: %d ok, %d failed, %d skipped\n' \
     "$OK_COUNT" "$FAIL_COUNT" "$SKIP_COUNT"
   if [[ "$FAIL_COUNT" -gt 0 ]]; then
@@ -1180,11 +1214,16 @@ ok "vite build.target = es2021"
 
 # client/android/src 只会经 vite/esbuild 转译，不做类型校验；这里补一次 tsc。
 # 依赖 packages/ui、packages/contracts 的 .ts 后缀导入，故开启 allowImportingTsExtensions。
-REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
-TSC="$REPO_ROOT/node_modules/.bin/tsc"
-[[ -x "$TSC" ]] || fail "missing tsc at $TSC (run npm install at repo root)"
-"$TSC" --noEmit -p "$ROOT/tsconfig.json" || fail "client/android/src failed TypeScript checks"
-ok "client/android/src TypeScript checks"
+# --text-only 跳过这一步：tsc 需要 node_modules，属外部工具链而非文本扫描。
+if [[ "$TEXT_ONLY" -eq 1 ]]; then
+  skip "TypeScript checks not run (--text-only); the final NOT VERIFIED line records it"
+else
+  REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
+  TSC="$REPO_ROOT/node_modules/.bin/tsc"
+  [[ -x "$TSC" ]] || fail "missing tsc at $TSC (run npm install at repo root)"
+  "$TSC" --noEmit -p "$ROOT/tsconfig.json" || fail "client/android/src failed TypeScript checks"
+  ok "client/android/src TypeScript checks"
+fi
 
 # 媒体预览依赖 asset 协议：scope 必须恰好覆盖内核下载目录与壳草稿目录，
 # CSP 必须允许 asset 主机，否则图片/语音在 WebView 里加载失败。
@@ -1439,13 +1478,47 @@ if not re.search(r"^-keep class com\.google\.zxing\.\*\* \{ \*; \}\s*$", proguar
 if not re.search(r"^-keep class com\.huaxia\.keel\.KeelScanner \{ \*; \}\s*$", proguard, re.M):
     fail("proguard-rules.pro must keep KeelScanner (JNI target and callback names)")
 
-for entry in ("start(context: Context): Boolean", "stop()", "setTorch(on: Boolean): Boolean"):
+for entry in ("start(context: Context, token: Long): Boolean", "stop()",
+              "setTorch(on: Boolean): Boolean"):
     if f"@JvmStatic\n    fun {entry}" not in kotlin:
         fail(f"KeelScanner.kt must expose @JvmStatic fun {entry}")
-for entry in ("external fun nativeScanResult(texts: Array<String>)",
-              "external fun nativeScanError(kind: String)"):
+# JNI 回调带会话 token：Rust 两个入口都收 (…, jlong token)。Kotlin 若退回单参，
+# JNI 按短名仍能解析，只会在错位寄存器里读到随机 token——不崩、不报错，只在设备上
+# 表现为随机丢帧。声明与两个调用点必须同时带 token，且不得残留单参调用。
+for entry in ("external fun nativeScanResult(texts: Array<String>, token: Long)",
+              "external fun nativeScanError(kind: String, token: Long)"):
     if entry not in kotlin:
         fail(f"KeelScanner.kt must declare {entry}")
+for call in ("nativeScanResult(texts.toTypedArray(), sessionToken)",
+             'nativeScanError("no_frames", sessionToken)'):
+    if call not in kotlin:
+        fail(f"KeelScanner.kt must pass the session token at {call}")
+def call_sites(source, name):
+    """Lines that call `name(` outside its `external fun` declaration."""
+    return [
+        line.strip()
+        for line in source.splitlines()
+        if name + "(" in line and "external fun" not in line
+    ]
+
+
+for name, expected in (
+    ("nativeScanResult", "nativeScanResult(texts.toTypedArray(), sessionToken)"),
+    ("nativeScanError", 'nativeScanError("no_frames", sessionToken)'),
+):
+    sites = call_sites(kotlin, name)
+    if sites != [expected]:
+        fail(
+            f"KeelScanner.kt must call {name} exactly once and with the session "
+            f"token: {sites or 'no call site'}"
+        )
+if "private var sessionToken = 0L" not in kotlin:
+    fail("KeelScanner.kt must initialise sessionToken to 0 (no session)")
+if "sessionToken = token" not in kotlin:
+    fail("KeelScanner.kt must save the token start received")
+stop_body = re.search(r"fun stop\(\)\s*\{(.*?)\n    \}", kotlin, re.S)
+if not stop_body or "sessionToken = 0L" not in stop_body.group(1):
+    fail("KeelScanner.kt must clear sessionToken inside stop()")
 
 class_match = re.search(r'SCANNER_CLASS\s*:\s*&str\s*=\s*"([^"]+)"', bridge)
 if not class_match:
@@ -1455,6 +1528,28 @@ prefix = "Java_" + class_match.group(1).replace(".", "_")
 for symbol in (prefix + "_nativeScanResult", prefix + "_nativeScanError"):
     if not re.search(r"\bfn\s+" + re.escape(symbol) + r"\s*\(", rust):
         fail(f"scanner.rs must export {symbol} (derived from SCANNER_CLASS)")
+    if not re.search(r"\bfn\s+" + re.escape(symbol) + r"\s*\([^)]*token\s*:", rust):
+        fail(f"scanner.rs {symbol} must take the session token (jlong)")
+def body_window(source, needle, size=1200):
+    start = source.find(needle)
+    return source[start:start + size] if start != -1 else ""
+
+
+if "if token == 0" not in body_window(rust, "fn publish_frame_if_current("):
+    fail("scanner.rs publish_frame_if_current must drop a zero token before the gate")
+if "if epoch == 0" not in body_window(rust, "fn route_error("):
+    fail("scanner.rs route_error must drop a zero token before queue or halt")
+for symbol in (prefix + "_nativeScanResult", prefix + "_nativeScanError"):
+    if "if token == 0" not in body_window(rust, "fn " + symbol + "("):
+        fail(f"scanner.rs {symbol} must drop a zero token before anything else")
+# GATE 是普通 Mutex，不可重入：任何在 GATE 临界区内调用的函数都不能再取 GATE。
+# 事件投递因此只准用 emit_ungated；带门的 emit() 已删除，回归即 FAIL。
+if re.search(r"(?<![.\w])emit\(", rust):
+    fail("scanner.rs must not call a gate-taking emit(); use emit_ungated inside GATE sections")
+if rust.count("emit_ungated(") < 3:
+    fail("scanner.rs must route the gated acts through emit_ungated")
+if "emit_ungated(" not in body_window(rust, "fn run_error_job("):
+    fail("scanner.rs run_error_job must use emit_ungated inside its GATE section")
 if failures:
     sys.exit(1)
 print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0, no GMS) and JNI symbols match")

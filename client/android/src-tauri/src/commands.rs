@@ -140,9 +140,28 @@ pub fn scan_capabilities(state: State<'_, CoreState>) -> Result<(bool, bool), Co
 #[tauri::command]
 pub async fn scan_start(state: State<'_, CoreState>) -> Result<bool, CommandError> {
     let platform = state.platform().clone();
+    let core = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Serialised with stop/torch so a stop cannot race a start's bind.
+        // Serialised with stop/torch so a stop cannot race a start's bind. The
+        // lock is held across one vault load when the status is not cached yet
+        // (disk read plus the biometric JNI availability query), so a concurrent
+        // stop waits for that — the same bound a cold status read already has.
         let _gate = crate::scanner::command_lock();
+        // A scan may not open behind the lock screen. The vault's own state is
+        // the authority, and that query may block (vault mutex, disk, biometric
+        // JNI), so no lock is held across it. The generation sampled around it
+        // detects a lock that lands meanwhile: a lock before the query is seen
+        // by the query; a lock between the query and this re-check moved the
+        // generation; a lock after the re-check sets the flag that `begin`
+        // inspects under the gate, and if `begin` got the gate first the lock
+        // path's end() closes the session right after.
+        let generation = crate::scanner::lock_generation();
+        if !core.vault_unlocked() {
+            return Ok(false);
+        }
+        if crate::scanner::lock_generation() != generation {
+            return Ok(false);
+        }
         platform.scan_start()
     })
     .await
@@ -596,8 +615,8 @@ pub async fn vault_unlock(
 ) -> Result<VaultStatus, CommandError> {
     let status = state.unlock(password).await?;
     if status.state == VaultState::Unlocked {
-        // The lock path refused scans while locked; a successful unlock lifts
-        // that refusal only now.
+        // Fast path only: the scan boundary re-derives this from the vault, so
+        // a missed clear here could not brick scanning.
         crate::scanner::unlock_vault();
     }
     Ok(status)

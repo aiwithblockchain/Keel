@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const SCAN_RESULT_EVENT: &str = "scan-result";
 const SCAN_ERROR_EVENT: &str = "scan-error";
 
-/// Typed like the contract events the rest of the shell emits; `emit` derives
+/// Typed like the contract events the rest of the shell emits; tauri derives
 /// the JSON itself, so no serialization happens here.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[derive(Clone, serde::Serialize)]
 struct ScanResultPayload {
     texts: Vec<String>,
@@ -40,6 +42,47 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// gate that cannot be taken still leaves no way for a new emit to pass.
 static GATE: Mutex<()> = Mutex::new(());
 
+// Debug-only re-entrancy tripwire for `GATE`. A `std::sync::Mutex` is not
+// reentrant, so a second take from inside the critical section would hang the
+// thread (on a device: the main thread, i.e. the app). Debug builds assert
+// instead, turning that regression into an immediate panic; release builds
+// compile the whole marker away.
+#[cfg(debug_assertions)]
+thread_local! {
+    static IN_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(debug_assertions)]
+fn gate_is_held_locally() -> bool {
+    IN_GATE.with(|held| held.get())
+}
+
+/// Marks the thread as being inside the gate for as long as it lives. Dropping
+/// it on unwind keeps the marker correct after a panic.
+#[cfg(debug_assertions)]
+struct GateReentryGuard(());
+
+#[cfg(debug_assertions)]
+impl GateReentryGuard {
+    fn enter() -> Self {
+        debug_assert!(!gate_is_held_locally(), "GATE re-entered from its own critical section");
+        IN_GATE.with(|held| held.set(true));
+        Self(())
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for GateReentryGuard {
+    fn drop(&mut self) {
+        IN_GATE.with(|held| held.set(false));
+    }
+}
+
+#[cfg(debug_assertions)]
+fn assert_gate_not_reentered() {
+    debug_assert!(!gate_is_held_locally(), "GATE re-entered from its own critical section");
+}
+
 /// How long `end` waits for a publish already inside the gate. The only work
 /// there is one `app.emit` — normally sub-millisecond; 200 ms is headroom for
 /// a busy system while keeping the stop path bounded. On timeout at most that
@@ -62,8 +105,15 @@ const STOP_RETRY_ATTEMPTS: u32 = 5;
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// The vault is locked: no scan may run behind the lock screen. The lock path
-/// sets this before it closes the barrier, and `begin` reads it under the gate.
+/// sets this before it closes the barrier; `begin` reads it under the gate as
+/// the guard against a lock racing a start in flight. The authoritative answer
+/// is the vault's own state, queried at the `scan_start` boundary.
 static VAULT_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Bumped by every lock. `scan_start` reads it around its vault query: a lock
+/// that lands during the query is detected by the generation moving, so the
+/// start fails closed without holding any lock across the (blocking) query.
+static LOCK_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// A stop timed out and its in-flight event has not settled. `scan_start`
 /// must not bind a new camera over that session.
@@ -83,6 +133,7 @@ struct ErrorJob {
 
 /// Small and bounded. Only error/settle jobs live here and the newest one
 /// reflects the current session, so a full queue sheds its oldest entry.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const PUBLISH_QUEUE_CAPACITY: usize = 8;
 
 /// Emitted only when the queue could not take an error even after shedding:
@@ -104,10 +155,21 @@ type SharedQueue = Arc<(Mutex<PublishState>, Condvar)>;
 
 static PUBLISH_QUEUE: OnceLock<Option<SharedQueue>> = OnceLock::new();
 
-/// Lines that must survive as acceptance evidence go to logcat through JNI;
-/// stderr alone only reaches logcat when the device enables
-/// `log.redirect-stdio`, which the app does not control.
+// Lines that must survive as acceptance evidence go to logcat through JNI;
+// stderr alone only reaches logcat when the device enables
+// `log.redirect-stdio`, which the app does not control.
+// A frame dropped for a dead session must be silent, so tests assert this
+// counter does not move. Thread-local: a parallel test's log cannot touch it.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LOG_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn logline(level: &str, message: &str) {
+    #[cfg(not(target_os = "android"))]
+    let _ = level;
+    #[cfg(test)]
+    LOG_CALLS.with(|calls| calls.set(calls.get() + 1));
     eprintln!("keel: {message}");
     #[cfg(target_os = "android")]
     crate::platform::android::bridge::logcat(level, message);
@@ -181,6 +243,7 @@ fn run_publish_worker(shared: &SharedQueue, mut handle: impl FnMut(ErrorJob) -> 
 
 /// Queues one error for the worker. False means the queue is unavailable or
 /// could not take it even after shedding the oldest entry.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn enqueue_publish(job: ErrorJob) -> bool {
     let Some(shared) = publish_queue() else {
         return false;
@@ -200,6 +263,7 @@ fn enqueue_publish(job: ErrorJob) -> bool {
 /// Drop-oldest enqueue. The `false` arm is unreachable while the capacity is
 /// at least one — shedding stops at an empty queue and the push then fits — and
 /// is kept as a guard so a future queue change cannot silently lose the notice.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn push_job(queue: &mut VecDeque<ErrorJob>, job: ErrorJob, capacity: usize) -> bool {
     while queue.len() >= capacity {
         if queue.pop_front().is_none() {
@@ -224,6 +288,13 @@ fn route_error(
     send: impl FnOnce(ErrorJob) -> bool,
     halt: impl FnOnce(u64),
 ) {
+    // 0 is not a session: an error stamped with it is dropped before it reaches
+    // the queue or the halt path, so nothing can be published or settled for a
+    // session that already ended. A non-zero token still goes through the
+    // worker's full epoch comparison.
+    if epoch == 0 {
+        return;
+    }
     if !send(ErrorJob { kind, epoch }) {
         halt(epoch);
     }
@@ -235,7 +306,17 @@ fn run_error_job(job: ErrorJob) {
     run_error_job_with(
         job,
         &EPOCH,
-        |kind| emit(SCAN_ERROR_EVENT, ScanErrorPayload { kind }),
+        |kind, job_epoch| {
+            let outcome = with_current_epoch(&GATE, &EPOCH, job_epoch, STOP_GATE_TIMEOUT, || {
+                if !ACTIVE.load(Ordering::Acquire) {
+                    return;
+                }
+                emit_ungated(SCAN_ERROR_EVENT, ScanErrorPayload { kind });
+            });
+            if outcome == GateOutcome::Busy {
+                logline("w", "scan error event dropped: gate busy");
+            }
+        },
         settle_error_barrier,
     );
 }
@@ -243,32 +324,103 @@ fn run_error_job(job: ErrorJob) {
 fn run_error_job_with(
     job: ErrorJob,
     epoch: &AtomicU64,
-    emit_error: impl FnOnce(&'static str),
+    emit_error: impl FnOnce(&'static str, u64),
     settle: impl FnOnce(u64),
 ) {
     if epoch.load(Ordering::SeqCst) != job.epoch {
         return;
     }
-    emit_error(job.kind);
+    emit_error(job.kind, job.epoch);
     if epoch.load(Ordering::SeqCst) != job.epoch {
         return;
     }
     settle(job.epoch);
 }
 
+/// What a gated, epoch-checked action did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateOutcome {
+    Done,
+    EpochMoved,
+    Busy,
+}
+
+/// The one place where an epoch is compared and its action runs in the same
+/// GATE critical section. Every epoch-dependent write — barrier close, event
+/// publish, pending flag, retry — goes through here, so a check can never be
+/// separated from its action by a new `begin`.
+fn with_current_epoch(
+    gate: &Mutex<()>,
+    epoch: &AtomicU64,
+    job_epoch: u64,
+    wait: Duration,
+    act: impl FnOnce(),
+) -> GateOutcome {
+    match await_gate(gate, wait) {
+        Err(_) => GateOutcome::Busy,
+        Ok(_gate) => {
+            if epoch.load(Ordering::SeqCst) != job_epoch {
+                return GateOutcome::EpochMoved;
+            }
+            // Covers the act's whole run; a nested take through `await_gate` or
+            // `lock_gate` trips the debug assertion instead of deadlocking.
+            #[cfg(debug_assertions)]
+            let _reentry_guard = GateReentryGuard::enter();
+            act();
+            GateOutcome::Done
+        }
+    }
+}
+
+/// Publishes one decoded frame only while its session is the current one. The
+/// frame carries the token `begin` handed the Kotlin session, so a frame from
+/// a session that stopped long ago — even one reaching JNI after a new start —
+/// is dropped here. Waiting is zero: a busy gate just means a stop is
+/// settling, and the next frame is ~100 ms away.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn publish_frame_if_current(
+    gate: &Mutex<()>,
+    active: &AtomicBool,
+    epoch: &AtomicU64,
+    token: u64,
+    publish: impl FnOnce(),
+) -> GateOutcome {
+    // 0 is not a session: Kotlin clears the token when it accepts a stop, so a
+    // frame late enough to see 0 belongs to nothing and never matches the
+    // current epoch. Checked before the gate so that frame neither waits nor
+    // queues. A non-zero token still takes the full comparison below — 0 only
+    // rules out "the session has ended", it cannot tell one epoch of a live
+    // session from another. Dropping is silent on purpose: dozens of these
+    // arrive per second during teardown.
+    if token == 0 {
+        return GateOutcome::EpochMoved;
+    }
+    with_current_epoch(gate, epoch, token, Duration::ZERO, || {
+        if active.load(Ordering::Acquire) {
+            publish();
+        }
+    })
+}
+
 /// Closes the barrier for a just-published error, with the same gate-and-epoch
 /// protocol as the retry: take the gate, re-check the epoch inside it, close.
 fn settle_error_barrier(job_epoch: u64) {
-    if retry_settle(&GATE, &ACTIVE, &EPOCH, job_epoch) {
-        SETTLE_PENDING.store(false, Ordering::SeqCst);
-        return;
+    match with_current_epoch(&GATE, &EPOCH, job_epoch, STOP_GATE_TIMEOUT, || {
+        ACTIVE.store(false, Ordering::Release);
+    }) {
+        GateOutcome::Done => SETTLE_PENDING.store(false, Ordering::SeqCst),
+        GateOutcome::EpochMoved => {}
+        GateOutcome::Busy => {
+            // The gate is still busy; the epoch is only comparable outside it,
+            // so a moved epoch wins (the new session keeps its barrier).
+            if EPOCH.load(Ordering::SeqCst) != job_epoch {
+                return;
+            }
+            SETTLE_PENDING.store(true, Ordering::SeqCst);
+            logline("e", "scan error barrier settle timed out; retry scheduled");
+            schedule_retry(job_epoch);
+        }
     }
-    if EPOCH.load(Ordering::SeqCst) != job_epoch {
-        return;
-    }
-    SETTLE_PENDING.store(true, Ordering::SeqCst);
-    logline("e", "scan error barrier settle timed out; retry scheduled");
-    schedule_retry(job_epoch);
 }
 
 /// The scan commands must not interleave: a stop has to wait for an in-flight
@@ -290,39 +442,53 @@ pub(crate) fn command_lock() -> MutexGuard<'static, ()> {
 /// Called before the Kotlin session starts, so its first frame can already
 /// publish. Takes the gate so a start cannot reopen the barrier while a stop's
 /// final publish is still inside it. Bumping the epoch first makes any retry
-/// left over from an earlier stop abandon. `false` means the gate is still
-/// busy: the caller answers busy, the barrier stays closed, and a retry takes
-/// over the settle.
+/// left over from an earlier stop abandon. `None` means the vault locked or
+/// the gate is still busy: the caller answers busy, the barrier stays closed,
+/// and a retry takes over the settle. `Some(epoch)` is the session token Kotlin
+/// must echo back on every callback.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn begin() -> bool {
+pub(crate) fn begin() -> Option<u64> {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     let Ok(_gate) = await_gate(&GATE, STOP_GATE_TIMEOUT) else {
         SETTLE_PENDING.store(true, Ordering::SeqCst);
         schedule_retry(epoch);
-        return false;
+        return None;
     };
     if VAULT_LOCKED.load(Ordering::SeqCst) {
-        // Under the gate: if the lock path set the flag first, this sees it;
+        // Secondary guard, under the gate: the command layer already refused a
+        // locked vault, but a lock that landed while this start was in flight
+        // is caught here. If the lock path set the flag first, this sees it;
         // if this start got the gate first, the lock path's end() closes the
         // session right after. Either interleaving leaves no scan behind a
         // lock screen.
-        return false;
+        return None;
     }
     SETTLE_PENDING.store(false, Ordering::SeqCst);
     ACTIVE.store(true, Ordering::Release);
-    true
+    Some(epoch)
 }
 
 /// Marks the vault locked. Called by the lock path before it ends the scan.
+/// The generation moves first, so a start that queried the vault just before
+/// this lock sees the change and fails closed.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn lock_vault() {
+    LOCK_GEN.fetch_add(1, Ordering::Release);
     VAULT_LOCKED.store(true, Ordering::SeqCst);
 }
 
-/// Clears the vault lock; scan may start again.
+/// Clears the vault lock. Optional fast path for unlock commands; the
+/// authoritative correction happens at the `scan_start` boundary.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn unlock_vault() {
     VAULT_LOCKED.store(false, Ordering::SeqCst);
+}
+
+/// Current lock generation. `scan_start` samples it before its vault query and
+/// compares after: a change means a lock landed while the query ran.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn lock_generation() -> u64 {
+    LOCK_GEN.load(Ordering::Acquire)
 }
 
 /// True when an earlier stop timed out and has not settled yet.
@@ -331,38 +497,79 @@ pub(crate) fn stop_pending() -> bool {
     SETTLE_PENDING.load(Ordering::SeqCst)
 }
 
-/// Closes the barrier without waiting and without the gate, for an error that
-/// could not be queued. Only the session the job belongs to is touched: once a
-/// newer session has begun this is a no-op, so a stale error can never close
-/// the next scan. The pending notice is set under the queue lock — the same
-/// lock the worker checks it under — so the wake-up cannot be lost.
+/// Closes the barrier for an error that could not be queued, using the same
+/// gate-and-epoch protocol as the retry: take the gate, re-check the epoch
+/// inside it, close. A stale halt therefore never touches a newer session.
+/// This is the only path that can wait, and only on the main thread, for at
+/// most [`STOP_GATE_TIMEOUT`], like `end`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn halt_now(job_epoch: u64) {
-    if !halt_for_epoch(&ACTIVE, &EPOCH, job_epoch) {
-        return;
-    }
-    SETTLE_PENDING.store(true, Ordering::SeqCst);
-    if let Some(shared) = publish_queue() {
-        let (lock, cvar) = &**shared;
-        let mut state = match lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        state.pending_notify = Some(job_epoch);
-        cvar.notify_one();
-    }
-    // Without a worker the replay cannot happen; the barrier is still closed
-    // and the spawn failure was logged, so only the notice is lost.
-    schedule_retry(job_epoch);
+    halt_now_with(
+        &GATE,
+        &EPOCH,
+        &ACTIVE,
+        &SETTLE_PENDING,
+        job_epoch,
+        |epoch| {
+            // The dropped error must still reach the UI: the worker replays one
+            // failure. The notice lives under the queue lock, the one the
+            // worker checks it under, so the wake-up cannot be lost. Unrelated
+            // to whether the settle succeeded, so it is not in either branch.
+            if let Some(shared) = publish_queue() {
+                let (lock, cvar) = &**shared;
+                let mut state = match lock.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state.pending_notify = Some(epoch);
+                cvar.notify_one();
+            }
+        },
+        |epoch| {
+            logline("e", "scan halt could not settle the gate; retry scheduled");
+            schedule_retry(epoch);
+        },
+    );
 }
 
-/// Closes the barrier only while `job_epoch` is still the current session.
-fn halt_for_epoch(active: &AtomicBool, epoch: &AtomicU64, job_epoch: u64) -> bool {
-    if epoch.load(Ordering::SeqCst) != job_epoch {
-        return false;
+fn halt_now_with(
+    gate: &Mutex<()>,
+    epoch: &AtomicU64,
+    active: &AtomicBool,
+    pending: &AtomicBool,
+    job_epoch: u64,
+    notify: impl FnOnce(u64),
+    retry: impl FnOnce(u64),
+) {
+    // `halt_now` with its state injected, so both branches can be driven in a
+    // test: a settled halt clears `pending`, a timed-out one marks it and hands
+    // the settle to `retry`. `notify` runs in both — the failure still needs to
+    // reach the UI — and not at all when the epoch moved.
+    let outcome = with_current_epoch(gate, epoch, job_epoch, STOP_GATE_TIMEOUT, || {
+        active.store(false, Ordering::Release);
+    });
+    if outcome == GateOutcome::EpochMoved {
+        // Superseded while waiting for the gate: the new session is untouched.
+        return;
     }
-    active.store(false, Ordering::Release);
-    true
+    if outcome == GateOutcome::Busy && epoch.load(Ordering::SeqCst) != job_epoch {
+        return;
+    }
+    // A settled halt already closed the barrier: the pending flag means "the
+    // last stop timed out and has not settled", so leaving it set would make
+    // the next start run an extra stop plus its full settle wait.
+    // Lock order: `with_current_epoch` has already returned, so GATE is
+    // released before the queue lock is taken below. The worker is the mirror
+    // image — it drops its queue guard before calling the handler that takes
+    // GATE (see `run_publish_worker`) — so the two locks are never held at the
+    // same time and cannot form a cycle.
+    notify(job_epoch);
+    if outcome == GateOutcome::Done {
+        pending.store(false, Ordering::SeqCst);
+    } else {
+        pending.store(true, Ordering::SeqCst);
+        retry(job_epoch);
+    }
 }
 
 /// True when the previous session has settled and a new one may begin. A
@@ -395,7 +602,10 @@ fn wait_for_previous_stop_state(
 
 /// Takes the gate, recovering a poisoned mutex instead of propagating it: the
 /// critical section must not be lost to an unrelated panic in a publish.
+#[cfg(test)]
 fn lock_gate(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
+    #[cfg(debug_assertions)]
+    assert_gate_not_reentered();
     match gate.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -487,36 +697,15 @@ fn retry_loop(
 ) -> bool {
     for _ in 0..attempts {
         std::thread::sleep(delay);
-        if epoch.load(Ordering::SeqCst) != job_epoch {
-            return false;
-        }
-        if retry_settle(gate, active, epoch, job_epoch) {
-            return true;
-        }
-        if epoch.load(Ordering::SeqCst) != job_epoch {
-            return false;
+        match with_current_epoch(gate, epoch, job_epoch, STOP_GATE_TIMEOUT, || {
+            active.store(false, Ordering::Release);
+        }) {
+            GateOutcome::Done => return true,
+            GateOutcome::EpochMoved => return false,
+            GateOutcome::Busy => {}
         }
     }
     false
-}
-
-/// One retry step: takes the gate, re-checks the epoch *inside* it (a new
-/// session may have started while this waited), and only then closes the
-/// barrier. Closing without that check would kill the new session.
-fn retry_settle(
-    gate: &Mutex<()>,
-    active: &AtomicBool,
-    epoch: &AtomicU64,
-    job_epoch: u64,
-) -> bool {
-    let Ok(_gate) = await_gate(gate, STOP_GATE_TIMEOUT) else {
-        return false;
-    };
-    if epoch.load(Ordering::SeqCst) != job_epoch {
-        return false;
-    }
-    active.store(false, Ordering::Release);
-    true
 }
 
 /// Closes the barrier before waiting on the gate: a timeout must never leave
@@ -538,6 +727,8 @@ fn close_barrier(
 /// Takes the gate within a bound, recovering a poisoned mutex instead of
 /// propagating it. `Err(waited)` reports how long the gate stayed busy.
 fn await_gate(gate: &Mutex<()>, timeout: Duration) -> Result<MutexGuard<'_, ()>, Duration> {
+    #[cfg(debug_assertions)]
+    assert_gate_not_reentered();
     let started = Instant::now();
     loop {
         match gate.try_lock() {
@@ -562,17 +753,22 @@ pub(crate) fn is_active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn emit<T: serde::Serialize + Clone>(event: &'static str, payload: T) {
-    publish(&GATE, &ACTIVE, || {
-        if let Some(app) = APP.get() {
-            let _ = app.emit(event, payload);
-        }
-    });
+/// Emits without touching the gate or the barrier.
+///
+/// Callers must already hold `GATE` and have checked `ACTIVE` (and the epoch)
+/// inside it — that is the whole point: `GATE` is a plain `Mutex`, so taking it
+/// again would deadlock. A path outside the critical section must decide first
+/// and then enter the gate; it must not add a second one.
+fn emit_ungated<T: serde::Serialize + Clone>(event: &'static str, payload: T) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit(event, payload);
+    }
 }
 
-/// Checks the barrier and runs `publish` in one critical section with
-/// [`close_barrier`]. A no-op when the barrier is closed.
+/// Checks the barrier and runs `f` in one critical section with
+/// [`close_barrier`]. A no-op when the barrier is closed. Never call this from
+/// inside another `GATE` critical section (see [`emit_ungated`]).
+#[cfg(test)]
 fn publish<F: FnOnce()>(gate: &Mutex<()>, active: &AtomicBool, f: F) {
     let _gate = lock_gate(gate);
     if !active.load(Ordering::Acquire) {
@@ -589,7 +785,16 @@ pub extern "system" fn Java_com_huaxia_keel_KeelScanner_nativeScanResult(
     mut env: jni::JNIEnv<'_>,
     _this: jni::objects::JObject<'_>,
     texts: jni::objects::JObjectArray<'_>,
+    token: jni::sys::jlong,
 ) {
+    // 0 = this callback belongs to no live session (Kotlin clears the token
+    // when it accepts a stop), so it is dropped here before the array is even
+    // walked. This only rules out "the session has ended"; a non-zero token
+    // still goes through the full epoch comparison in
+    // `publish_frame_if_current`, which is where the tested policy lives.
+    if token == 0 {
+        return;
+    }
     let length = match env.get_array_length(&texts) {
         Ok(length) if length >= 0 => length as usize,
         _ => {
@@ -614,7 +819,13 @@ pub extern "system" fn Java_com_huaxia_keel_KeelScanner_nativeScanResult(
         };
         decoded.push(String::from(text));
     }
-    emit(SCAN_RESULT_EVENT, ScanResultPayload { texts: decoded });
+    // Analysis thread. The frame carries the token `begin` handed the session,
+    // so a frame whose session already stopped — even one that reaches JNI
+    // after a new start — is dropped without waiting; the next frame is about
+    // 100 ms away, so dropping costs nothing.
+    publish_frame_if_current(&GATE, &ACTIVE, &EPOCH, token as u64, move || {
+        emit_ungated(SCAN_RESULT_EVENT, ScanResultPayload { texts: decoded });
+    });
 }
 
 // Called by KeelScanner on the main thread when the session fails after a
@@ -625,7 +836,15 @@ pub extern "system" fn Java_com_huaxia_keel_KeelScanner_nativeScanError(
     mut env: jni::JNIEnv<'_>,
     _this: jni::objects::JObject<'_>,
     kind: jni::objects::JString<'_>,
+    token: jni::sys::jlong,
 ) {
+    // 0 = no live session: dropped before the kind is read, so nothing can be
+    // queued or halted for a session that already ended. As with the frame
+    // entry this is only the ended-session rule; `route_error` repeats it and
+    // the worker still does the full epoch comparison for a non-zero token.
+    if token == 0 {
+        return;
+    }
     let kind = match env.get_string(&kind) {
         Ok(kind) => String::from(kind),
         Err(_) => {
@@ -640,11 +859,10 @@ pub extern "system" fn Java_com_huaxia_keel_KeelScanner_nativeScanError(
     let kind = if kind == "no_frames" { "no_frames" } else { "start_failed" };
     // This callback runs on the main thread. Publishing here would take the
     // gate and, with a full event pipe, rebuild the deadlock the stop path
-    // just removed. The job carries this session's epoch so a worker that runs
-    // it after a new start drops it entirely; the env is not touched after the
-    // kind string is read.
-    let epoch = EPOCH.load(Ordering::SeqCst);
-    route_error(kind, epoch, enqueue_publish, halt_now);
+    // just removed. The job carries the token of the session that reported it,
+    // so a queued error from an older session is dropped entirely; the env is
+    // not touched after the kind string is read.
+    route_error(kind, token as u64, enqueue_publish, halt_now);
 }
 
 #[cfg(test)]
@@ -655,10 +873,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        begin, claim_retry_slot, close_barrier, command_lock, end, halt_for_epoch, is_active,
-        publish, push_job, retry_loop, route_error, run_error_job_with, run_publish_worker,
-        schedule_retry, wait_for_previous_stop_state, ErrorJob, PublishState, SharedQueue,
-        QUEUE_FULL_KIND,
+        begin, claim_retry_slot, close_barrier, command_lock, end, halt_now_with, is_active, publish,
+        publish_frame_if_current, push_job, retry_loop, route_error, run_error_job_with,
+        run_publish_worker, schedule_retry, wait_for_previous_stop_state,
+        with_current_epoch, ErrorJob, GateOutcome, PublishState, SharedQueue, QUEUE_FULL_KIND,
     };
 
     #[test]
@@ -666,19 +884,47 @@ mod tests {
         // The barrier is process-global; serialize with the scan commands so a
         // parallel test cannot observe it mid-toggle.
         let _gate = command_lock();
-        assert!(begin());
+        assert!(begin().is_some());
         assert!(is_active());
         assert!(end().is_ok());
         assert!(!is_active());
     }
 
     #[test]
-    fn an_emit_after_end_is_dropped() {
+    fn a_publish_after_end_is_dropped() {
         let gate = Mutex::new(());
         let active = AtomicBool::new(false);
         let mut published = 0;
         publish(&gate, &active, || published += 1);
         assert_eq!(published, 0);
+    }
+
+    #[test]
+    fn an_ungated_emit_does_not_take_the_gate() {
+        let _command = command_lock();
+        // Hold GATE on the test thread; an emit that took it again would block
+        // here forever (Rust mutexes are not reentrant), so a timeout is the
+        // red signal. The guard drops on panic, so the worker can finish and a
+        // regression fails this test instead of wedging the suite.
+        let guard = match super::GATE.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            super::emit_ungated(
+                super::SCAN_RESULT_EVENT,
+                super::ScanResultPayload { texts: Vec::new() },
+            );
+            let _ = done_tx.send(());
+        });
+        let finished = done_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+        drop(guard);
+        assert!(
+            finished,
+            "emit_ungated must not take GATE; a reentrant take blocks the emit",
+        );
+        worker.join().unwrap();
     }
 
     #[test]
@@ -739,8 +985,9 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
 
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let _gate = gate.lock().unwrap();
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _gate = gate_ref.lock().unwrap();
                 held_tx.send(()).unwrap();
                 let _ = release_rx.recv();
             });
@@ -781,8 +1028,9 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
 
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let _gate = gate.lock().unwrap();
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _gate = gate_ref.lock().unwrap();
                 held_tx.send(()).unwrap();
                 let _ = release_rx.recv();
             });
@@ -858,8 +1106,9 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
 
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let _gate = gate.lock().unwrap();
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _gate = gate_ref.lock().unwrap();
                 held_tx.send(()).unwrap();
                 let _ = release_rx.recv();
             });
@@ -906,10 +1155,395 @@ mod tests {
                 epoch: 3,
             },
             &epoch,
-            |kind| order.borrow_mut().push(format!("emit:{kind}")),
+            |kind, _job_epoch| order.borrow_mut().push(format!("emit:{kind}")),
             |job_epoch| order.borrow_mut().push(format!("settle:{job_epoch}")),
         );
         assert_eq!(*order.borrow(), vec!["emit:no_frames", "settle:3"]);
+    }
+
+    #[test]
+    fn a_stale_error_never_reaches_publish() {
+        let epoch = AtomicU64::new(3);
+        let active = AtomicBool::new(true);
+        let gate = Mutex::new(());
+        let mut published = 0;
+        let mut settled = 0;
+        run_error_job_with(
+            ErrorJob {
+                kind: "no_frames",
+                epoch: 3,
+            },
+            &epoch,
+            |_kind, job_epoch| {
+                // A new session begins after the outer check but before the
+                // event reaches the gate: B1's window.
+                epoch.fetch_add(1, Ordering::SeqCst);
+                let outcome = with_current_epoch(&gate, &epoch, job_epoch, Duration::ZERO, || {
+                    published += 1;
+                });
+                assert_eq!(outcome, GateOutcome::EpochMoved);
+            },
+            |_| settled += 1,
+        );
+        assert_eq!(published, 0, "a superseded error must not reach the UI");
+        assert_eq!(settled, 0, "nor close the new session's barrier");
+        assert!(active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn with_current_epoch_skips_act_when_the_epoch_moved() {
+        let gate = Mutex::new(());
+        let epoch = AtomicU64::new(2);
+        let mut acted = 0;
+
+        let outcome = with_current_epoch(&gate, &epoch, 1, Duration::ZERO, || acted += 1);
+
+        assert_eq!(outcome, GateOutcome::EpochMoved);
+        assert_eq!(acted, 0, "a stale job must not run its action");
+    }
+
+    #[test]
+    fn a_frame_from_an_old_session_is_dropped() {
+        let gate = Mutex::new(());
+        let active = AtomicBool::new(true);
+        let epoch = AtomicU64::new(5);
+        let mut published = 0;
+
+        // A frame from session 4 reaches JNI after session 5 began.
+        let outcome = publish_frame_if_current(&gate, &active, &epoch, 4, || published += 1);
+        assert_eq!(outcome, GateOutcome::EpochMoved);
+        assert_eq!(published, 0);
+
+        let outcome = publish_frame_if_current(&gate, &active, &epoch, 5, || published += 1);
+        assert_eq!(outcome, GateOutcome::Done);
+        assert_eq!(published, 1);
+    }
+
+    #[test]
+    fn a_frame_publish_never_waits_for_a_busy_gate() {
+        let gate = Mutex::new(());
+        let active = AtomicBool::new(true);
+        let epoch = AtomicU64::new(5);
+        let mut published = 0;
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _guard = gate_ref.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            let outcome = publish_frame_if_current(&gate, &active, &epoch, 5, || published += 1);
+            assert_eq!(outcome, GateOutcome::Busy, "a busy gate drops the frame");
+            assert_eq!(published, 0);
+
+            release_tx.send(()).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_frame_from_no_session_is_dropped_before_the_gate() {
+        let gate = Mutex::new(());
+        let active = AtomicBool::new(true);
+        let epoch = AtomicU64::new(5);
+        let mut published = 0;
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _guard = gate_ref.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            let logs_before = super::LOG_CALLS.with(|calls| calls.get());
+            let outcome = publish_frame_if_current(&gate, &active, &epoch, 0, || published += 1);
+
+            // A held gate would answer Busy if the zero check came after the
+            // gate; it answers EpochMoved instead only when the drop precedes it.
+            assert_eq!(outcome, GateOutcome::EpochMoved, "a dead-session frame never waits");
+            assert_eq!(published, 0);
+            assert_eq!(
+                super::LOG_CALLS.with(|calls| calls.get()),
+                logs_before,
+                "dropping frame after frame must not log",
+            );
+            release_tx.send(()).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_zero_token_error_never_reaches_the_queue_or_halt() {
+        let mut queued = 0;
+        let mut halted = 0;
+
+        route_error(
+            "start_failed",
+            0,
+            |_| {
+                queued += 1;
+                true
+            },
+            |_| halted += 1,
+        );
+
+        assert_eq!((queued, halted), (0, 0), "token 0 is dropped before send or halt");
+    }
+
+    #[test]
+    fn a_real_error_job_does_not_reenter_the_gate() {
+        // The production path, no injected emit: its act runs inside the GATE
+        // critical section, so a gate-taking emit would trip the debug
+        // reentrancy assertion (or deadlock in release).
+        let _command = command_lock();
+        super::EPOCH.store(41, Ordering::SeqCst);
+        super::ACTIVE.store(true, Ordering::Release);
+        super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let worker = std::thread::spawn(move || {
+            super::run_error_job(ErrorJob {
+                kind: "no_frames",
+                epoch: 41,
+            });
+            let _ = done_tx.send(());
+        });
+        let finished = done_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+        let joined = worker.join();
+        super::ACTIVE.store(false, Ordering::Release);
+        super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+        assert!(
+            finished && joined.is_ok(),
+            "run_error_job's act already holds GATE and must not take it again",
+        );
+    }
+
+    #[test]
+    fn a_real_frame_publish_does_not_reenter_the_gate() {
+        // The production combination: publish_frame_if_current's act calls the
+        // ungated emitter while the gate is already held.
+        let _command = command_lock();
+        super::EPOCH.store(42, Ordering::SeqCst);
+        super::ACTIVE.store(true, Ordering::Release);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let worker = std::thread::spawn(move || {
+            super::publish_frame_if_current(&super::GATE, &super::ACTIVE, &super::EPOCH, 42, || {
+                super::emit_ungated(
+                    super::SCAN_RESULT_EVENT,
+                    super::ScanResultPayload { texts: Vec::new() },
+                );
+            });
+            let _ = done_tx.send(());
+        });
+        let finished = done_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+        let joined = worker.join();
+        super::ACTIVE.store(false, Ordering::Release);
+        assert!(
+            finished && joined.is_ok(),
+            "a frame publish must emit without taking GATE again",
+        );
+    }
+
+    #[test]
+    fn a_settled_halt_clears_pending_but_still_notifies() {
+        let gate = Mutex::new(());
+        let epoch = AtomicU64::new(7);
+        let active = AtomicBool::new(true);
+        let pending = AtomicBool::new(true);
+        let mut notified = None;
+        let mut retried = None;
+
+        halt_now_with(
+            &gate,
+            &epoch,
+            &active,
+            &pending,
+            7,
+            |job_epoch| notified = Some(job_epoch),
+            |job_epoch| retried = Some(job_epoch),
+        );
+
+        assert!(!active.load(Ordering::Acquire), "the barrier is closed");
+        assert!(
+            !pending.load(Ordering::SeqCst),
+            "a settled halt must not leave the stop pending: the next start would pay for it",
+        );
+        assert_eq!(notified, Some(7), "the UI must still learn the session failed");
+        assert_eq!(retried, None);
+    }
+
+    #[test]
+    fn a_halt_that_cannot_settle_marks_pending_and_retries() {
+        let gate = Mutex::new(());
+        let epoch = AtomicU64::new(7);
+        let active = AtomicBool::new(true);
+        let pending = AtomicBool::new(false);
+        let mut notified = None;
+        let mut retried = None;
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            let gate_ref = &gate;
+            scope.spawn(move || {
+                let _guard = gate_ref.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            halt_now_with(
+                &gate,
+                &epoch,
+                &active,
+                &pending,
+                7,
+                |job_epoch| notified = Some(job_epoch),
+                |job_epoch| retried = Some(job_epoch),
+            );
+            release_tx.send(()).unwrap();
+
+            assert!(
+                active.load(Ordering::Acquire),
+                "a halt that never took the gate cannot close the barrier",
+            );
+            assert!(pending.load(Ordering::SeqCst), "the settle is still owed");
+            assert_eq!(notified, Some(7));
+            assert_eq!(retried, Some(7), "the retry owns the settle now");
+        });
+    }
+
+    #[test]
+    fn a_settled_halt_leaves_no_pending_stop() {
+        // Process-global barrier and flag, like the toggle test. The notify is
+        // injected so this cannot start the global publish worker (its replay
+        // would settle asynchronously and race the next test).
+        let _command = command_lock();
+        let epoch = super::EPOCH.load(Ordering::SeqCst);
+        super::ACTIVE.store(true, Ordering::Release);
+        super::SETTLE_PENDING.store(true, Ordering::SeqCst);
+        let mut notified = None;
+        let mut retried = None;
+
+        halt_now_with(
+            &super::GATE,
+            &super::EPOCH,
+            &super::ACTIVE,
+            &super::SETTLE_PENDING,
+            epoch,
+            |job_epoch| notified = Some(job_epoch),
+            |job_epoch| retried = Some(job_epoch),
+        );
+
+        assert!(!super::is_active(), "the barrier is closed");
+        assert!(
+            !super::stop_pending(),
+            "a settled halt must not leave a pending stop: the next scan_start would \
+             run an extra bridge::scan_stop and wait out START_SETTLE_TIMEOUT",
+        );
+        assert_eq!(notified, Some(epoch), "the UI still needs the failure replay");
+        assert_eq!(retried, None);
+    }
+
+    #[test]
+    fn a_busy_halt_marks_the_stop_pending() {
+        let _command = command_lock();
+        let epoch = super::EPOCH.load(Ordering::SeqCst);
+        super::ACTIVE.store(true, Ordering::Release);
+        super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+        let mut notified = None;
+        let mut retried = None;
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _guard = super::GATE.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            halt_now_with(
+                &super::GATE,
+                &super::EPOCH,
+                &super::ACTIVE,
+                &super::SETTLE_PENDING,
+                epoch,
+                |job_epoch| notified = Some(job_epoch),
+                |job_epoch| retried = Some(job_epoch),
+            );
+            release_tx.send(()).unwrap();
+        });
+
+        assert!(super::stop_pending(), "the settle is still owed");
+        assert!(
+            super::is_active(),
+            "a halt that never took the gate cannot close the barrier",
+        );
+        assert_eq!(notified, Some(epoch), "the UI still needs the failure replay");
+        assert_eq!(retried, Some(epoch), "the retry owns the settle now");
+
+        super::ACTIVE.store(false, Ordering::Release);
+        super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_busy_halt_schedules_a_retry_that_settles() {
+        let _command = command_lock();
+        let epoch = super::EPOCH.load(Ordering::SeqCst);
+        super::ACTIVE.store(true, Ordering::Release);
+        super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+        super::RETRYING.store(false, Ordering::SeqCst);
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _guard = super::GATE.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            // Real retry thread and its global flags; the notify is injected as
+            // a no-op because the production one lazily starts the global
+            // publish worker, whose replay settles asynchronously and would
+            // race the next test. That wiring is covered by the injected
+            // notify assertions instead.
+            halt_now_with(
+                &super::GATE,
+                &super::EPOCH,
+                &super::ACTIVE,
+                &super::SETTLE_PENDING,
+                epoch,
+                |_| {},
+                schedule_retry,
+            );
+            release_tx.send(()).unwrap();
+        });
+
+        assert!(
+            super::RETRYING.load(Ordering::SeqCst),
+            "the retry worker owns the settle now",
+        );
+
+        // Let the retry finish so its flags cannot leak into another test.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while super::RETRYING.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!super::RETRYING.load(Ordering::SeqCst), "the retry settled");
+        assert!(!super::stop_pending(), "and cleared the pending flag");
+        super::ACTIVE.store(false, Ordering::Release);
     }
 
     #[test]
@@ -923,7 +1557,7 @@ mod tests {
                 epoch: 3,
             },
             &epoch,
-            |_| emitted += 1,
+            |_, _| emitted += 1,
             |_| settled += 1,
         );
         assert_eq!(emitted, 0, "the old session's error must not reach the UI");
@@ -980,17 +1614,18 @@ mod tests {
 
     #[test]
     fn a_stale_halt_leaves_the_new_session_open() {
-        let active = AtomicBool::new(true);
-        let epoch = AtomicU64::new(5);
+        // Uses the process-global barrier and gate, like the toggle test.
+        let _gate = command_lock();
+        super::ACTIVE.store(true, Ordering::Release);
+        let stale = super::EPOCH.load(Ordering::SeqCst).wrapping_sub(1);
 
-        assert!(!halt_for_epoch(&active, &epoch, 4));
+        super::halt_now(stale);
+
         assert!(
-            active.load(Ordering::Acquire),
+            super::ACTIVE.load(Ordering::Acquire),
             "a halt from an older session must not close the new one",
         );
-
-        assert!(halt_for_epoch(&active, &epoch, 5));
-        assert!(!active.load(Ordering::Acquire));
+        super::ACTIVE.store(false, Ordering::Release);
     }
 
     #[test]
@@ -1023,17 +1658,36 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_vault_refuses_a_new_session() {
-        // Uses the process-global barrier/gate, like the toggle test.
+    fn a_first_start_after_unlock_succeeds() {
+        // Uses the process-global flag and gate, like the toggle test.
         let _gate = command_lock();
 
         super::lock_vault();
-        assert!(!begin(), "a start behind a locked vault must refuse");
-        assert!(!is_active(), "a refused start must leave the barrier closed");
+        assert!(
+            begin().is_none(),
+            "a start behind a locked vault must refuse"
+        );
+        assert!(!is_active());
 
         super::unlock_vault();
-        assert!(begin());
+        assert!(
+            begin().is_some(),
+            "the first start after unlock must succeed"
+        );
         assert!(is_active());
         assert!(end().is_ok());
+    }
+
+    #[test]
+    fn a_lock_bumps_the_generation() {
+        let _gate = command_lock();
+        let before = super::lock_generation();
+        super::lock_vault();
+        assert_ne!(
+            super::lock_generation(),
+            before,
+            "a lock must move the generation the start boundary compares",
+        );
+        super::unlock_vault();
     }
 }

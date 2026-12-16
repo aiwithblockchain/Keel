@@ -431,15 +431,17 @@ pub fn scan_capabilities() -> Result<String, PlatformError> {
 const SCANNER_CLASS: &str = "com.huaxia.keel.KeelScanner";
 
 /// Blocks while Kotlin binds the camera (it marshals to the main thread), so
-/// callers run this on a worker thread only.
-pub fn scan_start() -> Result<bool, PlatformError> {
+/// callers run this on a worker thread only. `token` is the session's epoch;
+/// Kotlin echoes it on every `nativeScan*` callback so a frame from an older
+/// session can be told apart from the current one.
+pub fn scan_start(token: i64) -> Result<bool, PlatformError> {
     with_env(|env, context| {
         let class = class_by_name(env, &context, SCANNER_CLASS)?;
         env.call_static_method(
             &class,
             "start",
-            "(Landroid/content/Context;)Z",
-            &[JValue::Object(&context)],
+            "(Landroid/content/Context;J)Z",
+            &[JValue::Object(&context), JValue::Long(token)],
         )
         .and_then(|value| value.z())
         .map_err(|_| jni_failure())

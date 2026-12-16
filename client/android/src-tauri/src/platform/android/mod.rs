@@ -152,12 +152,13 @@ impl AndroidPlatform {
                 return Ok(false);
             }
         }
-        if !crate::scanner::begin() {
-            // Busy: the previous publish still holds the gate. The barrier is
-            // closed and a retry owns the settle; no camera was touched.
+        let Some(token) = crate::scanner::begin() else {
+            // Busy: the previous publish still holds the gate, or the vault
+            // locked mid-flight. The barrier is closed and a retry owns the
+            // settle; no camera was touched.
             return Ok(false);
-        }
-        match bridge::scan_start() {
+        };
+        match bridge::scan_start(token as i64) {
             Ok(true) => {
                 if crate::scanner::is_active() {
                     Ok(true)

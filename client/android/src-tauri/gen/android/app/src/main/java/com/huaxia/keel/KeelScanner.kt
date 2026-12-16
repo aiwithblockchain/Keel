@@ -91,6 +91,14 @@ object KeelScanner {
     private var running = false
 
     /**
+     * The epoch Rust handed this session at start. Every `nativeScan*` callback
+     * echoes it, so Rust can drop a frame from a session that has already
+     * stopped even when it reaches JNI after the next start.
+     */
+    @Volatile
+    private var sessionToken = 0L
+
+    /**
      * Set before any teardown begins. An analysis frame that lost the race
      * with a stop drops instead of publishing, so a stop cannot be followed
      * by a result from the same session.
@@ -126,8 +134,10 @@ object KeelScanner {
     private val noFramesTimeout = Runnable {
         if (shouldReportNoFrames(running, halted, frameSeen)) {
             Log.w(TAG, "scanner: no analysis frame within ${NO_FRAMES_TIMEOUT_MS}ms")
+            // Report with the session's own token first: the teardown below
+            // must not be what decides whether this error is accepted.
+            nativeScanError("no_frames", sessionToken)
             teardown()
-            nativeScanError("no_frames")
         }
     }
 
@@ -169,7 +179,7 @@ object KeelScanner {
     }
 
     @JvmStatic
-    fun start(context: Context): Boolean {
+    fun start(context: Context, token: Long): Boolean {
         val activity = KeelPlatform.activity()
         if (activity == null) {
             Log.w(TAG, "scanner: start without an activity")
@@ -183,12 +193,17 @@ object KeelScanner {
             return false
         }
         synchronized(lock) {
-            if (running) {
-                return true
-            }
             // Same critical section as `running`: a stop that lands between
             // this block and the bind sets `halted` again and the bind aborts
             // (checked before binding and again after it returns).
+            //
+            // The token is refreshed even for a repeat start: Rust treats every
+            // start as a new epoch, and the frames of the session that is still
+            // running must be stamped with the newest one.
+            sessionToken = token
+            if (running) {
+                return true
+            }
             running = true
             halted = false
         }
@@ -251,7 +266,14 @@ object KeelScanner {
         // reads false — a start that lost the race with an earlier stop can
         // have bound after it, and no other path would release that camera.
         halted = true
-        synchronized(lock) { running = false }
+        synchronized(lock) {
+            running = false
+            // The session is accepted as gone here. Whatever the analysis
+            // thread is still holding now carries 0, which Rust drops before
+            // it can wait on the gate, queue or halt. Only `start` sets the
+            // token again.
+            sessionToken = 0L
+        }
         // `running` reads false here in that leak case, not only when the
         // session was live — so nothing below may test it.
         mainHandler.removeCallbacks(noFramesTimeout)
@@ -482,7 +504,7 @@ object KeelScanner {
             return
         }
         lastPublished = key
-        nativeScanResult(texts.toTypedArray())
+        nativeScanResult(texts.toTypedArray(), sessionToken)
     }
 
     /** Main thread only. */
@@ -513,7 +535,7 @@ object KeelScanner {
         return null
     }
 
-    external fun nativeScanResult(texts: Array<String>)
+    external fun nativeScanResult(texts: Array<String>, token: Long)
 
-    external fun nativeScanError(kind: String)
+    external fun nativeScanError(kind: String, token: Long)
 }
