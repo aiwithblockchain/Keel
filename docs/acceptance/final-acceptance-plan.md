@@ -45,16 +45,17 @@
 | P-01 | 产物新鲜度 | 安装包 mtime 晚于该平台最后一次代码改动；`strings`/解包抽查至少一项本次改动特征 | 平台 PM |
 | P-02 | Android 版本号 | `aapt dump badging` 的 `versionName`/`versionCode` 与 Tauri 派生一致（minor×1000，如 0.2.x → 2xxx） | Android PM |
 | P-03 | iOS 构建号 | `CFBundleVersion` = `yyMMddHHmm`（UTC），与 `ios-build-number.sh` 一致 | iOS PM |
-| P-04 | 包来源与环境 | 外发/商店包必须是 `release` 且连生产地址；`debug` 只连预发，禁止外发 | 平台 PM |
+| P-04 | 包来源与环境 | 外发/商店包必须是 `release` 且连生产地址；`debug` 只连预发，禁止外发。**设备证据一律取自 release 包**：debug 构建在 `end()` 超时时会先 panic，`scan.stop result=gate_timeout` 只在 release 出现 | 平台 PM |
 | P-05 | 零 GMS 审计（两层） | `bash scripts/check-android.sh` 通过，且 Gradle 依赖审计（`releaseRuntimeClasspath`）解析结果无 `gms`/`play-services`/`mlkit`；审计默认开启，release 路径强制 | Android PM |
 | P-06 | iOS 用途说明 | `ios-plist-usage-check.sh` 对归档产物通过（相机、麦克风两条非空）；归档仅 release | iOS PM |
 | P-07 | 契约一致性 | `npm run check:contracts -w @keel/contracts` 输出 `version 7, 60 commands`，事件 13、错误码 23、WS 关闭码 10 | 主 PM |
-| P-08 | 构建期测试 | 两端 typecheck、单测、宿主 `cargo test`、目标侧 check 全绿（见 6.1） | 主 PM（经命令会话） |
+| P-08 | 构建期测试 | 两端 typecheck、单测、宿主 `cargo test`、目标侧 check 全绿（见 6.1）；由各平台 PM 自行执行 | 平台 PM |
 | P-09 | 设备矩阵与归属 | 每台设备写明 serial/UDID、系统版本、执行者；同一设备同一时刻只有一个执行者（`flock`） | 平台 PM |
 | P-10 | 账号与数据口径 | 开发期数据可直接清空重来；破坏性操作仍需用户本人确认 | 主 PM |
 | P-11 | 口令卫生 | 口令只经 UI 或 env 注入；禁 `adb input`、禁 logcat、禁写证据文件与脚本；外泄立即停手 | 全体 |
 | P-12 | 地址与域名 | 地址从设备/数据库程序化读取并附 bech32m 校验，禁手抄；域名与派生主机名从 Cloudflare zone 程序化读取，禁手打 | 全体 |
-| P-13 | 资源上限 | 编译/测试命令最多 4 核（`cargo -j 4`、`--test-threads=4`、`gradle --max-workers=4`、`xcodebuild -jobs 4`），串行执行不并发 | 主 PM |
+| P-13 | 资源上限 | 编译/测试命令最多 4 核（`cargo -j 4`、`--test-threads=4`、`gradle --max-workers=4`、`xcodebuild -jobs 4`），串行执行不并发 | 平台 PM |
+| P-14 | 最终验证包构建 | Android APK/AAB 与 iOS 归档包的最终验证版构建，须经主 PM 批准后由 `alice · 命令` 执行，平台 PM 不得自建；报告需附构建提交 hash、产物路径、大小与 `sha256`。**构建前必须 clean**（Gradle `:app:clean` / `xcodebuild clean`），避免 `jniLibs` 或旧产物残留混入多 ABI；产物需用 `unzip -l` 核 ABI 清单。**每次出安装包前修订号 +1**（0.3.0 → 0.3.1 → …），major/minor 只由用户指定 | 主 PM → alice |
 
 ---
 

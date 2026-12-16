@@ -72,7 +72,7 @@ pub(super) fn start(app: &AppHandle) -> bool {
     let deadline = Instant::now() + TOTAL_BUDGET;
     // A repeat call while a session runs is a success, not a restart.
     if super::active().is_running() {
-        log_start("busy", super::active().generation());
+        log_start("already_running", super::active().generation());
         return true;
     }
     // The overlay owns the permission prompt; by the time this runs the user
