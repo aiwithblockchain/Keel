@@ -75,7 +75,22 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 block2 = "0.6"
 objc2-core-foundation = "0.3.2"
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVMediaFormat", "AVCaptureDevice"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "AVMediaFormat",
+    "AVCaptureDevice",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureInput",
+    "AVCaptureOutput",
+    "AVCaptureMetadataOutput",
+    "AVMetadataObject",
+    "AVMetadataFormat",
+    "AVCaptureVideoPreviewLayer",
+] }
+# The metadata delegate needs a queue; already in the lock via objc2/block2.
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "block2"] }
 # AVFoundation splits the AVFAudio framework into its own crate; the classes
 # that 0.3.2 exposes under objc2-av-foundation for audio are empty stubs.
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVAudioRecorder", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionDeprecated", "AVAudioSettings"] }
