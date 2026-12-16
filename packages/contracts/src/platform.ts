@@ -38,6 +38,13 @@ export interface ScanErrorPayload {
    * shell can time this, since frames never cross into JS. It is also the
    * backstop for a missed `start_failed`: a session that never produces frames
    * still reaches the same failure card.
+   *
+   * The event set is not uniform across shells. iOS reports only `no_frames`:
+   * its start failures are refused before the session exists (`scanStart`
+   * answers `false`), so it never emits `start_failed`. Android may still fall
+   * back to `start_failed` for an unknown failure. The UI must fail closed on
+   * every kind — including a future one it does not know — and must not assume
+   * any given kind is ever emitted by a particular shell.
    */
   kind: "start_failed" | "no_frames";
 }
@@ -106,9 +113,11 @@ export interface PlatformAdapter {
 
   /**
    * Starts the camera and its preview. Never rejects: a start that was entered
-   * resolves `true` once the session is up, and one that fails reports exactly
-   * one `scanError` with `kind: "start_failed"` instead. The failure has a
-   * single channel, so the UI listens for the event and needs no second path.
+   * resolves `true` once the session is up; a shell that can fail after the
+   * session is up reports exactly one `scanError` with `kind: "start_failed"`
+   * instead. iOS has no post-install start failure today; its refusals are the
+   * pre-start `false`. The failure has a single channel, so the UI listens for
+   * the event and needs no second path.
    *
    * `false` is reserved for a start refused before it began: unsupported
    * device, no camera, permission not granted, or any other precondition. An
@@ -126,9 +135,9 @@ export interface PlatformAdapter {
 
   /**
    * Stops the camera, resets the torch and removes the preview surface. Before
-   * it resolves the shell has unbound its callbacks, so no `scanResult` or
-   * `scanError` follows; the UI never resets the torch separately, so this must
-   * always do it. Idempotent.
+   * it resolves the shell has silenced the session synchronously, so no further
+   * `scanResult` or `scanError` follows; the UI never resets the torch
+   * separately, so this must always do it. Idempotent.
    */
   scanStop?(): Promise<void>;
 

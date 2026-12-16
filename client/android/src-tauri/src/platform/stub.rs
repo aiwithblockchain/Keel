@@ -67,6 +67,19 @@ impl AndroidPlatform {
         (false, false)
     }
 
+    /// No camera on the host build; a start is always refused.
+    pub fn scan_start(&self) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
+    pub fn scan_stop(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    pub fn scan_torch(&self, _on: bool) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn open_external(&self, _url: &str) -> Result<bool, PlatformError> {
         Ok(false)
     }

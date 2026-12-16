@@ -4,5 +4,9 @@
 <dict>
 	<key>KeelMessagingBaseURL</key>
 	<string>https://keel-api.dessage.org</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Keel uses the camera to take photos you attach to messages and to scan Keel address QR codes.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Keel uses the microphone only while you record a voice message.</string>
 </dict>
 </plist>

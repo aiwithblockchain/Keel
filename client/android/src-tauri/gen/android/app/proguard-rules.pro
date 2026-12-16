@@ -30,6 +30,13 @@
 -keep class com.huaxia.keel.KeelCache { public static *; }
 -keep class com.huaxia.keel.KeelCacheWorker { *; }
 -keep class com.huaxia.keel.KeelMedia { *; }
+-keep class com.huaxia.keel.KeelScanner { *; }
+
+# ZXing core ships no consumer ProGuard rules. The decoder and the
+# multi-code reader reach their tables through the library's own entry
+# points, so keep the package rather than letting R8 prune it.
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
 
 # The rustls-platform-verifier JVM component is only called from Rust through
 # JNI, so R8 sees it as dead code. Upstream asks for this same keep rule.

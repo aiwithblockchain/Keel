@@ -26,7 +26,7 @@ use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
     VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
-    VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
@@ -131,6 +131,50 @@ pub async fn permission_request(
 #[tauri::command]
 pub fn scan_capabilities(state: State<'_, CoreState>) -> Result<(bool, bool), CommandError> {
     Ok(state.platform().scan_capabilities())
+}
+
+/// Starts the camera preview and decode session. `false` means the session
+/// never began (no activity, camera permission not granted, no camera); a
+/// failure after a successful start arrives as a `scan-error` event. A repeat
+/// call while a session runs answers `true`.
+#[tauri::command]
+pub async fn scan_start(state: State<'_, CoreState>) -> Result<bool, CommandError> {
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Serialised with stop/torch so a stop cannot race a start's bind.
+        let _gate = crate::scanner::command_lock();
+        platform.scan_start()
+    })
+    .await
+    .map_err(|_| crate::error::internal())?
+    .map_err(|_| crate::error::internal())
+}
+
+/// Stops the session and removes the preview surface. Resolves only after the
+/// shell has unbound its callbacks, so no scan event follows.
+#[tauri::command]
+pub async fn scan_stop(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _gate = crate::scanner::command_lock();
+        platform.scan_stop()
+    })
+    .await
+    .map_err(|_| crate::error::internal())?
+    .map_err(|_| crate::error::internal())
+}
+
+/// Switches the torch; `false` means there is no torch or the switch failed.
+#[tauri::command]
+pub async fn scan_torch(state: State<'_, CoreState>, on: bool) -> Result<bool, CommandError> {
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _gate = crate::scanner::command_lock();
+        platform.scan_torch(on)
+    })
+    .await
+    .map_err(|_| crate::error::internal())?
+    .map_err(|_| crate::error::internal())
 }
 
 #[tauri::command]
@@ -550,7 +594,13 @@ pub async fn vault_unlock(
     state: State<'_, CoreState>,
     password: String,
 ) -> Result<VaultStatus, CommandError> {
-    state.unlock(password).await
+    let status = state.unlock(password).await?;
+    if status.state == VaultState::Unlocked {
+        // The lock path refused scans while locked; a successful unlock lifts
+        // that refusal only now.
+        crate::scanner::unlock_vault();
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -621,7 +671,11 @@ pub async fn vault_disable_biometric(
 pub async fn vault_unlock_biometric(
     state: State<'_, CoreState>,
 ) -> Result<VaultStatus, CommandError> {
-    state.unlock_biometric().await
+    let status = state.unlock_biometric().await?;
+    if status.state == VaultState::Unlocked {
+        crate::scanner::unlock_vault();
+    }
+    Ok(status)
 }
 
 #[tauri::command]

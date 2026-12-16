@@ -61,9 +61,12 @@ export async function scanStart(): Promise<boolean> {
 export async function scanStop(): Promise<void> {
   try {
     await invoke("scan_stop");
-  } catch {
-    // The shell stops emitting once it processed the stop; a failed call has
-    // no recovery from here, and unmount paths must not reject.
+  } catch (error) {
+    // Still resolves: the unmount path must not reject, and a failed stop has
+    // no recovery from here — the shell retries its own settle and owns the
+    // camera teardown. The warning (error code included) is the only trail
+    // left for triage.
+    console.warn("scanStop: shell stop failed", error);
   }
 }
 

@@ -64,11 +64,19 @@ case "$PROFILE" in
 esac
 
 # release 是唯一可分发形态；再叠 --debug 会产出「debug 包 + 生产地址」的怪组合。
+# 分发路径必须跑权威 Gradle 依赖审计，--static 只做静态快检，不能当成整包验过。
 if [[ "$PROFILE" == "release" ]]; then
   for arg in "$@"; do
-    [[ "$arg" == "--debug" ]] || continue
-    printf 'FAIL: --profile release conflicts with --debug (release is distribution-only; use --profile debug for local debugging)\n' >&2
-    exit 1
+    case "$arg" in
+      --debug)
+        printf 'FAIL: --profile release conflicts with --debug (release is distribution-only; use --profile debug for local debugging)\n' >&2
+        exit 1
+        ;;
+      --static)
+        printf 'FAIL: release/distribution builds must run the authoritative gradle audit; --static is not allowed\n' >&2
+        exit 1
+        ;;
+    esac
   done
 fi
 
@@ -116,6 +124,11 @@ if [[ "$PROFILE" == "release" && "$KEEL_MESSAGING_BASE_URL" != "$PROD_BASE_URL" 
     "$PROD_BASE_URL" "$KEEL_MESSAGING_BASE_URL" "$ORIGIN" >&2
   printf 'Local debugging uses the debug profiles; distribution is release + production only.\n' >&2
   exit 1
+fi
+
+# 发布路径：门禁的 Gradle 依赖审计强制开启，KEEL_GRADLE_AUDIT=0 在此路径无效。
+if [[ "$PROFILE" == "release" ]]; then
+  export KEEL_GATE_ENFORCE=1
 fi
 
 export KEEL_MESSAGING_BASE_URL

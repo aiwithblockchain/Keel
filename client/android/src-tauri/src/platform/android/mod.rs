@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use keel_platform::{
@@ -14,6 +15,11 @@ pub(crate) mod tls;
 
 /// Stable AndroidKeyStore alias stored as the session's `BioWrap.blob_ref`.
 pub const BIO_BLOB_REF: &str = bridge::BIO_BLOB_REF;
+
+/// How long `scan_start` waits for a previously timed-out stop to settle before
+/// answering busy. The command worker can afford this; a main-thread wait could
+/// not.
+const START_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Splits the Kotlin `"status|canRequest"` encoding returned by the
 /// notification permission bridge.
@@ -121,6 +127,77 @@ impl AndroidPlatform {
         bridge::scan_capabilities()
             .map(|raw| crate::platform::parse_capabilities(&raw))
             .unwrap_or((false, false))
+    }
+
+    /// Starts the camera scanner session. `Ok(true)` means the preview is up;
+    /// `Ok(false)` is a refusal before the session began. The event barrier
+    /// opens first so the first decoded frame can publish, and is re-checked
+    /// once the camera has bound: a lock stops the camera and closes the
+    /// barrier without waiting for this call, and that outcome must not be
+    /// reported as a running session.
+    ///
+    /// The re-check depends on the lock path's stop being idempotent — that
+    /// stop is what releases a session whose bind raced the lock. Do not drop
+    /// the re-check on the assumption that a later `scan_stop` will arrive.
+    pub fn scan_start(&self) -> Result<bool, PlatformError> {
+        // A stop that timed out leaves one event still settling and a camera
+        // stop retried in the background. A new session must not bind over
+        // that one: halt it again and wait (bounded) for the settle; when it
+        // does not come, answer busy without opening the barrier or touching
+        // the camera. This runs on the command worker, so the wait cannot
+        // revive the pipe deadlock that a main-thread wait would.
+        if crate::scanner::stop_pending() {
+            let _ = bridge::scan_stop();
+            if !crate::scanner::wait_for_previous_stop(START_SETTLE_TIMEOUT) {
+                return Ok(false);
+            }
+        }
+        if !crate::scanner::begin() {
+            // Busy: the previous publish still holds the gate. The barrier is
+            // closed and a retry owns the settle; no camera was touched.
+            return Ok(false);
+        }
+        match bridge::scan_start() {
+            Ok(true) => {
+                if crate::scanner::is_active() {
+                    Ok(true)
+                } else {
+                    // Deterministic: the barrier is already closed, so stop the
+                    // camera this call started and answer `false`.
+                    let _ = bridge::scan_stop();
+                    Ok(false)
+                }
+            }
+            Ok(false) => {
+                let _ = crate::scanner::end();
+                Ok(false)
+            }
+            Err(error) => {
+                let _ = crate::scanner::end();
+                Err(error)
+            }
+        }
+    }
+
+    /// Stops the session. The barrier closes before the Kotlin teardown runs,
+    /// so a frame or timeout that lost the race is dropped here.
+    ///
+    /// A barrier timeout does not skip the camera stop: the barrier is closed
+    /// either way, and leaving the camera running is worse than the one event
+    /// that may still be in flight. The command reports `INTERNAL` so the
+    /// caller knows the settle was not clean and retries.
+    pub fn scan_stop(&self) -> Result<(), PlatformError> {
+        let barrier = crate::scanner::end();
+        let stopped = bridge::scan_stop();
+        match (barrier, stopped) {
+            (Ok(()), Ok(())) => Ok(()),
+            (_, Err(error)) => Err(error),
+            (Err(_), Ok(())) => Err(PlatformError::new(PlatformErrorCode::Internal)),
+        }
+    }
+
+    pub fn scan_torch(&self, on: bool) -> Result<bool, PlatformError> {
+        bridge::scan_torch(on)
     }
 
     pub fn open_app_settings(&self, notifications: bool) -> Result<bool, PlatformError> {

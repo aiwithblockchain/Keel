@@ -431,10 +431,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// The shell links no logger crate; stderr reaches Xcode's console. Callers
-/// must never pass passwords, mnemonics or other secrets.
+/// The shell links no logger crate; [`crate::log::log_line`] reaches the
+/// device log on iOS and stderr on host builds. Callers must never pass
+/// passwords, mnemonics or other secrets.
 pub(crate) fn log_warn(message: &str) {
-    eprintln!("keel: {message}");
+    crate::log::log_line(&format!("keel: {message}"));
 }
 
 /// Serializes the shell commands that can create, replace or delete the iOS
@@ -508,12 +509,14 @@ pub struct TauriEventSink {
 
 impl EventSink for TauriEventSink {
     fn emit_app_locked(&self, payload: AppLockedPayload) {
+        crate::log::log_line("vault-locked");
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
     }
 
     fn emit_soft_locked(&self, payload: SoftLockedPayload) {
+        crate::log::log_line("vault-soft-locked");
         if let Some(app) = self.app.get() {
             let _ = app.emit(SOFT_LOCKED_EVENT, payload);
         }
@@ -2155,6 +2158,10 @@ impl CoreInner {
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
+        // Locking ends every shell-side media use, including a running camera:
+        // the scanner is stopped here rather than trusted to the UI, which may
+        // be mid-frame when the lock lands.
+        crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
         // Announce first, then run the destructive segment. The kernel hook
         // released its lease before this is called, so the shell cleanup is
         // its own write segment after `emit_app_locked` (design §5.5); it
@@ -2255,6 +2262,9 @@ impl CoreInner {
     }
 
     fn emit_soft_locked(&self) {
+        // A soft lock hides the UI behind the lock screen; a camera left
+        // running would keep the preview behind it.
+        crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
         self.events.emit_soft_locked(SoftLockedPayload {});
     }
 
@@ -3229,11 +3239,24 @@ impl LifecycleSink for LifecycleBridge {
             return;
         };
         match event {
-            LifecycleEvent::Backgrounded { monotonic_ms }
-            | LifecycleEvent::ScreenLocked { monotonic_ms } => {
+            LifecycleEvent::Backgrounded { monotonic_ms } => {
                 // iOS suspends sockets while backgrounded; stop the supervisor
                 // now so the resume path owns reconnection.
                 inner.stop_messaging_ws();
+                // Backgrounding is a stop we asked for, not a camera failure, so
+                // the camera stops silently: `start_failed` means the session
+                // could not come up, not that the app went away. The UI marks
+                // its own suspended state and restarts the preview once on the
+                // next foreground.
+                crate::scanner::stop_silently(crate::scanner::StopSource::Background);
+                inner.on_backgrounded(monotonic_ms);
+            }
+            LifecycleEvent::ScreenLocked { monotonic_ms } => {
+                // The lock path takes the overlay down with the lock screen, so
+                // it stops the camera silently: a failure card here would be
+                // shown to nobody and could survive the unlock.
+                inner.stop_messaging_ws();
+                crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
                 inner.on_backgrounded(monotonic_ms);
             }
             LifecycleEvent::Foregrounded { monotonic_ms } => {

@@ -7,10 +7,23 @@
 //! Starting therefore carries a `canceled` flag and the start turns it into a
 //! silent cancel instead of an error.
 
+use keel_contracts::error::CommandError;
+
 pub(super) enum Slot<S> {
     Empty,
     Starting { canceled: bool },
     Recording(S),
+}
+
+/// Reserves the slot for a start, or reports the refusal as the shared
+/// `CONFLICT` code: a second start while one is in flight or recording lost to
+/// the first. Both shells answer the same code for this.
+pub(super) fn reserve_or_conflict<S>(slot: &mut Slot<S>) -> Result<(), CommandError> {
+    if slot.reserve() {
+        Ok(())
+    } else {
+        Err(crate::error::conflict())
+    }
 }
 
 pub(super) enum FinishStart<S> {
@@ -163,6 +176,22 @@ mod tests {
         let _ = slot.finish_start(7);
         // A start while recording is still busy.
         assert!(!slot.reserve());
+    }
+
+    #[test]
+    fn a_second_start_while_busy_is_a_conflict() {
+        let mut slot = starting();
+        let refused = match reserve_or_conflict(&mut slot) {
+            Err(refused) => refused,
+            Ok(()) => panic!("the second start must be refused"),
+        };
+        assert!(matches!(
+            refused.code,
+            keel_contracts::error::ErrorCode::Conflict
+        ));
+        // The refusal leaves the slot owned by the start in flight.
+        slot.fail_start();
+        assert!(reserve_or_conflict(&mut slot).is_ok());
     }
 
     #[test]

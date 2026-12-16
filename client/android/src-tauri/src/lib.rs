@@ -5,6 +5,7 @@ mod core;
 mod error;
 mod media;
 mod platform;
+mod scanner;
 
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub fn run() {
             let gate = core::CoreState::new_storage_gate(&platform);
             let state = core::CoreState::new(platform.clone(), gate);
             state.attach_app(app.handle().clone());
+            scanner::attach(app.handle().clone());
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
             // whitelisted residue before the first paint, under the same gate.
@@ -74,6 +76,9 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::scan_capabilities,
+        commands::scan_start,
+        commands::scan_stop,
+        commands::scan_torch,
         commands::open_app_settings,
         commands::media_pick_image,
         commands::media_pick_images,
@@ -155,6 +160,9 @@ pub fn run() {
         commands::permission_get,
         commands::permission_request,
         commands::scan_capabilities,
+        commands::scan_start,
+        commands::scan_stop,
+        commands::scan_torch,
         commands::open_app_settings,
         commands::media_pick_image,
         commands::media_pick_images,

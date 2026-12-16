@@ -6,7 +6,7 @@ import type {
   PlatformAdapter,
   SafeAreaInsets,
 } from "@keel/contracts";
-import { createBackRouter } from "@keel/ui";
+import { createBackRouter } from "@keel/ui/backRouter";
 
 import { permissionStatus } from "./permissionStatus.ts";
 import {
@@ -138,8 +138,9 @@ export function createAndroidPlatform(): PlatformAdapter {
   return {
     kind: "android",
     // Build-time switch: a production build always carries false at runtime;
-    // the value cannot become true after the bundle is built.
-    demoMode: __KEEL_DEMO__ === true,
+    // the value cannot become true after the bundle is built. The typeof guard
+    // keeps `node --test` working, where Vite define has not replaced the name.
+    demoMode: typeof __KEEL_DEMO__ !== "undefined" && __KEEL_DEMO__ === true,
     async getNotificationPermission() {
       return readNotificationPermission();
     },

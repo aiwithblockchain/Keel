@@ -503,6 +503,22 @@ impl EventSink for TauriEventSink {
         // Every hard lock (manual, timeout, duress, background) funnels through
         // here; unfinished drafts and received display copies must not outlive
         // the unlocked state.
+        //
+        // The barrier closes before the camera stops: `end` is an atomic write
+        // plus a bounded wait for the one publish that may be in flight, so a
+        // successful return means no `scan-result` / `scan-error` can follow,
+        // while the stop itself may block on the main thread for up to its
+        // timeout. A timeout here only logs: the camera still has to stop. The
+        // stop is idempotent (a no-op when nothing scans). This path does not
+        // take the scan command lock — it may itself run on the main thread
+        // that a blocked start is waiting for.
+        // The vault counts as locked before the scan ends, so a start racing
+        // this path sees the flag under the gate and refuses; the barrier is
+        // closed unconditionally (lock priority), without an epoch check.
+        crate::scanner::lock_vault();
+        let _ = crate::scanner::end();
+        #[cfg(target_os = "android")]
+        let _ = crate::platform::android::bridge::scan_stop();
         cleanup_on_lock(&self.gate);
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);

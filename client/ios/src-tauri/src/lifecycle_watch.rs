@@ -51,7 +51,7 @@ mod imp {
 
     fn install_on_main(app: tauri::AppHandle) {
         let Some(_mtm) = MainThreadMarker::new() else {
-            eprintln!("keel-ios: foreground watch skipped outside the main thread");
+            crate::log::log_line("keel-ios: foreground watch skipped outside the main thread");
             return;
         };
         let center = NSNotificationCenter::defaultCenter();
@@ -78,7 +78,7 @@ mod imp {
                 return;
             };
             // Source marker: the Tauri path logs `willEnterForeground`.
-            eprintln!("keel-ios: lifecycle foregrounded source=didBecomeActive");
+            crate::log::log_line("lifecycle-foregrounded source=didBecomeActive");
             // Without the sleep-aware clock the event is dropped rather than
             // failed closed: a cover flap must not hard-lock the vault.
             //

@@ -2260,6 +2260,7 @@ dependencies = [
  "keel-session",
  "ndk-context",
  "rustls-platform-verifier",
+ "serde",
  "sha2 0.11.3",
  "tauri",
  "tauri-build",

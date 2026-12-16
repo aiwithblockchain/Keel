@@ -24,7 +24,6 @@ use keel_contracts::error::CommandError;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaType, AVMediaTypeVideo};
 use objc2_avf_audio::{
     AVAudioQuality, AVAudioRecorder, AVAudioSession, AVAudioSessionCategory,
     AVAudioSessionCategoryRecord, AVAudioSessionRecordPermission, AVEncoderAudioQualityKey,
@@ -296,27 +295,14 @@ thread_local! {
     > = const { RefCell::new(None) };
 }
 
+/// Camera access for capture. The authorization read and prompt live in
+/// `permissions` so media capture and scanning can never disagree about what
+/// the OS said; this only maps a refusal to the media command's error.
 fn camera_authorized() -> Result<(), CommandError> {
-    // SAFETY: the media type is a framework constant.
-    let media_type: &AVMediaType = unsafe { AVMediaTypeVideo }.ok_or_else(error::internal)?;
-    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
-    if status == AVAuthorizationStatus::Authorized {
-        return Ok(());
-    }
-    if status != AVAuthorizationStatus::NotDetermined {
-        return Err(error::forbidden());
-    }
-    let (tx, rx) = mpsc::channel();
-    let block: RcBlock<dyn Fn(Bool)> = RcBlock::new(move |granted: Bool| {
-        let _ = tx.send(granted.as_bool());
-    });
-    // SAFETY: the block only forwards the grant flag.
-    unsafe {
-        AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &block);
-    }
-    match rx.recv_timeout(PERMISSION_TIMEOUT) {
-        Ok(true) => Ok(()),
-        _ => Err(error::forbidden()),
+    if crate::permissions::camera_granted() {
+        Ok(())
+    } else {
+        Err(error::forbidden())
     }
 }
 
@@ -527,9 +513,7 @@ fn audio_settings() -> Result<Retained<NSDictionary<NSString, AnyObject>>, Comma
 pub(super) fn record_start(data_dir: &Path, gate: &StorageGate) -> Result<(), CommandError> {
     // Reserve the slot before the permission prompt: a concurrent start must
     // see it occupied, not two recorders racing for one session.
-    if !recorder().reserve() {
-        return Err(error::invalid_input());
-    }
+    super::recorder::reserve_or_conflict(&mut recorder())?;
     match build_recorder(data_dir, gate) {
         Ok(state) => {
             let mut slot = recorder();

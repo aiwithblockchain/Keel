@@ -33,7 +33,7 @@
   }
   button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
   button:disabled{cursor:not-allowed;opacity:.45}
-  input,textarea{font:inherit;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:100%;outline:none}
+  input,textarea{font-family:inherit;font-size:16px;line-height:1.3;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:100%;outline:none}
   input:focus,textarea:focus{border-color:var(--signal)}
   textarea{resize:vertical;min-height:96px}
   h1,h2,h3,p{margin:0}
@@ -88,7 +88,7 @@
     display:flex;align-items:center;justify-content:center;
   }
   .page{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-  .content{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 24px}
+  .content{flex:1;min-height:0;overflow-y:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom, 0px))}
   .appbar{
     flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:12px 14px;
     border-bottom:1px solid var(--line);background:var(--navy);
@@ -96,7 +96,8 @@
   .appbar h1{font-size:18px;font-weight:650;letter-spacing:.01em}
   .appbar .sub{color:var(--muted);font-size:11px}
   .appbar .grow{flex:1}
-  .icon-btn{width:32px;height:32px;border:1px solid var(--line);border-radius:10px;display:inline-flex;align-items:center;justify-content:center;color:var(--ice);flex:0 0 auto}
+  .icon-btn{position:relative;width:32px;height:32px;border:1px solid var(--line);border-radius:10px;display:inline-flex;align-items:center;justify-content:center;color:var(--ice);flex:0 0 auto}
+  .icon-btn::after{content:"";position:absolute;inset:-6px}
   .icon-btn:hover{border-color:var(--line-strong);background:var(--card)}
   .muted{color:var(--muted)}
   .tiny{font-size:11px;color:var(--muted)}
@@ -108,10 +109,11 @@
   .ob-brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
   .ob-brand strong{font-size:15px;font-weight:650}
   .ob-bar{margin-bottom:20px}
-  .progress{height:3px;background:var(--line);border-radius:999px;overflow:hidden}
+  .progress{height:4px;background:var(--line);border-radius:999px;overflow:hidden}
   .progress i{display:block;height:100%;background:var(--signal)}
-  .ob-step{font-size:11px;color:var(--muted)}
+  .ob-step{font-size:12px;color:var(--muted)}
   .ob-content{display:flex;flex-direction:column}
+  .ob-center{flex:1 1 auto;display:flex;flex-direction:column;justify-content:center;min-height:0;padding:8px 0 12px}
   .ob-spacer{flex:1 1 auto;min-height:12px}
   .ob-title{font-size:24px;line-height:1.2;font-weight:650;margin-bottom:8px;letter-spacing:-.01em}
   .ob-lede{color:var(--muted);margin-bottom:20px;font-size:13px}
@@ -137,10 +139,10 @@
     padding:13px 16px;border-radius:12px;background:var(--signal);color:var(--navy);font-weight:700;font-size:14px;
   }
   .primary:hover{filter:brightness(1.05)}
-  .primary.disabled{background:var(--card-2);color:var(--muted);pointer-events:none}
+  .primary.disabled{background:var(--card-2);color:var(--muted)}
   .secondary{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:12px 16px;border-radius:12px;border:1px solid var(--line-strong);color:var(--ice);font-size:13px}
   .secondary:hover{background:var(--card)}
-  .ghost{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:8px}
+  .ghost{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:12px 16px;min-height:44px}
   .ghost:hover{color:var(--ice)}
   .danger{border-color:var(--line-strong);color:var(--ice)}
   .danger:hover{background:var(--card-2)}
@@ -309,12 +311,13 @@
   .notice.nudge .nudge-actions{display:flex;gap:8px}
   .notice.nudge .nudge-actions .btn-sm{width:auto;padding:6px 14px}
   .field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
-  .field label{font-size:11px;color:var(--muted)}
+  .field label{font-size:12px;color:var(--muted)}
   .word-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
-  .word{border:1px solid var(--line);border-radius:9px;padding:8px 6px;font-size:11px;text-align:center;background:var(--card)}
-  .word b{color:var(--muted-2);font-weight:600;margin-right:3px}
-  .confirm-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 14px}
-  .confirm-row .word{font-size:12px}
+  .word{border:1px solid var(--line);border-radius:9px;padding:10px 8px;font-size:13px;line-height:1.4;text-align:center;background:var(--card)}
+  .word b{color:var(--muted);font-weight:600;margin-right:4px;font-size:12px}
+  .confirm-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0 14px}
+  @media (max-width:365px){.confirm-row{grid-template-columns:1fr 1fr}}
+  .confirm-row .word{font-size:14px;min-height:44px;display:flex;align-items:center;justify-content:center}
   .confirm-row .word.selected{border-color:var(--signal);background:var(--signal-dim)}
   .checkbox{display:flex;align-items:flex-start;gap:9px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);width:100%;font-size:12px;color:var(--ice)}
   .checkbox .box,.consent .box{width:18px;height:18px;border:1px solid var(--line-strong);border-radius:5px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--navy);font-size:12px;font-weight:700}
@@ -327,6 +330,10 @@
   .data-note{font-size:12px;color:var(--muted);line-height:1.55;margin:0 2px 10px}
   .gate-hint{font-size:12px;color:var(--signal);margin:10px 2px 0;line-height:1.5}
   .consent.nudge{border-color:var(--signal)}
+  .ob-error{font-size:12px;color:var(--signal);line-height:1.5;margin:8px 2px 0}
+  .ob-actions{display:flex;flex-direction:column;gap:8px;flex:0 0 auto;padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));background:var(--navy);border-top:1px solid var(--line)}
+  :focus-visible{outline:2px solid var(--signal);outline-offset:2px;border-radius:4px}
+  .primary:active,.secondary:active,.choice:active,.plan-card:active,.ghost:active,.tab:active,.cbox:active{filter:brightness(.92)}
   .link{color:var(--signal);text-decoration:underline;text-underline-offset:2px}
   .lock-screen{flex:1;display:flex;flex-direction:column;padding:44px 24px 34px}
   .lock-brand{display:flex;align-items:center;gap:10px}
@@ -357,7 +364,7 @@
   .qr i{background:transparent;border-radius:2px}
   .qr i.on{background:var(--navy)}
   .identity-card{border:1px solid var(--signal);border-radius:16px;background:var(--card);padding:16px;margin-bottom:16px;text-align:center}
-  .identity-addr{font-size:13px;line-height:1.55;word-break:break-all;color:var(--ice);background:var(--navy);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .identity-addr{font-size:14px;line-height:1.55;word-break:break-all;color:var(--ice);background:var(--navy);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
   .toast{position:absolute;left:50%;bottom:74px;transform:translateX(-50%) translateY(8px);max-width:320px;padding:9px 13px;border-radius:10px;background:var(--card-2);border:1px solid var(--line-strong);color:var(--ice);font-size:12px;opacity:0;pointer-events:none;transition:.18s;z-index:40;text-align:center}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   .divider{height:1px;background:var(--line);margin:12px 0}
@@ -485,7 +492,7 @@
       <div class="screen" id="screen"></div>
       <nav class="tabs" id="tabs"></nav>
       <div class="sheet-wrap" id="sheet"></div>
-      <div class="dialog-wrap" id="dialog"></div>
+      <div class="dialog-wrap" id="dialog" role="dialog" aria-modal="true"></div>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </div>
   </main>
@@ -499,7 +506,7 @@
   // Demo data. Fake addresses, fake words, fake messages. No keys, no network.
   // ---------------------------------------------------------------------------
   const ADDR = {
-    alice: "kl1qdemo0alice9x7k2m4p8s6v3n5t",
+    alice: "kl1qdemo0alice9x7k2m4p8s6v3n5t4u7w2x9y5z8a3b6c0d2e5f7h0j2k4m6n8p",
     bob: "kl1qdemo0bob7c4r2y9w5h1j6k3m8",
     carol: "kl1qdemo0carol2f5t8n1x4p7z3v6k9",
     unknown: "kl1qdemo0unknown4m7q2w9e5r8t1y6",
@@ -547,7 +554,11 @@
       createMode: null,
       mnemonicSeen: false,
       confirm: {},
+      confirmWrong: {},
       importWords: "",
+      docKey: null,
+      docReturn: null,
+      obScroll: 0,
       password: "",
       password2: "",
       bioEnabled: false,
@@ -876,13 +887,13 @@
   function nowTime(){
     return new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
   }
-  function toast(msg){
+  function toast(msg, ms){
     const el = $("#toast");
     if(!el) return;
     el.textContent = msg;
     el.classList.add("show");
     if(toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function(){ el.classList.remove("show"); }, 2200);
+    toastTimer = setTimeout(function(){ el.classList.remove("show"); }, ms || 2200);
   }
   function go(view){
     S.view = view;
@@ -947,7 +958,7 @@
     if(el) el.scrollTop = el.scrollHeight;
   }
   function isSettingsView(){
-    return ["settings","about","account","delete","security","password","permissions","blocked","membership","notifications","storage"].indexOf(S.view) >= 0;
+    return ["settings","about","account","delete","security","password","permissions","blocked","membership","notifications","storage","doc"].indexOf(S.view) >= 0;
   }
   function tabForView(){
     if(S.view === "new") return "new";
@@ -955,6 +966,7 @@
     return "chats";
   }
   function showTabs(){
+    if(S.view === "doc") return !S.lock && S.docReturn !== "onboarding";
     return !S.lock && S.view !== "onboarding" && S.view !== "delete-progress" && S.view !== "chat";
   }
 
@@ -976,6 +988,15 @@
     bindLongPress();
     restoreFields();
     updateReadout();
+    if(S.view === "onboarding"){
+      const err = document.querySelector('.ob-error');
+      const c = document.querySelector('.content');
+      if(err && c){
+        const r = err.getBoundingClientRect();
+        const cr = c.getBoundingClientRect();
+        if(r.bottom > cr.bottom - 8) err.scrollIntoView({ block: "nearest" });
+      }
+    }
     if(S.view === "chat" && !S.lock) requestAnimationFrame(scrollMessages);
   }
 
@@ -1106,6 +1127,7 @@
       case "membership": return membershipHTML();
       case "notifications": return notificationsHTML();
       case "storage": return storageHTML();
+      case "doc": return docPageHTML();
       default: return chatsHTML();
     }
   }
@@ -1114,18 +1136,20 @@
     const step = S.obStep;
     const pct = Math.round((step / 4) * 100);
     let body = "";
+    let actions = "";
 
     if(step === 1){
       body =
-        '<h1 class="ob-title">Create or import</h1>' +
-        '<p class="ob-lede">Your identity is created on this device.</p>' +
-        '<div class="choice-row">' +
-          '<button class="choice ' + (S.createMode === "create" ? "selected" : "") + '" data-action="choice" data-choice="create"><span><strong>Create new identity</strong><span>You’ll write down 12 words, then set a password.</span></span></button>' +
-          '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address with your 12–24 words.</span></span></button>' +
+        '<div class="ob-center">' +
+          '<h1 class="ob-title">Create or import</h1>' +
+          '<p class="ob-lede">Create a new identity or restore one on this device.</p>' +
+          '<div class="choice-row">' +
+            '<button class="choice ' + (S.createMode === "create" ? "selected" : "") + '" data-action="choice" data-choice="create"><span><strong>Create new identity</strong><span>You’ll write down 12 words, then set a password.</span></span></button>' +
+            '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address with your recovery words.</span></span></button>' +
+          '</div>' +
         '</div>' +
         (S.termsNudge && !S.terms ? '<p class="gate-hint">Accept the terms below to continue.</p>' : '') +
-        '<div class="ob-spacer"></div>' +
-        '<p class="data-note">Keel sends your chat address, nickname, profile photo, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
+        '<p class="data-note">Keel sends your chat address, nickname, profile avatar, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.</p>' +
         '<div class="consent ' + (S.terms ? "on" : "") + (S.termsNudge && !S.terms ? " nudge" : "") + '">' +
           '<button class="cbox" data-action="terms-toggle" aria-pressed="' + (S.terms ? "true" : "false") + '" aria-label="Accept the terms"><span class="box">' + (S.terms ? "✓" : "") + '</span></button>' +
           '<span data-action="terms-toggle">I accept the <button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button>, <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button> and <button class="link" data-action="open-doc" data-doc="community">Community Guidelines</button>.</span>' +
@@ -1135,73 +1159,84 @@
       if(S.createMode === "import"){
         body =
           '<h1 class="ob-title">Import recovery phrase</h1>' +
-          '<p class="ob-lede">Enter 12–24 words.</p>' +
+          '<p class="ob-lede">Paste or type your recovery phrase (12, 15, 18, 21 or 24 words).</p>' +
           '<div class="field"><label for="import-words">Recovery phrase</label>' +
-          '<textarea id="import-words" data-field="importWords" placeholder="anchor brisket candle …"></textarea></div>' +
-          (S.obError ? '<p class="hint" style="color:var(--ice)">' + esc(S.obError) + '</p>' : "") +
-          '<div class="divider"></div>' +
-          '<button class="primary" data-action="import-next">Continue</button>' +
-          '<div style="height:8px"></div>' +
-          '<button class="ghost" data-action="ob-back">Back</button>';
+          '<textarea id="import-words" data-field="importWords" placeholder="anchor brisket candle …" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" inputmode="text"></textarea></div>' +
+          (S.obError ? '<p class="ob-error" role="alert">' + esc(S.obError) + '</p>' : "");
+        actions =
+          '<div class="ob-actions">' +
+            '<button class="primary" data-action="import-next">Continue</button>' +
+            '<button class="ghost" data-action="ob-back">Back</button>' +
+          '</div>';
       } else if(!S.mnemonicSeen){
         body =
           '<h1 class="ob-title">Your recovery phrase</h1>' +
           '<p class="ob-lede">Write these 12 words down. Never share them.</p>' +
           '<div class="word-grid">' + WORDS.map(function(w, i){
             return '<div class="word"><b>' + (i + 1) + '</b>' + esc(w) + '</div>';
-          }).join("") + '</div>' +
-          '<button class="secondary" data-action="mnemonic-copy">Copy</button>' +
-          '<div style="height:8px"></div>' +
-          '<button class="primary" data-action="mnemonic-written">I wrote it down</button>' +
-          '<div style="height:8px"></div>' +
-          '<button class="ghost" data-action="ob-back">Back</button>';
+          }).join("") + '</div>';
+        actions =
+          '<div class="ob-actions">' +
+            '<button class="secondary" data-action="mnemonic-copy">Copy</button>' +
+            '<button class="primary" data-action="mnemonic-written">I wrote it down</button>' +
+            '<button class="ghost" data-action="ob-back">Back</button>' +
+          '</div>';
       } else {
         body =
           '<h1 class="ob-title">Confirm 3 words</h1>' +
           '<p class="ob-lede">Select the correct word at each position.</p>' +
           CONFIRM.map(function(item){
-            return '<div style="margin-bottom:10px"><p class="tiny" style="margin-bottom:6px">Word #' + (item.pos + 1) + '</p>' +
+            return '<div style="margin-bottom:10px"><p class="tiny" style="margin-bottom:6px;font-size:12px">Word #' + (item.pos + 1) + '</p>' +
               '<div class="confirm-row">' + item.options.map(function(opt){
                 const selected = S.confirm[item.pos] === opt;
                 return '<button class="word ' + (selected ? "selected" : "") + '" data-action="mnemonic-pick" data-pos="' + item.pos + '" data-word="' + esc(opt) + '">' + esc(opt) + '</button>';
-              }).join("") + '</div></div>';
+              }).join("") + '</div>' +
+              (S.confirmWrong[item.pos] ? '<p class="ob-error" role="alert">Wrong word at position ' + (item.pos + 1) + '. Try again.</p>' : "") +
+              '</div>';
           }).join("") +
-          (S.obError ? '<p class="hint" style="color:var(--ice)">' + esc(S.obError) + '</p>' : "") +
-          '<div class="divider"></div>' +
-          '<button class="primary ' + (confirmComplete() ? "" : "disabled") + '" data-action="mnemonic-next">Continue</button>' +
-          '<div style="height:8px"></div>' +
-          '<button class="ghost" data-action="ob-back">Back</button>';
+          (S.obError ? '<p class="ob-error" role="alert">' + esc(S.obError) + '</p>' : "");
+        actions =
+          '<div class="ob-actions">' +
+            '<button class="primary ' + (confirmComplete() ? "" : "disabled") + '" data-action="mnemonic-next" aria-disabled="' + (confirmComplete() ? "false" : "true") + '">Continue</button>' +
+            '<button class="ghost" data-action="ob-back">Back</button>' +
+          '</div>';
       }
     } else if(step === 3){
       body =
         '<h1 class="ob-title">Set a local password</h1>' +
-        '<p class="ob-lede">At least 8 characters. The server never sees it.</p>' +
-        '<div class="field"><label for="pw1">Password</label><input id="pw1" type="password" data-field="password" autocomplete="new-password" /></div>' +
+        '<p class="ob-lede">You’ll use this to unlock Keel on this device. The server never sees it.</p>' +
+        '<div class="field"><label for="pw1">Password</label><input id="pw1" type="password" data-field="password" autocomplete="new-password" /><span class="hint">At least 8 characters.</span></div>' +
         '<div class="field"><label for="pw2">Confirm password</label><input id="pw2" type="password" data-field="password2" autocomplete="new-password" /></div>' +
-        (S.obError ? '<p class="hint" style="color:var(--ice)">' + esc(S.obError) + '</p>' : "") +
-        '<div class="divider"></div>' +
-        '<button class="primary" data-action="password-next">Continue</button>' +
-        '<div style="height:8px"></div>' +
-        '<button class="ghost" data-action="ob-back">Back</button>';
+        (S.obError ? '<p class="ob-error" role="alert">' + esc(S.obError) + '</p>' : "");
+      actions =
+        '<div class="ob-actions">' +
+          '<button class="primary" data-action="password-next">Continue</button>' +
+          '<button class="ghost" data-action="ob-back">Back</button>' +
+        '</div>';
     } else {
       body =
         '<h1 class="ob-title">You’re set</h1>' +
         '<div class="field" style="margin-bottom:14px"><label for="nickname">Your name</label>' +
           '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="e.g. alice" autocomplete="nickname" />' +
         '</div>' +
-        '<p class="hint" style="margin:-8px 2px 14px">Your contacts will see this name.</p>' +
+        '<p class="hint" style="margin:-8px 2px 14px">Optional. Your contacts will see this name.</p>' +
         '<div class="identity-card">' +
-          '<div class="tiny">Your address</div>' +
+          '<div class="tiny" style="font-size:12px">Your address</div>' +
           '<div class="identity-addr mono" style="margin-top:6px">' + esc(displayAddr(ADDR.alice)) + '</div>' +
         '</div>' +
-        '<button class="primary" data-action="start">Start</button>';
+        '</div>';
+      actions =
+        '<div class="ob-actions">' +
+          '<button class="primary" data-action="start">Start</button>' +
+          '<button class="ghost" data-action="ob-back">Back</button>' +
+        '</div>';
     }
 
-    const contentCls = (step === 1) ? "content ob-content" : "content";
+    const contentCls = "content ob-content";
     return '<div class="page"><div class="' + contentCls + '">' +
       '<div class="ob-top"><div class="ob-brand"><span class="brand-mark">K</span><strong>Keel</strong></div><span class="ob-step">' + step + ' / 4</span></div>' +
       '<div class="ob-bar"><div class="progress"><i style="width:' + pct + '%"></i></div></div>' +
-      body + '</div></div>';
+      body + '</div>' + actions + '</div>';
   }
 
   function confirmComplete(){
@@ -1982,8 +2017,6 @@
       showDialog(permissionBlockedHTML());
     } else if(S.modal === "system-settings-demo"){
       showSheet(systemSettingsHTML());
-    } else if(S.modal === "doc"){
-      showSheet(docHTML());
     }
   }
 
@@ -2134,19 +2167,28 @@
       '<button class="secondary" data-action="close-overlay">' + esc(cancelLabel) + '</button></div></div>';
   }
 
-  function docHTML(){
-    const docs = {
+  function docEntries(){
+    return {
       terms: ["Terms of Service", "Placeholder for review. Final text is pending legal review. It will cover acceptable use, zero tolerance for CSAM, reporting, blocking, account deletion, membership, and the product boundary: Keel is an identity wallet and does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction."],
-      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname and profile photo stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
+      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname and profile avatar stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
       community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools."],
       licenses: ["Licenses", "Prototype placeholder. Third-party licenses will be listed in the production build."],
       boundary: ["What Keel is", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
       how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."],
       communityReporting: ["Community guidelines & reporting", "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours."]
     };
-    const item = docs[S.docKey] || docs.terms;
-    return '<div class="sheet doc"><div class="sheet-head"><h2>' + esc(item[0]) + '</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<p>' + esc(item[1]) + '</p><p class="hint">Prototype / 未开始. Not legal advice.</p></div>';
+  }
+  function docItem(key){
+    const docs = docEntries();
+    return docs[key] || docs.terms;
+  }
+  function docPageHTML(){
+    const item = docItem(S.docKey);
+    return '<div class="page"><div class="appbar">' +
+      '<button class="icon-btn" data-action="doc-back" aria-label="Back">←</button>' +
+      '<h1>' + esc(item[0]) + '</h1></div>' +
+      '<div class="content"><p style="line-height:1.65">' + esc(item[1]) + '</p>' +
+      '<p class="hint">Prototype / 未开始. Not legal advice.</p></div></div>';
   }
 
   function reportTargetLabel(){
@@ -2664,14 +2706,18 @@
         S.view = "onboarding";
         S.obStep = 1;
         S.terms = false;
+        S.termsNudge = false;
         S.createMode = null;
         S.mnemonicSeen = false;
         S.confirm = {};
+        S.confirmWrong = {};
         S.importWords = "";
         S.password = "";
         S.password2 = "";
         S.obError = "";
         S.modal = null;
+        S.docKey = null;
+        S.docReturn = null;
         CONFIRM = buildConfirm();
         render();
         closeSidebar();
@@ -2917,22 +2963,40 @@
         render();
         break;
       }
-      case "open-doc": S.docKey = el.getAttribute("data-doc"); S.modal = "doc"; render(); break;
+      case "open-doc": S.obScroll = (document.querySelector('.content') || {}).scrollTop || 0; S.docKey = el.getAttribute("data-doc"); S.docReturn = S.view; S.view = "doc"; S.modal = null; render(); break;
+      case "doc-back": {
+        S.view = S.docReturn || "settings"; S.docReturn = null; render();
+        const c = document.querySelector('.content'); if(c) c.scrollTop = S.obScroll || 0;
+        break;
+      }
 
       case "ob-back":
         if(S.obStep === 1) return;
-        if(S.obStep === 2){ S.obStep = 1; S.createMode = null; S.obError = ""; render(); return; }
+        if(S.obStep === 2){
+          if(S.createMode === "create" && S.mnemonicSeen){
+            S.mnemonicSeen = false; S.confirm = {}; S.confirmWrong = {}; S.obError = "";
+            render(); return;
+          }
+          S.obStep = 1; S.createMode = null; S.obError = "";
+          render(); return;
+        }
         S.obError = "";
         S.obStep = Math.max(1, S.obStep - 1);
         render();
         break;
       case "choice":
-        if(!S.terms){ S.pendingChoice = el.getAttribute("data-choice"); setModal("terms-gate"); break; }
+        if(!S.terms){
+          S.pendingChoice = el.getAttribute("data-choice");
+          setModal("terms-gate");
+          requestAnimationFrame(function(){ const b = document.querySelector('#dialog .primary'); if(b) b.focus(); });
+          break;
+        }
         S.createMode = el.getAttribute("data-choice");
         S.obStep = 2;
         S.obError = "";
         S.mnemonicSeen = false;
         S.confirm = {};
+        S.confirmWrong = {};
         render();
         break;
       case "mnemonic-copy": {
@@ -2940,7 +3004,7 @@
         const copied = "Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.";
         const copyFailed = "Could not copy. Write the words down manually.";
         if(navigator.clipboard && navigator.clipboard.writeText){
-          navigator.clipboard.writeText(phrase).then(function(){ toast(copied); }, function(){ toast(copyFailed); });
+          navigator.clipboard.writeText(phrase).then(function(){ toast(copied, 4800); }, function(){ toast(copyFailed, 3500); });
         } else {
           const ta = document.createElement("textarea");
           ta.value = phrase;
@@ -2949,22 +3013,23 @@
           ta.style.opacity = "0";
           document.body.appendChild(ta);
           ta.select();
-          try { document.execCommand("copy"); toast(copied); } catch(e){ toast(copyFailed); }
+          try { document.execCommand("copy"); toast(copied, 4800); } catch(e){ toast(copyFailed, 3500); }
           document.body.removeChild(ta);
         }
         break;
       }
-      case "mnemonic-written": S.mnemonicSeen = true; S.obError = ""; render(); break;
+      case "mnemonic-written": S.mnemonicSeen = true; S.obError = ""; S.confirmWrong = {}; render(); break;
       case "mnemonic-pick": {
         const pos = Number(el.getAttribute("data-pos"));
         const word = el.getAttribute("data-word");
         const item = CONFIRM.find(function(x){ return x.pos === pos; });
         if(item && item.answer === word){
           S.confirm[pos] = word;
+          delete S.confirmWrong[pos];
           S.obError = "";
         } else {
-          S.obError = "Wrong word at position " + (pos + 1) + ". Try again.";
           delete S.confirm[pos];
+          S.confirmWrong[pos] = true;
         }
         render();
         break;
@@ -2977,15 +3042,15 @@
         break;
       case "import-next": {
         const words = (S.importWords || "").trim().split(/\s+/).filter(Boolean);
-        if(words.length < 12 || words.length > 24){ S.obError = "Enter 12–24 words (demo)."; render(); return; }
+        if([12, 15, 18, 21, 24].indexOf(words.length) < 0){ S.obError = "Enter 12, 15, 18, 21 or 24 words."; render(); return; }
         S.obError = "";
         S.obStep = 3;
         render();
         break;
       }
       case "password-next":
-        if((S.password || "").length < 8){ S.obError = "Use at least 8 characters (demo)."; render(); return; }
-        if(S.password !== S.password2){ S.obError = "The two passwords do not match."; render(); return; }
+        if(Array.from(S.password || "").length < 8){ S.obError = "Use at least 8 characters."; render(); return; }
+        if(S.password !== S.password2){ S.obError = "The passwords don’t match."; render(); return; }
         S.obError = "";
         S.obStep = 4;
         render();
@@ -2993,6 +3058,7 @@
       case "start": S.view = "chats"; render(); break;
 
       case "back": {
+        if(S.view === "doc"){ S.view = S.docReturn || "settings"; S.docReturn = null; render(); break; }
         const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", password:"security", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
         if(S.view === "password"){ S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = ""; }
         S.view = parent[S.view] || "chats";
@@ -3384,7 +3450,12 @@
       case "use-password": if(lockTimer){ clearTimeout(lockTimer); lockTimer = null; } S.lockBusy = false; S.lock = "hard"; S.lockReason = "biometric"; S.lockPassword = ""; S.lockError = ""; render(); break;
 
       case "close-overlay":
-        if(S.modal === "terms-gate"){ S.termsNudge = true; S.pendingChoice = null; }
+        if(S.modal === "terms-gate"){
+          S.termsNudge = true; S.pendingChoice = null;
+          hideOverlays(); render();
+          const cb = document.querySelector('.cbox'); if(cb) cb.focus();
+          break;
+        }
         if(S.modal === "avatar"){ S.avatarDraft = S.avatarId; }
         S.permissionPrompt = null;
         S.permissionPending = null;

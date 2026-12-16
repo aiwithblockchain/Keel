@@ -201,7 +201,7 @@ mod imp {
 
     fn install_on_main() {
         let Some(_mtm) = MainThreadMarker::new() else {
-            eprintln!("keel: screen guard skipped outside the main thread");
+            crate::log::log_line("keel: screen guard skipped outside the main thread");
             return;
         };
         let center = NSNotificationCenter::defaultCenter();
@@ -320,7 +320,7 @@ mod imp {
                 chosen = largest;
             }
             let Some(window) = chosen else {
-                eprintln!("keel: screen guard found no window; snapshot is uncovered");
+                crate::log::log_line("keel: screen guard found no window; snapshot is uncovered");
                 return;
             };
             let view = UIView::new(mtm);

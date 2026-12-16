@@ -12,6 +12,7 @@ mod media;
 mod messaging;
 mod permissions;
 mod safe_area;
+mod scanner;
 mod screen_guard;
 mod session_env;
 mod storage;
@@ -26,12 +27,12 @@ pub fn run() {
             // Debug-only: the async runtime worker count follows the cores
             // available, which the media timing probe reports alongside.
             #[cfg(debug_assertions)]
-            eprintln!(
+            crate::log::log_line(&format!(
                 "{{\"m\":\"media.prof\",\"op\":\"runtime\",\"stage\":\"startup\",\"cores\":{}}}",
                 std::thread::available_parallelism()
                     .map(|cores| cores.get())
                     .unwrap_or(0)
-            );
+            ));
             // Resolve the data directory once. If it cannot be resolved or its
             // directories cannot be created, keep the failure in the state so
             // every command fails closed with INTERNAL instead of panicking.
@@ -78,6 +79,9 @@ pub fn run() {
             // notification; the hold shows the cover itself, so the order is
             // a preference and not a correctness requirement.
             lifecycle_watch::install(app.handle().clone());
+            // Scan events go to the WebView through this sink; attaching here
+            // keeps the camera-session module free of Tauri state lookups.
+            scanner::attach(app.handle().clone());
             crate::screen_guard::install(std::sync::Arc::new(move || {
                 preview_state.is_previewing()
             }));
@@ -174,6 +178,10 @@ pub fn run() {
         commands::vault_unlock_biometric,
         commands::permission_get,
         commands::permission_request,
+        scanner::scan_capabilities,
+        scanner::scan_start,
+        scanner::scan_stop,
+        scanner::scan_torch,
         commands::open_app_settings,
         commands::open_external,
         commands::clipboard_clear,
@@ -252,6 +260,10 @@ pub fn run() {
         commands::vault_unlock_biometric,
         commands::permission_get,
         commands::permission_request,
+        scanner::scan_capabilities,
+        scanner::scan_start,
+        scanner::scan_stop,
+        scanner::scan_torch,
         commands::open_app_settings,
         commands::open_external,
         commands::clipboard_clear,
@@ -322,19 +334,11 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     match state.sample_clock() {
         Some(clock) => {
             // Source marker: `lifecycle_watch` logs its own on didBecomeActive.
-            eprintln!(
-                "keel-ios: lifecycle {} source={}",
-                if backgrounded {
-                    "backgrounded"
-                } else {
-                    "foregrounded"
-                },
-                if backgrounded {
-                    "willResignActive"
-                } else {
-                    "willEnterForeground"
-                }
-            );
+            crate::log::log_line(if backgrounded {
+                "lifecycle-backgrounded source=willResignActive"
+            } else {
+                "lifecycle-foregrounded source=willEnterForeground"
+            });
             let lifecycle = if backgrounded {
                 keel_platform::LifecycleEvent::Backgrounded {
                     monotonic_ms: clock,
@@ -349,7 +353,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         // Without the sleep-aware clock the timeout cannot be evaluated; fail
         // closed instead of mixing clocks.
         None => {
-            eprintln!("keel-ios: lifecycle clock unavailable; locking");
+            crate::log::log_line("keel-ios: lifecycle clock unavailable; locking");
             let _ = state.lock_now(VaultLockReason::Background);
         }
     }

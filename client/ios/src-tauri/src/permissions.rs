@@ -16,6 +16,11 @@ const DENIED: &str = "denied";
 const RESTRICTED: &str = "restricted";
 const UNKNOWN: &str = "unknown";
 
+/// `AVAuthorizationStatus` raw values: 0 not determined, 1 restricted,
+/// 2 denied, 3 authorized.
+const CAMERA_NOT_DETERMINED: isize = 0;
+const CAMERA_AUTHORIZED: isize = 3;
+
 /// Contract-shaped permission state, kept free of serde like the Android
 /// shell: it crosses the bridge as a tuple.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,18 +64,45 @@ pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
         // cellular path is in use, and there is still no way to prompt for it
         // from inside the app, so the row stays read-only.
         "cellularData" => cellular_data_state(imp::cellular_data_restricted_state()),
+        // Read for the scan entry and the media capture panel; prompting is
+        // only ever done through `request_permission`.
+        "camera" => camera_state(imp::camera_status()),
         // Not part of the first iOS batch; the UI hides unsupported rows.
         _ => unsupported(kind),
     }
 }
 
-/// Asks the OS. Only notifications can prompt; `faceId` is settings-managed
-/// and never requested here.
+/// Asks the OS. Only notifications and the camera can prompt; `faceId` is
+/// settings-managed and never requested here.
 pub fn request_permission(kind: &str, biometric: BioStatus) -> PermissionState {
     if kind == "notifications" {
         imp::request_notifications();
     }
+    if kind == "camera" {
+        imp::request_camera();
+    }
     get_permission(kind, biometric)
+}
+
+/// One-shot camera gate for the shell's own capture paths (media picker,
+/// scanner): `true` when access is granted, prompting once when the user has
+/// not been asked yet. Media and scanning share this single implementation so
+/// the two paths can never disagree about what the OS said.
+///
+/// An unreadable status also answers `false`: that covers an unknown
+/// `AVAuthorizationStatus` and the theoretically unreachable case where the
+/// `AVMediaTypeVideo` constant cannot be obtained (iOS always exports it). The
+/// caller reports one refusal code (`FORBIDDEN`) either way.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn camera_granted() -> bool {
+    match imp::camera_status() {
+        Some(CAMERA_AUTHORIZED) => true,
+        Some(CAMERA_NOT_DETERMINED) => {
+            imp::request_camera();
+            imp::camera_status() == Some(CAMERA_AUTHORIZED)
+        }
+        _ => false,
+    }
 }
 
 /// Opens the app's page in Settings. The first batch has no per-permission
@@ -147,6 +179,20 @@ fn cellular_data_state(raw: Option<usize>) -> PermissionState {
     state("cellularData", status, true, false)
 }
 
+/// Maps `AVAuthorizationStatus` to the contract status strings. The camera row
+/// may prompt only while the status is not determined; every other state is
+/// recoverable in system settings.
+fn camera_state(raw: Option<isize>) -> PermissionState {
+    let status = match raw {
+        Some(CAMERA_NOT_DETERMINED) => NOT_DETERMINED,
+        Some(1) => RESTRICTED,
+        Some(2) => DENIED,
+        Some(CAMERA_AUTHORIZED) => GRANTED,
+        _ => UNKNOWN,
+    };
+    state("camera", status, true, status == NOT_DETERMINED)
+}
+
 fn face_id_state(biometric: BioStatus) -> PermissionState {
     // Face ID has no per-app prompt; enrollment is managed in Settings, so the
     // row is read-only. Not enrolled is "system not set up", not an app-level
@@ -168,6 +214,7 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
+    use objc2_av_foundation::{AVCaptureDevice, AVMediaType, AVMediaTypeVideo};
     use objc2_foundation::{NSDictionary, NSString, NSOperationQueue, NSURL};
     use objc2_ui_kit::{
         UIApplication, UIApplicationOpenExternalURLOptionsKey, UIApplicationOpenSettingsURLString,
@@ -224,6 +271,48 @@ mod imp {
             .requestAuthorizationWithOptions_completionHandler(options, &block);
         // The caller re-reads the settings; waiting here only keeps the
         // command from returning while the prompt is still on screen.
+        let _ = rx.recv_timeout(REQUEST_TIMEOUT);
+    }
+
+    /// Reads `AVCaptureDevice.authorizationStatus(for: .video)`. Synchronous and
+    /// side-effect free: it never shows the system prompt.
+    pub(super) fn camera_status() -> Option<isize> {
+        // SAFETY: the media type is a framework constant and the status read
+        // has no side effects.
+        let media_type: &AVMediaType = match unsafe { AVMediaTypeVideo } {
+            Some(media_type) => media_type,
+            None => {
+                // Not reachable on iOS, but if it ever happens the refusal would
+                // send the user to Settings where the camera looks allowed, so
+                // the log line is the only evidence of the real cause.
+                crate::log::log_line(
+                    "keel-ios: warning AVMediaTypeVideo unavailable; camera treated as refused",
+                );
+                return None;
+            }
+        };
+        let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
+        Some(status.0)
+    }
+
+    /// Shows the camera prompt once. The caller re-reads the status afterwards;
+    /// waiting here only keeps the command from returning while the prompt is
+    /// still on screen.
+    pub(super) fn request_camera() {
+        let Some(media_type) = (unsafe { AVMediaTypeVideo }) else {
+            crate::log::log_line(
+                "keel-ios: warning AVMediaTypeVideo unavailable; camera prompt skipped",
+            );
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let block: RcBlock<dyn Fn(Bool)> = RcBlock::new(move |granted: Bool| {
+            let _ = tx.send(granted.as_bool());
+        });
+        // SAFETY: the block only forwards the grant flag and owns its sender.
+        unsafe {
+            AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &block);
+        }
         let _ = rx.recv_timeout(REQUEST_TIMEOUT);
     }
 
@@ -323,6 +412,12 @@ mod imp {
 
     pub(super) fn request_notifications() {}
 
+    pub(super) fn camera_status() -> Option<isize> {
+        None
+    }
+
+    pub(super) fn request_camera() {}
+
     pub(super) fn open_settings() -> bool {
         false
     }
@@ -339,7 +434,7 @@ mod tests {
 
     #[test]
     fn unknown_kinds_are_unsupported_rows() {
-        for kind in ["camera", "photos", "microphone", "mystery"] {
+        for kind in ["photos", "microphone", "mystery"] {
             assert_eq!(
                 get_permission(kind, BioStatus::Unsupported),
                 PermissionState {
@@ -428,10 +523,51 @@ mod tests {
             request_permission("faceId", BioStatus::Available { strong: true }).status,
             GRANTED
         );
-        assert_eq!(
-            request_permission("camera", BioStatus::Unsupported).status,
-            UNKNOWN
-        );
+    }
+
+    #[test]
+    fn camera_status_maps_to_the_contract_strings() {
+        // AVAuthorizationStatus raw values, plus the unreadable cases.
+        for (raw, expected) in [
+            (CAMERA_NOT_DETERMINED, NOT_DETERMINED),
+            (1, RESTRICTED),
+            (2, DENIED),
+            (CAMERA_AUTHORIZED, GRANTED),
+            (99, UNKNOWN),
+        ] {
+            assert_eq!(camera_state(Some(raw)).status, expected, "raw {raw}");
+        }
+        assert_eq!(camera_state(None).status, UNKNOWN);
+    }
+
+    #[test]
+    fn only_the_not_determined_camera_row_may_prompt() {
+        // An unknown status must never offer a prompt: the row stays
+        // read-only and points at Settings instead.
+        for (raw, can_request) in [
+            (Some(CAMERA_NOT_DETERMINED), true),
+            (Some(1), false),
+            (Some(2), false),
+            (Some(CAMERA_AUTHORIZED), false),
+            (Some(99), false),
+            (None, false),
+        ] {
+            let row = camera_state(raw);
+            assert!(row.supported, "raw {raw:?}");
+            assert_eq!(row.can_request, can_request, "raw {raw:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    fn camera_is_a_supported_row_even_where_the_status_is_unreadable() {
+        // Host builds have no AVFoundation: the row stays visible and unknown
+        // rather than disappearing, so the permission center's layout is the
+        // same on every platform.
+        let row = get_permission("camera", BioStatus::Unsupported);
+        assert_eq!(row.status, UNKNOWN);
+        assert!(row.supported);
+        assert!(!row.can_request);
     }
 
     #[test]

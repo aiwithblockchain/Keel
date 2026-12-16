@@ -16,6 +16,13 @@ pub fn forbidden() -> CommandError {
     CommandError::new(ErrorCode::Forbidden)
 }
 
+/// The camera or the recorder is already in use by this app; the request was
+/// refused instead of racing the running capture.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn conflict() -> CommandError {
+    CommandError::new(ErrorCode::Conflict)
+}
+
 /// The picked file is not one of the three supported image containers.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn media_format_unsupported() -> CommandError {
@@ -68,6 +75,7 @@ mod tests {
     #[test]
     fn maps_media_failures() {
         assert_eq!(forbidden().code, ErrorCode::Forbidden);
+        assert_eq!(conflict().code, ErrorCode::Conflict);
         assert_eq!(
             media_format_unsupported().code,
             ErrorCode::MediaFormatUnsupported

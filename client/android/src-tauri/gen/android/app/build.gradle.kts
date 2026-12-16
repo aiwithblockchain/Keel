@@ -79,6 +79,14 @@ dependencies {
     // Periodic cache cleanup (S7 §6.1): Doze-aware scheduling that survives
     // process death; the worker itself does not touch the vault.
     implementation("androidx.work:work-runtime:2.10.0")
+    // QR scanning stays fully on-device: CameraX captures, ZXing decodes.
+    // Devices without GMS must be able to scan, so no mlkit / play-services /
+    // gms artifact may enter this graph; check-android.sh pins the versions.
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("androidx.camera:camera-core:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
     // Runtime component of rustls-platform-verifier; version comes from the
     // resolution rule in the root build script (Cargo.lock).
     implementation("org.rustls:rustls-platform-verifier")

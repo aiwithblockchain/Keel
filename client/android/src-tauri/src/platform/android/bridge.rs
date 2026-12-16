@@ -109,6 +109,31 @@ fn call_static_void(
         .map_err(|_| jni_failure())
 }
 
+/// Writes one line to logcat through `android.util.Log`. Acceptance evidence
+/// goes through here: Rust's stderr only reaches logcat when the device sets
+/// `log.redirect-stdio`, which is not the app default. Failures are ignored —
+/// logging must never take the caller down.
+pub fn logcat(level: &str, message: &str) {
+    let method = match level {
+        "e" => "e",
+        "w" => "w",
+        _ => "i",
+    };
+    let _ = with_env(|env, context| {
+        let class = class_by_name(env, &context, "android/util/Log")?;
+        let tag: JObject<'_> = env.new_string("keel").map_err(|_| jni_failure())?.into();
+        let text: JObject<'_> = env.new_string(message).map_err(|_| jni_failure())?.into();
+        env.call_static_method(
+            &class,
+            method,
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+            &[JValue::Object(&tag), JValue::Object(&text)],
+        )
+        .map(|_| ())
+        .map_err(|_| jni_failure())
+    });
+}
+
 pub fn app_data_dir() -> Result<PathBuf, PlatformError> {
     data_dir_method("getDataDir")
 }
@@ -398,6 +423,49 @@ pub fn scan_capabilities() -> Result<String, PlatformError> {
             "(Landroid/content/Context;)Ljava/lang/String;",
             &[JValue::Object(&context)],
         )
+    })
+}
+
+/// The camera session lives in its own class; its two `nativeScan*` callbacks
+/// are implemented in `crate::scanner`.
+const SCANNER_CLASS: &str = "com.huaxia.keel.KeelScanner";
+
+/// Blocks while Kotlin binds the camera (it marshals to the main thread), so
+/// callers run this on a worker thread only.
+pub fn scan_start() -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, SCANNER_CLASS)?;
+        env.call_static_method(
+            &class,
+            "start",
+            "(Landroid/content/Context;)Z",
+            &[JValue::Object(&context)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
+    })
+}
+
+/// Also blocks until the main-thread teardown has finished, so a resolved call
+/// means the preview is gone.
+pub fn scan_stop() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, SCANNER_CLASS)?;
+        call_static_void(env, &class, "stop", "()V", &[])
+    })
+}
+
+pub fn scan_torch(on: bool) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, SCANNER_CLASS)?;
+        env.call_static_method(
+            &class,
+            "setTorch",
+            "(Z)Z",
+            &[JValue::Bool(u8::from(on))],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
     })
 }
 

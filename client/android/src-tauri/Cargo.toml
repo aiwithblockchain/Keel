@@ -25,6 +25,9 @@ zeroize = "1"
 # already resolved in this workspace's lock).
 sha2 = "0.11.3"
 hex = "0.4"
+# Scan events use the same typed-payload shape as the contract events; serde
+# only provides Serialize/Clone for the two shell-local structs.
+serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

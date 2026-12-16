@@ -6,10 +6,18 @@ import type {
   PermissionKind,
   PermissionState,
   PlatformAdapter,
-  SafeAreaInsets,
 } from "@keel/contracts";
 
-const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+import { liveSafeAreaInsets } from "./safeArea.ts";
+import {
+  scanSetTorch,
+  scanStart,
+  scanStop,
+  scanSupported,
+  scanTorchCapable,
+  subscribeScanError,
+  subscribeScanResult,
+} from "./scanner.ts";
 
 const PERMISSION_KINDS: readonly PermissionKind[] = [
   "camera",
@@ -188,12 +196,18 @@ export function createIosPlatform(): PlatformAdapter {
     releaseAppActive = null;
   };
 
+  // Vite's define replaces __KEEL_DEMO__ with a literal in builds; node
+  // --test has no such define, so the undeclared identifier must fall back
+  // safely instead of throwing at import.
+  const demoMode =
+    typeof __KEEL_DEMO__ !== "undefined" ? __KEEL_DEMO__ : false;
+
   return {
     kind: "ios",
     // Build-time demo package flag. Vite's define replaces __KEEL_DEMO__ with
     // the literal true/false, so a normal bundle carries `demoMode: false` and
     // any future demo-only branch folds away with it.
-    demoMode: __KEEL_DEMO__,
+    demoMode,
     async getNotificationPermission() {
       // Same native source as the permission center: WKWebView has no
       // Notification API, so its own state would always read undetermined.
@@ -259,7 +273,7 @@ export function createIosPlatform(): PlatformAdapter {
       return () => undefined;
     },
     getSafeAreaInsets() {
-      return insets;
+      return liveSafeAreaInsets();
     },
     subscribeSafeAreaInsets() {
       return () => undefined;
@@ -273,5 +287,12 @@ export function createIosPlatform(): PlatformAdapter {
         // Best effort: clearing must never break the mnemonic flow.
       }
     },
+    scanSupported,
+    scanStart,
+    scanStop,
+    scanTorchCapable,
+    scanSetTorch,
+    subscribeScanResult,
+    subscribeScanError,
   };
 }

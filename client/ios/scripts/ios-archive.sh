@@ -26,6 +26,11 @@
 #    build/keel-ios_iOS.xcarchive/Products/Applications/Keel.app/Info.plist.
 #    Any mismatch (or no readable product plist anywhere) exits non-zero so a
 #    stale or broken build cannot be shipped.
+# 4b. Verify the archived product's Info.plist declares non-empty
+#    NSCameraUsageDescription and NSMicrophoneUsageDescription via
+#    scripts/ios-plist-usage-check.sh, using the same source order. A product
+#    whose plist is readable but lacks either key fails the archive instead of
+#    falling through to another candidate, so a stale app cannot pass the gate.
 # 5. Restore the original CFBundleVersion on every exit path. A failed restore
 #    is itself an error: the script still exits non-zero even when the build
 #    succeeded, because the tracked Info.plist must not keep a timestamp. A
@@ -111,6 +116,41 @@ read_archived_version() {
   return 1
 }
 
+# Verifies the archived product declares camera and microphone usage strings.
+# Source order matches `read_archived_version`: the IPA is the real product, the
+# xcarchive directory is a fallback. A product whose plist extracts but fails
+# the check fails the archive — falling through to another candidate could
+# bless an app that never ships. The temp file is removed here on every path.
+verify_usage_descriptions() {
+  local ipa tmp
+  for ipa in "${IPA_CANDIDATES[@]}"; do
+    [ -f "$ipa" ] || continue
+    tmp="$(mktemp "${TMPDIR:-/tmp}/keel-ipa-info.XXXXXX")" || return 1
+    if /usr/bin/unzip -p "$ipa" "Payload/Keel.app/Info.plist" > "$tmp" 2>/dev/null; then
+      if bash "$SCRIPTS/ios-plist-usage-check.sh" "$tmp"; then
+        rm -f "$tmp"
+        return 0
+      fi
+      rm -f "$tmp"
+      return 1
+    fi
+    rm -f "$tmp"
+    echo "warning: no readable Info.plist in $ipa; trying the next source" >&2
+  done
+  if [ -f "$PRODUCT_PLIST" ]; then
+    if bash "$SCRIPTS/ios-plist-usage-check.sh" "$PRODUCT_PLIST"; then
+      return 0
+    fi
+    return 1
+  fi
+  echo "error: no archived product plist to verify usage descriptions; looked at:" >&2
+  for ipa in "${IPA_CANDIDATES[@]}"; do
+    echo "  $ipa" >&2
+  done
+  echo "  $PRODUCT_PLIST" >&2
+  return 1
+}
+
 if [ ! -f "$APPLE_DIR/project.yml" ]; then
   echo "keel-ios: gen/apple is missing; running tauri ios init" >&2
   ( cd "$ROOT" && npx tauri ios init )
@@ -136,5 +176,8 @@ if [ "$actual" != "$version" ]; then
   exit 1
 fi
 echo "keel-ios: verified archived CFBundleVersion=$actual" >&2
+
+verify_usage_descriptions || exit 1
+echo "keel-ios: verified archived camera and microphone usage descriptions" >&2
 
 printf 'CFBundleVersion=%s\n' "$actual"

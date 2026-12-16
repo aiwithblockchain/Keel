@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Keel Android 构建守卫。
-# 用法: bash scripts/check-android.sh [--static] [apk路径]
-#   --static  只跑不依赖 APK 的静态检查（CI 用），跳过 ELF 对齐与 zipalign。
+# 用法: bash scripts/check-android.sh [--static] [--gradle-audit|--force-gradle-audit] [apk路径]
+#   --static  只跑不依赖 APK 的静态检查（CI 用），跳过 ELF 对齐与 zipalign；
+#             同时跳过 Gradle 依赖审计（CI 无 JDK/Android SDK），除非显式开启。
+#   --gradle-audit  显式开启 Gradle 依赖树审计（releaseRuntimeClasspath），断言
+#                   解析结果无 GMS / Play Services / ML Kit。默认开启。
+#   --force-gradle-audit  无视 KEEL_GRADLE_AUDIT=0 强制审计（发布路径用）。
+#   环境变量：KEEL_GRADLE_AUDIT=0 是本地唯一关闭方式；KEEL_GATE_ENFORCE=1
+#   等价于 --force-gradle-audit，由 build-android.sh 的 release 路径传入。
 #
 # 注意：src-tauri/gen/android 由 Tauri 生成并纳入版本管理。执行
 # `tauri android init`、删除后重生成或升级 CLI 后，targetSdk 会回到模板
@@ -14,17 +20,66 @@ GRADLE="$APP/build.gradle.kts"
 MANIFEST="$APP/src/main/AndroidManifest.xml"
 
 STATIC=0
+# 依赖审计默认开启；KEEL_GRADLE_AUDIT=0 是本地唯一关闭方式，--force-gradle-audit
+# / KEEL_GATE_ENFORCE=1 会无视它（发布路径）。
+GRADLE_AUDIT=1
+GRADLE_AUDIT_EXPLICIT=0
+GRADLE_AUDIT_FORCED=0
+if [[ "${KEEL_GRADLE_AUDIT:-1}" == "0" ]]; then
+  GRADLE_AUDIT=0
+fi
+if [[ "${KEEL_GATE_ENFORCE:-0}" == "1" ]]; then
+  GRADLE_AUDIT_FORCED=1
+fi
 APK_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --static) STATIC=1 ;;
-    -h|--help) sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --gradle-audit) GRADLE_AUDIT=1; GRADLE_AUDIT_EXPLICIT=1 ;;
+    --force-gradle-audit) GRADLE_AUDIT=1; GRADLE_AUDIT_FORCED=1 ;;
+    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) APK_ARG="$arg" ;;
   esac
 done
+if [[ "$GRADLE_AUDIT_FORCED" -eq 1 ]]; then
+  GRADLE_AUDIT=1
+elif [[ "$STATIC" -eq 1 && "$GRADLE_AUDIT_EXPLICIT" -eq 0 ]]; then
+  GRADLE_AUDIT=0
+fi
 
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-ok() { printf 'OK: %s\n' "$*"; }
+OK_COUNT=0
+FAIL_COUNT=0
+SKIP_COUNT=0
+# Fail-collect: every check runs and reports its own line, and the summary at
+# the end decides the exit code. `LAST_CHECK_OK` lets the label `ok` that
+# aggregates a group of assertions stay silent when any of them failed.
+LAST_CHECK_OK=1
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  LAST_CHECK_OK=0
+}
+ok() {
+  if [[ "$LAST_CHECK_OK" -eq 1 ]]; then
+    printf 'OK: %s\n' "$*"
+    OK_COUNT=$((OK_COUNT + 1))
+  fi
+  LAST_CHECK_OK=1
+}
+skip() {
+  printf 'SKIP: %s\n' "$*"
+  SKIP_COUNT=$((SKIP_COUNT + 1))
+  LAST_CHECK_OK=1
+}
+finish() {
+  printf 'SUMMARY: %d ok, %d failed, %d skipped\n' \
+    "$OK_COUNT" "$FAIL_COUNT" "$SKIP_COUNT"
+  if [[ "$FAIL_COUNT" -gt 0 ]]; then
+    exit 1
+  fi
+  exit 0
+}
 
 [[ -f "$GRADLE" ]] || fail "missing $GRADLE"
 [[ -f "$MANIFEST" ]] || fail "missing $MANIFEST"
@@ -52,16 +107,18 @@ BUILD_RS="$ROOT/src-tauri/build.rs"
 IOS_BASE_XCCONFIG="$ROOT/../ios/src-tauri/ios-config/Base.xcconfig"
 [[ -f "$BUILD_SCRIPT" ]] || fail "missing $BUILD_SCRIPT"
 [[ -f "$BUILD_RS" ]] || fail "missing $BUILD_RS"
-python3 -I - "$BUILD_SCRIPT" "$ROOT/src-tauri/src/core.rs" "$BUILD_RS" \
+if ! python3 -I - "$BUILD_SCRIPT" "$ROOT/src-tauri/src/core.rs" "$BUILD_RS" \
   "$PROD_HOST_ANCHOR" "$IOS_BASE_XCCONFIG" <<'PY'
 import os
 import re
 import sys
 
+failures = []
+
 
 def fail(message):
+    failures.append(message)
     print(f"FAIL: {message}", file=sys.stderr)
-    sys.exit(1)
 
 
 script, core, build_rs = (
@@ -71,6 +128,7 @@ anchor, ios_path = sys.argv[4], sys.argv[5]
 match = re.search(r'^const PROD_MESSAGING_BASE_URL: &str = "([^"]+)";$', core, re.M)
 if not match:
     fail("core.rs has no PROD_MESSAGING_BASE_URL literal")
+    sys.exit(1)
 prod = match.group(1)
 if prod != anchor:
     fail(
@@ -82,17 +140,19 @@ if prod != anchor:
 if os.path.isdir(os.path.dirname(ios_path)):
     if not os.path.isfile(ios_path):
         fail(f"Base.xcconfig missing ({ios_path}) although client/ios exists")
-    ios = open(ios_path, encoding="utf-8").read()
-    ios_match = re.search(r"^KEEL_MESSAGING_PROD_URL\s*=\s*(\S+)\s*$", ios, re.M)
-    if not ios_match:
-        fail("Base.xcconfig has no KEEL_MESSAGING_PROD_URL line")
-    # xcconfig 用 `/$()/` 转义 `//`；还原成普通 URL 再比对。
-    ios_prod = ios_match.group(1).replace("/$()/", "//")
-    if ios_prod != anchor:
-        fail(
-            f"iOS KEEL_MESSAGING_PROD_URL ({ios_prod}) drifted from the "
-            f"production anchor ({anchor})"
-        )
+    else:
+        ios = open(ios_path, encoding="utf-8").read()
+        ios_match = re.search(r"^KEEL_MESSAGING_PROD_URL\s*=\s*(\S+)\s*$", ios, re.M)
+        if not ios_match:
+            fail("Base.xcconfig has no KEEL_MESSAGING_PROD_URL line")
+        else:
+            # xcconfig 用 `/$()/` 转义 `//`；还原成普通 URL 再比对。
+            ios_prod = ios_match.group(1).replace("/$()/", "//")
+            if ios_prod != anchor:
+                fail(
+                    f"iOS KEEL_MESSAGING_PROD_URL ({ios_prod}) drifted from the "
+                    f"production anchor ({anchor})"
+                )
 if prod in script:
     fail(
         "build-android.sh must not hard-code the production relay "
@@ -119,12 +179,17 @@ if "PROD_MESSAGING_BASE_URL" not in build_rs or "effective == prod" not in build
     fail("src-tauri/build.rs must compare the effective release relay with production")
 if "if !debug {" not in build_rs:
     fail("src-tauri/build.rs must gate every non-debug build, with no exclusion")
+if failures:
+    sys.exit(1)
 print(
     f"OK: production anchor {anchor} pins core.rs"
     + (" and the iOS Base.xcconfig;" if os.path.isfile(ios_path) else ";")
     + " no staging release profile"
 )
 PY
+then
+  fail "production-anchor checks failed"
+fi
 ok "release builds target production"
 
 # 只在主 build.gradle.kts 校验 cleartext；其他 gradle 文件出现同名占位符则视为绕过。
@@ -133,16 +198,16 @@ OTHER_CLEARTEXT="$(grep -Rl --include='*.gradle' --include='*.gradle.kts' --incl
 [[ -z "$OTHER_CLEARTEXT" ]] \
   || fail "usesCleartextTraffic also set outside build.gradle.kts: $OTHER_CLEARTEXT"
 
-python3 -I - "$GRADLE" "$MANIFEST" <<'PY'
+if ! python3 -I - "$GRADLE" "$MANIFEST" <<'PY'
 import re
 import sys
 
+failures = []
 gradle = open(sys.argv[1], encoding="utf-8").read()
 manifest = open(sys.argv[2], encoding="utf-8").read()
 
 if "android:usesCleartextTraffic" not in manifest:
-    print("FAIL: manifest does not use the usesCleartextTraffic placeholder", file=sys.stderr)
-    sys.exit(1)
+    failures.append("manifest does not use the usesCleartextTraffic placeholder")
 
 assign = re.compile(r'manifestPlaceholders\["usesCleartextTraffic"\]\s*=\s*"(true|false)"')
 
@@ -153,13 +218,15 @@ for idx, line in enumerate(lines):
     if "usesCleartextTraffic" not in text or text.startswith("//"):
         continue
     if not assign.fullmatch(text):
-        print(f"FAIL: unexpected usesCleartextTraffic assignment: {text}", file=sys.stderr)
-        sys.exit(1)
+        failures.append(f"unexpected usesCleartextTraffic assignment: {text}")
+        continue
     hits.append((idx, assign.fullmatch(text).group(1)))
 
 if len(hits) != 2:
-    print("FAIL: expected exactly two usesCleartextTraffic assignments (defaultConfig false, debug true)", file=sys.stderr)
-    sys.exit(1)
+    failures.append(
+        "expected exactly two usesCleartextTraffic assignments "
+        "(defaultConfig false, debug true)"
+    )
 
 
 def block_of(idx):
@@ -176,11 +243,19 @@ for idx, value in hits:
     block = block_of(idx)
     expected = "defaultConfig" if value == "false" else "debug"
     if block != expected:
-        print(f'FAIL: usesCleartextTraffic = "{value}" must be in {expected}, found in {block or "unknown"}', file=sys.stderr)
-        sys.exit(1)
+        failures.append(
+            f'usesCleartextTraffic = "{value}" must be in {expected}, '
+            f'found in {block or "unknown"}'
+        )
 
+if failures:
+    print("\n".join(f"FAIL: {message}" for message in failures), file=sys.stderr)
+    sys.exit(1)
 print("OK: release cleartext disabled (debug only override)")
 PY
+then
+  fail "cleartext checks failed"
+fi
 ok "cleartext disabled for release"
 
 grep -Eq 'android:allowBackup="false"' "$MANIFEST" \
@@ -195,7 +270,7 @@ ok "backup disabled and round icon declared"
 
 MAIN_ACTIVITY="$APP/src/main/java/com/huaxia/keel/MainActivity.kt"
 PLATFORM_SOURCE="$APP/src/main/java/com/huaxia/keel/KeelPlatform.kt"
-python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
+if ! python3 -I - "$MAIN_ACTIVITY" "$PLATFORM_SOURCE" "$MANIFEST" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -261,9 +336,12 @@ def strip_comments(text):
     return "".join(out)
 
 
+failures = []
+
+
 def fail(message):
     print(f"FAIL: {message}", file=sys.stderr)
-    sys.exit(1)
+    failures.append(message)
 
 
 main = strip_comments(open(sys.argv[1], encoding="utf-8").read())
@@ -324,8 +402,13 @@ for flag in ("density", "fontScale"):
         )
         fail(f"MainActivity configChanges must not include {flag}: {hint}")
 
+if failures:
+    sys.exit(1)
 print("OK: boot back guard wired (dispatcher callback, configChanges)")
 PY
+then
+  fail "boot back guard checks failed"
+fi
 ok "boot back guard wired"
 
 # JNI 导出名必须与 PLATFORM_CLASS 同步：Kotlin `external fun nativeComplete`
@@ -334,7 +417,7 @@ ok "boot back guard wired"
 # recv_timeout。这里从 bridge.rs 的 PLATFORM_CLASS 派生期望符号并断言存在。
 BRIDGE_SOURCE="$ROOT/src-tauri/src/platform/android/bridge.rs"
 [[ -f "$BRIDGE_SOURCE" ]] || fail "missing $BRIDGE_SOURCE"
-python3 -I - "$BRIDGE_SOURCE" <<'PY'
+if ! python3 -I - "$BRIDGE_SOURCE" <<'PY'
 import re
 import sys
 
@@ -396,26 +479,30 @@ expected = "Java_" + match.group(1).replace(".", "_") + "_nativeComplete"
 
 stripped = strip_rust_comments(source)
 exports = re.findall(r"\bfn\s+(Java_com_[A-Za-z0-9_]+)\s*\(", stripped)
-if expected not in exports:
+missing = expected not in exports
+if missing:
     print(
         f"FAIL: bridge.rs must export {expected} (derived from PLATFORM_CLASS)",
         file=sys.stderr,
     )
-    sys.exit(1)
 stale = sorted(set(exports) - {expected})
 if stale:
     print(
         "FAIL: bridge.rs still exports stale JNI name(s): " + ", ".join(stale),
         file=sys.stderr,
     )
+if missing or stale:
     sys.exit(1)
 print(f"OK: JNI export matches PLATFORM_CLASS ({expected})")
 PY
+then
+  fail "JNI export checks failed"
+fi
 ok "JNI export matches PLATFORM_CLASS"
 
 # B1 生物识别接线：alias 必须与 Kotlin 的 KEY_ALIAS 同源；三条命令必须同时
 # 出现在 debug/release handler；TS 客户端调用名必须与契约目录一致。
-python3 -I - "$BRIDGE_SOURCE" "$PLATFORM_SOURCE" "$ROOT/src-tauri/src/lib.rs" \
+if ! python3 -I - "$BRIDGE_SOURCE" "$PLATFORM_SOURCE" "$ROOT/src-tauri/src/lib.rs" \
   "$ROOT/src/core.ts" "$ROOT/../../packages/contracts/src/commands.ts" <<'PY'
 import re
 import sys
@@ -473,14 +560,18 @@ bridge, platform, lib, core, commands = (
     strip_comments(open(p, encoding="utf-8").read()) for p in sys.argv[1:]
 )
 
+failures = []
+
+
 def fail(message):
     print(f"FAIL: {message}", file=sys.stderr)
-    sys.exit(1)
+    failures.append(message)
 
 kotlin_alias = re.search(r'KEY_ALIAS\s*=\s*"([^"]+)"', platform)
 rust_alias = re.search(r'BIO_BLOB_REF\s*:\s*&str\s*=\s*"([^"]+)"', bridge)
 if not kotlin_alias or not rust_alias:
     fail("biometric alias constant missing (KEY_ALIAS / BIO_BLOB_REF)")
+    sys.exit(1)
 if kotlin_alias.group(1) != rust_alias.group(1):
     fail(
         "biometric alias mismatch: "
@@ -509,11 +600,16 @@ for command in (
     if command not in commands:
         fail(f"contracts COMMANDS is missing {command}")
 
+if failures:
+    sys.exit(1)
 print("OK: biometric alias/commands/TS wiring")
 PY
+then
+  fail "biometric wiring checks failed"
+fi
 ok "biometric alias/commands/TS wiring"
 
-python3 -I - "$APP/src" <<'PY'
+if ! python3 -I - "$APP/src" <<'PY'
 import glob
 import os
 import sys
@@ -530,14 +626,18 @@ def local(tag):
     return tag.rsplit("}", 1)[-1]
 
 
+failures = []
+
+
 def fail(*lines):
+    failures.append("\n".join(str(line) for line in lines))
     print(*lines, sep="\n", file=sys.stderr)
-    sys.exit(1)
 
 
 def resources(base):
     if not os.path.isdir(base):
         fail(f"FAIL: {base} not found")
+        return
     for source_set in sorted(os.listdir(base)):
         res = os.path.join(base, source_set, "res")
         if os.path.isdir(res):
@@ -551,6 +651,7 @@ for path in sorted(resources(sys.argv[1])):
         root = ET.parse(path).getroot()
     except ET.ParseError as exc:
         fail(f"FAIL: {path}: {exc}")
+        continue
     if local(root.tag) != "paths":
         continue
     found += 1
@@ -572,8 +673,13 @@ if bad:
         "  " + "\n  ".join(bad),
         "  allowed: " + ", ".join(f"<{t} path='{p}'>" for t, p in sorted(ALLOWED)),
     )
+if failures:
+    sys.exit(1)
 print(f"OK: FileProvider paths match allowlist ({found} resource)")
 PY
+then
+  fail "FileProvider checks failed"
+fi
 ok "FileProvider paths restricted to allowlist"
 
 # 单根分子目录：内核独占 media-tmp/kernel，壳只允许操作 media-tmp/shell；
@@ -608,7 +714,7 @@ fi
 if grep -Fq 'fun cleanupStale' "$KEEL_MEDIA"; then
   fail "cleanupStale belongs to the fenced Rust startup sweep, not KeelMedia"
 fi
-grep -Fq 'startsWith("received-")' "$ROOT/src-tauri/src/cache.rs" \
+grep -Fq 'starts_with("received-")' "$ROOT/src-tauri/src/cache.rs" \
   || fail "the startup shell sweep must clear legacy received-* files at the shell root"
 grep -Fq 'fn startup_shell_sweep' "$ROOT/src-tauri/src/cache.rs" \
   || fail "cache.rs must own the synchronous startup shell sweep"
@@ -702,14 +808,21 @@ sha256_of() {
     sha256sum "$1" | awk '{print $1}'
   fi
 }
-AAR_SHA=$(sha256_of "$AAR_FILE")
-[[ "$AAR_SHA" == "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b" ]] \
-  || fail "vendored AAR sha256 is $AAR_SHA, expected aa021794…; update README and get it re-reviewed"
+AAR_SHA=""
+if [[ -f "$AAR_FILE" ]]; then
+  AAR_SHA=$(sha256_of "$AAR_FILE")
+  [[ "$AAR_SHA" == "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b" ]] \
+    || fail "vendored AAR sha256 is $AAR_SHA, expected aa021794…; update README and get it re-reviewed"
+fi
 POM_FILE="$(dirname "$AAR_FILE")/rustls-platform-verifier-$LOCK_VER.pom"
-[[ -f "$POM_FILE" ]] || fail "missing vendored POM for $LOCK_VER"
-POM_SHA=$(sha256_of "$POM_FILE")
-[[ "$POM_SHA" == "78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362" ]] \
-  || fail "vendored POM sha256 is $POM_SHA, expected 78dcb69a…; update README and get it re-reviewed"
+POM_SHA=""
+if [[ -f "$POM_FILE" ]]; then
+  POM_SHA=$(sha256_of "$POM_FILE")
+  [[ "$POM_SHA" == "78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362" ]] \
+    || fail "vendored POM sha256 is $POM_SHA, expected 78dcb69a…; update README and get it re-reviewed"
+else
+  fail "missing vendored POM for $LOCK_VER"
+fi
 # One verifier version only: a split would reintroduce two rustls instances.
 RP_COUNT=$(grep -c '^name = "rustls-platform-verifier"$' "$ROOT/src-tauri/Cargo.lock" || true)
 [[ "$RP_COUNT" -eq 1 ]] \
@@ -805,10 +918,11 @@ grep -Fq 'setDisplayZoomControls(false)' "$MAIN_ACTIVITY" \
 grep -Fq 'zoomBy(1f / webView.scale)' "$MAIN_ACTIVITY" \
   || fail "MainActivity must restore a restored WebView's scale to 1.0"
 ok "WebView zoom locked"
-python3 -I - "$INDEX_HTML" "$VITE_CONFIG" "$ACCEPTANCE_GUARD" <<'PY'
+if ! python3 -I - "$INDEX_HTML" "$VITE_CONFIG" "$ACCEPTANCE_GUARD" <<'PY'
 import re
 import sys
 
+failures = []
 raw = open(sys.argv[1], encoding="utf-8").read()
 
 # Blank out HTML comments with equal-length whitespace so offsets and line
@@ -828,7 +942,7 @@ def line_of(offset):
 
 def fail(message):
     print(f"FAIL: {message}", file=sys.stderr)
-    sys.exit(1)
+    failures.append(message)
 
 
 # Guard against an unclosed `<!--`: the browser would swallow everything after
@@ -935,6 +1049,7 @@ if guard is None:
         "index.html has no executed inline WebView guard <script> "
         "(expected MIN_CHROME_MAJOR and renderGuard); old WebView would white-screen"
     )
+    sys.exit(1)
 
 body, end_state, bad_string_newline = strip_comments(guard.group(1))
 # An unclosed block comment or string literal leaves the script unparseable;
@@ -971,7 +1086,11 @@ if not re.search(r"\bmajor\s*<\s*MIN_CHROME_MAJOR\b", guard_clean):
 # The acceptance script carries the same threshold; it must not drift from the
 # guard (the fifth copy of this number). Strip comments first so a commented-out
 # constant cannot satisfy the check.
-index_major = int(re.search(r"MIN_CHROME_MAJOR\s*=\s*(\d+)", body).group(1))
+threshold = re.search(r"MIN_CHROME_MAJOR\s*=\s*(\d+)", body)
+if not threshold:
+    fail("index.html guard has no numeric MIN_CHROME_MAJOR assignment")
+    sys.exit(1)
+index_major = int(threshold.group(1))
 acceptance_clean, acceptance_state, acceptance_bad_string = strip_comments(
     open(sys.argv[3], encoding="utf-8").read(), blank_strings=True
 )
@@ -982,6 +1101,7 @@ acceptance_major = re.search(
 )
 if not acceptance_major:
     fail("10-webview-guard.mjs is missing `const MIN_CHROME_MAJOR = <n>;`")
+    sys.exit(1)
 if int(acceptance_major.group(1)) != index_major:
     fail(
         "10-webview-guard.mjs MIN_CHROME_MAJOR "
@@ -1006,6 +1126,7 @@ if (
 module = re.search(r"<script[^>]*\btype\s*=\s*['\"]module['\"]", html)
 if not module:
     fail('index.html has no <script type="module"> application entry')
+    sys.exit(1)
 
 guard_line = line_of(guard.start())
 module_line = line_of(module.start())
@@ -1014,10 +1135,11 @@ if guard_line >= module_line:
         f"WebView guard <script> (line {guard_line}) must appear before the "
         f'application module script (line {module_line})'
     )
-print(
-    f"OK: WebView startup guard present (threshold 108, "
-    f"script line {guard_line} < module line {module_line})"
-)
+if not failures:
+    print(
+        f"OK: WebView startup guard present (threshold 108, "
+        f"script line {guard_line} < module line {module_line})"
+    )
 
 # vite 构建目标：与守卫阈值同步，剥注释后要求生效的 target 恰为 es2021。
 vite_clean, vite_state, vite_bad_string_newline = strip_comments(
@@ -1046,8 +1168,13 @@ if active != ["es2021"]:
         "keep it in sync with the index.html WebView guard threshold 108. "
         f"Found active target(s): {active}"
     )
+if failures:
+    sys.exit(1)
 print("OK: vite build.target = es2021 (sync with WebView guard threshold 108)")
 PY
+then
+  fail "WebView guard checks failed"
+fi
 ok "WebView startup guard present (threshold 108, before app module)"
 ok "vite build.target = es2021"
 
@@ -1063,24 +1190,22 @@ ok "client/android/src TypeScript checks"
 # CSP 必须允许 asset 主机，否则图片/语音在 WebView 里加载失败。
 TAURI_CONF="$ROOT/src-tauri/tauri.conf.json"
 [[ -f "$TAURI_CONF" ]] || fail "missing $TAURI_CONF"
-python3 -I - "$TAURI_CONF" <<'PY'
+if ! python3 -I - "$TAURI_CONF" <<'PY'
 import json
 import sys
 
+failures = []
 security = json.load(open(sys.argv[1], encoding="utf-8")).get("app", {}).get("security", {})
 asset = security.get("assetProtocol") or {}
 if asset.get("enable") is not True:
-    print("FAIL: app.security.assetProtocol.enable must be true", file=sys.stderr)
-    sys.exit(1)
+    failures.append("app.security.assetProtocol.enable must be true")
 scope = asset.get("scope") or []
 expected = {"$APPLOCALDATA/media-tmp/**"}
 if len(scope) != 1 or set(scope) != expected:
-    print(
-        "FAIL: assetProtocol scope must be exactly "
-        f"{sorted(expected)}, found {scope}",
-        file=sys.stderr,
+    failures.append(
+        "assetProtocol scope must be exactly "
+        f"{sorted(expected)}, found {scope}"
     )
-    sys.exit(1)
 directives = {}
 for part in (security.get("csp") or "").split(";"):
     tokens = part.strip().split()
@@ -1088,13 +1213,15 @@ for part in (security.get("csp") or "").split(";"):
         directives[tokens[0]] = set(tokens[1:])
 for directive in ("img-src", "media-src"):
     if "http://asset.localhost" not in directives.get(directive, set()):
-        print(
-            f"FAIL: CSP {directive} must allow http://asset.localhost",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        failures.append(f"CSP {directive} must allow http://asset.localhost")
+if failures:
+    print("\n".join(f"FAIL: {message}" for message in failures), file=sys.stderr)
+    sys.exit(1)
 print("OK: asset protocol scope and CSP wired for media")
 PY
+then
+  fail "asset protocol / CSP checks failed"
+fi
 ok "asset protocol scope and CSP for media"
 
 # S7 周期缓存清理：Kotlin Worker/调度器、Rust JNI 导出与桥接签名必须同源；
@@ -1102,7 +1229,7 @@ ok "asset protocol scope and CSP for media"
 CACHE_KOTLIN="$APP/src/main/java/com/huaxia/keel/KeelCache.kt"
 CACHE_RUST="$ROOT/src-tauri/src/cache.rs"
 [[ -f "$CACHE_KOTLIN" ]] || fail "missing $CACHE_KOTLIN"
-python3 -I - "$GRADLE" "$CACHE_KOTLIN" "$CACHE_RUST" "$BRIDGE_SOURCE" <<'PY'
+if ! python3 -I - "$GRADLE" "$CACHE_KOTLIN" "$CACHE_RUST" "$BRIDGE_SOURCE" <<'PY'
 import re
 import sys
 
@@ -1112,9 +1239,12 @@ rust = open(sys.argv[3], encoding="utf-8").read()
 bridge = open(sys.argv[4], encoding="utf-8").read()
 
 
+failures = []
+
+
 def fail(message):
     print("FAIL: " + message, file=sys.stderr)
-    sys.exit(1)
+    failures.append(message)
 
 
 def strip_comments(source):
@@ -1160,8 +1290,13 @@ if not re.search(
     r'implementation\("androidx\.work:work-runtime:\d+\.\d+\.\d+"\)', gradle
 ):
     fail("androidx.work:work-runtime must be pinned to an exact version")
+if failures:
+    sys.exit(1)
 print("OK: cache scheduling wiring (worker, JNI, REPLACE, pinned WorkManager)")
 PY
+then
+  fail "cache scheduling checks failed"
+fi
 ok "cache scheduling wiring"
 
 # P1b-2 公开面收窄：内核只保留 cache_view_clear_locked(&Lease, ...)，壳的两处
@@ -1217,6 +1352,172 @@ else
 fi
 ok "release keeps Room-generated database and JNI target classes"
 
+# 扫码（E3）：CameraX 采集 + ZXing 解码，覆盖无 GMS 机型。坐标与版本必须精确
+# 固定；出现 mlkit / play-services / gms / journeyapps 依赖即违反用户口径。
+# Kotlin 入口、bridge 类名与两个 JNI 回调必须同源，否则运行期 UnsatisfiedLinkError。
+SCANNER_KOTLIN="$APP/src/main/java/com/huaxia/keel/KeelScanner.kt"
+SCANNER_RUST="$ROOT/src-tauri/src/scanner.rs"
+[[ -f "$SCANNER_KOTLIN" ]] || fail "missing $SCANNER_KOTLIN"
+[[ -f "$SCANNER_RUST" ]] || fail "missing $SCANNER_RUST"
+if ! python3 -I - "$GRADLE" "$PROGUARD" "$SCANNER_KOTLIN" "$SCANNER_RUST" "$BRIDGE_SOURCE" <<'PY'
+import re
+import sys
+
+gradle, proguard, kotlin, rust, bridge = (
+    open(path, encoding="utf-8").read() for path in sys.argv[1:]
+)
+
+
+failures = []
+
+
+def fail(message):
+    print("FAIL: " + message, file=sys.stderr)
+    failures.append(message)
+
+
+PINNED = {
+    "com.google.zxing:core": "3.5.4",
+    "androidx.camera:camera-core": "1.7.0",
+    "androidx.camera:camera-camera2": "1.7.0",
+    "androidx.camera:camera-lifecycle": "1.7.0",
+    "androidx.camera:camera-view": "1.7.0",
+}
+for coordinate, version in PINNED.items():
+    pattern = (
+        r'implementation\("'
+        + re.escape(coordinate)
+        + r":"
+        + re.escape(version)
+        + r'"\)'
+    )
+    if not re.search(pattern, gradle):
+        fail(f"{coordinate} must be pinned to {version} in build.gradle.kts")
+
+
+def without_comments(source):
+    """Drops // and /* */ comments so prose about the ban cannot trip the scan.
+
+    A // preceded by ':' belongs to a URL inside a string literal, not to a
+    comment, so it is kept.
+    """
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    kept = []
+    for line in source.splitlines():
+        comment = re.search(r"(?<!:)//", line)
+        if comment:
+            line = line[: comment.start()]
+        kept.append(line)
+    return "\n".join(kept)
+
+
+# Layer 1 (always): only dependency declaration lines are judged, so comments
+# that describe the ban stay legal while a real GMS coordinate is still caught.
+DECLARATIONS = (
+    "implementation(",
+    "api(",
+    "compileOnly(",
+    "runtimeOnly(",
+    "kapt(",
+    "annotationProcessor(",
+)
+declarations = [
+    line.strip()
+    for line in without_comments(gradle).splitlines()
+    if line.strip().startswith(DECLARATIONS)
+]
+for needle in ("mlkit", "play-services", "com.google.android.gms", "journeyapps"):
+    for line in declarations:
+        if needle in line:
+            fail(
+                "scanner dependencies must stay GMS-free; build.gradle.kts "
+                f"declares {line}"
+            )
+
+if not re.search(r"^-keep class com\.google\.zxing\.\*\* \{ \*; \}\s*$", proguard, re.M):
+    fail("proguard-rules.pro must keep com.google.zxing for release R8")
+if not re.search(r"^-keep class com\.huaxia\.keel\.KeelScanner \{ \*; \}\s*$", proguard, re.M):
+    fail("proguard-rules.pro must keep KeelScanner (JNI target and callback names)")
+
+for entry in ("start(context: Context): Boolean", "stop()", "setTorch(on: Boolean): Boolean"):
+    if f"@JvmStatic\n    fun {entry}" not in kotlin:
+        fail(f"KeelScanner.kt must expose @JvmStatic fun {entry}")
+for entry in ("external fun nativeScanResult(texts: Array<String>)",
+              "external fun nativeScanError(kind: String)"):
+    if entry not in kotlin:
+        fail(f"KeelScanner.kt must declare {entry}")
+
+class_match = re.search(r'SCANNER_CLASS\s*:\s*&str\s*=\s*"([^"]+)"', bridge)
+if not class_match:
+    fail("bridge.rs must declare SCANNER_CLASS")
+    sys.exit(1)
+prefix = "Java_" + class_match.group(1).replace(".", "_")
+for symbol in (prefix + "_nativeScanResult", prefix + "_nativeScanError"):
+    if not re.search(r"\bfn\s+" + re.escape(symbol) + r"\s*\(", rust):
+        fail(f"scanner.rs must export {symbol} (derived from SCANNER_CLASS)")
+if failures:
+    sys.exit(1)
+print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0, no GMS) and JNI symbols match")
+PY
+then
+  fail "scanner checks failed"
+fi
+ok "scanner dependencies pinned and JNI wired"
+
+# Layer 2 (default on): the authoritative zero-GMS audit. Layer 1 only reads
+# declarations; this resolves the real releaseRuntimeClasspath and asserts no
+# GMS/Play Services/ML Kit entry — the transitive graph is what ships.
+if [[ "$GRADLE_AUDIT" -eq 1 ]]; then
+  if [[ "$GRADLE_AUDIT_FORCED" -eq 1 && "${KEEL_GRADLE_AUDIT:-1}" == "0" ]]; then
+    printf '[gate] gradle audit: forced on (release)\n'
+  else
+    printf '[gate] gradle audit: on (config=all release runtime classpaths)\n'
+  fi
+  # Release configurations are named per ABI (armReleaseRuntimeClasspath,
+  # x86ReleaseRuntimeClasspath, …), so they are discovered from the output
+  # instead of being named here. A run without any such section fails closed:
+  # nothing was verified.
+  AUDIT_LOG="$(mktemp "${TMPDIR:-/tmp}/keel-gradle-audit.XXXXXX")" || AUDIT_LOG=""
+  if [[ -z "$AUDIT_LOG" || ! -f "$AUDIT_LOG" ]]; then
+    fail "could not create the audit log for :app:dependencies"
+  elif ! (cd "$APP/.." && ./gradlew :app:dependencies) >"$AUDIT_LOG" 2>&1; then
+    printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
+    cat "$AUDIT_LOG" >&2
+    fail "Gradle dependency audit command failed (:app:dependencies); log kept at $AUDIT_LOG"
+  elif [[ ! -s "$AUDIT_LOG" ]]; then
+    fail "Gradle dependency audit produced no output; log kept at $AUDIT_LOG"
+  else
+    RELEASE_CONFIGS="$(grep -Eo '^[A-Za-z0-9_-]+ReleaseRuntimeClasspath|^releaseRuntimeClasspath' \
+      "$AUDIT_LOG" | sort -u || true)"
+    if [[ -z "$RELEASE_CONFIGS" ]]; then
+      printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
+      fail "no release configuration found in :app:dependencies output"
+    else
+      printf '[gate] gradle audit: release configurations: %s\n' \
+        "${RELEASE_CONFIGS//$'\n'/ }"
+      # grep exit 1 means "no match", which is the passing case; only its
+      # output decides the gate. A gradle failure was handled above.
+      hits="$(grep -Ei 'gms|play-services|mlkit' "$AUDIT_LOG" || true)"
+      if [[ -n "$hits" ]]; then
+        printf '%s\n' "$hits" >&2
+        printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
+        fail "resolved dependencies contain GMS / Play Services / ML Kit entries; log kept at $AUDIT_LOG"
+      else
+        rm -f "$AUDIT_LOG"
+        ok "Gradle dependency audit: no GMS / Play Services / ML Kit"
+      fi
+    fi
+  fi
+else
+  if [[ "${KEEL_GRADLE_AUDIT:-1}" == "0" && "$GRADLE_AUDIT_FORCED" -eq 0 ]]; then
+    printf '[gate] gradle audit: off (KEEL_GRADLE_AUDIT=0, local only)\n'
+  else
+    # Deliberately not "off": the audit did not run at all, so a static-only
+    # result must never be read as a verified dependency graph.
+    printf '[gate] gradle audit: NOT VERIFIED (static mode, no JDK)\n'
+  fi
+fi
+
 if [[ "$STATIC" -eq 0 ]]; then
   RELEASE_APK="$(python3 -I - "$APP/build/outputs/apk/universal/release" <<'PY'
 import os
@@ -1238,12 +1539,16 @@ PY
 )"
   DEXDUMP_BIN="$(ls "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/*/dexdump 2>/dev/null | tail -1 || true)"
   if [[ -z "$RELEASE_APK" ]]; then
-    ok "release APK absent; dex keep checks skipped"
+    skip "release APK absent; dex keep checks skipped"
   elif [[ -z "$DEXDUMP_BIN" ]]; then
-    ok "dexdump unavailable; dex keep checks skipped"
+    skip "dexdump unavailable; dex keep checks skipped"
+  elif [[ -z "$(command -v unzip 2>/dev/null)" ]]; then
+    fail "unzip is required for release dex keep checks"
+    skip "release dex keep checks"
   else
     DEX_TMP="$(mktemp -d)"
-    unzip -o -q "$RELEASE_APK" 'classes*.dex' -d "$DEX_TMP"
+    unzip -o -q "$RELEASE_APK" 'classes*.dex' -d "$DEX_TMP" \
+      || fail "could not extract classes*.dex from the release APK"
     dex_has_method() {
       local descriptor="$1" method="$2" signature="${3:-}" dex
       for dex in "$DEX_TMP"/classes*.dex; do
@@ -1290,8 +1595,8 @@ PY
 fi
 
 if [[ "$STATIC" -eq 1 ]]; then
-  ok "static checks complete; APK checks skipped (ELF p_align, zipalign) — build, then run without --static"
-  exit 0
+  skip "APK checks not run (--static): ELF p_align, zipalign"
+  finish
 fi
 
 if [[ -n "$APK_ARG" ]]; then
@@ -1313,13 +1618,17 @@ print(newest[1] if newest else "")
 PY
 )"
 fi
-[[ -n "${APK:-}" && -f "$APK" ]] || fail "APK not found; build first: npm run tauri -- android build --debug"
+if [[ -z "${APK:-}" || ! -f "$APK" ]]; then
+  fail "APK not found; build first: npm run tauri -- android build --debug"
+  skip "ELF p_align and zipalign checks need an APK"
+  finish
+fi
 ok "APK: $APK"
 
 NDK="${ANDROID_NDK_HOME:-${NDK_HOME:-unknown}}"
 echo "NDK: $NDK"
 
-python3 -I - "$APK" <<'PY'
+if ! python3 -I - "$APK" <<'PY'
 import struct
 import sys
 import zipfile
@@ -1370,11 +1679,17 @@ if failures:
     print("ELF alignment check failed:", *failures, sep="\n  ")
     sys.exit(1)
 PY
+then
+  fail "ELF alignment checks failed"
+fi
 ok "all .so PT_LOAD p_align >= 0x4000"
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-[[ -n "$SDK" ]] || fail "ANDROID_SDK_ROOT/ANDROID_HOME not set"
-[[ -d "$SDK/build-tools" ]] || fail "no build-tools directory under $SDK"
+if [[ -z "$SDK" || ! -d "$SDK/build-tools" ]]; then
+  fail "ANDROID_SDK_ROOT/ANDROID_HOME not set or has no build-tools"
+  skip "zipalign check needs Android build-tools"
+  finish
+fi
 
 ZIPALIGN="$(python3 -I - "$SDK/build-tools" <<'PY'
 import os
@@ -1397,3 +1712,5 @@ PY
 [[ -n "$ZIPALIGN" && -x "$ZIPALIGN" ]] || fail "zipalign not found under $SDK/build-tools"
 "$ZIPALIGN" -c -P 16 -v 4 "$APK" >/dev/null || fail "zipalign -c -P 16 failed ($ZIPALIGN)"
 ok "zipalign -c -P 16 passed ($ZIPALIGN)"
+
+finish

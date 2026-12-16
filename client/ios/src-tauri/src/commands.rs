@@ -144,9 +144,9 @@ pub fn address_validate(request: AddressValidateRequest) -> AddressValidateRespo
 #[cfg(debug_assertions)]
 fn profile_command(name: &str, started: std::time::Instant, ok: bool) {
     let ms = started.elapsed().as_secs_f64() * 1000.0;
-    eprintln!(
+    crate::log::log_line(&format!(
         "{{\"m\":\"media.prof\",\"op\":\"command\",\"stage\":\"{name}\",\"ms\":{ms:.1},\"ok\":{ok}}}"
-    );
+    ));
 }
 
 #[cfg(not(debug_assertions))]
