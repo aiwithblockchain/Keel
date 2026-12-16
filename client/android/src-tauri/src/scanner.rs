@@ -83,6 +83,11 @@ fn assert_gate_not_reentered() {
     debug_assert!(!gate_is_held_locally(), "GATE re-entered from its own critical section");
 }
 
+/// The Kotlin session's no-frame window, mirrored here for the event line
+/// (`scan.no_frames after_ms=`). Keep equal to `KeelScanner.NO_FRAMES_TIMEOUT_MS`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const NO_FRAMES_MS: u64 = 5000;
+
 /// How long `end` waits for a publish already inside the gate. The only work
 /// there is one `app.emit` — normally sub-millisecond; 200 ms is headroom for
 /// a busy system while keeping the stop path bounded. On timeout at most that
@@ -175,6 +180,22 @@ fn logline(level: &str, message: &str) {
     crate::platform::android::bridge::logcat(level, message);
 }
 
+/// One event-vocabulary line. Every device event goes through here so the tag,
+/// the level and the channel (JNI `android.util.Log`, tag `keel`) stay in one
+/// place; the vocabulary itself is fixed and lives at the call sites.
+pub(crate) fn log_event(message: &str) {
+    logline("i", message);
+}
+
+/// The *attempt* epoch: the value the most recent `begin` bump produced. It is
+/// not guaranteed to belong to a live session — a begin refused because the
+/// vault is locked still moved the counter. Event lines emitted outside a
+/// session call (lock path, stop command) name it as `gen`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn current_epoch() -> u64 {
+    EPOCH.load(Ordering::SeqCst)
+}
+
 /// The single worker that publishes for main-thread callbacks. Started lazily
 /// and lives for the process: it parks on the queue's condvar (no polling) and
 /// the Android core has no shutdown hook to join it earlier.
@@ -196,7 +217,7 @@ fn start_publish_worker() -> Option<SharedQueue> {
     match spawned {
         Ok(_) => Some(shared),
         Err(error) => {
-            logline("e", &format!("scan publish worker unavailable: {error}"));
+            logline("e", &format!("publish worker unavailable: {error}"));
             None
         }
     }
@@ -314,7 +335,7 @@ fn run_error_job(job: ErrorJob) {
                 emit_ungated(SCAN_ERROR_EVENT, ScanErrorPayload { kind });
             });
             if outcome == GateOutcome::Busy {
-                logline("w", "scan error event dropped: gate busy");
+                logline("w", "scan error dropped: gate busy");
             }
         },
         settle_error_barrier,
@@ -417,7 +438,6 @@ fn settle_error_barrier(job_epoch: u64) {
                 return;
             }
             SETTLE_PENDING.store(true, Ordering::SeqCst);
-            logline("e", "scan error barrier settle timed out; retry scheduled");
             schedule_retry(job_epoch);
         }
     }
@@ -454,6 +474,8 @@ pub(crate) fn begin() -> Option<u64> {
         schedule_retry(epoch);
         return None;
     };
+    #[cfg(debug_assertions)]
+    let _reentry_guard = GateReentryGuard::enter();
     if VAULT_LOCKED.load(Ordering::SeqCst) {
         // Secondary guard, under the gate: the command layer already refused a
         // locked vault, but a lock that landed while this start was in flight
@@ -526,7 +548,6 @@ pub(crate) fn halt_now(job_epoch: u64) {
             }
         },
         |epoch| {
-            logline("e", "scan halt could not settle the gate; retry scheduled");
             schedule_retry(epoch);
         },
     );
@@ -592,6 +613,8 @@ fn wait_for_previous_stop_state(
     active.store(false, Ordering::Release);
     match await_gate(gate, timeout) {
         Ok(_gate) => {
+            #[cfg(debug_assertions)]
+            let _reentry_guard = GateReentryGuard::enter();
             active.store(false, Ordering::Release);
             pending.store(false, Ordering::SeqCst);
             true
@@ -627,13 +650,8 @@ pub(crate) fn end() -> Result<(), Duration> {
         Err(waited) => {
             SETTLE_PENDING.store(true, Ordering::SeqCst);
             let active = ACTIVE.load(Ordering::Acquire);
-            logline(
-                "e",
-                &format!(
-                    "scan barrier closed, gate busy for {waited:?} (ACTIVE={active}); \
-                     at most one in-flight scan event may still arrive"
-                ),
-            );
+            // The caller emits the `scan.stop source=timeout result=gate_timeout`
+            // line; this path only schedules the settle.
             schedule_retry(epoch);
             if cfg!(debug_assertions) {
                 panic!("scanner: stop gate still held after {waited:?} (ACTIVE={active})");
@@ -653,7 +671,7 @@ fn schedule_retry(epoch: u64) {
     let spawned = std::thread::Builder::new()
         .name("scan-stop-retry".to_owned())
         .spawn(move || {
-            let settled = retry_loop(
+            let (settled, attempts_used) = retry_loop(
                 &GATE,
                 &ACTIVE,
                 &EPOCH,
@@ -663,16 +681,11 @@ fn schedule_retry(epoch: u64) {
             );
             if settled {
                 SETTLE_PENDING.store(false, Ordering::SeqCst);
-                logline("i", "scan stop retry settled after an earlier gate timeout");
-            } else {
-                logline(
-                    "e",
-                    &format!(
-                        "scan stop retry abandoned (epoch {epoch} superseded or \
-                         {STOP_RETRY_ATTEMPTS} attempts exhausted)"
-                    ),
-                );
             }
+            log_event(&format!(
+                "scan.stop_retry result={} attempts={attempts_used} gen={epoch}",
+                if settled { "settled" } else { "abandoned" },
+            ));
             RETRYING.store(false, Ordering::SeqCst);
         });
     if spawned.is_err() {
@@ -685,8 +698,9 @@ fn claim_retry_slot(retrying: &AtomicBool) -> bool {
     !retrying.swap(true, Ordering::SeqCst)
 }
 
-/// Retries a timed-out settle. False means it gave up — the epoch moved on or
-/// the attempts ran out; either way a newer session is left alone.
+/// Retries a timed-out settle. `(false, n)` means it gave up after `n`
+/// attempts — the epoch moved on or the attempts ran out; either way a newer
+/// session is left alone.
 fn retry_loop(
     gate: &Mutex<()>,
     active: &AtomicBool,
@@ -694,18 +708,18 @@ fn retry_loop(
     job_epoch: u64,
     delay: Duration,
     attempts: u32,
-) -> bool {
-    for _ in 0..attempts {
+) -> (bool, u32) {
+    for attempt in 1..=attempts {
         std::thread::sleep(delay);
         match with_current_epoch(gate, epoch, job_epoch, STOP_GATE_TIMEOUT, || {
             active.store(false, Ordering::Release);
         }) {
-            GateOutcome::Done => return true,
-            GateOutcome::EpochMoved => return false,
+            GateOutcome::Done => return (true, attempt),
+            GateOutcome::EpochMoved => return (false, attempt),
             GateOutcome::Busy => {}
         }
     }
-    false
+    (false, attempts)
 }
 
 /// Closes the barrier before waiting on the gate: a timeout must never leave
@@ -718,6 +732,8 @@ fn close_barrier(
 ) -> Result<(), Duration> {
     active.store(false, Ordering::Release);
     let _gate = await_gate(gate, timeout)?;
+    #[cfg(debug_assertions)]
+    let _reentry_guard = GateReentryGuard::enter();
     // Idempotent: `begin` may have reopened the barrier between the store
     // above and this lock; close it again.
     active.store(false, Ordering::Release);
@@ -771,6 +787,8 @@ fn emit_ungated<T: serde::Serialize + Clone>(event: &'static str, payload: T) {
 #[cfg(test)]
 fn publish<F: FnOnce()>(gate: &Mutex<()>, active: &AtomicBool, f: F) {
     let _gate = lock_gate(gate);
+    #[cfg(debug_assertions)]
+    let _reentry_guard = GateReentryGuard::enter();
     if !active.load(Ordering::Acquire) {
         return;
     }
@@ -857,6 +875,12 @@ pub extern "system" fn Java_com_huaxia_keel_KeelScanner_nativeScanError(
     // Only the two contract kinds exist; anything else fails closed to the
     // start failure, which the UI already renders as the retryable card.
     let kind = if kind == "no_frames" { "no_frames" } else { "start_failed" };
+    // Event lines name the session by the token it was started with; the
+    // vocabulary has no other fields, so nothing else is added here.
+    log_event(&format!("scan.error kind={kind} gen={token}"));
+    if kind == "no_frames" {
+        log_event(&format!("scan.no_frames after_ms={NO_FRAMES_MS} gen={token}"));
+    }
     // This callback runs on the main thread. Publishing here would take the
     // gate and, with a full event pipe, rebuild the deadlock the stop path
     // just removed. The job carries the token of the session that reported it,
@@ -1044,7 +1068,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(35));
             release_tx.send(()).unwrap();
 
-            assert!(retry.join().unwrap(), "the retry settles once the gate frees");
+            let (settled, _) = retry.join().unwrap();
+            assert!(settled, "the retry settles once the gate frees");
         });
 
         assert!(!active.load(Ordering::Acquire));
@@ -1058,7 +1083,7 @@ mod tests {
         // old one and must leave the new barrier alone.
         let epoch = AtomicU64::new(1);
 
-        assert!(!retry_loop(&gate, &active, &epoch, 0, Duration::from_millis(1), 3));
+        assert!(!retry_loop(&gate, &active, &epoch, 0, Duration::from_millis(1), 3).0);
         assert!(
             active.load(Ordering::Acquire),
             "a late retry must not close the new session's barrier",

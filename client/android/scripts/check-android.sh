@@ -1399,6 +1399,7 @@ SCANNER_RUST="$ROOT/src-tauri/src/scanner.rs"
 [[ -f "$SCANNER_KOTLIN" ]] || fail "missing $SCANNER_KOTLIN"
 [[ -f "$SCANNER_RUST" ]] || fail "missing $SCANNER_RUST"
 if ! python3 -I - "$GRADLE" "$PROGUARD" "$SCANNER_KOTLIN" "$SCANNER_RUST" "$BRIDGE_SOURCE" <<'PY'
+import os
 import re
 import sys
 
@@ -1550,6 +1551,30 @@ if rust.count("emit_ungated(") < 3:
     fail("scanner.rs must route the gated acts through emit_ungated")
 if "emit_ungated(" not in body_window(rust, "fn run_error_job("):
     fail("scanner.rs run_error_job must use emit_ungated inside its GATE section")
+# 事件词表（docs/tech/device-log-events.md）：八类事件名必须在壳层源码里各至少
+# 有一个产生点。匹配 "name "（行内字段紧随其后）而不是裸名，`scan.stop` 因此不会
+# 被 `scan.stop_retry` 顶替；注释先剥掉，讨论这些名字的散文不能冒充产生点。
+shell_sources = {}
+for relative in ("scanner.rs", "core.rs", "platform/mod.rs", "platform/android/mod.rs"):
+    path = os.path.join(os.path.dirname(sys.argv[4]), relative)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            shell_sources[relative] = without_comments(handle.read())
+    except OSError:
+        fail(f"missing shell source for the event audit: {relative}")
+EVENTS = (
+    "scan.start",
+    "scan.stop",
+    "scan.no_frames",
+    "scan.error",
+    "scan.stop_retry",
+    "app.lifecycle",
+    "vault.lock",
+    "permission.change",
+)
+for event in EVENTS:
+    if not any(event + " " in source for source in shell_sources.values()):
+        fail(f"event vocabulary: no producer for '{event}' in the shell sources")
 if failures:
     sys.exit(1)
 print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0, no GMS) and JNI symbols match")

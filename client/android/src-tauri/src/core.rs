@@ -516,9 +516,27 @@ impl EventSink for TauriEventSink {
         // this path sees the flag under the gate and refuses; the barrier is
         // closed unconditionally (lock priority), without an epoch check.
         crate::scanner::lock_vault();
-        let _ = crate::scanner::end();
+        // The stop line is only meaningful when a session was live (or already
+        // settling); an idle lock must not fake a `scan.stop`.
+        let scan_was_live = crate::scanner::is_active() || crate::scanner::stop_pending();
+        let gen = crate::scanner::current_epoch();
+        let barrier = crate::scanner::end();
         #[cfg(target_os = "android")]
-        let _ = crate::platform::android::bridge::scan_stop();
+        let stopped = crate::platform::android::bridge::scan_stop();
+        #[cfg(not(target_os = "android"))]
+        let stopped: Result<(), ()> = Ok(());
+        if scan_was_live {
+            let (source, result) = if stopped.is_err() {
+                ("lock", "camera_error")
+            } else if barrier.is_err() {
+                ("timeout", "gate_timeout")
+            } else {
+                ("lock", "ok")
+            };
+            crate::scanner::log_event(&format!(
+                "scan.stop source={source} result={result} gen={gen}",
+            ));
+        }
         cleanup_on_lock(&self.gate);
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
@@ -3193,7 +3211,10 @@ impl CoreInner {
                     self.soft_locked.store(false, Ordering::SeqCst);
                     secure_reasons(status.state)
                 }
-                Err(_) => self.vault_secure_fail_closed(),
+                Err(_) => {
+                    let (locked, onboarding, _) = self.vault_secure_fail_closed();
+                    (locked, onboarding)
+                }
             };
             // Turn a reason on before clearing the other so FLAG_SECURE never
             // blinks off in the middle of a state transition.
@@ -3255,18 +3276,19 @@ impl CoreInner {
         // `Ok(Unlocked)` could clear the flag that a lock which won the race
         // just set. The session clears the in-memory key before checking the
         // password, so any failure leaves the vault locked.
-        let (was_unlocked, outcome, locked_secure) = {
+        let (was_unlocked, outcome, locked_secure, wiped) = {
             let _ops = lock(&self.lock_ops);
             let was_unlocked = self.is_unlocked();
             let outcome = self.session().and_then(|session| session.unlock(password));
             // Derive the flags from this attempt's own session result while
             // still under `lock_ops`; a failed state read fails closed.
-            let (locked_secure, onboarding_secure) = match &outcome {
+            let (locked_secure, onboarding_secure, wiped) = match &outcome {
                 Ok(status) => {
                     // Drop the soft lock inside this same critical section, so
                     // init's re-assert can never announce after a success.
                     self.soft_locked.store(false, Ordering::SeqCst);
-                    secure_reasons(status.state)
+                    let (locked, onboarding) = secure_reasons(status.state);
+                    (locked, onboarding, false)
                 }
                 Err(_) => self.vault_secure_fail_closed(),
             };
@@ -3278,7 +3300,7 @@ impl CoreInner {
             // the lock reason so the flag never blinks off mid-transition.
             self.set_onboarding_secure(onboarding_secure);
             self.set_locked_secure(locked_secure);
-            (was_unlocked, outcome, locked_secure)
+            (was_unlocked, outcome, locked_secure, wiped)
         };
         match outcome {
             Ok(status) => {
@@ -3293,6 +3315,17 @@ impl CoreInner {
                 if was_unlocked && locked_secure {
                     self.emit_app_locked(UNLOCK_FAILURE_LOCK_REASON);
                 }
+                // The duress line keys on the wipe alone: a vault already
+                // locked by a background/hard lock still gets erased by a
+                // duress phrase, and `was_unlocked` is false in that case, so
+                // that attempt would otherwise leave no trace. The manual line
+                // keeps the unlocked-transition guard — a plain wrong password
+                // against a locked vault must not log on every keystroke.
+                if wiped {
+                    crate::scanner::log_event("vault.lock source=duress");
+                } else if was_unlocked && locked_secure {
+                    crate::scanner::log_event("vault.lock source=manual");
+                }
                 Err(error)
             }
         }
@@ -3301,11 +3334,19 @@ impl CoreInner {
     /// Reports the secure-screen reasons after a failed unlock. A still-locked
     /// vault keeps the lock reason; an erased vault (duress wipe) turns the
     /// onboarding reason back on, matching `init`. If the state cannot be read,
-    /// hold the lock reason rather than fail open.
-    fn vault_secure_fail_closed(&self) -> (bool, bool) {
+    /// hold the lock reason rather than fail open. The third value reports the
+    /// duress wipe so the caller can name the lock source in its event.
+    fn vault_secure_fail_closed(&self) -> (bool, bool, bool) {
         match self.session().and_then(|session| session.status()) {
-            Ok(status) => secure_reasons(status.state),
-            Err(_) => (true, false),
+            Ok(status) => {
+                let (locked, onboarding) = secure_reasons(status.state);
+                (
+                    locked,
+                    onboarding,
+                    matches!(status.state, VaultState::Uninitialized),
+                )
+            }
+            Err(_) => (true, false, false),
         }
     }
 
@@ -3330,6 +3371,7 @@ impl CoreInner {
         };
         if was_unlocked {
             self.emit_app_locked(reason);
+            crate::scanner::log_event(&format!("vault.lock source={}", lock_source(reason)));
         }
         // Reconcile the shell-side preview state only after the lock has been
         // decided and announced. The locked reason now holds FLAG_SECURE, so
@@ -3561,7 +3603,20 @@ impl CoreInner {
     }
 
     fn emit_soft_locked(&self) {
+        crate::scanner::log_event("vault.lock source=soft");
         self.events.emit_soft_locked(SoftLockedPayload {});
+    }
+}
+
+/// Maps the contract's lock reason onto the event vocabulary. The shell has no
+/// `screen_lock` producer today — a device screen lock reaches the app as a
+/// background event — so it is recorded the same way.
+fn lock_source(reason: VaultLockReason) -> &'static str {
+    match reason {
+        VaultLockReason::Manual => "manual",
+        VaultLockReason::Timeout => "timeout",
+        VaultLockReason::Background | VaultLockReason::ScreenLock => "background",
+        _ => "background",
     }
 }
 

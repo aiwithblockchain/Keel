@@ -30,6 +30,21 @@ fn parse_permission(raw: &str) -> (String, bool) {
     (status, can_request)
 }
 
+/// Why Kotlin refused `start` before a session existed. A missing camera
+/// permission is `denied` (an unreadable status fails closed into the same
+/// bucket); anything else is `no_camera`, which is also how the shell treats
+/// a start that returned false on a device that does have a camera.
+fn start_refusal() -> &'static str {
+    let denied = bridge::camera_permission()
+        .map(|raw| parse_permission(&raw).0 != "granted")
+        .unwrap_or(true);
+    if denied {
+        "denied"
+    } else {
+        "no_camera"
+    }
+}
+
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
     push_enabled: AtomicBool,
@@ -112,6 +127,19 @@ impl AndroidPlatform {
             _ => return Ok(crate::platform::PermissionInfo::unsupported(kind)),
         };
         let (status, can_request) = parse_permission(&raw);
+        // The log field is whitelisted: the Kotlin bridge is ours, but a
+        // free-form status must never reach logcat. The UI keeps the raw value
+        // in `PermissionInfo.status`.
+        let logged_status = match status.as_str() {
+            "granted" | "denied" | "notDetermined" => status.as_str(),
+            _ => "unknown",
+        };
+        // The only permission producer: a prompt that actually ran and changed
+        // (or confirmed) the OS state. Plain reads stay silent so polling the
+        // settings page cannot flood the log.
+        crate::scanner::log_event(&format!(
+            "permission.change kind={kind} status={logged_status}",
+        ));
         Ok(crate::platform::PermissionInfo {
             kind: kind.to_string(),
             status,
@@ -149,6 +177,10 @@ impl AndroidPlatform {
         if crate::scanner::stop_pending() {
             let _ = bridge::scan_stop();
             if !crate::scanner::wait_for_previous_stop(START_SETTLE_TIMEOUT) {
+                crate::scanner::log_event(&format!(
+                    "scan.start result=busy gen={}",
+                    crate::scanner::current_epoch(),
+                ));
                 return Ok(false);
             }
         }
@@ -156,28 +188,37 @@ impl AndroidPlatform {
             // Busy: the previous publish still holds the gate, or the vault
             // locked mid-flight. The barrier is closed and a retry owns the
             // settle; no camera was touched.
+            crate::scanner::log_event(&format!(
+                "scan.start result=busy gen={}",
+                crate::scanner::current_epoch(),
+            ));
             return Ok(false);
         };
-        match bridge::scan_start(token as i64) {
+        let (outcome, result) = match bridge::scan_start(token as i64) {
             Ok(true) => {
                 if crate::scanner::is_active() {
-                    Ok(true)
+                    (Ok(true), "ok")
                 } else {
                     // Deterministic: the barrier is already closed, so stop the
                     // camera this call started and answer `false`.
                     let _ = bridge::scan_stop();
-                    Ok(false)
+                    (Ok(false), "busy")
                 }
             }
             Ok(false) => {
+                // Kotlin refused before a session existed: the camera
+                // permission or the hardware is the only reason it reports.
+                let refusal = start_refusal();
                 let _ = crate::scanner::end();
-                Ok(false)
+                (Ok(false), refusal)
             }
             Err(error) => {
                 let _ = crate::scanner::end();
-                Err(error)
+                (Err(error), "failed")
             }
-        }
+        };
+        crate::scanner::log_event(&format!("scan.start result={result} gen={token}"));
+        outcome
     }
 
     /// Stops the session. The barrier closes before the Kotlin teardown runs,
@@ -188,8 +229,20 @@ impl AndroidPlatform {
     /// that may still be in flight. The command reports `INTERNAL` so the
     /// caller knows the settle was not clean and retries.
     pub fn scan_stop(&self) -> Result<(), PlatformError> {
+        let gen = crate::scanner::current_epoch();
         let barrier = crate::scanner::end();
         let stopped = bridge::scan_stop();
+        // `timeout` is reserved for the shell's own settle timeout and only
+        // pairs with `gate_timeout`; a camera stop failure outranks it because
+        // that is what the caller has to act on.
+        let (source, result) = match (&stopped, &barrier) {
+            (Err(_), _) => ("ui", "camera_error"),
+            (Ok(()), Err(_)) => ("timeout", "gate_timeout"),
+            (Ok(()), Ok(())) => ("ui", "ok"),
+        };
+        crate::scanner::log_event(&format!(
+            "scan.stop source={source} result={result} gen={gen}",
+        ));
         match (barrier, stopped) {
             (Ok(()), Ok(())) => Ok(()),
             (_, Err(error)) => Err(error),

@@ -165,9 +165,18 @@ pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
                         }
                     };
                     state.platform().dispatch(lifecycle);
+                    crate::scanner::log_event(if backgrounded {
+                        "app.lifecycle state=background"
+                    } else {
+                        "app.lifecycle state=foreground"
+                    });
                 }
                 // Without a deep-sleep-aware clock the lock timeout cannot be
-                // evaluated; fail closed instead of mixing clocks.
+                // evaluated; fail closed instead of mixing clocks. No lifecycle
+                // observation is recorded here — this branch has no usable
+                // clock, so writing a state line would be inventing one. The
+                // forced lock's `vault.lock source=background` line is the
+                // evidence.
                 None => {
                     let _ = state.lock_now(VaultLockReason::Background);
                 }
