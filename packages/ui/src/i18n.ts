@@ -329,6 +329,32 @@ export interface Strings {
     networkError: string;
     failed: string;
     hint: string;
+    scan: string;
+  };
+
+  scan: {
+    title: string;
+    hint: string;
+    manual: string;
+    torchOn: string;
+    torchOff: string;
+    deniedTitle: string;
+    deniedBody: string;
+    restrictedTitle: string;
+    restrictedBody: string;
+    openSettings: string;
+    unavailableTitle: string;
+    unavailableBody: string;
+    startFailedTitle: string;
+    startFailedBody: string;
+    readFailedTitle: string;
+    readFailedBody: string;
+    retry: string;
+    notKeel: string;
+    badChecksum: string;
+    ownAddress: string;
+    multiple: string;
+    success: string;
   };
 
   blocked: {
@@ -972,7 +998,7 @@ const en: Strings = {
   },
   newChat: {
     title: "New chat",
-    lede: "Paste or type a Keel address.",
+    lede: "Paste, type or scan a Keel address.",
     addressLabel: "Keel address",
     addressPlaceholder: "KL1QYP…",
     messageLabel: "First message",
@@ -988,6 +1014,34 @@ const en: Strings = {
     networkError: "Network error. Try again.",
     failed: "Couldn’t send. Try again.",
     hint: "The app never guesses or auto-corrects an address.",
+    scan: "Scan QR",
+  },
+  scan: {
+    title: "Scan QR code",
+    hint: "Point at the address QR code",
+    manual: "Enter the address manually",
+    torchOn: "Turn on the flashlight",
+    torchOff: "Turn off the flashlight",
+    deniedTitle: "Camera access is off",
+    deniedBody:
+      "Keel needs the camera to scan QR codes. The picture is read on this device and never saved or uploaded.",
+    restrictedTitle: "Camera access is restricted",
+    restrictedBody:
+      "If this is a device restriction, adjust it in device management or parental controls.",
+    openSettings: "Open Settings",
+    unavailableTitle: "Camera unavailable",
+    unavailableBody:
+      "This device has no usable camera. Enter the address instead.",
+    startFailedTitle: "Couldn’t start the camera",
+    startFailedBody: "The camera may be in use by another app. Try again.",
+    readFailedTitle: "Couldn’t check camera access",
+    readFailedBody: "Try again, or enter the address instead.",
+    retry: "Try again",
+    notKeel: "That’s not a Keel address",
+    badChecksum: "That address didn’t verify. Scan it again.",
+    ownAddress: "That’s your own address",
+    multiple: "More than one code in view. Scan them one at a time.",
+    success: "Address recognized",
   },
   blocked: {
     loading: "Loading blocked accounts…",
@@ -1656,7 +1710,7 @@ const zhHans: Strings = {
   },
   newChat: {
     title: "新建聊天",
-    lede: "粘贴或输入 Keel 地址。",
+    lede: "粘贴、输入或扫描 Keel 地址。",
     addressLabel: "Keel 地址",
     addressPlaceholder: "KL1QYP…",
     messageLabel: "第一条消息",
@@ -1672,6 +1726,32 @@ const zhHans: Strings = {
     networkError: "网络错误，请重试。",
     failed: "发送失败，请重试。",
     hint: "应用不会猜测或自动更正地址。",
+    scan: "扫描二维码",
+  },
+  scan: {
+    title: "扫描二维码",
+    hint: "对准对方的地址二维码",
+    manual: "手动输入地址",
+    torchOn: "打开手电筒",
+    torchOff: "关闭手电筒",
+    deniedTitle: "相机权限已关闭",
+    deniedBody:
+      "Keel 需要相机来扫描二维码；画面只在本地识别，不保存、不上传。",
+    restrictedTitle: "相机被系统限制",
+    restrictedBody: "如为设备限制，需在「设备管理」或家长控制中调整。",
+    openSettings: "打开设置",
+    unavailableTitle: "相机不可用",
+    unavailableBody: "这台设备没有可用的相机，可以手动输入地址。",
+    startFailedTitle: "相机启动失败",
+    startFailedBody: "相机可能正被其他应用占用，请重试。",
+    readFailedTitle: "无法读取相机权限",
+    readFailedBody: "请重试，或手动输入地址。",
+    retry: "重试",
+    notKeel: "这不是 Keel 地址",
+    badChecksum: "地址校验失败，请重新扫描",
+    ownAddress: "这是你自己的地址",
+    multiple: "画面里有多个二维码，请只对准一个",
+    success: "地址已识别",
   },
   blocked: {
     loading: "正在加载已拉黑账号…",

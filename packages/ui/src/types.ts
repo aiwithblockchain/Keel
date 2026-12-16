@@ -1,6 +1,8 @@
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AddressValidateRequest,
+  AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
   BlockListResponse,
@@ -185,6 +187,17 @@ export interface VaultCoreClient extends CoreClient {
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
+
+  /**
+   * CH-03 scan input: the kernel decides whether a decoded string is a Keel
+   * address and returns its canonical form. Invalid text is a normal
+   * `valid: false` answer, never a rejected command, and the UI never
+   * implements address decoding of its own. Optional until a shell forwards
+   * it; without it the scan entry stays hidden.
+   */
+  addressValidate?(
+    request: AddressValidateRequest,
+  ): Promise<AddressValidateResponse>;
 
   /** ST-05 blocked accounts; `blockAdd` has no UI entry yet. */
   blockList(): Promise<BlockListResponse>;

@@ -11,6 +11,7 @@ import {
 } from "./chatText.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { scanEntryAvailable } from "./scan.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -25,17 +26,31 @@ export function NewChatScreen({
   t,
   onBack,
   onOpenConversation,
+  onScanRequest,
+  scannedAddress = null,
+  onScannedConsumed,
+  addressFocusRequest = 0,
 }: {
   core: VaultCoreClient;
   t: Strings;
   /** Returns false to decline the press (the tab shell then prompts to exit). */
   onBack: () => boolean | void;
   onOpenConversation: (address: string, relation: Relation) => void;
+  /** Asks the app root to open the scan overlay above the tab bar. */
+  onScanRequest?: () => void;
+  /** Address produced by a scan; written into the field once, then consumed. */
+  scannedAddress?: string | null;
+  onScannedConsumed?: () => void;
+  /** Bumped when the manual-entry path should focus the address field. */
+  addressFocusRequest?: number;
 }) {
   const [address, setAddress] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
   const [error, setError] = useState("");
+  /** Scan QR renders only where the platform can actually scan. */
+  const [scanEntry, setScanEntry] = useState(false);
+  const addressRef = useRef<HTMLInputElement | null>(null);
 
   const platform = usePlatform();
   const mounted = useRef(true);
@@ -45,6 +60,35 @@ export function NewChatScreen({
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void scanEntryAvailable(platform).then((available) => {
+      if (alive && available) {
+        setScanEntry(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [platform]);
+
+  // A scan fills the address field and clears the previous outcome; the caller
+  // consumes the value so the overlay closing twice cannot write it twice.
+  useEffect(() => {
+    if (scannedAddress === null) {
+      return;
+    }
+    setAddress(scannedAddress);
+    setError("");
+    onScannedConsumed?.();
+  }, [scannedAddress, onScannedConsumed]);
+
+  useEffect(() => {
+    if (addressFocusRequest > 0) {
+      addressRef.current?.focus();
+    }
+  }, [addressFocusRequest]);
 
   const onBackRef = useRef(onBack);
   useEffect(() => {
@@ -221,6 +265,7 @@ export function NewChatScreen({
           <label htmlFor="keel-new-address">{t.newChat.addressLabel}</label>
           <input
             id="keel-new-address"
+            ref={addressRef}
             value={address}
             placeholder={t.newChat.addressPlaceholder}
             spellCheck={false}
@@ -230,10 +275,32 @@ export function NewChatScreen({
           />
         </div>
 
-        {canPaste ? (
-          <button className="secondary" type="button" onClick={() => void paste()}>
-            {t.newChat.paste}
-          </button>
+        {canPaste || scanEntry ? (
+          <div className="new-chat-actions">
+            {canPaste ? (
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => void paste()}
+              >
+                {t.newChat.paste}
+              </button>
+            ) : null}
+            {scanEntry ? (
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => {
+                  // A fixed overlay would sit under the keyboard; put it away
+                  // before the camera layer takes the screen.
+                  addressRef.current?.blur();
+                  onScanRequest?.();
+                }}
+              >
+                {t.newChat.scan}
+              </button>
+            ) : null}
+          </div>
         ) : null}
 
         <div className="field">

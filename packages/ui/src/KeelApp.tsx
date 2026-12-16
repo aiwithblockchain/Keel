@@ -23,6 +23,7 @@ import { useCore } from "./CoreProvider.tsx";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { ScanOverlay } from "./ScanOverlay.tsx";
 import { TermsGate } from "./TermsGate.tsx";
 import { termsGateVisible } from "./terms.ts";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
@@ -635,6 +636,59 @@ export function KeelApp({
   // that starts scrolling can never become a pull.
   const pullScrollRef = useRef<HTMLElement | null>(null);
 
+  // E3 scan overlay. It lives at the app root, not inside the New page: the
+  // camera preview is a native view under the WebView, so the page, the tab
+  // bar and the body background step aside (the `scanning` class) rather than
+  // being painted over. A lock, a wipe or the lock screen takes it down.
+  const [scanOpen, setScanOpen] = useState(false);
+  /** Address handed back by a scan; the New page writes it once and consumes it. */
+  const [scannedAddress, setScannedAddress] = useState<string | null>(null);
+  /** Bumped when the manual-entry path should focus the New page's field. */
+  const [addressFocusRequest, setAddressFocusRequest] = useState(0);
+  const scanVisible = scanOpen && !locked && vault === "unlocked";
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!scanVisible) {
+      root.classList.remove("scanning");
+      return;
+    }
+    root.classList.add("scanning");
+    return () => root.classList.remove("scanning");
+  }, [scanVisible]);
+
+  /**
+   * Fail closed on every exit: the camera never keeps running behind a lock
+   * screen, and a late scan callback must not reach a closed overlay. The
+   * adapter's stop is idempotent, so extra calls are harmless.
+   */
+  const stopScan = useCallback(() => {
+    void platform.scanStop?.().catch(() => undefined);
+  }, [platform]);
+
+  const scanWasVisible = useRef(false);
+  useEffect(() => {
+    if (scanVisible) {
+      scanWasVisible.current = true;
+      return;
+    }
+    if (scanWasVisible.current) {
+      scanWasVisible.current = false;
+      stopScan();
+    }
+  }, [scanVisible, stopScan]);
+
+  useEffect(() => {
+    // The overlay cannot outlive the unlocked page state it was opened from,
+    // even though the lock screen itself renders above it. Soft lock, hard
+    // lock and a wipe all land here through `scanVisible`.
+    if (!scanVisible && scanOpen) {
+      setScanOpen(false);
+    }
+  }, [scanVisible, scanOpen]);
+
+  useEffect(() => () => stopScan(), [stopScan]);
+
   /**
    * Judged once at pointerdown: the banner is showing a recoverable state and
    * the scroll ancestor recorded for this press sits at its top. A terminal
@@ -1216,14 +1270,28 @@ export function KeelApp({
           }
           appVersion={appVersion}
           appBuild={appBuild}
+          onScanRequest={() => setScanOpen(true)}
+          scannedAddress={scannedAddress}
+          onScannedConsumed={() => setScannedAddress(null)}
+          addressFocusRequest={addressFocusRequest}
         />
       )}
       </div>
-      {!locked && vault === "unlocked" && networkPermissionView.dialogOpen ? (
+      {!locked && vault === "unlocked" && !scanVisible && networkPermissionView.dialogOpen ? (
         <NetworkUnreachableDialog
           t={t}
           onRetry={() => void networkPermission.retry()}
           onLater={() => networkPermission.dismiss()}
+        />
+      ) : null}
+      {scanVisible ? (
+        <ScanOverlay
+          t={t}
+          onClose={() => setScanOpen(false)}
+          onManual={() => {
+            setScanOpen(false);
+            setAddressFocusRequest((tick) => tick + 1);
+          }}
         />
       ) : null}
     </div>

@@ -109,6 +109,10 @@ export function AppTabs({
   onLocked,
   appVersion,
   appBuild,
+  onScanRequest,
+  scannedAddress,
+  onScannedConsumed,
+  addressFocusRequest,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -122,6 +126,13 @@ export function AppTabs({
   appVersion?: string;
   /** Optional build number rendered as `version (build)`. */
   appBuild?: string;
+  /** New page asks the app root to open the scan overlay. */
+  onScanRequest?: () => void;
+  /** Address produced by a scan; the New page writes it into the field once. */
+  scannedAddress?: string | null;
+  onScannedConsumed?: () => void;
+  /** Bumped when the manual-entry path should focus the address field. */
+  addressFocusRequest?: number;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -459,6 +470,10 @@ export function AppTabs({
               core={core}
               t={t}
               onBack={newRootBack}
+              onScanRequest={onScanRequest}
+              scannedAddress={scannedAddress}
+              onScannedConsumed={onScannedConsumed}
+              addressFocusRequest={addressFocusRequest}
               onOpenConversation={(address, relation) => {
                 // §1.3: sending from New lands in Chats with the new chat
                 // open, as the only page above the Chats list; any older chat

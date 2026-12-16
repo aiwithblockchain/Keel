@@ -2741,6 +2741,17 @@ html.keel-keyboard-open .composer {
   gap: 12px;
 }
 
+/* Paste and Scan QR stack as full-width secondaries (scan-spec §一). */
+.new-chat-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.new-chat-actions > button {
+  min-height: 44px;
+}
+
 /* ST-05 blocked accounts inside Settings. Unblock sits on the row and skips
    the confirmation; the toast explains the 24-hour cooldown. */
 .blocked {
@@ -2847,8 +2858,9 @@ html.keel-keyboard-open .composer {
   /* Android's shell publishes the system navigation/gesture inset here
      because env(safe-area-inset-bottom) is 0 for system bars in its WebView.
      The bar background then reaches the screen edge while its buttons clear
-     the gesture area. iOS keeps the shell-level env() inset, so this variable
-     stays unset there and the padding is the plain 6px. */
+     the gesture area. iOS leaves this variable unset on purpose: its env()
+     inset is 0 as well, and the home indicator is already cleared by the
+     root padding on `.keel-app`, so adding it here would double the gap. */
   padding: 5px 0 calc(5px + var(--keel-nav-safe-bottom, 0px));
 }
 
@@ -3469,7 +3481,13 @@ html.keel-keyboard-open .composer {
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px
-    calc(16px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px)));
+    calc(
+      16px + max(
+        var(--keel-env-bottom),
+        var(--keel-safe-bottom, 0px),
+        var(--keel-nav-safe-bottom, 0px)
+      )
+    );
   border-top: 1px solid var(--line);
 }
 
@@ -3478,4 +3496,246 @@ html.keel-keyboard-open .composer {
   font-size: 12px;
   line-height: 1.5;
   color: var(--signal);
+}
+
+/* E3 scan overlay. The camera preview is a native view under this WebView, so
+   the layer itself never paints a background: only the rim mask, frame, hint
+   and controls draw. It stays dark on every theme and sits below the lock
+   layer (120), level with the export overlay (32). */
+.scan-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  color: var(--ice);
+  background: transparent;
+}
+
+/* Both shells put the camera in a native view under this WebView, so nothing
+   opaque may paint while scanning — this contract is shared, not iOS-only.
+   The page and tab bar stay mounted (visibility, not display) so the New form
+   keeps its address and first message. */
+html.scanning body {
+  background: transparent;
+}
+
+html.scanning .app-tabs,
+html.scanning .tabbar {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Readability gradients over the preview; they never catch touches. */
+.scan-screen::before,
+.scan-screen::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 60%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.scan-screen::before {
+  top: 0;
+  background: linear-gradient(rgba(5, 8, 15, 0.6), rgba(5, 8, 15, 0));
+}
+
+.scan-screen::after {
+  bottom: 0;
+  background: linear-gradient(rgba(5, 8, 15, 0), rgba(5, 8, 15, 0.6));
+}
+
+.scan-top {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 16px;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Centered on the viewport, not on the space left beside the close button. */
+.scan-top h1 {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.scan-close {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(5, 8, 15, 0.55);
+  border: 1px solid rgba(233, 244, 242, 0.18);
+}
+
+/* 44px touch target without growing the painted circle. */
+.scan-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.scan-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 0 16px;
+}
+
+.scan-frame {
+  position: relative;
+  flex: none;
+  border: 1px solid rgba(233, 244, 242, 0.18);
+  border-radius: 24px;
+  /* The rim mask: the 100vmax spread dims everything outside the frame the
+     way four overlay blocks would, and the radius shapes the hole. */
+  box-shadow: 0 0 0 100vmax rgba(5, 8, 15, 0.55);
+}
+
+.scan-corner {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--signal);
+  border-radius: 4px;
+  filter: drop-shadow(0 0 1px rgba(233, 244, 242, 0.7));
+}
+
+.scan-corner-tl {
+  top: -1px;
+  left: -1px;
+  border-right: 0;
+  border-bottom: 0;
+  border-top-left-radius: 4px;
+}
+
+.scan-corner-tr {
+  top: -1px;
+  right: -1px;
+  border-left: 0;
+  border-bottom: 0;
+  border-top-right-radius: 4px;
+}
+
+.scan-corner-bl {
+  bottom: -1px;
+  left: -1px;
+  border-right: 0;
+  border-top: 0;
+  border-bottom-left-radius: 4px;
+}
+
+.scan-corner-br {
+  bottom: -1px;
+  right: -1px;
+  border-left: 0;
+  border-top: 0;
+  border-bottom-right-radius: 4px;
+}
+
+/* Own class on purpose: the global 11px hint rule must not shrink it. */
+.scan-hint {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: rgba(233, 244, 242, 0.72);
+  text-align: center;
+  text-shadow: 0 0 8px rgba(5, 8, 15, 0.6);
+}
+
+.scan-torch {
+  flex: none;
+  /* The stage gap puts the hint 24 below the frame; the torch sits 28 below
+     the hint (spec §二). */
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(5, 8, 15, 0.55);
+  border: 1px solid rgba(233, 244, 242, 0.18);
+  color: var(--ice);
+}
+
+.scan-torch[aria-pressed="true"] {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--navy);
+}
+
+.scan-torch:disabled {
+  opacity: 0.55;
+}
+
+.scan-manual {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  align-self: stretch;
+  margin: 0 16px
+    calc(
+      12px + max(
+        var(--keel-env-bottom),
+        var(--keel-safe-bottom, 0px),
+        var(--keel-nav-safe-bottom, 0px)
+      )
+    );
+  min-height: 44px;
+  color: var(--ice);
+  font-size: 14px;
+}
+
+.scan-screen button:active {
+  opacity: 0.7;
+}
+
+/* Landscape: the torch moves into the top bar and everything tightens; the
+   frame size itself comes from the shared formula in scan.ts. */
+@media (orientation: landscape) {
+  .scan-top {
+    min-height: 44px;
+  }
+
+  .scan-stage {
+    gap: 12px;
+  }
+
+  .scan-hint {
+    white-space: nowrap;
+  }
+
+  .scan-torch {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 4px);
+    right: calc(env(safe-area-inset-right, 0px) + 12px);
+    z-index: 2;
+    width: 44px;
+    height: 44px;
+  }
+
+  .scan-torch svg {
+    width: 20px;
+    height: 20px;
+  }
 }

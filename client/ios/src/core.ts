@@ -226,6 +226,7 @@ export const IOS_CLIENT_CAPABILITIES = [
   "membershipStatus",
   "membershipAppAccountToken",
   "membershipSubmitAppstore",
+  "addressValidate",
 ] as const satisfies readonly OptionalVaultMember[];
 
 /**

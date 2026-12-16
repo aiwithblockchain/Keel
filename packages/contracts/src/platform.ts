@@ -21,13 +21,24 @@ export interface SafeAreaInsets {
 }
 
 export interface ScanResultPayload {
-  /** Raw whole-frame text, in decode order; dedupe/validation is the UI's job. */
+  /**
+   * Raw whole-frame text, in decode order. Dedupe and the kernel
+   * `address_validate` call are orchestrated by the UI; the UI implements no
+   * address decoding of its own.
+   */
   texts: string[];
 }
 
 export interface ScanErrorPayload {
-  /** start_failed: the camera session never came up.
-   *  no_frames: the camera produced no analysis frames (not "no code decoded"). */
+  /**
+   * `start_failed`: the camera session never came up.
+   * `no_frames`: the shell saw no analysis frame within 5 seconds of a
+   * successful `scanStart` (hardware or stream failure). This is not "no code
+   * decoded": frames that arrive with no QR in them are a normal scan. Only the
+   * shell can time this, since frames never cross into JS. It is also the
+   * backstop for a missed `start_failed`: a session that never produces frames
+   * still reaches the same failure card.
+   */
   kind: "start_failed" | "no_frames";
 }
 
@@ -93,28 +104,58 @@ export interface PlatformAdapter {
    */
   scanSupported?(): Promise<boolean>;
 
-  /** Starts the camera and its preview; `true` means the session is up. */
+  /**
+   * Starts the camera and its preview. Never rejects: a start that was entered
+   * resolves `true` once the session is up, and one that fails reports exactly
+   * one `scanError` with `kind: "start_failed"` instead. The failure has a
+   * single channel, so the UI listens for the event and needs no second path.
+   *
+   * `false` is reserved for a start refused before it began: unsupported
+   * device, no camera, permission not granted, or any other precondition. An
+   * already-running session is success, not `false`: the idempotent call
+   * resolves `true` without starting a second session. A `false` refusal and a
+   * `start_failed` event exclude each other — a shell reports one or the other,
+   * never both — and the UI maps both to the same couldn't-start card.
+   *
+   * The UI hides the Scan entry whenever `scanSupported` is false, so this
+   * branch is not normally reached from a user tap. The UI nevertheless maps
+   * every `false` to the same retryable start-failure card and never branches
+   * on the reason.
+   */
   scanStart?(): Promise<boolean>;
 
   /**
-   * Stops the camera, resets the torch and removes the preview surface. The UI
-   * never resets the torch separately, so this must always do it. Idempotent.
+   * Stops the camera, resets the torch and removes the preview surface. Before
+   * it resolves the shell has unbound its callbacks, so no `scanResult` or
+   * `scanError` follows; the UI never resets the torch separately, so this must
+   * always do it. Idempotent.
    */
   scanStop?(): Promise<void>;
 
+  /**
+   * Whether the device has a usable torch. A missing member is treated as
+   * `false`, matching how callers read a missing `scanSupported`.
+   */
   scanTorchCapable?(): Promise<boolean>;
 
   /** `false` means the device has no torch or the call failed. */
   scanSetTorch?(on: boolean): Promise<boolean>;
 
-  /** Emits decoded text only; frames never cross this boundary. */
+  /**
+   * Emits decoded text only; frames never cross this boundary. The UI
+   * subscribes before calling `scanStart`, and the shell stops emitting after
+   * `scanStop`. A result that arrives before the start or after the stop is
+   * dropped by the shell, which keeps only the newest frame — never a queue.
+   */
   subscribeScanResult?(
     handler: (payload: ScanResultPayload) => void,
   ): () => void;
 
   /**
-   * `no_frames` means the camera produced no analysis frames at all, which is a
-   * different failure from "frames arrived but no code decoded".
+   * `no_frames` means the camera produced no analysis frames at all within 5
+   * seconds of a successful start, which is a different failure from "frames
+   * arrived but no code decoded". Subscribe before `scanStart`; the shell stops
+   * emitting after `scanStop`.
    */
   subscribeScanError?(
     handler: (payload: ScanErrorPayload) => void,
