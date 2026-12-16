@@ -50,7 +50,7 @@ import { ContactPage } from "./ContactPage.tsx";
 import { useMembership } from "./CoreProvider.tsx";
 import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
-import { resolveLocale, type Strings } from "./i18n.ts";
+import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
@@ -2867,10 +2867,7 @@ export function ChatScreen({
                 phase={membership.phase()}
                 untilLabel={
                   snapshot && snapshot.status.until > 0
-                    ? formatMembershipDate(
-                        resolveLocale(locale),
-                        snapshot.status.until,
-                      )
+                    ? formatMembershipDate(snapshot.status.until)
                     : undefined
                 }
                 product={null}

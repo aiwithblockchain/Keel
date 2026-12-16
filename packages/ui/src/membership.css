@@ -1,7 +1,7 @@
 /* Membership page and paywall. Scoped classes only; shared tokens come from
    styles.css (:root variables). This file is imported by the two components so
-   the main stylesheet stays untouched. Membership key values (grade, renewal
-   date, price) use Brass; Signal is never a membership accent. */
+   the main stylesheet stays untouched. Membership key values (grade, date,
+   price) use Brass; Signal is reserved for the footer doc links. */
 
 .membership-page {
   display: flex;
@@ -21,6 +21,7 @@
 
 .membership-card.plus {
   border-color: var(--brass);
+  background: var(--brass-dim);
 }
 
 .membership-badge-row {
@@ -49,8 +50,7 @@
   letter-spacing: 0.08em;
 }
 
-.membership-renew,
-.membership-price-line {
+.membership-renew {
   font-size: 11px;
   font-weight: 600;
   color: var(--brass);
@@ -70,7 +70,7 @@
   color: rgba(233, 244, 242, 0.84);
 }
 
-.membership-failure {
+.membership-notice {
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   background: var(--card);
@@ -79,19 +79,85 @@
   color: var(--ice);
 }
 
-.membership-failure p {
+.membership-notice p {
   margin: 0;
   line-height: 1.55;
 }
 
-.membership-failure-actions {
+.plan-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.plan-card.selected {
+  border-color: var(--brass);
+  background: var(--brass-dim);
+}
+
+.plan-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--card-2);
+}
+
+.plan-card.selected:hover:not(:disabled) {
+  border-color: var(--brass);
+  background: var(--brass-dim);
+}
+
+.plan-card strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 2px;
+  color: var(--ice);
+}
+
+.plan-sub {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan-price {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--brass);
+  white-space: nowrap;
+}
+
+.plan-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brass);
+  border: 1px solid var(--brass);
+  border-radius: 999px;
+  padding: 0 8px;
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+
+.membership-notice-actions {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
 }
 
-.membership-failure-actions .ghost {
+.membership-notice-actions .ghost {
   align-self: flex-start;
 }
 
@@ -107,7 +173,7 @@
 
 .membership-note {
   margin: 0;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.55;
 }
@@ -116,13 +182,12 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 4px;
 }
 
 .membership-links {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   margin: 0;
 }
 
@@ -130,8 +195,8 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--brass);
-  font-size: 12px;
+  color: var(--signal);
+  font-size: 11px;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -139,11 +204,6 @@
 .membership-paywall .dialog-actions > button {
   min-height: 44px;
   width: 100%;
-}
-
-.membership-price {
-  font-size: 13px;
-  color: var(--brass);
 }
 
 .membership-paywall-status {

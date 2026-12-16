@@ -1,12 +1,13 @@
-import type { PlatformKind } from "@keel/contracts";
-
 import { resolveLocale, type Locale } from "./i18n.ts";
 
 /**
  * Membership copy lives here instead of the shared `i18n.ts`: the paywall and
  * settings page are the only consumers, and keeping the strings local avoids
- * touching the main catalog while other batches are editing it. If the main
- * catalog later absorbs these strings, this module can re-export them.
+ * touching the main catalog while other batches are editing it.
+ *
+ * Memberships are one-time purchases (3 months / 12 months), never
+ * auto-renewing: there is no Manage copy, and buying again before expiry adds
+ * time. Prices always arrive from the store (`displayPrice`), never composed.
  */
 export interface MembershipStrings {
   pageTitle: string;
@@ -14,34 +15,39 @@ export interface MembershipStrings {
   lede: string;
   badgeFree: string;
   badgePlus: string;
-  priceLine: (price: string) => string;
-  renews: (date: string) => string;
-  upgrade: (price: string) => string;
-  upgradePlain: string;
+  planGroup: string;
+  planQuarterlyLabel: string;
+  planQuarterlySub: string;
+  planAnnualLabel: string;
+  planAnnualSub: string;
+  bestValue: string;
+  priceQuarterly: (price: string) => string;
+  priceAnnual: (price: string) => string;
+  /** Root-row value while the address has no active membership. */
+  fromPrice: string;
+  memberUntil: (date: string) => string;
+  endsInDays: (days: number) => string;
+  endingSoon: (days: number) => string;
+  buy: (label: string) => string;
+  buyWithPrice: (label: string, price: string) => string;
+  add: (label: string) => string;
+  addWithPrice: (label: string, price: string) => string;
   purchasing: string;
-  manage: string;
-  manageAppStore: string;
-  manageGooglePlay: string;
-  manageWeb: string;
   restore: string;
   restoring: string;
   restored: string;
   restoreNone: string;
   restoreUnavailable: string;
-  footerIos: string;
-  footerAndroid: string;
-  footerWeb: string;
+  oneTimeNote: string;
   offlineNote: string;
   retryPurchase: string;
   dismiss: string;
   termsLink: string;
   privacyLink: string;
   statusActive: (date: string) => string;
-  purchase: string;
   nonIosNote: string;
   paywallTitle: string;
   paywallBody: string;
-  paywallPrice: (price: string) => string;
   paywallRestore: string;
   paywallNotNow: string;
   voiceDraftPlay: string;
@@ -59,37 +65,42 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     lede: "Send photos and voice messages. Receiving is always free. Membership follows this address.",
     badgeFree: "FREE",
     badgePlus: "PLUS",
-    priceLine: (price) => `${price} / year`,
-    renews: (date) => `Renews ${date}`,
-    upgrade: (price) => `Upgrade — ${price} / year`,
-    upgradePlain: "Upgrade",
+    planGroup: "Membership length",
+    planQuarterlyLabel: "3 months",
+    planQuarterlySub: "90 days, one-time",
+    planAnnualLabel: "12 months",
+    planAnnualSub: "365 days, one-time",
+    bestValue: "Best value",
+    priceQuarterly: (price) => `${price} / 3 months`,
+    priceAnnual: (price) => `${price} / year`,
+    fromPrice: "From $90",
+    memberUntil: (date) => `Member until ${date}`,
+    endsInDays: (days) => `Ends in ${days} ${days === 1 ? "day" : "days"}`,
+    endingSoon: (days) =>
+      `Your membership ends in ${days} ${days === 1 ? "day" : "days"}. Add time before it ends to keep sending.`,
+    buy: (label) => `Buy ${label}`,
+    buyWithPrice: (label, price) => `Buy ${label} — ${price}`,
+    add: (label) => `Add ${label}`,
+    addWithPrice: (label, price) => `Add ${label} — ${price}`,
     purchasing: "Purchasing…",
-    manage: "Manage subscription",
-    manageAppStore: "Manage in App Store",
-    manageGooglePlay: "Manage in Google Play",
-    manageWeb: "Manage on web",
     restore: "Restore purchases",
     restoring: "Restoring…",
     restored: "Membership restored.",
     restoreNone: "No purchases to restore.",
     restoreUnavailable: "Restore purchases is unavailable on this device.",
-    footerIos: "Manage renewals in your App Store account.",
-    footerAndroid: "Manage renewals in Google Play.",
-    footerWeb: "Manage renewals on the web.",
-    offlineNote:
-      "Offline — Upgrade and Restore need a connection. Manage still opens your subscription settings.",
+    oneTimeNote:
+      "One-time purchase, no auto-renewal. Buying again before it ends adds time.",
+    offlineNote: "Offline — purchases and Restore need a connection.",
     retryPurchase: "Retry purchase",
     dismiss: "Dismiss",
     termsLink: "Terms of Service",
     privacyLink: "Privacy Policy",
     statusActive: (date) => `Active until ${date}`,
-    purchase: "Subscribe",
     nonIosNote:
       "Memberships are purchased in the iOS app. This device shows the current status only.",
     paywallTitle: "Membership required",
     paywallBody:
-      "Sending photos or voice messages requires an active membership.",
-    paywallPrice: (price) => `${price} per year`,
+      "Sending photos or voice messages requires membership. It is a one-time purchase; it does not auto-renew.",
     paywallRestore: "Restore purchases",
     paywallNotNow: "Not now",
     voiceDraftPlay: "Play voice message",
@@ -107,34 +118,38 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     lede: "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
     badgeFree: "FREE",
     badgePlus: "PLUS",
-    priceLine: (price) => `${price} / 年`,
-    renews: (date) => `续订于 ${date}`,
-    upgrade: (price) => `升级 — ${price} / 年`,
-    upgradePlain: "升级",
+    planGroup: "会员时长",
+    planQuarterlyLabel: "3 个月",
+    planQuarterlySub: "90 天，一次性",
+    planAnnualLabel: "12 个月",
+    planAnnualSub: "365 天，一次性",
+    bestValue: "最超值",
+    priceQuarterly: (price) => `${price} / 3 个月`,
+    priceAnnual: (price) => `${price} / 年`,
+    fromPrice: "$90 起",
+    memberUntil: (date) => `会员有效期至 ${date}`,
+    endsInDays: (days) => `还剩 ${days} 天`,
+    endingSoon: (days) => `会员将在 ${days} 天后到期，到期前加购可继续发送。`,
+    buy: (label) => `购买 ${label}`,
+    buyWithPrice: (label, price) => `购买 ${label} — ${price}`,
+    add: (label) => `加购 ${label}`,
+    addWithPrice: (label, price) => `加购 ${label} — ${price}`,
     purchasing: "正在购买…",
-    manage: "管理订阅",
-    manageAppStore: "在 App Store 中管理",
-    manageGooglePlay: "在 Google Play 中管理",
-    manageWeb: "在网页中管理",
     restore: "恢复购买",
     restoring: "正在恢复…",
     restored: "会员已恢复。",
     restoreNone: "没有可恢复的购买。",
     restoreUnavailable: "此设备暂时无法恢复购买。",
-    footerIos: "在 App Store 账户中管理续费。",
-    footerAndroid: "在 Google Play 中管理续费。",
-    footerWeb: "在网页上管理续费。",
-    offlineNote: "离线：升级与恢复需要联网；管理订阅仍可打开系统订阅页。",
+    oneTimeNote: "一次性购买，不会自动续订；到期前再次购买会顺延时长。",
+    offlineNote: "离线：购买与恢复需要联网。",
     retryPurchase: "重试购买",
     dismiss: "关闭",
     termsLink: "服务条款",
     privacyLink: "隐私政策",
     statusActive: (date) => `有效期至 ${date}`,
-    purchase: "订阅",
     nonIosNote: "会员需在 iOS App 内购买；本设备仅显示当前状态。",
     paywallTitle: "需要会员",
-    paywallBody: "发送图片或语音消息需要有效会员。",
-    paywallPrice: (price) => `${price} / 年`,
+    paywallBody: "发送图片或语音消息需要会员。会员为一次性购买，不会自动续订。",
     paywallRestore: "恢复购买",
     paywallNotNow: "暂不",
     voiceDraftPlay: "播放语音",
@@ -149,22 +164,6 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
 /** Resolves the membership strings for an OS locale (en fallback). */
 export function membershipStrings(locale?: string | null): MembershipStrings {
   return MEMBERSHIP_STRINGS[resolveLocale(locale)];
-}
-
-/**
- * The platform's subscription-management page, used only when the host wires
- * no `onManage` handler. Web/desktop have no system page, so they return null
- * and the Manage action is hidden instead.
- */
-export function membershipManageUrl(platform: PlatformKind): string | null {
-  switch (platform) {
-    case "ios":
-      return "https://apps.apple.com/account/subscriptions";
-    case "android":
-      return "https://play.google.com/store/account/subscriptions";
-    default:
-      return null;
-  }
 }
 
 /**
@@ -187,12 +186,10 @@ export function membershipErrorStrings(
   }
 }
 
-/** Shared date form used by the settings page and the paywall. */
-export function formatMembershipDate(locale: Locale, untilMs: number): string {
-  const tag = locale === "zh-Hans" ? "zh-CN" : "en";
-  return new Intl.DateTimeFormat(tag, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(new Date(untilMs));
+/** Shared date form used by the settings page and the paywall: ISO YYYY-MM-DD. */
+export function formatMembershipDate(untilMs: number): string {
+  const date = new Date(untilMs);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
 }

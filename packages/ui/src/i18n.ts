@@ -493,8 +493,6 @@ export interface Strings {
     };
     rows: {
       membership: string;
-      manage: string;
-      upgrade: string;
       support: string;
       reportAbuse: string;
       about: string;
@@ -1139,8 +1137,6 @@ const en: Strings = {
     },
     rows: {
       membership: "Membership",
-      manage: "Manage",
-      upgrade: "Upgrade",
       support: "Support",
       reportAbuse: "Report abuse",
       about: "About Keel",
@@ -1784,8 +1780,6 @@ const zhHans: Strings = {
     },
     rows: {
       membership: "会员",
-      manage: "管理",
-      upgrade: "升级",
       support: "支持",
       reportAbuse: "举报滥用",
       about: "关于 Keel",

@@ -714,29 +714,29 @@ test("the notice and the paywall keep their platform conditions", () => {
   );
 });
 
-// S5: the paywall gates only the Upgrade path. Manage and Restore purchases
-// stay reachable (and honest about missing wiring) whether or not the host can
-// sell yet.
-test("the paywall gates only Upgrade, never Manage or Restore", () => {
+// S5: the paywall gates only the purchase. Restore purchases stays reachable
+// (and honest about missing wiring) whether or not the host can sell yet, and
+// one-time memberships have no Manage action at all.
+test("the paywall gates only the purchase, never Restore", () => {
   assert.match(
     paywallSource,
     /upgrade: input\.canPurchase && input\.hasUpgrade/,
-    "canPurchase gates Upgrade only",
+    "canPurchase gates the purchase only",
   );
   assert.match(
     paywallSource,
     /restore: true/,
     "Restore purchases is never hidden by canPurchase",
   );
-  assert.match(
+  assert.doesNotMatch(
     paywallSource,
-    /manage: input\.hasManage \|\| input\.manageFallback/,
-    "Manage stays reachable through a handler or the platform page",
+    /onManage|membershipManageUrl/,
+    "one-time purchases have no Manage action",
   );
   assert.doesNotMatch(
     paywallSource,
-    /showRestore = canPurchase|showManage = canPurchase/,
-    "the old three-buttons-one-gate shape is gone",
+    /showRestore = canPurchase/,
+    "the old one-gate shape is gone",
   );
   assert.match(
     paywallSource,
@@ -750,30 +750,79 @@ test("the paywall gates only Upgrade, never Manage or Restore", () => {
   );
 });
 
-test("S5 membership copy covers both states with the prototype wording", () => {
+test("the membership copy covers both one-time plans", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(en.plusTitle, "Plus membership");
   assert.equal(en.badgeFree, "FREE");
   assert.equal(en.badgePlus, "PLUS");
-  assert.equal(en.priceLine("$300"), "$300 / year");
-  assert.equal(en.upgrade("$300"), "Upgrade — $300 / year");
+  assert.equal(en.planQuarterlyLabel, "3 months");
+  assert.equal(en.planAnnualLabel, "12 months");
+  assert.equal(en.planQuarterlySub, "90 days, one-time");
+  assert.equal(en.planAnnualSub, "365 days, one-time");
+  assert.equal(en.bestValue, "Best value");
+  assert.equal(en.priceQuarterly("$90"), "$90 / 3 months");
+  assert.equal(en.priceAnnual("$300"), "$300 / year");
+  assert.equal(en.memberUntil("2027-12-07"), "Member until 2027-12-07");
+  assert.equal(en.endsInDays(1), "Ends in 1 day");
+  assert.equal(en.endsInDays(3), "Ends in 3 days");
+  assert.equal(
+    en.paywallBody,
+    "Sending photos or voice messages requires membership. It is a one-time purchase; it does not auto-renew.",
+  );
+  assert.equal(en.buyWithPrice("3 months", "$90"), "Buy 3 months — $90");
+  assert.equal(en.addWithPrice("12 months", "$300"), "Add 12 months — $300");
+  assert.equal(
+    en.oneTimeNote,
+    "One-time purchase, no auto-renewal. Buying again before it ends adds time.",
+  );
+  assert.equal(
+    en.offlineNote,
+    "Offline — purchases and Restore need a connection.",
+  );
   assert.equal(
     en.lede,
     "Send photos and voice messages. Receiving is always free. Membership follows this address.",
   );
-  assert.equal(en.footerIos, "Manage renewals in your App Store account.");
-  assert.equal(en.footerAndroid, "Manage renewals in Google Play.");
-  assert.equal(en.footerWeb, "Manage renewals on the web.");
-  assert.equal(en.manageAppStore, "Manage in App Store");
-  assert.equal(en.manageGooglePlay, "Manage in Google Play");
-  assert.equal(en.manageWeb, "Manage on web");
   assert.equal(zh.plusTitle, "Plus 会员");
-  assert.equal(zh.upgrade("¥198"), "升级 — ¥198 / 年");
+  assert.equal(zh.priceAnnual("¥198"), "¥198 / 年");
   assert.equal(zh.badgePlus, "PLUS");
+  assert.equal(zh.oneTimeNote, "一次性购买，不会自动续订；到期前再次购买会顺延时长。");
 });
 
-test("S5 membership styles use brass for membership values, never signal", () => {
+test("the membership page starts on the annual plan with two cards", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /useState<MembershipPlan>\("annual"\)/);
+  assert.match(page, /aria-label=\{t\.planGroup\}/);
+  assert.match(page, /aria-pressed=\{selected\}/);
+  assert.doesNotMatch(
+    page,
+    /role="radiogroup"|role="radio"/,
+    "plan cards are toggle buttons, not half radio semantics",
+  );
+  assert.match(
+    page,
+    /disabled=\{purchasing\}/,
+    "plan cards lock while a purchase is in flight",
+  );
+  assert.match(
+    page,
+    /!restoring && !purchasing/,
+    "Restore waits for the purchase to settle",
+  );
+  assert.match(page, /id: "quarterly"/);
+  assert.match(page, /id: "annual"/);
+  assert.match(page, /t\.bestValue/);
+  assert.match(page, /t\.buyWithPrice\(planLabel, price\)/);
+  assert.match(page, /t\.addWithPrice\(planLabel, price\)/);
+  assert.match(page, /onPurchase\?\.\(plan\)/, "purchases carry the plan");
+  assert.doesNotMatch(page, /\$90|¥\d/, "the page never hardcodes a price");
+});
+
+test("membership styles keep brass for values and Signal for doc links", () => {
   const css = readFileSync(
     new URL("../src/membership.css", import.meta.url),
     "utf8",
@@ -782,24 +831,37 @@ test("S5 membership styles use brass for membership values, never signal", () =>
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.doesNotMatch(css, /--signal/, "membership.css has no signal accent");
+  assert.equal(
+    css.match(/--signal/g)?.length,
+    1,
+    "Signal appears only on the footer doc links",
+  );
   assert.match(
     css,
-    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--brass\);/,
-    "the Plus card takes the brass border",
+    /\.membership-link\s*\{[^}]*color:\s*var\(--signal\);/,
+    "the footer links keep the Signal link color",
+  );
+  assert.match(
+    css,
+    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--brass\);\s*background:\s*var\(--brass-dim\);/,
+    "the Plus card takes the brass border and tint",
   );
   assert.match(
     css,
     /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--brass\);/,
     "the PLUS badge is brass",
   );
+  assert.match(
+    css,
+    /\.plan-card\.selected\s*\{\s*border-color:\s*var\(--brass\);/,
+    "the selected plan takes the brass border",
+  );
   assert.doesNotMatch(
     page,
     /\$300|¥\d/,
     "the page never hardcodes a price",
   );
-  assert.match(page, /t\.upgrade\(price\)/, "the price comes from the prop");
-  assert.match(page, /membershipManageUrl\(platform\)/);
+  assert.doesNotMatch(page, /membershipManageUrl|onManage/);
 });
 
 test("S5 About renders version (build) and the page opens in-app docs", () => {
@@ -829,13 +891,19 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
   assert.match(keelApp, /appBuild=\{appBuild\}/);
 });
 
-test("S6 paywall Subscribe is the primary button", () => {
+test("S6 paywall Buy is the primary button", () => {
   const upgradeButton = sliceBetween(
     paywallSource,
     "{show.upgrade ? (",
     ") : null}",
   );
   assert.match(upgradeButton, /className="primary"/);
+  assert.match(
+    upgradeButton,
+    /t\.buyWithPrice\(t\.planAnnualLabel, price\)/,
+    "the single plan is named on the button",
+  );
+  assert.doesNotMatch(paywallSource, /paywallPrice|membership-price/);
 });
 
 test("S6 Dismiss hides only the failure on screen", () => {
@@ -852,14 +920,14 @@ test("S6 Dismiss hides only the failure on screen", () => {
   );
 });
 
-test("S6 unknown entitlement keeps Free but disables Upgrade", () => {
+test("S6 unknown entitlement keeps Free but blocks the purchase", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
   assert.match(page, /const phase = membershipPhase\(snapshot, Date\.now\(\)\)/);
   assert.match(page, /const active = phase === "active"/);
-  assert.match(page, /phase !== "unknown"/, "Upgrade waits for a real answer");
+  assert.match(page, /phase !== "unknown"/, "the purchase waits for a real answer");
 });
 
 

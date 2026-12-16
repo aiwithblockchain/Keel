@@ -1299,9 +1299,19 @@ html.keel-keyboard-open .content.new-chat {
   white-space: normal;
 }
 
-.settings-actions.page-actions > .ghost {
-  width: auto;
-  align-self: flex-start;
+.settings-actions.page-actions {
+  gap: 12px;
+}
+
+.settings-actions.page-actions > .primary {
+  min-height: 48px;
+}
+
+.settings-actions.page-actions > .secondary {
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 16px;
+  font-size: 13px;
 }
 
 .block-confirm-points {

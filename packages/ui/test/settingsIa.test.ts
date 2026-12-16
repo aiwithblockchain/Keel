@@ -160,12 +160,26 @@ test("Lock now leaves Settings for the Chats header", () => {
   assert.ok(!overlay.includes("close"));
 });
 
-test("the membership row labels the phase's action", () => {
-  assert.match(settings, /t\.settings\.rows\.manage/);
-  assert.match(settings, /t\.settings\.rows\.upgrade/);
+test("the membership row shows plan length, never a per-phase action", () => {
+  // One-time purchases have no Manage/Upgrade verb: the label is fixed and
+  // the value carries either the remaining time or the starting price.
+  assert.doesNotMatch(settings, /t\.settings\.rows\.manage/);
+  assert.doesNotMatch(settings, /t\.settings\.rows\.upgrade/);
+  assert.match(settings, /membershipT\.memberUntil\(/);
+  assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
+  assert.match(settings, /membershipT\.fromPrice/);
+  assert.match(
+    settings,
+    /entry\.value === "membership" && membershipActive \? " brass" : ""/,
+    "brass only marks an active membership; Free stays neutral",
+  );
+  assert.match(
+    settings,
+    /case "membership":\s*return membershipT\.pageTitle;/,
+    "the page title reuses the membership strings already built",
+  );
   for (const locale of ["en", "zh-Hans"] as const) {
-    assert.ok(STRINGS[locale].settings.rows.manage.length > 0);
-    assert.ok(STRINGS[locale].settings.rows.upgrade.length > 0);
+    assert.ok(STRINGS[locale].settings.rows.membership.length > 0);
   }
 });
 
@@ -537,7 +551,10 @@ test("the password page follows the three-page spec", () => {
   const saveAt = branch.indexOf("{t.settings.save}");
   const cancelAt = branch.indexOf("{t.settings.cancel}");
   assert.ok(saveAt > 0 && cancelAt > saveAt, "Cancel follows Save");
-  assert.match(branch, /disabled=\{busy\}\s*onClick=\{backToSecurity\}/);
+  assert.match(
+    branch,
+    /className="secondary"\s*type="button"\s*disabled=\{busy\}\s*onClick=\{backToSecurity\}/,
+  );
 
   // Every input (and Cancel) is read-only while the change is in flight.
   assert.equal(
@@ -607,5 +624,35 @@ test("the doc and link sheets trap focus and name their titles", () => {
   assert.doesNotMatch(settings, /onClick=\{\(\) => setDoc\(/);
   assert.doesNotMatch(settings, /onClick=\{\(\) => setLink\(/);
 });
+
+test("page action rows use a full-width secondary Cancel", () => {
+  const styles = source("../src/styles.css");
+  const deletion = source("../src/AccountDeletionPage.tsx");
+  // Save is the full-width primary at 48; Cancel is a full-width outlined
+  // secondary at 44, and the two sit 12 apart.
+  assert.match(
+    styles,
+    /\.settings-actions\.page-actions\s*\{\s*gap:\s*12px;/,
+  );
+  assert.match(
+    styles,
+    /\.settings-actions\.page-actions > \.primary\s*\{\s*min-height:\s*48px;/,
+  );
+  assert.match(
+    styles,
+    /\.settings-actions\.page-actions > \.secondary\s*\{[\s\S]*?min-height:\s*44px;/,
+  );
+  assert.match(
+    styles,
+    /\.settings-actions\.page-actions > \.secondary\s*\{[\s\S]*?width:\s*100%;/,
+  );
+  assert.doesNotMatch(styles, /\.settings-actions\.page-actions > \.ghost/);
+  // The delete page's own action row takes the same Cancel.
+  assert.match(
+    deletion,
+    /className="secondary" type="button" onClick=\{onBack\}/,
+  );
+});
+
 
 

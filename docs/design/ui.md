@@ -6,7 +6,7 @@
 >
 > 参考 [Session（getsession.org/download）](https://getsession.org/download) 的**操作方式**：tab 少、层级浅、常用动作直接暴露、无隐藏菜单、一屏一个主任务、能一步完成就不做两步。Keel 不复制其品牌色、图标、文案、版式文件或任何受版权保护的视觉资产。
 >
-> **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、会员页、关于页已按设计落地；扫码、会话内举报、通知设置组、导出等未实现项在 §13 单独标注，不按完成计。
+> **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页已按非续期订阅口径落码（展示态，StoreKit / 商品价格接线待平台线）；Auto-lock 设置与扫码、会话内举报、通知设置组、导出等未实现项在 §13 单独标注，不按完成计。
 
 ---
 
@@ -188,22 +188,21 @@
 - 进度页按选择展示：仅本地为“密码验证 → 本地擦除完成”；含服务端为“密码验证 → 签名提交（task id）→ 本地擦除 → 服务端后台继续”。
 - 自毁口令没有 UI 入口：只在解锁时输入自毁密码触发；两者不可混淆。
 
-### 2.6 恢复购买 / 管理订阅
+### 2.6 购买会员 / 恢复购买
 
 | 动作 | 操作序列 | 点击 |
 |---|---|---|
-| 升级（iOS） | Settings（1）→ Membership（1）→ Upgrade（1）→ StoreKit | 3 |
-| 升级（Android） | Settings（1）→ Membership（1）→ Upgrade（1）→ Play Billing | 3 |
-| 升级（Web/桌面） | Settings（1）→ Membership（1）→ Upgrade（1）→ 网页 | 3 |
-| 管理订阅（iOS） | Settings（1）→ Membership（1）→ Manage（1）→ App Store 订阅页 | 3 |
-| 管理订阅（Android） | Settings（1）→ Membership（1）→ Manage（1）→ Google Play 订阅页 | 3 |
-| 管理订阅（Web/桌面） | Settings（1）→ Membership（1）→ Manage（1）→ 网页 | 3 |
+| 购买（iOS） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ StoreKit | 3 |
+| 购买（Android） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ Play Billing | 3 |
+| 购买（Web/桌面） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ 网页 | 3 |
+| 提前续买（会员未到期，三端） | 同上；成功后到期日顺延所选天数 | 3 |
 | 恢复购买（三端） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
 
-- iOS：Upgrade 走 StoreKit；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接，不引导用户到网页购买数字内容。
-- Android：Upgrade 走 Google Play Billing；Manage 打开 Google Play 订阅页；Restore purchases 可用；按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
-- Web/桌面：Upgrade / Manage 打开网页；Restore purchases 可用；entitlement 以服务端为准。
-- 购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
+- 商品为**非续期订阅（non-renewing subscription）**：两档一次性购买，不自动续订、不自动扣款——3 个月 $90（90 天）、12 个月 $300（365 天）；默认选中 12 个月并标 “Best value”。
+- iOS 走 StoreKit 非续期商品；Android 按一次性商品走 Play Billing；Web/桌面走网页；Restore purchases 三端可用；entitlement 以服务端为准。
+- **取消 Manage / 管理订阅**：应用内不再提供 Manage，也不引导用户去系统订阅页；到期不会自动扣款，用户自行决定是否再买。
+- iOS 不显示站外购买链接，不引导用户到网页购买数字内容。
+- 会员未到期时再买按所选天数累加到到期日；购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
 
 ### 2.7 语言（跟随系统）
 
@@ -242,7 +241,7 @@
 | 复制自己的地址 | Settings（1）→ 账号卡（1）→ Copy（1） | 3 |
 | 展示自己的二维码 | Settings（1）→ 账号卡（1）→ Show QR（1） | 3 |
 
-- 修改密码是三级整页（根 → 锁定与密码 → 修改密码）：当前密码 / 新密码 / 确认三字段，新密码下常驻 “At least 8 characters.”；Save 为全宽 primary，Cancel 为幽灵按钮、与系统返回等价；错误行位于动作区上方；成功回锁定与密码页并显示 “Password changed.”，离开页面清空输入（详见 §6.2）。
+- 修改密码是三级整页（根 → 锁定与密码 → 修改密码）：当前密码 / 新密码 / 确认三字段，新密码下常驻 “At least 8 characters.”；动作区为纵向堆叠，Save 全宽 primary、Cancel 全宽 secondary 描边（44 高），两者间距 12；Cancel 与系统返回等价；错误行位于动作区上方；成功回锁定与密码页并显示 “Password changed.”，离开页面清空输入（详见 §6.2）。
 
 ### 2.10 阶段一媒体：图片与语音
 
@@ -460,7 +459,7 @@
 | 会话列表未读 | 打开会话清零、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
 | 消息请求待处理 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话；取消发送方请求 |
 | 请求待接受（发送方） | 查看已发送请求、进入设置、锁定 | 继续发送、发附件；不提供取消请求 |
-| 会员过期 | 阅读、发送文字、管理/续费 | 发送图片/语音/视频/文件 |
+| 会员过期 | 阅读、发送文字、续费 | 发送图片/语音/视频/文件 |
 | 非会员 | 阅读、发送文字、接收媒体 | 发送媒体、进入系统选择器/录音；iOS 入口点击打开付费墙，其他平台只提示 “Members only” |
 | 举报提交中 | 等待、返回（不重复提交） | 重复点击提交 |
 | 未送达（发送方） | 查看状态、手动 Retry、进入设置 | 自动重发、伪装已送达 |
@@ -515,7 +514,7 @@
 
 ### 6.1 顶部账号卡
 
-账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；到期日只在 Settings 的 Membership 行显示；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
+账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；设置根页只在 Membership 行显示到期日；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
 
 | 区域 | 行为 | 默认/说明 |
 |---|---|---|
@@ -574,9 +573,9 @@
 
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
-| 会员 | Membership | 1 | 行内只显示 Manage · 到期日（非会员为 Upgrade / 价格），不重复等级字样；会员操作统一从本行进入会员页；Plus 徽标与到期日可用 Brass，整行不加暖色底；Free 用中性色；iOS：Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准 |
+| 会员 | Membership | 1 | 行内会员态显示 “Member until YYYY-MM-DD”（到期前 7 天内改为 “Ends in N days”），非会员显示 “From $90”；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；到期日可用 Brass，整行不加暖色底；Free 用中性色；购买与提前续买走本行进入会员页，三端按平台分流（StoreKit / Play Billing / 网页）；Restore 三端可用；entitlement 以服务端为准 |
 | 通用 | Notifications、存储与数据 | 2 | 通知页只显示一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；应用级 Push / Preview / Sound 开关在推送落地后再加入本组。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。语言跟随系统，不在此组 |
-| 安全 | 锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 根页三行，每行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）、Change password（三级整页，见下）、Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0）；系统权限行无行值，页面只保留 Media / Notifications 状态行 |
+| 安全 | 锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 根页三行，每行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组：Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）、生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）、Change password（三级整页，见下）、Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0）；系统权限行无行值，页面只保留 Media / Notifications 状态行 |
 | 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；说明 E2E 与举报需主动附明文 |
 | 关于 | About Keel | 1 | 行名与页面标题一致，右侧显示版本号；关于页含只读版本（版本 (build) 格式）与 Terms of Service、Privacy Policy、Licenses、What Keel is 四篇文档；演示模式不进入最终设计，设置内无 Demo 分组或行 |
 
@@ -585,7 +584,7 @@
 - 分组顺序固定为：会员 → 通用 → 安全 → 帮助与举报 → 关于；不新增第 6 组，不把语言放进设置。
 - 根页每组不超过 6 项；不做折叠面板、不做设置搜索；二级页（如锁定与密码）可用分组标题。
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作；需要密码的确认统一走弹层。
-- 条件项（Restore/Manage、Duress、系统权限行内容）按平台/构建/状态显示或隐藏，但同一状态下不重复出现；未实现的能力不占位。
+- 条件项（Restore/购买、Duress、系统权限行内容）按平台/构建/状态显示或隐藏，但同一状态下不重复出现；未实现的能力不占位。
 - 危险操作放在组末或账号卡末，不用独立“红区”。
 
 **Change password 状态（三级整页 / `vault_change_password`）：**
@@ -602,32 +601,55 @@
 | 离线 | 无网络 | 与在线一致（本地操作），不显示离线提示 | 修改、取消 | — |
 
 - 新密码字段下常驻 “At least 8 characters.” / 「至少 8 个字符。」；长度按 Unicode 码点计，与内核一致。
-- 任一字段按 Enter 等价点击 Save；Cancel 与系统返回等价，丢弃输入回锁定与密码页；离开页面清空三个字段。
+- 任一字段按 Enter 等价点击 Save；Cancel 为全宽 secondary 描边（44 高，与 Save 间距 12），与系统返回等价，丢弃输入回锁定与密码页；离开页面清空三个字段。删除账号页的动作区沿用同一规格（Save 全宽 primary、Cancel 全宽 secondary，间距 12）。
 - 输入框保持 `autocomplete="off"`，不提供显示密码按钮。
+
+**Auto-lock 与软锁（锁定页）**
+
+- `Lock` 组首行 **Auto-lock**，值显示当前档位（`15 minutes` / `1 hour` / `4 hours`），默认 `1 hour`；点开为选择弹层，三档各带一句说明，选中项打勾。不提供 “Never / 关闭”。
+- 硬锁：退到后台满所选时长后回到前台，必须用密码解锁；后台计时口径是「退到后台到回到前台」，系统弹窗、控制中心、通知中心都算后台。改档从下次退到后台起生效。
+- 软锁：固定 **2 分钟**，**不开放配置**；仅在三条同时成立时存在——①保险库启用生物识别；②设备生物识别为强（Android Class 2 不计）；③未启用胁迫口令。软锁只是遮罩，用生物识别恢复，不要求密码。
+- 软锁说明只出现在锁定页生物识别开关下方，且仅当生物识别已开启：正常时 “Face ID brings you back after 2 minutes in the background. After the auto-lock time, your password is required.”；胁迫口令开启时改为 “Duress password is on. Face ID quick return is off; your password is required after the auto-lock time.”；生物识别关闭或设备不支持时不显示。
+- 生物识别开关弹层：开启时说明「2 分钟快速返回 + 到硬锁时长后必须密码」；关闭时说明「2 分钟快速返回随之关闭，只剩密码锁定」；两种都需输入密码。
+- 胁迫口令：开启确认弹层加一句「2 分钟快速返回会关闭，到硬锁时长后必须密码」；胁迫开启且生物识别也开启时，`Lock` 组下方常驻该提示；关闭胁迫后恢复 2 分钟软锁。
+- 优先级：软锁状态下继续留在后台，满硬锁时长升级为硬锁，回到前台必须输密码；硬锁不做生物识别恢复。
+- 触发观感：硬锁触发瞬间先保留后台遮罩、后显示锁定层，避免摘遮罩瞬间露出内容（以 2026-12-16 iOS 壳修复为准）。
+- 边界：锁定时长是本地设置，不依赖网络；设置页只在保险库初始化后可达，没有未初始化或离线降级态。
+
+**实现范围（2026-12-16 架构师补充）**
+
+- 设置存储新增 `autoLockMinutes ∈ {15, 60, 240}`，默认 60；双端设置库各加字段，取值在下次退到后台时生效。
+- 双端 `resume_action(elapsed, gate, unlocked, already_soft)` 的硬锁阈值改为入参（软锁仍固定 `120000`），不再依赖编译期常量 `DEFAULT_HARD_LOCK_MS`。
+- 两端 `resume_action_matches_shared_policy` 测试表的 hard 边界改为按传入阈值计算。
+- 共享 UI：设置行与 i18n 文案（英文主文案，中文随系统）。
 
 ### 6.3 会员页与状态
 
 - 会员入口：Settings → Membership 一行；账号卡只在昵称旁显示 Free/Plus 小徽标，不显示到期日，不作为独立入口。
-- 会员页：Free 展示平台返回的价格（iOS App Store / Android Google Play / Web·桌面网页，占位 $300/年，不写死）、周期、权益、Upgrade、Restore purchases、Terms/Privacy 链接；Plus 展示等级与到期日、Manage、Restore purchases。
+- 会员页（Free）：两档购买卡——`3 months · $90`、`12 months · $300`（默认选中并标 “Best value”），每档注明天数与 “one-time”；按钮随选中档位为 `Buy X months — $Y`；下方 Restore purchases、一次性购买说明 “One-time purchase, no auto-renewal. Buying again before it ends adds time.”、Terms of Service · Privacy Policy 链接。页头徽标旁显示 `$90 / 3 months · $300 / year`。
+- 会员页（Plus）：页头显示 `Member until YYYY-MM-DD`（到期前 7 天内改为 `Ends in N days` 并在页顶加一句提示）；两档卡保留用于**提前续买**，按钮为 `Add X months — $Y`，成功后到期日顺延所选天数（已过期则从当天起算）；Restore purchases 保留；不出现 Manage。
+- 价格与商品：非续期订阅，以商店返回价格为准，客户端不写死；原型占位 $90 / $300。取消 Manage 与系统订阅页入口，不引导站外购买（iOS）。设置根页 Free 值暂用产品文案 `From $90`（宿主接入商店商品后改为取显示价）。
+- 会话内付费墙：只售默认年度一档，按钮带价格（`Buy 12 months — $X`），文案写明一次性购买、不自动续订；保留 Restore purchases 与 Terms/Privacy 链接（宿主接线后显示）。
 - 会员页颜色：等级、到期日、价格等会员关键值用 Brass；常规强调才用 Signal；Free 徽标用中性色，不用暖色暗示付费状态。
-- 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
-- 离线时 Upgrade 与 Restore purchases 禁用并显示一句原因；Manage 仍可进入系统订阅页，页面内提示可能需要联网。
-- iOS：Upgrade 打开 StoreKit 购买页；Manage 打开 App Store 订阅页；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。
-- Android：Upgrade 打开 Google Play Billing；Manage 打开 Google Play 订阅页；Restore purchases 可用；按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
-- Web/桌面：Upgrade / Manage 打开网页；Restore purchases 可用；entitlement 以服务端为准。
-- 点击预算：Settings（1）→ Membership（1）→ Upgrade / Manage / Restore purchases（1）= 3；iOS Manage 进入 App Store 订阅页，Android 进入 Google Play，Web/桌面进入网页，均计 3。
+- 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 用当前选中档位，不伪装成功。
+- 离线时 Buy 与 Restore purchases 禁用并显示 “Offline — purchases and Restore need a connection.”。
+- 到期降级：到期后回到 Free，媒体发送入口按非会员处理；只在 App 内体现（入口限制与会员页），不推送、不弹系统通知。
+- iOS：Buy 打开 StoreKit 一次性购买；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。Android：按一次性商品走 Play Billing。Web/桌面：Buy 打开网页；Restore 可用；entitlement 以服务端为准。
+- 点击预算：Settings（1）→ Membership（1）→ Buy / Restore purchases（1）= 3。
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| Free | 无有效 entitlement | Free + Upgrade | Upgrade、Restore | Manage |
-| Plus | entitlement 有效 | Plus + 到期日 | Manage、Restore | Upgrade |
-| 购买确认 | 点 Upgrade | iOS StoreKit / Android Play Billing / Web checkout 提示 | Continue、Cancel | 直接成功 |
+| Free | 无有效 entitlement | Free + 两档卡 + `Buy X months — $Y` + Restore | 购买、Restore | Manage（不提供） |
+| Plus | entitlement 有效 | Plus + `Member until …`；两档卡用于提前续买 | 提前续买、Restore | 重复购买已过期商品、伪装成功 |
+| 购买确认 | 点 Buy | 商店一次性购买弹层（X months for $Y，不自动续订） | Continue、Cancel | 直接成功 |
 | 购买中 | 点 Continue | 按钮禁用 + Purchasing… | 等待 | 重复购买 |
-| 购买失败 | 商店/网络失败 | 错误 + Retry | 重试 | 伪装成功 |
+| 购买失败 | 商店/网络失败 | 错误 + Retry purchase | 重试 | 伪装成功 |
 | 恢复中 | 点 Restore purchases | Restoring… | 等待 | 重复提交 |
-| 恢复成功 | 找到有效 entitlement | Plus + 到期日 | Manage | — |
+| 恢复成功 | 找到有效 entitlement | Plus + 到期日 | 提前续买 | — |
 | 无可恢复项 | 未找到购买 | 明确说明 | 返回 | 伪装成功 |
-| 离线 | 无网络 | 保留当前等级；购买/恢复禁用并说明原因；Manage 仍可进入系统订阅页 | 查看权益、Terms/Privacy、Manage | Upgrade、Restore |
+| 到期前 7 天 | entitlement 有效且 ≤7 天 | 会员页顶部与设置根页会员行显示 `Ends in N days` | 提前续买 | — |
+| 已到期 | 超过到期日 | 回到 Free；已收媒体可读，媒体发送入口按非会员处理 | 续买、Restore | 发送媒体 |
+| 离线 | 无网络 | 保留当前等级；购买/恢复禁用并说明原因 | 查看权益、Terms/Privacy | Buy、Restore |
 
 ### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知 / 无线数据）
 
@@ -743,7 +765,7 @@
 | 解除拉黑 | Settings → 安全 → 已拉黑账号 → Unblock | 4 | 未开始 |
 | 条款/隐私/社区准则 | Settings → About → 条目；首启第 1 步 | 3 | 未开始 |
 | 删除账号 | Settings → 账号卡 → 账号页 → Delete account → 密码/勾选/确认；默认只清本地，在线可选删服务端 | 6 + 密码（+1） | 未开始 |
-| 恢复购买/管理订阅 | Settings → Membership → Restore / Manage | 3 | 未开始 |
+| 恢复购买/续买 | Settings → Membership → Restore / Buy | 3 | 未开始 |
 | Support / Abuse 邮箱 | Settings → Help & Report | 2 | 待运营 |
 | CSAM 零容忍 | 社区准则正文 + 举报分类 + Help 页说明（首屏不展开） | — | 未开始 |
 | 审核演示模式 | 演示包顶部 “Demo” 标识；重启/重置走内部调试入口，不进设置 | — | 未开始 |
@@ -772,7 +794,7 @@
 
 ## 11. 审核演示与商店截图（交互清单）
 
-- 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/管理订阅、图片与语音（含非会员 Members only 门槛、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
+- 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/提前续买、图片与语音（含非会员 Members only 门槛、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
 - 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含请求入口、未读与 Pending）、会话、图片预览/图片气泡/语音条、Permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Help & Report、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
 - 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
@@ -783,8 +805,8 @@
 ## 12. 与产品、契约的一致性
 
 - 锁状态只来自 `app-locked` / `soft-locked` 事件与 `VaultStatus`；UI 不自行合成锁定状态。
-- 软锁：移动端后台满 2 分钟，返回时若已启用生物识别则要求生物识别；未启用或设备不支持则直接进入；不清理内存密钥、只遮罩与清 UI 明文。
-- 硬锁：档位 5m / 1h / 1d / 7d，不可关闭；默认移动 1 小时、桌面 1 天；锁屏、手动锁定、进程死亡、到期触发。
+- 软锁：固定 2 分钟，不开放配置；仅在已启用生物识别、设备生物识别为强（Android Class 2 不计）且未启用胁迫口令时存在。移动端后台满 2 分钟，返回时要求生物识别；未启用或设备不支持则直接进入；不清理内存密钥、只遮罩与清 UI 明文。
+- 硬锁：默认 1 小时，设置内可改 15 分钟 / 1 小时 / 4 小时（`autoLockMinutes`，默认 60），不可关闭；锁屏、手动锁定、进程死亡、到期触发；软锁状态下继续后台满硬锁时长升级为硬锁。
 - `bio-invalidated` 只触发“重新验证密码并重新登记生物识别”；`push-wake` 只触发拉取，不携带内容。
 - 自毁密码与正常密码同一解锁界面、同一加载时长；不提示销毁；触发后回到 onboarding。
 - 语言：shell 读取 OS locale，经 `core_init.locale` 传入 Rust core；UI 不提供语言设置，也不在应用内即时切换。
@@ -795,7 +817,7 @@
 - 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口先做本地判定、可见但禁用，不进入选择器或录音；iOS 点击直接打开付费墙，Android/桌面只提示 “Members only”；接收媒体不受限制。
 - 相机/相册/麦克风/通知权限由系统持有：App 只读状态、发起一次系统请求、在被拒后打开本应用设置页；不深链单个开关、不程序化改开关、不做网络权限开关。返回前台重检并继续待办动作。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
-- 会员绑定地址；iOS Upgrade 走 StoreKit、Manage 打开 App Store 订阅页；Android Upgrade 走 Play Billing、Manage 打开 Google Play 订阅页；Web/桌面 Upgrade/Manage 打开网页；Restore 三端可用；entitlement 以服务端为准；不在 iOS 引导站外购买。
+- 会员绑定地址；商品为非续期订阅（一次性购买，不自动续订）：3 个月 $90 / 12 个月 $300，未到期再买按天数累加。iOS Buy 走 StoreKit、Android 按一次性商品走 Play Billing、Web/桌面走网页；Restore 三端可用；不提供 Manage；entitlement 以服务端为准；不在 iOS 引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
 - 导出只含助记词与主私钥，不单独导出通信私钥；导出需再次验证密码。
 - 事件 payload 与错误文案不得包含密钥、助记词、token、完整地址。
@@ -823,7 +845,7 @@
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
 | 拉黑/解除/黑名单 | 部分 | 请求阶段拒绝即拉黑、BlockedAccounts 解除已实现；会话顶部菜单与 Block 入口缺失 |
 | 删除账号流程 | 进行中 | UI-B；`account_delete` 契约已落地（`account_delete_status` 已于 2026-12-12 移除），UI 删除页未完成 |
-| 恢复购买/管理订阅 | 部分 | 会员页 Free/Plus 两态与平台分流文案已实现；StoreKit / Play Billing 实际扣款与恢复未接 |
+| 恢复购买/提前续买 | 部分 | 会员页两档卡、去 Manage、到期日/提前续买、根行新值已落码（展示态，`canPurchase=false`）；StoreKit / Play Billing 商品与扣款、到期日累加、付费墙条款链接待平台线接 |
 | 条款/隐私/社区准则页面 | 已实现 | 首启文档查看器；关于页含 Terms / Privacy / Licenses / What Keel is 四篇文档弹层；社区准则与举报合并为一篇 |
 | 设置五组 + 账号卡 | 已实现（S1–S4） | 账号卡 + 五组：会员、通用（存储与数据）、安全三行（锁定与密码 / 已拉黑账号 / 系统权限）、帮助与举报、关于；通知行待推送落地后加入通用组 |
 | Change password | 已实现 | 三级整页：当前密码 + 新密码 + 确认；常驻 8 码点提示、错误行 `role="alert"`、Cancel 等价返回；成功回锁定与密码页显示 Password changed.；离线可改 |
@@ -833,6 +855,7 @@
 | Done（昵称/地址） | 已实现 | 只显示昵称输入 + 地址；无二维码、无徽标；昵称可留空 |
 | 助记词抄写/校验 | 已实现 | 3 个随机位置校验；可复制并警告 |
 | 锁定页（hard / soft） | 已实现 | 密码硬锁、生物识别软锁与失败回落已接线 |
+| Auto-lock 时长设置 | 未开始 | 设计已定（2026-12-16）：15 分钟 / 1 小时默认 / 4 小时，不可关闭；设置字段 `autoLockMinutes`、双端 `resume_action` 硬锁阈值入参与测试表待改；软锁固定 2 分钟不开放 |
 | Storage（存储与数据） | 已实现 | 设置 → 通用 → 存储与数据；缓存统计与清理已实现；页面标题与根页行名一致 |
 | 签名登录入口 | 已实现 | CH-00 的 session/signedOut 态调用 `session_status` / `session_login`；UI 不接触 token 与签名 |
 | 无障碍交互审计 | 未开始 | 键盘、屏幕阅读器、动态字号 |
@@ -852,7 +875,7 @@
 3. Chats、消息请求、会话页、消息长按菜单、输入与发送（文字、图片、语音，含会员门槛与权限拒绝）。
 4. New（地址输入/粘贴/扫码）与首条消息。
 5. Settings 五组 + 账号卡（账号页与预置头像、改密码、锁档位、黑名单、系统权限、存储与数据、导出、删除账号、会员）。
-6. 举报、拉黑、恢复购买/管理订阅、帮助与举报。
+6. 举报、拉黑、恢复购买/提前续买、帮助与举报。
 7. 演示模式、截图、无障碍与中英文回归。
 
 每一步完成后单独验收；在代码与真机验收前，本文所有条目保持“未开始/待实现/待产品确认”，不得提前写成已完成。

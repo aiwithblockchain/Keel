@@ -117,13 +117,21 @@
   .ob-lede{color:var(--muted);margin-bottom:20px;font-size:13px}
   .choice-row{display:flex;flex-direction:column;gap:10px}
   .choice{
-    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
     padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card);
   }
   .choice:hover{border-color:var(--line-strong);background:var(--card-2)}
   .choice.selected{border-color:var(--signal);background:var(--signal-dim)}
   .choice strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
   .choice span{color:var(--muted);font-size:13px;line-height:1.45}
+  .plan-wrap{display:flex;flex-direction:column;gap:10px}
+  .plan-card{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .plan-card:hover{border-color:var(--line-strong);background:var(--card-2)}
+  .plan-card.selected{border-color:var(--brass);background:var(--brass-dim)}
+  .plan-card strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
+  .plan-sub{color:var(--muted);font-size:13px}
+  .plan-price{font-size:18px;font-weight:700;color:var(--brass);white-space:nowrap}
+  .plan-tag{display:inline-block;font-size:11px;font-weight:600;color:var(--brass);border:1px solid var(--brass);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:2px}
   .primary{
     display:flex;align-items:center;justify-content:center;gap:8px;width:100%;
     padding:13px 16px;border-radius:12px;background:var(--signal);color:var(--navy);font-weight:700;font-size:14px;
@@ -610,6 +618,7 @@
       permissionPending: null,
       permissionBlocked: null,
       membership: { active: true, until: "2027-12-07", tier: "plus", source: "demo" },
+      plan: "annual",
       platform: "ios",
       purchase: null,
       purchaseError: "",
@@ -617,7 +626,7 @@
       restoreBusy: false,
       logoutError: "",
       logoutFail: false,
-      settings: { push: true, preview: false, sound: true, expiry: "Off" },
+      settings: { push: true, preview: false, sound: true, expiry: "Off", autoLock: "1h" },
       storageInterval: "weekly",
       duress: false,
       pwCurrent: "",
@@ -1446,8 +1455,7 @@
         '</button>' +
 
         group("Membership", [
-          row(S.membership.active ? "Manage" : "Upgrade",
-            S.membership.active ? S.membership.until : "$300 / year",
+          row("Membership", S.membership.active ? membershipStatusText() : "From $90",
             "settings-membership", "", false,
             S.membership.active ? "brass" : "")
         ]) +
@@ -1639,18 +1647,30 @@
         '</div></div></div>';
   }
 
+  const AUTO_LOCK_LABELS = { "15m": "15 minutes", "1h": "1 hour", "4h": "4 hours" };
+  function autoLockLabel(){
+    return AUTO_LOCK_LABELS[S.settings.autoLock] || AUTO_LOCK_LABELS["1h"];
+  }
+
   function securityHTML(){
     const bioName = biometricName();
     const bioRow = S.bioSupported
       ? switchRow(bioName, S.bioEnabled, "biometric-toggle")
       : row(bioName, "Not available on this device", "", "", true);
+    const bioHint = !S.bioSupported || !S.bioEnabled
+      ? ""
+      : S.duress
+        ? '<p class="hint">Duress password is on. ' + esc(bioName) + ' quick return is off; your password is required after the auto-lock time.</p>'
+        : '<p class="hint">' + esc(bioName) + ' brings you back after 2 minutes in the background. After the auto-lock time, your password is required.</p>';
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Lock &amp; password</h1></div>' +
       '<div class="content">' +
         group("Lock", [
+          row("Auto-lock", autoLockLabel(), "modal-autolock"),
           bioRow,
           row("Change password", "", "settings-password"),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
+        bioHint +
         (S.pwNotice ? '<p class="hint">' + esc(S.pwNotice) + '</p>' : '') +
       '</div></div>';
   }
@@ -1669,9 +1689,9 @@
           '<p class="hint" style="margin:0">At least 8 characters.</p></div>' +
         field("pw-confirm", "Confirm new password", "pwConfirm") +
         (S.pwError ? '<p class="lock-error" role="alert">' + esc(S.pwError) + '</p>' : '') +
-        '<div class="settings-actions page-actions" style="margin-top:16px">' +
+        '<div style="display:flex;flex-direction:column;gap:12px;margin-top:16px">' +
           '<button class="primary" data-action="password-save"' + (complete ? '' : ' disabled') + '>Save</button>' +
-          '<button class="ghost" data-action="password-cancel">Cancel</button>' +
+          '<button class="secondary" data-action="password-cancel">Cancel</button>' +
         '</div>' +
       '</div></div>';
   }
@@ -1705,21 +1725,59 @@
       '<div class="content">' + list + '</div></div>';
   }
 
+  const MEMBER_PLANS = {
+    quarterly: { label: "3 months", sub: "90 days", price: 90, days: 90 },
+    annual: { label: "12 months", sub: "365 days", price: 300, days: 365, best: true }
+  };
+  function memberPlan(){
+    return MEMBER_PLANS[S.plan] || MEMBER_PLANS.annual;
+  }
+  function todayISO(){
+    return new Date().toISOString().slice(0, 10);
+  }
+  function addDaysISO(iso, days){
+    const d = new Date(iso + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+  function daysUntilISO(iso){
+    return Math.ceil((Date.parse(iso + "T00:00:00Z") - Date.parse(todayISO() + "T00:00:00Z")) / 86400000);
+  }
+  function membershipStatusText(){
+    if(!S.membership.active) return "";
+    const days = daysUntilISO(S.membership.until);
+    return days > 0 && days <= 7 ? "Ends in " + days + " day" + (days === 1 ? "" : "s") : "Member until " + S.membership.until;
+  }
+
   function membershipHTML(){
     const active = S.membership.active;
     const processing = S.purchase === "processing";
     const failed = S.purchase === "failed";
     const offline = !S.online;
+    const plan = memberPlan();
+    const daysLeft = active ? daysUntilISO(S.membership.until) : 0;
+    const endingSoon = active && daysLeft > 0 && daysLeft <= 7;
+    const cta = processing ? "Purchasing…" : (active ? "Add " : "Buy ") + plan.label + " — $" + plan.price;
+    const planCard = function(id){
+      const p = MEMBER_PLANS[id];
+      const selected = S.plan === id;
+      return '<button class="plan-card' + (selected ? " selected" : "") + '" role="radio" aria-checked="' + (selected ? "true" : "false") + '" data-action="plan-pick" data-plan="' + id + '">' +
+        '<span><strong>' + p.label + (p.best ? '<span class="plan-tag">Best value</span>' : '') + '</strong><span class="plan-sub">' + p.sub + ', one-time</span></span>' +
+        '<span class="plan-price">$' + p.price + '</span></button>';
+    };
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Membership</h1></div>' +
       '<div class="content">' +
         '<div class="card ' + (active ? "brass-border" : "") + '" style="margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:8px">' +
             '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
-            (active ? '<span class="tiny brass">Renews ' + esc(S.membership.until) + '</span>' : '<span class="tiny brass" style="font-weight:600">$300 / year</span>') +
+            (active ? '<span class="tiny brass">' + esc(membershipStatusText()) + '</span>' : '<span class="tiny brass" style="font-weight:600">$90 / 3 months · $300 / year</span>') +
           '</div>' +
           '<h2 style="font-size:22px;margin:10px 0 0" class="brass">Plus membership</h2>' +
           '<p class="membership-lede">Send photos and voice messages. Receiving is always free. Membership follows this address.</p>' +
         '</div>' +
+        (endingSoon
+          ? '<div class="notice" style="margin:0 0 12px">Your membership ends in ' + daysLeft + ' day' + (daysLeft === 1 ? "" : "s") + '. Add time before it ends to keep sending.</div>'
+          : "") +
         (failed && S.purchaseError
           ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) +
             '<div class="stack-sm" style="margin-top:10px">' +
@@ -1728,14 +1786,19 @@
             '</div></div>'
           : (S.purchaseError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) + '</div>' : "")) +
         (S.restoreError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.restoreError) + '</div>' : "") +
-        (offline ? '<p class="hint" style="margin:0 0 12px">Offline — Upgrade and Restore need a connection. Manage still opens your subscription settings.</p>' : "") +
-        '<div class="stack-sm">' +
-          (active
-            ? '<button class="primary" data-action="manage">' + (S.platform === "ios" ? "Manage in App Store" : S.platform === "android" ? "Manage in Google Play" : "Manage on web") + '</button>'
-            : (failed ? "" : '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + (processing ? "Purchasing…" : "Upgrade — $300 / year") + '</button>')) +
+        (offline ? '<p class="hint" style="margin:0 0 12px">Offline — purchases and Restore need a connection.</p>' : "") +
+        (failed ? "" :
+          '<div class="plan-wrap" role="radiogroup" aria-label="Membership length">' +
+            planCard("quarterly") + planCard("annual") +
+          '</div>' +
+          '<div class="stack-sm" style="margin-top:14px">' +
+            '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + cta + '</button>' +
+          '</div>') +
+        '<div class="stack-sm" style="margin-top:8px">' +
           '<button class="secondary" data-action="restore"' + (S.restoreBusy || offline ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
         '</div>' +
-        '<p class="hint" style="margin-top:14px">' + (S.platform === "ios" ? "Manage renewals in your App Store account." : S.platform === "android" ? "Manage renewals in Google Play." : "Manage renewals on the web.") + '</p>' +
+        '<p class="hint" style="margin-top:14px">One-time purchase, no auto-renewal. Buying again before it ends adds time.</p>' +
+        '<p class="hint" style="margin-top:6px"><button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button> · <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button></p>' +
       '</div></div>';
   }
 
@@ -1836,29 +1899,31 @@
           ? "This deletes this device's data and your server account. The server request is signed before local keys are wiped. It cannot be undone."
           : "This deletes this device's data, including your keys and wallet. Your server account stays and can be restored only with your 12 words.",
         server ? "Delete everywhere" : "Delete from this device", "delete-confirm", "Cancel"));
-    } else if(S.modal === "manage"){
-      const title = S.platform === "ios" ? "App Store subscriptions" : S.platform === "android" ? "Google Play subscriptions" : "Web subscriptions";
-      const body = (S.platform === "ios" ? "Your App Store subscription settings would open here." : S.platform === "android" ? "Your Google Play subscription settings would open here." : "The web subscription page would open here.") +
-        (S.online ? "" : " You’re offline; the page may not load until you reconnect.");
-      showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "purchase"){
+      const plan = memberPlan();
       const title = S.platform === "ios" ? "App Store purchase" : S.platform === "android" ? "Google Play purchase" : "Web checkout";
-      const body = S.platform === "ios" ? "StoreKit would present the $300 / year subscription. This prototype only simulates the result." : S.platform === "android" ? "Play Billing would present the $300 / year subscription. This prototype only simulates the result." : "The web checkout would open for the $300 / year subscription. This prototype only simulates the result.";
+      const offer = plan.label + " for $" + plan.price;
+      const body = S.platform === "ios" ? "StoreKit would present a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result." : S.platform === "android" ? "Play Billing would present a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result." : "The web checkout would open a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result.";
       const cta = S.platform === "ios" ? "Continue in StoreKit" : S.platform === "android" ? "Continue in Google Play" : "Continue to checkout";
       showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="purchase-confirm">' + cta + '</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
     } else if(S.modal === "qr"){
       showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full kl1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "bio-confirm"){
       const turningOn = !S.bioEnabled;
+      const body = turningOn
+        ? "Enter your password to change biometric unlock. When it is on, " + biometricName() + " brings you back after 2 minutes in the background; after the auto-lock time, your password is required. If biometrics change on this device, Keel asks for your password."
+        : "Enter your password to change biometric unlock. Without " + biometricName() + ", the 2-minute quick return is off and your password is required after the auto-lock time.";
       showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on " : "Turn off ") + esc(biometricName()) + '?</h2>' +
-        '<p>Enter your password to change biometric unlock. When it is on, ' + esc(biometricName()) + ' also re-locks Keel in the background; if biometrics change on this device, Keel asks for your password.</p>' +
+        '<p>' + esc(body) + '</p>' +
         '<div class="field"><label for="bio-pw">Password</label><input id="bio-pw" type="password" data-field="bioPassword" autocomplete="current-password" /></div>' +
         '<div class="dialog-actions"><button class="primary" data-action="bio-confirm">' + (turningOn ? "Turn on" : "Turn off") + '</button>' +
         '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "duress"){
       const turningOn = !S.duress;
       showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on duress password?" : "Turn off duress password?") + '</h2>' +
-        '<p>The duress password is silent, local-only and triggered at unlock.</p>' +
+        '<p>The duress password is silent, local-only and triggered at unlock.' +
+          (turningOn && S.bioSupported && S.bioEnabled ? ' While it is on, the 2-minute ' + esc(biometricName()) + ' quick return is off; your password is required after the auto-lock time.' : '') +
+        '</p>' +
         '<div class="dialog-actions"><button class="primary" data-action="duress-confirm">' + (turningOn ? "Turn on" : "Turn off") + '</button>' +
         '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "logout"){
@@ -1889,6 +1954,18 @@
           return '<button class="choice ' + (S.settings.expiry === v ? "selected" : "") + '" style="margin-bottom:8px" data-action="set-expiry" data-val="' + v + '"><span><strong>' + v + '</strong></span><span>' + (S.settings.expiry === v ? "✓" : "") + '</span></button>';
         }).join("") +
         '<p class="hint">Removed from this device; the server copy expires in 7 days.</p></div>');
+    } else if(S.modal === "autolock"){
+      showSheet('<div class="sheet"><div class="sheet-head"><h2>Auto-lock</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+        [["15m", "15 minutes", "Locks sooner. Best on shared devices."],
+         ["1h", "1 hour", "Default."],
+         ["4h", "4 hours", "Fewer password unlocks. Best on devices only you use."]].map(function(o){
+          const selected = S.settings.autoLock === o[0];
+          return '<button class="choice ' + (selected ? "selected" : "") + '" style="margin-bottom:8px" data-action="set-autolock" data-val="' + o[0] + '">' +
+            '<span><strong>' + o[1] + '</strong><span>' + o[2] + '</span></span><span>' + (selected ? "✓" : "") + '</span></button>';
+        }).join("") +
+        '<p class="hint">Keel locks after this long in the background.' +
+          (S.bioSupported && S.bioEnabled && !S.duress ? ' ' + esc(biometricName()) + ' still brings you back after 2 minutes.' : '') +
+        '</p></div>');
     } else if(S.modal === "export"){
       showDialog('<div class="dialog"><h2>Export recovery material</h2><p>You would verify your password again. The mnemonic and wallet key never enter logs. The communication private key is not exported separately.</p><button class="secondary" data-action="export-mnemonic">Export mnemonic (demo)</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
     } else if(S.modal === "attachment"){
@@ -3176,6 +3253,11 @@
           render();
         }, 800);
         break;
+      case "plan-pick":
+        S.plan = el.getAttribute("data-plan") === "quarterly" ? "quarterly" : "annual";
+        S.purchaseError = "";
+        render();
+        break;
       case "upgrade":
         if(!S.online){ S.purchaseError = "Offline — purchase unavailable. Nothing was charged."; render(); return; }
         S.purchase = null;
@@ -3186,6 +3268,7 @@
       case "purchase-confirm": {
         if(!S.online){ S.modal = null; S.purchaseError = "Offline — purchase unavailable. Nothing was charged."; render(); return; }
         const platform = S.platform;
+        const plan = memberPlan();
         S.modal = null;
         S.purchase = "processing";
         S.purchaseError = "";
@@ -3193,7 +3276,8 @@
         setTimeout(function(){
           if(S.purchase !== "processing") return;
           S.purchase = null;
-          S.membership = { active: true, until: "2027-12-07", tier: "plus", source: "purchase (" + platform + ", demo)" };
+          const base = S.membership.active && daysUntilISO(S.membership.until) > 0 ? S.membership.until : todayISO();
+          S.membership = { active: true, until: addDaysISO(base, plan.days), tier: "plus", source: "purchase (" + platform + ", demo)" };
           toast("Membership active (demo)");
           render();
         }, 900);
@@ -3210,7 +3294,6 @@
         render();
         break;
       case "restore-none": S.restoreError = "No purchases to restore."; S.membership = { active: false, until: "2026-01-01", tier: "free", source: "demo" }; render(); break;
-      case "manage": S.modal = "manage"; render(); break;
 
       case "toggle": {
         const key = el.getAttribute("data-key");
@@ -3250,6 +3333,8 @@
       case "avatar-save": S.avatarId = S.avatarDraft; S.modal = null; render(); toast("Avatar updated (demo)"); break;
       case "modal-expiry": S.modal = "expiry"; render(); break;
       case "set-expiry": S.settings.expiry = el.getAttribute("data-val"); S.modal = null; render(); break;
+      case "modal-autolock": S.modal = "autolock"; render(); break;
+      case "set-autolock": S.settings.autoLock = el.getAttribute("data-val"); S.modal = null; render(); break;
       case "modal-export": S.modal = "export"; render(); break;
       case "export-mnemonic": S.modal = null; toast("Mnemonic export would require password (demo)"); render(); break;
       case "duress-toggle": S.modal = "duress"; render(); break;

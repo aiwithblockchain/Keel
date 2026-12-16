@@ -2,40 +2,32 @@ import { useRef } from "react";
 
 import type { PlatformKind } from "@keel/contracts";
 
-import { useCore } from "./CoreProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
-import {
-  membershipManageUrl,
-  type MembershipStrings,
-} from "./membershipI18n.ts";
+import type { MembershipStrings } from "./membershipI18n.ts";
 import type { MembershipPhase } from "./membershipState.ts";
 
 /**
- * Which paywall actions stay reachable. `canPurchase` gates the Upgrade path
- * only: Manage and Restore purchases remain available (and honest about any
- * missing wiring) so a member can always reach their subscription.
+ * Which paywall actions stay reachable. `canPurchase` gates the purchase path
+ * only: Restore purchases remains available (and honest about missing wiring)
+ * so a returning member can always recover their entitlement.
  */
 export function paywallActions(input: {
   canPurchase: boolean;
   hasUpgrade: boolean;
-  hasManage: boolean;
-  manageFallback: boolean;
-}): { upgrade: boolean; restore: boolean; manage: boolean } {
+}): { upgrade: boolean; restore: boolean } {
   return {
     upgrade: input.canPurchase && input.hasUpgrade,
     restore: true,
-    manage: input.hasManage || input.manageFallback,
   };
 }
 
 /**
  * The membership paywall shown when the iOS media gate blocks a send or the
- * server answers 403 `membership_required`. Prices come only from the StoreKit
- * product (`displayPrice`); without a product the price line is omitted rather
- * than guessed. The non-iOS note keys off `platform`, never off `canPurchase`:
- * an iOS paywall opens without purchase wiring in P4 and must not claim there
- * is no iOS channel.
+ * server answers 403 `membership_required`. Memberships are one-time
+ * purchases; the price comes only from the store product (`displayPrice`) and
+ * the button sells the annual plan by default. The non-iOS note keys off
+ * `platform`, never off `canPurchase`.
  */
 export function MembershipPaywall({
   platform,
@@ -48,15 +40,15 @@ export function MembershipPaywall({
   error = "",
   onUpgrade,
   onRestore,
-  onManage,
   onClose,
+  onOpenDoc,
 }: {
   platform: PlatformKind;
   t: MembershipStrings;
   phase: MembershipPhase;
   /** Formatted `until` date when the cache has one. */
   untilLabel?: string;
-  /** StoreKit product; only `displayPrice` is read, never synthesized. */
+  /** Store product; only `displayPrice` is read, never synthesized. */
   product: { displayPrice: string } | null;
   canPurchase: boolean;
   busy?: boolean;
@@ -64,36 +56,17 @@ export function MembershipPaywall({
   error?: string;
   onUpgrade?: () => void;
   onRestore?: () => void;
-  onManage?: () => void;
   onClose: () => void;
+  onOpenDoc?: (doc: "terms" | "privacy") => void;
 }) {
-  const core = useCore();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef, onClose);
 
-  const manageUrl = membershipManageUrl(platform);
-  const canOpenManage =
-    manageUrl !== null && typeof core.openExternal === "function";
   const show = paywallActions({
     canPurchase,
     hasUpgrade: typeof onUpgrade === "function",
-    hasManage: typeof onManage === "function",
-    manageFallback: canOpenManage,
   });
   const price = show.upgrade && product ? product.displayPrice : null;
-
-  const openManage = (): void => {
-    if (typeof onManage === "function") {
-      onManage();
-      return;
-    }
-    const open = core.openExternal;
-    if (manageUrl && typeof open === "function") {
-      void open.call(core, manageUrl).catch(() => {
-        // The system page refused to open; stay on the paywall silently.
-      });
-    }
-  };
 
   return (
     <div className="dialog-wrap show">
@@ -111,11 +84,6 @@ export function MembershipPaywall({
             {t.statusActive(untilLabel)}
           </p>
         ) : null}
-        {price ? (
-          // P5 ships the annual plan only; the copy says "per year" on
-          // purpose and the number always comes from Product.displayPrice.
-          <p className="membership-price">{t.paywallPrice(price)}</p>
-        ) : null}
         {error ? (
           <p className="lock-error" role="alert">
             {error}
@@ -132,7 +100,9 @@ export function MembershipPaywall({
               onClick={onUpgrade}
               type="button"
             >
-              {t.purchase}
+              {price
+                ? t.buyWithPrice(t.planAnnualLabel, price)
+                : t.buy(t.planAnnualLabel)}
             </button>
           ) : null}
           {show.restore ? (
@@ -143,16 +113,6 @@ export function MembershipPaywall({
               type="button"
             >
               {t.paywallRestore}
-            </button>
-          ) : null}
-          {show.manage ? (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={openManage}
-              type="button"
-            >
-              {t.manage}
             </button>
           ) : null}
           <button
@@ -166,6 +126,25 @@ export function MembershipPaywall({
         </div>
         {typeof onRestore !== "function" ? (
           <p className="membership-note">{t.restoreUnavailable}</p>
+        ) : null}
+        {onOpenDoc ? (
+          <p className="membership-links">
+            <button
+              className="membership-link"
+              type="button"
+              onClick={() => onOpenDoc("terms")}
+            >
+              {t.termsLink}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              className="membership-link"
+              type="button"
+              onClick={() => onOpenDoc("privacy")}
+            >
+              {t.privacyLink}
+            </button>
+          </p>
         ) : null}
       </div>
     </div>

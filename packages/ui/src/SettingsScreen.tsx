@@ -194,25 +194,32 @@ export function SettingsScreen({
     membershipStore.getSnapshot,
     membershipStore.getSnapshot,
   );
-  // The root row shows the action for the current phase and only an
-  // authoritative active date; no price is derived here (the membership page
-  // owns purchase copy, and S5 will connect store pricing).
+  // The root row always names the feature; the value shows how long the
+  // membership lasts (or the starting price while it is free). No price is
+  // derived beyond the store-backed page copy below.
+  const membershipLocale = resolveLocale(
+    typeof document !== "undefined" ? document.documentElement.lang : "",
+  );
+  const membershipT = membershipStrings(membershipLocale);
   const membershipActive =
     !!membershipSnapshot &&
     membershipPhase(membershipSnapshot, Date.now()) === "active";
+  const membershipDaysLeft =
+    membershipSnapshot && membershipSnapshot.status.until > 0
+      ? Math.ceil(
+          (membershipSnapshot.status.until - Date.now()) / 86_400_000,
+        )
+      : 0;
   const membershipValue =
     membershipSnapshot &&
     membershipActive &&
     membershipSnapshot.status.until > 0
-      ? formatMembershipDate(
-          resolveLocale(
-            typeof document !== "undefined"
-              ? document.documentElement.lang
-              : "",
-          ),
-          membershipSnapshot.status.until,
-        )
-      : undefined;
+      ? membershipDaysLeft > 0 && membershipDaysLeft <= 7
+        ? membershipT.endsInDays(membershipDaysLeft)
+        : membershipT.memberUntil(
+            formatMembershipDate(membershipSnapshot.status.until),
+          )
+      : membershipT.fromPrice;
   const permissionReading = useRef(false);
 
   // Own profile (§5): read on page open (and on the root, where the account
@@ -788,7 +795,7 @@ export function SettingsScreen({
       case "account":
         return t.account.title;
       case "membership":
-        return membershipStrings(document.documentElement.lang).pageTitle;
+        return membershipT.pageTitle;
       case "about":
         return t.settings.groups.about;
       case "demo":
@@ -1026,12 +1033,7 @@ export function SettingsScreen({
                               : entry.value === "notifications"
                                 ? notificationValue
                                 : undefined;
-                      const label =
-                        entry.value === "membership"
-                          ? membershipActive
-                            ? t.settings.rows.manage
-                            : t.settings.rows.upgrade
-                          : entry.label(t);
+                      const label = entry.label(t);
                       return (
                         <button
                           className="settings-row"
@@ -1042,7 +1044,7 @@ export function SettingsScreen({
                           <span>{label}</span>
                           {value !== undefined ? (
                             <span
-                              className={`settings-value${entry.value === "membership" ? " brass" : ""}`}
+                              className={`settings-value${entry.value === "membership" && membershipActive ? " brass" : ""}`}
                             >
                               {value}
                             </span>
@@ -1417,7 +1419,7 @@ export function SettingsScreen({
                 {t.settings.save}
               </button>
               <button
-                className="ghost"
+                className="secondary"
                 type="button"
                 disabled={busy}
                 onClick={backToSecurity}
@@ -1439,8 +1441,7 @@ export function SettingsScreen({
         {page === "membership" ? (
           <MembershipPage
             core={core}
-            platform={platform.kind}
-            t={membershipStrings(document.documentElement.lang)}
+            t={membershipT}
             canPurchase={false}
             onOpenDoc={openDoc}
           />

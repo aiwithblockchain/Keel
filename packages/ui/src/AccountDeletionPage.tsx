@@ -238,7 +238,7 @@ export function AccountDeletionPage({
         >
           {server ? t.account.deleteEverywhere : t.account.deleteLocal}
         </button>
-        <button className="ghost" type="button" onClick={onBack}>
+        <button className="secondary" type="button" onClick={onBack}>
           {t.account.cancel}
         </button>
       </div>
