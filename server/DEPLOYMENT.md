@@ -609,7 +609,7 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - **0016 索引硬检查（P4 手册）**：apply 0016 后执行 `PRAGMA index_list(app_account_tokens)`，确认 `app_account_tokens_address_idx` 的 `unique=1`；同时确认两环境从未 apply 过旧版 0016（旧版该索引非唯一）。
 - **ASSN V2 通知**：ASC 的生产与沙盒 App Store Server Notifications V2 都填 `https://keel-api.dessage.org/v1/webhooks/appstore`（staging 用 `https://keel-dev-api.dessage.org/v1/webhooks/appstore`）；端点无鉴权头，凭 x5c 链验签（pin Apple Root CA - G3、叶/中间独立扩展），故无需额外 secret。
 - **通知重试语义**：400（验签/claims 非法、payload 超限）不重试且不落库；500（D1 异常）让 Apple 重试；429 只触发 IP 限流、不落库。上线前用一条真实 Apple 通知样本做端到端验签（确认实际 x5c 张数与扩展非 critical）。
-- **orphaned 核对**：上线后定期查 `SELECT COUNT(*) FROM app_store_notifications WHERE status='orphaned'`；无地址或账号已删的通知不重建会员，需客服/后台人工兜底。通知行保留 180 天后由 cron 清理，账号删除不取消 Apple 订阅。
+- **orphaned 核对**：上线后定期查 `SELECT COUNT(*) FROM app_store_notifications WHERE status='orphaned'`；无地址或账号已删的通知不重建会员，需客服/后台人工兜底。通知行保留 180 天后由 cron 清理。会员为非续期订阅（一次性购买时长），账号删除不退回已购买时长，也无自动续订需要取消。
 - **REFUND_REVERSED 是撤销恢复的唯一路径**：账本撤销位只增不减，客户端购买/恢复购买提交路径默认不清撤销；只有 Apple 的 REFUND_REVERSED 通知会清空该交易撤销并恢复权益。因此 ASC 的生产/沙盒通知配置必须正确且可重投（通知丢失等于退款撤销无法自动恢复）。P4 用真实样本核对 REFUND_REVERSED 引用的 `transaction_id` 是否与被撤销交易一致。
 
 ### 10.12.1 P4 部署清单（2026-12-15 只读核实；尚未部署）
