@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
+import { AddressQr } from "./AddressQr.tsx";
 import type { NicknameReason } from "./avatar.ts";
 import {
   NICKNAME_MAX_SCALARS,
@@ -552,8 +553,17 @@ export function AccountPage({
             <p className="qr-address mono">
               {displayAddress(address ?? "")}
             </p>
-            {/* E1 fills this slot with the generated matrix. */}
-            <div className="qr-frame" aria-hidden="true" />
+            {/* The matrix fills the frame; the frame's ice background is the
+                quiet zone, so no extra padding is needed here. An empty frame
+                would read as a failed load, so it waits for the address. The
+                value must stay the canonical lowercase `kl1…`: the line above
+                uppercases for reading only, and an uppercased payload would
+                not scan. */}
+            {address ? (
+              <div className="qr-frame" aria-hidden="true">
+                <AddressQr value={address} />
+              </div>
+            ) : null}
             <p className="hint">{t.account.qrHint}</p>
             <button className="secondary" type="button" onClick={closeQr}>
               {t.close}
