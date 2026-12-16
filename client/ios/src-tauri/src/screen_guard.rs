@@ -31,6 +31,21 @@ pub fn refresh() {
     imp::refresh();
 }
 
+/// Arms the foreground hold and returns its id. Call before the cover is
+/// re-evaluated for this return; the shell calls it synchronously in the
+/// foreground handler when a lock is due, so the previous page never paints.
+/// Safe to call from any thread: it only touches atomics.
+pub fn hold() -> u64 {
+    imp::hold()
+}
+
+/// Releases the hold with `hold_id` and re-evaluates the cover. A newer cycle's
+/// hold is left alone, and `delay_ms` keeps the cover up while the WebView
+/// paints its lock screen. Safe to call from any thread.
+pub fn release(hold_id: u64, delay_ms: u64) {
+    imp::release(hold_id, delay_ms);
+}
+
 /// Only the iOS implementation reads the probe; the host build keeps the
 /// function so the module shape stays identical.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -41,17 +56,21 @@ fn previewing() -> bool {
 /// The cover policy, kept pure so it is testable off-device.
 ///
 /// `shielded` is set from will-resign-active to did-become-active, so the app
-/// switcher snapshot is always taken over the cover. `captured` refuses to show
-/// the recovery phrase while the screen is being recorded or mirrored.
+/// switcher snapshot is always taken over the cover. `holding` bridges the gap
+/// between did-become-active and the shell's lock decision: the previous page
+/// must not show for the frames the foreground handler needs. `captured`
+/// refuses to show the recovery phrase while the screen is being recorded or
+/// mirrored.
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
-pub fn cover_visible(shielded: bool, captured: bool, previewing: bool) -> bool {
-    shielded || (captured && previewing)
+pub fn cover_visible(shielded: bool, holding: bool, captured: bool, previewing: bool) -> bool {
+    shielded || holding || (captured && previewing)
 }
 
 #[cfg(target_os = "ios")]
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -98,6 +117,13 @@ mod imp {
         static CAPTURED: Cell<bool> = const { Cell::new(false) };
     }
 
+    /// 0 while no foreground hold is active; otherwise the id of the cycle that
+    /// owns it. Atomic: the shell arms the hold from the lifecycle thread,
+    /// which may not be the main thread.
+    static HOLD_GEN: AtomicU64 = AtomicU64::new(0);
+    /// Monotonic source for hold ids; never 0.
+    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+
     #[derive(Clone, Copy)]
     enum Handler {
         ResignActive,
@@ -126,6 +152,64 @@ mod imp {
         let block = RcBlock::new(evaluate);
         // SAFETY: same as `install`; `evaluate` asserts the main thread.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    /// Arms a hold and returns its id. A lock decision is the only reason to
+    /// keep the cover past did-become-active; the fallback bounds a dropped
+    /// release so a stuck cover can never trap the user.
+    pub fn hold() -> u64 {
+        let hold_id = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
+        HOLD_GEN.store(hold_id, Ordering::SeqCst);
+        schedule_hold_fallback(hold_id);
+        // Show the cover here rather than relying on the become-active
+        // observer: the two foreground sources are separate observers and
+        // their relative order is not documented, so the hold must not depend
+        // on it.
+        if MainThreadMarker::new().is_some() {
+            evaluate();
+        } else {
+            refresh();
+        }
+        hold_id
+    }
+
+    pub fn release(hold_id: u64, delay_ms: u64) {
+        if delay_ms == 0 {
+            queue_release(hold_id);
+            return;
+        }
+        // A lock decision wants the WebView to paint the lock screen first;
+        // sleep off the main thread and then queue the release.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            queue_release(hold_id);
+        });
+    }
+
+    fn queue_release(hold_id: u64) {
+        let block = RcBlock::new(move || release_on_main(hold_id));
+        // SAFETY: same as `install`; the block only touches the hold id and
+        // UIKit state on the main thread.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    const HOLD_FALLBACK_MS: u64 = 3_000;
+
+    fn schedule_hold_fallback(hold_id: u64) {
+        // Reuses the release path so the log and the checks are one place.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(HOLD_FALLBACK_MS));
+            queue_release(hold_id);
+        });
+    }
+
+    fn release_on_main(hold_id: u64) {
+        if HOLD_GEN.load(Ordering::SeqCst) != hold_id {
+            // Superseded by a newer cycle or already released.
+            return;
+        }
+        HOLD_GEN.store(0, Ordering::SeqCst);
+        evaluate();
     }
 
     fn install_on_main() {
@@ -172,7 +256,14 @@ mod imp {
         // transition inside the same synchronous callback.
         log_line(&format!("keel: screen guard enter {}", handler.label()));
         match handler {
-            Handler::ResignActive => SHIELDED.with(|shielded| shielded.set(true)),
+            Handler::ResignActive => {
+                SHIELDED.with(|shielded| shielded.set(true));
+                // A new background interval supersedes any pending hold; the
+                // next foreground arms its own if a lock is due.
+                HOLD_GEN.store(0, Ordering::SeqCst);
+            }
+            // The shell's foreground handler arms the hold (and owns the
+            // release); this observer only drops the shield.
             Handler::BecomeActive => SHIELDED.with(|shielded| shielded.set(false)),
             Handler::CapturedChanged => {}
         }
@@ -191,16 +282,17 @@ mod imp {
             return;
         };
         let shielded = SHIELDED.with(|shielded| shielded.get());
+        let holding = HOLD_GEN.load(Ordering::SeqCst) != 0;
         let captured = UIScreen::mainScreen(mtm).isCaptured();
         if CAPTURED.replace(captured) != captured {
             log_line(&format!("keel: screen capture state changed to {captured}"));
         }
-        let visible = cover_visible(shielded, captured, previewing());
+        let visible = cover_visible(shielded, holding, captured, previewing());
         // Transition-only log; carries no content and is the evidence used by
         // simulator acceptance when the app switcher cannot be captured.
         if VISIBLE.replace(visible) != visible {
             log_line(&format!(
-                "keel: screen cover {} (shielded={shielded}, captured={captured})",
+                "keel: screen cover {} (shielded={shielded}, holding={holding}, captured={captured})",
                 if visible { "shown" } else { "removed" }
             ));
         }
@@ -273,6 +365,12 @@ mod imp {
     pub fn install() {}
 
     pub fn refresh() {}
+
+    pub fn hold() -> u64 {
+        0
+    }
+
+    pub fn release(_hold_id: u64, _delay_ms: u64) {}
 }
 
 #[cfg(test)]
@@ -281,19 +379,30 @@ mod tests {
 
     #[test]
     fn the_cover_follows_the_shield_and_capture_rules() {
-        assert!(!cover_visible(false, false, false));
+        assert!(!cover_visible(false, false, false, false));
         assert!(
-            cover_visible(true, false, false),
+            cover_visible(true, false, false, false),
             "resign-active must always cover, even before the snapshot"
         );
-        assert!(cover_visible(true, false, true));
+        assert!(cover_visible(true, false, false, true));
         assert!(
-            !cover_visible(false, true, false),
+            !cover_visible(false, false, true, false),
             "capture alone must not cover an ordinary page"
         );
         assert!(
-            cover_visible(false, true, true),
+            cover_visible(false, false, true, true),
             "a captured recovery phrase must be blocked"
         );
+    }
+
+    #[test]
+    fn a_foreground_hold_covers_until_the_lock_decision_lands() {
+        // did-become-active with the shield already cleared: the previous page
+        // must not show while the shell decides whether to lock.
+        assert!(cover_visible(false, true, false, false));
+        // Probe order is free: the hold outranks the capture rule.
+        assert!(cover_visible(false, true, true, false));
+        // A capture of an ordinary page still does not cover on its own.
+        assert!(!cover_visible(false, false, true, false));
     }
 }

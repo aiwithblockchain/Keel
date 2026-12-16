@@ -128,6 +128,9 @@ impl std::fmt::Debug for AccountDeleteOutcome {
 /// Mobile default injected when the settings file is first created. Derived
 /// from the platform hard-lock interval so the two never drift.
 const MOBILE_LOCK_TIMEOUT_SECS: u32 = (DEFAULT_HARD_LOCK_MS / 1000) as u32;
+/// How long the native cover stays up after a lock decision so the WebView can
+/// paint its lock screen. Without it the previous page flashes on resume.
+const LOCK_UI_SETTLE_MS: u64 = 300;
 /// Per-process cap on automatic retries; manual cleanup is not limited.
 /// Required by `docs/tech/cache-cleanup-design.md` §6.2 ("单个平台每进程
 /// 最多重试 3 次，避免抖动").
@@ -2012,18 +2015,34 @@ impl CoreInner {
         Ok(status)
     }
 
+    /// The action a resume with this interval would apply, without applying
+    /// it. The lifecycle bridge arms the screen hold from this before the
+    /// WebView can paint again.
+    fn pending_lock_action(&self, elapsed_ms: u64) -> LockAction {
+        // Below the soft threshold nothing can lock. Keeping this path free of
+        // the vault mutex matters: it runs on the foreground notification
+        // thread, and a fast app switch must not wait on a held lock.
+        if elapsed_ms < SOFT_LOCK_AFTER_MS {
+            return LockAction::None;
+        }
+        let gate = self.soft_lock_gate();
+        let needs_unlocked =
+            elapsed_ms >= DEFAULT_HARD_LOCK_MS || (elapsed_ms >= SOFT_LOCK_AFTER_MS && gate);
+        resume_action(
+            elapsed_ms,
+            gate,
+            needs_unlocked && self.is_unlocked(),
+            self.soft_locked.load(Ordering::SeqCst),
+        )
+    }
+
     /// Hard lock after the maximum interval; soft lock after the shorter one
     /// when the biometric gate is open. The shared policy owns the thresholds.
-    fn apply_resume(&self, elapsed_ms: u64) {
-        let needs_unlocked = elapsed_ms >= DEFAULT_HARD_LOCK_MS
-            || (elapsed_ms >= SOFT_LOCK_AFTER_MS && self.soft_lock_gate());
-        let unlocked = needs_unlocked && self.is_unlocked();
-        match resume_action(
-            elapsed_ms,
-            self.soft_lock_gate(),
-            unlocked,
-            self.soft_locked.load(Ordering::SeqCst),
-        ) {
+    /// Returns the action it applied so the lifecycle bridge can release the
+    /// foreground cover with the right delay.
+    fn apply_resume(&self, elapsed_ms: u64) -> LockAction {
+        let action = self.pending_lock_action(elapsed_ms);
+        match action {
             LockAction::HardLock => {
                 if let Err(error) = self.lock_with_reason(VaultLockReason::Timeout) {
                     // Never swallow a failed lock silently; log the code only.
@@ -2042,6 +2061,7 @@ impl CoreInner {
             }
             LockAction::None => {}
         }
+        action
     }
 
     fn on_backgrounded(&self, now_ms: u64) {
@@ -3114,10 +3134,24 @@ impl LifecycleSink for LifecycleBridge {
                 // Claim the timestamp on the event thread so the next
                 // background event cannot overwrite it before it is measured.
                 let action = foreground_action(inner.on_foregrounded(monotonic_ms));
+                // Arm the cover hold before the WebView paints: only a due
+                // lock needs it. The hold shows the cover itself, so the
+                // relative order of the two foreground observers does not
+                // matter. The timestamp-less event (the second source) arms
+                // nothing and cannot cut a pending hold short.
+                let hold_id = action
+                    .lock_elapsed
+                    .filter(|elapsed| inner.pending_lock_action(*elapsed) != LockAction::None)
+                    .map(|_| crate::screen_guard::hold());
                 let inner = inner.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     if let Some(elapsed) = action.lock_elapsed {
                         inner.apply_resume(elapsed);
+                    }
+                    if let Some(hold_id) = hold_id {
+                        // Keep the cover until the WebView has painted the
+                        // lock screen, otherwise the previous page flashes.
+                        crate::screen_guard::release(hold_id, LOCK_UI_SETTLE_MS);
                     }
                     // A timestamp-less foreground still has to re-assert
                     // messaging: the supervisor may have been stopped by a

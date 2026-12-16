@@ -66,16 +66,19 @@ pub fn run() {
             state.capture_startup_orphans();
             // Snapshot shield plus capture blocking while the recovery phrase
             // is on screen. The probe only reads an atomic flag.
-            crate::screen_guard::install({
-                let state = state.clone();
-                std::sync::Arc::new(move || state.is_previewing())
-            });
+            let preview_state = state.clone();
             let maintenance = state.clone();
             app.manage(state);
             // Tauri's `Resumed` only covers `willEnterForeground`; dispatch
             // `applicationDidBecomeActive` too, so a return from an inactive
-            // cover still reaches the lifecycle bridge.
+            // cover still reaches the lifecycle bridge. Installed before the
+            // screen guard so a due hold is armed inside the same
+            // notification; the hold shows the cover itself, so the order is
+            // a preference and not a correctness requirement.
             lifecycle_watch::install(app.handle().clone());
+            crate::screen_guard::install(std::sync::Arc::new(move || {
+                preview_state.is_previewing()
+            }));
             tauri::async_runtime::spawn_blocking(move || maintenance.startup_maintenance());
             // First paint can happen before the scene/window hooks fire, so
             // the inset is also pushed on a fixed timer.
