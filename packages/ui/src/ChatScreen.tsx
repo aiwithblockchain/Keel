@@ -72,6 +72,7 @@ import {
   downloadAndAck,
   downloadForView,
   formatVoiceDuration,
+  isMediaBusyCode,
   isMediaGone,
   isVoiceAtLimit,
   isVoiceCancelGesture,
@@ -226,7 +227,7 @@ export function ChatScreen({
   // The multi-select picker is a shell round-trip; the + entry waits for it.
   const [pickingImages, setPickingImages] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState<
-    "microphone" | "photos" | null
+    "microphone" | "photos" | "camera" | null
   >(null);
   const [outboxItems, setOutboxItems] = useState<readonly OutboxItem[]>([]);
   const [viewer, setViewer] = useState<{
@@ -492,14 +493,19 @@ export function ChatScreen({
           setPermissionDenied(kind);
         }
       },
-      onRecordingBusy: () => {
+      onRecordingBusy: (code) => {
         if (mounted.current) {
-          setSendError(t.chat.recordBusy);
+          // Contention is a wait-and-retry, not a broken recorder.
+          setSendError(
+            isMediaBusyCode(code) ? t.media.busy : t.chat.recordBusy,
+          );
         }
       },
-      onError: () => {
+      onError: (code) => {
         if (mounted.current) {
-          setSendError(t.chat.attachFailed);
+          setSendError(
+            isMediaBusyCode(code) ? t.media.busy : t.chat.attachFailed,
+          );
         }
       },
       onMembershipRequired: () => {
@@ -1986,12 +1992,16 @@ export function ChatScreen({
             <strong>
               {permissionDenied === "microphone"
                 ? t.chat.microphoneDeniedTitle
-                : t.chat.photosDeniedTitle}
+                : permissionDenied === "camera"
+                  ? t.chat.cameraDeniedTitle
+                  : t.chat.photosDeniedTitle}
             </strong>
             <p className="hint">
               {permissionDenied === "microphone"
                 ? t.chat.microphoneDeniedBody
-                : t.chat.photosDeniedBody}
+                : permissionDenied === "camera"
+                  ? t.chat.cameraDeniedBody
+                  : t.chat.photosDeniedBody}
             </p>
             <div className="dialog-actions">
               <button

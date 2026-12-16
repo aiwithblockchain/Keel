@@ -13,6 +13,7 @@ import {
   downloadAndAck,
   downloadForView,
   formatVoiceDuration,
+  isMediaBusyCode,
   isVoiceAtLimit,
   isVoiceCancelGesture,
   isVoiceTooShort,
@@ -360,6 +361,44 @@ test("a forbidden picker asks for the photo permission", async () => {
   });
   await session.pick("library");
   assert.deepEqual(denied, ["photos"]);
+});
+
+test("a forbidden camera asks for the camera permission", async () => {
+  const { adapter, state } = fakeMedia();
+  state.pickError = "FORBIDDEN";
+  const denied: string[] = [];
+  const session = new MediaSession(adapter, {
+    onPermissionDenied: (kind) => denied.push(kind),
+  });
+  await session.pick("camera");
+  assert.deepEqual(denied, ["camera"]);
+});
+
+test("device contention is a busy retry, never a permission or a defect", async () => {
+  const { adapter, state } = fakeMedia();
+  state.pickError = "CONFLICT";
+  const denied: string[] = [];
+  const busy: string[] = [];
+  const errors: string[] = [];
+  const session = new MediaSession(adapter, {
+    onPermissionDenied: (kind) => denied.push(kind),
+    onRecordingBusy: (code) => busy.push(code),
+    onError: (code) => errors.push(code),
+  });
+  await session.pick("camera");
+  assert.deepEqual(denied, []);
+  assert.deepEqual(errors, ["CONFLICT"]);
+  assert.ok(isMediaBusyCode("CONFLICT"));
+  assert.equal(isMediaBusyCode("FORBIDDEN"), false);
+
+  const recorder = fakeMedia();
+  recorder.state.startError = "CONFLICT";
+  const busyCodes: string[] = [];
+  const busySession = new MediaSession(recorder.adapter, {
+    onRecordingBusy: (code) => busyCodes.push(code),
+  });
+  assert.equal(await busySession.startRecording(), false);
+  assert.deepEqual(busyCodes, ["CONFLICT"]);
 });
 
 test("upload stages report uploading without a fake 100%", async () => {

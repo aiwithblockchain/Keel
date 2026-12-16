@@ -258,6 +258,8 @@ export interface Strings {
     microphoneDeniedBody: string;
     photosDeniedTitle: string;
     photosDeniedBody: string;
+    cameraDeniedTitle: string;
+    cameraDeniedBody: string;
     openSettings: string;
     mediaLoadFailed: string;
     mediaUnavailable: string;
@@ -285,6 +287,7 @@ export interface Strings {
       allFailed: string;
       max: string;
     };
+    busy: string;
   };
 
   requests: {
@@ -633,6 +636,7 @@ export interface Strings {
     permissions: string;
     permissionsMedia: string;
     permissionNotifications: string;
+    permissionCamera: string;
     permissionFaceId: string;
     permissionCellular: string;
     permissionNotAsked: string;
@@ -944,6 +948,8 @@ const en: Strings = {
     microphoneDeniedBody: "Allow microphone access in Settings to send voice messages.",
     photosDeniedTitle: "Photo access needed",
     photosDeniedBody: "Allow photo access in Settings to attach images.",
+    cameraDeniedTitle: "Camera access needed",
+    cameraDeniedBody: "Allow camera access in Settings to take a photo to send.",
     openSettings: "Open Settings",
     mediaLoadFailed: "Couldn’t load this photo.",
     mediaUnavailable: "This media is no longer available.",
@@ -972,6 +978,7 @@ const en: Strings = {
       allFailed: "None of the selected images could be read. Try again.",
       max: "Up to 9 images per send",
     },
+    busy: "Media is temporarily unavailable. Try again in a moment.",
   },
   requests: {
     title: "Message requests",
@@ -1355,6 +1362,7 @@ const en: Strings = {
     permissions: "System permissions",
     permissionsMedia: "Media",
     permissionNotifications: "Notifications",
+    permissionCamera: "Camera",
     permissionFaceId: "Face ID",
     permissionCellular: "Cellular data",
     permissionNotAsked: "Not asked",
@@ -1658,6 +1666,8 @@ const zhHans: Strings = {
     microphoneDeniedBody: "请在系统设置中允许麦克风权限，以发送语音消息。",
     photosDeniedTitle: "需要照片权限",
     photosDeniedBody: "请在系统设置中允许照片权限，以添加图片。",
+    cameraDeniedTitle: "需要相机权限",
+    cameraDeniedBody: "请在系统设置中允许相机权限，以拍照发送。",
     openSettings: "打开设置",
     mediaLoadFailed: "图片加载失败。",
     mediaUnavailable: "该媒体已不可用。",
@@ -1684,6 +1694,7 @@ const zhHans: Strings = {
       allFailed: "所选图片读取失败，请重试",
       max: "最多发送前 9 张",
     },
+    busy: "媒体暂时不可用，请稍后再试。",
   },
   requests: {
     title: "消息请求",
@@ -2055,6 +2066,7 @@ const zhHans: Strings = {
     permissions: "系统权限",
     permissionsMedia: "媒体",
     permissionNotifications: "通知",
+    permissionCamera: "相机",
     permissionFaceId: "Face ID",
     permissionCellular: "无线数据",
     permissionNotAsked: "未请求",

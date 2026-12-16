@@ -11,19 +11,60 @@ import type {
 
 const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
-// The shell returns a flat [kind, status, supported, canRequest] tuple, like
-// the Android shell (no serde on the Rust side); rebuild the contract object
-// here. Unknown/unsupported kinds are hidden by the UI.
-function permissionState(
+const PERMISSION_KINDS: readonly PermissionKind[] = [
+  "camera",
+  "photos",
+  "microphone",
+  "notifications",
+  "faceId",
+  "cellularData",
+];
+
+/**
+ * The contract's status set is closed. The shell sends strings, and a blind
+ * cast would hand the semantic boundary to whatever spelling arrives, so any
+ * value outside this whitelist is "unknown" (the read-failed path).
+ */
+export function toPermissionStatus(status: string): PermissionState["status"] {
+  switch (status) {
+    case "notDetermined":
+    case "granted":
+    case "denied":
+    case "restricted":
+    case "limited":
+      return status;
+    default:
+      return "unknown";
+  }
+}
+
+/** Same rule for the kind: an unrecognised name falls back to the requested one. */
+export function toPermissionKind(
+  stateKind: string,
+  fallback: PermissionKind,
+): PermissionKind {
+  return (PERMISSION_KINDS as readonly string[]).includes(stateKind)
+    ? (stateKind as PermissionKind)
+    : fallback;
+}
+
+/**
+ * Rebuilds the contract object from the shell tuple. An unrecognised kind is
+ * forced unsupported: the permission row then hides instead of rendering a
+ * row the UI cannot classify.
+ */
+export function permissionState(
   stateKind: string,
   status: string,
   supported: boolean,
   canRequest: boolean,
+  fallbackKind: PermissionKind,
 ): PermissionState {
+  const known = (PERMISSION_KINDS as readonly string[]).includes(stateKind);
   return {
-    kind: stateKind as PermissionState["kind"],
-    status: status as PermissionState["status"],
-    supported,
+    kind: toPermissionKind(stateKind, fallbackKind),
+    status: toPermissionStatus(status),
+    supported: supported && known,
     canRequest,
   };
 }
@@ -58,7 +99,7 @@ async function fetchPermission(
     const [stateKind, status, supported, canRequest] = await invoke<
       [string, string, boolean, boolean]
     >("permission_get", { kind });
-    return permissionState(stateKind, status, supported, canRequest);
+    return permissionState(stateKind, status, supported, canRequest, kind);
   } catch {
     return permissionFallback(kind);
   }
@@ -71,7 +112,7 @@ async function requestPermissionState(
     const [stateKind, status, supported, canRequest] = await invoke<
       [string, string, boolean, boolean]
     >("permission_request", { kind });
-    return permissionState(stateKind, status, supported, canRequest);
+    return permissionState(stateKind, status, supported, canRequest, kind);
   } catch {
     return permissionFallback(kind);
   }

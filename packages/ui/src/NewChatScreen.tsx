@@ -63,7 +63,7 @@ export function NewChatScreen({
 
   useEffect(() => {
     let alive = true;
-    void scanEntryAvailable(platform).then((available) => {
+    void scanEntryAvailable(platform, core).then((available) => {
       if (alive && available) {
         setScanEntry(true);
       }
@@ -71,7 +71,7 @@ export function NewChatScreen({
     return () => {
       alive = false;
     };
-  }, [platform]);
+  }, [platform, core]);
 
   // A scan fills the address field and clears the previous outcome; the caller
   // consumes the value so the overlay closing twice cannot write it twice.
@@ -81,13 +81,19 @@ export function NewChatScreen({
     }
     setAddress(scannedAddress);
     setError("");
+    setBusy(null);
     onScannedConsumed?.();
   }, [scannedAddress, onScannedConsumed]);
 
+  // Edge-triggered: a page remounted after a lock starts with the current tick
+  // already seen, so it must not focus (and raise the keyboard) on its own.
+  const lastFocusRequest = useRef(addressFocusRequest);
   useEffect(() => {
-    if (addressFocusRequest > 0) {
-      addressRef.current?.focus();
+    if (addressFocusRequest === lastFocusRequest.current) {
+      return;
     }
+    lastFocusRequest.current = addressFocusRequest;
+    addressRef.current?.focus();
   }, [addressFocusRequest]);
 
   const onBackRef = useRef(onBack);

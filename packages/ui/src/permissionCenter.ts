@@ -1,12 +1,14 @@
 import type { PermissionKind, PermissionState } from "@keel/contracts";
 
 /**
- * Rows the P0 permission center knows about, in display order. Camera, photos
- * and microphone are deferred to S6, so their states will arrive with
- * `supported: false` and are filtered out here.
+ * Rows the P0 permission center knows about, in display order. The camera row
+ * shipped with E3 (scanner and media panel); photos and microphone are still
+ * deferred, so their states arrive with `supported: false` and are filtered
+ * out here.
  */
 export const PERMISSION_ROWS: readonly PermissionKind[] = [
   "notifications",
+  "camera",
   "faceId",
   "cellularData",
 ];
@@ -58,6 +60,13 @@ export function permissionRowAction(
       return state.status === "denied" || state.status === "restricted"
         ? "settings"
         : "manage";
+    case "camera":
+      // An undecided row may show the one system prompt; afterwards recovery
+      // lives in system settings, and an allowed row has no action.
+      if (canRequestPermission(state)) {
+        return "request";
+      }
+      return state.status === "granted" ? "none" : "settings";
     case "cellularData":
       // System-controlled on iOS: unknown by design, never requested here.
       return "settings";

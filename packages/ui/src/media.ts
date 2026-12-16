@@ -194,6 +194,18 @@ export interface MediaSendContext {
 
 export const VOICE_MIN_MS = 1_000;
 export const VOICE_MAX_MS = 60_000;
+
+/**
+ * Device-side contention reported by a shell (camera or recorder already in
+ * use). It is neither a permission problem nor a defect: the UI says "try
+ * again in a moment" and the next attempt is legitimate.
+ */
+export const MEDIA_BUSY_CODE = "CONFLICT";
+
+/** True when a failure code means "busy right now", not "send failed". */
+export function isMediaBusyCode(code: string): boolean {
+  return code === MEDIA_BUSY_CODE;
+}
 /** A drag this far above the press point arms the cancel gesture. */
 export const VOICE_CANCEL_DISTANCE = 64;
 
@@ -363,7 +375,7 @@ export interface MediaSessionCallbacks {
   /** Send finished: the local bubble carries a displayable URL for now. */
   onImageSent?: (bubble: LocalImageBubble) => void;
   onVoiceSent?: (bubble: LocalVoiceBubble) => void;
-  onPermissionDenied?: (kind: "microphone" | "photos") => void;
+  onPermissionDenied?: (kind: "microphone" | "photos" | "camera") => void;
   /** Recorder occupied or already stopped (`BUSY` / `INVALID_INPUT`). */
   onRecordingBusy?: (code: string) => void;
   /** Picking or conversion failed. */
@@ -566,7 +578,9 @@ export class MediaSession {
       }
       const code = mediaErrorCode(failure);
       if (code === "FORBIDDEN") {
-        this.callbacks.onPermissionDenied?.("photos");
+        this.callbacks.onPermissionDenied?.(
+          source === "camera" ? "camera" : "photos",
+        );
       } else {
         this.callbacks.onError?.(code);
       }
@@ -832,7 +846,11 @@ export class MediaSession {
       const code = mediaErrorCode(failure);
       if (code === "FORBIDDEN") {
         this.callbacks.onPermissionDenied?.("microphone");
-      } else if (code === "BUSY" || code === "INVALID_INPUT") {
+      } else if (
+        code === "BUSY" ||
+        code === "INVALID_INPUT" ||
+        isMediaBusyCode(code)
+      ) {
         this.callbacks.onRecordingBusy?.(code);
       } else {
         this.callbacks.onError?.(code);

@@ -11,6 +11,7 @@ import {
 import type { TermsStatus, VaultStatus } from "@keel/contracts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AppTabs } from "./AppTabs.tsx";
+import { displayAddress } from "./chats.ts";
 import {
   connectionBanner,
   createConnectionMonitor,
@@ -645,6 +646,18 @@ export function KeelApp({
   const [scannedAddress, setScannedAddress] = useState<string | null>(null);
   /** Bumped when the manual-entry path should focus the New page's field. */
   const [addressFocusRequest, setAddressFocusRequest] = useState(0);
+  /**「地址已识别」after a successful scan; cleared after 2 s. */
+  const [scanToast, setScanToast] = useState<string | null>(null);
+  const scanToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (scanToastTimer.current !== null) {
+        clearTimeout(scanToastTimer.current);
+        scanToastTimer.current = null;
+      }
+    },
+    [],
+  );
   const scanVisible = scanOpen && !locked && vault === "unlocked";
 
   useEffect(() => {
@@ -1277,7 +1290,10 @@ export function KeelApp({
         />
       )}
       </div>
-      {!locked && vault === "unlocked" && !scanVisible && networkPermissionView.dialogOpen ? (
+      {!locked &&
+      vault === "unlocked" &&
+      !scanVisible &&
+      networkPermissionView.dialogOpen ? (
         <NetworkUnreachableDialog
           t={t}
           onRetry={() => void networkPermission.retry()}
@@ -1287,12 +1303,33 @@ export function KeelApp({
       {scanVisible ? (
         <ScanOverlay
           t={t}
+          core={core}
+          ownAddress={sessionView.address || null}
           onClose={() => setScanOpen(false)}
           onManual={() => {
             setScanOpen(false);
             setAddressFocusRequest((tick) => tick + 1);
           }}
+          onScanned={(address) => {
+            // Success path: the field gets the display (uppercase) form, the
+            // old outcome clears via the writeback, and nothing is sent.
+            setScanOpen(false);
+            setScannedAddress(displayAddress(address));
+            setScanToast(t.scan.success);
+            if (scanToastTimer.current !== null) {
+              clearTimeout(scanToastTimer.current);
+            }
+            scanToastTimer.current = setTimeout(() => {
+              scanToastTimer.current = null;
+              setScanToast(null);
+            }, 2000);
+          }}
         />
+      ) : null}
+      {scanToast !== null ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {scanToast}
+        </div>
       ) : null}
     </div>
   );

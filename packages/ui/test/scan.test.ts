@@ -2,15 +2,29 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import type { PlatformAdapter } from "@keel/contracts";
+import type { PlatformAdapter, PermissionState } from "@keel/contracts";
 
 import {
+  SCAN_FAILED_PHASE,
   SCAN_FRAME_MAX_PX,
   SCAN_HINT_MIN_PX,
+  SCAN_REENTER_DELAY_MS,
+  SCAN_START_TIMEOUT_MS,
+  createScanPresence,
+  decideFrame,
+  normalizeScanText,
+  noteScanPresence,
+  readFrame,
+  resetScanPresence,
+  runScanStart,
   scanEntryAvailable,
   scanFrameSize,
   scanLayout,
+  scanPermissionRoute,
+  scanRequestOutcome,
+  shouldAnnounceMultiple,
 } from "../src/scan.ts";
+import type { VaultCoreClient } from "../src/types.ts";
 
 const source = (path: string) =>
   readFileSync(new URL(path, import.meta.url), "utf8");
@@ -20,17 +34,42 @@ const overlay = source("../src/ScanOverlay.tsx");
 const keelApp = source("../src/KeelApp.tsx");
 const styles = source("../src/styles.css");
 
+const ADDRESS_LOWER = "kl1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+const OTHER_LOWER = "kl1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+
 function adapter(overrides: Partial<PlatformAdapter>): PlatformAdapter {
   return { kind: "ios", ...overrides } as unknown as PlatformAdapter;
 }
 
+function validatingCore(): Pick<VaultCoreClient, "addressValidate"> {
+  return {
+    addressValidate: async ({ address }) => {
+      const value = address.toLowerCase();
+      if (value === ADDRESS_LOWER || value === OTHER_LOWER) {
+        return { valid: true, canonical: value };
+      }
+      return { valid: false, canonical: null };
+    },
+  };
+}
+
+function permission(
+  overrides: Partial<PermissionState> & Pick<PermissionState, "kind">,
+): PermissionState {
+  return {
+    status: "notDetermined",
+    supported: true,
+    canRequest: true,
+    ...overrides,
+  };
+}
+
 test("the Scan QR entry is hidden when the shell cannot scan", async () => {
+  const core = validatingCore();
   // Desktop shells and the dev adapter simply omit the member.
-  assert.equal(await scanEntryAvailable(adapter({})), false);
+  assert.equal(await scanEntryAvailable(adapter({}), core), false);
   assert.equal(
-    await scanEntryAvailable(
-      adapter({ scanSupported: async () => false }),
-    ),
+    await scanEntryAvailable(adapter({ scanSupported: async () => false }), core),
     false,
   );
   // A capability probe that fails must hide the entry, not open a dead screen.
@@ -41,14 +80,31 @@ test("the Scan QR entry is hidden when the shell cannot scan", async () => {
           throw new Error("boom");
         },
       }),
+      core,
     ),
     false,
   );
 });
 
+test("the entry also needs the kernel address check", async () => {
+  const platform = adapter({ scanSupported: async () => true });
+  assert.equal(await scanEntryAvailable(platform, {}), false);
+  assert.equal(
+    await scanEntryAvailable(platform, {
+      addressValidate: async () => {
+        throw new Error("unused");
+      },
+    }),
+    true,
+  );
+});
+
 test("the Scan QR entry appears only on a true capability answer", async () => {
   assert.equal(
-    await scanEntryAvailable(adapter({ scanSupported: async () => true })),
+    await scanEntryAvailable(
+      adapter({ scanSupported: async () => true }),
+      validatingCore(),
+    ),
     true,
   );
 });
@@ -110,23 +166,20 @@ test("the overlay draws no background and stays under the lock layer", () => {
   assert.match(overlay, /className="scan-screen"/);
   assert.match(overlay, /aria-hidden="true"/, "the frame is decorative");
   assert.doesNotMatch(overlay, /<img|canvas|data:image/, "frames never reach JS");
-  // Inert for now: disabled alone reads "unavailable"; aria-pressed would
-  // announce a switch that cannot move.
-  assert.match(overlay, /disabled/);
+  // The torch is a labelled toggle, never a switch role.
   assert.doesNotMatch(overlay, /aria-pressed=\{/);
+  assert.match(
+    overlay,
+    /aria-label=\{torchOn \? t\.scan\.torchOff : t\.scan\.torchOn\}/,
+    "the torch label states what the tap will do",
+  );
 });
 
 test("the layer mounts at the app root and lets the camera through", () => {
-  // Mounted beside the lock screen, not inside the tab page: the page and the
-  // tab bar would paint over the native preview.
   assert.match(keelApp, /<ScanOverlay/);
   assert.match(keelApp, /classList\.add\("scanning"\)/);
   assert.match(keelApp, /classList\.remove\("scanning"\)/);
-  assert.match(
-    styles,
-    /html\.scanning body \{[^}]*background: transparent;/,
-  );
-  // Hidden, not unmounted: the New form keeps its address and first message.
+  assert.match(styles, /html\.scanning body \{[^}]*background: transparent;/);
   assert.match(
     styles,
     /html\.scanning \.app-tabs,\s*html\.scanning \.tabbar \{[^}]*visibility: hidden;/,
@@ -138,9 +191,6 @@ test("the layer mounts at the app root and lets the camera through", () => {
 });
 
 test("the manual row clears the shell-injected safe-area inset", () => {
-  // iOS resolves env(safe-area-inset-bottom) to 0 inside this WebView; the
-  // real value only arrives as --keel-safe-bottom. Fixed layers also escape
-  // the root padding, so they take the largest of the three sources.
   const manual = /\.scan-manual \{[^}]*\}/.exec(styles);
   assert.ok(manual, ".scan-manual exists");
   assert.match(manual[0], /var\(--keel-safe-bottom, 0px\)/);
@@ -151,9 +201,293 @@ test("the manual row clears the shell-injected safe-area inset", () => {
 });
 
 test("leaving the visible state stops the camera before anything else", () => {
-  // Lock-first: soft lock, hard lock and a wipe all flip `scanVisible`, and
-  // the stop runs there; unmount stops too. Stale callbacks hit a closed layer.
   assert.match(keelApp, /platform\.scanStop\?\.\(\)/);
   assert.match(keelApp, /scanWasVisible/);
   assert.match(keelApp, /\(\) => \(\) => stopScan\(\)/);
+});
+
+test("payload cleaning strips space, the scheme and one trailing slash", () => {
+  assert.equal(normalizeScanText("  KL1ABC  "), "KL1ABC");
+  assert.equal(normalizeScanText("keel://KL1ABC"), "KL1ABC");
+  assert.equal(normalizeScanText("KEEL://KL1ABC/"), "KL1ABC");
+  assert.equal(normalizeScanText("Kl1ABC"), "Kl1ABC");
+  // Only one trailing slash belongs to the link form.
+  assert.equal(normalizeScanText("keel://KL1ABC//"), "KL1ABC/");
+});
+
+test("a frame is judged as a whole before anything is accepted", () => {
+  // Two write-ups of one address are one canonical, so it is accepted.
+  assert.deepEqual(
+    decideFrame(
+      [
+        { payload: "kl1aa", canonical: ADDRESS_LOWER },
+        { payload: "keel://kl1aa", canonical: ADDRESS_LOWER },
+      ],
+      null,
+    ),
+    { kind: "accepted", canonical: ADDRESS_LOWER },
+  );
+  // Two distinct addresses never let the UI pick one.
+  assert.deepEqual(
+    decideFrame(
+      [
+        { payload: "kl1aa", canonical: ADDRESS_LOWER },
+        { payload: "kl1bb", canonical: OTHER_LOWER },
+      ],
+      null,
+    ),
+    { kind: "multiple" },
+  );
+  // One valid plus non-Keel codes still accepts the valid one.
+  assert.deepEqual(
+    decideFrame(
+      [
+        { payload: "https://example.com", canonical: null },
+        { payload: "kl1aa", canonical: ADDRESS_LOWER },
+      ],
+      null,
+    ),
+    { kind: "accepted", canonical: ADDRESS_LOWER },
+  );
+  // The device's own address only prompts.
+  assert.deepEqual(
+    decideFrame([{ payload: "kl1aa", canonical: ADDRESS_LOWER }], ADDRESS_LOWER),
+    { kind: "own" },
+  );
+  // Nothing decodable at all.
+  assert.deepEqual(decideFrame([], null), { kind: "empty" });
+  // A kl1-shaped payload that failed to verify is a checksum problem.
+  assert.deepEqual(
+    decideFrame([{ payload: "KL1BROKEN", canonical: null }], null),
+    { kind: "rejected", notice: "badChecksum" },
+  );
+  assert.deepEqual(
+    decideFrame([{ payload: "WIFI:guest", canonical: null }], null),
+    { kind: "rejected", notice: "notKeel" },
+  );
+});
+
+test("validation runs through the kernel, never locally", async () => {
+  const core = validatingCore();
+  const frame = await readFrame(core, [
+    `  keel://${ADDRESS_LOWER.toUpperCase()}/ `,
+    "WIFI:guest",
+  ]);
+  assert.deepEqual(frame, [
+    {
+      payload: `keel://${ADDRESS_LOWER.toUpperCase()}/`,
+      canonical: ADDRESS_LOWER,
+    },
+    { payload: "WIFI:guest", canonical: null },
+  ]);
+  // A throwing check is a refused code, not an exception path.
+  const failing = await readFrame(
+    {
+      addressValidate: async () => {
+        throw new Error("boom");
+      },
+    },
+    ["kl1something"],
+  );
+  assert.equal(failing[0].canonical, null);
+});
+
+test("a code prompts once until it has left for the re-entry window", () => {
+  const presence = createScanPresence();
+  const payload = "kl1aa";
+  assert.deepEqual(noteScanPresence(presence, [payload], 1000), [payload]);
+  // Still in view: no repeat.
+  assert.deepEqual(noteScanPresence(presence, [payload], 1400), []);
+  // Leaves…
+  assert.deepEqual(noteScanPresence(presence, [], 2000), []);
+  // …and comes back inside the window: still no repeat.
+  assert.deepEqual(
+    noteScanPresence(presence, [payload], 2000 + SCAN_REENTER_DELAY_MS - 1),
+    [],
+  );
+  // Leaves again and returns after the window: prompts again.
+  assert.deepEqual(noteScanPresence(presence, [], 4000), []);
+  assert.deepEqual(
+    noteScanPresence(presence, [payload], 4000 + SCAN_REENTER_DELAY_MS),
+    [payload],
+  );
+  resetScanPresence(presence);
+  assert.deepEqual(noteScanPresence(presence, [payload], 9000), [payload]);
+});
+
+test("permission reads route to the one legal next step", () => {
+  assert.equal(scanPermissionRoute(null), "error");
+  assert.equal(
+    scanPermissionRoute(permission({ kind: "camera", status: "granted" })),
+    "start",
+  );
+  assert.equal(
+    scanPermissionRoute(
+      permission({ kind: "camera", status: "notDetermined", canRequest: true }),
+    ),
+    "request",
+  );
+  assert.equal(
+    scanPermissionRoute(
+      permission({ kind: "camera", status: "notDetermined", canRequest: false }),
+    ),
+    "blocked",
+  );
+  for (const status of ["denied", "restricted", "limited"] as const) {
+    assert.equal(
+      scanPermissionRoute(permission({ kind: "camera", status })),
+      "blocked",
+    );
+  }
+  assert.equal(
+    scanPermissionRoute(permission({ kind: "camera", status: "unknown" })),
+    "error",
+  );
+  assert.equal(
+    scanPermissionRoute(permission({ kind: "camera", supported: false })),
+    "unavailable",
+  );
+});
+
+test("an error retry rereads and may request exactly once", () => {
+  // Try again re-runs the read; an undecided permission then takes the one
+  // prompt path, which is the only route that calls requestPermission.
+  assert.equal(
+    scanPermissionRoute(
+      permission({ kind: "camera", status: "notDetermined", canRequest: true }),
+    ),
+    "request",
+  );
+  // The prompt itself must answer, or the screen lands on the error card
+  // rather than prompting again.
+  assert.equal(
+    scanRequestOutcome(
+      permission({ kind: "camera", status: "notDetermined", canRequest: true }),
+    ),
+    "error",
+  );
+  assert.equal(
+    scanRequestOutcome(permission({ kind: "camera", status: "granted" })),
+    "start",
+  );
+  assert.equal(
+    scanRequestOutcome(permission({ kind: "camera", status: "denied" })),
+    "blocked",
+  );
+});
+
+test("a refused start and a failure event share one card", async () => {
+  let stopped = 0;
+  const stop = async () => {
+    stopped += 1;
+  };
+  // Path 1, behavioural: scanStart settles false — the bounded start stops
+  // and reports the failure.
+  const refused = await runScanStart(async () => false, stop);
+  assert.equal(refused, "failed");
+  assert.equal(stopped, 1);
+  assert.equal(SCAN_FAILED_PHASE.kind, "failed");
+
+  // Path 2, wiring: the event subscription takes no branch — it must stop and
+  // land on that same shared phase, so a future unknown kind fails closed by
+  // construction rather than by a decision someone has to keep updating.
+  const errorSubscription = overlay.slice(
+    overlay.indexOf("subscribeScanError"),
+    overlay.indexOf("const outcome = await runScanStart"),
+  );
+  // Limitation: this is a structural assertion standing in for a behavioural
+  // one. It proves the subscription block has no kind branch and that stop and
+  // the failure phase co-occur; it does not prove a runtime unknown kind lands
+  // on the card. A behavioural case can arrive with the first rendering test.
+  assert.match(errorSubscription, /stopSession\(\);/);
+  assert.match(errorSubscription, /setPhase\(SCAN_FAILED_PHASE\);/);
+  // No kind branch: the closed failure comes from the shape, and a future
+  // "only setPhase, no stop" edit is caught here too.
+  assert.doesNotMatch(errorSubscription, /payload\.kind/);
+  assert.doesNotMatch(overlay, /setPhase\(\{ kind: "failed" \}\)/);
+  assert.match(
+    overlay,
+    /onClick=\{\(\) => void startPreview\(\)\}/,
+    "the card's retry only restarts the preview",
+  );
+  // The error card re-reads permission instead.
+  assert.match(overlay, /onClick=\{\(\) => void readPermission\(\)\}/);
+});
+
+test("a start that never settles fails after the bound and stops", async () => {
+  let stopped = 0;
+  const outcome = await runScanStart(
+    () => new Promise<boolean>(() => undefined),
+    async () => {
+      stopped += 1;
+    },
+    30,
+  );
+  assert.equal(outcome, "failed");
+  assert.equal(stopped, 1);
+  assert.equal(SCAN_START_TIMEOUT_MS, 8000);
+});
+
+test("every non-true start answer takes the stopped failure path", async () => {
+  let stopped = 0;
+  const stop = async () => {
+    stopped += 1;
+  };
+  assert.equal(await runScanStart(async () => true, stop), "started");
+  assert.equal(stopped, 0);
+  assert.equal(await runScanStart(async () => false, stop), "failed");
+  assert.equal(
+    await runScanStart(
+      async () => {
+        throw new Error("boom");
+      },
+      stop,
+    ),
+    "failed",
+  );
+  // A shell without the member cannot start either.
+  assert.equal(await runScanStart(undefined, stop), "failed");
+  assert.equal(stopped, 3);
+});
+
+test("a start that answers true after the bound still fails exactly once", async () => {
+  // The shell's halt_generation barrier owns the late install; the UI only
+  // needs to have settled on the card and stopped exactly once.
+  let stopped = 0;
+  let answer: (value: boolean) => void = () => undefined;
+  const outcome = await runScanStart(
+    () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+    async () => {
+      stopped += 1;
+    },
+    20,
+  );
+  assert.equal(outcome, "failed");
+  assert.equal(stopped, 1);
+  // The late success is ignored: the race already settled and stopped.
+  answer(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(stopped, 1);
+});
+
+test("a multi-code notice obeys the same re-entry window", () => {
+  const presence = createScanPresence();
+  const key = `${ADDRESS_LOWER}\n${OTHER_LOWER}`;
+  const frame = ["kl1aa", "kl1bb"];
+  const first = noteScanPresence(presence, frame, 1000);
+  assert.equal(shouldAnnounceMultiple(first, key, ""), true);
+  // A decode flicker clears the key like the component does…
+  const leaving = noteScanPresence(presence, [], 1100);
+  assert.equal(shouldAnnounceMultiple(leaving, key, ""), false);
+  // …and the codes are back within 100 ms: no arrival, no repeat.
+  const back = noteScanPresence(presence, frame, 1200);
+  assert.deepEqual(back, []);
+  assert.equal(shouldAnnounceMultiple(back, key, ""), false);
+  // Gone longer than the window: the notice may fire again.
+  noteScanPresence(presence, [], 3000);
+  const again = noteScanPresence(presence, frame, 4500);
+  assert.equal(shouldAnnounceMultiple(again, key, ""), true);
 });

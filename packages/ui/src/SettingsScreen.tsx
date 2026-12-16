@@ -5,6 +5,7 @@ import {
   type AppSettingsTarget,
   type AutoLockMinutes,
   type CommandError,
+  type PermissionKind,
   type PermissionState,
   type ProfileGetResponse,
   type VaultStatus,
@@ -777,6 +778,8 @@ export function SettingsScreen({
     switch (state.kind) {
       case "notifications":
         return t.settings.permissionNotifications;
+      case "camera":
+        return t.settings.permissionCamera;
       case "faceId":
         return t.settings.permissionFaceId;
       case "cellularData":
@@ -898,8 +901,8 @@ export function SettingsScreen({
       )
     : SETTINGS_SECTIONS;
 
-  // The permissions page renders only groups with implemented rows; media
-  // arrives with S6.
+  // The permissions page renders only groups with implemented rows; the
+  // camera row arrives with E3, photos and microphone still with S6.
   const permissionStates = visiblePermissionRows(permissions ?? []);
   const mediaPermissionRows = permissionStates.filter(
     (state) =>
@@ -922,6 +925,17 @@ export function SettingsScreen({
       ? undefined
       : notificationRootValue(notificationKind, t);
 
+  // Only an explicit tap on an undecided row may show the one system prompt.
+  async function requestPermission(kind: PermissionKind): Promise<void> {
+    try {
+      await platform.requestPermission(kind);
+    } catch {
+      setPermissionError(t.settings.permissionReadFailed);
+      return;
+    }
+    await refreshPermissions();
+  }
+
   function permissionRow(state: PermissionState) {
     const action = permissionRowAction(state);
     const body = (
@@ -942,6 +956,18 @@ export function SettingsScreen({
         ) : null}
       </>
     );
+    if (action === "request") {
+      return (
+        <button
+          className="settings-row"
+          type="button"
+          key={state.kind}
+          onClick={() => void requestPermission(state.kind)}
+        >
+          {body}
+        </button>
+      );
+    }
     return action === "settings" ? (
       <button
         className="settings-row"

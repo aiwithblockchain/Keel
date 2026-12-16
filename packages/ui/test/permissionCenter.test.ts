@@ -4,6 +4,7 @@ import test from "node:test";
 import type { PermissionState } from "@keel/contracts";
 
 import {
+  PERMISSION_ROWS,
   canRequestPermission,
   permissionRowAction,
   visiblePermissionRows,
@@ -110,5 +111,34 @@ test("unsupported rows have no action", () => {
   assert.equal(
     permissionRowAction(state({ kind: "camera", supported: false })),
     "none",
+  );
+});
+
+test("the camera row ships with E3 and mirrors the scanner", () => {
+  assert.ok(PERMISSION_ROWS.includes("camera"));
+  assert.equal(
+    permissionRowAction(
+      state({ kind: "camera", status: "notDetermined", canRequest: true }),
+    ),
+    "request",
+  );
+  // An allowed camera has no action; only a refusal sends the user to settings.
+  assert.equal(
+    permissionRowAction(state({ kind: "camera", status: "granted" })),
+    "none",
+  );
+  assert.equal(
+    permissionRowAction(state({ kind: "camera", status: "denied" })),
+    "settings",
+  );
+  assert.equal(
+    permissionRowAction(state({ kind: "camera", status: "restricted" })),
+    "settings",
+  );
+  assert.equal(
+    permissionRowAction(
+      state({ kind: "camera", status: "notDetermined", canRequest: false }),
+    ),
+    "settings",
   );
 });
