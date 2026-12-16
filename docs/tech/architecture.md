@@ -26,7 +26,7 @@
 3. **每个原生能力按平台显式声明**：iOS 写 entitlement、Info.plist 用途字符串、隐私清单（PrivacyInfo），需要时加首屏数据声明。不声明就不要用。
 4. **共享内核必须同样适用于桌面版**：iOS 线开发的 `keel-core`、`keel-session`、`keel-contracts` 与共享 UI `packages/ui` 不得直接依赖 Tauri、任何平台 SDK（Android JNI、iOS/Objective-C、Windows/macOS 专用库）或移动端专属假设。密钥库、生物识别、防截屏、生命周期、锁定时钟等平台能力必须由壳通过注入的 trait/接口提供，内核不得直接调用平台 API；注入接口放在哪个 crate、用什么形状不限定。桌面版（macOS/Windows）接入时直接复用内核与契约，只新增桌面壳与桌面平台适配。
 
-商业模式：iOS 通过 StoreKit 内购；macOS / Windows / Android / Web 走网页购买，各端只做客户端（3.1.3(e)/(f)）。Android 若通过 Google Play 分发数字内容，需评估 Play Billing 政策，见 [产品需求](../product/requirements.md) 10.9。
+商业模式：iOS 通过 StoreKit 内购、Android 通过 Google Play Billing；桌面/Web 不提供购买入口（2026-12-16 收窄），各端只做客户端（3.1.3(e)/(f)）。Android 通过 Google Play 分发数字内容按 Play Billing 政策执行，见 [产品需求](../product/requirements.md) 10.9。
 
 ## 产品边界（未开始）
 

@@ -47,7 +47,7 @@
 | ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
 | ST-10 | Permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-04 系统权限 | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
-| ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play / 网页；返回 | 有效 / 过期 / 恢复失败 |
+| ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | 有效 / 过期 / 恢复失败 |
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
 | ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
@@ -230,7 +230,6 @@ flowchart TD
   M -->|Free: Upgrade| P{平台购买页}
   P -->|iOS: StoreKit| R{购买结果}
   P -->|Android: Play Billing| R
-  P -->|Web/桌面: 网页| R
   R -->|成功| OK[Plus 生效；显示到期]
   R -->|失败| FAIL[错误；未扣款；可重试]
   M -->|Restore purchases| R2{恢复结果}
@@ -240,12 +239,11 @@ flowchart TD
   M -->|Plus: Manage| SYS{平台}
   SYS -->|iOS| APP[App Store 订阅页]
   SYS -->|Android| PLAY[Google Play 订阅页]
-  SYS -->|Web/桌面| WEB[网页订阅页]
 ```
 
 - 点击预算：Settings（1）→ Membership（1）→ Upgrade/Restore/Manage（1）= 3 次点击。
 - 非会员显示 Upgrade — $300/year；已订阅显示 Manage 与到期时间；Restore 在线可用。离线时 Upgrade 与 Restore 禁用并说明原因，Manage 仍可进入系统订阅页。
-- iOS：Upgrade 走 StoreKit，Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing，Manage 打开 Google Play 订阅页；Web/桌面：Upgrade/Manage 打开网页。Restore 三端都可用。
+- iOS：Upgrade 走 StoreKit，Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing，Manage 打开 Google Play 订阅页；Web/桌面不提供购买入口（2026-12-16 收窄），会员页只显示状态。Restore 仅在 App Store / Google Play 可用。
 - Android 按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
 - 购买失败显示错误 + Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
 - 非会员徽标使用中性色；Brass 只用于 Plus 状态与到期日。
@@ -311,7 +309,7 @@ flowchart TD
 ```
 
 - 入口：会话输入区 ＋（图片）与麦克风（语音）；请求被接受前不可用。
-- 会员门槛：非会员时＋与麦克风可见但禁用（降透明度 + 小锁标记），点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级仍统一走 Settings → Membership 的三端分流。接收方不受限制。
+- 会员门槛：非会员时＋与麦克风可见但禁用（降透明度 + 小锁标记），点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级仍统一走 Settings → Membership，按 App Store / Google Play 分流。接收方不受限制。
 - 图片：单张 ≤10 MB（按明文计量）；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；超限或不支持格式给明确提示，不进入预览。选择 → 预览（Cancel / Send）→ 发送中（进度 / Cancel）→ 已发送或失败重试；发送后保持比例缩略图，点击全屏查看。接收方先加载占位，失败可 Retry。
 - 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
 - 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
@@ -410,9 +408,9 @@ flowchart TD
 | 解除拉黑 | Chats | 4 点击 | 设置路径 |
 | 删除账号 | Chats | 6 点击 + 密码 | 默认只清本地；在线可选删服务端（+1） |
 | 修改头像（暂缓，随上传批次） | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
-| 升级会员 | Settings | 3 点击 | 购买中/失败；iOS/Android/Web 分支 |
-| 恢复购买 | Chats | 3 点击 | iOS StoreKit / Android Play Billing / Web |
-| 管理订阅 | Chats | 3 点击 | 对应商店订阅页 / 网页 |
+| 升级会员 | Settings | 3 点击 | 购买中/失败；App Store / Play 分支，Web/桌面无入口 |
+| 恢复购买 | Chats | 3 点击 | App Store / Google Play |
+| 管理订阅 | Chats | 3 点击 | 对应商店订阅页（Web/桌面无） |
 
 ## 6. 原型运行说明
 

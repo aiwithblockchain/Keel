@@ -194,14 +194,14 @@
 |---|---|---|
 | 购买（iOS） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ StoreKit | 3 |
 | 购买（Android） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ Play Billing | 3 |
-| 购买（Web/桌面） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ 网页 | 3 |
-| 提前续买（会员未到期，三端） | 同上；成功后到期日顺延所选天数 | 3 |
-| 恢复购买（三端） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
+| 购买（Web/桌面） | 不提供购买入口；会员页只显示状态（2026-12-16 收窄） | — |
+| 提前续买（会员未到期，App Store / Google Play） | 同上；成功后到期日顺延所选天数 | 3 |
+| 恢复购买（App Store / Google Play） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
 
 - 商品为**非续期订阅（non-renewing subscription）**：两档一次性购买，不自动续订、不自动扣款——3 个月 $90（90 天）、12 个月 $300（365 天）；默认选中 12 个月并标 “Best value”。
-- iOS 走 StoreKit 非续期商品；Android 按一次性商品走 Play Billing；Web/桌面走网页；Restore purchases 三端可用；entitlement 以服务端为准。
+- iOS 走 StoreKit 非续期商品；Android 按一次性商品走 Play Billing；Web/桌面不提供购买入口；Restore purchases 仅在 App Store / Google Play 可用；entitlement 以服务端为准。
 - **取消 Manage / 管理订阅**：应用内不再提供 Manage，也不引导用户去系统订阅页；到期不会自动扣款，用户自行决定是否再买。
-- iOS 不显示站外购买链接，不引导用户到网页购买数字内容。
+- 所有平台都不显示站外或网页购买链接，不引导用户到 App 外购买数字内容。
 - 会员未到期时再买按所选天数累加到到期日；购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
 
 ### 2.7 语言（跟随系统）
@@ -255,7 +255,7 @@
   - iOS：非会员点击直接打开会员付费墙（Membership / StoreKit 入口），不再只给 “Members only” 提示。
   - Android / 桌面：显示 “Members only” 说明，不打开升级页、系统选择器或录音。
   - 接收方不受限制；入口保持可见但禁用，不隐藏。
-- 非会员入口带小锁标记并降低透明度（Brass 仅用于会员强调）；升级统一走 Settings → Membership 的三端分流。
+- 非会员入口带小锁标记并降低透明度（Brass 仅用于会员强调）；升级统一走 Settings → Membership，按 App Store / Google Play 分流。
 - 发送/上传前保留一道会员兜底：入口检查放行后仍以服务端 `membership_required` 为最终权威。
 - 拦截点与草稿处理（2026-12-15 定，两类本地拦截与服务端拒绝分开）：
 
@@ -573,7 +573,7 @@
 
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
-| 会员 | Membership | 1 | 行内会员态显示 “Member until YYYY-MM-DD”（到期前 7 天内改为 “Ends in N days”），非会员显示 “From $90”；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；到期日可用 Brass，整行不加暖色底；Free 用中性色；购买与提前续买走本行进入会员页，三端按平台分流（StoreKit / Play Billing / 网页）；Restore 三端可用；entitlement 以服务端为准 |
+| 会员 | Membership | 1 | 行内会员态显示 “Member until YYYY-MM-DD”（到期前 7 天内改为 “Ends in N days”），非会员显示 “From $90”；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；到期日可用 Brass，整行不加暖色底；Free 用中性色；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
 | 通用 | Notifications、存储与数据 | 2 | 通知页只显示一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；应用级 Push / Preview / Sound 开关在推送落地后再加入本组。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。语言跟随系统，不在此组 |
 | 安全 | 锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 根页三行，每行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组：Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）、生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）、Change password（三级整页，见下）、Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0）；系统权限行无行值，页面只保留 Media / Notifications 状态行 |
 | 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；说明 E2E 与举报需主动附明文 |
@@ -634,7 +634,7 @@
 - 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 用当前选中档位，不伪装成功。
 - 离线时 Buy 与 Restore purchases 禁用并显示 “Offline — purchases and Restore need a connection.”。
 - 到期降级：到期后回到 Free，媒体发送入口按非会员处理；只在 App 内体现（入口限制与会员页），不推送、不弹系统通知。
-- iOS：Buy 打开 StoreKit 一次性购买；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。Android：按一次性商品走 Play Billing。Web/桌面：Buy 打开网页；Restore 可用；entitlement 以服务端为准。
+- iOS：Buy 打开 StoreKit 一次性购买；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。Android：按一次性商品走 Play Billing。Web/桌面：不提供购买入口，会员页只显示会员状态与说明。
 - 点击预算：Settings（1）→ Membership（1）→ Buy / Restore purchases（1）= 3。
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
@@ -745,7 +745,7 @@
 - 主题皮肤、浅色主题、会话壁纸。
 - 群聊、频道、实时音视频。
 - 消息搜索、通讯录上传、手机号/邮箱匹配、用户名搜索。
-- iOS 站外购买引导、隐藏功能、远程下发 UI 或代码。
+- iOS 站外购买引导、网页购买入口、隐藏功能、远程下发 UI 或代码。
 
 ---
 
@@ -817,7 +817,7 @@
 - 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口先做本地判定、可见但禁用，不进入选择器或录音；iOS 点击直接打开付费墙，Android/桌面只提示 “Members only”；接收媒体不受限制。
 - 相机/相册/麦克风/通知权限由系统持有：App 只读状态、发起一次系统请求、在被拒后打开本应用设置页；不深链单个开关、不程序化改开关、不做网络权限开关。返回前台重检并继续待办动作。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
-- 会员绑定地址；商品为非续期订阅（一次性购买，不自动续订）：3 个月 $90 / 12 个月 $300，未到期再买按天数累加。iOS Buy 走 StoreKit、Android 按一次性商品走 Play Billing、Web/桌面走网页；Restore 三端可用；不提供 Manage；entitlement 以服务端为准；不在 iOS 引导站外购买。
+- 会员绑定地址；商品为非续期订阅（一次性购买，不自动续订）：3 个月 $90 / 12 个月 $300，未到期再买按天数累加。iOS Buy 走 StoreKit、Android 按一次性商品走 Play Billing；Web/桌面不提供购买入口；Restore 仅在 App Store / Google Play 可用；不提供 Manage；entitlement 以服务端为准；不在任何平台引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
 - 导出只含助记词与主私钥，不单独导出通信私钥；导出需再次验证密码。
 - 事件 payload 与错误文案不得包含密钥、助记词、token、完整地址。

@@ -414,7 +414,7 @@ R2：加密媒体
 - 失败关闭：命中平台策略时会话会员查询失败 → 5xx，不放行；未命中平台 → 跳过查询，不产生额外 D1 往返。
 - 客户端 entitlement 推导（P3b UI）：客户端只按 `GET /v1/membership` 的 `until` 与本机时间严格比较（`until > now`，离线宽限 0 秒）判定 active/expired；从未取到过记录为 unknown（放行）。服务端 `active` 当前与 `until` 等价；若未来撤销/退款语义改为「`active=false` 而 `until` 未过」，客户端推导与契约须同批修改。时钟偏移：展示与预判用本机时钟，联网首刷与服务端判定纠偏，安全边界始终在服务端。
 - 日志与隐私：平台值只进聚合日志/指标，**绝不作为限流键的组成部分**（否则伪造头可刷新配额）；错误响应与访问日志不得回显原始头值。
-- 演进：App Store 提审前把「缺失/未知按 `ios` 处理」写进同一策略（一行改动）；网页购买上线后把 `MEDIA_MEMBERSHIP_PLATFORMS` 改为 `all`，不再按平台区分。
+- 演进：App Store 提审前把「缺失/未知按 `ios` 处理」写进同一策略（一行改动）；桌面/网页购买已于 2026-12-16 收窄不做，`MEDIA_MEMBERSHIP_PLATFORMS` 本阶段维持 `ios`；Android 接入 Play Billing 时再按平台单独配置，不再按「网页购买上线」演进。
 - WS 不消费该头：内核只在两个 HTTP 构造点加头，WS 路径零改动。
 
 | 方法 | 路径 | 鉴权 | 用途 |
@@ -483,17 +483,17 @@ R2：加密媒体
 
 #### 2.5.1 会员执行
 
-- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`，`source` 取值 `ios`（StoreKit）/ `web`（网页购买）；与 `accounts` 同地址关联。本期先由 `GET /v1/membership` 返回明文 entitlement `{active, until, tier, source}`（TLS 内、无签名）；同响应附可选 `enforced`：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` 总闸与请求平台（`x-keel-platform`，解析规则见 2.4.7）计算，供客户端预判门禁、与实际执行保持一致（总闸关闭或未命中平台时为 `false`，客户端不得本地拦截）；`/v1/account` 聚合与 Ed25519 签名 entitlement 留后续批次，落地后复用同一选择器。
+- 会员绑定聊天地址：D1 `memberships(address PRIMARY KEY, until, tier, source, updated_at)`，`source` 取值 `ios`（StoreKit）/ `play`（Play Billing）；历史 `web`（网页购买）已于 2026-12-16 收窄取消，不再产生新值。与 `accounts` 同地址关联。本期先由 `GET /v1/membership` 返回明文 entitlement `{active, until, tier, source}`（TLS 内、无签名）；同响应附可选 `enforced`：服务端按 `MEDIA_MEMBERSHIP_ENFORCED` 总闸与请求平台（`x-keel-platform`，解析规则见 2.4.7）计算，供客户端预判门禁、与实际执行保持一致（总闸关闭或未命中平台时为 `false`，客户端不得本地拦截）；`/v1/account` 聚合与 Ed25519 签名 entitlement 留后续批次，落地后复用同一选择器。
 - `memberships` 自 0001 已存在，`source` 可空且仅为审计字段（记录购买渠道）；会员资格只看 `until > now`，读取 NULL 时返回 `source:""`，**不得据此判非会员**。P2 新增 0016 三张表（`app_store_transactions` / `app_store_notifications` / `app_account_tokens`），不改既有表。
 - 归属与来源（2026-12-15 拍板）：交易必须带 `appAccountToken` 且等于本地址服务端已签发的 token（`POST /v1/membership/app-account-token`），缺失或不等 → 409 `membership_conflict`，不做「先到先得」认领；`inAppOwnershipType=FAMILY_SHARED` 直接拒绝（400 `invalid_transaction`）。Sandbox 与 Production 交易都入账**并授予会员**（TestFlight/审核内购是 Sandbox），`environment` 落库可审计；残余风险（沙盒 Apple ID 由开发者创建、上线后监控 Sandbox 来源会员数）记录在案。
-- `until` 合并：只取未撤销交易的 `MAX(expires_date)`；既有 `source` 非 `ios`（`web` 或 NULL 的人工发放）视为受保护来源，更高的 `until` 不被 iOS 提交下调。
+- `until` 合并：只取未撤销交易的 `MAX(expires_date)`；既有 `source` 非 `ios`（`play`、历史 `web` 或 NULL 的人工发放）视为受保护来源，更高的 `until` 不被 iOS 提交下调。
 - 通知（ASSN V2，P3）：`POST /v1/webhooks/appstore` 由 Apple 调用、无 access token，按 IP 宽松限流（429 不落库）。
   - 验签：`x5c` 只接受 2–3 张，逐级 ECDSA 验签并 pin Apple Root CA - G3；叶证书必须带非 critical 独立扩展 `1.2.840.113635.100.6.11.1`，中间证书必须带 `1.2.840.113635.100.6.2.1`，非根证书最多 2 张。校验 `bundleId`，Production 还要求 `appAppleId` 与配置一致；`signedDate` 只接受不晚于 now+5 分钟、不早于 now−7 天。
   - 幂等与重试：`notificationUUID` 为 PK；`processed`/`orphaned` 重放直接 200；`failed` 允许重试；验签或 claims 非法 → 400 且不写任何通知表；D1 异常 → 500 交 Apple 重试。
   - 事件矩阵：带交易且属权威事件（`SUBSCRIBED`、`DID_RENEW`、`OFFER_REDEEMED`、`ONE_TIME_CHARGE`、`REFUND`、`REVOKE`、`EXPIRED`、`RENEWAL_EXTENDED`、`REFUND_REVERSED`）落账本并重算 `until`；`DID_FAIL_TO_RENEW`、`GRACE_PERIOD_EXPIRED`、`DID_CHANGE_RENEWAL_STATUS` 等只记录、不提前降级，等 `EXPIRED` 才落。`FAMILY_SHARED` 交易合法但不在权益范围：记 `processed` 并忽略。任何通知都不得删除消息或回收已发内容。
   - 乱序与撤销：陈旧判定只以**同类权威事件**（`SUBSCRIBED/DID_RENEW/OFFER_REDEEMED/ONE_TIME_CHARGE/REFUND/REVOKE/EXPIRED/RENEWAL_EXTENDED/REFUND_REVERSED`）的 `signed_date` 为基准，且入站带 `transaction_id` 时按交易维度比较；只记录事件（如 `DID_CHANGE_RENEWAL_STATUS`）不参与排序，避免把较早的 REFUND 重试误判 stale。更旧快照记 `processed`+`error=stale` 并跳过账本；`received` 行也计入基准以收窄并发窗口。账本撤销位默认只增不减（普通事件不清 `revocation_date`），只有 `REFUND_REVERSED` 显式把该交易 `revocation_date` 置空以恢复权益。`failed` 行 `error` 只存粗粒度错误码，不存 D1 原文。
   - 归属与保留：交易 token 查不到地址或 `accounts` 已删除 → 记 `orphaned`，绝不重建会员；账号删除不取消 Apple 订阅。通知行不含地址，保留 180 天后由 cron 删除。
-- iOS StoreKit 与网页购买统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，网页购买用 webhook 校验签名并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认）
+- iOS StoreKit 与 Android Play Billing 统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，Play 用 Google Play Developer API 与实时开发者通知校验并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认 StoreKit 部分；2026-12-16 收窄：网页购买不做，原「网页购买用 webhook 校验签名」条款不再适用。）
 - 服务端签发 entitlement：
 
 ```text
@@ -610,7 +610,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 提供“恢复购买”和“管理订阅”（打开系统订阅管理）；购买成功后以服务端 entitlement 为准，客户端不自行解锁。
 - 收据校验走 App Store Server API / Server Notifications，客户端只上传交易标识；不在客户端做信任判断。
 - 退款/拒付由服务端通知处理，`until` 置为过去；客户端下次刷新 entitlement 时降级，不回收已发送内容。
-- 不在 iOS 内引导用户到网页购买数字内容；其他平台网页购买与 StoreKit 共用服务端 entitlement。
+- 不在任何平台引导用户到 App 外购买数字内容；会员只在 App Store 与 Google Play 购买，entitlement 与购买渠道无关（2026-12-16 收窄：网页购买不做）。
 - 状态：未开始；商品 ID、订阅组、沙盒账号待配置。
 
 ### 2.6 本地存储与安全
@@ -768,7 +768,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D4 | 平台范围 | 四端：macOS / Windows / iOS / Android | 已确认 |
 | D5 | 本地元数据明文是否接受 | 接受，文案写清 | 已确认 |
 | D6 | 出口合规结论 | 按法务 / 自分类结论设置 plist | 待法务 |
-| D7 | App Store 会员购买 | iOS StoreKit，其他端网页购买 | 已确认 |
+| D7 | App Store 会员购买 | iOS StoreKit，其他端网页购买（2026-12-16 收窄：Web/桌面不做，仅 iOS/Android） | 已确认 |
 | D8 | 会员退款/拒付边界 | 立即失效，不回收已发内容 | 已确认 |
 | D9 | 举报/审核 SLA 与联系方式 | 首期建立运营流程 | 待运营 |
 | D10 | 通信私钥泄露后的身份策略 | 新建身份；v1 不支持轮换 | 建议，待确认 |
