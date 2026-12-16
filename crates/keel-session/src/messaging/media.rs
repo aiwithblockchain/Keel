@@ -41,11 +41,38 @@ const MAX_ID_BYTES: usize = 128;
 
 /// Maps a guarded file-store failure onto the command boundary: a fence
 /// refusal is fail-closed `INTERNAL`; an I/O failure keeps its own shape.
-fn guarded_command_error(error: GuardedError<CommandError>) -> CommandError {
+///
+/// Mirrors [`guarded_db_error`] for the file store: `site` names the write
+/// point and appears in the debug-build `fs.guard` line for a fence refusal,
+/// with the same `kind` vocabulary. The line carries only the site and the
+/// refusal kind — never a path, an address or object content.
+fn guarded_command_error(site: &'static str, error: GuardedError<CommandError>) -> CommandError {
     match error {
-        GuardedError::Gate(_) => internal_error(),
+        GuardedError::Gate(error) => {
+            #[cfg(debug_assertions)]
+            {
+                let kind = match &error {
+                    GateError::NestedLock => "nested_lease",
+                    GateError::EraseLatched => "erase_latched",
+                    GateError::EpochChanged { .. } => "epoch_changed",
+                };
+                eprintln!("{}", fs_guard_line(site, kind));
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = (site, &error);
+            }
+            internal_error()
+        }
         GuardedError::Inner(error) => error,
     }
+}
+
+/// The debug-build `fs.guard` line, kept apart from the emit so a test can pin
+/// its shape: a site and a kind, never a path, an address or content.
+#[cfg(debug_assertions)]
+fn fs_guard_line(site: &str, kind: &str) -> String {
+    format!("{{\"m\":\"fs.guard\",\"site\":\"{site}\",\"kind\":\"{kind}\"}}")
 }
 
 #[derive(Deserialize)]
@@ -855,7 +882,7 @@ impl MessagingService {
         let relative = sent_rel(&row.upload_id);
         files
             .store_guarded(gate, epoch, &relative, &sealed.ciphertext[..])
-            .map_err(guarded_command_error)?;
+            .map_err(|error| guarded_command_error("store_pending_media_blocking", error))?;
         let stored = db
             .with_connection_guarded(gate, epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
@@ -1324,7 +1351,7 @@ impl MessagingService {
         let write_started = std::time::Instant::now();
         let handle = self
             .write_temp_media_guarded(self.gate(), self.storage_epoch(), &stored, &plaintext)
-            .map_err(guarded_command_error)?;
+            .map_err(|error| guarded_command_error("media_download_inner", error))?;
         profile_stage(
             "download",
             "fs_write",
@@ -1372,7 +1399,9 @@ impl MessagingService {
         let relative = recv_rel(media_id);
         files
             .store_guarded(gate, epoch, &relative, ciphertext)
-            .map_err(guarded_command_error)?;
+            .map_err(|error| {
+                guarded_command_error("persist_downloaded_ciphertext_blocking", error)
+            })?;
         let outcome = db
             .with_connection_guarded(gate, epoch, |connection, _guard| {
                 Ok(connection.execute(
@@ -1524,5 +1553,102 @@ impl MessagingService {
             acked_at: Some(now),
             already_acked: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("keel-media-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn db_path(&self) -> PathBuf {
+            self.0.join("messages.db")
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The `fs.guard` line names only the site and the kind (a path, an
+    /// address or content must never reach it), and a fence refusal still
+    /// fails closed while an I/O failure keeps its own shape.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_fence_refusal_maps_to_internal_and_names_its_site() {
+        assert_eq!(
+            fs_guard_line("store_pending_media_blocking", "nested_lease"),
+            r#"{"m":"fs.guard","site":"store_pending_media_blocking","kind":"nested_lease"}"#
+        );
+
+        let refused = guarded_command_error(
+            "store_pending_media_blocking",
+            GuardedError::Gate(GateError::NestedLock),
+        );
+        assert_eq!(refused, CommandError::new(ErrorCode::Internal));
+
+        let io = CommandError::new(ErrorCode::NotFound);
+        assert_eq!(
+            guarded_command_error("media_download_inner", GuardedError::Inner(io.clone())),
+            io
+        );
+    }
+
+    /// `EraseLatched` is the one refusal that deletes: the deletion segment
+    /// owns the tree and is about to remove it anyway.
+    #[test]
+    fn a_latched_settle_deletes_the_stored_object() {
+        let dir = TestDir::new("settle-latched");
+        let db = MessageDb::open(dir.db_path()).expect("open");
+        let files = MediaFiles::new(db.path());
+        files.ensure().expect("ensure");
+        let gate = Arc::new(StorageGate::new(dir.0.clone()));
+        let relative = recv_rel("media-latched");
+        files.store(&relative, &[1, 2, 3]).expect("store");
+
+        gate.set_erase_latched();
+        settle_stored_object(&gate, gate.epoch(), &db, &files, &relative);
+
+        assert!(
+            !files.exists(&relative),
+            "the deletion segment owns the tree"
+        );
+    }
+
+    /// A nested lease is a call-site bug, not a storage condition: the file is
+    /// kept for the orphan sweep.
+    #[test]
+    fn a_nested_settle_keeps_the_stored_object_for_the_sweep() {
+        let dir = TestDir::new("settle-nested");
+        let db = MessageDb::open(dir.db_path()).expect("open");
+        let files = MediaFiles::new(db.path());
+        files.ensure().expect("ensure");
+        let gate = Arc::new(StorageGate::new(dir.0.clone()));
+        let relative = sent_rel("upload-nested");
+        files.store(&relative, &[9]).expect("store");
+
+        let lease = gate.maintenance_lease().expect("lease");
+        settle_stored_object(&gate, gate.epoch(), &db, &files, &relative);
+        drop(lease);
+
+        assert!(
+            files.exists(&relative),
+            "a call-site bug must not delete the object"
+        );
     }
 }

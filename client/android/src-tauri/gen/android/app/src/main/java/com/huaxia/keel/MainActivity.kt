@@ -67,6 +67,10 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     lockWebViewZoom(webView)
+    // Registers the console bridge before wry loads the page, so the shim is
+    // in place for the first document. A recreated Activity re-registers on
+    // its own WebView here.
+    KeelConsole.install(webView)
     // The shell publishes the navigation/gesture inset to CSS on this
     // instance; a recreated Activity re-binds the new WebView here.
     KeelPlatform.bindWebView(webView)

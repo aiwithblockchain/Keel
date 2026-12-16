@@ -87,20 +87,7 @@ mod imp {
     };
 
     use super::{cover_visible, previewing};
-
-    unsafe extern "C" {
-        /// Foundation's variadic log helper; the shell's messages never contain
-        /// format specifiers, so each string is safe to pass as the format.
-        fn NSLog(format: *const std::ffi::c_void, ...);
-    }
-
-    fn log_line(message: &str) {
-        use objc2_foundation::NSString;
-        let text = NSString::from_str(message);
-        // SAFETY: `NSLog` takes an NSString format followed by variadic
-        // arguments; the message has no specifiers and none are passed.
-        unsafe { NSLog(&*text as *const NSString as *const std::ffi::c_void) };
-    }
+    use crate::log::log_line;
 
     thread_local! {
         /// Tokens returned by `addObserverForName:...`; retaining them keeps the

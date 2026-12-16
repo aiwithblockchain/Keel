@@ -169,10 +169,13 @@ pub fn pick_image(
                 }
             },
             |info| {
-                Ok((
-                    unique_path(drafts, prefix, extension_for(&info.mime)?),
-                    unique_path(drafts, "preview", "jpg"),
-                ))
+                claim_target_pair(
+                    drafts,
+                    prefix,
+                    extension_for(&info.mime)?,
+                    "preview",
+                    "jpg",
+                )
             },
         )?;
         Ok(committed.map(|(info, path, preview_path)| PickedImage {
@@ -226,10 +229,13 @@ pub fn pick_images(
                     }
                 },
                 |info| {
-                    Ok((
-                        unique_path(drafts, "import", extension_for(&info.mime)?),
-                        unique_path(drafts, "preview", "jpg"),
-                    ))
+                    claim_target_pair(
+                        drafts,
+                        "import",
+                        extension_for(&info.mime)?,
+                        "preview",
+                        "jpg",
+                    )
                 },
             );
             match adopted {
@@ -315,7 +321,7 @@ pub fn record_stop(
             let _ = std::fs::remove_file(staged);
             return Err(error::internal());
         }
-        let target = unique_path(drafts, "voice", "m4a");
+        let target = claim_target(drafts, "voice", "m4a")?;
         commit_staged_existing(gate, drafts, expected, staged, &target)?;
         Ok(Recording {
             path: into_string(target),
@@ -355,7 +361,7 @@ pub fn image_to_jpeg(
             drafts,
             expected,
             |staged| android::image_to_jpeg(path, path_str(staged)?),
-            |_| Ok(unique_path(drafts, "send", "jpg")),
+            |_| claim_target(drafts, "send", "jpg"),
         )?;
         Ok(ImageFile {
             path: into_string(target),
@@ -476,6 +482,52 @@ fn unique_path(dir: &Path, prefix: &str, extension: &str) -> PathBuf {
             return candidate;
         }
         sequence += 1;
+    }
+}
+
+/// Same bound as the staging names: a collision with a live file is retried
+/// under a fresh name instead of ever reusing or truncating it.
+const CLAIM_NAME_ATTEMPTS: usize = 8;
+
+/// Claims a final target file by creating it exclusively. Two planners running
+/// in the same nanosecond can therefore never pick the same name, and the
+/// rename that adopts staging over it only ever replaces our own placeholder.
+// 调用点在 cfg(target_os = "android") 内，宿主构建看不到，不是死代码。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn claim_target(dir: &Path, prefix: &str, extension: &str) -> Result<PathBuf, CommandError> {
+    for _ in 0..CLAIM_NAME_ATTEMPTS {
+        let path = unique_path(dir, prefix, extension);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(error::internal()),
+        }
+    }
+    Err(error::internal())
+}
+
+/// Claims the main and preview targets of one adopt. A failure after the
+/// first claim removes it, so a partial plan never leaves an empty file.
+// 调用点在 cfg(target_os = "android") 内，宿主构建看不到，不是死代码。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn claim_target_pair(
+    dir: &Path,
+    prefix: &str,
+    extension: &str,
+    preview_prefix: &str,
+    preview_extension: &str,
+) -> Result<(PathBuf, PathBuf), CommandError> {
+    let main = claim_target(dir, prefix, extension)?;
+    match claim_target(dir, preview_prefix, preview_extension) {
+        Ok(preview) => Ok((main, preview)),
+        Err(failure) => {
+            let _ = std::fs::remove_file(&main);
+            Err(failure)
+        }
     }
 }
 
@@ -610,6 +662,14 @@ pub(crate) fn commit_staged<T>(
         .all(|(index, target)| *index < count && is_draft_target(drafts, target));
     if !valid {
         remove_files(&staged);
+        // A claimed placeholder lives inside `drafts`; anything a broken plan
+        // points at elsewhere is not ours to delete.
+        let claimed: Vec<PathBuf> = pairs
+            .iter()
+            .filter(|(_, target)| is_draft_target(drafts, target))
+            .map(|(_, target)| target.clone())
+            .collect();
+        remove_files(&claimed);
         return Err(error::internal());
     }
     let guard = match gate.read() {
@@ -719,6 +779,11 @@ pub(crate) fn commit_staged_existing(
             .is_some_and(|name| name.starts_with(STAGE_PREFIX) && name.ends_with(".part"));
     if !stage_ok || !is_draft_target(drafts, target) {
         let _ = std::fs::remove_file(staged);
+        // Only a target inside `drafts` can be the placeholder the caller
+        // claimed; a path elsewhere is never deleted.
+        if is_draft_target(drafts, target) {
+            let _ = std::fs::remove_file(target);
+        }
         return Err(error::internal());
     }
     let cleanup = || {
@@ -1102,10 +1167,13 @@ mod tests {
             },
             |(width, height)| {
                 assert_eq!((*width, *height), (1600, 1200));
-                Ok((
-                    unique_path(&drafts, "import", extension_for("image/jpeg")?),
-                    unique_path(&drafts, "preview", "jpg"),
-                ))
+                claim_target_pair(
+                    &drafts,
+                    "import",
+                    extension_for("image/jpeg")?,
+                    "preview",
+                    "jpg",
+                )
             },
         )
         .expect("adopt")
@@ -1148,10 +1216,7 @@ mod tests {
                 Ok(Some(()))
             },
             |_| {
-                Ok((
-                    unique_path(&drafts, "import", "jpg"),
-                    unique_path(&drafts, "preview", "jpg"),
-                ))
+                claim_target_pair(&drafts, "import", "jpg", "preview", "jpg")
             },
         );
 
@@ -1399,6 +1464,55 @@ mod tests {
             2,
             "both adopt wrappers share one commit"
         );
+    }
+
+    #[test]
+    fn claim_target_never_reuses_or_overwrites_a_name() {
+        let root = temp_root("claim-target");
+        let drafts = drafts_for(&root);
+        let first = claim_target(&drafts, "import", "jpg").expect("first claim");
+        std::fs::write(&first, b"keep").expect("write");
+        let second = claim_target(&drafts, "import", "jpg").expect("second claim");
+        assert_ne!(first, second, "a claimed name is never handed out twice");
+        assert_eq!(std::fs::read(&first).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::metadata(&second).unwrap().len(),
+            0,
+            "the claim is an empty placeholder"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refused_adopt_removes_the_claimed_target_placeholders() {
+        let root = temp_root("claim-fence");
+        let drafts = drafts_for(&root);
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+
+        // The plan runs after the write and claims real placeholder files;
+        // the epoch moved in between, so the commit must take them all back.
+        let result = adopt_staged_pair::<()>(
+            &gate,
+            &drafts,
+            expected,
+            |staged_main, staged_preview| {
+                std::fs::write(staged_main, b"jpeg").map_err(|_| error::internal())?;
+                std::fs::write(staged_preview, b"preview").map_err(|_| error::internal())?;
+                let lease = gate.maintenance_lease().expect("lease");
+                lease.bump_epoch();
+                drop(lease);
+                Ok(Some(()))
+            },
+            |_| claim_target_pair(&drafts, "import", "jpg", "preview", "jpg"),
+        );
+
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(
+            file_names(&drafts).is_empty(),
+            "staging and claimed placeholders all go"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

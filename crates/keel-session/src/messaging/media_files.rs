@@ -27,7 +27,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use keel_contracts::error::{CommandError, ErrorCode};
 
-use crate::storage::{GuardedError, StorageGate};
+use crate::storage::{GateError, GuardedError, StorageGate};
 
 pub(crate) const SENT_DIR: &str = "sent";
 pub(crate) const RECV_DIR: &str = "recv";
@@ -48,9 +48,11 @@ const SWEEP_BATCH_SIZE: usize = 128;
 const SWEEP_BATCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Outcome of one orphan sweep. `skipped` counts entries that could not be
-/// inspected or deleted; the sweep never fails the caller. `aborted_epoch`
-/// marks the batched variant stopping because the storage epoch moved (an
-/// erase or lock won the race); counts before the stop are still reported.
+/// inspected or deleted; the sweep never fails the caller. A batch the round
+/// could not lease counts only the entries a leased pass would have acted on,
+/// never the live or young ones it never counts. `aborted_epoch` marks the
+/// batched variant stopping because the storage epoch moved (an erase or lock
+/// won the race); counts before the stop are still reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SweepStats {
     pub deleted: u64,
@@ -250,10 +252,12 @@ impl MediaFiles {
     /// batches, taking a short write lease per batch and re-checking the epoch
     /// before and after each one. Any epoch change aborts the round, sets
     /// [`SweepStats::aborted_epoch`], and returns what was already counted;
-    /// a lease timeout skips that batch the same way it is counted in
-    /// `skipped`. Because this takes the lease itself, callers must not
-    /// already hold the write side (`NestedLock` aborts the round). Grace and
-    /// "untrustworthy directory deletes nothing" rules are unchanged.
+    /// a lease timeout skips that batch, and so does `NestedLock` — a lease
+    /// the calling thread already holds is a caller bug, not a reason to
+    /// stop, so the files stay for a later round. `EraseLatched` ends the
+    /// round: the latch is only set after the erase bumped the epoch, so the
+    /// round's generation is gone. Grace and "untrustworthy directory deletes
+    /// nothing" rules are unchanged.
     pub(crate) fn sweep_orphans_batched(
         &self,
         gate: &Arc<StorageGate>,
@@ -311,7 +315,9 @@ impl MediaFiles {
     }
 
     /// One batch under a short write lease. Returns `false` when the round must
-    /// abort because the epoch moved; a lease timeout skips the batch.
+    /// abort because the epoch moved; a lease timeout, or a lease the calling
+    /// thread already holds, skips the batch and leaves its files for the next
+    /// round.
     fn sweep_batch(
         &self,
         gate: &Arc<StorageGate>,
@@ -331,16 +337,33 @@ impl MediaFiles {
         let lease = match gate.maintenance_lease_timeout(SWEEP_BATCH_TIMEOUT) {
             Ok(Some(lease)) => lease,
             Ok(None) => {
-                stats.skipped += batch.len() as u64;
-                batch.clear();
-                if gate.epoch() != round_epoch {
-                    stats.aborted_epoch = true;
-                    return false;
-                }
-                return true;
+                // The batch is skipped, not aborted: the files stay for a
+                // later round. The line keeps a stats-all-zero round from
+                // being indistinguishable from a fence-blocked one, under the
+                // same debug-only switch as the sweep family's other lines.
+                #[cfg(debug_assertions)]
+                eprintln!("{{\"m\":\"media.sweep\",\"error\":\"lease_timeout\"}}");
+                return self.skip_batch(gate, batch, round_epoch, now_ms, referenced, stats);
             }
-            Err(_) => {
-                // NestedLock or EraseLatched: the round cannot continue.
+            Err(GateError::NestedLock) => {
+                // A lease is already held on this thread: the caller is wrong,
+                // the files are not. Keep them for the next sweep, the same
+                // rule `settle_stored_object` applies.
+                #[cfg(debug_assertions)]
+                eprintln!("{{\"m\":\"media.sweep\",\"error\":\"nested_lease\"}}");
+                return self.skip_batch(gate, batch, round_epoch, now_ms, referenced, stats);
+            }
+            Err(GateError::EraseLatched) => {
+                // The latch is set only after the erase bumped the epoch, so
+                // the round's generation is gone and the deletion segment
+                // owns the tree.
+                batch.clear();
+                stats.aborted_epoch = true;
+                return false;
+            }
+            // `maintenance_lease_timeout` cannot report one today; if it ever
+            // does, the generation moved just as it did above.
+            Err(GateError::EpochChanged { .. }) => {
                 batch.clear();
                 stats.aborted_epoch = true;
                 return false;
@@ -361,6 +384,37 @@ impl MediaFiles {
         unchanged
     }
 
+    /// Handles a batch the round could not lease. Nothing is deleted outside a
+    /// lease, so `skipped` counts only the entries a leased pass would have
+    /// acted on — an aged orphan it would delete, or an entry it could not
+    /// inspect — never a live or young entry, which the normal path does not
+    /// count either.
+    fn skip_batch(
+        &self,
+        gate: &Arc<StorageGate>,
+        batch: &mut Vec<(&'static str, fs::DirEntry)>,
+        round_epoch: u64,
+        now_ms: u64,
+        referenced: &HashSet<String>,
+        stats: &mut SweepStats,
+    ) -> bool {
+        for (name, entry) in std::mem::take(batch) {
+            if matches!(
+                self.classify_entry(name, &entry, now_ms, referenced),
+                Err(()) | Ok(Some(true))
+            ) {
+                stats.skipped += 1;
+            }
+        }
+        // Round-level heuristic, not a commit check: it decides whether the
+        // round goes on, never what may be written.
+        if gate.epoch() != round_epoch {
+            stats.aborted_epoch = true;
+            return false;
+        }
+        true
+    }
+
     /// One directory entry: `Ok(Some(true))` deleted, `Ok(Some(false))`
     /// eligible but too young, `Ok(None)` not part of the sweep, `Err` an
     /// entry that could not be inspected or deleted.
@@ -368,6 +422,26 @@ impl MediaFiles {
         &self,
         dir_name: &str,
         entry: fs::DirEntry,
+        now_ms: u64,
+        referenced: &HashSet<String>,
+    ) -> Result<Option<bool>, ()> {
+        match self.classify_entry(dir_name, &entry, now_ms, referenced)? {
+            Some(true) => {
+                fs::remove_file(entry.path()).map_err(|_| ())?;
+                Ok(Some(true))
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// The read-only half of [`sweep_entry`](Self::sweep_entry): what a leased
+    /// pass would do with `entry`, touching metadata only. A skipped batch
+    /// calls it with no fence held, so it is a pure metadata read: no write
+    /// may ever be added to this path.
+    fn classify_entry(
+        &self,
+        dir_name: &str,
+        entry: &fs::DirEntry,
         now_ms: u64,
         referenced: &HashSet<String>,
     ) -> Result<Option<bool>, ()> {
@@ -401,7 +475,6 @@ impl MediaFiles {
         if now_ms.saturating_sub(modified_ms) < ORPHAN_GRACE_MS {
             return Ok(Some(false));
         }
-        fs::remove_file(entry.path()).map_err(|_| ())?;
         Ok(Some(true))
     }
 
@@ -868,5 +941,136 @@ mod tests {
             assert_eq!(bytes, 10);
             assert!(!precise, "a skipped entry makes the total a lower bound");
         }
+    }
+
+    /// A lease already held on this thread is a caller bug, not an epoch
+    /// move: the batch is skipped (files kept), the round goes on, and
+    /// `skipped` counts only the entries a leased pass would have acted on.
+    #[test]
+    fn a_nested_lease_skips_the_batch_and_counts_only_what_it_would_have_handled() {
+        let dir = TestDir::new("sweep-nested");
+        let files = store(&dir);
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let now = now_ms();
+        let old = now - ORPHAN_GRACE_MS - 1;
+        files.store("sent/dead.ct", b"b").expect("store");
+        backdate(&files.root.join("sent/dead.ct"), old);
+        files.store("sent/live.ct", b"a").expect("store");
+        backdate(&files.root.join("sent/live.ct"), old);
+        files.store("sent/young.ct", b"c").expect("store");
+        let referenced = HashSet::from(["sent/live.ct".to_owned()]);
+
+        let lease = gate.maintenance_lease().expect("lease");
+        let stats = files.sweep_orphans_batched(&gate, now, &referenced);
+        drop(lease);
+
+        assert!(
+            !stats.aborted_epoch,
+            "a nested lease is a caller bug, not an epoch move"
+        );
+        assert_eq!(stats.deleted, 0);
+        assert_eq!(
+            stats.skipped, 1,
+            "only the aged orphan the pass would have deleted"
+        );
+        assert!(
+            files.exists("sent/dead.ct"),
+            "the files stay for the next sweep"
+        );
+        assert!(files.exists("sent/live.ct"));
+        assert!(files.exists("sent/young.ct"));
+    }
+
+    /// A lease timeout skips the batch the same way a nested one does: nothing
+    /// is deleted, the round goes on, and `skipped` counts the aged orphan
+    /// only — a live or young entry was never counted by a leased pass.
+    #[test]
+    fn a_timed_out_batch_counts_only_what_it_would_have_handled() {
+        let dir = TestDir::new("sweep-timeout");
+        let files = store(&dir);
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let now = now_ms();
+        files.store("sent/dead.ct", b"b").expect("store");
+        backdate(&files.root.join("sent/dead.ct"), now - ORPHAN_GRACE_MS - 1);
+        files.store("sent/young.ct", b"c").expect("store");
+        let referenced = HashSet::from(["sent/live.ct".to_owned()]);
+
+        let holder = Arc::clone(&gate);
+        let (acquired, acquired_rx) = std::sync::mpsc::channel();
+        let (release, released_rx) = std::sync::mpsc::channel();
+        let held = std::thread::spawn(move || {
+            let lease = holder.maintenance_lease().expect("lease");
+            acquired.send(()).expect("signal");
+            released_rx.recv().expect("release");
+            drop(lease);
+        });
+        acquired_rx.recv().expect("the holder owns the write side");
+        let stats = files.sweep_orphans_batched(&gate, now, &referenced);
+        release.send(()).expect("release");
+        held.join().expect("holder");
+
+        assert!(!stats.aborted_epoch);
+        assert_eq!(stats.deleted, 0);
+        assert_eq!(
+            stats.skipped, 1,
+            "only the aged orphan the pass would have deleted"
+        );
+        assert!(files.exists("sent/dead.ct"));
+        assert!(files.exists("sent/young.ct"));
+    }
+
+    /// More entries than one batch: skipping the first batch under a nested
+    /// lease must not end the round, so the next batch is visited and counted
+    /// too.
+    #[test]
+    fn a_skipped_batch_continues_with_the_next_one() {
+        let dir = TestDir::new("sweep-skip-continues");
+        let files = store(&dir);
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let now = now_ms();
+        let old = now - ORPHAN_GRACE_MS - 1;
+        let orphans = SWEEP_BATCH_SIZE + 2;
+        for index in 0..orphans {
+            let relative = format!("sent/orphan-{index}.ct");
+            files.store(&relative, b"x").expect("store");
+            backdate(&files.root.join(relative.as_str()), old);
+        }
+
+        let lease = gate.maintenance_lease().expect("lease");
+        let stats = files.sweep_orphans_batched(&gate, now, &HashSet::new());
+        drop(lease);
+
+        assert!(!stats.aborted_epoch);
+        assert_eq!(stats.deleted, 0);
+        assert_eq!(
+            stats.skipped, orphans as u64,
+            "both batches are visited and counted"
+        );
+        for index in 0..orphans {
+            assert!(files.exists(&format!("sent/orphan-{index}.ct")));
+        }
+    }
+
+    /// The erase latch is only set after the erase bumped the epoch, so the
+    /// round's generation is gone: it ends at once and deletes nothing.
+    #[test]
+    fn an_erase_latch_ends_the_round_without_deleting() {
+        let dir = TestDir::new("sweep-latched");
+        let files = store(&dir);
+        let gate = Arc::new(StorageGate::new(dir.db_path()));
+        let now = now_ms();
+        files.store("sent/dead.ct", b"b").expect("store");
+        backdate(&files.root.join("sent/dead.ct"), now - ORPHAN_GRACE_MS - 1);
+
+        gate.set_erase_latched();
+        let stats = files.sweep_orphans_batched(&gate, now, &HashSet::new());
+
+        assert!(
+            stats.aborted_epoch,
+            "the epoch already moved with the latch"
+        );
+        assert_eq!(stats.deleted, 0);
+        assert_eq!(stats.skipped, 0, "nothing is inspected once the round ends");
+        assert!(files.exists("sent/dead.ct"));
     }
 }

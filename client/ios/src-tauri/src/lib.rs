@@ -6,6 +6,8 @@ mod error;
 mod keychain;
 mod lifecycle_watch;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod log;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod media;
 mod messaging;
 mod permissions;
@@ -173,6 +175,7 @@ pub fn run() {
         commands::open_external,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::shell_log,
         commands::media_pick_image,
         commands::media_pick_images,
         commands::media_image_to_jpeg,
@@ -245,6 +248,7 @@ pub fn run() {
         commands::open_external,
         commands::clipboard_clear,
         commands::clipboard_read_text,
+        commands::shell_log,
         commands::media_pick_image,
         commands::media_pick_images,
         commands::media_image_to_jpeg,

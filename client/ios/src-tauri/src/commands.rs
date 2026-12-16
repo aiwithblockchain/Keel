@@ -555,6 +555,34 @@ pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
         .map_err(|_| crate::error::internal())
 }
 
+/// Hard limit for a forwarded console line; device log entries stay short and
+/// a runaway string cannot flood the log.
+const SHELL_LOG_MAX_BYTES: usize = 256;
+
+/// Receives `[keel]` console lines from the Web layer (`main.tsx`), which is
+/// the only channel since WKWebView's console never reaches the device log.
+/// The shim already sends only the first string argument; the shell re-checks
+/// the prefix, strips control characters and the Unicode line separators
+/// (a log viewer may render U+2028/U+2029 as a line break, letting a crafted
+/// line look like a separate log entry), and truncates on a character
+/// boundary. Errors are swallowed on purpose: a log forward must never affect
+/// the caller.
+#[tauri::command]
+pub fn shell_log(line: String) {
+    let cleaned: String = line
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '\u{2028}' && *ch != '\u{2029}')
+        .collect();
+    if !cleaned.starts_with("[keel]") {
+        return;
+    }
+    let mut end = cleaned.len().min(SHELL_LOG_MAX_BYTES);
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    crate::log::log_line(&cleaned[..end]);
+}
+
 /// (path, preview_path, mime, width, height); null means the user cancelled.
 #[tauri::command]
 pub async fn media_pick_image(

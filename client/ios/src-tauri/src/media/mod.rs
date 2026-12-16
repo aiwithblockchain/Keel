@@ -649,6 +649,64 @@ mod tests {
     }
 
     #[test]
+    fn adopt_staged_cleans_up_when_the_rename_fails() {
+        let root = temp_root("adopt-rename-fail");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        // A target whose parent is missing makes the rename fail after the
+        // write and the post-write epoch check, exercising the final cleanup
+        // branch instead of the early ones.
+        let target = drafts.join("missing-dir").join("import.jpg");
+
+        let result = adopt_staged(&gate, &drafts, &target, |staged| {
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!target.exists(), "a failed rename never commits the target");
+        assert!(
+            file_names(&drafts).is_empty(),
+            "the staging file is removed when the rename fails"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_staged_cleans_up_when_the_post_write_guard_is_refused() {
+        let root = temp_root("adopt-guard-fail");
+        ensure_dirs(&root).unwrap();
+        let gate = test_gate(&root);
+        let drafts = drafts_dir(&root);
+        let target = unique_path(&drafts, "import", "jpg");
+
+        // The write lands, then an erase latches before the commit check: the
+        // read guard taken afterwards must refuse and adopt must remove both
+        // the staging file and any target.
+        let result: Result<(), CommandError> = adopt_staged(&gate, &drafts, &target, |staged| {
+            std::fs::write(staged, b"jpeg").map_err(|_| error::internal())?;
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+            drop(lease);
+            Ok(())
+        });
+
+        assert_eq!(
+            result.unwrap_err().code,
+            keel_contracts::error::ErrorCode::Internal
+        );
+        assert!(!target.exists(), "the target never appears");
+        assert!(
+            file_names(&drafts).is_empty(),
+            "the staging file is removed when the post-write guard refuses"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn recording_stop_rejects_an_epoch_that_moved_during_the_take() {
         let root = temp_root("recording-epoch");
         let gate = test_gate(&root);
@@ -770,5 +828,43 @@ mod tests {
                 "{name} writes a draft target outside the fence"
             );
         }
+    }
+
+    /// The negative side of the gate above: no writer may write anywhere but
+    /// the staging file. `write_jpeg` writes through `writeToFile_atomically`,
+    /// so it is checked through its call sites instead of a path literal.
+    /// A new iOS writer module must register its `fs::write(` count here.
+    #[test]
+    fn shell_draft_writes_never_target_a_committed_path() {
+        let ios = include_str!("ios.rs");
+        let phpicker = include_str!("phpicker.rs");
+        for (name, source) in [("ios.rs", ios), ("phpicker.rs", phpicker)] {
+            let writes = source.matches("std::fs::write(").count();
+            assert_eq!(
+                writes,
+                source.matches("std::fs::write(staged").count(),
+                "{name} writes a path other than its staging file"
+            );
+        }
+        assert_eq!(
+            ios.matches("write_jpeg(&image, staged").count(),
+            3,
+            "describe_drafted, pick_camera and image_to_jpeg write the staging file"
+        );
+        assert_eq!(
+            ios.matches("write_jpeg(&image, ").count(),
+            3,
+            "no write_jpeg call targets a committed path"
+        );
+        let body = function_body(ios, "fn write_jpeg(");
+        assert_eq!(
+            ios.matches("writeToFile_atomically(&text, true)").count(),
+            body.matches("writeToFile_atomically(&text, true)").count(),
+            "writeToFile_atomically is confined to write_jpeg, which only gets staging paths"
+        );
+        assert!(
+            !phpicker.contains("writeToFile_atomically("),
+            "phpicker writes bytes with std::fs::write into the staging file only"
+        );
     }
 }
