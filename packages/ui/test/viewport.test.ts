@@ -300,7 +300,7 @@ test("the shell is fixed to the visual viewport, not 100dvh", () => {
 test("the open keyboard leaves exactly one bottom inset", () => {
   // Closed: the shell owns every safe-area inset once through
   // --keel-env-bottom (top/right/left still read env() inline); the bar adds
-  // its own 6px pad plus the Android-only navigation inset the shell
+  // its own 5px pad plus the Android-only navigation inset the shell
   // publishes. iOS never sets either variable, so its env() inset is not
   // counted twice.
   assert.match(
@@ -315,7 +315,7 @@ test("the open keyboard leaves exactly one bottom inset", () => {
   assert.ok(tabbar, "the base tab bar rule exists");
   assert.match(
     tabbar![0],
-    /padding: 6px 0 calc\(6px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
+    /padding: 5px 0 calc\(5px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
   );
   assert.doesNotMatch(
     tabbar![0].replace(/\/\*[\s\S]*?\*\//g, ""),

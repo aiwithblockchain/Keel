@@ -56,7 +56,7 @@ test("the tab bar itself consumes the Android navigation inset", () => {
   const tabbar = cssRule(".tabbar").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(
     tabbar,
-    /padding: 6px 0 calc\(6px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
+    /padding: 5px 0 calc\(5px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
   );
   // The variable is Android-only; consuming env() here would double the
   // shell-level inset on iOS.
