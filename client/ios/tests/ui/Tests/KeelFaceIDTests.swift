@@ -130,6 +130,24 @@ final class KeelFaceIDTests: XCTestCase {
         )
     }
 
+    /// Home-screen anchor: the old "Unlocked" label is gone, and the Chats
+    /// root's header lock button (aria-label "Lock now", or 立即锁定 on a zh
+    /// system) is the stable signal that the vault is unlocked.
+    /// The predicate covers only the en and zh literals; a new language must
+    /// add its literal here.
+    private var homeLockButton: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@ OR label == %@", "Lock now", "立即锁定")
+        ).firstMatch
+    }
+
+    private func waitForHome(timeout: TimeInterval = 20) {
+        XCTAssertTrue(
+            homeLockButton.waitForExistence(timeout: timeout),
+            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+        )
+    }
+
     /// The element holding the keyboard focus, if any.
     private func focusedField() -> XCUIElement? {
         let secure = app.secureTextFields.matching(
@@ -316,21 +334,25 @@ final class KeelFaceIDTests: XCTestCase {
 
         waitForStaticText("You’re set", timeout: 40)
         tap("Start")
-        waitForStaticText("Unlocked", timeout: 15)
+        waitForHome(timeout: 15)
     }
 
     private func openSecurity() {
         tap("Settings")
         waitForStaticText("Settings", timeout: 10)
-        tap("Security & Privacy")
-        waitForStaticText("Security & Privacy", timeout: 10)
+        // The security group's row (and the page title) read "Lock & password"
+        // (settingsSections.ts:108, SettingsScreen.tsx:723-724); the old
+        // "Security & Privacy" label no longer exists anywhere.
+        tap("Lock & password")
+        waitForStaticText("Lock & password", timeout: 10)
     }
 
     private func backToHomeFromSecurity() {
         tap("Back")
         waitForStaticText("Settings", timeout: 10)
-        tap("Back")
-        waitForStaticText("Unlocked", timeout: 10)
+        // The settings root has no Back button; leave through the Chats tab.
+        tap("Chats")
+        waitForHome(timeout: 10)
     }
 
     private func duressRow() -> XCUIElement {
@@ -339,25 +361,65 @@ final class KeelFaceIDTests: XCTestCase {
         ).firstMatch
     }
 
-    /// Enables biometrics from the open Security page. The shell shows the
-    /// system Face ID sheet after Save; the user has 60s to look at the camera.
-    /// A real-device run showed `typeText` occasionally not landing, which left
-    /// Save disabled and the Return fallback submitting an empty form, so the
-    /// password is verified (and retyped up to twice) before Save is pressed.
+    /// The biometric row is a `role="switch"` button labelled with the
+    /// platform name (SettingsScreen.tsx:1163-1183); its aria-checked state is
+    /// the on/off signal — there is no Enable/Disable/Enabled copy any more.
+    /// WebKit normally exposes it as a switch; a button-role fallback covers
+    /// hosts that map role="switch" differently.
+    private var biometricSwitch: XCUIElement {
+        let asSwitch = app.switches.matching(
+            NSPredicate(format: "label CONTAINS %@", "Face ID")
+        ).firstMatch
+        if asSwitch.exists {
+            return asSwitch
+        }
+        return app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Face ID")
+        ).firstMatch
+    }
+
+    /// aria-checked surfaces as the switch's value: "1" (or "On"/"true") when
+    /// on, "0" (or "Off") when off.
+    private var biometricSwitchIsOn: Bool {
+        let value = ((biometricSwitch.value as? String) ?? "").lowercased()
+        return value == "1" || value == "on" || value == "true"
+    }
+
+    /// Enables biometrics from the open Security page. The switch opens a
+    /// password dialog whose confirm button reads "Turn on" (i18n.ts:1212-1213,
+    /// SettingsScreen.tsx:1515-1516), and the shell shows the system Face ID
+    /// sheet after the password is accepted; the user has 60s to look at the
+    /// camera. A real-device run showed `typeText` occasionally not landing,
+    /// which left the button disabled and the Return fallback submitting an
+    /// empty form, so the password is verified (and retyped up to twice) before
+    /// the button is pressed.
     private func enableBiometricsFromSecurity() {
-        tap("Enable")
-        waitForStaticText("Enter your password to change biometric unlock.", timeout: 10)
-        let save = app.buttons["Save"]
+        let toggle = biometricSwitch
         XCTAssertTrue(
-            save.waitForExistence(timeout: 10),
-            "biometrics Save button missing\n\(app.debugDescription)"
+            toggle.waitForExistence(timeout: 10),
+            "Face ID switch missing on the security page\n\(app.debugDescription)"
+        )
+        XCTAssertFalse(
+            biometricSwitchIsOn,
+            "the Face ID switch should start off\n\(app.debugDescription)"
+        )
+        toggle.tap()
+        waitForStaticText("Enter your password to change biometric unlock.", timeout: 10)
+        XCTAssertTrue(
+            app.staticTexts["Turn on Face ID?"].waitForExistence(timeout: 10),
+            "biometric confirm dialog missing\n\(app.debugDescription)"
+        )
+        let confirm = app.buttons["Turn on"]
+        XCTAssertTrue(
+            confirm.waitForExistence(timeout: 10),
+            "biometrics confirm button missing\n\(app.debugDescription)"
         )
 
         var submitted = false
         for attempt in 1...3 {
             // Dismissing the keyboard can tap its Return and submit the form;
-            // stop retrying once the row flipped or the form closed.
-            if !save.exists || app.staticTexts["Enabled"].exists || app.buttons["Disable"].exists {
+            // stop retrying once the switch flipped or the dialog closed.
+            if !confirm.exists || biometricSwitchIsOn {
                 submitted = true
                 break
             }
@@ -371,29 +433,29 @@ final class KeelFaceIDTests: XCTestCase {
             }
             let enabled = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "isEnabled == true"),
-                object: save
+                object: confirm
             )
             _ = XCTWaiter.wait(for: [enabled], timeout: 5)
-            // An enabled Save is the proof the field is non-empty; an empty
+            // An enabled button is the proof the field is non-empty; an empty
             // form must never be submitted through Return.
-            guard save.isEnabled else {
+            guard confirm.isEnabled else {
                 if !secureFieldIsEmpty(field), !app.staticTexts["Incorrect password."].exists {
                     // Filled field with a disabled button: a submit is already
                     // in flight (busy), not an empty form.
-                    print("biometrics: Save disabled with a filled field; submit in flight")
+                    print("biometrics: confirm disabled with a filled field; submit in flight")
                     submitted = true
                     break
                 }
-                print("biometrics: Save still disabled (attempt \(attempt))")
+                print("biometrics: confirm still disabled (attempt \(attempt))")
                 continue
             }
             dismissKeyboard()
-            guard save.isEnabled, !app.keyboards.firstMatch.exists else {
-                print("biometrics: keyboard still covers Save (attempt \(attempt))")
+            guard confirm.isEnabled, !app.keyboards.firstMatch.exists else {
+                print("biometrics: keyboard still covers confirm (attempt \(attempt))")
                 continue
             }
             print("[NEED-USER: look at the camera to enable Face ID]")
-            save.tap()
+            confirm.tap()
             submitted = true
             break
         }
@@ -402,30 +464,19 @@ final class KeelFaceIDTests: XCTestCase {
             "biometrics: the password form could not be submitted\n\(app.debugDescription)"
         )
 
-        // The press is only accepted when the form goes busy (Save disables) or
-        // the row flips; without this the Face ID sheet never appears and the
-        // 60s wait would pass empty.
-        let accepted = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isEnabled == false"),
-            object: save
-        )
-        let changed = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true"),
-            object: app.staticTexts["Enabled"]
-        )
-        _ = XCTWaiter.wait(for: [accepted, changed], timeout: 10)
         if app.staticTexts["Incorrect password."].exists {
             XCTFail("biometrics: the password was rejected\n\(app.debugDescription)")
             return
         }
+        // The Face ID sheet is answered by the user; the switch only flips after
+        // the system accepts the face, so wait for the state, not for a site.
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline, !biometricSwitchIsOn {
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         XCTAssertTrue(
-            !save.isEnabled || app.staticTexts["Enabled"].exists,
-            "biometrics: Save press was not accepted\n\(app.debugDescription)"
-        )
-        waitForStaticText("Enabled", timeout: 60)
-        XCTAssertTrue(
-            app.buttons["Disable"].waitForExistence(timeout: 10),
-            "biometrics should be enabled\n\(app.debugDescription)"
+            biometricSwitchIsOn,
+            "biometrics should be enabled after the Face ID sheet\n\(app.debugDescription)"
         )
     }
 
@@ -440,7 +491,8 @@ final class KeelFaceIDTests: XCTestCase {
         typeText(fields[0], password)
         typeText(fields[1], duressPassword)
         typeText(fields[2], duressPassword)
-        submit("Save")
+        // The enable dialog's confirm button reads "Turn on" (i18n.ts:1228).
+        submit("Turn on")
         waitForStaticText("Saved.", timeout: 15)
     }
 
@@ -453,7 +505,8 @@ final class KeelFaceIDTests: XCTestCase {
         let fields = app.secureTextFields.allElementsBoundByIndex
         XCTAssertEqual(fields.count, 1, "expected one duress field, got \(fields.count)")
         typeText(fields[0], password)
-        submit("Save")
+        // The disable dialog's confirm button reads "Turn off" (i18n.ts:1229).
+        submit("Turn off")
         waitForStaticText("Saved.", timeout: 15)
     }
 
@@ -494,7 +547,7 @@ final class KeelFaceIDTests: XCTestCase {
     private func unlockWithFaceID() {
         print("[NEED-USER: look at the camera for Face ID]")
         tap("Use biometrics")
-        waitForStaticText("Unlocked", timeout: 60)
+        waitForHome(timeout: 60)
     }
 
     /// Hard lock (`Lock now`) is password-only by product design.
@@ -530,12 +583,13 @@ final class KeelFaceIDTests: XCTestCase {
         completeOnboardingByImport()
         shot("f02-home-unlocked")
         openSecurity()
-        // Fresh vault: the row is "Disabled" and the toggle is actionable.
+        // Fresh vault: the Face ID switch starts off and is actionable.
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
-            "biometrics should start disabled\n\(app.debugDescription)"
+            biometricSwitch.waitForExistence(timeout: 10),
+            "Face ID switch missing on the security page\n\(app.debugDescription)"
         )
-        XCTAssertTrue(app.buttons["Enable"].waitForExistence(timeout: 10), "enable button missing")
+        XCTAssertFalse(biometricSwitchIsOn, "biometrics should start disabled\n\(app.debugDescription)")
+        XCTAssertTrue(biometricSwitch.isEnabled, "the Face ID switch should be actionable\n\(app.debugDescription)")
         enableBiometricsFromSecurity()
         backToHomeFromSecurity()
 
@@ -550,13 +604,16 @@ final class KeelFaceIDTests: XCTestCase {
         print("===== S2 START =====")
         openSecurity()
         changePasswordFromSecurity(current: password, new: changedPassword)
-        // The wrap is gone: the row still exists but reads "Disabled", and the
-        // toggle stays because duress is off (it is the re-enable entry).
+        // The wrap is gone: the switch is still off, and it stays actionable
+        // because duress is off (it is the re-enable entry).
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
+            biometricSwitch.waitForExistence(timeout: 10),
+            "Face ID switch missing after the password change\n\(app.debugDescription)"
+        )
+        XCTAssertFalse(
+            biometricSwitchIsOn,
             "biometrics should be disabled after the password change\n\(app.debugDescription)"
         )
-        XCTAssertTrue(app.buttons["Enable"].waitForExistence(timeout: 10), "enable button missing after the password change")
         shot("f05-biometrics-removed")
         backToHomeFromSecurity()
 
@@ -567,32 +624,40 @@ final class KeelFaceIDTests: XCTestCase {
         unlockWithPassword(password)
         waitForStaticText("Incorrect password.", timeout: 15)
         XCTAssertTrue(app.staticTexts["Locked"].exists, "old password must not unlock")
-        XCTAssertFalse(app.staticTexts["Unlocked"].exists)
+        XCTAssertFalse(homeLockButton.exists)
 
         unlockWithPassword(changedPassword)
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
         shot("f07-new-password-unlocked")
 
         openSecurity()
         changePasswordFromSecurity(current: changedPassword, new: password)
+        XCTAssertFalse(biometricSwitchIsOn, "biometrics must not come back on its own\n\(app.debugDescription)")
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
-            "biometrics must not come back on its own\n\(app.debugDescription)"
+            biometricSwitch.isEnabled,
+            "the switch should be actionable after restoring the password\n\(app.debugDescription)"
         )
-        XCTAssertTrue(app.buttons["Enable"].exists, "enable button missing after restoring the password")
         print("===== S2 END =====")
 
         // ===== S3: duress removes biometrics and closes the entry ==========
         print("===== S3 START =====")
         enableBiometricsFromSecurity()
         enableDuressFromSecurity()
-        // Duress removed the wrap and blocks the toggle entirely.
+        // Duress removed the wrap and disables the switch entirely (canToggle,
+        // SettingsScreen.tsx:441).
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
-            "biometrics should be disabled by duress\n\(app.debugDescription)"
+            biometricSwitch.waitForExistence(timeout: 10),
+            "Face ID switch missing under duress\n\(app.debugDescription)"
         )
-        XCTAssertFalse(app.buttons["Enable"].exists, "duress must hide the enable button")
-        XCTAssertFalse(app.buttons["Disable"].exists, "duress must hide the disable button")
+        XCTAssertFalse(biometricSwitchIsOn, "biometrics should be disabled by duress\n\(app.debugDescription)")
+        let switchOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == false"),
+            object: biometricSwitch
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [switchOff], timeout: 10), .completed,
+            "duress must disable the Face ID switch\n\(app.debugDescription)"
+        )
         let duressOn = duressRow()
         XCTAssertTrue(duressOn.waitForExistence(timeout: 10), "duress row missing after enable")
         XCTAssertTrue(duressOn.label.contains("On"), "duress should be on: \(duressOn.label)")
@@ -602,21 +667,31 @@ final class KeelFaceIDTests: XCTestCase {
         // With biometrics off, backgrounding never locks (documented product
         // behavior: no biometrics, no soft lock).
         backgroundForSoftLock()
-        waitForStaticText("Unlocked", timeout: 30)
+        waitForHome(timeout: 30)
         Thread.sleep(forTimeInterval: 3)
         XCTAssertFalse(app.staticTexts["Locked"].exists, "biometrics off: backgrounding must not lock")
         XCTAssertEqual(app.secureTextFields.count, 0, "no lock screen expected")
         shot("f09-no-lock-after-background")
 
-        // The duress state survives the background round trip: the row still
-        // reads "Disabled" and the toggle is still hidden.
+        // The duress state survives the background round trip: the switch is
+        // still off and still disabled.
         openSecurity()
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
+            biometricSwitch.waitForExistence(timeout: 10),
+            "Face ID switch missing after the background round trip\n\(app.debugDescription)"
+        )
+        XCTAssertFalse(
+            biometricSwitchIsOn,
             "duress must keep biometrics disabled after the background round trip\n\(app.debugDescription)"
         )
-        XCTAssertFalse(app.buttons["Enable"].exists, "duress must hide the enable button")
-        XCTAssertFalse(app.buttons["Disable"].exists, "duress must hide the disable button")
+        let stillOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == false"),
+            object: biometricSwitch
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [stillOff], timeout: 10), .completed,
+            "duress must keep the Face ID switch disabled\n\(app.debugDescription)"
+        )
         shot("f09b-duress-settings-after-background")
         backToHomeFromSecurity()
 
@@ -625,19 +700,30 @@ final class KeelFaceIDTests: XCTestCase {
         shot("f10-duress-hard-lock")
         // The duress password is never typed here: the normal password unlocks.
         unlockWithPassword(password)
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
         print("===== S3 END =====")
 
         // ===== S4: disabling duress does not restore biometrics ============
         print("===== S4 START =====")
         openSecurity()
         disableDuressFromSecurity()
-        // Duress off: the row is actionable again but still disabled.
+        // Duress off: the switch is actionable again but still off.
         XCTAssertTrue(
-            app.staticTexts["Disabled"].waitForExistence(timeout: 10),
+            biometricSwitch.waitForExistence(timeout: 10),
+            "Face ID switch missing after duress is off\n\(app.debugDescription)"
+        )
+        XCTAssertFalse(
+            biometricSwitchIsOn,
             "biometrics must stay disabled after duress is off\n\(app.debugDescription)"
         )
-        XCTAssertTrue(app.buttons["Enable"].waitForExistence(timeout: 10), "enable button missing after duress is off")
+        let actionable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: biometricSwitch
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [actionable], timeout: 10), .completed,
+            "the switch should be actionable after duress is off\n\(app.debugDescription)"
+        )
         enableBiometricsFromSecurity()
         shot("f11-biometrics-reenabled")
         backToHomeFromSecurity()
@@ -662,7 +748,7 @@ final class KeelFaceIDTests: XCTestCase {
         var action: String?
         let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
-            if app.staticTexts["Unlocked"].exists {
+            if homeLockButton.exists {
                 XCTFail("S5: the vault unlocked despite the Face ID attempt")
                 return
             }
@@ -685,11 +771,11 @@ final class KeelFaceIDTests: XCTestCase {
             tap("Use password")
         }
         waitForStaticText("Locked", timeout: 10)
-        XCTAssertFalse(app.staticTexts["Unlocked"].exists, "S5: still on the lock screen")
+        XCTAssertFalse(homeLockButton.exists, "S5: still on the lock screen")
         shot("f14-s5-user-action")
 
         unlockWithPassword(password)
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
         shot("f15-s5-unlocked")
         print("===== S5 END =====")
 

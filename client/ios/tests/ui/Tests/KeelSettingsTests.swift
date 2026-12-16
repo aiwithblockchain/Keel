@@ -56,6 +56,24 @@ final class KeelSettingsTests: XCTestCase {
         )
     }
 
+    /// Home-screen anchor: the old "Unlocked" label is gone, and the Chats
+    /// root's header lock button (aria-label "Lock now", or 立即锁定 on a zh
+    /// system) is the stable signal that the vault is unlocked.
+    /// The predicate covers only the en and zh literals; a new language must
+    /// add its literal here.
+    private var homeLockButton: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@ OR label == %@", "Lock now", "立即锁定")
+        ).firstMatch
+    }
+
+    private func waitForHome(timeout: TimeInterval = 20) {
+        XCTAssertTrue(
+            homeLockButton.waitForExistence(timeout: timeout),
+            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+        )
+    }
+
     private func dismissKeyboard() {
         let done = app.buttons["Done"]
         if done.waitForExistence(timeout: 2), done.isHittable {
@@ -231,15 +249,18 @@ final class KeelSettingsTests: XCTestCase {
 
         waitForStaticText("You’re set", timeout: 40)
         tap("Start")
-        waitForStaticText("Unlocked", timeout: 15)
+        waitForHome(timeout: 15)
         shot("s02-home-unlocked")
     }
 
     private func openSecurity() {
         tap("Settings")
         waitForStaticText("Settings", timeout: 10)
-        tap("Security & Privacy")
-        waitForStaticText("Security & Privacy", timeout: 10)
+        // The security group's row (and the page title) read "Lock & password"
+        // (settingsSections.ts:108, SettingsScreen.tsx:723-724); the old
+        // "Security & Privacy" label no longer exists anywhere.
+        tap("Lock & password")
+        waitForStaticText("Lock & password", timeout: 10)
     }
 
     private func openPasswordPage() {
@@ -279,7 +300,7 @@ final class KeelSettingsTests: XCTestCase {
         typePassword(field, password)
         dismissKeyboard()
         tap("Unlock")
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
     }
 
     func testPasswordChangeAndDuressToggle() throws {
@@ -296,7 +317,7 @@ final class KeelSettingsTests: XCTestCase {
 
         // Back to Security; the rejected form is cleared on the way out.
         tap("Back")
-        waitForStaticText("Security & Privacy", timeout: 10)
+        waitForStaticText("Lock & password", timeout: 10)
         openPasswordPage()
         fillPasswordFields(current: password, new: changedPassword)
         tap("Save")
@@ -304,10 +325,12 @@ final class KeelSettingsTests: XCTestCase {
         shot("s05-password-saved")
 
         // --- old password is dead, new password unlocks ------------------
+        // Save success returns to Security by itself (SettingsScreen.tsx:568), so one Back reaches root.
         tap("Back")
         waitForStaticText("Settings", timeout: 10)
-        tap("Back")
-        waitForStaticText("Unlocked", timeout: 10)
+        // The settings root has no Back button; leave through the Chats tab.
+        tap("Chats")
+        waitForHome(timeout: 10)
         tap("Lock now")
         waitForStaticText("Locked", timeout: 15)
         tap("Unlock")
@@ -326,7 +349,7 @@ final class KeelSettingsTests: XCTestCase {
         typePassword(lockField, changedPassword)
         dismissKeyboard()
         tap("Unlock")
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
         shot("s07-new-password-unlocked")
 
         // --- restore the shared test password ---------------------------
@@ -349,7 +372,9 @@ final class KeelSettingsTests: XCTestCase {
         typePassword(enableFields[1], duressPassword)
         typePassword(enableFields[2], duressPassword)
         dismissKeyboard()
-        tap("Save")
+        // The enable sheet's confirm button reads "Turn on" (i18n.ts:1228,
+        // SettingsScreen.tsx:1641-1642), not "Save".
+        tap("Turn on")
         waitForStaticText("Saved.", timeout: 15)
         let enabledRow = duressRow()
         XCTAssertTrue(enabledRow.waitForExistence(timeout: 10), "duress row missing after enable")
@@ -377,7 +402,8 @@ final class KeelSettingsTests: XCTestCase {
         XCTAssertEqual(disableFields.count, 1, "expected one duress field, got \(disableFields.count)")
         typePassword(disableFields[0], password)
         dismissKeyboard()
-        tap("Save")
+        // The disable sheet's confirm button reads "Turn off" (i18n.ts:1229).
+        tap("Turn off")
         waitForStaticText("Saved.", timeout: 15)
         let disabledRow = duressRow()
         XCTAssertTrue(disabledRow.waitForExistence(timeout: 10), "duress row missing after disable")

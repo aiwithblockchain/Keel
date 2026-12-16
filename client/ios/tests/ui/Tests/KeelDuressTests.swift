@@ -61,6 +61,24 @@ final class KeelDuressTests: XCTestCase {
         )
     }
 
+    /// Home-screen anchor: the old "Unlocked" label is gone, and the Chats
+    /// root's header lock button (aria-label "Lock now", or 立即锁定 on a zh
+    /// system) is the stable signal that the vault is unlocked.
+    /// The predicate covers only the en and zh literals; a new language must
+    /// add its literal here.
+    private var homeLockButton: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@ OR label == %@", "Lock now", "立即锁定")
+        ).firstMatch
+    }
+
+    private func waitForHome(timeout: TimeInterval = 20) {
+        XCTAssertTrue(
+            homeLockButton.waitForExistence(timeout: timeout),
+            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+        )
+    }
+
     private func dismissKeyboard() {
         let done = app.buttons["Done"]
         if done.waitForExistence(timeout: 2), done.isHittable {
@@ -118,14 +136,17 @@ final class KeelDuressTests: XCTestCase {
 
         waitForStaticText("You’re set", timeout: 40)
         tap("Start")
-        waitForStaticText("Unlocked", timeout: 15)
+        waitForHome(timeout: 15)
     }
 
     private func openSecurity() {
         tap("Settings")
         waitForStaticText("Settings", timeout: 10)
-        tap("Security & Privacy")
-        waitForStaticText("Security & Privacy", timeout: 10)
+        // The security group's row (and the page title) read "Lock & password"
+        // (settingsSections.ts:108, SettingsScreen.tsx:723-724); the old
+        // "Security & Privacy" label no longer exists anywhere.
+        tap("Lock & password")
+        waitForStaticText("Lock & password", timeout: 10)
     }
 
     private func duressRow() -> XCUIElement {
@@ -162,7 +183,7 @@ final class KeelDuressTests: XCTestCase {
             "onboarding must not announce the wipe\n\(app.debugDescription)"
         )
         XCTAssertFalse(app.staticTexts["Locked"].exists, "lock screen must be gone")
-        XCTAssertFalse(app.staticTexts["Unlocked"].exists, "home must be gone")
+        XCTAssertFalse(homeLockButton.exists, "home must be gone")
         XCTAssertEqual(
             app.secureTextFields.count, 0,
             "a wiped vault must not offer a password field\n\(app.debugDescription)"
@@ -188,18 +209,21 @@ final class KeelDuressTests: XCTestCase {
         typeText(fields[1], duressPassword)
         typeText(fields[2], duressPassword)
         dismissKeyboard()
-        tap("Save")
+        // The enable sheet's confirm button reads "Turn on" (i18n.ts:1228,
+        // SettingsScreen.tsx:1641-1642), not "Save".
+        tap("Turn on")
         waitForStaticText("Saved.", timeout: 15)
         let enabledRow = duressRow()
         XCTAssertTrue(enabledRow.waitForExistence(timeout: 10), "duress row missing after enable")
         XCTAssertTrue(enabledRow.label.contains("On"), "duress should be on: \(enabledRow.label)")
         shot("d03-duress-enabled")
 
-        // Back to Home: Security -> Settings -> Home.
+        // Back to Home: Security -> Settings root -> Chats tab (the root has
+        // no Back button).
         tap("Back")
         waitForStaticText("Settings", timeout: 10)
-        tap("Back")
-        waitForStaticText("Unlocked", timeout: 10)
+        tap("Chats")
+        waitForHome(timeout: 10)
         tap("Lock now")
         waitForStaticText("Locked", timeout: 15)
         shot("d04-locked")

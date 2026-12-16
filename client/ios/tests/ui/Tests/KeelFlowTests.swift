@@ -59,6 +59,24 @@ final class KeelFlowTests: XCTestCase {
         )
     }
 
+    /// Home-screen anchor: the old "Unlocked" label is gone, and the Chats
+    /// root's header lock button (aria-label "Lock now", or 立即锁定 on a zh
+    /// system) is the stable signal that the vault is unlocked.
+    /// The predicate covers only the en and zh literals; a new language must
+    /// add its literal here.
+    private var homeLockButton: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@ OR label == %@", "Lock now", "立即锁定")
+        ).firstMatch
+    }
+
+    private func waitForHome(timeout: TimeInterval = 20) {
+        XCTAssertTrue(
+            homeLockButton.waitForExistence(timeout: timeout),
+            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+        )
+    }
+
     private func dismissKeyboard() {
         // The WKWebView keyboard accessory offers Done; without dismissing it
         // the keyboard overlays the form's buttons and swallows their taps.
@@ -263,7 +281,7 @@ final class KeelFlowTests: XCTestCase {
         tap("Start")
 
         // Home, then lock, then unlock with the password.
-        waitForStaticText("Unlocked", timeout: 15)
+        waitForHome(timeout: 15)
         tap("Lock now")
         shot("06-locked")
         waitForStaticText("Locked", timeout: 15)
@@ -277,7 +295,7 @@ final class KeelFlowTests: XCTestCase {
         dismissKeyboard()
         shot("07-lock-filled")
         tap("Unlock")
-        waitForStaticText("Unlocked", timeout: 20)
+        waitForHome(timeout: 20)
         shot("08-unlocked")
     }
 }
