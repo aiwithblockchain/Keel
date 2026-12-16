@@ -152,8 +152,8 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 
 ### 订阅（3.1.3）
 
-- [ ] StoreKit 付费墙：价格 $300/年、周期、权益 — 待实现
-- [ ] 恢复购买、管理订阅 — 待实现
+- [ ] StoreKit 付费墙：非续期订阅，季度 $90（90 天）/ 年度 $300（365 天），展示周期与权益 — 待实现
+- [ ] 恢复购买 — 待实现（一次性购买、不自动续订，无订阅管理入口）
 - [ ] Terms 与 Privacy 链接 — 待实现
 - [ ] 不引导用户到 App 外购买 iOS 数字内容 — 待实现
 - [ ] 退款/拒付把 entitlement `until` 置为过去 — 待实现

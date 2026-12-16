@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — Keel</title>
-  <meta name="description" content="How Keel handles data: encrypted messages, public keys, delivery metadata, and payments.">
+  <meta name="description" content="How Keel handles data: encrypted messages, delivery metadata, and App Store or Google Play payments.">
   <meta name="theme-color" content="#0b1220">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" href="/assets/logo/favicon-32.png" sizes="32x32" type="image/png">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Keel">
   <meta property="og:title" content="Privacy Policy — Keel">
-  <meta property="og:description" content="How Keel handles data: encrypted messages, public keys, delivery metadata, and payments.">
+  <meta property="og:description" content="How Keel handles data: encrypted messages, delivery metadata, and App Store or Google Play payments.">
   <meta property="og:url" content="https://keel.dessage.org/privacy/">
   <meta property="og:image" content="https://keel.dessage.org/assets/logo/keel-logo-dark.png">
   <link rel="stylesheet" href="/assets/site.css?v=774a7360">
@@ -22,8 +22,8 @@
 <body data-page="privacy"
   data-title-en="Privacy Policy — Keel"
   data-title-zh="隐私政策 — Keel"
-  data-desc-en="How Keel handles data: encrypted messages, public keys, delivery metadata, and payments."
-  data-desc-zh="Keel 如何处理数据：加密消息、公钥、投递元数据与支付。">
+  data-desc-en="How Keel handles data: encrypted messages, delivery metadata, and App Store or Google Play payments."
+  data-desc-zh="Keel 如何处理数据：加密消息、投递元数据与 App Store / Google Play 支付。">
   <a class="skip-link" href="#main"><span class="lang-en">Skip to content</span><span class="lang-zh">跳到正文</span></a>
 
   <header class="site-head">
@@ -43,7 +43,7 @@
       <a class="back-link" href="/"><span aria-hidden="true">←</span> <span class="lang-en">Back to home</span><span class="lang-zh">返回首页</span></a>
 
       <h1><span class="lang-en">Privacy Policy</span><span class="lang-zh">隐私政策</span></h1>
-      <p class="effective"><span class="lang-en">Effective date: December 14, 2026</span><span class="lang-zh">生效日期：2026 年 12 月 14 日</span></p>
+      <p class="effective"><span class="lang-en">Effective date: December 16, 2026</span><span class="lang-zh">生效日期：2026 年 12 月 16 日</span></p>
 
       <p>
         <span class="lang-en">Keel is an end-to-end encrypted messenger from OmniWin Technologies LLC ("OmniWin", "we"). This policy explains what we process, why, and the choices you have. It applies to the Keel apps and this website.</span>
@@ -59,13 +59,14 @@
       <h2><span class="lang-en">What we process</span><span class="lang-zh">我们处理的数据</span></h2>
       <ul>
         <li><span class="lang-en"><strong>Identity and keys:</strong> your address and public keys. Keel does not use an email address, phone number, or real name. A nickname is text you choose yourself; it travels inside the encrypted message envelope and becomes visible to a recipient only once the recipient receives your message — until then they see only your address. The server does not store or log nicknames in readable form and does not review them. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content.</span><span class="lang-zh"><strong>身份与密钥：</strong>你的地址与公钥。Keel 不使用邮箱、手机号或真实姓名。昵称由你自由输入，随加密消息信封传输，只有在对方收到你的消息后才能看到；在此之前对方只看到你的地址。服务器不会以可读形式存储或记录昵称，也不审核昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。</span></li>
-        <li><span class="lang-en"><strong>Message delivery:</strong> ciphertext, sender and recipient addresses, timestamps, sequence numbers, delivery state, ciphertext size, and IP address. We store this metadata to route messages, manage delivery, and prevent abuse.</span><span class="lang-zh"><strong>消息投递：</strong>密文、收发地址、时间戳、序号、投递状态、密文大小与 IP 地址。我们存储这些元数据用于路由消息、管理投递与防范滥用。</span></li>
+        <li><span class="lang-en"><strong>Message delivery:</strong> ciphertext, sender and recipient addresses, timestamps, sequence numbers, delivery state, and ciphertext size. We store this metadata to route messages and manage delivery. IP addresses are processed for rate limiting and abuse prevention and are not stored with message records.</span><span class="lang-zh"><strong>消息投递：</strong>密文、收发地址、时间戳、序号、投递状态与密文大小。我们存储这些元数据用于路由消息与管理投递。IP 地址仅用于限流与防范滥用，不随消息记录存储。</span></li>
+        <li><span class="lang-en"><strong>Device:</strong> a device identifier and last-seen time, used for login and device management.</span><span class="lang-zh"><strong>设备：</strong>设备标识与最近活跃时间，用于登录与设备管理。</span></li>
         <li><span class="lang-en"><strong>Media delivery:</strong> encrypted media and related metadata such as size, status, and expiration time, stored in Cloudflare R2 so the recipient can download it. The server cannot read the media content.</span><span class="lang-zh"><strong>媒体投递：</strong>加密后的媒体及大小、状态、过期时间等相关元数据，存放在 Cloudflare R2 供接收方下载。服务器无法读取媒体内容。</span></li>
         <li><span class="lang-en"><strong>Relationships and blocks:</strong> message requests, accepted relationships, and your block list, stored on the server so requests can be handled and unwanted messages filtered.</span><span class="lang-zh"><strong>关系与拉黑：</strong>消息请求、已接受的关系与你的拉黑列表，存储在服务器，用于处理请求与过滤不希望收到的消息。</span></li>
-        <li><span class="lang-en"><strong>Local data:</strong> your recovery phrase, keys, and message store stay on your device; the local store is encrypted with your password. Contact notes you add are stored only on your device and are never uploaded.</span><span class="lang-zh"><strong>本地数据：</strong>助记词、密钥与消息库保存在你的设备上；本地消息库由你的密码加密。你添加的联系人备注只保存在本机，从不上传。</span></li>
+        <li><span class="lang-en"><strong>Local data:</strong> your recovery phrase and keys stay on your device, protected by a password-derived keystore; the message store holds ciphertext only, and the database is protected by your device's full-disk encryption and app sandbox. Contact notes you add are stored only on your device and are never uploaded.</span><span class="lang-zh"><strong>本地数据：</strong>助记词与密钥保存在你的设备上，由密码派生的 keystore 保护；本地消息库只保存密文，数据库由设备全盘加密与应用沙箱保护。你添加的联系人备注只保存在本机，从不上传。</span></li>
         <li><span class="lang-en"><strong>Membership:</strong> your membership status and its validity period.</span><span class="lang-zh"><strong>会员状态：</strong>你的会员状态与有效期。</span></li>
-        <li><span class="lang-en"><strong>Payments:</strong> processed by Stripe on the web or by the App Store on iOS. We receive the result, amount, and limited billing details, but not full card numbers.</span><span class="lang-zh"><strong>支付：</strong>网页购买由 Stripe 处理，iOS 购买由 App Store 处理。我们接收支付结果、金额和有限的账单信息，但不接触完整卡号。</span></li>
-        <li><span class="lang-en"><strong>Reports:</strong> the reported address, the category, any optional plaintext you choose to attach, and a copy of the reported message envelope used as evidence. The reporter's address is stored only as a keyed one-way hash. Reports are assessed against automated thresholds that may throttle or block the reported address, and we do not promise a reply to individual reports.</span><span class="lang-zh"><strong>举报：</strong>被举报地址、举报分类、你选择附带的可选明文，以及作为证据保留的被举报消息信封副本。举报人地址只以带密钥的单向哈希形式存储。举报按自动阈值评估，可能对被举报地址限流或封禁，我们不承诺逐条回复。</span></li>
+        <li><span class="lang-en"><strong>Payments:</strong> processed by Apple on iOS (App Store) and by Google on Android (Google Play). We receive the purchase result and transaction details, such as product, transaction ID, and purchase and expiry dates; we do not receive full card numbers.</span><span class="lang-zh"><strong>支付：</strong>iOS 由 Apple（App Store）处理，Android 由 Google（Google Play）处理。我们接收购买结果与交易信息，如产品、交易标识、购买与到期日期；我们不接触完整卡号。</span></li>
+        <li><span class="lang-en"><strong>Reports:</strong> the reported address, the category, any optional plaintext you choose to attach, and, when a specific message is reported and its record is still within the retention period, a copy of the reported message envelope used as evidence. The reporter's address is stored only as a keyed one-way hash. Reports are assessed against automated thresholds that may throttle or block the reported address, and we do not promise a reply to individual reports.</span><span class="lang-zh"><strong>举报：</strong>被举报地址、举报分类、你选择附带的可选明文，以及在举报具体消息且该消息记录仍在保留期内时，作为证据保留的被举报消息信封副本。举报人地址只以带密钥的单向哈希形式存储。举报按自动阈值评估，可能对被举报地址限流或封禁，我们不承诺逐条回复。</span></li>
         <li><span class="lang-en"><strong>Support:</strong> the content of messages you send to our support address.</span><span class="lang-zh"><strong>客服：</strong>你发送到客服邮箱的消息内容。</span></li>
         <li><span class="lang-en"><strong>Technical data:</strong> our hosting provider, Cloudflare, processes standard request data such as IP address, time, and requested URL to deliver and protect the service.</span><span class="lang-zh"><strong>技术数据：</strong>托管服务商 Cloudflare 会处理常规请求数据，如 IP 地址、时间与请求的 URL，用于提供并保护服务。</span></li>
       </ul>
@@ -89,20 +90,20 @@
         <li><span class="lang-en">Encrypted media is kept in Cloudflare R2 for at most 7 days if not acknowledged; once the recipient confirms receipt, the stored object is deleted. A minimal record (media ID, status, and timestamps, without content) may be kept for up to 14 days from upload.</span><span class="lang-zh">未确认的加密媒体在 Cloudflare R2 中最长保留 7 天；接收方确认收到后，已存对象即被删除。不含内容的最小记录（媒体 ID、状态与时间戳）可能自上传起最长保留 14 天。</span></li>
         <li><span class="lang-en">IP-based rate-limit counters expire within 48 hours.</span><span class="lang-zh">基于 IP 的限流计数在 48 小时内过期。</span></li>
         <li><span class="lang-en">Your address, public keys, membership record, message requests, and block list are kept while your server-side identity exists.</span><span class="lang-zh">你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。</span></li>
-        <li><span class="lang-en">Report records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule.</span><span class="lang-zh">举报记录（被举报地址、分类、你选择附带的可选明文、被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。</span></li>
-        <li><span class="lang-en">Billing records are kept as required by law; support messages for as long as needed to resolve the request.</span><span class="lang-zh">账单记录按法律要求保留；客服消息在问题处理所需期间内保留。</span></li>
+        <li><span class="lang-en">Report records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope where applicable, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule.</span><span class="lang-zh">举报记录（被举报地址、分类、你选择附带的可选明文、适用时保留的被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。</span></li>
+        <li><span class="lang-en">Payment records are held by Apple or Google under their own rules; our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request.</span><span class="lang-zh">支付记录由 Apple 或 Google 按其规则保留；我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。</span></li>
       </ul>
 
       <h2><span class="lang-en">Your choices</span><span class="lang-zh">你的选择</span></h2>
       <p>
-        <span class="lang-en">You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, sessions, messages, media, requests, and block list. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first.</span>
-        <span class="lang-zh">你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、会话、消息、媒体、请求与拉黑列表。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。</span>
+        <span class="lang-en">You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first.</span>
+        <span class="lang-zh">你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。</span>
       </p>
 
       <h2><span class="lang-en">Sharing</span><span class="lang-zh">信息共享</span></h2>
       <p>
-        <span class="lang-en">We share information with service providers that host, protect, and store the service (Cloudflare, including Cloudflare R2), process payments (Stripe and the App Store), and with authorities when required by law. We do not sell personal information.</span>
-        <span class="lang-zh">我们与提供托管、防护与存储的服务商（Cloudflare，含 Cloudflare R2）、处理支付的服务商（Stripe 与 App Store）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。</span>
+        <span class="lang-en">We share information with service providers that host, protect, and store the service (Cloudflare, including Cloudflare R2), process payments (Apple App Store and Google Play), and with authorities when required by law. We do not sell personal information.</span>
+        <span class="lang-zh">我们与提供托管、防护与存储的服务商（Cloudflare，含 Cloudflare R2）、处理支付的服务商（Apple App Store 与 Google Play）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。</span>
       </p>
 
       <h2><span class="lang-en">Security</span><span class="lang-zh">安全</span></h2>
@@ -125,8 +126,8 @@
 
       <h2><span class="lang-en">Changes</span><span class="lang-zh">政策变更</span></h2>
       <p>
-        <span class="lang-en">We may update this policy; the effective date above will change when we do.</span>
-        <span class="lang-zh">我们可能更新本政策，更新时会修改上方的生效日期。</span>
+        <span class="lang-en">We may update this policy; the effective date above will change when we do. Please review this page periodically to stay informed of the current version.</span>
+        <span class="lang-zh">我们可能更新本政策，更新时会修改上方的生效日期。请定期查看本页面以了解当前版本。</span>
       </p>
 
       <h2><span class="lang-en">Contact</span><span class="lang-zh">联系我们</span></h2>

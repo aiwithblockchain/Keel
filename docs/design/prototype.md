@@ -47,7 +47,7 @@
 | ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
 | ST-10 | Permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-04 系统权限 | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
-| ST-06 | Membership | 会员等级、升级、恢复购买、管理订阅 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | 有效 / 过期 / 恢复失败 |
+| ST-06 | Membership | 会员等级、购买（季度 / 年度）、恢复购买 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | 有效 / 过期 / 恢复失败 |
 | ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
 | ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
@@ -222,12 +222,12 @@ flowchart TD
 - 进度页按选择展示：仅本地为“密码验证 → 本地擦除”；含服务端为“密码验证 → 签名提交 → 本地擦除 → 服务端后台继续”。
 - 与自毁口令严格区分：自毁静默、仅本地；账号删除显式，可选含服务端。
 
-### 4.6 会员 → 升级 / 恢复购买 / 管理订阅
+### 4.6 会员 → 购买 / 恢复购买
 
 ```mermaid
 flowchart TD
   S[ST-00 Settings] --> M[ST-06 Membership]
-  M -->|Free: Upgrade| P{平台购买页}
+  M -->|Free: Buy 3 / 12 months| P{平台购买页}
   P -->|iOS: StoreKit| R{购买结果}
   P -->|Android: Play Billing| R
   R -->|成功| OK[Plus 生效；显示到期]
@@ -236,14 +236,11 @@ flowchart TD
   R2 -->|找到| OK
   R2 -->|没有可恢复项| NONE[明确说明]
   R2 -->|网络/商店错误| ERR[错误 + Retry]
-  M -->|Plus: Manage| SYS{平台}
-  SYS -->|iOS| APP[App Store 订阅页]
-  SYS -->|Android| PLAY[Google Play 订阅页]
 ```
 
-- 点击预算：Settings（1）→ Membership（1）→ Upgrade/Restore/Manage（1）= 3 次点击。
-- 非会员显示 Upgrade — $300/year；已订阅显示 Manage 与到期时间；Restore 在线可用。离线时 Upgrade 与 Restore 禁用并说明原因，Manage 仍可进入系统订阅页。
-- iOS：Upgrade 走 StoreKit，Manage 打开 App Store 订阅页；Android：Upgrade 走 Play Billing，Manage 打开 Google Play 订阅页；Web/桌面不提供购买入口（2026-12-16 收窄），会员页只显示状态。Restore 仅在 App Store / Google Play 可用。
+- 点击预算：Settings（1）→ Membership（1）→ Buy/Restore（1）= 3 次点击。
+- 非会员显示两档购买卡 `3 months · $90`、`12 months · $300`（默认选中年度，标 “Best value”）；已订阅显示到期时间（`Member until YYYY-MM-DD`），两档卡保留用于提前续买（`Add X months — $Y`，按所选天数顺延）；Restore 在线可用。离线时购买与 Restore 禁用并说明原因。
+- iOS：购买走 StoreKit 非续期商品；Android：按一次性商品走 Play Billing；Web/桌面不提供购买入口（2026-12-16 收窄），会员页只显示状态。Restore 仅在 App Store / Google Play 可用。
 - Android 按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
 - 购买失败显示错误 + Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
 - 非会员徽标使用中性色；Brass 只用于 Plus 状态与到期日。
@@ -410,7 +407,6 @@ flowchart TD
 | 修改头像（暂缓，随上传批次） | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
 | 升级会员 | Settings | 3 点击 | 购买中/失败；App Store / Play 分支，Web/桌面无入口 |
 | 恢复购买 | Chats | 3 点击 | App Store / Google Play |
-| 管理订阅 | Chats | 3 点击 | 对应商店订阅页（Web/桌面无） |
 
 ## 6. 原型运行说明
 
