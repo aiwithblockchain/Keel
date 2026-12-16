@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条命令后共 59 条）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 5`。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条命令后共 59 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 6`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12（2026-12-14 修订）：昵称随消息加密内层携带、头像仅限预置池、备注仅存本机，资料命令为 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
 
@@ -46,8 +46,8 @@
 | 18 | `vault_export_wallet_key` | `PasswordRequest` | `VaultExportWalletKeyResponse` | ST-01 | 仅主私钥 |
 | 19 | `push_status` | `{}` | `PushState` | ST-00 | 响应 DTO 存在 |
 | 20 | `push_set_enabled` | `PushSetEnabledRequest { enabled }` | `PushState*` | ST-00 | 响应映射未冻结；权限拒绝返回 `NOTIFICATION_DENIED` |
-| 21 | `settings_get` | `{}` | `Settings` | ST-00 | 含 `autoDecrypt`/`lockTimeoutSecs`/`messageExpirySecs`/`cacheCleanupInterval` |
-| 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；`cacheCleanupInterval` patch 宽收（字符串）、内核校验；非法锁档位或非法周期值返回 `INVALID_INPUT` |
+| 21 | `settings_get` | `{}` | `Settings` | ST-00 | 含 `autoDecrypt`/`autoLockMinutes`/`messageExpirySecs`/`cacheCleanupInterval` |
+| 22 | `settings_update` | `SettingsUpdateRequest { patch }` | `Settings*` | ST-00 | 响应映射未冻结；`cacheCleanupInterval` patch 宽收（字符串）、内核校验；非法自动锁定值或非法周期值返回 `INVALID_INPUT` |
 | 23 | `cache_stats_get` | `{}` | `CacheStatsResponse` | ST-00 | 不要求解锁；`totalBytes` 仅含缓存分类，用户数据单列 |
 | 24 | `cache_clear` | `CacheClearRequest { scopes? }` | `CacheClearResponse` | ST-00 | 不要求解锁；只删可再生产物，跳过在途任务，不碰草稿/消息/已收媒体 |
 

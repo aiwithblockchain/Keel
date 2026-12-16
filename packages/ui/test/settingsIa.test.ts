@@ -479,6 +479,12 @@ test("the five groups and their labels exist in both locales", () => {
       t.settings.docs.communityReporting.body,
       t.settings.securityGroups.lock,
       t.settings.lockPassword,
+      t.settings.autoLock.title,
+      t.settings.autoLock.hint,
+      t.settings.autoLock.changed,
+      t.settings.autoLockValue(15),
+      t.settings.autoLockValue(60),
+      t.settings.autoLockValue(240),
       t.settings.permissionsMedia,
       t.settings.biometry,
       t.settings.biometryIos,
@@ -623,6 +629,27 @@ test("the doc and link sheets trap focus and name their titles", () => {
   assert.match(settings, /onOpenDoc=\{openDoc\}/);
   assert.doesNotMatch(settings, /onClick=\{\(\) => setDoc\(/);
   assert.doesNotMatch(settings, /onClick=\{\(\) => setLink\(/);
+});
+
+test("auto-lock is a three-option dialog saved through settings", () => {
+  // One row on Lock & password, a dialog rather than a page.
+  assert.match(settings, /t\.settings\.autoLock\.title/);
+  assert.ok(!settings.includes('page === "autolock"'));
+  // The options come from the contract, so the UI cannot drift from the core.
+  assert.match(settings, /AUTO_LOCK_MINUTES_OPTIONS\.map/);
+  assert.match(
+    settings,
+    /settingsUpdate\(\{\s*patch: \{ autoLockMinutes: minutes \}/,
+  );
+  // It cannot be turned off: no switch, and no "off" option.
+  assert.ok(!settings.includes("autoLockEnabled"));
+  assert.ok(!/auto-lock-option[^"]*off/.test(settings));
+  // Saving shows the next-background notice; back closes the dialog first.
+  assert.match(settings, /setNotice\(t\.settings\.autoLock\.changed\)/);
+  assert.match(
+    settings,
+    /if \(askingAutoLockRef\.current\) \{\s*closeAutoLockDialog\(\);\s*return true;/,
+  );
 });
 
 test("page action rows use a full-width secondary Cancel", () => {

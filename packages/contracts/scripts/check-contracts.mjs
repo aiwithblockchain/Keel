@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  AUTO_LOCK_MINUTES_OPTIONS,
   AVATAR_POOL_SIZE,
   BIO_INVALIDATED_CODES,
   CACHE_CATEGORIES,
@@ -10,7 +11,6 @@ import {
   COMMANDS,
   CONTRACT_VERSION,
   ERROR_CODES,
-  LOCK_TIMEOUT_OPTIONS,
   REPORT_CATEGORIES,
   TERMS_VERSION,
   UI_EVENTS,
@@ -39,7 +39,7 @@ const checks = [
   ["contractVersion", rust.contractVersion, CONTRACT_VERSION],
   ["commands", rust.commands, Object.values(COMMANDS)],
   ["events", rust.events, Object.values(UI_EVENTS)],
-  ["lockTimeouts", rust.lockTimeouts, [...LOCK_TIMEOUT_OPTIONS]],
+  ["autoLockMinutes", rust.autoLockMinutes, [...AUTO_LOCK_MINUTES_OPTIONS]],
   ["termsVersion", rust.termsVersion, TERMS_VERSION],
   ["cacheCategories", rust.cacheCategories, [...CACHE_CATEGORIES]],
   [
@@ -75,6 +75,7 @@ for (const [label, rustValue, tsValue] of checks) {
 }
 
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
+const expectedVersion = 6;
 const expectedCounts = [
   ["commands", rust.commands.length, Object.keys(COMMANDS).length, 59],
   ["events", rust.events.length, Object.keys(UI_EVENTS).length, 13],
@@ -89,6 +90,16 @@ for (const [label, rustCount, tsCount, expected] of expectedCounts) {
     console.error(`  rust: ${rustCount}`);
     console.error(`  ts:   ${tsCount}`);
   }
+}
+
+if (
+  rust.contractVersion !== expectedVersion ||
+  CONTRACT_VERSION !== expectedVersion
+) {
+  failed = true;
+  console.error(`contract version mismatch: expected ${expectedVersion}`);
+  console.error(`  rust: ${rust.contractVersion}`);
+  console.error(`  ts:   ${CONTRACT_VERSION}`);
 }
 
 if (failed) {

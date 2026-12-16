@@ -26,7 +26,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 5;
+pub const CONTRACT_VERSION: u32 = 6;
 
 #[cfg(test)]
 mod tests {
@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 5);
+        assert_eq!(super::CONTRACT_VERSION, 6);
     }
 
     #[test]
@@ -289,13 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn lock_timeout_options_are_valid() {
-        assert_eq!(settings::LOCK_TIMEOUT_OPTIONS.len(), 4);
-        for value in settings::LOCK_TIMEOUT_OPTIONS {
-            assert!(settings::is_valid_lock_timeout(value));
+    fn auto_lock_minutes_options_are_valid() {
+        assert_eq!(settings::AUTO_LOCK_MINUTES_OPTIONS.len(), 3);
+        assert!(settings::AUTO_LOCK_MINUTES_OPTIONS.contains(&settings::DEFAULT_AUTO_LOCK_MINUTES));
+        for value in settings::AUTO_LOCK_MINUTES_OPTIONS {
+            assert!(settings::is_valid_auto_lock_minutes(value));
         }
-        for invalid in [0, 60, 299, 301, 604_801] {
-            assert!(!settings::is_valid_lock_timeout(invalid));
+        for invalid in [0, 14, 30, 61, 239, 241, 1440] {
+            assert!(!settings::is_valid_auto_lock_minutes(invalid));
         }
     }
 

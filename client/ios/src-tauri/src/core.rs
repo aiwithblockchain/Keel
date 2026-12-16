@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ use keel_contracts::messaging::{
     SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
-use keel_contracts::settings::{Settings, SettingsUpdateRequest};
+use keel_contracts::settings::{DEFAULT_AUTO_LOCK_MINUTES, Settings, SettingsUpdateRequest};
 use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
@@ -48,8 +48,8 @@ use keel_contracts::vault::{
 #[cfg(not(test))]
 use keel_contracts::vault::BiometricAvailability;
 use keel_platform::{
-    BioBlob, BioStatus, BiometricVault, DEFAULT_HARD_LOCK_MS, LifecycleEvent, LifecycleSink,
-    LockAction, PlatformError, PlatformErrorCode, SOFT_LOCK_AFTER_MS, evaluate_lock,
+    BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction, PlatformError,
+    PlatformErrorCode, SOFT_LOCK_AFTER_MS, evaluate_lock,
 };
 use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup};
 use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
@@ -125,9 +125,10 @@ impl std::fmt::Debug for AccountDeleteOutcome {
         }
     }
 }
-/// Mobile default injected when the settings file is first created. Derived
-/// from the platform hard-lock interval so the two never drift.
-const MOBILE_LOCK_TIMEOUT_SECS: u32 = (DEFAULT_HARD_LOCK_MS / 1000) as u32;
+/// Hard-lock interval used until the settings store reports the persisted
+/// value, in milliseconds. Derived from the contract default so the two never
+/// drift.
+const DEFAULT_HARD_LOCK_SETTING_MS: u64 = DEFAULT_AUTO_LOCK_MINUTES as u64 * 60_000;
 /// How long the native cover stays up after a lock decision so the WebView can
 /// paint its lock screen. Without it the previous page flashes on resume.
 const LOCK_UI_SETTLE_MS: u64 = 300;
@@ -639,6 +640,9 @@ struct CoreInner {
     background_at_ms: Mutex<Option<u64>>,
     /// Whether a soft lock is currently announced. Suppresses duplicates.
     soft_locked: AtomicBool,
+    /// Hard-lock interval in milliseconds, mirrored from the settings file on
+    /// every open and update so a resume decides without waiting on the store.
+    hard_lock_ms: AtomicU64,
     /// Screen-guard reasons currently on screen (bit set per reason). The
     /// session owns any preview entropy; these bits only keep the guard up
     /// while a secret is painted. Cleared wherever that secret goes away.
@@ -716,6 +720,7 @@ impl CoreState {
                 messaging_events,
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
+                hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
                 preview_reasons: AtomicU8::new(0),
                 lock_ops: Mutex::new(()),
                 bio_ops: Arc::new(BioOpsGate::new()),
@@ -1704,6 +1709,15 @@ impl CoreInner {
             log_warn("stale refresh token could not be cleared; init stays closed");
             return Err(error::internal());
         }
+        // Cold start: a resume can arrive before the UI's first settings
+        // command, so the settings store is opened here; opening it publishes
+        // the persisted hard-lock interval into its atomic. That publish lives
+        // only in `settings_store_locked`, so a second sync here would mask a
+        // missing one there. A settings fault keeps the compiled-in default
+        // and does not fail init — the settings command itself reports it.
+        if self.settings_store().is_err() {
+            log_warn("settings unavailable; default hard-lock interval kept");
+        }
         if self.soft_lock_gate() {
             let _ops = lock(&self.lock_ops);
             if self.soft_locked.load(Ordering::SeqCst) {
@@ -2046,8 +2060,9 @@ impl CoreInner {
 
     /// The action a resume with this interval would apply, without applying
     /// it. The lifecycle bridge arms the screen hold from this before the
-    /// WebView can paint again.
-    fn pending_lock_action(&self, elapsed_ms: u64) -> LockAction {
+    /// WebView can paint again. `hard_lock_ms` is the caller's single snapshot
+    /// of the persisted interval, so one judgment never mixes two thresholds.
+    fn pending_lock_action(&self, elapsed_ms: u64, hard_lock_ms: u64) -> LockAction {
         // Below the soft threshold nothing can lock. Keeping this path free of
         // the vault mutex matters: it runs on the foreground notification
         // thread, and a fast app switch must not wait on a held lock.
@@ -2056,9 +2071,10 @@ impl CoreInner {
         }
         let gate = self.soft_lock_gate();
         let needs_unlocked =
-            elapsed_ms >= DEFAULT_HARD_LOCK_MS || (elapsed_ms >= SOFT_LOCK_AFTER_MS && gate);
+            elapsed_ms >= hard_lock_ms || (elapsed_ms >= SOFT_LOCK_AFTER_MS && gate);
         resume_action(
             elapsed_ms,
+            hard_lock_ms,
             gate,
             needs_unlocked && self.is_unlocked(),
             self.soft_locked.load(Ordering::SeqCst),
@@ -2069,8 +2085,21 @@ impl CoreInner {
     /// when the biometric gate is open. The shared policy owns the thresholds.
     /// Returns the action it applied so the lifecycle bridge can release the
     /// foreground cover with the right delay.
+    #[cfg(test)]
     fn apply_resume(&self, elapsed_ms: u64) -> LockAction {
-        let action = self.pending_lock_action(elapsed_ms);
+        // One threshold snapshot per foreground event: a settings update
+        // landing mid-decision must not make it judge with two thresholds.
+        let hard_lock_ms = self.hard_lock_ms.load(Ordering::SeqCst);
+        self.apply_resume_with_interval(elapsed_ms, hard_lock_ms)
+    }
+
+    /// `apply_resume` with the caller's threshold
+    /// snapshot. The lifecycle bridge arms the cover from a decision that has
+    /// already read the interval; it must hand that same value here, or a
+    /// settings update landing in between would make the cover and the
+    /// applied action disagree.
+    fn apply_resume_with_interval(&self, elapsed_ms: u64, hard_lock_ms: u64) -> LockAction {
+        let action = self.pending_lock_action(elapsed_ms, hard_lock_ms);
         match action {
             LockAction::HardLock => {
                 if let Err(error) = self.lock_with_reason(VaultLockReason::Timeout) {
@@ -2430,28 +2459,56 @@ impl CoreInner {
     /// protect files created later, so the file is tagged explicitly after a
     /// create and after every atomic replacement.
     fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
-        self.ensure_erase_settled()?;
         let mut guard = lock(&self.settings_store);
+        self.settings_store_locked(&mut guard)
+    }
+
+    /// [`settings_store`](Self::settings_store) with the slot guard already
+    /// held: "store created" and "hard-lock interval published" are one step
+    /// against every other settings writer.
+    fn settings_store_locked(
+        &self,
+        guard: &mut MutexGuard<'_, Option<Arc<SettingsStore>>>,
+    ) -> Result<Arc<SettingsStore>, CommandError> {
+        self.ensure_erase_settled()?;
         if let Some(store) = guard.as_ref() {
             return Ok(Arc::clone(store));
         }
         let path = self.settings_path()?;
-        let store = Arc::new(SettingsStore::open(&path, MOBILE_LOCK_TIMEOUT_SECS)?);
+        let store = Arc::new(SettingsStore::open(&path, DEFAULT_AUTO_LOCK_MINUTES)?);
+        // Cold start: a resume before the first settings command must decide
+        // with the persisted interval, not the compiled-in default.
+        self.sync_hard_lock_ms(&store.settings_get());
         crate::storage::set_file_protection_complete(&path).map_err(|_| error::internal())?;
-        *guard = Some(Arc::clone(&store));
+        **guard = Some(Arc::clone(&store));
         Ok(store)
+    }
+
+    /// Mirrors the persisted hard-lock interval into the atomic the resume path
+    /// reads. Called after the store opens and after every successful update; a
+    /// stale value would decide the next resume with the old interval.
+    fn sync_hard_lock_ms(&self, settings: &Settings) {
+        self.hard_lock_ms.store(
+            u64::from(settings.auto_lock_minutes) * 60_000,
+            Ordering::SeqCst,
+        );
     }
 
     fn settings_get(&self) -> Result<Settings, CommandError> {
         Ok(self.settings_store()?.settings_get())
     }
 
-    /// `lockTimeoutSecs` is persisted for the next batch; enforcement still
-    /// uses `DEFAULT_HARD_LOCK_MS`, so changing it does not alter behaviour.
+    /// The persisted `autoLockMinutes` drives the hard-lock threshold through
+    /// `sync_hard_lock_ms`; the soft lock stays fixed at two minutes.
     fn settings_update(&self, request: SettingsUpdateRequest) -> Result<Settings, CommandError> {
         let interval_changed = request.patch.cache_cleanup_interval.is_some();
-        let store = self.settings_store()?;
+        // One slot guard covers the persisted update and the atomic sync, so
+        // no other settings writer can publish a threshold in between.
+        let mut guard = lock(&self.settings_store);
+        let store = self.settings_store_locked(&mut guard)?;
         let settings = store.settings_update(request)?;
+        self.sync_hard_lock_ms(&settings);
+        drop(guard);
         crate::storage::set_file_protection_complete(store.path())
             .map_err(|_| error::internal())?;
         if interval_changed {
@@ -2735,7 +2792,22 @@ impl CoreInner {
             log_warn("account erase: keystore wipe failed; unlock stays closed");
         }
         *lock(&self.messaging) = None;
-        *lock(&self.settings_store) = None;
+        let mut settings_slot = lock(&self.settings_store);
+        // Reset the threshold before dropping the settings cache. A resume
+        // decision landing between the two statements judges against the new
+        // default while the cache still reads the old tier — a brief "locks
+        // more than configured" state. That direction is the only allowed
+        // one: a window that keeps the stale-high tier and therefore locks
+        // less would violate the hard-lock guarantee, so the atomic value is
+        // reset first and the cache second, and this order must not be
+        // flipped back. The guard does not close that window by itself:
+        // `apply_resume` reads the bare atomic without taking it, so only the
+        // order keeps a resume from judging with the stale-low tier. (The
+        // vault is already erased here, so any such decision is a no-op
+        // either way.)
+        self.hard_lock_ms.store(DEFAULT_HARD_LOCK_SETTING_MS, Ordering::SeqCst);
+        *settings_slot = None;
+        drop(settings_slot);
         *lock(&self.startup_orphans) = DraftOrphans::default();
         *lock(&self.background_at_ms) = None;
         self.cleanup_attempts.store(0, Ordering::SeqCst);
@@ -3105,16 +3177,20 @@ impl CoreInner {
 }
 
 /// Thin adapter over the shared lock policy. This is the only place the shell
-/// holds the elapsed/gate/unlocked inputs; thresholds live in `keel-platform`.
+/// holds the elapsed/gate/unlocked inputs; the policy itself lives in
+/// `keel-platform`. `hard_lock_ms` comes from the persisted `autoLockMinutes`
+/// (mirrored by `CoreInner::sync_hard_lock_ms`); the soft threshold stays
+/// fixed.
 pub fn resume_action(
     elapsed_ms: u64,
+    hard_lock_ms: u64,
     soft_enabled: bool,
     unlocked: bool,
     already_soft: bool,
 ) -> LockAction {
     evaluate_lock(
         elapsed_ms,
-        DEFAULT_HARD_LOCK_MS,
+        hard_lock_ms,
         soft_enabled,
         unlocked,
         already_soft,
@@ -3164,19 +3240,26 @@ impl LifecycleSink for LifecycleBridge {
                 // Claim the timestamp on the event thread so the next
                 // background event cannot overwrite it before it is measured.
                 let action = foreground_action(inner.on_foregrounded(monotonic_ms));
+                // One threshold snapshot serves both the cover decision and the
+                // deferred `apply_resume`: a settings update landing in between
+                // must not make the cover and the applied action disagree.
+                let resume = action
+                    .lock_elapsed
+                    .map(|elapsed| (elapsed, inner.hard_lock_ms.load(Ordering::SeqCst)));
                 // Arm the cover hold before the WebView paints: only a due
                 // lock needs it. The hold shows the cover itself, so the
                 // relative order of the two foreground observers does not
                 // matter. The timestamp-less event (the second source) arms
                 // nothing and cannot cut a pending hold short.
-                let hold_id = action
-                    .lock_elapsed
-                    .filter(|elapsed| inner.pending_lock_action(*elapsed) != LockAction::None)
+                let hold_id = resume
+                    .filter(|(elapsed, hard_lock_ms)| {
+                        inner.pending_lock_action(*elapsed, *hard_lock_ms) != LockAction::None
+                    })
                     .map(|_| crate::screen_guard::hold());
                 let inner = inner.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    if let Some(elapsed) = action.lock_elapsed {
-                        inner.apply_resume(elapsed);
+                    if let Some((elapsed, hard_lock_ms)) = resume {
+                        inner.apply_resume_with_interval(elapsed, hard_lock_ms);
                     }
                     if let Some(hold_id) = hold_id {
                         // Keep the cover until the WebView has painted the
@@ -3208,7 +3291,8 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use keel_contracts::error::ErrorCode;
-    use keel_contracts::settings::{CacheCleanupInterval, SettingsPatch};
+    use keel_contracts::settings::{AUTO_LOCK_MINUTES_OPTIONS, CacheCleanupInterval, SettingsPatch};
+    use keel_platform::DEFAULT_HARD_LOCK_MS;
     use keel_platform::PlatformErrorCode;
     use keel_session::messaging::clock::SystemClock;
     use keel_session::messaging::error::TransportError;
@@ -3254,7 +3338,7 @@ mod tests {
     fn settings_patch(interval: Option<&str>) -> SettingsPatch {
         SettingsPatch {
             auto_decrypt: None,
-            lock_timeout_secs: None,
+            auto_lock_minutes: None,
             message_expiry_secs: None,
             cache_cleanup_interval: interval.map(str::to_owned),
         }
@@ -3274,7 +3358,7 @@ mod tests {
         let inner = test_core(dir.clone());
         let settings = inner.settings_get().expect("settings");
         assert!(!settings.auto_decrypt);
-        assert_eq!(settings.lock_timeout_secs, MOBILE_LOCK_TIMEOUT_SECS);
+        assert_eq!(settings.auto_lock_minutes, DEFAULT_AUTO_LOCK_MINUTES);
         assert_eq!(settings.message_expiry_secs, None);
         assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
 
@@ -3287,7 +3371,7 @@ mod tests {
                 patch: settings_patch(Some("weekly")),
             })
             .expect("update");
-        let reloaded = SettingsStore::open(&path, MOBILE_LOCK_TIMEOUT_SECS).expect("reload");
+        let reloaded = SettingsStore::open(&path, DEFAULT_AUTO_LOCK_MINUTES).expect("reload");
         assert_eq!(
             reloaded.settings_get().cache_cleanup_interval,
             CacheCleanupInterval::Weekly
@@ -3620,6 +3704,7 @@ mod tests {
             }),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
+            hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
             preview_reasons: AtomicU8::new(0),
             lock_ops: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
@@ -3924,11 +4009,141 @@ mod tests {
         ];
         for (elapsed, gate, unlocked, already_soft, expected) in cases {
             assert_eq!(
-                resume_action(elapsed, gate, unlocked, already_soft),
+                resume_action(elapsed, DEFAULT_HARD_LOCK_MS, gate, unlocked, already_soft),
                 expected,
                 "elapsed={elapsed} gate={gate} unlocked={unlocked} already_soft={already_soft}"
             );
         }
+    }
+
+    #[test]
+    fn hard_lock_boundaries_follow_the_persisted_interval() {
+        // The soft threshold (2 minutes) sits before every offered interval, so
+        // with the gate open the step before the hard boundary is a soft lock,
+        // never "nothing"; the boundary itself hard-locks either way.
+        for minutes in AUTO_LOCK_MINUTES_OPTIONS {
+            let threshold = u64::from(minutes) * 60_000;
+            let before = threshold - 1;
+            assert_eq!(
+                resume_action(before, threshold, false, true, false),
+                LockAction::None,
+                "{minutes}m: just before the boundary must not lock"
+            );
+            assert_eq!(
+                resume_action(threshold, threshold, false, true, false),
+                LockAction::HardLock,
+                "{minutes}m: the boundary itself hard-locks"
+            );
+            assert_eq!(
+                resume_action(before, threshold, true, true, false),
+                LockAction::SoftLock,
+                "{minutes}m: the open gate only reaches the earlier soft lock"
+            );
+            assert_eq!(
+                resume_action(threshold, threshold, true, true, false),
+                LockAction::HardLock,
+                "{minutes}m: hard wins over the open gate"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_update_applies_a_new_hard_lock_interval_immediately() {
+        let (dir, inner, _clock, events) = imported_core("hard-lock-update");
+        inner
+            .settings_update(SettingsUpdateRequest {
+                patch: SettingsPatch {
+                    auto_lock_minutes: Some(15),
+                    ..settings_patch(None)
+                },
+            })
+            .expect("update");
+        assert_eq!(inner.hard_lock_ms.load(Ordering::SeqCst), 900_000);
+
+        inner.apply_resume(900_000 - 1);
+        assert_eq!(events.app_locked().len(), 0, "just before 15m stays open");
+        inner.apply_resume(900_000);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restarted_shell_reads_the_persisted_hard_lock_interval() {
+        let dir = temp_dir("hard-lock-restart");
+        let inner = test_core(dir.clone());
+        inner
+            .settings_update(SettingsUpdateRequest {
+                patch: SettingsPatch {
+                    auto_lock_minutes: Some(240),
+                    ..settings_patch(None)
+                },
+            })
+            .expect("update");
+        drop(inner);
+
+        // New process: only `init` may wire the threshold. The atomic check
+        // comes first so the test's own `settings_get` cannot mask a missing
+        // cold-start sync.
+        let restarted = test_core(dir.clone());
+        restarted.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            restarted.hard_lock_ms.load(Ordering::SeqCst),
+            14_400_000,
+            "init must publish the persisted interval"
+        );
+        assert_eq!(restarted.settings_get().expect("settings").auto_lock_minutes, 240);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_erase_resets_the_hard_lock_interval_for_the_next_vault() {
+        let (dir, inner, _clock, events) = imported_core("hard-lock-after-erase");
+        inner
+            .settings_update(SettingsUpdateRequest {
+                patch: SettingsPatch {
+                    auto_lock_minutes: Some(240),
+                    ..settings_patch(None)
+                },
+            })
+            .expect("update");
+        assert_eq!(inner.hard_lock_ms.load(Ordering::SeqCst), 14_400_000);
+
+        inner.erase_local_data().expect("erase");
+        assert_eq!(
+            inner.hard_lock_ms.load(Ordering::SeqCst),
+            DEFAULT_HARD_LOCK_SETTING_MS,
+            "an erase must not leave the previous account's interval behind"
+        );
+
+        // The next vault's first resume must use its own 60-minute default,
+        // without any settings command having run in between.
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("re-import");
+        inner.apply_resume(3_600_000 - 1);
+        assert_eq!(events.app_locked().len(), 0, "59:59.999 must not lock");
+        inner.apply_resume(3_600_000);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unopenable_settings_store_keeps_the_default_hard_lock() {
+        let inner = test_core_without_storage();
+        assert_eq!(inner.settings_get().unwrap_err().code, ErrorCode::Internal);
+        // The shell's default is derived from the contract tier; it must stay
+        // equal to the platform default or the two policies drift apart, and
+        // it must stay 60 minutes for the unopenable-store fallback below.
+        assert_eq!(DEFAULT_HARD_LOCK_SETTING_MS, DEFAULT_HARD_LOCK_MS);
+        assert_eq!(DEFAULT_HARD_LOCK_SETTING_MS, 3_600_000);
+        assert_eq!(
+            inner.hard_lock_ms.load(Ordering::SeqCst),
+            DEFAULT_HARD_LOCK_SETTING_MS,
+            "a failed open must not release the lock policy"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ fn main() {
         "contractVersion": CONTRACT_VERSION,
         "commands": commands::COMMANDS.as_slice(),
         "events": events::UI_EVENTS,
-        "lockTimeouts": settings::LOCK_TIMEOUT_OPTIONS,
+        "autoLockMinutes": settings::AUTO_LOCK_MINUTES_OPTIONS,
         "termsVersion": terms::TERMS_VERSION,
         "cacheCategories": cache::CACHE_CATEGORIES,
         "cacheCleanupIntervals": settings::CACHE_CLEANUP_INTERVALS,

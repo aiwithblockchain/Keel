@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -188,8 +188,6 @@ fn remove_temp_files(dir: &std::path::Path, prefix: &str) -> (u32, bool) {
     }
     (removed, ok)
 }
-/// First-run mobile default; an existing settings file always wins.
-const MOBILE_LOCK_TIMEOUT_SECS: u32 = 3600;
 /// Failed periodic cleanups stay due; retry at most this many times per
 /// process so a broken directory cannot spin on every foreground event.
 const MAX_CLEANUP_RETRIES: u32 = 3;
@@ -680,6 +678,10 @@ struct CoreInner {
     onboarding_secure: AtomicBool,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
+    /// Hard-lock threshold mirrored from the persisted settings (minutes →
+    /// ms). Read once per resume decision so a settings change cannot split
+    /// one evaluation between two thresholds.
+    hard_lock_ms: AtomicU64,
     /// An account erase that left residue behind must not be followed by a new
     /// vault or any messaging work in the same process; only a complete erase
     /// (or an accepted-marker startup pass) lifts it.
@@ -1828,6 +1830,7 @@ impl CoreInner {
             onboarding_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
+            hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_MS),
             erase_failed: AtomicBool::new(false),
             erase_ops: Mutex::new(()),
             record_epoch: Mutex::new(None),
@@ -1903,6 +1906,10 @@ impl CoreInner {
         // Argument errors must win over a missing data directory: callers
         // relied on INVALID_INPUT before the session owned init.
         validate_init(locale, app_version)?;
+        // Arms the hard-lock threshold from the persisted settings. A missing
+        // or unreadable settings file falls back to the 60-minute default and
+        // must not fail init: the contract still locks, just at the default.
+        let _ = self.settings_store();
         // A https build whose platform TLS verifier failed to initialize must
         // not reach any request path; the debug loopback (http) stays usable.
         #[cfg(target_os = "android")]
@@ -1957,7 +1964,8 @@ impl CoreInner {
 
     /// Opens the settings file on first use. Missing, unreadable or corrupt
     /// files fall back to the mobile defaults inside `SettingsStore::open`;
-    /// this never touches the vault or the database.
+    /// this never touches the vault or the database. Any open — including a
+    /// lazy one before `init` — re-arms the hard-lock threshold.
     fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
         self.ensure_erase_settled()?;
         let mut guard = lock(&self.settings);
@@ -1965,11 +1973,28 @@ impl CoreInner {
             return Ok(Arc::clone(store));
         }
         let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
-        let store = SettingsStore::open(dir.join(SETTINGS_FILE), MOBILE_LOCK_TIMEOUT_SECS)
-            .map_err(|_| error::internal())?;
+        let store = SettingsStore::open(
+            dir.join(SETTINGS_FILE),
+            keel_contracts::settings::DEFAULT_AUTO_LOCK_MINUTES,
+        )
+        .map_err(|_| error::internal())?;
+        self.sync_hard_lock_ms(store.settings_get().auto_lock_minutes);
         let store = Arc::new(store);
         *guard = Some(Arc::clone(&store));
         Ok(store)
+    }
+
+    /// The shell's hard-lock threshold as the resume path reads it, from the
+    /// persisted minutes. A tier outside the contract whitelist (the store
+    /// normalizes on open and validates on update, so this is defensive)
+    /// falls back to the 60-minute default.
+    fn sync_hard_lock_ms(&self, minutes: u32) {
+        let ms = if keel_contracts::settings::is_valid_auto_lock_minutes(minutes) {
+            u64::from(minutes) * 60_000
+        } else {
+            DEFAULT_HARD_LOCK_MS
+        };
+        self.hard_lock_ms.store(ms, Ordering::SeqCst);
     }
 
     /// Opens `terms.json` on first use. A missing or corrupt file is the
@@ -2024,6 +2049,8 @@ impl CoreInner {
         let interval_changed = request.patch.cache_cleanup_interval.is_some();
         let store = self.settings_store()?;
         let settings = store.settings_update(request)?;
+        // A new tier applies to the very next resume decision.
+        self.sync_hard_lock_ms(settings.auto_lock_minutes);
         if interval_changed {
             self.schedule_periodic_cleanup();
             self.cleanup_if_due();
@@ -2648,6 +2675,16 @@ impl CoreInner {
             log_warn("account erase: keystore wipe failed; unlock stays closed");
         }
         *lock(&self.messaging) = None;
+        // Reset the threshold before dropping the settings cache. A resume
+        // decision landing between the two statements judges against the new
+        // default while the cache still reads the old tier — a brief "locks
+        // more than configured" state. That direction is the only allowed
+        // one: a window that keeps the stale-high tier and therefore locks
+        // less would violate the hard-lock guarantee, so the atomic value is
+        // reset first and the cache second, and this order must not be
+        // flipped back. (The vault is already erased here, so any such
+        // decision is a no-op either way.)
+        self.sync_hard_lock_ms(keel_contracts::settings::DEFAULT_AUTO_LOCK_MINUTES);
         *lock(&self.settings) = None;
         self.cleanup_failures.store(0, Ordering::SeqCst);
         self.soft_locked.store(false, Ordering::SeqCst);
@@ -3282,14 +3319,18 @@ impl CoreInner {
     }
 
     fn apply_resume(&self, elapsed_ms: u64) {
+        // One load per decision: the threshold cannot change between the
+        // unlocked probe and the policy call.
+        let hard_lock_ms = self.hard_lock_ms.load(Ordering::SeqCst);
         // Only read the vault when the decision could need it: hard lock
         // always does, soft lock only with the gate on. A locked vault yields
         // no action, so the hard branch must still see the real state.
-        let needs_unlocked = elapsed_ms >= DEFAULT_HARD_LOCK_MS
+        let needs_unlocked = elapsed_ms >= hard_lock_ms
             || (elapsed_ms >= SOFT_LOCK_AFTER_MS && self.soft_lock_gate());
         let unlocked = needs_unlocked && self.is_unlocked();
         match resume_action(
             elapsed_ms,
+            hard_lock_ms,
             self.soft_lock_gate(),
             unlocked,
             self.soft_locked.load(Ordering::SeqCst),
@@ -3506,13 +3547,14 @@ impl CoreInner {
 /// `keel-platform`.
 pub fn resume_action(
     elapsed_ms: u64,
+    hard_lock_ms: u64,
     soft_enabled: bool,
     unlocked: bool,
     already_soft: bool,
 ) -> LockAction {
     evaluate_lock(
         elapsed_ms,
-        DEFAULT_HARD_LOCK_MS,
+        hard_lock_ms,
         soft_enabled,
         unlocked,
         already_soft,
@@ -4438,11 +4480,152 @@ mod tests {
         ];
         for (elapsed, gate, unlocked, already_soft, expected) in cases {
             assert_eq!(
-                resume_action(elapsed, gate, unlocked, already_soft),
+                resume_action(elapsed, DEFAULT_HARD_LOCK_MS, gate, unlocked, already_soft),
                 expected,
                 "elapsed={elapsed} gate={gate} unlocked={unlocked} already_soft={already_soft}"
             );
         }
+    }
+
+    #[test]
+    fn resume_action_uses_each_configured_tier() {
+        for minutes in [15u64, 60, 240] {
+            let hard = minutes * 60_000;
+            assert_eq!(
+                resume_action(hard - 1, hard, false, true, false),
+                LockAction::None,
+                "{minutes}-minute tier just below its boundary"
+            );
+            assert_eq!(
+                resume_action(hard, hard, false, true, false),
+                LockAction::HardLock,
+                "{minutes}-minute tier at its boundary"
+            );
+            // The soft boundary is fixed and does not move with the tier.
+            assert_eq!(
+                resume_action(SOFT_LOCK_AFTER_MS, hard, true, true, false),
+                LockAction::SoftLock
+            );
+            assert_eq!(
+                resume_action(SOFT_LOCK_AFTER_MS - 1, hard, true, true, false),
+                LockAction::None
+            );
+        }
+    }
+
+    fn lock_settings(minutes: u32) -> SettingsUpdateRequest {
+        SettingsUpdateRequest {
+            patch: keel_contracts::settings::SettingsPatch {
+                auto_decrypt: None,
+                auto_lock_minutes: Some(minutes),
+                message_expiry_secs: None,
+                cache_cleanup_interval: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_new_lock_tier_applies_to_the_next_resume() {
+        let (dir, inner, _clock, events) = imported_core("lock-tier-live");
+
+        // 240 minutes: a one-hour absence is below the boundary.
+        inner.settings_update(lock_settings(240)).expect("update");
+        inner.apply_resume(60 * 60_000);
+        assert!(lock(&events.app_locked).is_empty());
+
+        // 15 minutes takes effect immediately, same core, same vault.
+        inner.settings_update(lock_settings(15)).expect("update");
+        inner.apply_resume(15 * 60_000);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restart_reads_the_persisted_tier() {
+        let (dir, first, _clock, _events) = imported_core("lock-tier-restart");
+        first.settings_update(lock_settings(240)).expect("persist tier");
+        drop(first);
+
+        let (second, _clock, events) = test_core_ports(dir.clone());
+        // Only init arms the persisted tier here: the test must stay red if
+        // init stops opening the settings store.
+        second.init("en-US", "0.2.0").expect("init arms the tier");
+        second.unlock(PASSWORD).expect("unlock");
+        second.apply_resume(60 * 60_000);
+        assert!(
+            lock(&events.app_locked).is_empty(),
+            "one hour is below the persisted 240-minute tier"
+        );
+        second.apply_resume(240 * 60_000);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_keeps_the_default_tier() {
+        let (dir, inner, _clock, events) = imported_core("lock-tier-broken-settings");
+        // A directory at the settings path makes the read fail. The store is
+        // fail-open by design: an unreadable file falls back to the defaults
+        // and `SettingsStore::open` still answers Ok, so the shell must open
+        // it normally, see 60 minutes and keep locking. A real open error
+        // only comes from an unusable data directory — and init itself fails
+        // at `self.session()` before a settings open would ever be reached.
+        let settings_path = dir.join(SETTINGS_FILE);
+        let _ = std::fs::remove_file(&settings_path);
+        std::fs::create_dir(&settings_path).unwrap();
+
+        inner.init("en-US", "0.2.0").expect("init must not fail");
+        let store = inner.settings_store().expect("fail-open defaults");
+        assert_eq!(
+            store.settings_get().auto_lock_minutes,
+            keel_contracts::settings::DEFAULT_AUTO_LOCK_MINUTES
+        );
+        inner.apply_resume(60 * 60_000);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_hard_lock_ms_falls_back_for_an_unknown_tier() {
+        let inner = test_core(temp_dir("lock-tier-defensive"));
+        inner.sync_hard_lock_ms(99);
+        assert_eq!(
+            inner.hard_lock_ms.load(Ordering::SeqCst),
+            DEFAULT_HARD_LOCK_MS
+        );
+        inner.sync_hard_lock_ms(240);
+        assert_eq!(inner.hard_lock_ms.load(Ordering::SeqCst), 14_400_000);
+    }
+
+    #[test]
+    fn an_erase_resets_the_lock_tier_to_the_default() {
+        let (dir, inner, _clock, events) = imported_core("lock-tier-erase");
+        inner.settings_update(lock_settings(240)).expect("tier");
+        inner.erase_local_data().expect("erase");
+
+        // The next vault is imported in the same process without reopening
+        // settings; the erased account's 240-minute tier must not survive.
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        inner.apply_resume(60 * 60_000);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5455,7 +5638,7 @@ mod tests {
         SettingsUpdateRequest {
             patch: keel_contracts::settings::SettingsPatch {
                 auto_decrypt: None,
-                lock_timeout_secs: None,
+                auto_lock_minutes: None,
                 message_expiry_secs: None,
                 cache_cleanup_interval: interval.map(str::to_owned),
             },

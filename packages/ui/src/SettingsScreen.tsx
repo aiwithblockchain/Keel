@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import type {
-  AppSettingsTarget,
-  CommandError,
-  PermissionState,
-  ProfileGetResponse,
-  VaultStatus,
+import {
+  AUTO_LOCK_MINUTES_OPTIONS,
+  type AppSettingsTarget,
+  type AutoLockMinutes,
+  type CommandError,
+  type PermissionState,
+  type ProfileGetResponse,
+  type VaultStatus,
 } from "@keel/contracts";
 
 import type { DocContent, Strings } from "./i18n.ts";
@@ -64,7 +66,7 @@ declare const __KEEL_DEMO__: boolean;
  * Minimal Settings surface for B1. The full account/notification/membership
  * information architecture is a later work item; this file only adds the
  * Settings root and the Lock & password page that hosts biometrics,
- * password change and the duress password.
+ * auto-lock, password change and the duress password.
  */
 export function SettingsScreen({
   core,
@@ -125,6 +127,21 @@ export function SettingsScreen({
     askingDuressRef.current = askingDuress;
   }, [askingDuress]);
   useDialogFocus(askingDuress, duressDialogRef, () => closeDuressDialog());
+  // Auto-lock is read from settings and written on choice; `null` until the
+  // first read lands, so the row never shows a value we did not get back.
+  const [autoLock, setAutoLock] = useState<AutoLockMinutes | null>(null);
+  const [autoLockError, setAutoLockError] = useState("");
+  const [autoLockBusy, setAutoLockBusy] = useState(false);
+  const [askingAutoLock, setAskingAutoLock] = useState(false);
+  const autoLockRowRef = useRef<HTMLButtonElement | null>(null);
+  const autoLockDialogRef = useRef<HTMLDivElement | null>(null);
+  const askingAutoLockRef = useRef(false);
+  useEffect(() => {
+    askingAutoLockRef.current = askingAutoLock;
+  }, [askingAutoLock]);
+  useDialogFocus(askingAutoLock, autoLockDialogRef, () =>
+    closeAutoLockDialog(),
+  );
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -392,6 +409,10 @@ export function SettingsScreen({
             closeDuressDialog();
             return true;
           }
+          if (askingAutoLockRef.current) {
+            closeAutoLockDialog();
+            return true;
+          }
           if (docRef.current) {
             closeDoc();
             return true;
@@ -429,6 +450,24 @@ export function SettingsScreen({
   useEffect(() => {
     setCurrent(status);
   }, [status]);
+
+  useEffect(() => {
+    if (page !== "security") {
+      return;
+    }
+    let active = true;
+    core
+      .settingsGet()
+      .then((settings) => {
+        if (active) {
+          setAutoLock(settings.autoLockMinutes);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [core, page]);
 
   useEffect(() => {
     let active = true;
@@ -516,6 +555,41 @@ export function SettingsScreen({
     setAskingDuress(false);
     resetForm();
     requestAnimationFrame(() => duressRowRef.current?.focus());
+  }
+
+  function openAutoLock() {
+    setAutoLockError("");
+    setAskingAutoLock(true);
+  }
+
+  function closeAutoLockDialog() {
+    setAskingAutoLock(false);
+    setAutoLockError("");
+    requestAnimationFrame(() => autoLockRowRef.current?.focus());
+  }
+
+  async function selectAutoLock(minutes: AutoLockMinutes) {
+    if (autoLockBusy) {
+      return;
+    }
+    if (autoLock === minutes) {
+      closeAutoLockDialog();
+      return;
+    }
+    setAutoLockBusy(true);
+    setAutoLockError("");
+    try {
+      const updated = await core.settingsUpdate({
+        patch: { autoLockMinutes: minutes },
+      });
+      setAutoLock(updated.autoLockMinutes);
+      closeAutoLockDialog();
+      setNotice(t.settings.autoLock.changed);
+    } catch {
+      setAutoLockError(t.settings.actionFailed);
+    } finally {
+      setAutoLockBusy(false);
+    }
   }
 
   function backToSecurity() {
@@ -1200,6 +1274,18 @@ export function SettingsScreen({
                   <span className="settings-value">{bioState}</span>
                 </div>
               )}
+              <button
+                ref={autoLockRowRef}
+                className="settings-row"
+                type="button"
+                onClick={openAutoLock}
+              >
+                <span>{t.settings.autoLock.title}</span>
+                <span className="settings-value">
+                  {autoLock === null ? "—" : t.settings.autoLockValue(autoLock)}
+                </span>
+                <span className="settings-chevron">›</span>
+              </button>
               {changeAvailable ? (
                 <button
                   className="settings-row"
@@ -1658,6 +1744,57 @@ export function SettingsScreen({
                 type="button"
                 disabled={busy}
                 onClick={closeDuressDialog}
+              >
+                {t.settings.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {askingAutoLock ? (
+        <div
+          ref={autoLockDialogRef}
+          className="dialog-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.settings.autoLock.title}
+        >
+          <div className="dialog">
+            <h2>{t.settings.autoLock.title}</h2>
+            <div className="auto-lock-options">
+              {AUTO_LOCK_MINUTES_OPTIONS.map((option) => (
+                <button
+                  key={option}
+                  className={`settings-row auto-lock-option${
+                    autoLock === option ? " selected" : ""
+                  }`}
+                  type="button"
+                  aria-pressed={autoLock === option}
+                  disabled={autoLockBusy}
+                  onClick={() => void selectAutoLock(option)}
+                >
+                  <span>{t.settings.autoLockValue(option)}</span>
+                  {autoLock === option ? (
+                    <span className="auto-lock-check" aria-hidden="true">
+                      ✓
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+            <p>{t.settings.autoLock.hint}</p>
+            {autoLockError ? (
+              <p className="lock-error" role="alert">
+                {autoLockError}
+              </p>
+            ) : null}
+            <div className="dialog-actions">
+              <button
+                className="secondary"
+                type="button"
+                disabled={autoLockBusy}
+                onClick={closeAutoLockDialog}
               >
                 {t.settings.cancel}
               </button>

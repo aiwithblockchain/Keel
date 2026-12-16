@@ -545,6 +545,12 @@ export interface Strings {
       lock: string;
     };
     lockPassword: string;
+    autoLock: {
+      title: string;
+      hint: string;
+      changed: string;
+    };
+    autoLockValue: (minutes: number) => string;
     address: {
       title: string;
       copy: string;
@@ -1220,6 +1226,20 @@ const en: Strings = {
       lock: "Lock",
     },
     lockPassword: "Lock & password",
+    autoLock: {
+      title: "Auto-lock",
+      hint: "After this long in the background, Keel locks and asks for your password. It can’t be turned off.",
+      changed:
+        "Auto-lock updated. It applies the next time the app goes to the background.",
+    },
+    autoLockValue: (minutes) =>
+      minutes === 15
+        ? "15 minutes"
+        : minutes === 60
+          ? "1 hour"
+          : minutes === 240
+            ? "4 hours"
+            : `${minutes} minutes`,
     address: {
       title: "My address",
       copy: "Copy",
@@ -1883,6 +1903,19 @@ const zhHans: Strings = {
       lock: "锁定",
     },
     lockPassword: "锁定与密码",
+    autoLock: {
+      title: "自动锁定",
+      hint: "在后台停留超过该时长后，Keel 会锁定并要求输入密码，不可关闭。",
+      changed: "已更新自动锁定。下次退到后台时生效。",
+    },
+    autoLockValue: (minutes) =>
+      minutes === 15
+        ? "15 分钟"
+        : minutes === 60
+          ? "1 小时"
+          : minutes === 240
+            ? "4 小时"
+            : `${minutes} 分钟`,
     address: {
       title: "我的地址",
       copy: "复制",

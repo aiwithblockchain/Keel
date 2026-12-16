@@ -963,6 +963,33 @@ html.keel-keyboard-open .content.new-chat {
   border-bottom: 0;
 }
 
+/* Auto-lock chooser: each row is an option; the frame groups them. */
+.auto-lock-options {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.auto-lock-option {
+  background: transparent;
+  text-align: left;
+}
+
+.auto-lock-option.selected {
+  color: var(--signal);
+  font-weight: 600;
+}
+
+.auto-lock-option:disabled {
+  opacity: 0.6;
+}
+
+.auto-lock-check {
+  color: var(--signal);
+}
+
 /* The label takes the free width; the value and chevron keep theirs. */
 .settings-row > span:first-child {
   flex: 1 1 auto;

@@ -6,6 +6,7 @@ import {
   UI_EVENTS,
   type AccountDeleteRequest,
   type AccountDeleteResponse,
+  type AutoLockMinutes,
   type BlockedAddress,
   type BlockListResponse,
   type BlockRemoveResponse,
@@ -268,6 +269,7 @@ export function createDevCoreClient(): DevCoreClient {
   let duressPassword: string | null = null;
   let signedIn = false;
   let cacheCleanupInterval: CacheCleanupInterval = "daily";
+  let autoLockMinutes: AutoLockMinutes = 60;
   let cacheCleared = false;
   // Installation-level acceptance; survives lock/logout like the real record.
   let termsAcceptedAt: number | undefined;
@@ -727,7 +729,7 @@ export function createDevCoreClient(): DevCoreClient {
     async settingsGet(): Promise<Settings> {
       return {
         autoDecrypt: false,
-        lockTimeoutSecs: 3600,
+        autoLockMinutes,
         messageExpirySecs: null,
         cacheCleanupInterval,
       };
@@ -737,9 +739,12 @@ export function createDevCoreClient(): DevCoreClient {
       if (request.patch.cacheCleanupInterval) {
         cacheCleanupInterval = request.patch.cacheCleanupInterval;
       }
+      if (request.patch.autoLockMinutes) {
+        autoLockMinutes = request.patch.autoLockMinutes;
+      }
       return {
         autoDecrypt: false,
-        lockTimeoutSecs: 3600,
+        autoLockMinutes,
         messageExpirySecs: null,
         cacheCleanupInterval,
       };

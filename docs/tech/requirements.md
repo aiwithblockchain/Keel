@@ -635,8 +635,8 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.6.3 锁定与内存清理
 
-- 本地“登录过期”按应用锁实现；档位 5 分钟 / 1 小时 / 1 天 / 7 天，不可关闭；默认移动端 1 小时、桌面 1 天，用户可改。（2026-12-07 已确认）
-- **软锁（移动端生物识别，首期固定 2 分钟、不提供用户修改）**：应用进入后台满 2 分钟后，返回时若已启用生物识别则要求生物识别；未启用或设备不支持时直接进入。进程仍存活、密钥仍在内存，只清 UI 明文、显示遮罩，不 zeroize 密钥、不重载 Rust 状态；WebView 重载可选。设计为：核心在 `Foregrounded` 时按 `monotonic_ms` 差值判定，unlocked 且后台 ≥ 120000ms 时发出空 payload 的 `soft-locked` 事件（待实现）。（2026-12-07 已确认）
+- 本地“登录过期”按应用锁实现；档位 15 分钟 / 1 小时 / 4 小时（`autoLockMinutes`），不可关闭；默认 1 小时，用户可改。（2026-12-07 已确认；2026-12-16 调整档位）
+- **软锁（移动端生物识别，首期固定 2 分钟、不提供用户修改）**：应用进入后台满 2 分钟后，返回时若已启用生物识别则要求生物识别；未启用或设备不支持时直接进入。进程仍存活、密钥仍在内存，只清 UI 明文、显示遮罩，不 zeroize 密钥、不重载 Rust 状态；WebView 重载可选。设计为：核心在 `Foregrounded` 时按 `monotonic_ms` 差值判定，unlocked 且后台 ≥ 120000ms 时发出空 payload 的 `soft-locked` 事件（已实现）。（2026-12-07 已确认）
 - **硬锁（密码/生物识别）**：到达登录过期档位、设备锁屏、桌面会话锁定、手动锁定、进程死亡或重启；执行下面的完整清理。
 - 硬锁动作（Rust）：`zeroize` 通信私钥、MWK、LSK、KEK、明文缓冲；关闭 SQLite；删除临时解密文件与缩略图；前端切锁屏；**重载 WebView** 丢弃 JS 堆明文；清空应用自己写入的剪贴板（尽力）。
 - 计时口径：软/硬锁判定以单调时钟差值（Android `elapsedRealtime`、iOS 等价 API）为准；后台定时器可能被 Doze/系统策略延迟，后台计时只作尽力提前触发，最迟在下次前台、锁屏或冷启动时判定并执行硬锁。
@@ -773,7 +773,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D9 | 举报/审核 SLA 与联系方式 | 首期建立运营流程 | 待运营 |
 | D10 | 通信私钥泄露后的身份策略 | 新建身份；v1 不支持轮换 | 建议，待确认 |
 | D11 | Android 推送支持范围 | 仅 GMS 设备，仅 FCM | 已确认 |
-| D12 | 软锁 / 硬锁阈值 | 软锁 2 分钟（固定）；硬锁默认移动 1 小时、桌面 1 天 | 已确认 |
+| D12 | 软锁 / 硬锁阈值 | 软锁 2 分钟（固定）；硬锁 15 分钟 / 1 小时 / 4 小时，默认 1 小时（2026-12-16 调整） | 已确认 |
 | D13 | 产品边界 | 身份钱包；不做支付、托管、转账、代付 gas、发币、链上交易 | 已确认（文案与入口未开始） |
 | D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤、24h 冷却 | 待实现；运营后台待运营 |
 | D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述 | 待实现；年龄已确认 |
@@ -790,9 +790,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 5`（S0a + S0b 消息契约冻结）；59 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条）、13 个 UI 事件、23 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 6`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6）；59 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条）、13 个 UI 事件、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 5），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 6），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 13 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
@@ -862,6 +862,6 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - Android 构建守卫（`client/android/scripts/check-android.sh`，当前手动执行，CI 与构建流程尚未接入）：校验 targetSdk 必须为 36、`allowBackup=false` 与 backup 规则声明、roundIcon 声明、FileProvider `<paths>` 条目的标签与 path 必须严格匹配白名单（不校验 `name` 属性；当前仅允许 `<external-files-path path="Pictures/">`，用于相机临时文件；禁止 `.`、绝对路径与 `..`），以及 native 库（含 Rust `.so`）的 ELF PT_LOAD `p_align` ≥ 0x4000 与 `zipalign -P 16`；未通过不得出包。（2026-12-07 已确认）
 - iOS：bundle identifier 与 Android 统一为 `com.huaxia.keel`（2026-12-08 已确认）。
 - 图案解锁：已移除（2026-12-07）；冷启动用密码或系统生物识别；软锁仅在启用生物识别时触发，后台满 2 分钟后要求生物识别（首期固定）。
-- 登录过期（硬锁）：档位 5 分钟 / 1 小时 / 1 天 / 7 天，不可关闭；默认移动端 1 小时、桌面 1 天，用户可改。（2026-12-07）
+- 登录过期（硬锁）：档位 15 分钟 / 1 小时 / 4 小时，不可关闭；默认 1 小时，用户可改，设置字段 `autoLockMinutes`（2026-12-07；2026-12-16 调整档位与字段）。
 - Android 密钥边界：首期接受 MWK 短暂经过本地 Kotlin 插件内存（同进程、不经 JS）。（2026-12-07）
 

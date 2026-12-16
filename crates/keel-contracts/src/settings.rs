@@ -1,9 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-pub const LOCK_TIMEOUT_OPTIONS: [u32; 4] = [300, 3600, 86400, 604800];
+/// Hard-lock thresholds offered in Settings, in minutes. Soft lock is fixed and
+/// not configurable.
+pub const AUTO_LOCK_MINUTES_OPTIONS: [u32; 3] = [15, 60, 240];
 
-pub const fn is_valid_lock_timeout(value: u32) -> bool {
-    matches!(value, 300 | 3600 | 86400 | 604800)
+/// One hour, matching the hard-lock default in `keel-platform`.
+pub const DEFAULT_AUTO_LOCK_MINUTES: u32 = 60;
+
+pub const fn is_valid_auto_lock_minutes(value: u32) -> bool {
+    matches!(value, 15 | 60 | 240)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +45,7 @@ impl CacheCleanupInterval {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub auto_decrypt: bool,
-    pub lock_timeout_secs: u32,
+    pub auto_lock_minutes: u32,
     pub message_expiry_secs: Option<u64>,
     #[serde(default)]
     pub cache_cleanup_interval: CacheCleanupInterval,
@@ -52,10 +57,10 @@ pub struct Settings {
 pub struct SettingsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_decrypt: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Accepted as-is by serde; the core must reject values for which
-    /// [`is_valid_lock_timeout`] returns false with `INVALID_INPUT`.
-    pub lock_timeout_secs: Option<u32>,
+    /// [`is_valid_auto_lock_minutes`] returns false with `INVALID_INPUT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_lock_minutes: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121,6 +126,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_lock_minutes_use_camel_case_and_the_default_is_one_hour() {
+        assert_eq!(DEFAULT_AUTO_LOCK_MINUTES, 60);
+        assert_eq!(AUTO_LOCK_MINUTES_OPTIONS, [15, 60, 240]);
+
+        let settings = Settings {
+            auto_decrypt: false,
+            auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
+            message_expiry_secs: None,
+            cache_cleanup_interval: CacheCleanupInterval::Daily,
+        };
+        let value = serde_json::to_value(&settings).expect("serialize");
+        assert_eq!(value["autoLockMinutes"], json!(60));
+        assert!(value.get("lockTimeoutSecs").is_none());
+
+        let patch: SettingsPatch =
+            serde_json::from_value(json!({"autoLockMinutes": 15})).expect("patch");
+        assert_eq!(patch.auto_lock_minutes, Some(15));
+    }
+
+    #[test]
     fn cache_interval_is_lowercase_and_defaults_to_daily() {
         for (interval, wire) in [
             (CacheCleanupInterval::Daily, "daily"),
@@ -132,13 +157,13 @@ mod tests {
                 json!(wire)
             );
         }
-        let legacy: Settings = serde_json::from_value(json!({
+        let parsed: Settings = serde_json::from_value(json!({
             "autoDecrypt": false,
-            "lockTimeoutSecs": 3600,
+            "autoLockMinutes": 60,
             "messageExpirySecs": null
         }))
-        .expect("legacy settings");
-        assert_eq!(legacy.cache_cleanup_interval, CacheCleanupInterval::Daily);
+        .expect("settings without cache interval");
+        assert_eq!(parsed.cache_cleanup_interval, CacheCleanupInterval::Daily);
         let patch: SettingsPatch =
             serde_json::from_value(json!({"cacheCleanupInterval": "yearly"}))
                 .expect("patch accepts any string");

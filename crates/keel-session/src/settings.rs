@@ -14,7 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::settings::{
-    CacheCleanupInterval, Settings, SettingsPatch, SettingsUpdateRequest, is_valid_lock_timeout,
+    CacheCleanupInterval, Settings, SettingsPatch, SettingsUpdateRequest,
+    is_valid_auto_lock_minutes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +83,7 @@ struct FileState {
     #[serde(default)]
     auto_decrypt: bool,
     #[serde(default)]
-    lock_timeout_secs: Option<u32>,
+    auto_lock_minutes: Option<u32>,
     #[serde(default)]
     message_expiry_secs: Option<u64>,
     #[serde(default)]
@@ -111,13 +112,13 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     /// Opens the store at `path`. The file is created with defaults when it is
-    /// missing, unreadable or unparsable; `platform_lock_timeout_secs` is only
-    /// used for those defaults, an existing file always wins.
+    /// missing, unreadable or unparsable; `platform_default_auto_lock_minutes`
+    /// is only used for those defaults, an existing file always wins.
     pub fn open(
         path: impl Into<PathBuf>,
-        platform_lock_timeout_secs: u32,
+        platform_default_auto_lock_minutes: u32,
     ) -> Result<Self, CommandError> {
-        if !is_valid_lock_timeout(platform_lock_timeout_secs) {
+        if !is_valid_auto_lock_minutes(platform_default_auto_lock_minutes) {
             return Err(invalid_input());
         }
         let path = path.into();
@@ -129,7 +130,7 @@ impl SettingsStore {
         }
         let defaults = Settings {
             auto_decrypt: false,
-            lock_timeout_secs: platform_lock_timeout_secs,
+            auto_lock_minutes: platform_default_auto_lock_minutes,
             message_expiry_secs: None,
             cache_cleanup_interval: CacheCleanupInterval::Daily,
         };
@@ -258,13 +259,13 @@ struct Loaded {
 
 fn normalize(file: FileState, defaults: &Settings) -> Loaded {
     let mut rewrite = false;
-    let lock_timeout_secs = match file.lock_timeout_secs {
-        Some(value) if is_valid_lock_timeout(value) => value,
+    let auto_lock_minutes = match file.auto_lock_minutes {
+        Some(value) if is_valid_auto_lock_minutes(value) => value,
         Some(_) => {
             rewrite = true;
-            defaults.lock_timeout_secs
+            defaults.auto_lock_minutes
         }
-        None => defaults.lock_timeout_secs,
+        None => defaults.auto_lock_minutes,
     };
     let cache_cleanup_interval = match file.cache_cleanup_interval.as_deref() {
         None => CacheCleanupInterval::Daily,
@@ -286,7 +287,7 @@ fn normalize(file: FileState, defaults: &Settings) -> Loaded {
     Loaded {
         settings: Settings {
             auto_decrypt: file.auto_decrypt,
-            lock_timeout_secs,
+            auto_lock_minutes,
             message_expiry_secs: file.message_expiry_secs,
             cache_cleanup_interval,
         },
@@ -300,11 +301,11 @@ fn apply_patch(settings: &mut Settings, patch: SettingsPatch) -> Result<(), Comm
     if let Some(auto_decrypt) = patch.auto_decrypt {
         settings.auto_decrypt = auto_decrypt;
     }
-    if let Some(lock_timeout_secs) = patch.lock_timeout_secs {
-        if !is_valid_lock_timeout(lock_timeout_secs) {
+    if let Some(auto_lock_minutes) = patch.auto_lock_minutes {
+        if !is_valid_auto_lock_minutes(auto_lock_minutes) {
             return Err(invalid_input());
         }
-        settings.lock_timeout_secs = lock_timeout_secs;
+        settings.auto_lock_minutes = auto_lock_minutes;
     }
     if let Some(message_expiry_secs) = patch.message_expiry_secs {
         settings.message_expiry_secs = message_expiry_secs;
@@ -319,7 +320,7 @@ fn apply_patch(settings: &mut Settings, patch: SettingsPatch) -> Result<(), Comm
 fn persist_state(path: &Path, state: &StoreState) -> Result<(), CommandError> {
     let file_state = FileState {
         auto_decrypt: state.settings.auto_decrypt,
-        lock_timeout_secs: Some(state.settings.lock_timeout_secs),
+        auto_lock_minutes: Some(state.settings.auto_lock_minutes),
         message_expiry_secs: state.settings.message_expiry_secs,
         cache_cleanup_interval: Some(
             interval_wire(state.settings.cache_cleanup_interval).to_owned(),
@@ -415,7 +416,7 @@ mod tests {
     fn patch() -> SettingsPatch {
         SettingsPatch {
             auto_decrypt: None,
-            lock_timeout_secs: None,
+            auto_lock_minutes: None,
             message_expiry_secs: None,
             cache_cleanup_interval: None,
         }
@@ -428,25 +429,25 @@ mod tests {
     #[test]
     fn missing_file_is_created_with_defaults_and_reopens() {
         let dir = TestDir::new("defaults");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let settings = store.settings_get();
         assert!(!settings.auto_decrypt);
-        assert_eq!(settings.lock_timeout_secs, 3600);
+        assert_eq!(settings.auto_lock_minutes, 60);
         assert_eq!(settings.message_expiry_secs, None);
         assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
 
         let raw = fs::read_to_string(dir.file()).expect("settings file");
-        assert!(raw.contains("\"lockTimeoutSecs\": 3600"));
+        assert!(raw.contains("\"autoLockMinutes\": 60"));
         assert!(raw.contains("\"cacheCleanupInterval\": \"daily\""));
 
-        let reopened = SettingsStore::open(dir.file(), 86400).expect("reopen");
+        let reopened = SettingsStore::open(dir.file(), 240).expect("reopen");
         assert_eq!(reopened.settings_get(), settings, "file wins over defaults");
     }
 
     #[test]
     fn update_persists_and_patch_semantics_hold() {
         let dir = TestDir::new("update");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
 
         let mut set = patch();
         set.auto_decrypt = Some(true);
@@ -464,14 +465,14 @@ mod tests {
         assert_eq!(cleared.message_expiry_secs, None);
         assert!(cleared.auto_decrypt);
 
-        let reopened = SettingsStore::open(dir.file(), 3600).expect("reopen");
+        let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
         assert_eq!(reopened.settings_get(), cleared);
     }
 
     #[test]
     fn invalid_values_are_rejected_without_touching_state_or_file() {
         let dir = TestDir::new("invalid");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let before = fs::read(dir.file()).expect("file");
 
         let mut interval = patch();
@@ -479,9 +480,9 @@ mod tests {
         let error = update(&store, interval).expect_err("reject interval");
         assert_eq!(error.code, ErrorCode::InvalidInput);
 
-        let mut lock = patch();
-        lock.lock_timeout_secs = Some(42);
-        let error = update(&store, lock).expect_err("reject lock timeout");
+        let mut auto = patch();
+        auto.auto_lock_minutes = Some(42);
+        let error = update(&store, auto).expect_err("reject auto-lock minutes");
         assert_eq!(error.code, ErrorCode::InvalidInput);
 
         assert_eq!(fs::read(dir.file()).expect("file"), before);
@@ -495,9 +496,9 @@ mod tests {
     fn corrupt_file_falls_back_to_defaults_and_is_rewritten() {
         let dir = TestDir::new("corrupt");
         fs::write(dir.file(), b"not json").expect("corrupt file");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let settings = store.settings_get();
-        assert_eq!(settings.lock_timeout_secs, 3600);
+        assert_eq!(settings.auto_lock_minutes, 60);
         assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
         let raw = fs::read_to_string(dir.file()).expect("rewritten");
         assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok());
@@ -505,11 +506,11 @@ mod tests {
         // Invalid values inside an otherwise valid document are defaults too.
         fs::write(
             dir.file(),
-            br#"{"autoDecrypt":true,"lockTimeoutSecs":42,"cacheCleanupInterval":"yearly"}"#,
+            br#"{"autoDecrypt":true,"autoLockMinutes":42,"cacheCleanupInterval":"yearly"}"#,
         )
         .expect("invalid values");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
-        assert_eq!(store.settings_get().lock_timeout_secs, 3600);
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
+        assert_eq!(store.settings_get().auto_lock_minutes, 60);
         assert_eq!(
             store.settings_get().cache_cleanup_interval,
             CacheCleanupInterval::Daily
@@ -519,9 +520,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_lock_timeout_key_is_ignored_and_dropped_on_next_write() {
+        let dir = TestDir::new("legacy-lock");
+        fs::write(
+            dir.file(),
+            br#"{"autoDecrypt":false,"lockTimeoutSecs":300}"#,
+        )
+        .expect("legacy file");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
+        assert_eq!(
+            store.settings_get().auto_lock_minutes,
+            60,
+            "unknown legacy key leaves the default in place"
+        );
+
+        let mut set = patch();
+        set.auto_decrypt = Some(true);
+        update(&store, set).expect("update");
+        let raw = fs::read_to_string(dir.file()).expect("file");
+        assert!(!raw.contains("lockTimeoutSecs"));
+        assert!(raw.contains("\"autoLockMinutes\": 60"));
+    }
+
+    #[test]
     fn concurrent_updates_do_not_lose_writes() {
         let dir = TestDir::new("concurrent");
-        let store = Arc::new(SettingsStore::open(dir.file(), 3600).expect("open"));
+        let store = Arc::new(SettingsStore::open(dir.file(), 60).expect("open"));
         std::thread::scope(|scope| {
             for worker in 0..4u64 {
                 let store = Arc::clone(&store);
@@ -546,14 +570,14 @@ mod tests {
         let expiry = settings.message_expiry_secs.expect("expiry written");
         assert!((1..=4).contains(&expiry));
 
-        let reopened = SettingsStore::open(dir.file(), 86400).expect("reopen");
+        let reopened = SettingsStore::open(dir.file(), 240).expect("reopen");
         assert_eq!(reopened.settings_get(), settings);
     }
 
     #[test]
     fn cleanup_due_uses_interval_and_clock_rollback() {
         let dir = TestDir::new("due");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         assert!(store.cleanup_due(0), "missing timestamp is due");
 
         store
@@ -575,7 +599,7 @@ mod tests {
         assert!(!store.cleanup_due(10_000_000 + DAY_MS));
         assert!(store.cleanup_due(10_000_000 + WEEK_MS));
 
-        let reopened = SettingsStore::open(dir.file(), 3600).expect("reopen");
+        let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
         assert!(
             !reopened.cleanup_due(10_000_000 + WEEK_MS - 1),
             "last run survives restart"
@@ -585,7 +609,7 @@ mod tests {
     #[test]
     fn successful_write_leaves_no_temp_files() {
         let dir = TestDir::new("atomic");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let mut set = patch();
         set.auto_decrypt = Some(true);
         update(&store, set).expect("update");
@@ -604,7 +628,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = TestDir::new("mode");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode(&dir.file()), 0o600, "created file is private");
 
@@ -620,7 +644,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = TestDir::new("write-failure");
-        let store = SettingsStore::open(dir.file(), 3600).expect("open");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
         let before = fs::read(dir.file()).expect("file");
 
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).expect("read-only");
