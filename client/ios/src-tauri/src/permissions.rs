@@ -57,7 +57,7 @@ fn unsupported(kind: &str) -> PermissionState {
 
 /// Reads OS permission state. Never prompts.
 pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
-    match kind {
+    let permission = match kind {
         "notifications" => notification_state(imp::notification_status()),
         "faceId" => face_id_state(biometric),
         // Readable since iOS 9 through CoreTelephony; meaningful only while a
@@ -69,6 +69,20 @@ pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
         "camera" => camera_state(imp::camera_status()),
         // Not part of the first iOS batch; the UI hides unsupported rows.
         _ => unsupported(kind),
+    };
+    log_change(&permission);
+    permission
+}
+
+/// `permission.change` for the two permissions the shared log names; the
+/// status is the contract string verbatim. Other rows (faceId, cellularData)
+/// are local to iOS and never logged.
+fn log_change(permission: &PermissionState) {
+    if matches!(permission.kind.as_str(), "camera" | "notifications") {
+        crate::log::log_line(&format!(
+            "permission.change kind={} status={}",
+            permission.kind, permission.status
+        ));
     }
 }
 

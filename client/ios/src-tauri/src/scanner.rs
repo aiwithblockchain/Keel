@@ -314,7 +314,7 @@ pub enum StopSource {
     Lock,
     Background,
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))] // emitted by the iOS watchdog
-    NoFrames,
+    Timeout,
 }
 
 impl StopSource {
@@ -323,7 +323,7 @@ impl StopSource {
             Self::Ui => "ui",
             Self::Lock => "lock",
             Self::Background => "background",
-            Self::NoFrames => "no_frames",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -442,10 +442,11 @@ impl SessionSlot {
             .is_some_and(|current| Arc::ptr_eq(current, expected))
     }
 
-    /// Detaches the running session and tears it down on a worker. A stop with
-    /// nothing installed only raises the barrier and returns silently;
-    /// `on_stopped` runs after a real teardown completes and only when no newer
-    /// start has taken over in the meantime.
+    /// The one detach path: raises the barrier, detaches, and — when the caller
+    /// named a source — writes the single `scan.stop` line before the teardown
+    /// worker starts. A stop with nothing installed only raises the barrier and
+    /// returns silently; `on_stopped` runs after a real teardown completes and
+    /// only when no newer start has taken over in the meantime.
     ///
     /// Every call also raises the halt barrier, session or not, so a start
     /// still between its claim and its install cannot bring the camera back up
@@ -456,13 +457,6 @@ impl SessionSlot {
     /// teardown itself runs asynchronously.
     ///
     /// Never blocks: the caller is the main thread on a resign or the lock path.
-    pub fn request_stop(self: &Arc<Self>, on_stopped: impl FnOnce() + Send + 'static) {
-        self.stop_with(None, on_stopped);
-    }
-
-    /// The one detach path: raises the barrier, detaches, and — when the caller
-    /// named a source — writes the single `scan-stop` line before the teardown
-    /// worker starts.
     fn stop_with(
         self: &Arc<Self>,
         source: Option<StopSource>,
@@ -478,7 +472,7 @@ impl SessionSlot {
         if let Some((session, generation)) = detached {
             if let Some(source) = source {
                 crate::log::log_line(&format!(
-                    "scan-stop source={} gen={generation}",
+                    "scan.stop source={} result=ok gen={generation}",
                     source.as_str()
                 ));
             }
@@ -502,7 +496,7 @@ impl SessionSlot {
         };
         if let Some((session, generation)) = detached {
             crate::log::log_line(&format!(
-                "scan-stop source={} gen={generation}",
+                "scan.stop source={} result=ok gen={generation}",
                 source.as_str()
             ));
             self.spawn_teardown(session, generation, || {});
@@ -571,7 +565,7 @@ pub fn active() -> &'static Arc<SessionSlot> {
 /// (background, lock, erase, shutdown). Never blocks the caller.
 ///
 /// This is the only silent stop; the slot's only reporting channel is the
-/// callback a caller hands to [`SessionSlot::request_stop`], and this path
+/// callback a caller hands to `stop_with`, and this path
 /// passes an empty one, so a stop we asked for can never surface as
 /// `scan-error`. `source` only labels the device log.
 pub fn stop_silently(source: StopSource) {
@@ -738,7 +732,7 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let (session, release) = FakeSession::gated();
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
-        slot.request_stop(|| {});
+        slot.stop_with(None, || {});
         // `scanStop` must not be followed by another event: the halt is
         // synchronous even though the teardown runs on a worker.
         assert_eq!(session.halts.load(Ordering::SeqCst), 1);
@@ -761,7 +755,7 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let session = FakeSession::new();
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
-        // The slot's only reporting channel is the callback `request_stop`
+        // The slot's only reporting channel is the callback `stop_with`
         // takes, and this path passes an empty one by construction: the
         // background and lock stops can never surface a scan-error.
         slot.stop_silently(StopSource::Background);
@@ -794,7 +788,7 @@ mod tests {
         assert!(slot.install_if_allowed(slot.begin_start(), second.clone()));
 
         // The timer for the first session fires after the second took over.
-        slot.stop_if_current(&watched, StopSource::NoFrames);
+        slot.stop_if_current(&watched, StopSource::Timeout);
         assert!(slot.is_running());
         assert_eq!(second.stops.load(Ordering::SeqCst), 0);
     }
@@ -889,9 +883,9 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let (session, release) = FakeSession::gated();
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
-        // The gate is still held: request_stop must not wait for it.
+        // The gate is still held: stop_with must not wait for it.
         let (tx, rx) = mpsc::channel();
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             let _ = tx.send(());
         });
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
@@ -909,7 +903,7 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let called = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&called);
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
         std::thread::sleep(Duration::from_millis(50));
@@ -923,7 +917,7 @@ mod tests {
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
         let called = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&called);
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
         // The user returns and a new start claims a generation first.
@@ -974,12 +968,12 @@ mod tests {
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
 
         let (tx, rx) = mpsc::channel();
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             let _ = tx.send(());
         });
         // A second stop arrives while the first teardown is still blocked.
         let (tx2, rx2) = mpsc::channel();
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             let _ = tx2.send(());
         });
 
@@ -1001,7 +995,7 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let (old, release) = FakeSession::gated();
         assert!(slot.install_if_allowed(slot.begin_start(), old.clone()));
-        slot.request_stop(|| {}); // teardown in flight, worker blocked
+        slot.stop_with(None, || {}); // teardown in flight, worker blocked
 
         // A start that came up during the teardown cannot install: the marker
         // stays single-writer and the camera stays off.
@@ -1037,7 +1031,7 @@ mod tests {
         let slot = Arc::new(SessionSlot::new());
         let (old, release) = FakeSession::gated();
         assert!(slot.install_if_allowed(slot.begin_start(), old.clone()));
-        slot.request_stop(|| {});
+        slot.stop_with(None, || {});
         // The next start claims a generation and waits out the teardown.
         let generation = slot.begin_start();
         release.send(()).unwrap();
@@ -1057,7 +1051,7 @@ mod tests {
         let session = FakeSession::new();
         assert!(slot.install_if_allowed(slot.begin_start(), session.clone()));
         let (tx, rx) = mpsc::channel();
-        slot.request_stop(move || {
+        slot.stop_with(None, move || {
             let _ = tx.send(());
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap();

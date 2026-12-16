@@ -78,7 +78,7 @@ mod imp {
                 return;
             };
             // Source marker: the Tauri path logs `willEnterForeground`.
-            crate::log::log_line("lifecycle-foregrounded source=didBecomeActive");
+            crate::log::log_line("app.lifecycle state=foreground source=didBecomeActive");
             // Without the sleep-aware clock the event is dropped rather than
             // failed closed: a cover flap must not hard-lock the vault.
             //

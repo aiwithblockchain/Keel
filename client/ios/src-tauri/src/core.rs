@@ -509,14 +509,23 @@ pub struct TauriEventSink {
 
 impl EventSink for TauriEventSink {
     fn emit_app_locked(&self, payload: AppLockedPayload) {
-        crate::log::log_line("vault-locked");
+        // One line per vault lock; the reason enum is the only source. A
+        // screen lock is the background boundary on iOS.
+        let source = match payload.reason {
+            VaultLockReason::Manual => "manual",
+            VaultLockReason::Timeout => "timeout",
+            VaultLockReason::Background => "background",
+            VaultLockReason::ScreenLock => "background",
+            _ => "background",
+        };
+        crate::log::log_line(&format!("vault.lock source={source}"));
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
     }
 
     fn emit_soft_locked(&self, payload: SoftLockedPayload) {
-        crate::log::log_line("vault-soft-locked");
+        crate::log::log_line("vault.lock source=soft");
         if let Some(app) = self.app.get() {
             let _ = app.emit(SOFT_LOCKED_EVENT, payload);
         }

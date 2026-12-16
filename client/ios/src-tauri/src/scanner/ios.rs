@@ -72,28 +72,31 @@ pub(super) fn start(app: &AppHandle) -> bool {
     let deadline = Instant::now() + TOTAL_BUDGET;
     // A repeat call while a session runs is a success, not a restart.
     if super::active().is_running() {
-        log_start(true, super::active().generation());
+        log_start("busy", super::active().generation());
         return true;
     }
     // The overlay owns the permission prompt; by the time this runs the user
     // has answered (or the status is already known).
     if !crate::permissions::camera_granted() {
-        log_start(false, super::active().generation());
+        log_start("denied", super::active().generation());
         return false;
     }
     let generation = super::active().begin_start();
     if !super::active().wait_for_teardown(TEARDOWN_WAIT) {
-        log_start(false, generation);
+        log_start("failed", generation);
         return false;
     }
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        log_start(false, generation);
+        log_start("failed", generation);
         return false;
     }
-    let Some((id, status)) = build_on_main(app, remaining) else {
-        log_start(false, generation);
-        return false;
+    let (id, status) = match build_on_main(app, remaining) {
+        Ok(built) => built,
+        Err(failure) => {
+            log_start(failure.result(), generation);
+            return false;
+        }
     };
     let handle: Arc<dyn ScanSession> = Arc::new(ScanHandle {
         id,
@@ -106,18 +109,18 @@ pub(super) fn start(app: &AppHandle) -> bool {
         // session the caller just reported as refused.
         handle.halt();
         handle.stop();
-        log_start(false, generation);
+        log_start("failed", generation);
         return false;
     }
-    log_start(true, generation);
-    arm_no_frames_timer(status, handle);
+    log_start("ok", generation);
+    arm_no_frames_timer(status, handle, generation);
     true
 }
 
-/// One line per start attempt: which generation it was and whether the UI got
-/// `true`. No payload, no address.
-fn log_start(result: bool, generation: u64) {
-    crate::log::log_line(&format!("scan-start result={result} gen={generation}"));
+/// One line per start attempt: its outcome and generation. No payload and no
+/// address ever reach the device log.
+fn log_start(result: &str, generation: u64) {
+    crate::log::log_line(&format!("scan.start result={result} gen={generation}"));
 }
 
 /// The only thing the slot ever holds: an id into the main-thread registry,
@@ -180,19 +183,22 @@ fn default_device() -> Option<Retained<AVCaptureDevice>> {
 /// silently: the failure card must not sit over a camera that keeps running.
 /// A halt cancels the watch; the report is checked against the slot first, so
 /// it can never surface for a session that is gone or replaced.
-fn arm_no_frames_timer(status: Arc<super::Status>, session: Arc<dyn ScanSession>) {
+fn arm_no_frames_timer(status: Arc<super::Status>, session: Arc<dyn ScanSession>, generation: u64) {
     std::thread::spawn(move || {
         if !status.supervise_no_frames(NO_FRAMES_LIMIT, NO_FRAMES_LIMIT) {
             return;
         }
         let slot = super::active();
         if slot.is_current(&session) {
+            let after_ms = NO_FRAMES_LIMIT.as_millis();
+            crate::log::log_line(&format!("scan.no_frames after_ms={after_ms} gen={generation}"));
+            crate::log::log_line(&format!("scan.error kind=no_frames gen={generation}"));
             super::sink().scan_error(ScanErrorKind::NoFrames);
         }
-        // The silent teardown of the watched session is the log line:
-        // `scan-stop source=no_frames gen=<n>`, written only if it is still the
-        // installed one.
-        slot.stop_if_current(&session, super::StopSource::NoFrames);
+        // The silent teardown of the watched session is the stop line:
+        // `scan.stop source=timeout result=ok gen=<n>`, written only if it is
+        // still the installed one.
+        slot.stop_if_current(&session, super::StopSource::Timeout);
     });
 }
 
@@ -370,9 +376,30 @@ unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
 
 // ---- build, stop, torch (main thread only) --------------------------------
 
+/// Why a session could not be built. The distinction only feeds the
+/// `scan.start` log: the UI answers `false` either way.
+enum BuildFailure {
+    NoCamera,
+    Failed,
+}
+
+impl BuildFailure {
+    fn result(&self) -> &'static str {
+        match self {
+            Self::NoCamera => "no_camera",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Builds, starts and registers a session, entirely on the main thread.
-fn build_on_main(app: &AppHandle, budget: Duration) -> Option<(u64, Arc<super::Status>)> {
-    let window = app.get_webview_window("main")?;
+fn build_on_main(
+    app: &AppHandle,
+    budget: Duration,
+) -> Result<(u64, Arc<super::Status>), BuildFailure> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or(BuildFailure::Failed)?;
     let (tx, rx) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel_in = Arc::clone(&cancelled);
@@ -388,12 +415,13 @@ fn build_on_main(app: &AppHandle, budget: Duration) -> Option<(u64, Arc<super::S
             if let Err(err) = tx.send(built) {
                 // The caller gave up while this ran: nothing will ever stop it
                 // through the slot, so stop it here.
-                if let Some((id, _)) = err.0 {
+                if let Ok((id, _)) = err.0 {
                     stop_on_main(id);
                 }
             }
         })
-        .ok()?;
+        .ok()
+        .ok_or(BuildFailure::Failed)?;
     match rx.recv_timeout(budget) {
         Ok(built) => built,
         Err(_) => {
@@ -402,11 +430,11 @@ fn build_on_main(app: &AppHandle, budget: Duration) -> Option<(u64, Arc<super::S
             // camera running with nobody holding its id.
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Ok(Some((id, _))) = rx.recv_timeout(Duration::from_secs(10)) {
+                if let Ok(Ok((id, _))) = rx.recv_timeout(Duration::from_secs(10)) {
                     run_on_main(&app, move || stop_on_main(id));
                 }
             });
-            None
+            Err(BuildFailure::Failed)
         }
     }
 }
@@ -414,18 +442,21 @@ fn build_on_main(app: &AppHandle, budget: Duration) -> Option<(u64, Arc<super::S
 /// # Safety
 ///
 /// Must run on the main thread with the window's live WKWebView.
-unsafe fn build_session(view: *const AnyObject) -> Option<(u64, Arc<super::Status>)> {
+unsafe fn build_session(
+    view: *const AnyObject,
+) -> Result<(u64, Arc<super::Status>), BuildFailure> {
     let view = &*view;
-    let device = default_device()?;
+    let device = default_device().ok_or(BuildFailure::NoCamera)?;
     let session = AVCaptureSession::new();
-    let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device).ok()?;
+    let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
+        .map_err(|_| BuildFailure::Failed)?;
     if !session.canAddInput(&input) {
-        return None;
+        return Err(BuildFailure::Failed);
     }
     session.addInput(&input);
     let output = AVCaptureMetadataOutput::new();
     if !session.canAddOutput(&output) {
-        return None;
+        return Err(BuildFailure::Failed);
     }
     session.addOutput(&output);
     // Object types can only be set once the output is attached.
@@ -434,7 +465,7 @@ unsafe fn build_session(view: *const AnyObject) -> Option<(u64, Arc<super::Statu
         .iter()
         .any(|kind| kind.isEqualToString(AVMetadataObjectTypeQRCode))
     {
-        return None;
+        return Err(BuildFailure::Failed);
     }
     let types: Retained<NSArray<AVMetadataObjectType>> =
         NSArray::from_slice(&[AVMetadataObjectTypeQRCode]);
@@ -452,7 +483,7 @@ unsafe fn build_session(view: *const AnyObject) -> Option<(u64, Arc<super::Statu
     session.startRunning();
     if !session.isRunning() {
         detach_preview(view, attachment);
-        return None;
+        return Err(BuildFailure::Failed);
     }
 
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
@@ -471,7 +502,7 @@ unsafe fn build_session(view: *const AnyObject) -> Option<(u64, Arc<super::Statu
             },
         );
     });
-    Some((id, status))
+    Ok((id, status))
 }
 
 /// Tears a registered session down. Main thread only; idempotent because the

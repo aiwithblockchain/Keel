@@ -335,9 +335,9 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         Some(clock) => {
             // Source marker: `lifecycle_watch` logs its own on didBecomeActive.
             crate::log::log_line(if backgrounded {
-                "lifecycle-backgrounded source=willResignActive"
+                "app.lifecycle state=background source=willResignActive"
             } else {
-                "lifecycle-foregrounded source=willEnterForeground"
+                "app.lifecycle state=foreground source=willEnterForeground"
             });
             let lifecycle = if backgrounded {
                 keel_platform::LifecycleEvent::Backgrounded {
