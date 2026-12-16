@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS contact_notes (
 - **头像选择器**：照 `ChatScreen` 的 sheet 模式（`role="dialog"` + `aria-modal` + `useDialogFocus`），**不要**照 `SettingsScreen` 现有 sheet。两个 tab（Emoji / Scenery），4 列网格，当前项描边；「换一个」本地随机不同 id 后 `profile_set`；「完成」。**提交时机（2026-12-14 定）**：点选只更新草稿，点「完成」才 `profile_set`；✕/系统返回关闭即丢弃草稿，未点「完成」不写库。
 - **无障碍（v3.1 收紧）**：头像网格用**原生 `<input type="radio">`（视觉隐藏）+ `<label>`**；同组所有 input 共用同一个 `name`，方向键与 roving tabindex 交给浏览器，不手写 radiogroup 行为；**始终有一项 checked**，用 `effectiveAvatarId` 作为当前选中（从未设过头像时选中派生项，避免 Tab 落点偏移；用户选中「派生那一项」等于把 `avatarSource` 从 `derived` 变 `set`（同 id），产品接受）。每项 `aria-label` 取 `manifest.json` 名称；两个 tab 用选定 `aria-pressed` 按钮方案，不挂 `tablist` role；按钮已有 `aria-label` 时内部图片 `alt=""`；打开时焦点落当前项，Esc 关闭并把焦点归还触发器；图片 `loading="lazy"` + 固定宽高；保存失败提示节点常驻 DOM，用 `role="alert"` 只换文本（与现有 blockError 一致）。
 - **昵称编辑**：已有昵称时清空并保存 = 发 `null` 清除；从未设置过时空输入禁用保存。`n/24` 计数；纯空白、超长、禁字符时禁用保存并给具体提示；提示文案区分「尚未设置」与「清除昵称」两种状态。本地即时生效，下一条消息起对端可见。
-- **会话/聊天**：列表与聊天头显示昵称（有则）+ `effectiveAvatarId` 头像；无昵称显示大写地址。联系页：大头像、昵称只读、地址可复制、备注行内编辑（空串删除）、拉黑/举报不变。
+- **会话/聊天**：列表与聊天头显示昵称（有则）+ `effectiveAvatarId` 头像；无昵称显示短地址（前 12 字符 + `…` + 后 5 字符，与 `ui.md` §2.11/§2.13 一致）；完整地址只在联系页/账号页、Copy 与二维码中展示。联系页：大头像、昵称只读、地址可复制、备注行内编辑（空串删除）、拉黑/举报不变。
 - **请求页**：地址 + preview；请求消息带昵称时显示昵称。
 - **边界**：未设置回退地址与派生头像；缺图按 §2 兜底；离线可编辑；对端资料只随新消息更新。
 
