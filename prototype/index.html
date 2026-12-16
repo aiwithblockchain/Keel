@@ -34,6 +34,7 @@
   button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
   button:disabled{cursor:not-allowed;opacity:.45}
   input,textarea{font-family:inherit;font-size:16px;line-height:1.3;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:100%;outline:none}
+  input::placeholder,textarea::placeholder{color:rgba(233,244,242,.6)}
   input:focus,textarea:focus{border-color:var(--signal)}
   textarea{resize:vertical;min-height:96px}
   h1,h2,h3,p{margin:0}
@@ -102,6 +103,8 @@
   .muted{color:var(--muted)}
   .tiny{font-size:11px;color:var(--muted)}
   .hint{font-size:11px;color:var(--muted);line-height:1.5}
+  .hint.ok{color:var(--signal)}
+  .hint.bad{color:var(--signal)}
   .membership-lede{font-size:14px;color:rgba(233,244,242,.84);line-height:1.5;margin:8px 0 0}
   .offline{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card-2);border-bottom:1px solid var(--line);font-size:11px;color:var(--ice)}
   .offline i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
@@ -545,7 +548,7 @@
         const l = String(navigator.language || "en").toLowerCase();
         return (l === "zh" || l === "zh-cn" || l === "zh-sg" || l.indexOf("zh-hans") === 0) ? "zh-Hans" : "en";
       })(),
-      nickname: "alice",
+      nickname: "",
       nicknameEditing: false,
       nicknameDraft: "",
       terms: false,
@@ -1145,7 +1148,7 @@
           '<p class="ob-lede">Create a new identity or restore one on this device.</p>' +
           '<div class="choice-row">' +
             '<button class="choice ' + (S.createMode === "create" ? "selected" : "") + '" data-action="choice" data-choice="create"><span><strong>Create new identity</strong><span>You’ll write down 12 words, then set a password.</span></span></button>' +
-            '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address with your recovery words.</span></span></button>' +
+            '<button class="choice ' + (S.createMode === "import" ? "selected" : "") + '" data-action="choice" data-choice="import"><span><strong>Import recovery phrase</strong><span>Restore an existing address with your recovery phrase.</span></span></button>' +
           '</div>' +
         '</div>' +
         (S.termsNudge && !S.terms ? '<p class="gate-hint">Accept the terms below to continue.</p>' : '') +
@@ -1157,12 +1160,16 @@
         '<p class="age">You must be 17 or older.</p>';
     } else if(step === 2){
       if(S.createMode === "import"){
+        const importCount = importWordCount();
+        const importHelper = importHelperText(importCount);
         body =
           '<h1 class="ob-title">Import recovery phrase</h1>' +
-          '<p class="ob-lede">Paste or type your recovery phrase (12, 15, 18, 21 or 24 words).</p>' +
+          '<p class="ob-lede">Paste or type your recovery phrase.</p>' +
           '<div class="field"><label for="import-words">Recovery phrase</label>' +
-          '<textarea id="import-words" data-field="importWords" placeholder="anchor brisket candle …" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" inputmode="text"></textarea></div>' +
-          (S.obError ? '<p class="ob-error" role="alert">' + esc(S.obError) + '</p>' : "");
+          '<textarea id="import-words" data-field="importWords" style="min-height:160px" placeholder="abandon ability able …" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" inputmode="text" aria-describedby="' + (S.obError ? "import-helper import-error" : "import-helper") + '"' + (S.obError ? ' aria-invalid="true"' : '') + '></textarea>' +
+          '<span class="hint' + (importHelperOK(importCount) ? " ok" : "") + '" id="import-helper" style="font-size:12px">' + importHelper + '</span></div>' +
+          '<p class="hint" style="font-size:12px;margin:0 2px">Your recovery phrase stays on this device.</p>' +
+          (S.obError ? '<p class="ob-error" id="import-error" role="alert">' + esc(S.obError) + '</p>' : "");
         actions =
           '<div class="ob-actions">' +
             '<button class="primary" data-action="import-next">Continue</button>' +
@@ -1214,20 +1221,21 @@
           '<button class="ghost" data-action="ob-back">Back</button>' +
         '</div>';
     } else {
+      const nick = nicknameState();
       body =
         '<h1 class="ob-title">You’re set</h1>' +
-        '<div class="field" style="margin-bottom:14px"><label for="nickname">Your name</label>' +
-          '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="e.g. alice" autocomplete="nickname" />' +
-        '</div>' +
-        '<p class="hint" style="margin:-8px 2px 14px">Optional. Your contacts will see this name.</p>' +
+        '<div class="field"><label for="nickname">Your name (required)</label>' +
+          '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="Your name" autocomplete="nickname" aria-required="true" aria-describedby="nickname-helper"' + (nick.reason === "tooLong" ? ' aria-invalid="true"' : '') + ' />' +
+          '<span class="hint' + (nick.reason === "tooLong" ? " bad" : "") + '" id="nickname-helper" style="font-size:12px">' + nicknameHelper(nick) + '</span></div>' +
         '<div class="identity-card">' +
           '<div class="tiny" style="font-size:12px">Your address</div>' +
           '<div class="identity-addr mono" style="margin-top:6px">' + esc(displayAddr(ADDR.alice)) + '</div>' +
         '</div>' +
-        '</div>';
+        '<p class="hint" style="font-size:12px;margin:8px 2px 0">You can change your avatar later in Settings.</p>';
       actions =
         '<div class="ob-actions">' +
-          '<button class="primary" data-action="start">Start</button>' +
+          '<p class="hint" id="start-hint" style="font-size:12px;text-align:center;margin:0 0 2px"' + (nick.reason === "empty" ? "" : " hidden") + '>Enter a name to start.</p>' +
+          '<button class="primary' + (nick.ok ? "" : " disabled") + '" data-action="start"' + (nick.ok ? "" : ' disabled aria-disabled="true"') + '>Start</button>' +
           '<button class="ghost" data-action="ob-back">Back</button>' +
         '</div>';
     }
@@ -1241,6 +1249,47 @@
 
   function confirmComplete(){
     return CONFIRM.every(function(item){ return S.confirm[item.pos] === item.answer; });
+  }
+
+  function importWordCount(){
+    return (S.importWords || "").trim().split(/\s+/).filter(Boolean).length;
+  }
+
+  function importHelperText(count){
+    if(count === 0) return "12, 15, 18, 21 or 24 words";
+    const words = count + (count === 1 ? " word" : " words");
+    if([12, 15, 18, 21, 24].indexOf(count) >= 0) return words + " ✓";
+    return words + " · 12, 15, 18, 21 or 24";
+  }
+
+  function importHelperOK(count){
+    return [12, 15, 18, 21, 24].indexOf(count) >= 0;
+  }
+
+  function focusImportField(){
+    const field = document.getElementById("import-words");
+    if(field) field.focus();
+    requestAnimationFrame(function(){
+      const again = document.getElementById("import-words");
+      if(again) again.focus();
+    });
+  }
+
+  function nicknameState(){
+    const value = (S.nickname || "").replace(/[\u0000-\u001F\u007F-\u009F]/g, "").trim();
+    if(!value) return { ok: false, reason: "empty", value: value };
+    if(Array.from(value).length > 24) return { ok: false, reason: "tooLong", value: value };
+    return { ok: true, reason: "", value: value };
+  }
+
+  function nicknameHelper(state){
+    if(state.reason === "tooLong") return "Use 24 characters or fewer.";
+    return "Contacts will see this name.";
+  }
+
+  function focusNicknameField(){
+    const field = document.getElementById("nickname");
+    if(field) field.focus();
   }
 
   function offlineBar(){
@@ -1484,7 +1533,7 @@
       '<div class="content">' +
         '<button class="account-card identity-row" data-action="settings-account">' +
           avatarHTML(S.nickname, ADDR.alice, "avatar-lg", S.avatarId) +
-          '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span>' +
+          '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(displayNameFor(S.nickname, ADDR.alice)) + '</span>' +
             '<span class="badge' + (S.membership.active ? " brass" : "") + '">' + (S.membership.active ? "PLUS" : "FREE") + '</span></span></span>' +
           '<span class="tiny" aria-hidden="true">›</span>' +
         '</button>' +
@@ -1596,7 +1645,7 @@
         '</div>'
       : '<div class="grow">' +
           '<button class="nickname-btn" data-action="edit-nickname" aria-label="Edit display name">' +
-            '<span class="identity-line"><span class="identity-name">' + esc(S.nickname || "You") + '</span></span>' +
+            '<span class="identity-line"><span class="identity-name">' + esc(displayNameFor(S.nickname, ADDR.alice)) + '</span></span>' +
           '</button>' +
           '<div class="identity-actions">' +
             '<button class="identity-photo" data-action="avatar-open">Change avatar</button>' +
@@ -2627,6 +2676,37 @@
       const save = document.querySelector('[data-action="password-save"]');
       if(save) save.disabled = !(S.pwCurrent && S.pwNew && S.pwConfirm);
     }
+    if(field === "nickname" && document.getElementById("nickname-helper")){
+      const state = nicknameState();
+      const helper = document.getElementById("nickname-helper");
+      helper.textContent = nicknameHelper(state);
+      helper.classList.toggle("bad", state.reason === "tooLong");
+      if(state.reason === "tooLong") ev.target.setAttribute("aria-invalid", "true");
+      else ev.target.removeAttribute("aria-invalid");
+      const start = document.querySelector('[data-action="start"]');
+      if(start){
+        start.disabled = !state.ok;
+        start.classList.toggle("disabled", !state.ok);
+        start.setAttribute("aria-disabled", state.ok ? "false" : "true");
+      }
+      const startHint = document.getElementById("start-hint");
+      if(startHint) startHint.hidden = state.reason !== "empty";
+    }
+    if(field === "importWords"){
+      const helper = document.getElementById("import-helper");
+      const count = importWordCount();
+      if(helper){
+        helper.textContent = importHelperText(count);
+        helper.classList.toggle("ok", importHelperOK(count));
+      }
+      if(S.obError){
+        S.obError = "";
+        const err = document.getElementById("import-error");
+        if(err) err.remove();
+        ev.target.removeAttribute("aria-invalid");
+        ev.target.setAttribute("aria-describedby", "import-helper");
+      }
+    }
     if(field === "draft" && ev.target.tagName === "TEXTAREA"){
       autoGrowDraft(ev.target);
       updateDraftMeter();
@@ -2978,6 +3058,7 @@
             render(); return;
           }
           S.obStep = 1; S.createMode = null; S.obError = "";
+          S.importWords = "";
           render(); return;
         }
         S.obError = "";
@@ -2992,6 +3073,7 @@
           break;
         }
         S.createMode = el.getAttribute("data-choice");
+        if(S.createMode === "create") S.importWords = "";
         S.obStep = 2;
         S.obError = "";
         S.mnemonicSeen = false;
@@ -3042,9 +3124,16 @@
         break;
       case "import-next": {
         const words = (S.importWords || "").trim().split(/\s+/).filter(Boolean);
-        if([12, 15, 18, 21, 24].indexOf(words.length) < 0){ S.obError = "Enter 12, 15, 18, 21 or 24 words."; render(); return; }
+        if(words.length === 0){ S.obError = "Enter your recovery phrase."; render(); focusImportField(); return; }
+        if([12, 15, 18, 21, 24].indexOf(words.length) < 0){
+          S.obError = "You entered " + words.length + (words.length === 1 ? " word. Use " : " words. Use ") + "12, 15, 18, 21 or 24.";
+          render();
+          focusImportField();
+          return;
+        }
         S.obError = "";
         S.obStep = 3;
+        if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
         render();
         break;
       }
@@ -3055,7 +3144,15 @@
         S.obStep = 4;
         render();
         break;
-      case "start": S.view = "chats"; render(); break;
+      case "start": {
+        const state = nicknameState();
+        if(!state.ok){ render(); focusNicknameField(); break; }
+        S.nickname = state.value;
+        if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        S.view = "chats";
+        render();
+        break;
+      }
 
       case "back": {
         if(S.view === "doc"){ S.view = S.docReturn || "settings"; S.docReturn = null; render(); break; }
