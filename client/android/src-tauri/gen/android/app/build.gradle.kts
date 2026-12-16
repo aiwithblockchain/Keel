@@ -14,6 +14,29 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing material lives outside the repository. KEEL_SIGNING_PROPERTIES
+// points at the properties file; the default is the standard developer path.
+val releaseSigningPropertiesFile = file(
+    providers.environmentVariable("KEEL_SIGNING_PROPERTIES").orNull
+        ?: "${System.getProperty("user.home")}/.keel/android-signing/keystore.properties",
+)
+val releaseSigningProperties = Properties().apply {
+    if (releaseSigningPropertiesFile.isFile) {
+        releaseSigningPropertiesFile.inputStream().use { load(it) }
+    }
+}
+val releaseSigningKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+val releaseSigningComplete = releaseSigningPropertiesFile.isFile && releaseSigningKeys.all {
+    !releaseSigningProperties.getProperty(it).isNullOrBlank()
+}
+if (gradle.startParameter.taskNames.any { it.contains("Release") } && !releaseSigningComplete) {
+    throw GradleException(
+        "Release signing is not configured: ${releaseSigningPropertiesFile} is missing or " +
+            "incomplete (needs keys ${releaseSigningKeys.joinToString(", ")}). Set " +
+            "KEEL_SIGNING_PROPERTIES to the keystore.properties path, or skip release builds.",
+    )
+}
+
 android {
     compileSdk = 37
     namespace = "com.huaxia.keel"
@@ -24,6 +47,16 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        create("release") {
+            if (releaseSigningComplete) {
+                storeFile = file(releaseSigningProperties.getProperty("storeFile"))
+                storePassword = releaseSigningProperties.getProperty("storePassword")
+                keyAlias = releaseSigningProperties.getProperty("keyAlias")
+                keyPassword = releaseSigningProperties.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +72,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
             optimization {
                enable = true
             }

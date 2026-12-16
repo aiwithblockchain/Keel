@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Release simulator acceptance package: injects the timestamp CFBundleVersion,
+# builds the release configuration for the iOS simulator (production frontend,
+# production messaging URL), verifies the product's version fields and usage
+# descriptions, and always restores the tracked Info.plist afterwards (trap on
+# EXIT, INT and TERM).
+#
+# Usage:
+#   bash scripts/ios-sim-package.sh
+#
+# Product: src-tauri/gen/apple/build/arm64-sim/Keel.app
+# Install on a booted simulator:
+#   xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Keel.app
+#
+# Same build-number rule as ios-archive.sh: CFBundleVersion=yyMMddHHmm (UTC).
+# `tauri ios build` runs `xcrun agvtool new-version -all
+# <bundle.iOS.bundleVersion>` right before xcodebuild archive (falling back to
+# `version` when unset); the --config override passes the injected timestamp so
+# agvtool does not rewrite CFBundleVersion back to tauri.conf.json's "1".
+# Simulator builds never reach the exportArchive step, so no signing account or
+# distribution profile is needed.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPTS="$ROOT/scripts"
+APPLE_DIR="$ROOT/src-tauri/gen/apple"
+PRODUCT="$APPLE_DIR/build/arm64-sim/Keel.app"
+PRODUCT_PLIST="$PRODUCT/Info.plist"
+EXPECTED_SHORT_VERSION="$(node -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version)' "$ROOT/src-tauri/tauri.conf.json")"
+
+applied=0
+apply_ok=0
+
+on_exit() {
+  local status=$? restore_status
+  trap - EXIT
+  if [ "$applied" -eq 1 ]; then
+    applied=0
+    if bash "$SCRIPTS/ios-build-number.sh" --restore >&2; then
+      :
+    else
+      restore_status=$?
+      if [ "$restore_status" -eq 3 ] && [ "$apply_ok" -eq 0 ]; then
+        echo "keel-ios: nothing was injected; nothing to restore" >&2
+      else
+        echo "error: restoring the tracked Info.plist failed; restore it before committing:" >&2
+        echo "  git -C $APPLE_DIR checkout -- keel-ios_iOS/Info.plist" >&2
+        if [ "$status" -eq 0 ]; then
+          status=1
+        fi
+      fi
+    fi
+  fi
+  exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+[ -f "$APPLE_DIR/project.yml" ] || {
+  echo "error: gen/apple is missing; run npx tauri ios init first" >&2
+  exit 1
+}
+[ -f "$APPLE_DIR/keel-ios_iOS/Info.plist" ] || {
+  echo "error: $APPLE_DIR/keel-ios_iOS/Info.plist is missing" >&2
+  exit 1
+}
+
+# From here on the tracked plist may hold a timestamp; the EXIT trap restores
+# it even when the injection itself fails part-way.
+applied=1
+version="$(bash "$SCRIPTS/ios-build-number.sh" --apply --raw)"
+apply_ok=1
+echo "keel-ios: building release simulator package with CFBundleVersion=$version" >&2
+
+version_config="$(printf '{"bundle":{"iOS":{"bundleVersion":"%s"}}}' "$version")"
+( cd "$ROOT" && npx tauri ios build --target aarch64-sim --ci --config "$version_config" )
+
+[ -f "$PRODUCT_PLIST" ] || {
+  echo "error: simulator product plist is missing: $PRODUCT_PLIST" >&2
+  exit 1
+}
+actual="$(/usr/bin/plutil -extract CFBundleVersion raw "$PRODUCT_PLIST" 2>/dev/null)" || actual=""
+if [ "$actual" != "$version" ]; then
+  echo "error: built CFBundleVersion ${actual:-<missing>} != injected $version ($PRODUCT_PLIST)" >&2
+  exit 1
+fi
+short="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$PRODUCT_PLIST" 2>/dev/null)" || short=""
+if [ "$short" != "$EXPECTED_SHORT_VERSION" ]; then
+  echo "error: built CFBundleShortVersionString ${short:-<missing>} != $EXPECTED_SHORT_VERSION ($PRODUCT_PLIST)" >&2
+  exit 1
+fi
+bash "$SCRIPTS/ios-plist-usage-check.sh" "$PRODUCT_PLIST" || exit 1
+echo "keel-ios: verified simulator product version $short ($actual) at $PRODUCT" >&2
+printf 'CFBundleShortVersionString=%s\nCFBundleVersion=%s\nPRODUCT=%s\n' "$short" "$actual" "$PRODUCT"

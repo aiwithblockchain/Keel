@@ -5,18 +5,33 @@
 # Info.plist afterwards (trap on EXIT, INT and TERM).
 #
 # Usage:
-#   bash scripts/ios-archive.sh
+#   bash scripts/ios-archive.sh                                  # App Store / TestFlight export
+#   bash scripts/ios-archive.sh --export-method debugging        # local device IPA (development signing)
+#
+# `--export-method` accepts app-store-connect (default) or debugging. Both use
+# the release configuration and the production messaging URL; only the export
+# step differs. app-store-connect needs an App Store distribution certificate
+# and account (export fails without them); debugging exports a development-
+# signed IPA, and the archived `.app` itself is also installable with devicectl
+# because its embedded development profile lists the test devices.
 #
 # Steps:
 # 1. If `src-tauri/gen/apple` is missing, run `npx tauri ios init` once. An
 #    existing project is never re-initialized: init overwrites committed
 #    gen/apple edits (entitlements, this project's Info.plist).
 # 2. `scripts/ios-build-number.sh --apply` → CFBundleVersion=yyMMddHHmm (UTC).
-# 3. `npx tauri ios build --target aarch64 --ci --export-method app-store-connect`
-#    — release configuration and the production messaging URL, both enforced
-#    by the in-project `Assert Messaging Base URL` build phase (store-package
-#    rule, no escape hatch). No frontend override: the default build path is
-#    the production frontend, and the staging/debug configs are never passed.
+# 3. `npx tauri ios build --target aarch64 --ci --export-method <method>
+#    --config '{"bundle":{"iOS":{"bundleVersion":"<version>"}}}'` — release
+#    configuration and the production messaging URL, both enforced by the
+#    in-project `Assert Messaging Base URL` build phase (store-package rule, no
+#    escape hatch). The `--config` override passes the same timestamp because
+#    `tauri ios build` runs `xcrun agvtool new-version -all
+#    <bundle.iOS.bundleVersion>` right before xcodebuild archive (it falls back
+#    to `version` when unset). Without the override agvtool rewrote Info.plist
+#    back to tauri.conf.json's `bundleVersion` ("1"), discarding the injected
+#    value and archiving CFBundleVersion=1. No frontend override: the default
+#    build path is the production frontend, and the staging/debug configs are
+#    never passed.
 # 4. Read the build number back from the archived product and compare it with
 #    the injected value. `tauri ios build` exports an IPA, so the IPA is the
 #    primary source: `unzip -p <ipa> Payload/Keel.app/Info.plist` into a temp
@@ -41,6 +56,29 @@
 # Upload the IPA from `build/arm64/Keel.ipa`; App Store Connect compares the
 # build number it receives there, so do not edit the archive after this run.
 set -euo pipefail
+
+export_method="app-store-connect"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --export-method)
+      [ $# -ge 2 ] || { echo "error: --export-method requires a value" >&2; exit 2; }
+      export_method="$2"
+      shift
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+case "$export_method" in
+  app-store-connect|debugging) ;;
+  *)
+    echo "error: unsupported --export-method: $export_method (use app-store-connect or debugging)" >&2
+    exit 2
+    ;;
+esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPTS="$ROOT/scripts"
@@ -168,7 +206,12 @@ version="$(bash "$SCRIPTS/ios-build-number.sh" --apply --raw)"
 apply_ok=1
 echo "keel-ios: archiving with CFBundleVersion=$version" >&2
 
-( cd "$ROOT" && npx tauri ios build --target aarch64 --ci --export-method app-store-connect )
+# agvtool (run by `tauri ios build` before archiving) rewrites Info.plist's
+# CFBundleVersion from bundle.iOS.bundleVersion, falling back to `version` when
+# unset. Pin it to the injected timestamp so the plist we read back below is
+# what the archive was built with.
+version_config="$(printf '{"bundle":{"iOS":{"bundleVersion":"%s"}}}' "$version")"
+( cd "$ROOT" && npx tauri ios build --target aarch64 --ci --export-method "$export_method" --config "$version_config" )
 
 actual="$(read_archived_version)" || exit 1
 if [ "$actual" != "$version" ]; then
