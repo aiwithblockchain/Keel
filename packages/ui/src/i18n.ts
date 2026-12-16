@@ -481,6 +481,24 @@ export interface Strings {
     retryHint: string;
   };
 
+  exportSecret: {
+    intro: string[];
+    beginFailed: string;
+    passwordTitle: string;
+    passwordMnemonic: string;
+    passwordWalletKey: string;
+    wrongPassword: string;
+    failed: string;
+    exportAction: string;
+    warningBar: string;
+    leaveNotice: string;
+    manualCopyHint: string;
+    copy: string;
+    copiedWarning: string;
+    copyFailed: string;
+    done: string;
+  };
+
   settings: {
     title: string;
     groups: {
@@ -1125,6 +1143,27 @@ const en: Strings = {
     errorGeneric: "Deletion didn’t start.",
     retryHint: "Enter your password and try again.",
   },
+  exportSecret: {
+    intro: [
+      "Anyone who gets this can control your identity and wallet.",
+      "Keel never uploads it and never copies it automatically.",
+      "Closing, leaving, or locking the app clears it from the screen.",
+    ],
+    beginFailed: "Couldn’t start the protected export. Try again.",
+    passwordTitle: "Enter password",
+    passwordMnemonic: "Exporting your recovery phrase.",
+    passwordWalletKey: "Exporting your wallet private key.",
+    wrongPassword: "Incorrect password.",
+    failed: "Couldn’t export. Try again.",
+    exportAction: "Export",
+    warningBar: "Don’t screenshot. Don’t send this to anyone.",
+    leaveNotice: "This page hides after 60 seconds. Leaving clears it immediately.",
+    manualCopyHint: "Use Copy instead of copying it by hand.",
+    copy: "Copy",
+    copiedWarning: "Copied. Don’t paste it into chats, email, or notes.",
+    copyFailed: "Couldn’t copy. Use Copy again.",
+    done: "Done",
+  },
   settings: {
     title: "Settings",
     groups: {
@@ -1767,6 +1806,27 @@ const zhHans: Strings = {
     errorInvalid: "此密码无法使用。",
     errorGeneric: "删除未开始。",
     retryHint: "重新输入密码后再试。",
+  },
+  exportSecret: {
+    intro: [
+      "任何人拿到这些内容，都能控制你的身份和钱包。",
+      "Keel 从不上传，也不会自动复制。",
+      "关闭、离开或锁屏后，内容会立即从界面清除。",
+    ],
+    beginFailed: "无法开启受保护的导出，请重试。",
+    passwordTitle: "输入密码",
+    passwordMnemonic: "正在导出恢复短语。",
+    passwordWalletKey: "正在导出钱包私钥。",
+    wrongPassword: "密码不正确。",
+    failed: "导出失败，请重试。",
+    exportAction: "导出",
+    warningBar: "不要截图，不要发给任何人。",
+    leaveNotice: "此页 60 秒后自动隐藏；离开则立即清除。",
+    manualCopyHint: "请用 Copy，不要手动抄写。",
+    copy: "复制",
+    copiedWarning: "已复制。不要粘贴到聊天、邮件或笔记。",
+    copyFailed: "复制失败，请再试一次。",
+    done: "完成",
   },
   settings: {
     title: "设置",

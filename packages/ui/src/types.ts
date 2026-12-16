@@ -56,6 +56,8 @@ import type {
   VaultChangePasswordRequest,
   VaultCommitRequest,
   VaultEnableDuressRequest,
+  VaultExportMnemonicResponse,
+  VaultExportWalletKeyResponse,
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
@@ -84,6 +86,36 @@ export interface VaultCoreClient extends CoreClient {
   vaultChangePassword(request: VaultChangePasswordRequest): Promise<VaultStatus>;
   vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
   vaultDisableDuress(request: PasswordRequest): Promise<VaultStatus>;
+  vaultExportMnemonic(password: string): Promise<VaultExportMnemonicResponse>;
+  vaultExportWalletKey(password: string): Promise<VaultExportWalletKeyResponse>;
+  /**
+   * Export screen protection. `begin` runs before the password sheet opens,
+   * so the password input is covered too; `end` clears only the export
+   * reason. Both are optional until a shell forwards the commands — the
+   * kernel still raises the reason before returning plaintext, so a shell
+   * without them degrades to core-held protection rather than none.
+   */
+  vaultSecretPreviewBegin?(): Promise<void>;
+  vaultSecretPreviewEnd?(): Promise<void>;
+  /**
+   * Clipboard marker pair for the export screens. `clipboardMark` runs right
+   * after a successful copy and returns an opaque marker (iOS: pasteboard
+   * changeCount, Android: text hash); `clipboardClearIfUnchanged` asks the
+   * shell to clear the clipboard only while it still carries that value.
+   * Clearing is best-effort: the read, comparison and clear happen inside one
+   * native function, but the system clipboard offers no CAS, so another
+   * process can still write between the platform calls and be wiped. That
+   * direction is safe (text is lost, never left exposed) and only affects the
+   * experience of an extreme race. It resolves with whether the clear was
+   * issued; the shell cannot confirm the platform actually emptied it. An
+   * empty marker, a failed read, or an empty clipboard never clears. A marker
+   * of `"0"` (or empty) means the shell could not read the pasteboard: the UI
+   * must skip the delayed wipe rather than compare with it. Optional until a
+   * shell forwards the commands; when they are absent the UI skips the wipe
+   * instead of touching someone else's clipboard.
+   */
+  clipboardMark?(): Promise<string>;
+  clipboardClearIfUnchanged?(mark: string): Promise<boolean>;
   /**
    * Optional biometric commands. Shared UI shows biometric entry points only
    * when the shell implements the corresponding method; shells that lack

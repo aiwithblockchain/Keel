@@ -146,6 +146,17 @@ export interface IosCoreClient extends VaultCoreClient {
   vaultCancelPreview(): Promise<void>;
   vaultSecretPreviewBegin(): Promise<void>;
   vaultSecretPreviewEnd(): Promise<void>;
+  /**
+   * The pasteboard's change marker, read without the paste prompt. The export
+   * page pairs it with `clipboardClearIfUnchanged` so its 60-second timer
+   * only clears the value it copied.
+   */
+  clipboardMark(): Promise<string>;
+  /**
+   * Clears the pasteboard only when its change marker still equals `mark`;
+   * resolves with whether the pasteboard was cleared.
+   */
+  clipboardClearIfUnchanged(mark: string): Promise<boolean>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
   vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
   vaultValidateMnemonic(
@@ -195,6 +206,10 @@ export const IOS_CLIENT_CAPABILITIES = [
   "vaultEnableBiometric",
   "vaultDisableBiometric",
   "vaultUnlockBiometric",
+  "vaultSecretPreviewBegin",
+  "vaultSecretPreviewEnd",
+  "clipboardMark",
+  "clipboardClearIfUnchanged",
   "whenUiEventsReady",
   "blockAdd",
   "relationsSync",
@@ -468,6 +483,14 @@ export function createIosCoreClient(): IosCoreClient {
 
     vaultSecretPreviewEnd() {
       return invoke<void>("vault_secret_preview_end");
+    },
+
+    clipboardMark() {
+      return invoke<string>("clipboard_mark");
+    },
+
+    clipboardClearIfUnchanged(mark) {
+      return invoke<boolean>("clipboard_clear_if_unchanged", { mark });
     },
 
     vaultCommit(request) {

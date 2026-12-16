@@ -35,11 +35,13 @@ import androidx.core.view.updatePadding
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import androidx.fragment.app.FragmentActivity
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -710,6 +712,47 @@ object KeelPlatform {
             clip.getItemAt(0).coerceToText(context)?.toString()
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /**
+     * Clears the clipboard only when its text still hashes to `expectedHash`
+     * (lowercase SHA-256 hex). The read, compare and clear happen inside this
+     * one call on the caller's thread — best effort only, since the system
+     * clipboard has no CAS and another process can still write between the
+     * two ClipboardManager calls. Empty or missing text, a mismatching hash
+     * and any failure all leave the clipboard untouched and answer false.
+     */
+    @JvmStatic
+    fun clearClipboardIfHash(context: Context, expectedHash: String): Boolean {
+        if (expectedHash.isEmpty()) return false
+        return try {
+            val manager =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return false
+            val clip = manager.primaryClip ?: return false
+            if (clip.itemCount == 0) return false
+            val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return false
+            if (text.isEmpty()) return false
+            val digest =
+                MessageDigest
+                    .getInstance("SHA-256")
+                    .digest(text.toByteArray(Charsets.UTF_8))
+            val hash =
+                digest.joinToString("") { byte ->
+                    // Locale.ROOT keeps %x ASCII: localized digits would never
+                    // match the Rust side's lowercase hex.
+                    String.format(Locale.ROOT, "%02x", byte.toInt() and 0xFF)
+                }
+            if (hash != expectedHash) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.clearPrimaryClip()
+            } else {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

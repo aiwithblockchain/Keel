@@ -567,6 +567,26 @@ pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
         .map_err(|_| crate::error::internal())
 }
 
+/// Returns the pasteboard's change marker for the export page's 60-second
+/// clear. Read-only: `changeCount` never raises the paste prompt.
+#[tauri::command]
+pub async fn clipboard_mark() -> Result<String, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::clipboard::clipboard_mark)
+        .await
+        .map_err(|_| crate::error::internal())
+}
+
+/// Clears the pasteboard only when its change marker still equals `mark`, so
+/// the export timer never wipes text the user copied since.
+#[tauri::command]
+pub async fn clipboard_clear_if_unchanged(mark: String) -> Result<bool, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard::clipboard_clear_if_unchanged(&mark)
+    })
+    .await
+    .map_err(|_| crate::error::internal())
+}
+
 /// Hard limit for a forwarded console line; device log entries stay short and
 /// a runaway string cannot flood the log.
 const SHELL_LOG_MAX_BYTES: usize = 256;

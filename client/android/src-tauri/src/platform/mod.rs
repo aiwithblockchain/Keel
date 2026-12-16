@@ -3,6 +3,8 @@ pub(crate) mod android;
 #[cfg(not(target_os = "android"))]
 mod stub;
 
+use sha2::Digest as _;
+
 #[cfg(target_os = "android")]
 pub use android::AndroidPlatform;
 #[cfg(not(target_os = "android"))]
@@ -41,6 +43,34 @@ impl PermissionInfo {
 pub fn refresh_token_load(
 ) -> Result<Option<zeroize::Zeroizing<String>>, keel_platform::PlatformError> {
     android::AndroidPlatform::refresh_token_load()
+}
+
+/// Opaque change marker for clipboard text. No text (or empty text) has no
+/// marker, so an empty mark can never authorize a clear.
+pub(crate) fn clipboard_mark_of(text: Option<&str>) -> String {
+    match text {
+        None => String::new(),
+        Some(text) if text.is_empty() => String::new(),
+        Some(text) => hex::encode(sha2::Sha256::digest(text.as_bytes())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clipboard_mark_of;
+
+    #[test]
+    fn clipboard_mark_is_stable_and_distinguishes_text() {
+        let mark = clipboard_mark_of(Some("KL1 test text"));
+        assert_eq!(mark, clipboard_mark_of(Some("KL1 test text")));
+        assert_eq!(mark.len(), 64, "a full SHA-256 in lowercase hex");
+        assert!(mark
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(mark, clipboard_mark_of(Some("KL1 test texT")));
+        assert_eq!(clipboard_mark_of(None), "");
+        assert_eq!(clipboard_mark_of(Some("")), "");
+    }
 }
 
 #[cfg(target_os = "android")]

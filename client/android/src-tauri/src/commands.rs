@@ -84,6 +84,23 @@ pub fn clipboard_read_text(state: State<'_, CoreState>) -> Result<Option<String>
         .map_err(|_| crate::error::internal())
 }
 
+/// Opaque marker of the clipboard text at export time; the export page pairs
+/// it with `clipboard_clear_if_unchanged` on its own timer.
+#[tauri::command]
+pub fn clipboard_mark(state: State<'_, CoreState>) -> Result<String, CommandError> {
+    state.clipboard_mark()
+}
+
+/// Clears the clipboard only when its text still matches `mark`; a stale,
+/// missing or empty mark leaves the user's clipboard untouched.
+#[tauri::command]
+pub fn clipboard_clear_if_unchanged(
+    state: State<'_, CoreState>,
+    mark: String,
+) -> Result<bool, CommandError> {
+    state.clipboard_clear_if_unchanged(&mark)
+}
+
 /// Reads OS permission state without prompting. Returns a flat tuple because
 /// this crate has no direct serde dependency; the TS adapter rebuilds the
 /// contracts `PermissionState` object from it.

@@ -236,6 +236,24 @@ pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
     })
 }
 
+/// Clears the clipboard only when its text still hashes to `expected`. Read,
+/// compare and clear run inside one Kotlin call, so the window is as small as
+/// the platform allows (there is no CAS on the system clipboard).
+pub fn clear_clipboard_if_hash(expected: &str) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        let expected = env.new_string(expected).map_err(|_| jni_failure())?;
+        env.call_static_method(
+            &class,
+            "clearClipboardIfHash",
+            "(Landroid/content/Context;Ljava/lang/String;)Z",
+            &[JValue::Object(&context), JValue::Object(&expected)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
+    })
+}
+
 /// Reads the refresh token. `Ok(None)` means nothing stored; any keystore or
 /// preference failure is `Err`, so the caller fails closed instead of treating
 /// a broken store as "logged out".

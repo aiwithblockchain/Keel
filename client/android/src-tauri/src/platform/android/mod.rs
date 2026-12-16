@@ -59,6 +59,10 @@ impl AndroidPlatform {
         bridge::read_clipboard_text()
     }
 
+    pub fn clear_clipboard_if_hash(&self, expected: &str) -> Result<bool, PlatformError> {
+        bridge::clear_clipboard_if_hash(expected)
+    }
+
     pub fn refresh_token_load() -> Result<Option<Zeroizing<String>>, PlatformError> {
         bridge::refresh_token_load()
     }

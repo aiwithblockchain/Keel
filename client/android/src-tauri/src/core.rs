@@ -811,6 +811,33 @@ impl CoreState {
         &self.inner.platform
     }
 
+    /// Opaque marker for the clipboard text as it is now. Empty when the
+    /// clipboard holds no text; a read failure is an error, never an empty
+    /// mark the caller could mistake for "nothing to protect".
+    pub fn clipboard_mark(&self) -> Result<String, CommandError> {
+        let text = self
+            .platform()
+            .read_clipboard_text()
+            .map_err(|_| error::internal())?;
+        Ok(crate::platform::clipboard_mark_of(text.as_deref()))
+    }
+
+    /// Clears the clipboard only while it still holds the text the caller
+    /// marked. An empty mark never clears: it protects whatever the user had
+    /// copied before the export page started. The wipe is best effort — the
+    /// read, compare and clear happen inside one Kotlin call, but the system
+    /// clipboard has no CAS, so another process can still write between its
+    /// two calls; the direction stays safe, at worst the wipe is skipped.
+    /// A platform failure is an error and never clears.
+    pub fn clipboard_clear_if_unchanged(&self, mark: &str) -> Result<bool, CommandError> {
+        if mark.is_empty() {
+            return Ok(false);
+        }
+        self.platform()
+            .clear_clipboard_if_hash(mark)
+            .map_err(|_| error::internal())
+    }
+
     /// Fail-closed lock probe for shell-side media commands: an unreadable
     /// status counts as locked, so temp drafts never outlive an uncertain
     /// session.
@@ -4124,6 +4151,24 @@ mod tests {
         let first = monotonic_ms();
         let second = monotonic_ms();
         assert!(second >= first);
+    }
+
+    #[test]
+    fn clipboard_never_clears_on_a_stale_or_empty_marker() {
+        let state = CoreState {
+            inner: Arc::new(test_core(temp_dir("clipboard-mark"))),
+        };
+        assert_eq!(state.clipboard_mark().expect("mark"), "");
+        // An empty mark is refused before the platform is consulted at all.
+        assert!(!state.clipboard_clear_if_unchanged("").expect("empty mark"));
+        // The iOS "unreadable pasteboard" marker is empty-ish traffic too: it
+        // must answer a plain false, never an error and never a clear.
+        assert!(!state.clipboard_clear_if_unchanged("0").expect("zero mark"));
+        // A non-empty stale mark on the host stub answers false without
+        // erroring: the stub never clears.
+        assert!(!state
+            .clipboard_clear_if_unchanged("deadbeef")
+            .expect("stale mark"));
     }
 
     fn temp_dir(name: &str) -> PathBuf {

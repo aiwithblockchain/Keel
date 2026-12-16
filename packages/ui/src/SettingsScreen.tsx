@@ -15,6 +15,8 @@ import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { shortAddress } from "./chats.ts";
+import { ExportSecretPage } from "./ExportSecretPage.tsx";
+import type { ExportKind } from "./exportSecret.ts";
 import { useMembership } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
@@ -97,6 +99,9 @@ export function SettingsScreen({
 }) {
   const versionLabel = appBuild ? `${appVersion} (${appBuild})` : appVersion;
   const [page, setPage] = useState<SettingsPage>("root");
+  const [exportKind, setExportKind] = useState<ExportKind | null>(null);
+  const exportOpenRef = useRef(false);
+  exportOpenRef.current = exportKind !== null;
   const [current, setCurrent] = useState<VaultStatus | null>(status);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -361,6 +366,11 @@ export function SettingsScreen({
               return true;
             }
             setRestartOpen(false);
+            return true;
+          }
+          // The export flow covers Settings and owns the back press.
+          if (exportOpenRef.current) {
+            setExportKind(null);
             return true;
           }
           // An open storage confirmation closes first.
@@ -1151,6 +1161,7 @@ export function SettingsScreen({
             onSaveAvatar={saveProfileAvatar}
             onDeleted={onAccountDeleted}
             onLocked={onLocked}
+            onExport={(kind) => setExportKind(kind)}
             onDeletingChange={setAccountDeleting}
           />
         ) : null}
@@ -1689,6 +1700,14 @@ export function SettingsScreen({
             ) : null}
           </div>
         </div>
+      ) : null}
+      {exportKind ? (
+        <ExportSecretPage
+          core={core}
+          t={t}
+          kind={exportKind}
+          onClose={() => setExportKind(null)}
+        />
       ) : null}
     </div>
   );

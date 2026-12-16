@@ -2251,6 +2251,7 @@ name = "keel-android"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "hex",
  "jni 0.21.1",
  "jni 0.22.4",
  "keel-contracts",
@@ -2259,6 +2260,7 @@ dependencies = [
  "keel-session",
  "ndk-context",
  "rustls-platform-verifier",
+ "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tokio",

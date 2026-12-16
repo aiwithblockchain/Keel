@@ -43,6 +43,10 @@ impl AndroidPlatform {
         Ok(None)
     }
 
+    pub fn clear_clipboard_if_hash(&self, _expected: &str) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {
         crate::platform::PermissionInfo::unsupported(kind)
     }

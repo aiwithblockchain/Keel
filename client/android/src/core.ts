@@ -131,6 +131,20 @@ export interface AndroidCoreClient extends VaultCoreClient {
    */
   openExternal(url: string): Promise<void>;
 
+  /**
+   * Opaque marker of the clipboard text right before the export page copies
+   * the address. Empty when the clipboard has no text or the read failed; an
+   * empty mark never authorizes a clear. The plaintext never reaches JS.
+   */
+  clipboardMark(): Promise<string>;
+
+  /**
+   * Clears the clipboard only when its text still matches `mark` (the user
+   * has not copied something else meanwhile). Resolves false on a stale mark
+   * or a failed call, leaving the clipboard untouched.
+   */
+  clipboardClearIfUnchanged(mark: string): Promise<boolean>;
+
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
@@ -375,6 +389,18 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     openExternal(url) {
       return invoke<void>("open_external", { url });
+    },
+
+    clipboardMark() {
+      // A failed read is reported as "no mark": the export page then never
+      // clears the clipboard instead of clearing something it cannot verify.
+      return invoke<string>("clipboard_mark").catch(() => "");
+    },
+
+    clipboardClearIfUnchanged(mark) {
+      return invoke<boolean>("clipboard_clear_if_unchanged", { mark }).catch(
+        () => false,
+      );
     },
 
     sessionStatus() {

@@ -21,6 +21,10 @@ keel-session = { path = "../../../crates/keel-session" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["sync"] }
 zeroize = "1"
+# Clipboard change markers for the export page (same versions as keel-core,
+# already resolved in this workspace's lock).
+sha2 = "0.11.3"
+hex = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
