@@ -772,6 +772,12 @@ test("VAULT_LOCKED during a media send requeues it with its ids and ignores stal
   h.sendFor(image.clientId).reject("VAULT_LOCKED");
   await flush();
   assert.equal(image.state, "waiting");
+  assert.notEqual(image.state, "failed", "a held media item never fails");
+  assert.equal(image.errorCode, null, "a held item carries no failure");
+  assert.ok(
+    h.queue.pausedReasonsSnapshot().includes("soft-lock"),
+    "the lock reason holds the queue",
+  );
   assert.equal(image.uploadId, uploadId);
   assert.equal(image.source?.path, path);
   h.emitUpload({
@@ -782,11 +788,33 @@ test("VAULT_LOCKED during a media send requeues it with its ids and ignores stal
     totalBytes: 100,
   });
   assert.equal(image.state, "waiting", "a stale upload event cannot revive it");
+  const next = h.queue.enqueueImage(img("x"));
+  await flush();
+  assert.equal(h.calls.send, 1, "nothing new is sent while held");
   h.queue.noteLockIdentity("kl1same");
   h.queue.unlock("kl1same");
   await flush();
+  // Same-conversation images serialize on the image slot: the held image
+  // restarts now, and the queued one starts only once it settles.
   assert.equal(h.calls.send, 2);
-  assert.equal(h.sendFor(image.clientId).options.ids.uploadId, uploadId);
+  h.sends[1].settle("sent", "msg-after-lock");
+  await flush();
+  assert.equal(h.calls.send, 3);
+  assert.equal(
+    h.sendFor(image.clientId).options.ids.uploadId,
+    uploadId,
+    "the held image keeps its upload id",
+  );
+  assert.equal(
+    h.sendFor(next.clientId).options.ids.uploadId,
+    next.uploadId,
+    "the queued image follows it in order",
+  );
+  assert.deepEqual(
+    h.sends.slice(1).map((send) => send.options.clientId),
+    [image.clientId, next.clientId],
+    "both media items resume in enqueue order, none discarded",
+  );
 });
 
 test("a late VAULT_LOCKED after abort changes nothing and does not pause", async () => {

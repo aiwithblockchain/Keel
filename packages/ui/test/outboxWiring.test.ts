@@ -10,6 +10,7 @@ import type { OutboxItem } from "../src/sendQueue.ts";
 import {
   beginOutboxSoftLock,
   createOutboxStubAdapter,
+  discardOutbox,
   finishOutboxUnlock,
   getOutboxQueue,
   registerOutboxDraftSource,
@@ -231,4 +232,43 @@ test("a null identity capture drops the queue on unlock", async () => {
   finishOutboxUnlock("kl1same");
   await flush();
   assert.equal(queue.allItems().length, 0);
+});
+
+test("a wipe reset discards a queue paused by the soft lock", async () => {
+  // Duress wipe / erased vault: no unlock is ever coming, so the reset must
+  // drop the held bubbles instead of leaving them waiting forever.
+  const { adapter } = gateAdapter();
+  const queue = getOutboxQueue({ media: adapter });
+  beginOutboxSoftLock(async () => "kl1wiped");
+  queue.enqueueText({ to: "alice", text: "waiting" });
+  assert.equal(queue.allItems().length, 1);
+  assert.deepEqual(queue.pausedReasonsSnapshot(), ["soft-lock"]);
+  discardOutbox();
+  assert.equal(queue.allItems().length, 0, "the erased vault's bubbles are gone");
+  assert.deepEqual(queue.pausedReasonsSnapshot(), [], "no pause survives the wipe");
+});
+
+test("a pending soft-lock capture cannot repopulate a discarded queue", async () => {
+  // The reset clears synchronously, in the same tick as the state switch; a
+  // capture or unlock that resolves afterwards must not write anything back.
+  const { adapter } = gateAdapter();
+  const queue = getOutboxQueue({ media: adapter });
+  let release: (value: string | null) => void = () => {};
+  beginOutboxSoftLock(
+    () =>
+      new Promise<string | null>((resolve) => {
+        release = resolve;
+      }),
+  );
+  await Promise.resolve();
+  queue.enqueueText({ to: "alice", text: "held" });
+  assert.equal(queue.allItems().length, 1);
+  discardOutbox();
+  assert.equal(queue.allItems().length, 0, "cleared before the state switch");
+  assert.deepEqual(queue.pausedReasonsSnapshot(), []);
+  release("kl1same");
+  finishOutboxUnlock("kl1same");
+  await flush();
+  assert.equal(queue.allItems().length, 0, "a late unlock resurrects nothing");
+  assert.deepEqual(queue.pausedReasonsSnapshot(), []);
 });

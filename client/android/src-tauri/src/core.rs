@@ -1164,6 +1164,11 @@ impl CoreState {
         service.directory_lookup(request).await
     }
 
+    /// Deliberately has no `guard_unlocked` (and neither does `message_retry`):
+    /// its failure path runs `fail_closed_cleanup`, which would drop queued
+    /// drafts and outbox items the send queue needs to keep alive as `waiting`
+    /// across a lock. A lock landing mid-send surfaces as `VAULT_LOCKED` from
+    /// the kernel instead, so do not add the guard here for symmetry.
     pub async fn message_send(
         &self,
         request: MessageSendRequest,
@@ -1348,6 +1353,8 @@ impl CoreState {
         service.media_cancel(request)
     }
 
+    /// Same reasoning as `message_send`: no `guard_unlocked` here, because
+    /// its cleanup would discard the outbox item the queue keeps as `waiting`.
     pub async fn message_retry(
         &self,
         request: MessageRetryRequest,

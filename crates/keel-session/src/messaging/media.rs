@@ -40,7 +40,9 @@ pub(crate) const MAX_PLAINTEXT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ID_BYTES: usize = 128;
 
 /// Maps a guarded file-store failure onto the command boundary: a fence
-/// refusal is fail-closed `INTERNAL`; an I/O failure keeps its own shape.
+/// refusal is fail-closed — `INTERNAL` for a latch or lock-order refusal,
+/// `VAULT_LOCKED` when the storage epoch moved (a lock or erase landed); an
+/// I/O failure keeps its own shape.
 ///
 /// Mirrors [`guarded_db_error`] for the file store: `site` names the write
 /// point and appears in the debug-build `fs.guard` line for a fence refusal,
@@ -62,7 +64,14 @@ fn guarded_command_error(site: &'static str, error: GuardedError<CommandError>) 
             {
                 let _ = (site, &error);
             }
-            internal_error()
+            if matches!(error, GateError::EpochChanged { .. }) {
+                // A lock or erase landed between capture and write: answer as
+                // a locked vault so the UI holds the work instead of failing
+                // it (same mapping as `guarded_db_error`).
+                super::vault_locked_error()
+            } else {
+                internal_error()
+            }
         }
         GuardedError::Inner(error) => error,
     }
@@ -1586,11 +1595,11 @@ mod tests {
     }
 
     /// The `fs.guard` line names only the site and the kind (a path, an
-    /// address or content must never reach it), and a fence refusal still
+    /// address or content must never reach it), and a lock-order refusal still
     /// fails closed while an I/O failure keeps its own shape.
     #[cfg(debug_assertions)]
     #[test]
-    fn a_fence_refusal_maps_to_internal_and_names_its_site() {
+    fn a_nested_lease_maps_to_internal_and_names_its_site() {
         assert_eq!(
             fs_guard_line("store_pending_media_blocking", "nested_lease"),
             r#"{"m":"fs.guard","site":"store_pending_media_blocking","kind":"nested_lease"}"#
@@ -1607,6 +1616,34 @@ mod tests {
             guarded_command_error("media_download_inner", GuardedError::Inner(io.clone())),
             io
         );
+    }
+
+    /// A storage epoch that moved under a media write answers like a locked
+    /// vault, so the sender holds the item instead of failing it; the latch
+    /// stays a fail-closed `INTERNAL`.
+    #[test]
+    fn an_epoch_refusal_answers_vault_locked() {
+        let stale = guarded_command_error(
+            "media_download_inner",
+            GuardedError::Gate(GateError::EpochChanged {
+                expected: 1,
+                actual: 2,
+            }),
+        );
+        assert_eq!(stale, CommandError::new(ErrorCode::VaultLocked));
+        let latched = guarded_command_error(
+            "media_download_inner",
+            GuardedError::Gate(GateError::EraseLatched),
+        );
+        assert_eq!(latched, CommandError::new(ErrorCode::Internal));
+        // A lock-order bug is not a vault state either; release builds must
+        // see this classification too, so it lives here, not only in the
+        // debug-only site-line test.
+        let nested = guarded_command_error(
+            "media_download_inner",
+            GuardedError::Gate(GateError::NestedLock),
+        );
+        assert_eq!(nested, CommandError::new(ErrorCode::Internal));
     }
 
     /// `EraseLatched` is the one refusal that deletes: the deletion segment

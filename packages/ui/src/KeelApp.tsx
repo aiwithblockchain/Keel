@@ -1155,6 +1155,9 @@ export function KeelApp({
             dispatch({ type: "explicit-unlock" });
           }}
           onResetToOnboarding={() => {
+            // A duress wipe erased the vault: nothing may carry into the
+            // next one (same reset as `resetAfterErase`).
+            discardOutbox();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}

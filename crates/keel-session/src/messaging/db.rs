@@ -508,16 +508,19 @@ impl MessageDb {
 
 /// Maps a guarded database failure onto the command boundary.
 ///
-/// Boundary table (P1a, unchanged): every fence refusal —
-/// `GateError::EpochChanged` (entry check), `GateError::EraseLatched`,
-/// `GateError::NestedLock` — and a commit-time `DbError::EpochChanged`
-/// (arriving as `Inner`) all fail closed with `ErrorCode::Internal`; a stale
+/// Boundary table: `EraseLatched` and `NestedLock` fail closed with
+/// `ErrorCode::Internal`; an epoch move — `GateError::EpochChanged` (entry
+/// check) or a commit-time `DbError::EpochChanged` arriving as `Inner` — answers
+/// `ErrorCode::VaultLocked`, because a lock or erase landed between the
+/// command's capture and its write, and the caller's next step is to wait for
+/// the same account to unlock, or for that account to be erased. A stale
 /// generation is never reported as a closed database and never becomes a
 /// "retry the command" answer. `Inner` otherwise keeps the existing
 /// `From<DbError>` mapping. The kernel layer keeps the two classes distinct:
-/// [`DbError::is_transient`] still returns `false` for `EpochChanged`, so the
-/// inbound path classifies a commit-time change as `Stop`, while a fence
-/// refusal at entry is `Transient` (the rebuilt service retries the frame).
+/// [`DbError::is_transient`] still returns
+/// `false` for `EpochChanged`, so the inbound path classifies a commit-time
+/// change as `Stop`, while a fence refusal at entry is `Transient` (the
+/// rebuilt service retries the frame).
 ///
 /// `site` names the write point and appears in the debug-build log line for a
 /// fence refusal, so a lock-order bug (`nested_lease`) is locatable instead of
@@ -538,8 +541,15 @@ pub(crate) fn guarded_db_error(site: &'static str, error: GuardedError<DbError>)
             {
                 let _ = (site, &error);
             }
-            CommandError::new(ErrorCode::Internal)
+            if matches!(error, GateError::EpochChanged { .. }) {
+                super::vault_locked_error()
+            } else {
+                CommandError::new(ErrorCode::Internal)
+            }
         }
+        // A commit-time move means the same as the entry check: a lock or
+        // erase landed, so the command answers like any locked-vault call.
+        GuardedError::Inner(DbError::EpochChanged { .. }) => super::vault_locked_error(),
         GuardedError::Inner(error) => CommandError::from(error),
     }
 }
@@ -979,6 +989,35 @@ mod tests {
                 crate::storage::GateError::EpochChanged { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn an_epoch_mismatch_answers_vault_locked() {
+        // The entry check and the commit-time move mean the same thing: a
+        // lock or erase landed, so the command answers as a locked vault and
+        // the UI holds the work until the same account unlocks.
+        let moved = guarded_db_error(
+            "test",
+            GuardedError::Gate(crate::storage::GateError::EpochChanged {
+                expected: 1,
+                actual: 2,
+            }),
+        );
+        assert_eq!(moved.code, ErrorCode::VaultLocked);
+        let late = guarded_db_error(
+            "test",
+            GuardedError::Inner(DbError::EpochChanged {
+                expected: 1,
+                actual: 2,
+            }),
+        );
+        assert_eq!(late.code, ErrorCode::VaultLocked);
+        // A lock-order bug is not a vault state and stays INTERNAL.
+        let nested = guarded_db_error(
+            "test",
+            GuardedError::Gate(crate::storage::GateError::NestedLock),
+        );
+        assert_eq!(nested.code, ErrorCode::Internal);
     }
 
     #[test]

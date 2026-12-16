@@ -71,6 +71,10 @@ pub(crate) fn internal_error() -> CommandError {
     CommandError::new(ErrorCode::Internal)
 }
 
+pub(crate) fn vault_locked_error() -> CommandError {
+    CommandError::new(ErrorCode::VaultLocked)
+}
+
 pub(crate) fn auth_failed() -> CommandError {
     CommandError::new(ErrorCode::AuthFailed)
 }
@@ -382,8 +386,10 @@ impl MessagingService {
     /// `EraseLatched` when the latch is set and `NestedLock` when the calling
     /// thread already holds the write side (bounded lease variants return
     /// `Ok(None)` on timeout, never an error). `EraseLatched` and
-    /// `EpochChanged` surface as a fail-closed [`ErrorCode::Internal`] command
-    /// error; a missing gate also fails closed — a guarded write never falls
+    /// `NestedLock` surface as a fail-closed [`ErrorCode::Internal`] command
+    /// error; `EpochChanged` surfaces as [`ErrorCode::VaultLocked`], because a
+    /// lock or erase landed and the caller's next step is to wait for the
+    /// unlock. A missing gate also fails closed — a guarded write never falls
     /// back to an unfenced implementation.
     ///
     /// Inside the lease this method takes the vault slot lock only for
@@ -718,13 +724,13 @@ mod tests {
                 crate::storage::GateError::EpochChanged { .. }
             ))
         ));
-        // End-to-end: a fenced write point of this now-stale service fails
-        // closed with INTERNAL; the epoch check refuses it before the
+        // End-to-end: a fenced write point of this now-stale service answers
+        // like any locked-vault call; the epoch check refuses it before the
         // connection is touched.
         let late = service.apply_receipt("late", DeliveryStatus::Delivered);
         assert_eq!(
             late.expect_err("a write after the lock must fail").code,
-            ErrorCode::Internal
+            ErrorCode::VaultLocked
         );
         assert!(!service.db().is_open());
     }
