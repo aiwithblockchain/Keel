@@ -99,3 +99,31 @@ test("vaultFormProblemMessage maps each problem to its copy", () => {
     t.settings.duressSameAsPassword,
   );
 });
+
+// P3-1: length is counted in Unicode scalars like the core's chars().count(),
+// not UTF-16 units. Four emoji are 8 code units but only 4 characters.
+test("password length counts scalars, not UTF-16 units", () => {
+  const fourEmoji = "🔐🔑🧩🚀";
+  const eightEmoji = "🔐🔑🧩🚀🌍🎯🔥💎";
+  assert.equal(fourEmoji.length, 8, "the fixture is 8 UTF-16 units");
+  assert.equal(Array.from(fourEmoji).length, 4);
+
+  const change = (next: string) =>
+    validatePasswordChange({
+      currentPassword: "eight8888",
+      newPassword: next,
+      confirmPassword: next,
+    });
+  const duress = (next: string) =>
+    validateDuressEnable({
+      password: "eight8888",
+      duressPassword: next,
+      confirmPassword: next,
+    });
+
+  assert.equal(change(fourEmoji), "tooShort");
+  assert.equal(change(eightEmoji), null);
+  assert.equal(duress(fourEmoji), "tooShort");
+  assert.equal(duress(eightEmoji), null);
+});
+

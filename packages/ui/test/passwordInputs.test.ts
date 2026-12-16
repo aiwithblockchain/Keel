@@ -29,7 +29,7 @@ const EXPECTED_COUNTS: Record<string, number> = {
   "LockScreen.tsx": 1,
   "AccountDeletionPage.tsx": 1,
   "Onboarding.tsx": 2,
-  "SettingsScreen.tsx": 8,
+  "SettingsScreen.tsx": 7,
 };
 
 test("every password input disables IME smart features and autofill", () => {

@@ -104,7 +104,7 @@ test("the About group collapses to one row that opens the About page", () => {
   }
   assert.match(settings, /page === "about"/);
   assert.match(settings, /t\.settings\.aboutPage\.version/);
-  assert.match(settings, /setDoc\("productBoundary"\)/);
+  assert.match(settings, /openDoc\("productBoundary"\)/);
   // Version row is brand-named under a VERSION heading, not "Version" twice.
   assert.match(settings, /\{t\.brand\}/);
   // About headings share the root's heading element and style.
@@ -208,11 +208,22 @@ test("Log out lives on the account page, not in the security registry", () => {
   assert.match(account, /lockVault\(core\)/);
   // Only a signed-in session sees the row.
   assert.match(account, /loggedIn \? \(/);
+  // Closing the confirmation returns focus to the row that opened it, like the
+  // QR, biometric, duress, doc and link dialogs.
+  assert.match(
+    account,
+    /const logoutReturnRef = useRef<HTMLElement \| null>\(null\)/,
+  );
+  assert.match(account, /function openLogout\(\): void/);
+  assert.match(account, /function closeLogout\(\): void/);
+  assert.match(account, /onClick=\{openLogout\}/);
+  assert.match(account, /onClick=\{closeLogout\}/);
+  assert.match(account, /logoutReturnRef\.current\?\.focus\(\)/);
   assert.ok(!settings.includes("logoutConfirmTitle"));
   assert.ok(!settings.includes("sessionLogout"));
 });
 
-test("the account page keeps the address, recovery and danger rows", () => {
+test("the account page keeps address and danger rows; recovery needs onExport", () => {
   // One address block, displayed uppercase; Copy and the QR sheet share the
   // canonical lowercase value the kernel handed us.
   assert.match(account, /\{displayAddress\(address\)\}/);
@@ -226,11 +237,17 @@ test("the account page keeps the address, recovery and danger rows", () => {
   assert.match(account, /t\.account\.changeNickname/);
   assert.match(account, /t\.account\.changeAvatar/);
 
-  // Recovery rows: both say "Requires password"; the E2 flow lands behind
-  // the export callback, so the value never changes.
-  assert.equal(account.match(/t\.account\.requiresPassword/g)?.length, 2);
-  assert.match(account, /onExport\("mnemonic"\)/);
-  assert.match(account, /onExport\("walletKey"\)/);
+  // Recovery renders only when the E2 export callback is wired; both rows say
+  // "Requires password" and the value never changes.
+  const exportStart = account.indexOf("{onExport ? (");
+  assert.ok(exportStart > 0, "the recovery group is conditional on onExport");
+  const exportEnd = account.indexOf(") : null}", exportStart);
+  assert.ok(exportEnd > exportStart, "the conditional group closes");
+  const recovery = account.slice(exportStart, exportEnd);
+  assert.match(recovery, /t\.account\.exportTitle/);
+  assert.equal(recovery.match(/t\.account\.requiresPassword/g)?.length, 2);
+  assert.match(recovery, /onExport\("mnemonic"\)/);
+  assert.match(recovery, /onExport\("walletKey"\)/);
 
   // Delete is a danger row; logout keeps its muted value.
   assert.match(account, /className="settings-row danger"/);
@@ -484,10 +501,14 @@ test("the password page follows the three-page spec", () => {
   assert.ok(end > start, "the branch ends before the demo page");
   const branch = settings.slice(start, end);
 
-  // Hint sits under the new-password field.
+  // Hint sits under the new-password field and is wired to its input.
   assert.match(
     branch,
-    /<p className="hint">\{t\.settings\.passwordHint\}<\/p>/,
+    /<p className="hint" id="keel-new-password-hint">\s*\{t\.settings\.passwordHint\}\s*<\/p>/,
+  );
+  assert.match(
+    branch,
+    /aria-describedby=\{\s*error\s*\?\s*"keel-new-password-hint keel-password-error"\s*:\s*"keel-new-password-hint"\s*\}/,
   );
 
   // The error line sits between the confirm field and the action row.
@@ -500,12 +521,23 @@ test("the password page follows the three-page spec", () => {
     confirmAt > 0 && errorAt > confirmAt && errorAt < actionsAt,
     "the error renders above the actions",
   );
-  assert.match(branch, /<p className="lock-error" role="alert">/);
+  assert.match(
+    branch,
+    /<p className="lock-error" role="alert" id="keel-password-error">/,
+  );
+  // Both outer inputs point at the error only while it exists.
+  assert.equal(
+    (branch.match(/aria-describedby=\{\s*error\s*\?\s*"keel-password-error"\s*:\s*undefined\s*\}/g) ?? [])
+      .length,
+    2,
+    "current and confirm point at the error conditionally",
+  );
 
   // Save, then Cancel, in the shared page-actions row.
   const saveAt = branch.indexOf("{t.settings.save}");
   const cancelAt = branch.indexOf("{t.settings.cancel}");
   assert.ok(saveAt > 0 && cancelAt > saveAt, "Cancel follows Save");
+  assert.match(branch, /disabled=\{busy\}\s*onClick=\{backToSecurity\}/);
 
   // Every input (and Cancel) is read-only while the change is in flight.
   assert.equal(
@@ -532,5 +564,48 @@ test("the password page follows the three-page spec", () => {
   assert.match(settings, /t\.settings\.passwordMismatch/);
   assert.match(settings, /t\.settings\.passwordRejected/);
   assert.match(settings, /t\.settings\.wrongPassword/);
+  // The kernel error maps AUTH_FAILED to "incorrect password", INVALID_INPUT
+  // to the rejected copy, and anything else to the generic retry text.
+  assert.match(
+    settings,
+    /code\s*===\s*"AUTH_FAILED"\s*\?\s*t\.settings\.wrongPassword\s*:\s*code\s*===\s*"INVALID_INPUT"\s*\?\s*t\.settings\.passwordRejected\s*:\s*t\.settings\.actionFailed/,
+  );
+  // Success notices (password and duress) are announced as status text.
+  assert.match(
+    settings,
+    /\{notice \? \(\s*<p className="hint" role="status">/,
+  );
 });
+
+test("the doc and link sheets trap focus and name their titles", () => {
+  // Both sheets carry the dialog focus hook and point at their h2.
+  assert.match(
+    settings,
+    /useDialogFocus\(doc !== null, docDialogRef, closeDoc\)/,
+  );
+  assert.match(
+    settings,
+    /useDialogFocus\(link !== null, linkDialogRef, closeLink\)/,
+  );
+  assert.match(settings, /aria-labelledby="keel-doc-title"/);
+  assert.match(settings, /aria-labelledby="keel-link-title"/);
+  assert.match(settings, /id="keel-doc-title"/);
+  assert.match(settings, /id="keel-link-title"/);
+  assert.match(settings, /ref=\{docDialogRef\}/);
+  assert.match(settings, /ref=\{linkDialogRef\}/);
+
+  // Openers record the returning row and close through the wrappers.
+  assert.match(
+    settings,
+    /const sheetReturnRef = useRef<HTMLElement \| null>\(null\)/,
+  );
+  assert.match(settings, /function openDoc\(next: SettingsDocument\): void/);
+  assert.match(settings, /function closeDoc\(\): void/);
+  assert.match(settings, /function closeLink\(\): void/);
+  assert.match(settings, /setDoc\(null\);\s*sheetReturnRef\.current\?\.focus\(\)/);
+  assert.match(settings, /onOpenDoc=\{openDoc\}/);
+  assert.doesNotMatch(settings, /onClick=\{\(\) => setDoc\(/);
+  assert.doesNotMatch(settings, /onClick=\{\(\) => setLink\(/);
+});
+
 

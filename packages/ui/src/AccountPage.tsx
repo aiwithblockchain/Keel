@@ -86,6 +86,9 @@ export function AccountPage({
   const nicknameEditRef = useRef<HTMLButtonElement | null>(null);
   const showQrRef = useRef<HTMLButtonElement | null>(null);
   const qrRef = useRef<HTMLDivElement | null>(null);
+  const logoutRef = useRef<HTMLDivElement | null>(null);
+  /** The row that opened the logout confirmation; focus returns here. */
+  const logoutReturnRef = useRef<HTMLElement | null>(null);
 
   // The kernel's effective id already covers "nothing picked yet".
   const shownAvatar = effectiveAvatarId(avatarDraft, profile?.avatarId ?? 0);
@@ -113,6 +116,13 @@ export function AccountPage({
   }, [editingNickname]);
 
   useDialogFocus(qrOpen, qrRef, () => closeQr());
+  // Escape closes the logout confirmation unless the logout is in flight;
+  // the busy state keeps the dialog open, matching Cancel's disabled rule.
+  useDialogFocus(confirmingLogout, logoutRef, () => {
+    if (!logoutBusy) {
+      closeLogout();
+    }
+  });
 
   // System back inside Settings: delete page dialogs, the logout confirmation,
   // the QR sheet and the avatar picker close first; false lets Settings
@@ -134,8 +144,7 @@ export function AccountPage({
         return true;
       }
       if (confirmingLogout) {
-        setConfirmingLogout(false);
-        setLogoutError("");
+        closeLogout();
         return true;
       }
       if (qrOpen) {
@@ -257,6 +266,21 @@ export function AccountPage({
     showQrRef.current?.focus();
   }
 
+  function openLogout(): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      logoutReturnRef.current = active;
+    }
+    setLogoutError("");
+    setConfirmingLogout(true);
+  }
+
+  function closeLogout(): void {
+    setConfirmingLogout(false);
+    setLogoutError("");
+    logoutReturnRef.current?.focus();
+  }
+
   // Logging out must not fake a signed-out state: a failed token clear keeps
   // the session, so the dialog stays open with a retry hint and nothing
   // navigates. A failed lock fails closed as well.
@@ -339,6 +363,7 @@ export function AccountPage({
                       // validateNickname's and the counter's.
                       maxLength={NICKNAME_MAX_SCALARS * 3}
                       autoComplete="off"
+                      aria-label={t.profile.nicknamePlaceholder}
                       placeholder={t.profile.nicknamePlaceholder}
                       disabled={savingNickname}
                       onChange={(event) => setDraft(event.target.value)}
@@ -443,27 +468,35 @@ export function AccountPage({
             </>
           ) : null}
 
-          <h2 className="settings-group-head">{t.account.exportTitle}</h2>
-          <div className="settings-card">
-            <button
-              className="settings-row"
-              type="button"
-              onClick={onExport ? () => onExport("mnemonic") : undefined}
-            >
-              <span>{t.account.exportMnemonic}</span>
-              <span className="settings-value">{t.account.requiresPassword}</span>
-              <span className="settings-chevron">›</span>
-            </button>
-            <button
-              className="settings-row"
-              type="button"
-              onClick={onExport ? () => onExport("walletKey") : undefined}
-            >
-              <span>{t.account.exportWalletKey}</span>
-              <span className="settings-value">{t.account.requiresPassword}</span>
-              <span className="settings-chevron">›</span>
-            </button>
-          </div>
+          {onExport ? (
+            <>
+              <h2 className="settings-group-head">{t.account.exportTitle}</h2>
+              <div className="settings-card">
+                <button
+                  className="settings-row"
+                  type="button"
+                  onClick={() => onExport("mnemonic")}
+                >
+                  <span>{t.account.exportMnemonic}</span>
+                  <span className="settings-value">
+                    {t.account.requiresPassword}
+                  </span>
+                  <span className="settings-chevron">›</span>
+                </button>
+                <button
+                  className="settings-row"
+                  type="button"
+                  onClick={() => onExport("walletKey")}
+                >
+                  <span>{t.account.exportWalletKey}</span>
+                  <span className="settings-value">
+                    {t.account.requiresPassword}
+                  </span>
+                  <span className="settings-chevron">›</span>
+                </button>
+              </div>
+            </>
+          ) : null}
 
           <h2 className="settings-group-head">{t.account.dangerZone}</h2>
           <div className="settings-card">
@@ -471,10 +504,7 @@ export function AccountPage({
               <button
                 className="settings-row"
                 type="button"
-                onClick={() => {
-                  setLogoutError("");
-                  setConfirmingLogout(true);
-                }}
+                onClick={openLogout}
               >
                 <span>{t.settings.logout}</span>
                 <span className="settings-value">{t.account.logoutKeeps}</span>
@@ -537,10 +567,10 @@ export function AccountPage({
           className="dialog-wrap show"
           role="dialog"
           aria-modal="true"
-          aria-label={t.settings.logoutConfirmTitle}
+          aria-labelledby="keel-logout-title"
         >
-          <div className="dialog">
-            <h2>{t.settings.logoutConfirmTitle}</h2>
+          <div className="dialog" ref={logoutRef}>
+            <h2 id="keel-logout-title">{t.settings.logoutConfirmTitle}</h2>
             <p>{t.settings.logoutConfirmBody}</p>
             {logoutError ? (
               <p className="lock-error" role="alert">
@@ -557,10 +587,10 @@ export function AccountPage({
                 {t.settings.logoutConfirm}
               </button>
               <button
-                className="ghost"
+                className="secondary"
                 type="button"
                 disabled={logoutBusy}
-                onClick={() => setConfirmingLogout(false)}
+                onClick={closeLogout}
               >
                 {t.settings.cancel}
               </button>

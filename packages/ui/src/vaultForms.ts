@@ -1,6 +1,7 @@
 import type { CommandError } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
+import { MIN_PASSWORD_CHARS, passwordLength } from "./password.ts";
 
 /**
  * Pure validation and error-copy helpers for the vault forms on the settings
@@ -21,12 +22,10 @@ export interface DuressEnableInput {
 
 export type VaultFormProblem = "tooShort" | "mismatch" | "sameAsPassword";
 
-export const MIN_PASSWORD_LENGTH = 8;
-
 export function validatePasswordChange(
   input: PasswordChangeInput,
 ): VaultFormProblem | null {
-  if (input.newPassword.length < MIN_PASSWORD_LENGTH) {
+  if (passwordLength(input.newPassword) < MIN_PASSWORD_CHARS) {
     return "tooShort";
   }
   if (input.newPassword !== input.confirmPassword) {
@@ -38,7 +37,7 @@ export function validatePasswordChange(
 export function validateDuressEnable(
   input: DuressEnableInput,
 ): VaultFormProblem | null {
-  if (input.duressPassword.length < MIN_PASSWORD_LENGTH) {
+  if (passwordLength(input.duressPassword) < MIN_PASSWORD_CHARS) {
     return "tooShort";
   }
   if (input.duressPassword === input.password) {

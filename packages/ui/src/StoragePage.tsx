@@ -414,7 +414,7 @@ export function StoragePage({
                 {clearing ? t.settings.storage.clearing : t.settings.storage.confirm}
               </button>
               <button
-                className="ghost"
+                className="secondary"
                 type="button"
                 disabled={clearing}
                 onClick={() => {

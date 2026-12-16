@@ -130,6 +130,10 @@ export function SettingsScreen({
   const [linkCopy, setLinkCopy] = useState<"" | "copied" | "failed">("");
   const docRef = useRef<SettingsDocument | null>(null);
   const linkRef = useRef<{ href: string; label: string } | null>(null);
+  const docDialogRef = useRef<HTMLDivElement | null>(null);
+  const linkDialogRef = useRef<HTMLDivElement | null>(null);
+  /** The row that opened the current sheet; focus returns here on close. */
+  const sheetReturnRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     docRef.current = doc;
@@ -138,6 +142,11 @@ export function SettingsScreen({
   useEffect(() => {
     linkRef.current = link;
   }, [link]);
+
+  // The doc and link sheets get the same focus trap, Escape handling and
+  // focus restoration as the other dialogs.
+  useDialogFocus(doc !== null, docDialogRef, closeDoc);
+  useDialogFocus(link !== null, linkDialogRef, closeLink);
 
   const platform = usePlatform();
   const pageRef = useRef<SettingsPage>(page);
@@ -367,11 +376,11 @@ export function SettingsScreen({
             return true;
           }
           if (docRef.current) {
-            setDoc(null);
+            closeDoc();
             return true;
           }
           if (linkRef.current) {
-            setLink(null);
+            closeLink();
             return true;
           }
           return handler();
@@ -717,9 +726,33 @@ export function SettingsScreen({
     }
   }
 
+  // The doc/link sheets return focus to the row that opened them; both open
+  // paths record that row before switching the state.
+  function openDoc(next: SettingsDocument): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      sheetReturnRef.current = active;
+    }
+    setDoc(next);
+  }
+
+  function closeDoc(): void {
+    setDoc(null);
+    sheetReturnRef.current?.focus();
+  }
+
+  function closeLink(): void {
+    setLink(null);
+    sheetReturnRef.current?.focus();
+  }
+
   // The shell opens https/http/mailto; anything else (or a missing command)
   // falls back to a sheet whose link text can be copied.
   function openLink(href: string, label: string): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      sheetReturnRef.current = active;
+    }
     const open = core.openExternal;
     if (typeof open === "function") {
       void open.call(core, href).catch(() => {
@@ -1024,7 +1057,7 @@ export function SettingsScreen({
                           className="settings-row"
                           type="button"
                           key={entry.id}
-                          onClick={() => setDoc(entry.doc)}
+                          onClick={() => openDoc(entry.doc)}
                         >
                           <span>{entry.label(t)}</span>
                           <span className="settings-chevron">›</span>
@@ -1073,7 +1106,7 @@ export function SettingsScreen({
                   className="settings-row"
                   type="button"
                   key={key}
-                  onClick={() => setDoc(key)}
+                  onClick={() => openDoc(key)}
                 >
                   <span>{t.settings.rows[key]}</span>
                   <span className="settings-chevron">›</span>
@@ -1087,7 +1120,7 @@ export function SettingsScreen({
               <button
                 className="settings-row"
                 type="button"
-                onClick={() => setDoc("productBoundary")}
+                onClick={() => openDoc("productBoundary")}
               >
                 <span>{t.settings.rows.productBoundary}</span>
                 <span className="settings-chevron">›</span>
@@ -1179,7 +1212,11 @@ export function SettingsScreen({
                 </button>
               ) : null}
             </div>
-            {notice ? <p className="hint">{notice}</p> : null}
+            {notice ? (
+              <p className="hint" role="status">
+                {notice}
+              </p>
+            ) : null}
           </>
         ) : null}
 
@@ -1294,6 +1331,9 @@ export function SettingsScreen({
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
                 disabled={busy}
+                aria-describedby={
+                  error ? "keel-password-error" : undefined
+                }
                 onChange={(event) => setCurrentPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -1316,6 +1356,11 @@ export function SettingsScreen({
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
                 disabled={busy}
+                aria-describedby={
+                  error
+                    ? "keel-new-password-hint keel-password-error"
+                    : "keel-new-password-hint"
+                }
                 onChange={(event) => setNewPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -1323,7 +1368,9 @@ export function SettingsScreen({
                   }
                 }}
               />
-              <p className="hint">{t.settings.passwordHint}</p>
+              <p className="hint" id="keel-new-password-hint">
+                {t.settings.passwordHint}
+              </p>
             </div>
             <div className="field">
               <label htmlFor="keel-confirm-password">
@@ -1339,6 +1386,9 @@ export function SettingsScreen({
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
                 disabled={busy}
+                aria-describedby={
+                  error ? "keel-password-error" : undefined
+                }
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -1348,7 +1398,7 @@ export function SettingsScreen({
               />
             </div>
             {error ? (
-              <p className="lock-error" role="alert">
+              <p className="lock-error" role="alert" id="keel-password-error">
                 {error}
               </p>
             ) : null}
@@ -1392,21 +1442,22 @@ export function SettingsScreen({
             platform={platform.kind}
             t={membershipStrings(document.documentElement.lang)}
             canPurchase={false}
-            onOpenDoc={(doc) => setDoc(doc)}
+            onOpenDoc={openDoc}
           />
         ) : null}
       </div>
 
       {doc ? (
-        <div className="sheet-wrap show" role="dialog" aria-modal="true">
-          <div className="sheet doc">
+        <div
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="keel-doc-title"
+        >
+          <div className="sheet doc" ref={docDialogRef}>
             <div className="sheet-head">
-              <h2>{docContent(doc).title}</h2>
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => setDoc(null)}
-              >
+              <h2 id="keel-doc-title">{docContent(doc).title}</h2>
+              <button className="ghost" type="button" onClick={closeDoc}>
                 {t.close}
               </button>
             </div>
@@ -1604,15 +1655,16 @@ export function SettingsScreen({
       ) : null}
 
       {link ? (
-        <div className="sheet-wrap show" role="dialog" aria-modal="true">
-          <div className="sheet">
+        <div
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="keel-link-title"
+        >
+          <div className="sheet" ref={linkDialogRef}>
             <div className="sheet-head">
-              <h2>{link.label}</h2>
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => setLink(null)}
-              >
+              <h2 id="keel-link-title">{link.label}</h2>
+              <button className="ghost" type="button" onClick={closeLink}>
                 {t.close}
               </button>
             </div>

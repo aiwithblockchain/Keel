@@ -820,7 +820,11 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
     /appBuild \? `\$\{appVersion\} \(\$\{appBuild\}\)` : appVersion/,
     "the host build number joins the version when supplied",
   );
-  assert.match(settings, /onOpenDoc=\{\(doc\) => setDoc\(doc\)\}/);
+  assert.match(
+    settings,
+    /onOpenDoc=\{openDoc\}/,
+    "membership docs open through the sheet focus wrapper",
+  );
   assert.match(appTabs, /appBuild=\{appBuild\}/);
   assert.match(keelApp, /appBuild=\{appBuild\}/);
 });

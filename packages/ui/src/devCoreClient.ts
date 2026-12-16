@@ -70,6 +70,7 @@ import {
 
 import { validateNickname } from "./avatar.ts";
 import { validateNote } from "./note.ts";
+import { MIN_PASSWORD_CHARS, passwordLength } from "./password.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type AnyHandler = (payload: unknown) => void;
@@ -635,7 +636,7 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "AUTH_FAILED" } satisfies CommandError;
       }
       if (
-        request.newPassword.length < 8 ||
+        passwordLength(request.newPassword) < MIN_PASSWORD_CHARS ||
         request.newPassword === duressPassword
       ) {
         throw invalidInput();
@@ -652,7 +653,7 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "AUTH_FAILED" } satisfies CommandError;
       }
       if (
-        request.duressPassword.length < 8 ||
+        passwordLength(request.duressPassword) < MIN_PASSWORD_CHARS ||
         request.duressPassword === vaultPassword
       ) {
         throw invalidInput();
