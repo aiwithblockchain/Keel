@@ -269,6 +269,16 @@ final class KeelAcceptanceTests: XCTestCase {
         ).firstMatch
     }
 
+    /// The Chats error phase after a 429. Its reference line reads
+    /// "Error ref · RATE_LIMITED" (ChatsScreen.tsx:703-705) and the Retry
+    /// button counts down ("Retry in 4:59"). Either state replaces the list, so
+    /// it must never be mistaken for a conversation row.
+    private var chatsRateLimitState: XCUIElement {
+        app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "RATE_LIMITED")
+        ).firstMatch
+    }
+
     /// First conversation row in the Chats list, located from the DOM order in
     /// `ChatsScreen.tsx`: everything between the header and the tab bar is a
     /// `button.convo`, and the only other buttons in that band are the request
@@ -280,6 +290,9 @@ final class KeelAcceptanceTests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if chatsLoadErrorTitle.exists {
+                return nil
+            }
+            if chatsRateLimitState.exists {
                 return nil
             }
             if emptyTitle.exists {
@@ -295,6 +308,11 @@ final class KeelAcceptanceTests: XCTestCase {
                     continue
                 }
                 if label.hasPrefix("Chats,") || label.hasPrefix("Message requests") {
+                    continue
+                }
+                // The error phase's Retry button ("Retry" or "Retry in 4:59")
+                // sits in the same band but is not a conversation.
+                if label.hasPrefix("Retry") {
                     continue
                 }
                 return button
@@ -313,9 +331,19 @@ final class KeelAcceptanceTests: XCTestCase {
             row.tap()
             return
         }
-        // The list failed to load (offline). There is no row to open and no
-        // empty-state New chat button; "Try again" must never be mistaken for
-        // a conversation row, so skip this test with the reason stated.
+        // The list failed to load. There is no row to open and no empty-state
+        // New chat button; the error's Retry control must never be mistaken for
+        // a conversation row. A 429 is reported as a skippable outcome with the
+        // visible error copy; an offline list skips too.
+        if chatsRateLimitState.exists {
+            let visible = app.staticTexts.allElementsBoundByIndex
+                .map(\.label)
+                .filter { $0.contains("Too many") || $0.contains("RATE_LIMITED") || $0.contains("Retry") }
+            throw XCTSkip(
+                "rate limited (RATE_LIMITED); send needs a later window."
+                    + " Visible error: \(visible)"
+            )
+        }
         if chatsLoadErrorTitle.exists {
             throw XCTSkip(
                 "network unavailable; send acceptance needs a reachable relay"
