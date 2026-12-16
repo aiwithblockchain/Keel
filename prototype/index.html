@@ -620,6 +620,11 @@
       settings: { push: true, preview: false, sound: true, expiry: "Off" },
       storageInterval: "weekly",
       duress: false,
+      pwCurrent: "",
+      pwNew: "",
+      pwConfirm: "",
+      pwError: "",
+      pwNotice: "",
       lastEvent: "none",
       sidebarOpen: false
     };
@@ -933,7 +938,7 @@
     if(el) el.scrollTop = el.scrollHeight;
   }
   function isSettingsView(){
-    return ["settings","about","account","delete","security","permissions","blocked","membership","notifications","storage"].indexOf(S.view) >= 0;
+    return ["settings","about","account","delete","security","password","permissions","blocked","membership","notifications","storage"].indexOf(S.view) >= 0;
   }
   function tabForView(){
     if(S.view === "new") return "new";
@@ -1086,6 +1091,7 @@
       case "delete": return deleteHTML();
       case "delete-progress": return deleteProgressHTML();
       case "security": return securityHTML();
+      case "password": return passwordHTML();
       case "permissions": return permissionsHTML();
       case "blocked": return blockedHTML();
       case "membership": return membershipHTML();
@@ -1642,9 +1648,31 @@
       '<div class="content">' +
         group("Lock", [
           bioRow,
-          row("Change password", "", "modal-change-password"),
+          row("Change password", "", "settings-password"),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
+        (S.pwNotice ? '<p class="hint">' + esc(S.pwNotice) + '</p>' : '') +
+      '</div></div>';
+  }
+
+  function passwordHTML(){
+    const complete = !!(S.pwCurrent && S.pwNew && S.pwConfirm);
+    const field = function(id, label, key){
+      return '<div class="field"><label for="' + id + '">' + esc(label) + '</label>' +
+        '<input id="' + id + '" type="password" data-field="' + key + '" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" /></div>';
+    };
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Change password</h1></div>' +
+      '<div class="content">' +
+        field("pw-current", "Current password", "pwCurrent") +
+        '<div class="field"><label for="pw-new">New password</label>' +
+          '<input id="pw-new" type="password" data-field="pwNew" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />' +
+          '<p class="hint" style="margin:0">At least 8 characters.</p></div>' +
+        field("pw-confirm", "Confirm new password", "pwConfirm") +
+        (S.pwError ? '<p class="lock-error" role="alert">' + esc(S.pwError) + '</p>' : '') +
+        '<div class="settings-actions page-actions" style="margin-top:16px">' +
+          '<button class="primary" data-action="password-save"' + (complete ? '' : ' disabled') + '>Save</button>' +
+          '<button class="ghost" data-action="password-cancel">Cancel</button>' +
+        '</div>' +
       '</div></div>';
   }
 
@@ -1820,8 +1848,6 @@
       showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="purchase-confirm">' + cta + '</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
     } else if(S.modal === "qr"){
       showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full kl1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
-    } else if(S.modal === "change-password"){
-      showDialog('<div class="dialog"><h2>Change password</h2><p>You would verify your current password, then set a new one. The new password must differ from the duress password.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "bio-confirm"){
       const turningOn = !S.bioEnabled;
       showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on " : "Turn off ") + esc(biometricName()) + '?</h2>' +
@@ -2478,6 +2504,10 @@
     const field = ev.target.getAttribute && ev.target.getAttribute("data-field");
     if(!field) return;
     S[field] = ev.target.value;
+    if(field === "pwCurrent" || field === "pwNew" || field === "pwConfirm"){
+      const save = document.querySelector('[data-action="password-save"]');
+      if(save) save.disabled = !(S.pwCurrent && S.pwNew && S.pwConfirm);
+    }
     if(field === "draft" && ev.target.tagName === "TEXTAREA"){
       autoGrowDraft(ev.target);
       updateDraftMeter();
@@ -2491,6 +2521,17 @@
       ev.preventDefault();
       sendMessage();
     }
+  });
+
+  document.addEventListener("keydown", function(ev){
+    const el = ev.target;
+    if(!el || !el.getAttribute) return;
+    const field = el.getAttribute("data-field");
+    if(field !== "pwCurrent" && field !== "pwNew" && field !== "pwConfirm") return;
+    if(ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    const save = document.querySelector('[data-action="password-save"]');
+    if(save && !save.disabled) save.click();
   });
 
   document.addEventListener("pointerdown", function(ev){
@@ -2875,7 +2916,8 @@
       case "start": S.view = "chats"; render(); break;
 
       case "back": {
-        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
+        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", password:"security", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
+        if(S.view === "password"){ S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = ""; }
         S.view = parent[S.view] || "chats";
         S.modal = null;
         S.nicknameEditing = false;
@@ -3033,7 +3075,27 @@
 
       case "settings-account": S.nicknameEditing = false; S.view = "account"; render(); break;
       case "settings-about": S.view = "about"; render(); break;
-      case "settings-security": S.view = "security"; render(); break;
+      case "settings-security": S.pwNotice = ""; S.view = "security"; render(); break;
+      case "settings-password":
+        S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = "";
+        S.view = "password";
+        render();
+        break;
+      case "password-save": {
+        if(!S.pwCurrent || !S.pwNew || !S.pwConfirm) return;
+        if(S.pwNew.length < 8){ S.pwError = "Use at least 8 characters."; render(); return; }
+        if(S.pwNew !== S.pwConfirm){ S.pwError = "The passwords don't match."; render(); return; }
+        S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = "";
+        S.pwNotice = "Password changed.";
+        S.view = "security";
+        render();
+        break;
+      }
+      case "password-cancel":
+        S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = "";
+        S.view = "security";
+        render();
+        break;
       case "settings-permissions": S.view = "permissions"; S.modal = null; render(); break;
       case "request-notifications": requestPermission("notifications", "notifications"); break;
       case "notification-nudge-on":
@@ -3187,7 +3249,6 @@
       }
       case "avatar-save": S.avatarId = S.avatarDraft; S.modal = null; render(); toast("Avatar updated (demo)"); break;
       case "modal-expiry": S.modal = "expiry"; render(); break;
-      case "modal-change-password": S.modal = "change-password"; render(); break;
       case "set-expiry": S.settings.expiry = el.getAttribute("data-val"); S.modal = null; render(); break;
       case "modal-export": S.modal = "export"; render(); break;
       case "export-mnemonic": S.modal = null; toast("Mnemonic export would require password (demo)"); render(); break;
