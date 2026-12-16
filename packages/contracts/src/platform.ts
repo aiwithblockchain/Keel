@@ -20,6 +20,17 @@ export interface SafeAreaInsets {
   left: number;
 }
 
+export interface ScanResultPayload {
+  /** Raw whole-frame text, in decode order; dedupe/validation is the UI's job. */
+  texts: string[];
+}
+
+export interface ScanErrorPayload {
+  /** start_failed: the camera session never came up.
+   *  no_frames: the camera produced no analysis frames (not "no code decoded"). */
+  kind: "start_failed" | "no_frames";
+}
+
 export interface PlatformAdapter {
   readonly kind: PlatformKind;
 
@@ -74,4 +85,38 @@ export interface PlatformAdapter {
    * separately.
    */
   readClipboardText?(): Promise<string | null>;
+
+  /**
+   * Whether this device and build offer camera scanning at all. Desktop and
+   * shells that have not wired scanning answer false; callers treat a missing
+   * member as false too.
+   */
+  scanSupported?(): Promise<boolean>;
+
+  /** Starts the camera and its preview; `true` means the session is up. */
+  scanStart?(): Promise<boolean>;
+
+  /**
+   * Stops the camera, resets the torch and removes the preview surface. The UI
+   * never resets the torch separately, so this must always do it. Idempotent.
+   */
+  scanStop?(): Promise<void>;
+
+  scanTorchCapable?(): Promise<boolean>;
+
+  /** `false` means the device has no torch or the call failed. */
+  scanSetTorch?(on: boolean): Promise<boolean>;
+
+  /** Emits decoded text only; frames never cross this boundary. */
+  subscribeScanResult?(
+    handler: (payload: ScanResultPayload) => void,
+  ): () => void;
+
+  /**
+   * `no_frames` means the camera produced no analysis frames at all, which is a
+   * different failure from "frames arrived but no code decoded".
+   */
+  subscribeScanError?(
+    handler: (payload: ScanErrorPayload) => void,
+  ): () => void;
 }
