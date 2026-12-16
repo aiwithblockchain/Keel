@@ -15,13 +15,27 @@
 
 ### 1.2 本轮范围
 
-| 对象 | 范围 | 载体 |
-|---|---|---|
-| Android 客户端 | 全部已实现功能 + 扫码 | 真机 `R3CRB0JSJPZ`（Samsung SM-F711U1）、模拟器 `emulator-5554`（API 36） |
-| iOS 客户端 | 全部已实现功能 + 扫码 | 模拟器（优先复用已 booted 的机器）、真机 |
-| 共享 UI `packages/ui` | 全量单测 + 关键交互回归 | `npm test -w @keel/ui`、`npm run typecheck -w @keel/ui` |
-| 契约 `packages/contracts` | 版本、命令数、事件数、错误码、WS 向量 | `npm run check:contracts -w @keel/contracts` |
-| Cloudflare 服务端 | staging 与生产健康检查、D1 迁移状态、关键端点烟测 | `server/`（`keel-server` / `keel-server-staging`） |
+**只验本版本改动**：自上轮设备验收（2026-12-15 结项）以来发生的所有用户可见改动。基线提交见下表；不在表内的老功能本轮不重验。
+
+| 功能 | 提交 | 本轮验的条目 | 设备口径 |
+|---|---|---|---|
+| 扫码 E3 Android：相机、ZXing 识码、权限三态、连续扫/超时/手电筒 | `458c676` `7c1b2dc` `521df5d` | SCAN-A-02..16、A-20、A-24、A-28 | 真机 `R3CRB0JSJPZ` |
+| 扫码 E3 iOS：相机、覆盖层、看门狗、取景框几何 | `7403850` `d4e07e9` | SCAN-I-01..10 + SCAN-A 基线 | 模拟器 + 真机 |
+| 扫码结果与 `address_validate` 收敛 | `95d1d70` | SCAN-A-08/09/10/11、EXP-05、EXP-06 | 真机（真实二维码） |
+| 设备日志通道与事件词表 | `7c1b2dc` `d4e07e9` `cd2cbee` `77cb9fa` | UI-05、UI-06、SEC-10 | 真机 |
+| 导出安全屏 + 剪贴板条件清空 | `2994cea` `93aa1ee` | EXP-01、EXP-04、EXP-07 | 真机 |
+| 账号页真实地址二维码 | `296f528` | EXP-03、EXP-05 | 真机（另一台扫） |
+| 锁档位分钟制三档 | `7becc5f` | SEC-04 | 真机 |
+| 硬锁 epoch 失配 → `VAULT_LOCKED`、队列自愈 | `42a49b8` | MSG-09 | 真机（发送中锁屏） |
+| 设置页五组 IA、改密页整页化 | `e2cb39e` `4f7f45a` `d31a1a7` | SET-01、SET-06 | 模拟器/真机 |
+| 关于页 appBuild 显示 | `d19cb37` `875c5d2` | SET-05 | 真机 |
+| iOS 回前台遮罩 | `88ff367` | SEC-09 | 真机 |
+| 录音状态机修复 F1/R1/F3 | `307b9e3` | MED-04 | 真机（麦克风） |
+| 会员非续期订阅两档 UI | `0c0d658` | MEM-01..03 | 模拟器 |
+| FaceID / 指纹 | — | SEC-05 | 真机，从未验证 |
+| 推送权限、iOS 无线数据 | — | NET-03、NET-05、NET-07 | 真机 |
+
+支撑性检查（不占设备、只跑命令）：P-01~P-15 门禁、UI-01~03、契约检查。服务端仅在部署有变更时做 SRV-04/05 烟测。
 
 ### 1.3 明确不在本轮
 
