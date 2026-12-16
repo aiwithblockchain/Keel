@@ -17,6 +17,7 @@ export const REQUIRED_CORE_MEMBERS = [
   "vaultSecretPreviewEnd",
   "clipboardMark",
   "clipboardClearIfUnchanged",
+  "addressValidate",
   "whenUiEventsReady",
   "networkEnable",
   "networkProbe",

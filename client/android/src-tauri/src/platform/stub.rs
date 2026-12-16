@@ -62,6 +62,11 @@ impl AndroidPlatform {
         Ok(false)
     }
 
+    /// Scanner support as `(supported, torch)`.
+    pub fn scan_capabilities(&self) -> (bool, bool) {
+        (false, false)
+    }
+
     pub fn open_external(&self, _url: &str) -> Result<bool, PlatformError> {
         Ok(false)
     }

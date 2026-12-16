@@ -118,7 +118,7 @@ pub fn record_start(staged: &str) -> Result<bool, CommandError> {
         Some(&"OK") => Ok(true),
         Some(&"IDLE") => Ok(false),
         Some(&"DENIED") => Err(error::forbidden()),
-        Some(&"BUSY") => Err(error::invalid_input()),
+        Some(&"BUSY") => Err(error::conflict()),
         _ => Err(error::internal()),
     }
 }

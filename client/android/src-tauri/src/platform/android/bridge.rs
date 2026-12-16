@@ -362,6 +362,45 @@ pub fn request_notification_permission() -> Result<String, PlatformError> {
     })
 }
 
+pub fn camera_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "cameraPermission",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&context)],
+        )
+    })
+}
+
+pub fn request_camera_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "requestCameraPermission",
+            "()Ljava/lang/String;",
+            &[],
+        )
+    })
+}
+
+pub fn scan_capabilities() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "scanCapabilities",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&context)],
+        )
+    })
+}
+
 pub fn open_app_settings(notifications: bool) -> Result<bool, PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;

@@ -15,6 +15,12 @@ pub fn forbidden() -> CommandError {
     CommandError::new(ErrorCode::Forbidden)
 }
 
+/// Another system dialog owns the single permission slot; nothing was asked.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn conflict() -> CommandError {
+    CommandError::new(ErrorCode::Conflict)
+}
+
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn media_format_unsupported() -> CommandError {
     CommandError::new(ErrorCode::MediaFormatUnsupported)

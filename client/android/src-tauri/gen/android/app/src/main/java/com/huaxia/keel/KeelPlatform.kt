@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,10 +24,14 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
+import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -90,6 +96,23 @@ object KeelPlatform {
     private var activePrompt: BiometricPrompt? = null
     @Volatile
     private var activeCallbackId: Long = 0
+
+    /**
+     * The permission prompt goes through our own launcher, registered in
+     * `attach` (onCreate), instead of WryActivity's shared result slot: the
+     * result then carries which permission answered it, so a late or foreign
+     * answer cannot resolve the wrong caller.
+     */
+    private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
+
+    private data class PendingPermission(
+        val name: String,
+        val onResult: (Boolean) -> Unit,
+    )
+
+    /** The one prompt in flight; null after a timeout, so late answers drop. */
+    @Volatile
+    private var pendingPermission: PendingPermission? = null
 
     /**
      * CSS variables the shell publishes for the shared UI's viewport math.
@@ -278,6 +301,29 @@ object KeelPlatform {
         }
         startNavigationModeObserver(activity)
         startLifecycleCallbacks(activity)
+        // The launcher can only attach to a ComponentActivity. The `as?` is a
+        // narrowing, not a defensive branch: MainActivity → TauriActivity →
+        // WryActivity → AppCompatActivity → ComponentActivity. Registration
+        // must happen before the Activity is started — exactly this attach
+        // (onCreate) call.
+        val host = activity as? ComponentActivity
+        permissionLauncher = if (host == null) {
+            Log.e(
+                "Keel",
+                "permission launcher host is not a ComponentActivity; " +
+                    "permission requests will answer unknown/BUSY",
+            )
+            null
+        } else {
+            try {
+                host.registerForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) { grants -> dispatchPermissionResult(grants) }
+            } catch (failure: Throwable) {
+                Log.e("Keel", "permission launcher registration failed", failure)
+                null
+            }
+        }
     }
 
     /**
@@ -782,6 +828,34 @@ object KeelPlatform {
         }
     }
 
+    private const val KEY_CAMERA_REQUESTED = "camera_requested"
+
+    /** Whether the runtime CAMERA dialog was ever shown. */
+    private fun cameraRequested(context: Context): Boolean {
+        return try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CAMERA_REQUESTED, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun markCameraRequested(context: Context) {
+        try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_CAMERA_REQUESTED, true)
+                .apply()
+        } catch (_: Throwable) {
+            // Best effort: a lost flag only makes the state look unasked.
+        }
+    }
+
+    /** One system permission dialog at a time; see [PermissionRequestGate]. */
+    private val permissionRequestGate = PermissionRequestGate()
+
     /**
      * Reads notification permission state without prompting. On API 33+ the
      * runtime POST_NOTIFICATIONS grant is authoritative; the app-level system
@@ -830,11 +904,19 @@ object KeelPlatform {
 
     /**
      * Asks for POST_NOTIFICATIONS through the Activity's launcher and blocks
-     * this (worker) thread until the system dialog settles. Must never run on
-     * the UI thread; the Rust command calls it from a blocking task.
+     * this (worker) thread until the system dialog settles. The "asked" marker
+     * is written from the permission result callback, so it only records a
+     * dialog that actually reached the user; a timeout, an exception, or a
+     * request that never ran leaves it unset and the next attempt may prompt
+     * again. Must never run on the UI thread; the Rust command calls it from a
+     * blocking task.
      */
     @JvmStatic
     fun requestNotificationPermission(): String {
+        // The gate serializes prompts and the launcher's name check rejects a
+        // stray answer; a busy or failed prompt answers "unknown" instead of
+        // queueing a second dialog or faking a state. Waiting here is fine
+        // only because the caller is a worker thread.
         val activity = activityRef?.get() ?: return "unknown|0"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return notificationPermission(activity)
@@ -844,20 +926,151 @@ object KeelPlatform {
         ) {
             return notificationPermission(activity)
         }
-        val wry = activity as? WryActivity ?: return notificationPermission(activity)
-        markNotificationRequested(activity)
-        val latch = CountDownLatch(1)
-        activity.runOnUiThread {
-            try {
-                wry.requestPermissions(
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                ) { latch.countDown() }
-            } catch (_: Throwable) {
+        promptPermission(activity, Manifest.permission.POST_NOTIFICATIONS) ?: return "unknown|0"
+        return notificationPermission(activity)
+    }
+
+    /**
+     * Reads the CAMERA permission without prompting. Android cannot tell
+     * "never asked" from "denied for good", so a persisted marker (as with
+     * notifications) separates notDetermined from denied; a denial stays
+     * requestable while the system offers a rationale. The rationale probe
+     * needs a real Activity; without one the answer reports unknown rather
+     * than guessing.
+     */
+    @JvmStatic
+    fun cameraPermission(context: Context): String {
+        return try {
+            val granted =
+                context.checkSelfPermission(Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            val activity = activityRef?.get()
+            encodeCameraPermission(
+                granted = granted,
+                requested = cameraRequested(context),
+                rationale =
+                    activity?.shouldShowRequestPermissionRationale(
+                        Manifest.permission.CAMERA,
+                    ) ?: false,
+                hasActivity = activity != null,
+            )
+        } catch (_: Throwable) {
+            "unknown|0"
+        }
+    }
+
+    /**
+     * Asks for CAMERA through the Activity's launcher and blocks this (worker)
+     * thread until the system dialog settles. The "asked" marker is written
+     * from the permission result callback, so it only records a dialog that
+     * actually reached the user; a timeout, an exception, or a request that
+     * never ran leaves it unset and the next attempt may prompt again. Must
+     * never run on the UI thread; the Rust command and the camera pick call it
+     * from blocking tasks.
+     */
+    @JvmStatic
+    fun requestCameraPermission(): String {
+        // Same rules as notifications: the gate and the launcher's name check
+        // guard the single prompt; a busy or failed prompt answers "unknown".
+        val activity = activityRef?.get() ?: return "unknown|0"
+        if (activity.checkSelfPermission(Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return cameraPermission(activity)
+        }
+        promptPermission(activity, Manifest.permission.CAMERA) ?: return "unknown|0"
+        return cameraPermission(activity)
+    }
+
+    /**
+     * Runs one system permission prompt through the shared launcher and blocks
+     * the calling worker thread until it settles. `null` means the prompt
+     * never ran (busy slot, missing launcher, launch failure) or timed out —
+     * never a denial. Waiting may only happen on a worker thread.
+     */
+    internal fun promptPermission(activity: Activity, name: String): Boolean? {
+        if (!permissionRequestGate.tryEnter(PERMISSION_BUSY_WAIT_MS)) {
+            return null
+        }
+        try {
+            val launcher = permissionLauncher ?: return null
+            var granted: Boolean? = null
+            val latch = CountDownLatch(1)
+            pendingPermission = PendingPermission(name) { result ->
+                granted = result
                 latch.countDown()
             }
+            activity.runOnUiThread {
+                try {
+                    launcher.launch(arrayOf(name))
+                } catch (_: Throwable) {
+                    pendingPermission = null
+                    latch.countDown()
+                }
+            }
+            if (!latch.await(PERMISSION_TIMEOUT_S, TimeUnit.SECONDS)) {
+                // Timed out: clear the slot so a late answer has no caller.
+                pendingPermission = null
+                return null
+            }
+            return granted
+        } finally {
+            permissionRequestGate.leave()
         }
-        latch.await(120, TimeUnit.SECONDS)
-        return notificationPermission(activity)
+    }
+
+    /**
+     * Delivers one system permission answer to the single waiting caller. The
+     * marker is written in the same segment as the delivery, and only for a
+     * dialog that actually reached the user.
+     */
+    private fun dispatchPermissionResult(grants: Map<String, Boolean>) {
+        val pending = pendingPermission ?: return
+        if (!grants.containsKey(pending.name)) {
+            Log.w("Keel", "ignoring a permission result for an unexpected name")
+            return
+        }
+        pendingPermission = null
+        activityRef?.get()?.let { activity ->
+            when (pending.name) {
+                Manifest.permission.POST_NOTIFICATIONS -> markNotificationRequested(activity)
+                Manifest.permission.CAMERA -> markCameraRequested(activity)
+            }
+        }
+        pending.onResult(grants[pending.name] == true)
+    }
+
+    /**
+     * Scanner support as "supported|torch": whether the device has any camera,
+     * and whether its back camera has a flash. Reads characteristics only and
+     * never opens the camera; any failure reports no torch.
+     */
+    @JvmStatic
+    fun scanCapabilities(context: Context): String {
+        val supported =
+            try {
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            } catch (_: Throwable) {
+                false
+            }
+        if (!supported) {
+            return "0|0"
+        }
+        val torch =
+            try {
+                val manager =
+                    context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                        ?: return "1|0"
+                manager.cameraIdList.any { id ->
+                    val characteristics = manager.getCameraCharacteristics(id)
+                    characteristics.get(CameraCharacteristics.LENS_FACING) ==
+                        CameraCharacteristics.LENS_FACING_BACK &&
+                        characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        return "1|${if (torch) 1 else 0}"
     }
 
     /** Opens this app's notification settings (or app details). */
@@ -1143,4 +1356,23 @@ object KeelPlatform {
 
         else -> RESULT_INTERNAL
     }
+}
+
+/**
+ * Encodes the camera permission as "status|canRequest". Android cannot tell
+ * "never asked" from "denied for good", so `requested` (a persisted marker)
+ * separates notDetermined from denied; a denial stays requestable while the
+ * system offers a rationale. Without an Activity the app cannot show the
+ * dialog, so the state is reported as unknown.
+ */
+internal fun encodeCameraPermission(
+    granted: Boolean,
+    requested: Boolean,
+    rationale: Boolean,
+    hasActivity: Boolean,
+): String = when {
+    granted -> "granted|0"
+    !requested -> "notDetermined|1"
+    !hasActivity -> "unknown|0"
+    else -> "denied|${if (rationale) 1 else 0}"
 }

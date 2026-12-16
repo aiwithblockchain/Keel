@@ -8,6 +8,17 @@ import type {
 } from "@keel/contracts";
 import { createBackRouter } from "@keel/ui";
 
+import { permissionStatus } from "./permissionStatus.ts";
+import {
+  scanSetTorch,
+  scanStart,
+  scanStop,
+  scanSupported,
+  scanTorchCapable,
+  subscribeScanError,
+  subscribeScanResult,
+} from "./scanner.ts";
+
 declare global {
   interface Window {
     /**
@@ -47,7 +58,7 @@ function permissionState(
 ): PermissionStateShape {
   return {
     kind: stateKind as PermissionStateShape["kind"],
-    status: status as PermissionStateShape["status"],
+    status: permissionStatus(status),
     supported,
     canRequest,
   };
@@ -227,5 +238,14 @@ export function createAndroidPlatform(): PlatformAdapter {
         return false;
       }
     },
+    // Camera scanning: the shell owns the camera session; frames never cross
+    // into JS, only decoded text and start/no-frames errors.
+    scanSupported,
+    scanTorchCapable,
+    scanStart,
+    scanStop,
+    scanSetTorch,
+    subscribeScanResult,
+    subscribeScanError,
   };
 }

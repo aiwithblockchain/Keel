@@ -923,11 +923,14 @@ fn parse_u64(value: &str) -> Result<u64, CommandError> {
     value.parse().map_err(|_| error::internal())
 }
 
-/// Decodes the picker/camera answer: `OK|reference`, `CANCEL`, or `ERROR`.
-/// The reference is a content URI (library) or an absolute file path (camera).
+/// Decodes the picker/camera answer: `OK|reference`, `CANCEL`, `FORBIDDEN`,
+/// `BUSY`, or `ERROR`. The reference is a content URI (library) or an absolute
+/// file path (camera).
 pub(crate) fn parse_picked_ref(raw: &str) -> Result<Option<String>, CommandError> {
     match raw {
         "CANCEL" => Ok(None),
+        "FORBIDDEN" => Err(error::forbidden()),
+        "BUSY" => Err(error::conflict()),
         "ERROR" => Err(error::internal()),
         _ => {
             let mut parts = fields(raw).into_iter();
@@ -1080,6 +1083,14 @@ mod tests {
         assert_eq!(
             parse_picked_ref("ERROR").unwrap_err().code,
             ErrorCode::Internal
+        );
+        assert_eq!(
+            parse_picked_ref("FORBIDDEN").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            parse_picked_ref("BUSY").unwrap_err().code,
+            ErrorCode::Conflict
         );
         assert_eq!(
             parse_picked_refs("OK\u{1f}2\u{1f}content://a\u{1f}content://b").unwrap(),

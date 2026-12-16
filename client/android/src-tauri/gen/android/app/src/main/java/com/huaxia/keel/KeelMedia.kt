@@ -54,7 +54,6 @@ object KeelMedia {
     private const val RECEIVED_DIR = "received"
     private const val PICK_TIMEOUT_MS = 180_000L
     private const val MAX_PICK_IMAGES = 9
-    private const val PERMISSION_TIMEOUT_S = 120L
     private const val MAX_RECORD_MS = 60_000
     private const val PREVIEW_MAX_EDGE = 320
     private const val JPEG_MAX_EDGE = 1600
@@ -132,7 +131,18 @@ object KeelMedia {
         }
         val result = try {
             when (source) {
-                "camera" -> captureImage(context, activity)
+                "camera" -> {
+                    // CAMERA is declared, so ACTION_IMAGE_CAPTURE throws a
+                    // SecurityException without the grant.
+                    val state = KeelPlatform.requestCameraPermission()
+                    when {
+                        state.startsWith("granted") -> captureImage(context, activity)
+                        // Busy or unreadable is not a refusal: the shell maps
+                        // BUSY to CONFLICT instead of FORBIDDEN.
+                        state == "unknown|0" -> "BUSY"
+                        else -> "FORBIDDEN"
+                    }
+                }
                 "library" -> pickFromLibrary(activity)
                 else -> "ERROR"
             }
@@ -580,7 +590,13 @@ object KeelMedia {
     @Suppress("DEPRECATION")
     private fun startInternal(generation: Int, file: File): String {
         val activity = KeelPlatform.activity() ?: return "ERROR"
-        if (!ensureMicPermission(activity)) return "DENIED"
+        when (ensureMicPermission(activity)) {
+            "GRANTED" -> {}
+            // The prompt could not run (another dialog owns the slot, or it
+            // timed out); that is not a denial and must not read as one.
+            "BUSY" -> return "BUSY"
+            else -> return "DENIED"
+        }
         clearAutoStop()
         val created = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -744,26 +760,23 @@ object KeelMedia {
         return removed
     }
 
-    private fun ensureMicPermission(activity: Activity): Boolean {
+    /** "GRANTED", "DENIED", or "BUSY" when a prompt could not run. */
+    private fun ensureMicPermission(activity: Activity): String {
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            return true
+            return "GRANTED"
         }
-        val wry = activity as? WryActivity ?: return false
-        val latch = CountDownLatch(1)
-        activity.runOnUiThread {
-            try {
-                wry.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO)) {
-                    latch.countDown()
-                }
-            } catch (_: Throwable) {
-                latch.countDown()
-            }
+        // A busy slot or a prompt that never ran is not a denial: BUSY maps to
+        // CONFLICT, never to FORBIDDEN. Waiting is fine here only because the
+        // recorder runs on a worker thread.
+        return when (
+            KeelPlatform.promptPermission(activity, Manifest.permission.RECORD_AUDIO)
+        ) {
+            true -> "GRANTED"
+            false -> "DENIED"
+            null -> "BUSY"
         }
-        latch.await(PERMISSION_TIMEOUT_S, TimeUnit.SECONDS)
-        return activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
     }
 }
 

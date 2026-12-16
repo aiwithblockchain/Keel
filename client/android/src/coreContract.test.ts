@@ -67,6 +67,7 @@ test("the Android shell asserts every optional member it implements", () => {
     "vaultSecretPreviewEnd",
     "clipboardMark",
     "clipboardClearIfUnchanged",
+    "addressValidate",
     "whenUiEventsReady",
     "networkEnable",
     "networkProbe",

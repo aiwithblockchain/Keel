@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AddressValidateRequest,
+  AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
   BlockListResponse,
@@ -159,6 +161,10 @@ export interface AndroidCoreClient extends VaultCoreClient {
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
+  /** Answers `valid: false` for a malformed address instead of rejecting. */
+  addressValidate(
+    request: AddressValidateRequest,
+  ): Promise<AddressValidateResponse>;
   messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
@@ -433,6 +439,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     directoryLookup(request) {
       return invoke<DirectoryLookupResponse>("directory_lookup", { request });
+    },
+
+    addressValidate(request) {
+      return invoke<AddressValidateResponse>("address_validate", { request });
     },
 
     messageSend(request) {

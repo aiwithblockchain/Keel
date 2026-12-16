@@ -75,13 +75,15 @@ impl AndroidPlatform {
         bridge::refresh_token_clear()
     }
 
-    /// Reads OS permission state without prompting. Only notifications is
-    /// exposed today; every other kind is hidden from the UI.
+    /// Reads OS permission state without prompting. Only notifications and the
+    /// camera are exposed today; every other kind is hidden from the UI.
     pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {
-        if kind != "notifications" {
-            return crate::platform::PermissionInfo::unsupported(kind);
-        }
-        let (status, can_request) = bridge::notification_permission()
+        let raw = match kind {
+            "notifications" => bridge::notification_permission(),
+            "camera" => bridge::camera_permission(),
+            _ => return crate::platform::PermissionInfo::unsupported(kind),
+        };
+        let (status, can_request) = raw
             .map(|raw| parse_permission(&raw))
             .unwrap_or_else(|_| ("unknown".to_string(), false));
         crate::platform::PermissionInfo {
@@ -98,16 +100,27 @@ impl AndroidPlatform {
         &self,
         kind: &str,
     ) -> Result<crate::platform::PermissionInfo, PlatformError> {
-        if kind != "notifications" {
-            return Ok(crate::platform::PermissionInfo::unsupported(kind));
-        }
-        let (status, can_request) = parse_permission(&bridge::request_notification_permission()?);
+        let raw = match kind {
+            "notifications" => bridge::request_notification_permission()?,
+            "camera" => bridge::request_camera_permission()?,
+            _ => return Ok(crate::platform::PermissionInfo::unsupported(kind)),
+        };
+        let (status, can_request) = parse_permission(&raw);
         Ok(crate::platform::PermissionInfo {
             kind: kind.to_string(),
             status,
             supported: true,
             can_request,
         })
+    }
+
+    /// Scanner support as `(supported, torch)`. Read-only: the bridge reads
+    /// camera characteristics and never opens the camera; a failed call
+    /// reports no support.
+    pub fn scan_capabilities(&self) -> (bool, bool) {
+        bridge::scan_capabilities()
+            .map(|raw| crate::platform::parse_capabilities(&raw))
+            .unwrap_or((false, false))
     }
 
     pub fn open_app_settings(&self, notifications: bool) -> Result<bool, PlatformError> {

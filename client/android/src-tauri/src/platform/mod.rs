@@ -55,9 +55,22 @@ pub(crate) fn clipboard_mark_of(text: Option<&str>) -> String {
     }
 }
 
+/// Splits the Kotlin `"supported|torch"` encoding returned by the scan
+/// capability bridge. Anything that does not parse reports no support.
+///
+/// Its only production caller lives in the Android platform module, so the
+/// host build (where that module is not compiled) keeps it for the test only.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn parse_capabilities(raw: &str) -> (bool, bool) {
+    let mut parts = raw.split('|');
+    let supported = parts.next() == Some("1");
+    let torch = parts.next() == Some("1");
+    (supported, torch)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clipboard_mark_of;
+    use super::{clipboard_mark_of, parse_capabilities};
 
     #[test]
     fn clipboard_mark_is_stable_and_distinguishes_text() {
@@ -70,6 +83,16 @@ mod tests {
         assert_ne!(mark, clipboard_mark_of(Some("KL1 test texT")));
         assert_eq!(clipboard_mark_of(None), "");
         assert_eq!(clipboard_mark_of(Some("")), "");
+    }
+
+    #[test]
+    fn parse_capabilities_decodes_supported_and_torch_in_order() {
+        assert_eq!(parse_capabilities("1|1"), (true, true));
+        assert_eq!(parse_capabilities("1|0"), (true, false));
+        assert_eq!(parse_capabilities("0|0"), (false, false));
+        // A malformed answer is never treated as support.
+        assert_eq!(parse_capabilities(""), (false, false));
+        assert_eq!(parse_capabilities("garbage"), (false, false));
     }
 }
 
