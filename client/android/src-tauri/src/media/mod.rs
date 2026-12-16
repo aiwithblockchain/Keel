@@ -492,11 +492,20 @@ const CLAIM_NAME_ATTEMPTS: usize = 8;
 /// Claims a final target file by creating it exclusively. Two planners running
 /// in the same nanosecond can therefore never pick the same name, and the
 /// rename that adopts staging over it only ever replaces our own placeholder.
+/// The retry loop lives in `claim_target_with` so tests can inject names.
 // 调用点在 cfg(target_os = "android") 内，宿主构建看不到，不是死代码。
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn claim_target(dir: &Path, prefix: &str, extension: &str) -> Result<PathBuf, CommandError> {
+    claim_target_with(|| unique_path(dir, prefix, extension))
+}
+
+/// The bounded claim loop: a name taken by someone else is retried, other
+/// open failures and an exhausted budget fail closed without creating or
+/// deleting anything.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn claim_target_with(mut next: impl FnMut() -> PathBuf) -> Result<PathBuf, CommandError> {
     for _ in 0..CLAIM_NAME_ATTEMPTS {
-        let path = unique_path(dir, prefix, extension);
+        let path = next();
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -521,8 +530,21 @@ fn claim_target_pair(
     preview_prefix: &str,
     preview_extension: &str,
 ) -> Result<(PathBuf, PathBuf), CommandError> {
-    let main = claim_target(dir, prefix, extension)?;
-    match claim_target(dir, preview_prefix, preview_extension) {
+    claim_target_pair_with(
+        || unique_path(dir, prefix, extension),
+        || unique_path(dir, preview_prefix, preview_extension),
+    )
+}
+
+/// The pair's claim order with injectable name sources; the production wrapper
+/// above supplies `unique_path` for both halves.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn claim_target_pair_with(
+    main_next: impl FnMut() -> PathBuf,
+    preview_next: impl FnMut() -> PathBuf,
+) -> Result<(PathBuf, PathBuf), CommandError> {
+    let main = claim_target_with(main_next)?;
+    match claim_target_with(preview_next) {
         Ok(preview) => Ok((main, preview)),
         Err(failure) => {
             let _ = std::fs::remove_file(&main);
@@ -1480,6 +1502,103 @@ mod tests {
             0,
             "the claim is an empty placeholder"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claim_target_retries_after_name_collisions() {
+        let root = temp_root("claim-collisions");
+        let drafts = drafts_for(&root);
+        let a = drafts.join("a.jpg");
+        let b = drafts.join("b.jpg");
+        std::fs::write(&a, b"a").expect("write a");
+        std::fs::write(&b, b"b").expect("write b");
+        let fresh = drafts.join("fresh.jpg");
+
+        // The first two names are already taken: the claim must move on
+        // without touching either file.
+        let mut candidates = [a.clone(), b.clone(), fresh.clone()].into_iter();
+        let claimed = claim_target_with(|| candidates.next().expect("candidate"))
+            .expect("claim after collisions");
+        assert_eq!(claimed, fresh);
+        assert_eq!(
+            std::fs::metadata(&claimed).unwrap().len(),
+            0,
+            "the retried claim is an empty placeholder"
+        );
+        assert_eq!(std::fs::read(&a).unwrap(), b"a", "a collision is left intact");
+        assert_eq!(std::fs::read(&b).unwrap(), b"b", "a collision is left intact");
+
+        let mut names = file_names(&drafts);
+        names.sort();
+        assert_eq!(names, vec!["a.jpg", "b.jpg", "fresh.jpg"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claim_target_gives_up_after_the_bounded_retries() {
+        let root = temp_root("claim-exhausted");
+        let drafts = drafts_for(&root);
+        let a = drafts.join("a.jpg");
+        std::fs::write(&a, b"keep").expect("write a");
+        let calls = std::cell::Cell::new(0usize);
+
+        let outcome = claim_target_with(|| {
+            calls.set(calls.get() + 1);
+            a.clone()
+        });
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(
+            calls.get(),
+            CLAIM_NAME_ATTEMPTS,
+            "the retry bound is pinned by the attempt count"
+        );
+        assert_eq!(file_names(&drafts), vec!["a.jpg".to_owned()], "no residue");
+        assert_eq!(std::fs::read(&a).unwrap(), b"keep", "the collision is intact");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_preview_claim_removes_the_first_placeholder() {
+        let root = temp_root("claim-pair-failure");
+        let drafts = drafts_for(&root);
+        let taken = drafts.join("taken.jpg");
+        std::fs::write(&taken, b"taken").expect("write taken");
+        let main_calls = std::cell::Cell::new(0usize);
+
+        let outcome = claim_target_pair_with(
+            || {
+                main_calls.set(main_calls.get() + 1);
+                drafts.join(format!("main-{}.jpg", main_calls.get()))
+            },
+            || taken.clone(),
+        );
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(main_calls.get(), 1, "the first claim runs once");
+        assert_eq!(
+            file_names(&drafts),
+            vec!["taken.jpg".to_owned()],
+            "the first placeholder is removed when the pair cannot complete"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refused_target_outside_drafts_is_never_deleted() {
+        let root = temp_root("claim-outside");
+        let drafts = drafts_for(&root);
+        let outside = root.join("outside.jpg");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        let staged = drafts.join("stage-test.part");
+        std::fs::write(&staged, b"aac").expect("write staged");
+        let gate = test_gate(&root);
+        let expected = capture_storage_epoch(&gate).expect("capture");
+
+        let result = commit_staged_existing(&gate, &drafts, expected, &staged, &outside);
+        assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+        assert!(outside.exists(), "a target outside drafts is never deleted");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        assert!(!staged.exists(), "the staged take is removed");
         let _ = std::fs::remove_dir_all(&root);
     }
 
