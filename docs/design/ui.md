@@ -594,7 +594,7 @@
 |---|---|---|---|---|
 | 不完整 | 三个字段任一为空 | Save 置灰 | 输入、Cancel | 提交 |
 | 新密码过短 | 提交时少于 8 个码点 | 错误行 “Use at least 8 characters.”（`role="alert"`），不移动焦点 | 修改、取消 | 保存 |
-| 两次不一致 | 新密码 ≠ 确认 | 错误行 “The passwords don't match.” | 修改、取消 | 保存 |
+| 两次不一致 | 新密码 ≠ 确认 | 错误行 “The passwords don’t match.” | 修改、取消 | 保存 |
 | 当前密码错误 | 内核返回 AUTH_FAILED | 错误行 “Incorrect password.”，保留全部输入 | 修改、取消 | 保存 |
 | 新密码被拒 | 内核返回 INVALID_INPUT（如与自毁密码相同） | 错误行 “Choose a different password.”，保留输入 | 修改、取消 | 保存 |
 | 提交中 | 点 Save | Save 置灰、字段只读 | 等待 | 重复提交 |
