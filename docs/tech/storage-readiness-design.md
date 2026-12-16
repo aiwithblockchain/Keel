@@ -349,6 +349,8 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 实现注记：双端 staging 文件都位于 `drafts/` 顶层、前缀 `stage-`（Android 为
 `drafts/stage-<唯一串>.part`），只由 adopt helper 创建与删除；产物目标仍是 drafts 下既有命名。
 
+**边界注记（P2 残差 ⑥）**：栅栏 guard 对壳写入只覆盖到 adopt/rename——保护边界止于产物 rename 落定这一刻（`adopt_downloaded` 在 rename 前 mark、`finally` unmark）；staging 阶段的字节写入窗口不在 guard 内，擦除不必等待它。字节写窗口内被打断时，系统靠代际校验关闭：写者在 adopt 前的读锁内调用 `ReadGuard::check_epoch`（`crates/keel-session/src/storage.rs:184`），代际不符即丢弃产物、失败关闭，绝不 rename 进 `drafts/` 或 `received/`，因此不会出现“擦除后重建”的可见残留。这条边界可接受：窗口内落盘的是草稿与接收显示副本的明文暂存（`stage-*.part`，尚未被 DB 引用），不是已提交数据；失败分支由 adopt helper 立即删除，硬中断（强杀、掉电）留下的 `stage-` 文件由退出清理与启动残留擦除补偿删除（§5.4），运行期清扫不动草稿。
+
 ### 5.4 破坏性操作协议
 
 | 操作 | 栅栏 | 代际 | 规则 |
