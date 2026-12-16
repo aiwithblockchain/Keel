@@ -544,7 +544,13 @@ export function SettingsScreen({
   }
 
   async function submitPasswordChange() {
-    if (busy || !core.vaultChangePassword) {
+    if (
+      busy ||
+      !currentPassword ||
+      !newPassword ||
+      !confirmPassword ||
+      !core.vaultChangePassword
+    ) {
       return;
     }
     const problem = validatePasswordChange({
@@ -553,7 +559,11 @@ export function SettingsScreen({
       confirmPassword,
     });
     if (problem) {
-      setError(vaultFormProblemMessage(problem, t));
+      setError(
+        problem === "tooShort"
+          ? t.settings.passwordTooShort
+          : t.settings.passwordMismatch,
+      );
       return;
     }
     setBusy(true);
@@ -567,9 +577,20 @@ export function SettingsScreen({
       onStatus(next);
       resetForm();
       setPage("security");
-      setNotice(t.settings.saved);
+      setNotice(t.settings.passwordChanged);
     } catch (failure) {
-      setError(vaultCommandError(failure as CommandError, t));
+      // AUTH_FAILED means the current password was wrong; INVALID_INPUT is the
+      // kernel refusing the new one (e.g. same as the duress password). The
+      // shared vaultCommandError keeps the duress flow's copy, so this page
+      // maps its own.
+      const code = (failure as CommandError)?.code;
+      setError(
+        code === "AUTH_FAILED"
+          ? t.settings.wrongPassword
+          : code === "INVALID_INPUT"
+            ? t.settings.passwordRejected
+            : t.settings.actionFailed,
+      );
     } finally {
       setBusy(false);
     }
@@ -1272,7 +1293,13 @@ export function SettingsScreen({
                 value={currentPassword}
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
+                disabled={busy}
                 onChange={(event) => setCurrentPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    void submitPasswordChange();
+                  }
+                }}
               />
             </div>
             <div className="field">
@@ -1288,8 +1315,15 @@ export function SettingsScreen({
                 value={newPassword}
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
+                disabled={busy}
                 onChange={(event) => setNewPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    void submitPasswordChange();
+                  }
+                }}
               />
+              <p className="hint">{t.settings.passwordHint}</p>
             </div>
             <div className="field">
               <label htmlFor="keel-confirm-password">
@@ -1304,6 +1338,7 @@ export function SettingsScreen({
                 value={confirmPassword}
                 placeholder={t.settings.passwordPlaceholder}
                 autoComplete="off"
+                disabled={busy}
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -1312,7 +1347,12 @@ export function SettingsScreen({
                 }}
               />
             </div>
-            <div className="settings-actions">
+            {error ? (
+              <p className="lock-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <div className="settings-actions page-actions">
               <button
                 className={`primary${busy ? " disabled" : ""}`}
                 type="button"
@@ -1326,8 +1366,15 @@ export function SettingsScreen({
               >
                 {t.settings.save}
               </button>
+              <button
+                className="ghost"
+                type="button"
+                disabled={busy}
+                onClick={backToSecurity}
+              >
+                {t.settings.cancel}
+              </button>
             </div>
-            {error ? <p className="lock-error">{error}</p> : null}
           </div>
         ) : null}
 

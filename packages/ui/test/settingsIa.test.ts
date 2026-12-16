@@ -476,3 +476,61 @@ test("the five groups and their labels exist in both locales", () => {
     }
   }
 });
+
+test("the password page follows the three-page spec", () => {
+  const start = settings.indexOf('{page === "password" ? (');
+  assert.ok(start > 0, "the password branch exists");
+  const end = settings.indexOf('{page === "demo"', start);
+  assert.ok(end > start, "the branch ends before the demo page");
+  const branch = settings.slice(start, end);
+
+  // Hint sits under the new-password field.
+  assert.match(
+    branch,
+    /<p className="hint">\{t\.settings\.passwordHint\}<\/p>/,
+  );
+
+  // The error line sits between the confirm field and the action row.
+  const confirmAt = branch.indexOf('id="keel-confirm-password"');
+  const errorAt = branch.indexOf('className="lock-error"');
+  const actionsAt = branch.indexOf(
+    'className="settings-actions page-actions"',
+  );
+  assert.ok(
+    confirmAt > 0 && errorAt > confirmAt && errorAt < actionsAt,
+    "the error renders above the actions",
+  );
+  assert.match(branch, /<p className="lock-error" role="alert">/);
+
+  // Save, then Cancel, in the shared page-actions row.
+  const saveAt = branch.indexOf("{t.settings.save}");
+  const cancelAt = branch.indexOf("{t.settings.cancel}");
+  assert.ok(saveAt > 0 && cancelAt > saveAt, "Cancel follows Save");
+
+  // Every input (and Cancel) is read-only while the change is in flight.
+  assert.equal(
+    (branch.match(/disabled=\{busy\}/g) ?? []).length,
+    4,
+    "three inputs plus Cancel",
+  );
+
+  // Enter on any field and the Save button share one guard.
+  assert.equal(
+    (branch.match(/void submitPasswordChange\(\)/g) ?? []).length,
+    4,
+    "three Enter handlers plus Save",
+  );
+  assert.match(
+    settings,
+    /busy \|\|\s*!currentPassword \|\|\s*!newPassword \|\|\s*!confirmPassword \|\|\s*!core\.vaultChangePassword/,
+    "the guard matches the button's disabled condition",
+  );
+
+  // Page-local copy and success notice.
+  assert.match(settings, /setNotice\(t\.settings\.passwordChanged\)/);
+  assert.match(settings, /t\.settings\.passwordTooShort/);
+  assert.match(settings, /t\.settings\.passwordMismatch/);
+  assert.match(settings, /t\.settings\.passwordRejected/);
+  assert.match(settings, /t\.settings\.wrongPassword/);
+});
+

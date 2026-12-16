@@ -576,6 +576,10 @@ export interface Strings {
     logoutFailed: string;
     invalidPassword: string;
     passwordMismatch: string;
+    passwordHint: string;
+    passwordTooShort: string;
+    passwordRejected: string;
+    passwordChanged: string;
     duressSameAsPassword: string;
     saved: string;
     permissions: string;
@@ -1232,6 +1236,10 @@ const en: Strings = {
     logoutFailed: "Couldn’t log out. Try again.",
     invalidPassword: "The password doesn’t meet the requirements.",
     passwordMismatch: "The passwords don’t match.",
+    passwordHint: "At least 8 characters.",
+    passwordTooShort: "Use at least 8 characters.",
+    passwordRejected: "Choose a different password.",
+    passwordChanged: "Password changed.",
     duressSameAsPassword:
       "The duress password must be different from your password.",
     saved: "Saved.",
@@ -1871,6 +1879,10 @@ const zhHans: Strings = {
     logoutFailed: "退出登录失败，请重试。",
     invalidPassword: "密码不符合要求。",
     passwordMismatch: "两次输入的密码不一致。",
+    passwordHint: "至少 8 个字符。",
+    passwordTooShort: "请至少输入 8 个字符。",
+    passwordRejected: "请换一个密码。",
+    passwordChanged: "密码已修改。",
     duressSameAsPassword: "胁迫密码必须与正常密码不同。",
     saved: "已保存。",
     permissions: "系统权限",
