@@ -74,6 +74,43 @@ final class KeelImportTests: XCTestCase {
         )
     }
 
+    private var chatsRootAnchor: XCUIElement {
+        app.buttons["Lock now"]
+    }
+
+    /// The import flow used to assert the "Unlocked" label, which the home
+    /// screen no longer renders. Leaving the import flow proves the vault was
+    /// created; landing on the Chats root or on the lock screen both count. A
+    /// locked landing is unlocked with the import password so the rest of the
+    /// flow (lock/unlock round trip) can run.
+    private func waitForChatsRootAfterImport() {
+        let locked = app.staticTexts["Locked"]
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if chatsRootAnchor.exists || locked.exists {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        if !chatsRootAnchor.exists {
+            let field = app.secureTextFields.firstMatch
+            if field.waitForExistence(timeout: 5) {
+                XCTAssertTrue(
+                    TypedInput.typeVerified(
+                        field, password, label: "post-import unlock", secret: true
+                    ),
+                    "could not get all \(password.count) characters into the post-import lock field"
+                )
+                dismissKeyboard()
+                tap("Unlock")
+            }
+        }
+        XCTAssertTrue(
+            chatsRootAnchor.waitForExistence(timeout: 20),
+            "import did not reach the Chats root\n\(app.debugDescription)"
+        )
+    }
+
     private func dismissKeyboard() {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else {
@@ -310,7 +347,7 @@ final class KeelImportTests: XCTestCase {
         waitForStaticText("You’re set", timeout: 40)
         shot("i10-imported")
         tap("Start")
-        waitForStaticText("Unlocked", timeout: 15)
+        waitForChatsRootAfterImport()
         shot("i11-home-unlocked")
 
         tap("Lock now")
@@ -325,7 +362,10 @@ final class KeelImportTests: XCTestCase {
         )
         dismissKeyboard()
         tap("Unlock")
-        waitForStaticText("Unlocked", timeout: 20)
+        XCTAssertTrue(
+            chatsRootAnchor.waitForExistence(timeout: 20),
+            "unlock with the import password did not reach the Chats root\n\(app.debugDescription)"
+        )
         shot("i13-unlocked")
         #endif
     }
