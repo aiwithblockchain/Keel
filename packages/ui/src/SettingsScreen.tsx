@@ -1055,7 +1055,7 @@ export function SettingsScreen({
       <div className="content settings">
         {page === "root" ? (
           <>
-            {/* §6.1: account card, then the six fixed groups, nothing else.
+            {/* §6.1: account card, then the five fixed groups, nothing else.
                 Address, Copy/QR, export and delete live on the account page. */}
             <section
               className="settings-account"

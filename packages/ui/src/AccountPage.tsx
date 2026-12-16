@@ -53,7 +53,7 @@ export function AccountPage({
   onDeleted: () => void;
   /** Logging out locked the vault; show the lock screen now. */
   onLocked?: () => void;
-  /** E2 export flow entry; absent until that flow lands. */
+  /** E2 export flow entry; absent when the shell has no export flow. */
   onExport?: (kind: "mnemonic" | "walletKey") => void;
   /** The page bar outside the scroll area needs the delete title. */
   onDeletingChange?: (deleting: boolean) => void;
