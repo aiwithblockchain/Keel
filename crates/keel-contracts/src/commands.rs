@@ -1,5 +1,7 @@
 pub const CORE_INIT: &str = "core_init";
 
+pub const ADDRESS_VALIDATE: &str = "address_validate";
+
 pub const VAULT_STATUS: &str = "vault_status";
 pub const VAULT_PREVIEW_MNEMONIC: &str = "vault_preview_mnemonic";
 pub const VAULT_COMMIT: &str = "vault_commit";
@@ -75,8 +77,9 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 59] = [
+pub const COMMANDS: [&str; 60] = [
     CORE_INIT,
+    ADDRESS_VALIDATE,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
     VAULT_COMMIT,

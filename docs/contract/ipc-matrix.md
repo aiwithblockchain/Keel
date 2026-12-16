@@ -1,6 +1,6 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条命令后共 59 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 6`。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条与地址校验 1 条命令后共 60 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6，地址校验升 7）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 7`。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12（2026-12-14 修订）：昵称随消息加密内层携带、头像仅限预置池、备注仅存本机，资料命令为 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
 
@@ -8,7 +8,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令、3 条会员命令、2 条安全预览命令后为 59 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令、3 条会员命令、2 条安全预览命令、1 条地址校验命令后为 60 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -17,10 +17,10 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条，2026-12-16 地址校验后为 60 条）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料、3 条会员与 2 条安全预览命令后为 59 条）
+## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料、3 条会员、2 条安全预览与 1 条地址校验命令后为 60 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -94,7 +94,7 @@
 | 20 | `terms_status` | `{}` | `TermsStatus { currentVersion, acceptedVersion?, acceptedAt?, digest? }` | 已进契约；安装级独立 `terms.json`；缺失/损坏视为未接受（fail-closed）；有保险库无记录时内核 grandfather 静默补写 |
 | 21 | `terms_accept` | `{ version, digest? }` | `TermsStatus` | 已进契约；版本不符 `INVALID_INPUT`、写失败 `INTERNAL`；全程不联网 |
 
-> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 59（`CONTRACT_VERSION` 5）。
+> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 60（`CONTRACT_VERSION` 7）。
 
 ### 1.3 会员命令（v4，2026-12-15）
 
@@ -118,6 +118,12 @@
 > `begin/end` 必须由导出页成对调用：`begin` 在挂载时、`end` 在卸载/导航/锁定路径（放 `finally`）。`begin` 不做 vault 状态校验是故意的——它是同步命令、在主线程执行，不能取 vault 锁。
 >
 > 屏幕守卫只允许在以下情形撤销：显式 `end`（`vault_secret_preview_end` / `vault_cancel_preview`）、锁库、删除账号擦除；**禁止任何计时兜底**——不得用 `setTimeout`、延时任务或超时自动撤销预览位，没有收到成对 `end` 时守卫必须一直保持。（既有前台遮罩的 hold 兜底只影响遮罩呈现，不释放预览位。）
+
+### 1.5 地址校验命令（v7，2026-12-16）
+
+| # | 命令 | 请求 | 响应 | 状态 |
+|---|---|---|---|---|
+| 27 | `address_validate` | `{ address }` | `{ valid: boolean, canonical: string \| null }` | 已进契约；非法输入返回 `valid:false`、**不产生 `CommandError`**，校验异常同样落回答分支；只认 `kl1` 主网，`klt`、旧 `keel1`、大小写混写一律 `valid:false`；`canonical` 为内核规范形态（小写 bech32m），命令不做展示变换（大写由 UI `displayAddress()` 负责） |
 
 ## 2. 页面 / 操作 → IPC
 
@@ -403,7 +409,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - S0a（2026-12-09）已改 `crates/keel-contracts` 与 `packages/contracts`（消息 MVP 18 命令、`FORBIDDEN`、版本 4）；其余切片按版本逐步追加。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、59 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、60 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 
@@ -446,13 +452,14 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | S0a/P0 切片已进契约，其余仍为盘点 |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 59 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4、会员 3、安全预览 2 为新增） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 60 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4、会员 3、安全预览 2、地址校验 1 为新增） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 资料命令（昵称/头像/备注） | 已进契约（2026-12-14） | D12 修订：昵称随加密内层、头像预置池、备注仅本机；4 条命令已落 Rust/TS，内核与双端待接 |
+| 地址校验命令 | 已进契约（2026-12-16） | `address_validate` 已落 Rust/TS 契约、内核与 iOS 壳；Android 壳与 UI 待接；契约升 7、命令数 60 |
 | 缺失命令建议 | 待确认 | 命名与 DTO 均为提案 |
-| 系统设置页提案 | 已进契约（2026-12-09） | 只改平台能力文档；未改 contracts；契约现为 5 |
-| `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts，契约现为 5 |
+| 系统设置页提案 | 已进契约（2026-12-09） | 只改平台能力文档；未改 contracts |
+| `message_decrypt` 撤回 | 不采用（待评审） | 始终自动解密后不再需要；未改 contracts |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件已落 Rust/TS；core/服务端未实现 |
 | 导入短语校验 | 已实现（2026-12-07） | v3 内追加、不升版本；Rust/TS 契约 + core + Android UI 已实现；iOS/桌面壳待接 |
-| 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件、5 个 S0b 消息事件与 1 个 `connection-error`，共 12 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节与 [消息 MVP 契约](messaging-v1-draft.md) §11） |
+| 事件映射 | 已实现（2026-12-07） | v2 的 4 个事件不变，新增 2 个媒体进度事件、5 个 S0b 消息事件、1 个 `connection-error` 与 `ws-status`，共 13 个（见 [媒体契约增量](media-v3-draft.md) 第 3 节与 [消息 MVP 契约](messaging-v1-draft.md) §11） |
 | contracts 修改 | 媒体与 S0a/S0b 已落（2026-12-09） | 媒体切片 4 命令/2 事件/5 错误码；S0a 18 命令、`FORBIDDEN`、版本 4、消息 DTO；S0b 5 事件、WS 帧类型与固定向量，事件 6→11、命令 43、错误码 21、版本 4 不变；媒体 core/服务端未实现，消息 MVP 客户端 core 未实现、服务端 S1 已实现，WS 帧/连接登记/限流/回执账本/首帧 auth/error 帧归 S1b（2026-12-09） |

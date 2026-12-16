@@ -12,6 +12,7 @@ mod settings;
 mod store;
 mod terms;
 
+pub mod address;
 pub mod messaging;
 pub mod storage;
 

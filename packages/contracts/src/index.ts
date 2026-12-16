@@ -1,5 +1,6 @@
 export * from "./version.ts";
 export * from "./errors.ts";
+export * from "./address.ts";
 export * from "./vault.ts";
 export * from "./push.ts";
 export * from "./settings.ts";

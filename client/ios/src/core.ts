@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AddressValidateRequest,
+  AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
   BlockListResponse,
@@ -108,6 +110,14 @@ export interface IosCoreClient extends VaultCoreClient {
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
+  /**
+   * Answers whether an address is a valid mainnet chat address. Invalid input
+   * is a normal answer (`valid: false`), never a rejected command; `canonical`
+   * is the lowercase kernel form, not a display transformation.
+   */
+  addressValidate(
+    request: AddressValidateRequest,
+  ): Promise<AddressValidateResponse>;
   messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
@@ -367,6 +377,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     directoryLookup(request) {
       return invoke<DirectoryLookupResponse>("directory_lookup", { request });
+    },
+
+    addressValidate(request) {
+      return invoke<AddressValidateResponse>("address_validate", { request });
     },
 
     messageSend(request) {

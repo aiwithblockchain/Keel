@@ -117,6 +117,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        commands::address_validate,
         commands::network_enable,
         commands::network_probe,
         commands::session_status,
@@ -195,6 +196,7 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        commands::address_validate,
         commands::network_enable,
         commands::network_probe,
         commands::session_status,

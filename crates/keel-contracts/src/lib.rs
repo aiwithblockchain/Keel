@@ -10,6 +10,7 @@
 //! and hand-written `Debug` output that only reports field counts.
 
 pub mod account;
+pub mod address;
 pub mod cache;
 pub mod commands;
 pub mod core;
@@ -26,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 7;
 
 #[cfg(test)]
 mod tests {
@@ -52,12 +53,12 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 6);
+        assert_eq!(super::CONTRACT_VERSION, 7);
     }
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 59);
+        assert_eq!(COMMANDS.len(), 60);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }

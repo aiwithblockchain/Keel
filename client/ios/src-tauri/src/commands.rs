@@ -1,4 +1,5 @@
 use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
+use keel_contracts::address::{AddressValidateRequest, AddressValidateResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::CommandError;
@@ -129,6 +130,14 @@ pub async fn directory_lookup(
     request: DirectoryLookupRequest,
 ) -> Result<DirectoryLookupResponse, CommandError> {
     state.directory_lookup(request).await
+}
+
+/// Answers whether an address is a valid mainnet chat address. A malformed
+/// address is an answer (`valid: false`), not a command error; `canonical` is
+/// the lowercase form and never a display transformation.
+#[tauri::command]
+pub fn address_validate(request: AddressValidateRequest) -> AddressValidateResponse {
+    keel_session::address::validate(&request)
 }
 
 /// Debug-only command boundary timing; one JSON line on stderr.

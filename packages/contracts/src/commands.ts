@@ -1,5 +1,6 @@
 export const COMMANDS = {
   coreInit: "core_init",
+  addressValidate: "address_validate",
 
   vaultStatus: "vault_status",
   vaultPreviewMnemonic: "vault_preview_mnemonic",
