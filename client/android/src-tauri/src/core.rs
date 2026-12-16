@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -307,6 +307,10 @@ const DEFAULT_MESSAGING_BASE_URL: &str = PROD_MESSAGING_BASE_URL;
 /// flagged as an open question in the T3 hand-off until the contract decides
 /// the mapping.
 const UNLOCK_FAILURE_LOCK_REASON: VaultLockReason = VaultLockReason::Manual;
+
+/// Secure-screen reason bits: FLAG_SECURE stays on while any bit is set.
+pub(crate) const PREVIEW_MNEMONIC: u8 = 1 << 0;
+pub(crate) const PREVIEW_EXPORT: u8 = 1 << 1;
 
 #[allow(dead_code)]
 static START: OnceLock<Instant> = OnceLock::new();
@@ -647,6 +651,11 @@ struct CoreInner {
     /// Serializes the flag change with the session's preview state so a
     /// background event can never leave a live preview with the flag off.
     preview_ops: Mutex<()>,
+    /// Serializes the secure-screen decision itself: reading every reason,
+    /// swapping `secure` and applying FLAG_SECURE is one critical section, so
+    /// a concurrent reason change cannot be judged against stale flags.
+    /// Always taken before `preview_ops`, never the other way round.
+    secure_ops: Mutex<()>,
     /// Serializes shell-initiated lock transitions with the status read and
     /// FLAG_SECURE commit that decide whether an unlock attempt leaves an
     /// unlocked session. The session reports the lock transition atomically,
@@ -660,9 +669,10 @@ struct CoreInner {
     /// Whether this core engaged FLAG_SECURE; it never clears a flag another
     /// screen set.
     secure: AtomicBool,
-    /// Secure-screen reasons. The flag stays on while any holds, so finishing
-    /// a preview must not release the flag for a locked vault.
-    preview_secure: AtomicBool,
+    /// Secure-screen reasons, one bit per guarded secret. The flag stays on
+    /// while any bit is set, so finishing one preview must not release it for
+    /// another (or for a locked vault).
+    preview_reasons: AtomicU8,
     locked_secure: AtomicBool,
     /// Holds FLAG_SECURE while the vault is uninitialized and the onboarding
     /// pages can paint plaintext (the import phrase in particular) that a
@@ -1513,6 +1523,17 @@ impl CoreState {
         self.inner.clear_preview();
     }
 
+    /// Idempotent: marks an export screen as showing a secret; FLAG_SECURE
+    /// stays on until [`Self::secret_preview_end`].
+    pub fn secret_preview_begin(&self) {
+        self.inner.engage_export_preview();
+    }
+
+    /// Idempotent: ends only the export reason; other reasons still hold.
+    pub fn secret_preview_end(&self) {
+        self.inner.release_export_preview();
+    }
+
     /// Read-only phrase check for the import page; never touches the vault.
     pub fn validate_mnemonic(
         &self,
@@ -1771,10 +1792,11 @@ impl CoreInner {
             }),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
+            secure_ops: Mutex::new(()),
             lock_ops: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
-            preview_secure: AtomicBool::new(false),
+            preview_reasons: AtomicU8::new(0),
             locked_secure: AtomicBool::new(false),
             onboarding_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
@@ -2603,7 +2625,9 @@ impl CoreInner {
         self.cleanup_failures.store(0, Ordering::SeqCst);
         self.soft_locked.store(false, Ordering::SeqCst);
         *lock(&self.background_at_ms) = None;
-        self.preview_active.store(false, Ordering::SeqCst);
+        // The erase drops every guarded secret with the vault: the preview
+        // flag, its entropy and every secure-screen reason go together.
+        self.clear_all_previews();
 
         let mut complete = kernel.is_ok();
         let Ok(dir) = self.data_dir.as_ref() else {
@@ -2942,10 +2966,13 @@ impl CoreInner {
     }
 
     fn begin_preview(&self) -> Result<MnemonicPreviewResponse, CommandError> {
+        // `secure_ops` first, then `preview_ops`: the bit and FLAG_SECURE are
+        // decided before any other thread can release either.
+        let _secure = lock(&self.secure_ops);
         let _ops = lock(&self.preview_ops);
         let response = self.session()?.preview_mnemonic()?;
         self.preview_active.store(true, Ordering::SeqCst);
-        self.engage_preview_secure();
+        self.engage_preview_secure_locked(PREVIEW_MNEMONIC);
         Ok(response)
     }
 
@@ -3219,8 +3246,8 @@ impl CoreInner {
         }
         // Reconcile the shell-side preview state only after the lock has been
         // decided and announced. The locked reason now holds FLAG_SECURE, so
-        // dropping the preview reason cannot open a window with the flag off.
-        self.clear_preview();
+        // dropping every preview reason cannot open a window with the flag off.
+        self.clear_all_previews();
         // Locked or wiped: the supervisor must stop before the service's
         // database and session state are rebuilt on the next unlock.
         self.stop_messaging_ws();
@@ -3262,7 +3289,7 @@ impl CoreInner {
         // Release the secure screen only after the lock decision and its
         // `app-locked` emission above. A hard lock keeps FLAG_SECURE up
         // through `locked_secure`; a live preview keeps it up through
-        // `preview_secure`. This runs on the blocking resume task, so the
+        // `preview_reasons`. This runs on the blocking resume task, so the
         // lifecycle event thread never waits on the vault or disk I/O.
         self.release_secure_if_idle();
     }
@@ -3325,32 +3352,72 @@ impl CoreInner {
         Ok(VaultValidateMnemonicResponse { reason })
     }
 
-    /// Turns on FLAG_SECURE once. Callers hold the preview lock.
-    fn engage_preview_secure(&self) {
-        self.preview_secure.store(true, Ordering::SeqCst);
-        self.sync_secure();
+    /// Lock and erase paths: drops the pending preview entropy, the live
+    /// preview flag and every secure-screen reason in one critical section.
+    /// A lock must not leave `preview_active` behind: the returning unlock
+    /// would otherwise treat the dead preview as live.
+    fn clear_all_previews(&self) {
+        let _secure = lock(&self.secure_ops);
+        let _ops = lock(&self.preview_ops);
+        if let Ok(session) = self.session() {
+            session.cancel_preview();
+        }
+        self.preview_active.store(false, Ordering::SeqCst);
+        self.clear_all_previews_locked();
     }
 
-    /// Drops the preview reason; the lock reason still holds the flag.
-    fn release_preview_secure(&self) {
-        self.preview_secure.store(false, Ordering::SeqCst);
-        self.sync_secure();
+    /// Idempotent export-reason entry: the decision and FLAG_SECURE apply in
+    /// one `secure_ops` section.
+    fn engage_export_preview(&self) {
+        let _ops = lock(&self.secure_ops);
+        self.engage_preview_secure_locked(PREVIEW_EXPORT);
+    }
+
+    /// Idempotent export-reason exit; other reasons keep the flag on.
+    fn release_export_preview(&self) {
+        let _ops = lock(&self.secure_ops);
+        self.release_preview_secure_locked(PREVIEW_EXPORT);
+    }
+
+    /// Turns one reason on. The caller holds `secure_ops` (and `preview_ops`
+    /// for the mnemonic reason).
+    fn engage_preview_secure_locked(&self, reason: u8) {
+        self.preview_reasons.fetch_or(reason, Ordering::SeqCst);
+        self.sync_secure_locked();
+    }
+
+    /// Drops one reason; other reasons and the lock reason still hold. The
+    /// caller holds `secure_ops`.
+    fn release_preview_secure_locked(&self, reason: u8) {
+        self.preview_reasons.fetch_and(!reason, Ordering::SeqCst);
+        self.sync_secure_locked();
+    }
+
+    /// Drops every preview reason (lock and erase paths). The caller holds
+    /// `secure_ops`.
+    fn clear_all_previews_locked(&self) {
+        self.preview_reasons.store(0, Ordering::SeqCst);
+        self.sync_secure_locked();
     }
 
     fn set_locked_secure(&self, locked: bool) {
+        let _ops = lock(&self.secure_ops);
         self.locked_secure.store(locked, Ordering::SeqCst);
-        self.sync_secure();
+        self.sync_secure_locked();
     }
 
     fn set_onboarding_secure(&self, onboarding: bool) {
+        let _ops = lock(&self.secure_ops);
         self.onboarding_secure.store(onboarding, Ordering::SeqCst);
-        self.sync_secure();
+        self.sync_secure_locked();
     }
 
     /// FLAG_SECURE is on while any reason holds; only this core ever clears
-    /// the flag it set.
-    fn sync_secure(&self) {
-        let want = self.preview_secure.load(Ordering::SeqCst)
+    /// the flag it set. Reading every reason and applying the decision happen
+    /// in one `secure_ops` critical section, so two reasons changing
+    /// concurrently cannot lose a release or a hold.
+    fn sync_secure_locked(&self) {
+        let want = self.preview_reasons.load(Ordering::SeqCst) != 0
             || self.locked_secure.load(Ordering::SeqCst)
             || self.onboarding_secure.load(Ordering::SeqCst);
         if want {
@@ -3362,23 +3429,27 @@ impl CoreInner {
         }
     }
 
-    /// Drops the preview entropy and, if this core engaged it, secure-screen
-    /// mode. Called on cancel, successful create/import, lock, and duress wipe.
+    /// Drops the mnemonic preview entropy and its `PREVIEW_MNEMONIC` reason.
+    /// Reached only from the cancel IPC (and tests); lock and erase clear
+    /// every reason via `clear_all_previews`, and create/import finish
+    /// through `finish_preview`.
     fn clear_preview(&self) {
+        let _secure = lock(&self.secure_ops);
         let _ops = lock(&self.preview_ops);
         if let Ok(session) = self.session() {
             session.cancel_preview();
         }
         self.preview_active.store(false, Ordering::SeqCst);
-        self.release_preview_secure();
+        self.release_preview_secure_locked(PREVIEW_MNEMONIC);
     }
 
     /// Called on foreground: leaves secure-screen mode only once the preview
     /// is confirmed clear.
     fn release_secure_if_idle(&self) {
+        let _secure = lock(&self.secure_ops);
         let _ops = lock(&self.preview_ops);
         if !self.preview_active.load(Ordering::SeqCst) {
-            self.release_preview_secure();
+            self.release_preview_secure_locked(PREVIEW_MNEMONIC);
         }
     }
 
@@ -3386,11 +3457,12 @@ impl CoreInner {
     /// preview; only the shell-side flag and secure-screen reasons remain. The
     /// vault is initialized now, so the onboarding reason ends here too.
     fn finish_preview(&self) {
+        let _secure = lock(&self.secure_ops);
         let _ops = lock(&self.preview_ops);
         self.preview_active.store(false, Ordering::SeqCst);
         self.onboarding_secure.store(false, Ordering::SeqCst);
-        self.set_locked_secure(false);
-        self.release_preview_secure();
+        self.locked_secure.store(false, Ordering::SeqCst);
+        self.release_preview_secure_locked(PREVIEW_MNEMONIC);
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
@@ -4589,7 +4661,7 @@ mod tests {
         assert!(manual.locked_secure.load(Ordering::SeqCst));
         assert!(manual.secure.load(Ordering::SeqCst));
         assert!(!manual.preview_active.load(Ordering::SeqCst));
-        assert!(!manual.preview_secure.load(Ordering::SeqCst));
+        assert_eq!(manual.preview_reasons.load(Ordering::SeqCst), 0);
         assert_eq!(
             lock(&manual_events.app_locked).as_slice(),
             &[VaultLockReason::Manual]
@@ -4602,7 +4674,7 @@ mod tests {
         assert!(timeout.locked_secure.load(Ordering::SeqCst));
         assert!(timeout.secure.load(Ordering::SeqCst));
         assert!(!timeout.preview_active.load(Ordering::SeqCst));
-        assert!(!timeout.preview_secure.load(Ordering::SeqCst));
+        assert_eq!(timeout.preview_reasons.load(Ordering::SeqCst), 0);
         assert_eq!(
             lock(&timeout_events.app_locked).as_slice(),
             &[VaultLockReason::Timeout]
@@ -4627,7 +4699,7 @@ mod tests {
         std::fs::write(dir.join(KEYSTORE_FILE), vault.to_bytes().unwrap()).unwrap();
         inner.unlock(PASSWORD).unwrap();
         assert!(inner.preview_active.load(Ordering::SeqCst));
-        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert_ne!(inner.preview_reasons.load(Ordering::SeqCst), 0);
         assert!(inner.secure.load(Ordering::SeqCst));
         // A successful unlock emits nothing; clear explicitly so only the
         // manual lock is under test.
@@ -4636,13 +4708,94 @@ mod tests {
         inner.lock_with_reason(VaultLockReason::Manual).unwrap();
 
         assert!(!inner.preview_active.load(Ordering::SeqCst));
-        assert!(!inner.preview_secure.load(Ordering::SeqCst));
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
         assert!(inner.locked_secure.load(Ordering::SeqCst));
         assert!(inner.secure.load(Ordering::SeqCst));
         assert_eq!(
             lock(&events.app_locked).as_slice(),
             &[VaultLockReason::Manual]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_and_mnemonic_reasons_coexist_and_end_independently() {
+        let dir = temp_dir("export-reason-coexist");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+
+        inner.engage_export_preview();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_EXPORT
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        let _preview = inner.begin_preview().unwrap();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_MNEMONIC | PREVIEW_EXPORT
+        );
+
+        // Cancelling the mnemonic preview leaves the export reason (and the
+        // flag) in place.
+        inner.clear_preview();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_EXPORT
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner.release_export_preview();
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(!inner.secure.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_clears_an_export_reason() {
+        let (dir, inner, _clock, _events) = imported_core("lock-clears-export");
+
+        inner.engage_export_preview();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_EXPORT
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unlock_leaves_a_lock_cleared_export_reason_dead() {
+        let (dir, inner, _clock, _events) = imported_core("unlock-keeps-export-dead");
+
+        inner.engage_export_preview();
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        // The lock drops the export reason; only the locked reason holds
+        // FLAG_SECURE from here on.
+        assert!(!inner.preview_active.load(Ordering::SeqCst));
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+
+        inner.unlock(PASSWORD).expect("unlock");
+        // Unlocking must not revive the dead preview or leave the flag held.
+        assert!(!inner.preview_active.load(Ordering::SeqCst));
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(!inner.locked_secure.load(Ordering::SeqCst));
+        assert!(!inner.secure.load(Ordering::SeqCst));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4689,7 +4842,7 @@ mod tests {
         // isolates the ordering: the event thread must not drop the flag, and
         // the release must wait for `apply_resume`.
         let (dir, inner, clock, events) = imported_core("fg-release-order");
-        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.preview_reasons.store(PREVIEW_MNEMONIC, Ordering::SeqCst);
         inner.preview_active.store(false, Ordering::SeqCst);
 
         inner.on_backgrounded(clock.now_ms());
@@ -4699,14 +4852,14 @@ mod tests {
             .expect("a background interval was recorded");
 
         assert!(
-            inner.preview_secure.load(Ordering::SeqCst),
+            inner.preview_reasons.load(Ordering::SeqCst) != 0,
             "the event thread must not release the flag before the decision"
         );
         assert!(lock(&events.app_locked).is_empty());
 
         inner.apply_resume(elapsed);
         assert!(
-            !inner.preview_secure.load(Ordering::SeqCst),
+            inner.preview_reasons.load(Ordering::SeqCst) == 0,
             "the resume task releases the flag after deciding"
         );
         assert!(lock(&events.app_locked).is_empty());
@@ -4722,7 +4875,7 @@ mod tests {
         // `on_foregrounded` helper it delegates to.
         let (dir, inner, _clock, events) = imported_core("bridge-fg-none");
         let inner = Arc::new(inner);
-        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.preview_reasons.store(PREVIEW_MNEMONIC, Ordering::SeqCst);
         inner.secure.store(true, Ordering::SeqCst);
         assert!(lock(&inner.background_at_ms).is_none());
 
@@ -4735,7 +4888,7 @@ mod tests {
         );
 
         assert!(
-            !inner.preview_secure.load(Ordering::SeqCst),
+            inner.preview_reasons.load(Ordering::SeqCst) == 0,
             "the early-return arm releases the flag inline"
         );
         assert!(!inner.secure.load(Ordering::SeqCst));
@@ -4752,7 +4905,7 @@ mod tests {
         let (inner, clock, _events) = test_core_ports(dir.clone());
         let preview = inner.begin_preview().unwrap();
         assert!(inner.preview_active.load(Ordering::SeqCst));
-        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert_ne!(inner.preview_reasons.load(Ordering::SeqCst), 0);
         assert!(inner.secure.load(Ordering::SeqCst));
 
         inner.on_backgrounded(clock.now_ms());
@@ -4762,7 +4915,7 @@ mod tests {
             "the preview survives background so the returning commit keeps its entropy"
         );
         assert!(
-            inner.preview_secure.load(Ordering::SeqCst),
+            inner.preview_reasons.load(Ordering::SeqCst) != 0,
             "backgrounding must not release the secure reason"
         );
         assert!(
@@ -4961,7 +5114,7 @@ mod tests {
         inner.apply_resume(0);
 
         assert!(inner.preview_active.load(Ordering::SeqCst));
-        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert_ne!(inner.preview_reasons.load(Ordering::SeqCst), 0);
         assert!(
             inner.secure.load(Ordering::SeqCst),
             "a live preview holds FLAG_SECURE through resume"
@@ -4972,7 +5125,7 @@ mod tests {
     #[test]
     fn hard_lock_event_is_emitted_by_apply_resume_after_foreground_claims() {
         let (dir, inner, clock, events) = imported_core("fg-hard-order");
-        inner.preview_secure.store(true, Ordering::SeqCst);
+        inner.preview_reasons.store(PREVIEW_MNEMONIC, Ordering::SeqCst);
         inner.preview_active.store(false, Ordering::SeqCst);
 
         inner.on_backgrounded(clock.now_ms());
@@ -4982,7 +5135,7 @@ mod tests {
             .expect("a background interval was recorded");
 
         // Claiming the interval decides nothing and emits nothing.
-        assert!(inner.preview_secure.load(Ordering::SeqCst));
+        assert_ne!(inner.preview_reasons.load(Ordering::SeqCst), 0);
         assert!(lock(&events.app_locked).is_empty());
 
         inner.apply_resume(elapsed);

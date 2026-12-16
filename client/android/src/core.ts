@@ -87,6 +87,8 @@ export interface AndroidCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
+  vaultSecretPreviewBegin(): Promise<void>;
+  vaultSecretPreviewEnd(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
   vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
   vaultValidateMnemonic(
@@ -277,6 +279,14 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     vaultCancelPreview() {
       return invoke<void>("vault_cancel_preview");
+    },
+
+    vaultSecretPreviewBegin() {
+      return invoke<void>("vault_secret_preview_begin");
+    },
+
+    vaultSecretPreviewEnd() {
+      return invoke<void>("vault_secret_preview_end");
     },
 
     vaultCommit(request) {

@@ -4,6 +4,8 @@ pub const VAULT_STATUS: &str = "vault_status";
 pub const VAULT_PREVIEW_MNEMONIC: &str = "vault_preview_mnemonic";
 pub const VAULT_COMMIT: &str = "vault_commit";
 pub const VAULT_CANCEL_PREVIEW: &str = "vault_cancel_preview";
+pub const VAULT_SECRET_PREVIEW_BEGIN: &str = "vault_secret_preview_begin";
+pub const VAULT_SECRET_PREVIEW_END: &str = "vault_secret_preview_end";
 pub const VAULT_IMPORT: &str = "vault_import";
 pub const VAULT_VALIDATE_MNEMONIC: &str = "vault_validate_mnemonic";
 pub const VAULT_UNLOCK: &str = "vault_unlock";
@@ -73,12 +75,14 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 
-pub const COMMANDS: [&str; 57] = [
+pub const COMMANDS: [&str; 59] = [
     CORE_INIT,
     VAULT_STATUS,
     VAULT_PREVIEW_MNEMONIC,
     VAULT_COMMIT,
     VAULT_CANCEL_PREVIEW,
+    VAULT_SECRET_PREVIEW_BEGIN,
+    VAULT_SECRET_PREVIEW_END,
     VAULT_IMPORT,
     VAULT_VALIDATE_MNEMONIC,
     VAULT_UNLOCK,

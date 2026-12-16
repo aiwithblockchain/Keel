@@ -144,6 +144,8 @@ export interface IosCoreClient extends VaultCoreClient {
   cacheClear(request: CacheClearRequest): Promise<CacheClearResponse>;
   vaultPreviewMnemonic(): Promise<MnemonicPreviewResponse>;
   vaultCancelPreview(): Promise<void>;
+  vaultSecretPreviewBegin(): Promise<void>;
+  vaultSecretPreviewEnd(): Promise<void>;
   vaultCommit(request: VaultCommitRequest): Promise<VaultAddressResponse>;
   vaultImport(request: VaultImportRequest): Promise<VaultAddressResponse>;
   vaultValidateMnemonic(
@@ -458,6 +460,14 @@ export function createIosCoreClient(): IosCoreClient {
 
     vaultCancelPreview() {
       return invoke<void>("vault_cancel_preview");
+    },
+
+    vaultSecretPreviewBegin() {
+      return invoke<void>("vault_secret_preview_begin");
+    },
+
+    vaultSecretPreviewEnd() {
+      return invoke<void>("vault_secret_preview_end");
     },
 
     vaultCommit(request) {

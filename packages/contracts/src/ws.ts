@@ -1,4 +1,4 @@
-// WebSocket frame contract (S0b, CONTRACT_VERSION 4).
+// WebSocket frame contract (S0b, frozen at CONTRACT_VERSION 4).
 // Text frames only; `type` is snake_case, data fields are camelCase.
 // Tokens and envelope ciphertext never enter logs.
 

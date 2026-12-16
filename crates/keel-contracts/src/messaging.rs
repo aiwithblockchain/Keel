@@ -1,4 +1,4 @@
-//! Messaging MVP contract DTOs (CONTRACT_VERSION 4, S0a + S0b).
+//! Messaging MVP contract DTOs (frozen at CONTRACT_VERSION 4, S0a + S0b).
 //!
 //! Requests and responses use `camelCase` JSON. Message text and previews are
 //! local plaintext: `Debug` never prints them, and `message_send` zeroizes its

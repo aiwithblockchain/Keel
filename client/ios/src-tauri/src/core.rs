@@ -373,6 +373,10 @@ fn cache_clear_response(
 /// fallback the Android shell uses for unexpected locks.
 const WRITE_FAILURE_LOCK_REASON: VaultLockReason = VaultLockReason::Manual;
 
+/// Screen-guard reason bits: the guard is up while any bit is set.
+pub(crate) const PREVIEW_MNEMONIC: u8 = 1 << 0;
+pub(crate) const PREVIEW_EXPORT: u8 = 1 << 1;
+
 /// Deterministic receive-cache name: repeated views of one object overwrite
 /// the same file instead of accumulating copies. The kernel validates media
 /// ids as ASCII alphanumeric/`-`/`_`; anything else is replaced defensively.
@@ -635,10 +639,10 @@ struct CoreInner {
     background_at_ms: Mutex<Option<u64>>,
     /// Whether a soft lock is currently announced. Suppresses duplicates.
     soft_locked: AtomicBool,
-    /// Mirrors the session's in-memory mnemonic preview. The session owns the
-    /// entropy; this flag only lets the screen guard block capture while the
-    /// phrase is on screen. Cleared wherever the kernel drops the preview.
-    previewing: AtomicBool,
+    /// Screen-guard reasons currently on screen (bit set per reason). The
+    /// session owns any preview entropy; these bits only keep the guard up
+    /// while a secret is painted. Cleared wherever that secret goes away.
+    preview_reasons: AtomicU8,
     /// Serializes lock transitions with init's soft-lock re-assert, so a hard
     /// lock's reset cannot be undone by a stale announcement.
     lock_ops: Mutex<()>,
@@ -712,7 +716,7 @@ impl CoreState {
                 messaging_events,
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
-                previewing: AtomicBool::new(false),
+                preview_reasons: AtomicU8::new(0),
                 lock_ops: Mutex::new(()),
                 bio_ops: Arc::new(BioOpsGate::new()),
                 app_locked_reported: AtomicBool::new(false),
@@ -1007,24 +1011,47 @@ impl CoreState {
         let preview = self.inner.session()?.preview_mnemonic()?;
         // Set before the phrase reaches the UI so a captured screen is blocked
         // from the first frame the words are painted.
-        self.inner.previewing.store(true, Ordering::SeqCst);
+        self.inner
+            .preview_reasons
+            .fetch_or(PREVIEW_MNEMONIC, Ordering::SeqCst);
         crate::screen_guard::refresh();
         Ok(preview)
     }
 
-    /// Whether the recovery phrase is currently displayed; read by the screen
+    /// Whether any guarded secret is currently on screen; read by the screen
     /// guard on the main thread.
     pub fn is_previewing(&self) -> bool {
-        self.inner.previewing.load(Ordering::SeqCst)
+        self.inner.preview_reasons.load(Ordering::SeqCst) != 0
     }
 
     /// Idempotent: clears the stored preview entropy; a missing data directory
-    /// is reported as `INTERNAL` like every other command.
+    /// is reported as `INTERNAL` like every other command. Only the mnemonic
+    /// reason ends here, so an export screen keeps its guard up.
     pub fn cancel_preview(&self) -> Result<(), CommandError> {
         self.inner.session()?.cancel_preview();
-        self.inner.previewing.store(false, Ordering::SeqCst);
+        self.inner
+            .preview_reasons
+            .fetch_and(!PREVIEW_MNEMONIC, Ordering::SeqCst);
         crate::screen_guard::refresh();
         Ok(())
+    }
+
+    /// Idempotent: marks an export screen as showing a secret. The guard stays
+    /// up until [`Self::secret_preview_end`].
+    pub fn secret_preview_begin(&self) {
+        self.inner
+            .preview_reasons
+            .fetch_or(PREVIEW_EXPORT, Ordering::SeqCst);
+        crate::screen_guard::refresh();
+    }
+
+    /// Idempotent: ends only the export reason; a mnemonic preview keeps the
+    /// guard up.
+    pub fn secret_preview_end(&self) {
+        self.inner
+            .preview_reasons
+            .fetch_and(!PREVIEW_EXPORT, Ordering::SeqCst);
+        crate::screen_guard::refresh();
     }
 
     pub fn validate_mnemonic(
@@ -1919,7 +1946,8 @@ impl CoreInner {
         let result = self.session()?.commit(request);
         if result.is_ok() {
             // The kernel drops the preview on a successful commit.
-            self.previewing.store(false, Ordering::SeqCst);
+            self.preview_reasons
+                .fetch_and(!PREVIEW_MNEMONIC, Ordering::SeqCst);
             crate::screen_guard::refresh();
         }
         self.note_write_outcome(&result);
@@ -1937,7 +1965,8 @@ impl CoreInner {
         if result.is_ok() {
             // Import can follow a preview attempt too; a successful import
             // leaves no phrase on screen, so the capture block must stop.
-            self.previewing.store(false, Ordering::SeqCst);
+            self.preview_reasons
+                .fetch_and(!PREVIEW_MNEMONIC, Ordering::SeqCst);
             crate::screen_guard::refresh();
         }
         self.note_write_outcome(&result);
@@ -2002,9 +2031,9 @@ impl CoreInner {
         if was_unlocked {
             self.emit_app_locked(reason);
         }
-        // A lock always drops the in-memory preview, so the capture block must
+        // A lock always drops every guarded secret, so the capture block must
         // stop even when the lock came from a timeout.
-        self.previewing.store(false, Ordering::SeqCst);
+        self.preview_reasons.store(0, Ordering::SeqCst);
         crate::screen_guard::refresh();
         // The vault is locked after this call; the UI has now been told (or
         // already knew), so a later write-failure report must not duplicate it.
@@ -2711,7 +2740,8 @@ impl CoreInner {
         *lock(&self.background_at_ms) = None;
         self.cleanup_attempts.store(0, Ordering::SeqCst);
         self.soft_locked.store(false, Ordering::SeqCst);
-        self.previewing.store(false, Ordering::SeqCst);
+        self.preview_reasons.store(0, Ordering::SeqCst);
+        crate::screen_guard::refresh();
         self.app_locked_reported.store(false, Ordering::SeqCst);
 
         // Deletion segment: take the lease, then latch while holding it. The
@@ -3590,7 +3620,7 @@ mod tests {
             }),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
-            previewing: AtomicBool::new(false),
+            preview_reasons: AtomicU8::new(0),
             lock_ops: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
@@ -4263,6 +4293,41 @@ mod tests {
             .lock_with_reason(VaultLockReason::Manual)
             .expect("lock");
         assert!(!state.is_previewing());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_export_reason_survives_a_mnemonic_cancel_and_ends_on_its_own() {
+        let dir = temp_dir("preview-reasons-export");
+        let state = test_state(dir.clone());
+        assert!(!state.is_previewing());
+
+        state.secret_preview_begin();
+        assert!(state.is_previewing(), "begin raises the guard");
+
+        // The two reasons coexist: cancelling the mnemonic preview must not
+        // drop the export one.
+        state.preview_mnemonic().expect("preview");
+        state.cancel_preview().expect("cancel");
+        assert!(
+            state.is_previewing(),
+            "the export reason outlives a mnemonic cancel"
+        );
+
+        state.secret_preview_end();
+        assert!(!state.is_previewing());
+
+        // A lock stays the unconditional clear.
+        state.secret_preview_begin();
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert!(
+            !state.is_previewing(),
+            "a lock clears every preview reason"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,4 +1,4 @@
-// Messaging MVP contract types (CONTRACT_VERSION 4, S0a).
+// Messaging MVP contract types (frozen at CONTRACT_VERSION 4, S0a).
 // Field names are camelCase on the wire; message text is local plaintext.
 
 import type { WsStatusPayload } from "./events.ts";

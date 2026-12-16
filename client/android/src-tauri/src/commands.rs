@@ -55,6 +55,18 @@ pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandEr
 }
 
 #[tauri::command]
+pub fn vault_secret_preview_begin(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.secret_preview_begin();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn vault_secret_preview_end(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.secret_preview_end();
+    Ok(())
+}
+
+#[tauri::command]
 pub fn clipboard_clear(state: State<'_, CoreState>) -> Result<(), CommandError> {
     state
         .platform()

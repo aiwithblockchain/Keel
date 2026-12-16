@@ -266,7 +266,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 5），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -684,7 +684,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 #### 2.6.6 备份、截图、日志、剪贴板
 
 - **备份**：数据库/缓存/keystore 排除云备份；助记词是唯一恢复手段；换机导入助记词，历史消息不随备份迁移。
-- **截图/多任务快照**：进入后台显示模糊遮罩；Android 在引导页（含导入输入页明文）、助记词预览期与锁定态启用 `FLAG_SECURE`（2026-12-08 决定：保留，不额外新增截图限制；2026-12-09 决定：覆盖未初始化引导页）；iOS 无法拦截硬件截屏，预览期检测到录屏时阻断助记词显示，并对后台/切换器快照遮罩（2026-12-08 决定）；两端均不做截图事后提示；桌面无法可靠阻止。
+- **截图/多任务快照**：进入后台显示模糊遮罩；Android 在引导页（含导入输入页明文）、助记词预览期与锁定态启用 `FLAG_SECURE`（2026-12-08 决定：保留，不额外新增截图限制；2026-12-09 决定：覆盖未初始化引导页）；iOS 无法拦截硬件截屏，预览期检测到录屏时阻断助记词显示，并对后台/切换器快照遮罩（2026-12-08 决定）；两端均不做截图事后提示；桌面无法可靠阻止。预览位（助记词与导出）只由显式结束、锁库或删除账号擦除清除，不做计时自动撤销。
 - **日志**：生产日志不记录消息内容、密钥、令牌、完整地址、媒体对象 key；崩溃报告开启 scrub；Rust panic 信息不得带用户数据。
 - **剪贴板**：复制地址可以；复制消息文本会在系统剪贴板留下明文，应用可 60 秒后尝试清除，但无法保证其他应用未读取。
 
@@ -790,9 +790,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 4`（S0a + S0b 消息契约冻结）；57 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条）、13 个 UI 事件、23 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 5`（S0a + S0b 消息契约冻结）；59 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条）、13 个 UI 事件、23 个错误码、4 个锁档位（300 / 3600 / 86400 / 604800 秒）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 4，S0a），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 5），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 13 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
