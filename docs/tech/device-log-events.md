@@ -55,7 +55,7 @@
 - `source` 取值并集如上表：`background` 仅 iOS 产生（后台停扫）；Android 目前只产 `ui|lock|timeout`——这是「壳分不清 UI 意图」的端差，不是冲突。
 - `result` 并集：`gate_timeout` / `camera_error` 仅 Android 产生，iOS 只产 `ok`（iOS 停止没有超时结果，相机停止失败以上层错误表达）。
 - `source=timeout` 在 **Android** 只与 `result=gate_timeout` 配对（壳内 settle 超时）。**iOS** 的 `StopSource::Timeout` 是无帧看门狗停扫，`result=ok`（`client/ios/src-tauri/src/scanner.rs:312-318`、`:475`、`:499`）。Android 上相机停止失败优先：`source` 仍是 `ui`/`lock`，`result=camera_error`。
-- 写行规则：**锁路径**仅当停止前扫描活动或待结算时写行（`is_active || stop_pending`），空锁不刷行；**ui 路径每次 `scanStop` 调用都写一行**，包括 UI cleanup 或启动失败后的兜底 stop——**写行不代表当时有会话**（未启动会话也会有一条）。不加代码守卫。
+- 写行规则分端：**Android** 锁路径仅当停止前扫描活动或待结算时写行（`is_active || stop_pending`），空锁不刷行；ui 路径每次 `scanStop` 调用都写一行，包括 UI cleanup 或启动失败后的兜底 stop——**写行不代表当时有会话**（未启动会话也会有一条），不加代码守卫。**iOS** 只有一个停止判定（`client/ios/src-tauri/src/scanner.rs:460` 的 `stop_with`，`:531` 的 `stop_silently`、`:487` 的 `stop_if_current` 共用同一判定；真正写行的是 `:475` 与 `:499` 两处，同一条件）：只有当真有会话被摘下时才写行，没有会话就静默（只抬 halt 屏障）；iOS 没有 `stop_pending` 状态，因此 iOS 的 `scan.stop` 写行即代表当时有会话。
 - Android 的 `source=timeout` **仅 release 包可见**：debug 构建下 settle 超时会按设计 panic，调用点来不及写行。
 
 ### `scan.no_frames` / `scan.error`
