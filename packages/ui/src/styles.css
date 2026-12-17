@@ -2831,6 +2831,12 @@ html.keel-keyboard-open .composer {
   width: 100%;
 }
 
+/* The pending-download voice bubble is a button; the downloaded player uses
+   button.msg-voice-play's own 44x44 target. */
+button.msg-voice {
+  min-height: 44px;
+}
+
 .msg-voice audio {
   display: none;
 }
@@ -3924,6 +3930,7 @@ button.msg-voice-play:disabled {
 .profile-actions > button {
   width: auto;
   flex: none;
+  min-width: 44px;
   padding: 9px 8px;
   border-radius: 10px;
   font-size: 12px;
@@ -4871,6 +4878,7 @@ html.scanning .tabbar {
 
 /* Compact controls keep a 44px touch height (Android 48dp guidance). */
 .ghost {
+  min-width: 44px;
   min-height: 44px;
 }
 

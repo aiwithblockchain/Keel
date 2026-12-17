@@ -55,6 +55,17 @@ test("ContactPage shows nickname plus short address, never the full address", ()
   assert.match(cssRule(".profile-actions > button"), /min-height: 44px/);
 });
 
+test("compact sheet, profile and pending-voice controls keep 44px targets", () => {
+  assert.match(cssRule(".ghost"), /min-width: 44px/);
+  assert.match(cssRule(".ghost"), /min-height: 44px/);
+  assert.match(cssRule(".profile-actions > button"), /min-width: 44px/);
+  assert.match(cssRule(".profile-actions > button"), /min-height: 44px/);
+  assert.match(cssRule("button.msg-voice"), /min-height: 44px/);
+  // The downloaded voice player keeps its own 44x44 play control.
+  assert.match(cssRule("button.msg-voice-play"), /min-width: 44px/);
+  assert.match(cssRule("button.msg-voice-play"), /min-height: 44px/);
+});
+
 test("ReportSheet is a Quiet Dock sheet with strict target display", () => {
   assert.match(report, /className="sheet sheet-dock report-sheet"/);
   assert.match(report, /className="sheet-handle" aria-hidden="true"/);
