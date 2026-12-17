@@ -148,16 +148,16 @@ export function ReportSheet({
             <div className="dock-group-card">
               <div className="dock-row">
                 <span className="grow">
-                  <span className="label">
-                    {t.report.receiptId(receipt.reportId)}
-                  </span>
+                  <span className="label">{t.report.receiptIdLabel}</span>
                 </span>
+                <span className="value mono">{receipt.reportId}</span>
               </div>
               <div className="dock-row">
                 <span className="grow">
-                  <span className="label">
-                    {t.report.receiptTime(formatReportTime(receipt.receivedAt, locale))}
-                  </span>
+                  <span className="label">{t.report.receiptTimeLabel}</span>
+                </span>
+                <span className="value">
+                  {formatReportTime(receipt.receivedAt, locale)}
                 </span>
               </div>
             </div>
@@ -168,8 +168,8 @@ export function ReportSheet({
               </p>
             ) : null}
             <div className="report-actions">
-              <button className="secondary" type="button" onClick={onClose}>
-                {t.report.close}
+              <button className="primary" type="button" onClick={onClose}>
+                {t.report.receiptDone}
               </button>
             </div>
           </div>
@@ -223,6 +223,8 @@ export function ReportSheet({
                 <span>{t.report.alsoBlock}</span>
               </button>
             ) : null}
+
+            <p className="hint report-hint">{t.report.categoryHint}</p>
 
             {submitting ? (
               <p className="hint report-submitting" role="status">

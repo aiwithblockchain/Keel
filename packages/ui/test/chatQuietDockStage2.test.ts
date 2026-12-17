@@ -42,8 +42,9 @@ test("ContactPage shows nickname plus short address, never the full address", ()
   assert.match(contact, /shortAddress\(address\)/);
   assert.match(contact, /peerDisplayName\(contact\.nickname, address\)/);
   assert.match(contact, /profile-contact-addr mono/);
-  // Copy still sends the full address to the clipboard.
-  assert.match(contact, /copyAddressText\(displayAddress\(address\)\)/);
+  // Copy sends the canonical lowercase full address (same as menu/account).
+  assert.match(contact, /copyAddressText\(address\)/);
+  assert.ok(!contact.includes("copyAddressText(displayAddress"));
   // The rendered page never prints the full address.
   assert.doesNotMatch(contact, /settings-address-value/);
   assert.doesNotMatch(contact, /\{displayAddress\(address\)\}/);

@@ -310,13 +310,28 @@ test("Conversation menu is a Quiet Dock sheet with identity and all actions", ()
 test("Disappearing sheet reads and writes the real core settings value", () => {
   const sheet = slice(chat, "{expiryOpen ? (", "{blockConfirm ? (");
   assert.match(sheet, /ref=\{expiryDialogRef\}/);
+  assert.match(sheet, /className="sheet sheet-dock expiry-sheet"/);
+  assert.match(sheet, /className="sheet-handle" aria-hidden="true"/);
   assert.match(sheet, /aria-labelledby="expiry-sheet-title"/);
   assert.match(sheet, /<h2 id="expiry-sheet-title">\{t\.chat\.disappearingMessages\}<\/h2>/);
   assert.match(sheet, /ref=\{expiryMenuRef\}/);
+  assert.match(sheet, /className="dock-group-card"/);
   assert.match(sheet, /role="menu"/);
   assert.match(sheet, /role="menuitemradio"/);
   assert.doesNotMatch(sheet, /role="menuitem"/);
+  assert.match(sheet, /className="dock-row"/);
   assert.match(sheet, /aria-checked=\{selected\}/);
+  assert.match(
+    sheet,
+    /<span className="grow">\s*\n\s*<span className="label">\{option\.label\}<\/span>\s*\n\s*<\/span>/,
+  );
+  assert.match(sheet, /className="value expiry-check" aria-hidden="true"/);
+  assert.match(
+    sheet,
+    /<p className="dock-note expiry-note">\{t\.chat\.disappearingNote\}<\/p>/,
+  );
+  assert.doesNotMatch(sheet, /expiry-options/);
+  assert.doesNotMatch(sheet, /pick-mark/);
   assert.match(sheet, /t\.chat\.disappearingOff/);
   assert.match(sheet, /t\.chat\.disappearing24h/);
   assert.match(sheet, /t\.chat\.disappearing7d/);

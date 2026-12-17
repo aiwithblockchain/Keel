@@ -144,9 +144,34 @@ test("choosing a category submits with the plaintext opt-in off by default", () 
 });
 
 test("the receipt shows the id and absolute time", () => {
-  assert.match(sheet, /receiptId\(receipt\.reportId\)/);
-  assert.match(sheet, /receiptTime\(formatReportTime\(receipt\.receivedAt, locale\)\)/);
+  // C-4: label on the left, value on the right, primary Done action.
+  assert.match(sheet, /\{t\.report\.receiptIdLabel\}/);
+  assert.match(sheet, /className="value mono">\{receipt\.reportId\}/);
+  assert.match(sheet, /\{t\.report\.receiptTimeLabel\}/);
+  assert.match(sheet, /formatReportTime\(receipt\.receivedAt, locale\)/);
+  assert.match(sheet, /className="primary" type="button" onClick=\{onClose\}/);
+  assert.match(sheet, /\{t\.report\.receiptDone\}/);
   assert.match(sheet, /role="status"/);
+  // The old inline-sentence labels and secondary Close must not return.
+  assert.doesNotMatch(sheet, /t\.report\.receiptId\(/);
+  assert.doesNotMatch(sheet, /t\.report\.receiptTime\(/);
+  assert.doesNotMatch(sheet, /className="secondary" type="button" onClick=\{onClose\}/);
+});
+
+test("the report sheet shows the immediate-submit hint after Also block", () => {
+  assert.match(sheet, /className="hint report-hint">\{t\.report\.categoryHint\}/);
+  const also = sheet.indexOf("t.report.alsoBlock");
+  const hint = sheet.indexOf("t.report.categoryHint");
+  const submitting = sheet.indexOf("t.report.submitting");
+  assert.ok(also > 0 && hint > also && submitting > hint);
+});
+
+test("saving a contact note shows the Note saved toast", () => {
+  const contact = source("../src/ContactPage.tsx");
+  assert.match(contact, /setSavedToast\(t\.profile\.noteSaved\)/);
+  assert.match(contact, /className="ob-toast" role="status" aria-live="polite"/);
+  assert.match(contact, /\{savedToast\}/);
+  assert.match(contact, /setTimeout\(\(\) => setSavedToast\(""\), 2400\)/);
 });
 
 test("failures map to NETWORK / INVALID_INPUT with a retry path", () => {

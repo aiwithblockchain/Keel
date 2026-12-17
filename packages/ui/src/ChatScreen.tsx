@@ -357,6 +357,8 @@ export function ChatScreen({
   const onlineRef = useRef(false);
   onlineRef.current = online;
   const [addressToast, setAddressToast] = useState("");
+  const [messageToast, setMessageToast] = useState("");
+  const [limitToast, setLimitToast] = useState("");
   const [memberToast, setMemberToast] = useState("");
   // Contact page (§5): the peer profile is read on open and refreshed with
   // new messages; the page itself replaces the chat while it is open.
@@ -795,7 +797,7 @@ export function ChatScreen({
       );
       if (isVoiceAtLimit(elapsed) && !recordLimitSent.current) {
         recordLimitSent.current = true;
-        void finishVoice(false);
+        void finishVoice(false, true);
       }
     }, 100);
     return () => window.clearInterval(timer);
@@ -873,7 +875,7 @@ export function ChatScreen({
     return true;
   }
 
-  async function finishVoice(cancel: boolean) {
+  async function finishVoice(cancel: boolean, atLimit = false) {
     const current = recordingRef.current;
     if (!current) {
       return;
@@ -921,6 +923,9 @@ export function ChatScreen({
       outboxQueue.discard(item.id);
       setSendError(t.chat.voiceSendFailed);
       return;
+    }
+    if (atLimit) {
+      setLimitToast(t.chat.recordingLimitReached);
     }
     stickToBottom.current = true;
     outboxQueue.resumeProbe();
@@ -1339,12 +1344,28 @@ export function ChatScreen({
   }, [addressToast]);
 
   useEffect(() => {
+    if (!messageToast) {
+      return;
+    }
+    const timer = setTimeout(() => setMessageToast(""), 2400);
+    return () => clearTimeout(timer);
+  }, [messageToast]);
+
+  useEffect(() => {
     if (!memberToast) {
       return;
     }
     const timer = setTimeout(() => setMemberToast(""), 2400);
     return () => clearTimeout(timer);
   }, [memberToast]);
+
+  useEffect(() => {
+    if (!limitToast) {
+      return;
+    }
+    const timer = setTimeout(() => setLimitToast(""), 2400);
+    return () => clearTimeout(timer);
+  }, [limitToast]);
 
   const refreshExpiry = useCallback((): Promise<void> => {
     return core
@@ -1630,6 +1651,7 @@ export function ChatScreen({
       }
       await clipboard.writeText(text);
       closeMessageMenu();
+      setMessageToast(t.report.messageCopied);
     } catch {
       setCopyError(t.report.copyFailed);
     }
@@ -3687,7 +3709,8 @@ export function ChatScreen({
           aria-modal="true"
           aria-labelledby="expiry-sheet-title"
         >
-          <div className="sheet">
+          <div className="sheet sheet-dock expiry-sheet">
+            <div className="sheet-handle" aria-hidden="true" />
             <div className="sheet-head">
               <h2 id="expiry-sheet-title">{t.chat.disappearingMessages}</h2>
               <button
@@ -3702,7 +3725,7 @@ export function ChatScreen({
             </div>
             <div
               ref={expiryMenuRef}
-              className="choice-row expiry-options"
+              className="dock-group-card"
               role="menu"
               aria-labelledby="expiry-sheet-title"
             >
@@ -3715,7 +3738,7 @@ export function ChatScreen({
                 return (
                   <button
                     key={option.secs === null ? "off" : String(option.secs)}
-                    className={`choice${selected ? " selected" : ""}`}
+                    className="dock-row"
                     type="button"
                     role="menuitemradio"
                     aria-checked={selected}
@@ -3723,10 +3746,10 @@ export function ChatScreen({
                     onClick={() => void chooseExpiry(option.secs)}
                   >
                     <span className="grow">
-                      <strong>{option.label}</strong>
+                      <span className="label">{option.label}</span>
                     </span>
                     {selected ? (
-                      <span className="pick-mark" aria-hidden="true">
+                      <span className="value expiry-check" aria-hidden="true">
                         ✓
                       </span>
                     ) : null}
@@ -3734,7 +3757,7 @@ export function ChatScreen({
                 );
               })}
             </div>
-            <p className="hint expiry-note">{t.chat.disappearingNote}</p>
+            <p className="dock-note expiry-note">{t.chat.disappearingNote}</p>
             {expiryError ? (
               <p className="report-error" role="alert">
                 {expiryError}
@@ -3839,6 +3862,16 @@ export function ChatScreen({
         {memberToast ? (
           <div className="ob-toast" role="status" aria-live="polite">
             {memberToast}
+          </div>
+        ) : null}
+        {messageToast ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {messageToast}
+          </div>
+        ) : null}
+        {limitToast ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {limitToast}
           </div>
         ) : null}
         {voiceSnap.shieldVisible ? (

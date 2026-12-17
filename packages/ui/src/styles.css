@@ -952,8 +952,8 @@ html.keel-keyboard-open .content.new-chat {
   text-align: center;
 }
 
-.report-receipt .secondary {
-  width: 100%;
+.report-hint {
+  margin: 10px 2px 0;
 }
 
 .report-target,
@@ -2933,7 +2933,7 @@ button.msg-voice-play:disabled {
 }
 
 .viewer-close {
-  position: static;
+  position: relative;
 }
 
 .viewer-title {
@@ -4842,27 +4842,13 @@ html.scanning .tabbar {
   cursor: not-allowed;
 }
 
-.pick-mark {
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  color: var(--navy);
-  font-size: 12px;
+.dock-row[aria-checked="true"] .label {
+  color: var(--signal);
+}
+
+.expiry-check {
+  color: var(--signal);
   font-weight: 700;
-}
-
-.expiry-options .choice {
-  min-height: 52px;
-}
-
-.expiry-options .pick-mark {
-  background: var(--signal);
-  border-color: var(--signal);
 }
 
 .expiry-note {
@@ -4880,6 +4866,19 @@ html.scanning .tabbar {
 .ghost {
   min-width: 44px;
   min-height: 44px;
+}
+
+/* Android 48dp icon hit-area hooks; visual size stays unchanged. */
+html.keel-platform-android .icon-btn::after {
+  inset: -9px;
+}
+
+html.keel-platform-android .composer-plus::after {
+  inset: -6px;
+}
+
+html.keel-platform-android .composer-pill .composer-mic::after {
+  inset: -2px;
 }
 
 .profile-row > .secondary,

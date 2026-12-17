@@ -210,6 +210,16 @@ export function KeelApp({
     }
   }, [resolvedLocale]);
 
+  // Android uses a 48dp minimum touch target for icon controls.
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const root = document.documentElement;
+    root.classList.toggle("keel-platform-android", platform.kind === "android");
+    return () => root.classList.remove("keel-platform-android");
+  }, [platform.kind]);
+
   const [boot, setBoot] = useState<Boot>("loading");
   const [bootAttempt, setBootAttempt] = useState(0);
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);

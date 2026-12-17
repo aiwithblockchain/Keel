@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AvatarImage } from "./AvatarImage.tsx";
-import { displayAddress, peerDisplayName, shortAddress } from "./chats.ts";
+import { peerDisplayName, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { validateNote, type NoteReason } from "./note.ts";
 import { copyAddressText } from "./settingsAddress.ts";
@@ -32,6 +32,7 @@ export function ContactPage({
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [noteSaveError, setNoteSaveError] = useState("");
+  const [savedToast, setSavedToast] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
   const noteReturnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -53,12 +54,20 @@ export function ContactPage({
     return () => clearTimeout(timer);
   }, [copyNotice]);
 
+  useEffect(() => {
+    if (!savedToast) {
+      return;
+    }
+    const timer = setTimeout(() => setSavedToast(""), 2400);
+    return () => clearTimeout(timer);
+  }, [savedToast]);
+
   const check = validateNote(draft);
   const count = Array.from(draft.trim()).length;
   const hint = !check.ok ? noteProblemText(t, check.reason) : "";
   // Strict address rule (P1-2): the page shows the nickname plus the short
-  // address, or only the short address when no nickname is known. The full
-  // address is used solely for Copy address.
+  // address, or only the short address when no nickname is known. Copy uses
+  // the canonical lowercase address.
   const nickname = peerDisplayName(contact.nickname, address);
   const displayName = nickname ?? shortAddress(address);
 
@@ -89,10 +98,12 @@ export function ContactPage({
     setNote(trimmed);
     setEditing(false);
     setNoteSaveError("");
+    setSavedToast("");
     focusNoteButton();
     setSaving(true);
     try {
       await onSaveNote(trimmed);
+      setSavedToast(t.profile.noteSaved);
     } catch {
       // Roll back the stored note, keep what the user typed, reopen the field.
       setNote(previous);
@@ -105,7 +116,7 @@ export function ContactPage({
   }
 
   async function copyAddress(): Promise<void> {
-    const outcome = await copyAddressText(displayAddress(address));
+    const outcome = await copyAddressText(address);
     setCopyNotice(
       outcome === "copied" ? t.profile.addressCopied : t.profile.copyFailed,
     );
@@ -203,6 +214,11 @@ export function ContactPage({
       )}
 
       <p className="profile-note">{t.profile.noteHint}</p>
+      {savedToast ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {savedToast}
+        </div>
+      ) : null}
     </section>
   );
 }

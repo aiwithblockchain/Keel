@@ -255,6 +255,7 @@ export interface Strings {
     recordingReleaseToSend: string;
     recordingSlideToCancel: string;
     recordingReleaseToCancel: string;
+    recordingLimitReached: string;
     microphoneDeniedTitle: string;
     microphoneDeniedBody: string;
     photosDeniedTitle: string;
@@ -447,14 +448,16 @@ export interface Strings {
     cancel: string;
     lede: string;
     evidenceLabel: string;
+    categoryHint: string;
     submitting: string;
     categories: Record<
       "spam" | "harassment" | "csam" | "other",
       string
     >;
     receiptTitle: string;
-    receiptId: (id: string) => string;
-    receiptTime: (time: string) => string;
+    receiptIdLabel: string;
+    receiptTimeLabel: string;
+    receiptDone: string;
     receiptNote: string;
     blockFailedNote: string;
     errorNetwork: string;
@@ -468,6 +471,7 @@ export interface Strings {
     copy: string;
     report: string;
     copyFailed: string;
+    messageCopied: string;
   };
 
   profile: {
@@ -492,6 +496,7 @@ export interface Strings {
     copyFailed: string;
     noteLabel: string;
     notePlaceholder: string;
+    noteSaved: string;
     noteUnset: string;
     noteHint: string;
     noteCount: (count: number) => string;
@@ -996,6 +1001,7 @@ const en: Strings = {
     recordingReleaseToSend: "Release to send",
     recordingSlideToCancel: "Slide up to cancel · 1:00 max",
     recordingReleaseToCancel: "Release to cancel",
+    recordingLimitReached: "1:00 limit reached — sending",
     microphoneDeniedTitle: "Microphone access needed",
     microphoneDeniedBody: "Allow microphone access in Settings to send voice messages.",
     photosDeniedTitle: "Photo access needed",
@@ -1195,6 +1201,7 @@ const en: Strings = {
     lede:
       "Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.",
     evidenceLabel: "Attach this message as evidence",
+    categoryHint: "Choosing a category submits immediately.",
     submitting: "Sending report…",
     categories: {
       spam: "Spam",
@@ -1203,8 +1210,9 @@ const en: Strings = {
       other: "Something else",
     },
     receiptTitle: "Report received",
-    receiptId: (id) => `Report ${id}`,
-    receiptTime: (time) => `Received ${time}`,
+    receiptIdLabel: "Report ID",
+    receiptTimeLabel: "Received at",
+    receiptDone: "Done",
     receiptNote: "Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.",
     blockFailedNote: "The report was submitted, but blocking failed. You can try again from the chat menu.",
     errorNetwork: "Network error. The report wasn’t sent.",
@@ -1218,6 +1226,7 @@ const en: Strings = {
     copy: "Copy",
     report: "Report",
     copyFailed: "Couldn’t copy this message.",
+    messageCopied: "Message copied.",
   },
   profile: {
     contactTitle: "Contact",
@@ -1241,6 +1250,7 @@ const en: Strings = {
     copyFailed: "Couldn’t copy the address.",
     noteLabel: "Note",
     notePlaceholder: "Add a note",
+    noteSaved: "Note saved.",
     noteUnset: "No note",
     noteHint:
       "Up to 64 characters, only you can see it. Leave it empty to remove it.",
@@ -1772,6 +1782,7 @@ const zhHans: Strings = {
     recordingReleaseToSend: "松开发送",
     recordingSlideToCancel: "上滑取消 · 最长 1:00",
     recordingReleaseToCancel: "松开取消",
+    recordingLimitReached: "已达 1:00 上限，正在发送",
     microphoneDeniedTitle: "需要麦克风权限",
     microphoneDeniedBody: "请在系统设置中允许麦克风权限，以发送语音消息。",
     photosDeniedTitle: "需要照片权限",
@@ -1961,6 +1972,7 @@ const zhHans: Strings = {
     lede:
       "Keel 读不到你的消息。举报作用于这个地址；附上消息只是为处理团队提供证据。",
     evidenceLabel: "附上这条消息作为证据",
+    categoryHint: "选择分类后立即提交。",
     submitting: "正在提交举报…",
     categories: {
       spam: "垃圾信息",
@@ -1969,8 +1981,9 @@ const zhHans: Strings = {
       other: "其他问题",
     },
     receiptTitle: "举报已收到",
-    receiptId: (id) => `举报编号 ${id}`,
-    receiptTime: (time) => `受理时间 ${time}`,
+    receiptIdLabel: "举报编号",
+    receiptTimeLabel: "受理时间",
+    receiptDone: "完成",
     receiptNote: "举报直接进入中继的自动过滤并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
     blockFailedNote: "举报已提交，但拉黑失败，可在会话菜单重试。",
     errorNetwork: "网络错误，举报未发出。",
@@ -1984,6 +1997,7 @@ const zhHans: Strings = {
     copy: "复制",
     report: "举报",
     copyFailed: "复制这条消息失败。",
+    messageCopied: "消息已复制。",
   },
   profile: {
     contactTitle: "联系人",
@@ -2007,6 +2021,7 @@ const zhHans: Strings = {
     copyFailed: "无法复制地址。",
     noteLabel: "备注",
     notePlaceholder: "添加备注",
+    noteSaved: "备注已保存。",
     noteUnset: "暂无备注",
     noteHint: "最多 64 个字符，仅你可见；留空即删除。",
     noteCount: (count) => `${count}/64`,

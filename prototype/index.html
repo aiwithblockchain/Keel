@@ -2333,11 +2333,14 @@
           '<button class="primary" data-action="avatar-save">Done</button>' +
         '</div></div>');
     } else if(S.modal === "expiry"){
-      showSheet('<div class="sheet"><div class="sheet-head"><h2>Disappearing messages</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      showSheet('<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+        '<div class="sheet-head"><h2>Disappearing messages</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+        '<div class="dock-group-card">' +
         ['Off','24 hours','7 days'].map(function(v){
-          return '<button class="choice ' + (S.settings.expiry === v ? "selected" : "") + '" style="margin-bottom:8px" data-action="set-expiry" data-val="' + v + '"><span><strong>' + v + '</strong></span><span>' + (S.settings.expiry === v ? "✓" : "") + '</span></button>';
+          return '<button class="dock-row" data-action="set-expiry" data-val="' + v + '"><span class="grow"><span class="label"' + (S.settings.expiry === v ? ' style="color:var(--signal)"' : '') + '>' + v + '</span></span>' + (S.settings.expiry === v ? '<span class="value" style="color:var(--signal);font-weight:700" aria-hidden="true">✓</span>' : "") + '</button>';
         }).join("") +
-        '<p class="hint">Removed from this device; the server copy expires in 7 days.</p></div>');
+        '</div>' +
+        '<p class="dock-note">Removed from this device; the server copy expires in 7 days.</p></div>');
     } else if(S.modal === "autolock"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Auto-lock</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         [["15m", "15 minutes", "Locks sooner. Best on shared devices."],
@@ -2614,7 +2617,7 @@
     const noteRow = editing
       ? '<div class="dock-group-card" style="padding:12px">' +
           '<label class="hint" for="contact-note" style="display:block;margin-bottom:6px">Note</label>' +
-          '<input id="contact-note" class="composer-input" style="width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card-2);color:var(--ice);font-size:14px" data-field="contactNoteDraft" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Add a note" value="' + esc(S.contactNoteDraft) + '" />' +
+          '<input id="contact-note" class="composer-input" style="width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card-2);color:var(--ice);font-size:16px" data-field="contactNoteDraft" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Add a note" value="' + esc(S.contactNoteDraft) + '" />' +
           '<div class="new-chat-actions" style="margin-top:8px">' +
             '<button class="primary" style="min-height:44px" data-action="contact-note-save">Save</button>' +
             '<button class="secondary" style="min-height:44px" data-action="contact-note-cancel">Cancel</button>' +
@@ -3059,7 +3062,7 @@
     S.activeId = null;
     S.modal = null;
     S.view = "chats";
-    toast("Blocked — conversation hidden");
+    toast("Blocked. They can’t message you.");
     render();
   }
 
