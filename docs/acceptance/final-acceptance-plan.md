@@ -573,3 +573,29 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 - §1.3 明确不做项（桌面客户端、会员/IAP 购买流程、群聊、运营后台、隐私/法务提审材料、相册选图/图片解码扫码、桌面扫码/全局深链等）。
 - §11 的 7 个开口项（范围/带债放行/到场轮次/设备矩阵/无 GMS 文档/商店包/签收）不自动纳入，仍待用户后续裁定。
 - 推送 FCM/APNs、StoreKit/IAP、商店提审与发布演练等另行排期。
+
+---
+
+## 最终包验收面收敛（2026-12-17 用户反馈：只验与当前修改相关项）
+
+用户 2026-12-17 指出部分验收内容与当前修改无关。本轮（0.3.14 及之后最终包）**只验本轮改动及被直接触及的回归**，此前 B/C/D 中与本轮改动无关的全面验收项停止执行（已有证据保留，不重复派）。
+
+**本轮改动（验收对象）**：
+- iOS 壳 `voice_route.rs`：音频会话与 WebKit 共存（MixWithOthers、真实 interruption 全转发）、`HeadphonesBT/HeadsetBT` 外接分类、finding-002 播放中切扬声器/听筒改用 overrideOutputAudioPort、外接断连回退策略（返工中）。
+- Android 壳语音路由：F1 audibility 动态监听（500ms 轮询+ContentObserver）；Android 音频焦点冲突修复（Chromium 唯一焦点持有者 + 共享 UI 外部打断处理，方向 1，spike 验证中）。
+- 共享 UI（0.3.11 批）：F2 助记词确认页 Back 保留、F3 拉黑账号页短地址掩码、会话头「⋯」菜单键盘导航/aria 去重、About build 号、Steven UI 线（Chats 列表、New chat 两步向导、Pending/徽标配色、Settings 卡片语言、i18n newChat 文案）。
+- 版本号/About 显示；XCUITest 测试脚本修复（testAboutVersion、testSendTextMessage）。
+
+**保留的验收项（只这些）**：
+1. **iOS 真机 Otis**：语音播放完整不自动暂停（>5s 长语音/短语音、入站/出站）；默认听筒、扬声器切换（override，不再卡死）、蓝牙 A2DP 识别/状态行「通过蓝牙播放」/切路由/断连回退不漏音/接近感应/锁屏后台停止/来电或闹钟打断；Android→iOS 长语音接收；About `最终版本 (build)`；F2/F3 轻量回归。
+2. **iOS 模拟器 Mira**：About 显示；会话头菜单 AX/键盘/首焦 View contact/aria 去重；Chats 列表与 New chat 两步向导/Share 校验禁用/短地址/错误位置/Settings 卡片语言/i18n；F2/F3 回归；语音路由模拟器回归；仅跑与改动相关的 XCUITest 用例（testAboutVersion、testSendTextMessage），不跑全量 XCUITest 各类。
+3. **Android 真机 Theo**：语音播放 >5s/短语音不再自动暂停（焦点修复后）；F1 audibility 复测与观察项复核；F2/F3 复测；Steven UI 回归（Chats/New chat 两步/徽标配色/请求条计数/Settings 卡片语言/i18n）；按下文 spike/修复方案验证方向 1（外部打断时序/proximity/audibility/锁屏后台）；About 版本；仅必要冒烟（解锁、发收消息）。
+4. **版本/包身份**：最终包（Android/ iOS 模拟器/ iOS 真机）versionName/CFBundleVersion、sha256、ABI、staging 基址核验。
+
+**停止/不再执行（与本轮改动无关）**：
+- Android `run.sh` 全量 01–18、扫码 SCAN-A 全部项、导入导出/胁迫清除/设置全页/完整引导 ONB-01..04（已完成的保留结果）、批次 5 相机权限/指纹/口令助记词/破坏性操作全轮。
+- iOS 全量 XCUITest 其余类（Flow/Settings/Import/Duress/FaceID/删除账号等）、§3 全量域、§4 扫码全量、批次 5 全流程。
+- 服务端全量 SRV、商店/IAP/推送等。
+- 0.3.10 遗留可补测中与本轮无关的手工项若尚未完成，不再阻塞本轮（记录遗留，后续专项）；语音相关（未读语音红点、长语音播放）如时间允许可顺带验证。
+
+**执行中要求**：平台 PM 立即通知 Mira/Otis/Theo 停止上述无关项，只做保留清单；已完成证据保留；设备锁按现有节奏释放或转入保留项；不 push、不提交临时脚本。
