@@ -695,3 +695,49 @@ test("a confirmed success voids a probe still in flight", async () => {
   // The late failure must neither flip the state nor open the dialog.
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
 });
+
+test("retryNetworkPermission reports the probe conclusion", async () => {
+  // No shared machine: nothing can probe, so the screen falls back locally.
+  registerNetworkPermission(null);
+  assert.equal(await retryNetworkPermission(), "unavailable");
+
+  const ready = createNetworkPermission({ probe: async () => true });
+  registerNetworkPermission(ready);
+  try {
+    assert.equal(await retryNetworkPermission(), "ready");
+    assert.deepEqual(ready.getView(), { state: "ready", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const failed = createNetworkPermission({ probe: async () => false });
+  registerNetworkPermission(failed);
+  try {
+    assert.equal(await retryNetworkPermission(), "failed");
+    assert.deepEqual(failed.getView(), { state: "prompting", dialogOpen: true });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const unknown = createNetworkPermission({ probe: async () => null });
+  registerNetworkPermission(unknown);
+  try {
+    assert.equal(await retryNetworkPermission(), "unknown");
+    assert.deepEqual(unknown.getView(), { state: "unknown", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const thrown = createNetworkPermission({
+    probe: async () => {
+      throw new Error("invoke failed");
+    },
+  });
+  registerNetworkPermission(thrown);
+  try {
+    assert.equal(await retryNetworkPermission(), "unknown");
+    assert.deepEqual(thrown.getView(), { state: "unknown", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+});

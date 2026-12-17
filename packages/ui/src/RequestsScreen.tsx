@@ -9,6 +9,13 @@ import {
   shortAddress,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import { useDialogFocus } from "./dialogFocus.ts";
+import {
+  notifyNetworkFailure,
+  retryNetworkPermission,
+  subscribeNetworkReady,
+  type NetworkRetryResult,
+} from "./networkPermission.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ReportSheet } from "./ReportSheet.tsx";
 import { isPossibleSpam } from "./spamFilter.ts";
@@ -56,7 +63,24 @@ export function RequestsScreen({
   const [phase, setPhase] = useState<Phase>("loading");
   const [errorCode, setErrorCode] = useState("");
   const [busy, setBusy] = useState<Busy>(null);
+  const [online, setOnline] = useState(true);
+  const onlineEpoch = useRef(0);
+  const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
+  const drain = useRef<Promise<void> | null>(null);
+  const rerun = useRef(false);
+  const initialPending = useRef(false);
   const [confirmPeer, setConfirmPeer] = useState<string | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const confirmReturnRef = useRef<HTMLElement | null>(null);
+  const confirmOpenerRef = useRef<HTMLElement | null>(null);
+  const inlineActionErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const focusAfterConfirmRef = useRef<"success" | "failure" | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const backRef = useRef<HTMLButtonElement | null>(null);
   const [reportPeer, setReportPeer] = useState<string | null>(null);
   const [reportNickname, setReportNickname] = useState<string | undefined>(
     undefined,
@@ -65,21 +89,47 @@ export function RequestsScreen({
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState("");
   const platform = usePlatform();
+  useDialogFocus(confirmPeer !== null, confirmDialogRef, closeConfirm);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      retryingRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const epoch = onlineEpoch.current;
+    void core
+      .sessionStatus()
+      .then((status) => {
+        if (!mounted.current || onlineEpoch.current !== epoch) {
+          return;
+        }
+        if (status.connection) {
+          setOnline(status.connection.state === "connected");
+        } else if (status.loggedIn && !status.connectionError) {
+          setOnline(true);
+        }
+      })
+      .catch(() => undefined);
+    return core.subscribeUiEvent("ws-status", (payload) => {
+      if (!mounted.current) {
+        return;
+      }
+      onlineEpoch.current += 1;
+      setOnline(payload.state === "connected");
+    });
+  }, [core]);
 
   const onBackRef = useRef(onBack);
   useEffect(() => {
     onBackRef.current = onBack;
   }, [onBack]);
 
-  const refresh = useCallback(
-    async (initial = false): Promise<void> => {
+  const refreshOnce = useCallback(
+    async (initial: boolean): Promise<void> => {
       if (initial) {
         setPhase("loading");
       }
@@ -99,12 +149,17 @@ export function RequestsScreen({
         ];
         setRequests(rows);
         setErrorCode("");
+        onlineEpoch.current += 1;
+        setOnline(true);
         setPhase(rows.length > 0 ? "ready" : "empty");
       } catch (failure) {
         if (!mounted.current) {
           return;
         }
         const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+        if (code === "NETWORK") {
+          notifyNetworkFailure();
+        }
         // Demo samples keep working without the relay.
         if (__KEEL_DEMO__ === true) {
           const demo = demoRequests({
@@ -130,9 +185,89 @@ export function RequestsScreen({
     [core, t],
   );
 
+  // One requestList refresh at a time; overlapping triggers coalesce into one
+  // rerun so a probe-ready refresh and an event cannot overlap.
+  const refresh = useCallback(
+    (initial = false): Promise<void> => {
+      if (initial) {
+        initialPending.current = true;
+      }
+      if (drain.current) {
+        rerun.current = true;
+        return drain.current;
+      }
+      const cycle = (async () => {
+        try {
+          do {
+            rerun.current = false;
+            const showLoading = initialPending.current;
+            initialPending.current = false;
+            await refreshOnce(showLoading);
+          } while (rerun.current);
+        } finally {
+          drain.current = null;
+        }
+      })();
+      drain.current = cycle;
+      return cycle;
+    },
+    [refreshOnce],
+  );
+
+  const retryConnection = useCallback(
+    async (fallback: () => void) => {
+      if (retryingRef.current) {
+        return;
+      }
+      retryingRef.current = true;
+      setRetrying(true);
+      let result: NetworkRetryResult;
+      try {
+        result = await retryNetworkPermission();
+      } catch {
+        result = "unknown";
+      }
+      if (!mounted.current) {
+        retryingRef.current = false;
+        return;
+      }
+      retryingRef.current = false;
+      setRetrying(false);
+      if (result === "failed") {
+        // The shared dialog owns the failed judgment; keep the error card.
+        return;
+      }
+      if (result === "ready") {
+        onlineEpoch.current += 1;
+        setOnline(true);
+        void refresh();
+        return;
+      }
+      // No shared machine, no probe or no conclusion: retry locally once.
+      fallback();
+    },
+    [refresh],
+  );
+
   useEffect(() => {
     void refresh(true);
   }, [refresh]);
+
+  useEffect(
+    () =>
+      subscribeNetworkReady(() => {
+        if (
+          mounted.current &&
+          !document.hidden &&
+          !retryingRef.current
+        ) {
+          onlineEpoch.current += 1;
+          setOnline(true);
+          void refresh();
+        }
+      }),
+    [refresh],
+  );
 
   const lastSync = useRef(syncTick);
   useEffect(() => {
@@ -203,8 +338,7 @@ export function RequestsScreen({
           return true;
         }
         if (confirmRef.current !== null) {
-          setConfirmPeer(null);
-          setActionError("");
+          closeConfirm();
           return true;
         }
         onBackRef.current();
@@ -214,7 +348,7 @@ export function RequestsScreen({
   );
 
   async function accept(request: MessageRequest) {
-    if (busy) {
+    if (busy || !online) {
       return;
     }
     if (__KEEL_DEMO__ === true && isDemoAddress(request.peer)) {
@@ -242,17 +376,23 @@ export function RequestsScreen({
   }
 
   async function reject(peer: string) {
-    if (busy) {
+    if (busy || !online) {
       return;
     }
     if (__KEEL_DEMO__ === true && isDemoAddress(peer)) {
       demoReject(peer);
       const next = requests.filter((request) => request.peer !== peer);
+      focusAfterConfirmRef.current = "success";
+      confirmReturnRef.current = null;
+      confirmOpenerRef.current = null;
       setRequests(next);
       setPhase(next.length > 0 ? "ready" : "empty");
       setConfirmPeer(null);
       return;
     }
+    // Keep focus inside the dialog on Cancel while the confirm button is
+    // disabled by the in-flight submit.
+    cancelRef.current?.focus();
     setBusy({ peer, action: "reject" });
     setActionError("");
     try {
@@ -261,12 +401,16 @@ export function RequestsScreen({
         return;
       }
       const next = requests.filter((request) => request.peer !== peer);
+      focusAfterConfirmRef.current = "success";
+      confirmReturnRef.current = null;
+      confirmOpenerRef.current = null;
       setRequests(next);
       setPhase(next.length > 0 ? "ready" : "empty");
       setConfirmPeer(null);
     } catch {
       if (mounted.current) {
         setActionError(t.requests.actionFailed);
+        focusAfterConfirmRef.current = "failure";
       }
     } finally {
       if (mounted.current) {
@@ -280,10 +424,78 @@ export function RequestsScreen({
   }
 
   // A stale action error from a previous card must not sit behind the dialog.
-  function openConfirm(peer: string) {
+  function openConfirm(peer: string, trigger: HTMLElement) {
     setActionError("");
+    focusAfterConfirmRef.current = null;
+    confirmReturnRef.current = trigger;
+    confirmOpenerRef.current = trigger;
     setConfirmPeer(peer);
   }
+
+  function closeConfirm() {
+    focusAfterConfirmRef.current = null;
+    setConfirmPeer(null);
+    setActionError("");
+    const returnTo = confirmReturnRef.current;
+    confirmReturnRef.current = null;
+    if (returnTo instanceof HTMLElement && returnTo.isConnected) {
+      returnTo.focus();
+    }
+  }
+
+  useEffect(() => {
+    if (busy !== null) {
+      return;
+    }
+    const intent = focusAfterConfirmRef.current;
+    if (intent === "failure") {
+      focusAfterConfirmRef.current = null;
+      if (confirmPeer !== null) {
+        const target =
+          confirmButtonRef.current && !confirmButtonRef.current.disabled
+            ? confirmButtonRef.current
+            : (confirmErrorRef.current ?? cancelRef.current);
+        target?.focus();
+        return;
+      }
+      const opener = confirmOpenerRef.current;
+      confirmOpenerRef.current = null;
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        (opener as HTMLButtonElement).disabled !== true
+      ) {
+        opener.focus();
+        return;
+      }
+      if (actionError && inlineActionErrorRef.current) {
+        inlineActionErrorRef.current.focus();
+        return;
+      }
+      const first = listRef.current?.querySelector<HTMLElement>(
+        ".req-actions button:not([disabled])",
+      );
+      if (first) {
+        first.focus();
+        return;
+      }
+      backRef.current?.focus();
+      return;
+    }
+    if (intent === "success" && confirmPeer === null) {
+      focusAfterConfirmRef.current = null;
+      if (phase === "ready") {
+        const first = listRef.current?.querySelector<HTMLElement>(
+          ".req-actions button:not([disabled])",
+        );
+        if (first) {
+          first.focus();
+          return;
+        }
+      }
+      backRef.current?.focus();
+    }
+  }, [actionError, busy, confirmPeer, phase, requests]);
 
   const sorted = [...requests].sort(
     (a, b) => activityOf(b) - activityOf(a),
@@ -296,6 +508,7 @@ export function RequestsScreen({
           className="icon-btn"
           type="button"
           aria-label={t.back}
+          ref={backRef}
           onClick={onBack}
         >
           ←
@@ -306,7 +519,7 @@ export function RequestsScreen({
         {phase === "loading" ? (
           <div className="chats-loading" aria-busy="true">
             {[0, 1].map((index) => (
-              <div className="skeleton" key={index} />
+              <div className="skeleton req-skeleton" key={index} />
             ))}
             <p className="hint" role="status">
               {t.requests.loading}
@@ -319,7 +532,9 @@ export function RequestsScreen({
             <strong>{t.requests.errorTitle}</strong>
             <p className="hint">
               {errorCode === "NETWORK"
-                ? t.requests.errorNetwork
+                ? online
+                  ? t.requests.errorNetwork
+                  : t.requests.errorOffline
                 : t.requests.errorGeneric}
             </p>
             <div className="chats-error-ref mono">
@@ -328,9 +543,17 @@ export function RequestsScreen({
             <button
               className="secondary"
               type="button"
-              onClick={() => void refresh(true)}
+              disabled={retrying}
+              aria-busy={retrying || undefined}
+              onClick={() => {
+                if (errorCode === "NETWORK") {
+                  void retryConnection(() => void refresh(true));
+                  return;
+                }
+                void refresh(true);
+              }}
             >
-              {t.retry}
+              {retrying ? t.requests.retrying : t.retry}
             </button>
           </div>
         ) : null}
@@ -343,13 +566,18 @@ export function RequestsScreen({
         ) : null}
 
         {actionError && confirmPeer === null ? (
-          <p className="lock-error" role="alert">
+          <p
+            className="lock-error"
+            role="alert"
+            tabIndex={-1}
+            ref={inlineActionErrorRef}
+          >
             {actionError}
           </p>
         ) : null}
 
         {phase === "ready" ? (
-          <div className="req-list">
+          <div className="req-list" ref={listRef}>
             {sorted.map((request) => {
               // §2.12: a valid nickname shows as the title with the short
               // address as the second line; without one only the short
@@ -418,7 +646,6 @@ export function RequestsScreen({
                         <button
                           className="secondary"
                           type="button"
-                          disabled={disabled}
                           onClick={() => reveal(request.id)}
                         >
                           {t.requests.show}
@@ -426,7 +653,7 @@ export function RequestsScreen({
                         <button
                           className="secondary"
                           type="button"
-                          disabled={disabled}
+                          disabled={disabled || !online}
                           aria-haspopup="dialog"
                           onClick={(event) => {
                             reportReturnRef.current = event.currentTarget;
@@ -439,8 +666,8 @@ export function RequestsScreen({
                         <button
                           className="primary"
                           type="button"
-                          disabled={disabled}
-                          onClick={() => openConfirm(request.peer)}
+                          disabled={disabled || !online}
+                          onClick={(event) => openConfirm(request.peer, event.currentTarget)}
                         >
                           {t.requests.block}
                         </button>
@@ -450,7 +677,7 @@ export function RequestsScreen({
                         <button
                           className="primary"
                           type="button"
-                          disabled={disabled}
+                          disabled={disabled || !online}
                           onClick={() => void accept(request)}
                         >
                           {accepting ? t.requests.acceptBusy : t.requests.accept}
@@ -458,7 +685,7 @@ export function RequestsScreen({
                         <button
                           className="secondary"
                           type="button"
-                          disabled={disabled}
+                          disabled={disabled || !online}
                           aria-haspopup="dialog"
                           onClick={(event) => {
                             reportReturnRef.current = event.currentTarget;
@@ -471,8 +698,8 @@ export function RequestsScreen({
                         <button
                           className="secondary"
                           type="button"
-                          disabled={disabled}
-                          onClick={() => openConfirm(request.peer)}
+                          disabled={disabled || !online}
+                          onClick={(event) => openConfirm(request.peer, event.currentTarget)}
                         >
                           {t.requests.reject}
                         </button>
@@ -493,11 +720,15 @@ export function RequestsScreen({
           aria-modal="true"
           aria-label={t.requests.rejectTitle}
         >
-          <div className="dialog">
+          <div
+            className="dialog"
+            ref={confirmDialogRef}
+            aria-busy={busy?.action === "reject" || undefined}
+          >
             <h2>{t.requests.rejectTitle}</h2>
             <p>{t.requests.rejectBody}</p>
             {actionError ? (
-              <p className="lock-error" role="alert">
+              <p className="lock-error" role="alert" tabIndex={-1} ref={confirmErrorRef}>
                 {actionError}
               </p>
             ) : null}
@@ -505,7 +736,8 @@ export function RequestsScreen({
               <button
                 className="primary"
                 type="button"
-                disabled={busy?.action === "reject"}
+                ref={confirmButtonRef}
+                disabled={busy?.action === "reject" || !online}
                 onClick={() => void reject(confirmPeer)}
               >
                 {t.requests.rejectConfirm}
@@ -513,11 +745,8 @@ export function RequestsScreen({
               <button
                 className="ghost"
                 type="button"
-                disabled={busy?.action === "reject"}
-                onClick={() => {
-                  setConfirmPeer(null);
-                  setActionError("");
-                }}
+                ref={cancelRef}
+                onClick={closeConfirm}
               >
                 {t.requests.cancel}
               </button>

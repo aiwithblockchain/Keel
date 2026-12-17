@@ -23,6 +23,7 @@ import {
   notifyNetworkFailure,
   retryNetworkPermission,
   subscribeNetworkReady,
+  type NetworkRetryResult,
 } from "./networkPermission.ts";
 import { relationsSyncDue, runRelationPages } from "./relationsSync.ts";
 import {
@@ -101,6 +102,11 @@ export function ChatsScreen({
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [requestCount, setRequestCount] = useState(0);
   const [errorCode, setErrorCode] = useState("");
+  const [refreshErrorCode, setRefreshErrorCode] = useState("");
+  const [online, setOnline] = useState(true);
+  const onlineEpoch = useRef(0);
+  const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
   // RATE_LIMITED (2026-12-15): the server's wait, kept as an instant so every
   // automatic trigger can check it without re-reading the error.
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(
@@ -119,10 +125,13 @@ export function ChatsScreen({
   const lastCloseCode = useRef<number | null>(null);
 
   const mounted = useRef(true);
+  const hasLoadedRef = useRef(false);
+  const loadedPhaseRef = useRef<"ready" | "empty">("empty");
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      retryingRef.current = false;
     };
   }, []);
 
@@ -224,8 +233,26 @@ export function ChatsScreen({
     if (!signedIn.current) {
       return;
     }
+    const cooldown = cooldownUntilRef.current;
+    if (cooldown !== null && rateLimitRemaining(cooldown, Date.now()) > 0) {
+      if (mounted.current && !document.hidden) {
+        if (hasLoadedRef.current) {
+          setRefreshErrorCode("RATE_LIMITED");
+          setPhase(loadedPhaseRef.current);
+        } else {
+          setErrorCode("RATE_LIMITED");
+          setPhase("error");
+        }
+      }
+      return;
+    }
     if (mounted.current && !document.hidden) {
-      setPhase((current) => (current === "ready" ? "ready" : "loading"));
+      setPhase((current) => {
+        if (current === "ready" || current === "empty") {
+          return current;
+        }
+        return hasLoadedRef.current ? loadedPhaseRef.current : "loading";
+      });
     }
     try {
       const gateOpen = await openGate();
@@ -275,10 +302,14 @@ export function ChatsScreen({
         setRequestCount(demoCount);
       }
       setErrorCode("");
+      setRefreshErrorCode("");
+      hasLoadedRef.current = true;
       // The kernel's conversation_list already excludes inbound unaccepted
       // requests; a list that is empty while requests are pending renders the
       // entry above the empty state (empty-with-requests).
-      setPhase(shown.length > 0 ? "ready" : "empty");
+      const nextPhase = shown.length > 0 ? "ready" : "empty";
+      loadedPhaseRef.current = nextPhase;
+      setPhase(nextPhase);
     } catch (failure) {
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
@@ -286,13 +317,18 @@ export function ChatsScreen({
       const code = (failure as CommandError | null)?.code;
       if (code === "AUTH_FAILED") {
         signedIn.current = false;
+        hasLoadedRef.current = false;
+        loadedPhaseRef.current = "empty";
+        setRefreshErrorCode("");
         setConversations([]);
         setRequestCount(0);
         setErrorCode(code);
         setPhase("error");
         return;
       }
-      setErrorCode(code ?? "INTERNAL");
+      if (code === "NETWORK") {
+        notifyNetworkFailure();
+      }
       // The demo package must stay usable offline: sample rows and requests do
       // not depend on the relay.
       if (__KEEL_DEMO__ === true) {
@@ -305,10 +341,20 @@ export function ChatsScreen({
               dave: t.demo.spamPreview,
             }).length,
           );
+          hasLoadedRef.current = true;
+          loadedPhaseRef.current = "ready";
+          setRefreshErrorCode("");
           setPhase("ready");
           return;
         }
       }
+      if (hasLoadedRef.current) {
+        setRefreshErrorCode(code ?? "INTERNAL");
+        setErrorCode("");
+        setPhase(loadedPhaseRef.current);
+        return;
+      }
+      setErrorCode(code ?? "INTERNAL");
       setPhase("error");
     }
   }, [core, openGate, syncRelations, mounted, t]);
@@ -365,13 +411,18 @@ export function ChatsScreen({
       // status-first bootstrap adopts the session without a second request.
       const cooldown = cooldownUntilRef.current;
       if (cooldown !== null && rateLimitRemaining(cooldown, Date.now()) > 0) {
-        setErrorCode("RATE_LIMITED");
-        setPhase("error");
+        if (hasLoadedRef.current) {
+          setRefreshErrorCode("RATE_LIMITED");
+          setPhase(loadedPhaseRef.current);
+        } else {
+          setErrorCode("RATE_LIMITED");
+          setPhase("error");
+        }
         return;
       }
       // Unlocking the vault is the sign-in; a missing login token is just a
       // fresh launch, so the session is established silently.
-      if (canApply()) {
+      if (canApply() && !hasLoadedRef.current) {
         setPhase("session");
       }
       // session_login requires the network gate; open it before asking for a
@@ -453,6 +504,45 @@ export function ChatsScreen({
     }
   }, [core, refreshList, canApply, openGate, loginOnce]);
 
+  const retryConnection = useCallback(
+    async (fallback: () => void) => {
+      if (retryingRef.current) {
+        return;
+      }
+      retryingRef.current = true;
+      setRetrying(true);
+      let result: NetworkRetryResult;
+      try {
+        result = await retryNetworkPermission();
+      } catch {
+        result = "unknown";
+      }
+      if (!mounted.current) {
+        retryingRef.current = false;
+        return;
+      }
+      retryingRef.current = false;
+      setRetrying(false);
+      if (result === "failed") {
+        // The shared dialog owns the failed judgment; keep the error card.
+        return;
+      }
+      if (result === "ready") {
+        onlineEpoch.current += 1;
+        setOnline(true);
+        if (hasLoadedRef.current) {
+          void refreshList();
+        } else {
+          void bootstrap();
+        }
+        return;
+      }
+      // No shared machine, no probe or no conclusion: retry locally once.
+      fallback();
+    },
+    [bootstrap, refreshList],
+  );
+
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
@@ -474,16 +564,27 @@ export function ChatsScreen({
   }, [cooldownUntil]);
 
   // A successful probe (Retry in the neutral dialog, or the silent recheck
-  // after Settings) reruns the same bootstrap; the probe never logs in by
-  // itself, so the real request keeps its own result and error code.
+  // after Settings) refreshes a cached list in place; a cold start still
+  // reruns bootstrap. The probe never logs in by itself, so the real request
+  // keeps its own result and error code.
   useEffect(
     () =>
       subscribeNetworkReady(() => {
-        if (mounted.current && !document.hidden) {
-          void bootstrap();
+        if (
+          mounted.current &&
+          !document.hidden &&
+          !retryingRef.current
+        ) {
+          onlineEpoch.current += 1;
+          setOnline(true);
+          if (hasLoadedRef.current) {
+            void refreshList();
+          } else {
+            void bootstrap();
+          }
         }
       }),
-    [bootstrap, mounted],
+    [bootstrap, mounted, refreshList],
   );
 
   // A login that finished while the page was hidden skipped state updates;
@@ -547,6 +648,9 @@ export function ChatsScreen({
           const code = lastCloseCode.current;
           lastCloseCode.current = null;
           signedIn.current = false;
+          hasLoadedRef.current = false;
+          loadedPhaseRef.current = "empty";
+          setRefreshErrorCode("");
           setConversations([]);
           setRequestCount(0);
           if (isSessionEndedCode(code)) {
@@ -575,6 +679,10 @@ export function ChatsScreen({
       // The list is a snapshot from the last successful read: a reconnect is
       // the moment to catch up, and a down stream holds new sends.
       core.subscribeUiEvent("ws-status", (payload) => {
+        if (mounted.current) {
+          onlineEpoch.current += 1;
+          setOnline(payload.state === "connected");
+        }
         if (payload.state === "connected") {
           lastCloseCode.current = null;
           resumeOutbox("network");
@@ -589,11 +697,25 @@ export function ChatsScreen({
         pauseOutbox("network");
       }),
     ];
+    const epoch = onlineEpoch.current;
     void core
       .sessionStatus()
       .then((status) => {
-        if (status.connection && status.connection.state !== "connected") {
-          pauseOutbox("network");
+        if (onlineEpoch.current !== epoch) {
+          return;
+        }
+        if (status.connection) {
+          const connected = status.connection.state === "connected";
+          if (mounted.current) {
+            setOnline(connected);
+          }
+          if (!connected) {
+            pauseOutbox("network");
+          }
+        } else if (status.loggedIn && !status.connectionError) {
+          if (mounted.current) {
+            setOnline(true);
+          }
         }
       })
       .catch(() => undefined);
@@ -709,7 +831,9 @@ export function ChatsScreen({
             </strong>
             <p className="hint">
               {errorCode === "NETWORK"
-                ? t.chats.errorNetwork
+                ? online
+                  ? t.chats.errorNetwork
+                  : t.chats.errorOffline
                 : errorCode === "RATE_LIMITED"
                   ? t.chats.rateLimitBody
                   : t.chats.errorGeneric}
@@ -720,25 +844,37 @@ export function ChatsScreen({
             <div className="chats-error-ref mono">
               {t.chats.errorRef(errorCode || "INTERNAL")}
             </div>
-            <button
-              className="secondary"
-              type="button"
-              disabled={errorCode === "RATE_LIMITED" && rateLimitWaiting}
-              onClick={() => {
-                // A network failure retries through the shared state machine,
-                // so the probe runs first and can show the neutral dialog; any
-                // other code keeps its own retry.
-                if (errorCode === "NETWORK") {
-                  retryNetworkPermission();
-                  return;
-                }
-                void bootstrap();
-              }}
-            >
-              {errorCode === "RATE_LIMITED" && rateLimitWaiting
-                ? t.chats.rateLimitRetry(rateLimitLeft)
-                : t.retry}
-            </button>
+            {errorCode === "RATE_LIMITED" ? (
+              <button
+                className="secondary"
+                type="button"
+                disabled={errorCode === "RATE_LIMITED" && rateLimitWaiting}
+                onClick={() => void bootstrap()}
+              >
+                {rateLimitWaiting
+                  ? t.chats.rateLimitRetry(rateLimitLeft)
+                  : t.retry}
+              </button>
+            ) : (
+              <button
+                className="secondary"
+                type="button"
+                disabled={retrying}
+                aria-busy={retrying || undefined}
+                onClick={() => {
+                  // A network failure retries through the shared state machine,
+                  // so the probe runs first and can show the neutral dialog; any
+                  // other code keeps its own retry.
+                  if (errorCode === "NETWORK") {
+                    void retryConnection(() => void bootstrap());
+                    return;
+                  }
+                  void bootstrap();
+                }}
+              >
+                {retrying ? t.chats.retrying : t.retry}
+              </button>
+            )}
           </div>
         ) : null}
 
@@ -751,6 +887,60 @@ export function ChatsScreen({
 
         {phase === "ready" || phase === "empty" ? (
           <>
+            {refreshErrorCode ? (
+              <div className="chats-error refresh-error" role="alert">
+                <strong>{t.chats.errorTitle}</strong>
+                <p className="hint">
+                  {refreshErrorCode === "NETWORK"
+                    ? online
+                      ? t.chats.errorNetwork
+                      : t.chats.errorOffline
+                    : refreshErrorCode === "RATE_LIMITED"
+                      ? t.chats.rateLimitBody
+                      : t.chats.errorGeneric}
+                </p>
+                {refreshErrorCode === "RATE_LIMITED" && rateLimitWaiting ? (
+                  <p className="hint">
+                    {t.chats.rateLimitWait(rateLimitLeft)}
+                  </p>
+                ) : null}
+                <div className="chats-error-ref mono">
+                  {t.chats.errorRef(refreshErrorCode || "INTERNAL")}
+                </div>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={
+                    retrying ||
+                    (refreshErrorCode === "RATE_LIMITED" && rateLimitWaiting)
+                  }
+                  aria-busy={retrying || undefined}
+                  onClick={() => {
+                    if (
+                      refreshErrorCode === "RATE_LIMITED" &&
+                      rateLimitWaiting
+                    ) {
+                      return;
+                    }
+                    if (refreshErrorCode === "NETWORK") {
+                      void retryConnection(() => void refreshList());
+                      return;
+                    }
+                    if (signedIn.current) {
+                      void refreshList();
+                      return;
+                    }
+                    void bootstrap();
+                  }}
+                >
+                  {refreshErrorCode === "RATE_LIMITED" && rateLimitWaiting
+                    ? t.chats.rateLimitRetry(rateLimitLeft)
+                    : retrying
+                      ? t.chats.retrying
+                      : t.retry}
+                </button>
+              </div>
+            ) : null}
             {checking ? (
               <div className="refresh-strip" role="status">
                 <span className="dot" aria-hidden="true" />

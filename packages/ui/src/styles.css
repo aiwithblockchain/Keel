@@ -3131,8 +3131,18 @@ button.msg-voice-play:disabled {
 
 /* CH-01 message requests. Filtered cards fold the preview behind Show / Block;
    every removal goes through the reject-and-block confirmation. */
-.requests {
+.content.requests {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  padding-bottom: calc(
+    24px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
+  );
+}
+
+.req-skeleton {
+  height: 176px;
+  border-radius: 14px;
 }
 
 .req-list {
@@ -3183,8 +3193,13 @@ button.msg-voice-play:disabled {
 }
 
 .req-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.45;
+  white-space: pre-wrap;
   color: var(--ice);
   background: var(--card-2);
   border-radius: 10px;
@@ -3193,16 +3208,17 @@ button.msg-voice-play:disabled {
 }
 
 .req-quote.filtered {
-  color: var(--brass);
+  color: var(--muted);
 }
 
 .req-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
 .req-actions button {
+  min-width: 0;
   padding: 10px 12px;
   font-size: 13px;
   min-height: 44px;
@@ -4940,6 +4956,8 @@ html.keel-platform-android .req-actions button {
   min-height: 48px;
 }
 
+.primary,
+.secondary,
 .profile-row > .secondary,
 .settings-address-head .secondary,
 .profile-actions > button,
@@ -4949,8 +4967,18 @@ html.keel-platform-android .req-actions button {
   min-height: 44px;
 }
 
+html.keel-platform-android .primary,
+html.keel-platform-android .secondary {
+  min-height: 48px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sheet.sheet-dock {
     transition: none;
+  }
+
+  .skeleton,
+  .refresh-strip .dot {
+    animation: none;
   }
 }

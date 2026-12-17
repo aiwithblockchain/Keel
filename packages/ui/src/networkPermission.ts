@@ -128,13 +128,37 @@ export function registerNetworkPermission(
   shared = instance;
 }
 
+export type NetworkRetryResult =
+  | "ready"
+  | "failed"
+  | "unknown"
+  | "unavailable";
+
 /**
  * A screen's own "Retry" (the in-chat network error page) asks for the same
  * probe the dialog uses; success re-runs that screen's bootstrap through
- * {@link notifyNetworkReady}, failure opens the shared dialog.
+ * {@link notifyNetworkReady}, failure opens the shared dialog. The result
+ * tells a screen how the probe settled so it can refresh once, leave the
+ * error page for the dialog, or fall back locally when no probe can answer.
  */
-export function retryNetworkPermission(): void {
-  void shared?.retry();
+export async function retryNetworkPermission(): Promise<NetworkRetryResult> {
+  const machine = shared;
+  if (!machine) {
+    return "unavailable";
+  }
+  try {
+    await machine.retry();
+  } catch {
+    return "unknown";
+  }
+  const { state } = machine.getView();
+  if (state === "ready") {
+    return "ready";
+  }
+  if (state === "restricted" || state === "blocked" || state === "prompting") {
+    return "failed";
+  }
+  return "unknown";
 }
 
 /**

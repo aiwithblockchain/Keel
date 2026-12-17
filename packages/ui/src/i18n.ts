@@ -196,6 +196,7 @@ export interface Strings {
     title: string;
     loading: string;
     checking: string;
+    retrying: string;
     emptyTitle: string;
     emptyBody: string;
     newChat: string;
@@ -210,6 +211,7 @@ export interface Strings {
     unreadAria: (count: number) => string;
     errorTitle: string;
     errorNetwork: string;
+    errorOffline: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
     rateLimitTitle: string;
@@ -325,6 +327,7 @@ export interface Strings {
     emptyBody: string;
     accept: string;
     acceptBusy: string;
+    retrying: string;
     reject: string;
     block: string;
     show: string;
@@ -338,6 +341,7 @@ export interface Strings {
     actionFailed: string;
     errorTitle: string;
     errorNetwork: string;
+    errorOffline: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
   };
@@ -1023,6 +1027,7 @@ const en: Strings = {
     title: "Chats",
     loading: "Loading conversations…",
     checking: "Checking for messages…",
+    retrying: "Retrying…",
     emptyTitle: "No conversations yet",
     emptyBody:
       "New chats start as a message request. Share your address so others can reach you.",
@@ -1038,6 +1043,7 @@ const en: Strings = {
     unreadAria: (count) => `${count} unread`,
     errorTitle: "Couldn’t load conversations",
     errorNetwork: "Network error. Nothing was marked as read.",
+    errorOffline: "Can't connect. Check your connection, then retry.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
     rateLimitTitle: "Too many sign-in attempts",
@@ -1157,6 +1163,7 @@ const en: Strings = {
     emptyBody: "New requests will appear here.",
     accept: "Accept",
     acceptBusy: "Accepting…",
+    retrying: "Retrying…",
     reject: "Reject",
     block: "Block",
     show: "Show",
@@ -1170,6 +1177,7 @@ const en: Strings = {
     actionFailed: "Something went wrong. Try again.",
     errorTitle: "Couldn’t load message requests",
     errorNetwork: "Network error. Nothing was changed.",
+    errorOffline: "Can't connect. Check your connection, then retry.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
   },
@@ -1899,6 +1907,7 @@ const zhHans: Strings = {
     title: "聊天",
     loading: "正在加载会话…",
     checking: "正在检查新消息…",
+    retrying: "正在重试…",
     emptyTitle: "还没有会话",
     emptyBody: "新聊天以消息请求开始。分享你的地址，让别人可以找到你。",
     newChat: "新建聊天",
@@ -1913,6 +1922,7 @@ const zhHans: Strings = {
     unreadAria: (count) => `${count} 条未读`,
     errorTitle: "会话加载失败",
     errorNetwork: "网络错误，未标记任何已读。",
+    errorOffline: "无法连接网络，请检查网络后重试。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
     rateLimitTitle: "登录尝试过于频繁",
@@ -2026,6 +2036,7 @@ const zhHans: Strings = {
     emptyBody: "新的请求会出现在这里。",
     accept: "接受",
     acceptBusy: "正在接受…",
+    retrying: "正在重试…",
     reject: "拒绝",
     block: "拉黑",
     show: "显示",
@@ -2039,6 +2050,7 @@ const zhHans: Strings = {
     actionFailed: "操作失败，请重试。",
     errorTitle: "消息请求加载失败",
     errorNetwork: "网络错误，未做任何更改。",
+    errorOffline: "无法连接网络，请检查网络后重试。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
   },
