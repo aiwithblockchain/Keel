@@ -120,11 +120,40 @@ test("MediaViewer uses dialog focus and the Quiet Dock controls", () => {
   // Paging is the shared clamp, never wrap-around.
   assert.match(viewer, /stepIndex/);
   assert.doesNotMatch(viewer, /% count/);
-  // Chat wires position, total, size and focus return to the thumbnail.
+  // Chat wires position, total, size, filename and focus return to the thumbnail.
   assert.match(chat, /position=\{viewer\.index \+ 1\}/);
   assert.match(chat, /total=\{viewer\.entries\.length\}/);
   assert.match(chat, /sizeBytes=\{sizeBytes\}/);
+  assert.match(chat, /fileName=\{owner\?\.attachments\?\.\[0\]\?\.filename\}/);
+  assert.match(viewer, /\{fileName \|\| t\.chat\.photo\}/);
   assert.match(chat, /restoreViewerFocus\(entry\.key\)/);
+  // The meta row keeps the name truncatable and the size unshrunk.
+  const metaStart = viewer.indexOf('<div className="viewer-meta">');
+  const metaEnd = viewer.indexOf("</div>", metaStart);
+  assert.ok(metaStart >= 0 && metaEnd > metaStart);
+  const meta = viewer.slice(metaStart, metaEnd);
+  assert.match(meta, /<span>\{fileName \|\| t\.chat\.photo\}<\/span>/);
+  assert.match(meta, /<span>\{formatBytes\(sizeBytes\)\}<\/span>/);
+  assert.match(
+    cssRule(".viewer-meta > span:first-child"),
+    /min-width:\s*0/,
+  );
+  assert.match(
+    cssRule(".viewer-meta > span:first-child"),
+    /overflow:\s*hidden/,
+  );
+  assert.match(
+    cssRule(".viewer-meta > span:first-child"),
+    /text-overflow:\s*ellipsis/,
+  );
+  assert.match(
+    cssRule(".viewer-meta > span:first-child"),
+    /white-space:\s*nowrap/,
+  );
+  assert.match(
+    cssRule(".viewer-meta > span:last-child"),
+    /flex:\s*0 0 auto/,
+  );
   assert.match(chat, /tabIndex=\{0\}/);
   assert.match(cssRule(".viewer-actions .icon-btn"), /width: 44px/);
   assert.match(cssRule(".viewer-actions .icon-btn"), /height: 44px/);

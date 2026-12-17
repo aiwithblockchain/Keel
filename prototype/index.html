@@ -450,6 +450,8 @@
   .viewer-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 0}
   .viewer-stage .photo-thumb{width:100%;max-width:100%}
   .viewer-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 2px 0;font-size:11px;color:var(--muted)}
+  .viewer-meta > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .viewer-meta > span:last-child{flex:0 0 auto}
   .viewer-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:10px}
   .viewer-actions .icon-btn{width:44px;height:44px}
   .viewer-hint{margin:6px 2px 0;font-size:11px;line-height:1.45;color:var(--muted)}
@@ -2406,12 +2408,13 @@
       showSheet('<div class="sheet sheet-dock expiry-sheet"><div class="sheet-handle" aria-hidden="true"></div>' +
         '<div class="sheet-head"><h2 id="expiry-sheet-title">Disappearing messages</h2><button class="ghost" data-action="close-overlay" aria-label="Close">Close</button></div>' +
         '<div class="dock-group-card" role="menu" aria-labelledby="expiry-sheet-title">' +
-        ['Off','24 hours','7 days'].map(function(v){
+        ['Off','Next sign-in','1 day','3 days','7 days'].map(function(v){
           const selected = (S.settings.expiry || "Off") === v;
           return '<button class="dock-row" type="button" role="menuitemradio" aria-checked="' + (selected ? 'true' : 'false') + '" data-action="set-expiry" data-val="' + v + '"><span class="grow"><span class="label"' + (selected ? ' style="color:var(--signal)"' : '') + '>' + v + '</span></span>' + (selected ? '<span class="value expiry-check" style="color:var(--signal);font-weight:700" aria-hidden="true">✓</span>' : "") + '</button>';
         }).join("") +
         '</div>' +
-        '<p class="dock-note expiry-note">Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.</p></div>');
+        '<p class="dock-note expiry-note">Off does not clear messages. 1, 3, or 7 days automatically clears messages when they expire. Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.</p>' +
+        '<p class="dock-note expiry-note">Next sign-in: each time you open the app or sign in again and unlock, all message content on this device (including photos and voice messages) is cleared. Your conversation list stays. Only this device is cleared; the other person is not affected. Messages from this session are cleared at your next sign-in.</p></div>');
     } else if(S.modal === "autolock"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Auto-lock</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         [["15m", "15 minutes", "Locks sooner. Best on shared devices."],

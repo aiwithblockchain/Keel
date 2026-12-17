@@ -158,10 +158,13 @@ export function SettingsScreen({
     closeAutoLockDialog(),
   );
   // Disappearing messages is the app-wide default written to
-  // `messageExpirySecs`: Off (null) / 24h / 7d. `undefined` means the first
-  // read is still in flight; an unreadable or invalid value stays `"unknown"`
-  // so no option is highlighted and the row is blank.
-  // 风险口径（主 PM 2026-12-17 裁定 A+C）：core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收。
+  // `messageExpirySecs`: Off (null) / Next sign-in (0) / 1 day / 3 days /
+  // 7 days. NL-3 UI batch: 0 is a valid local-only setting and must never be
+  // truthy-checked or shown as an expiry timestamp; next sign-in clears local
+  // message content on the next cold start/sign-in while keeping the
+  // conversation list. `undefined` means the first read is still in flight; an
+  // unreadable or invalid value stays `"unknown"` so no option is highlighted
+  // and the row is blank.
   const [messageExpiry, setMessageExpiry] = useState<MessageExpirySetting>(
     undefined,
   );
@@ -2067,6 +2070,9 @@ export function SettingsScreen({
             </div>
             <p className="dock-note expiry-note">
               {t.settings.disappearing.note}
+            </p>
+            <p className="dock-note expiry-note">
+              {t.settings.disappearing.nextSignInNote}
             </p>
             {expiryLoading ? (
               <p className="dock-note expiry-note" role="status">

@@ -3095,6 +3095,18 @@ button.msg-voice-play:disabled {
   color: var(--muted);
 }
 
+.viewer-meta > span:first-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-meta > span:last-child {
+  flex: 0 0 auto;
+}
+
 .viewer-actions {
   flex: 0 0 auto;
   display: flex;

@@ -79,27 +79,30 @@ test("Quiet Dock copy is finalized in both locales", () => {
   assert.equal(enExpiry.title, "Disappearing messages");
   assert.equal(zhExpiry.title, "消息自动删除");
   assert.equal(enExpiry.off, "Off");
-  assert.equal(zhExpiry.off, "关闭");
-  assert.equal(enExpiry.hours24, "24 hours");
-  assert.equal(zhExpiry.hours24, "24 小时");
+  assert.equal(zhExpiry.off, "关闭（不清理）");
+  assert.equal(enExpiry.nextSignIn, "Next sign-in");
+  assert.equal(zhExpiry.nextSignIn, "下次登录");
+  assert.equal(enExpiry.day1, "1 day");
+  assert.equal(zhExpiry.day1, "1 天");
+  assert.equal(enExpiry.days3, "3 days");
+  assert.equal(zhExpiry.days3, "3 天");
   assert.equal(enExpiry.days7, "7 days");
   assert.equal(zhExpiry.days7, "7 天");
-  assert.equal(
-    enExpiry.note,
-    "Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
-  );
-  assert.equal(
-    zhExpiry.note,
-    "更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
-  );
+  assert.match(enExpiry.note, /Off does not clear messages/);
+  assert.match(enExpiry.note, /1, 3, or 7 days/);
+  assert.match(zhExpiry.note, /关闭（不清理）时不会清理消息/);
+  assert.match(zhExpiry.note, /1 天、3 天或 7 天/);
+  assert.match(enExpiry.nextSignInNote, /^Next sign-in:/);
+  assert.match(zhExpiry.nextSignInNote, /^下次登录：/);
   assert.equal(en.reportConversation, "Report conversation");
   assert.equal(zh.reportConversation, "举报会话");
 });
 
-test("the Disappearing core-consumption gap is recorded in code", () => {
-  assert.ok(settings.includes(RISK_NOTE));
+test("the Settings expiry comment follows NL-3 while the dev fixture keeps its gap note", () => {
+  assert.ok(!settings.includes(RISK_NOTE));
   assert.ok(dev.includes(RISK_NOTE));
   assert.ok(!chat.includes(RISK_NOTE));
+  assert.match(settings, /NL-3 UI batch/);
 });
 
 test("chat header carries the compact title row and always shows the short address", () => {
@@ -340,6 +343,10 @@ test("Settings Disappearing sheet reads and writes the real core settings value"
     sheet,
     /<p className="dock-note expiry-note">\s*\{t\.settings\.disappearing\.note\}\s*<\/p>/,
   );
+  assert.match(
+    sheet,
+    /<p className="dock-note expiry-note">\s*\{t\.settings\.disappearing\.nextSignInNote\}\s*<\/p>/,
+  );
   assert.doesNotMatch(sheet, /expiry-options/);
   assert.doesNotMatch(sheet, /pick-mark/);
   assert.match(sheet, /MESSAGE_EXPIRY_OPTIONS\.map\(\(option\) => \{/);
@@ -380,6 +387,16 @@ test("dev client persists messageExpirySecs for preview and tests", async () => 
   // An unrelated settings patch leaves expiry untouched.
   await core.settingsUpdate({ patch: { autoLockMinutes: 240 } });
   assert.equal((await core.settingsGet()).messageExpirySecs, 86_400);
+  const nextLogin = await core.settingsUpdate({
+    patch: { messageExpirySecs: 0 },
+  });
+  assert.equal(nextLogin.messageExpirySecs, 0);
+  assert.equal((await core.settingsGet()).messageExpirySecs, 0);
+  const threeDays = await core.settingsUpdate({
+    patch: { messageExpirySecs: 259_200 },
+  });
+  assert.equal(threeDays.messageExpirySecs, 259_200);
+  assert.equal((await core.settingsGet()).messageExpirySecs, 259_200);
   const cleared = await core.settingsUpdate({
     patch: { messageExpirySecs: null },
   });

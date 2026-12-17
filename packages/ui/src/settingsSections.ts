@@ -1,4 +1,9 @@
-import type { PermissionState, PlatformKind } from "@keel/contracts";
+import {
+  MESSAGE_EXPIRY_3D_SECS as CONTRACT_MESSAGE_EXPIRY_3D_SECS,
+  MESSAGE_EXPIRY_NEXT_LOGIN,
+  type PermissionState,
+  type PlatformKind,
+} from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
 import type { SettingsPage } from "./settingsBack.ts";
@@ -181,8 +186,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   },
 ];
 
-/** Supported `messageExpirySecs` durations; other non-null values are unknown. */
+/** Supported `messageExpirySecs` values; other values are unknown. */
+export const MESSAGE_EXPIRY_NEXT_LOGIN_SECS = MESSAGE_EXPIRY_NEXT_LOGIN;
 export const MESSAGE_EXPIRY_24H_SECS = 86_400;
+export const MESSAGE_EXPIRY_3D_SECS = CONTRACT_MESSAGE_EXPIRY_3D_SECS;
 export const MESSAGE_EXPIRY_7D_SECS = 604_800;
 
 export interface MessageExpiryOption {
@@ -193,8 +200,22 @@ export interface MessageExpiryOption {
 /** Single source of truth for the panel options and row/menu labels. */
 export const MESSAGE_EXPIRY_OPTIONS: readonly MessageExpiryOption[] = [
   { secs: null, label: (t) => t.settings.disappearing.off },
-  { secs: MESSAGE_EXPIRY_24H_SECS, label: (t) => t.settings.disappearing.hours24 },
-  { secs: MESSAGE_EXPIRY_7D_SECS, label: (t) => t.settings.disappearing.days7 },
+  {
+    secs: MESSAGE_EXPIRY_NEXT_LOGIN_SECS,
+    label: (t) => t.settings.disappearing.nextSignIn,
+  },
+  {
+    secs: MESSAGE_EXPIRY_24H_SECS,
+    label: (t) => t.settings.disappearing.day1,
+  },
+  {
+    secs: MESSAGE_EXPIRY_3D_SECS,
+    label: (t) => t.settings.disappearing.days3,
+  },
+  {
+    secs: MESSAGE_EXPIRY_7D_SECS,
+    label: (t) => t.settings.disappearing.days7,
+  },
 ];
 
 export type MessageExpirySetting = number | null | "unknown" | undefined;

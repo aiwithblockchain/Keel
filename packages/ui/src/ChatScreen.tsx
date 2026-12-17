@@ -3692,6 +3692,7 @@ export function ChatScreen({
                 position={viewer.index + 1}
                 total={viewer.entries.length}
                 sizeBytes={sizeBytes}
+                fileName={owner?.attachments?.[0]?.filename}
                 failureNotice={failureNotice}
                 t={t}
                 onClose={() => {

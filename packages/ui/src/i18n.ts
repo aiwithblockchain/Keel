@@ -638,9 +638,12 @@ export interface Strings {
       title: string;
       loading: string;
       off: string;
-      hours24: string;
+      nextSignIn: string;
+      day1: string;
+      days3: string;
       days7: string;
       note: string;
+      nextSignInNote: string;
       readFailed: string;
     };
     address: {
@@ -1517,9 +1520,13 @@ const en: Strings = {
       title: "Disappearing messages",
       loading: "Loading…",
       off: "Off",
-      hours24: "24 hours",
+      nextSignIn: "Next sign-in",
+      day1: "1 day",
+      days3: "3 days",
       days7: "7 days",
-      note: "Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
+      note: "Off does not clear messages. 1, 3, or 7 days automatically clears messages when they expire. Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
+      nextSignInNote:
+        "Next sign-in: each time you open the app or sign in again and unlock, all message content on this device (including photos and voice messages) is cleared. Your conversation list stays. Only this device is cleared; the other person is not affected. Messages from this session are cleared at your next sign-in.",
       readFailed:
         "Couldn’t read the current setting. Choose an option to set it.",
     },
@@ -2379,10 +2386,14 @@ const zhHans: Strings = {
     disappearing: {
       title: "消息自动删除",
       loading: "正在读取…",
-      off: "关闭",
-      hours24: "24 小时",
+      off: "关闭（不清理）",
+      nextSignIn: "下次登录",
+      day1: "1 天",
+      days3: "3 天",
       days7: "7 天",
-      note: "更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
+      note: "关闭（不清理）时不会清理消息。选择 1 天、3 天或 7 天后，消息到期会自动清理。更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
+      nextSignInNote:
+        "下次登录：每次打开 App 或重新登录并解锁后，自动清除本机所有会话的消息内容（含图片与语音），会话列表保留。只清除本机，不影响对方。本次登录期间的新消息会在下一次登录时清除。",
       readFailed: "无法读取当前设置，请选择一项以重新设置。",
     },
     address: {

@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { isValidMessageExpirySecs } from "@keel/contracts";
+
 import { STRINGS } from "../src/i18n.ts";
 import {
   MESSAGE_EXPIRY_24H_SECS,
+  MESSAGE_EXPIRY_3D_SECS,
   MESSAGE_EXPIRY_7D_SECS,
+  MESSAGE_EXPIRY_NEXT_LOGIN_SECS,
   MESSAGE_EXPIRY_OPTIONS,
   SETTINGS_SECTIONS,
   messageExpiryLabel,
@@ -56,16 +60,56 @@ test("Disappearing value mapping treats unknown/invalid values as blank, never O
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
     assert.equal(messageExpiryLabel(null, t), t.settings.disappearing.off);
-    assert.equal(messageExpiryLabel(MESSAGE_EXPIRY_24H_SECS, t), t.settings.disappearing.hours24);
-    assert.equal(messageExpiryLabel(MESSAGE_EXPIRY_7D_SECS, t), t.settings.disappearing.days7);
+    assert.equal(
+      messageExpiryLabel(MESSAGE_EXPIRY_NEXT_LOGIN_SECS, t),
+      t.settings.disappearing.nextSignIn,
+    );
+    assert.equal(
+      messageExpiryLabel(MESSAGE_EXPIRY_24H_SECS, t),
+      t.settings.disappearing.day1,
+    );
+    assert.equal(
+      messageExpiryLabel(MESSAGE_EXPIRY_3D_SECS, t),
+      t.settings.disappearing.days3,
+    );
+    assert.equal(
+      messageExpiryLabel(MESSAGE_EXPIRY_7D_SECS, t),
+      t.settings.disappearing.days7,
+    );
+    assert.notEqual(messageExpiryLabel(0, t), t.settings.disappearing.off);
     assert.equal(messageExpiryLabel(undefined, t), "");
     assert.equal(messageExpiryLabel("unknown", t), "");
   }
   assert.equal(normalizeMessageExpirySetting(null), null);
+  assert.equal(
+    normalizeMessageExpirySetting(MESSAGE_EXPIRY_NEXT_LOGIN_SECS),
+    MESSAGE_EXPIRY_NEXT_LOGIN_SECS,
+  );
+  assert.notEqual(normalizeMessageExpirySetting(0), null);
   assert.equal(normalizeMessageExpirySetting(MESSAGE_EXPIRY_24H_SECS), MESSAGE_EXPIRY_24H_SECS);
+  assert.equal(
+    normalizeMessageExpirySetting(MESSAGE_EXPIRY_3D_SECS),
+    MESSAGE_EXPIRY_3D_SECS,
+  );
   assert.equal(normalizeMessageExpirySetting(MESSAGE_EXPIRY_7D_SECS), MESSAGE_EXPIRY_7D_SECS);
-  for (const raw of [0, 3600, 86_401, "86400", undefined, Number.NaN, {}]) {
+  for (const raw of [3600, 86_401, 86_399, "0", "86400", undefined, Number.NaN, {}, true]) {
     assert.equal(normalizeMessageExpirySetting(raw), "unknown");
+  }
+});
+
+test("contract accepts the five setting values including next sign-in and 3 days", () => {
+  for (const value of [null, 0, 86_400, 259_200, 604_800]) {
+    assert.equal(isValidMessageExpirySecs(value), true, String(value));
+  }
+  for (const value of [
+    1,
+    3600,
+    86_401,
+    -1,
+    undefined,
+    "0",
+  ] as unknown as Array<number | null>) {
+    assert.equal(isValidMessageExpirySecs(value), false, String(value));
   }
 });
 
@@ -100,16 +144,45 @@ test("Settings Disappearing panel has options, ARIA, focus trap, back and safe-a
   assert.match(sheet, /\{t\.close\}/);
   assert.match(sheet, /MESSAGE_EXPIRY_OPTIONS\.map\(\(option\) => \{/);
   assert.match(sheet, /\{option\.label\(t\)\}/);
-  assert.equal(MESSAGE_EXPIRY_OPTIONS.length, 3);
+  assert.equal(MESSAGE_EXPIRY_OPTIONS.length, 5);
+  assert.equal(MESSAGE_EXPIRY_NEXT_LOGIN_SECS, 0);
+  assert.equal(MESSAGE_EXPIRY_24H_SECS, 86_400);
+  assert.equal(MESSAGE_EXPIRY_3D_SECS, 259_200);
+  assert.equal(MESSAGE_EXPIRY_7D_SECS, 604_800);
   assert.deepEqual(
     MESSAGE_EXPIRY_OPTIONS.map((option) => option.secs),
-    [null, MESSAGE_EXPIRY_24H_SECS, MESSAGE_EXPIRY_7D_SECS],
+    [
+      null,
+      MESSAGE_EXPIRY_NEXT_LOGIN_SECS,
+      MESSAGE_EXPIRY_24H_SECS,
+      MESSAGE_EXPIRY_3D_SECS,
+      MESSAGE_EXPIRY_7D_SECS,
+    ],
   );
   assert.deepEqual(
     MESSAGE_EXPIRY_OPTIONS.map((option) => option.label(STRINGS.en)),
-    ["Off", "24 hours", "7 days"],
+    ["Off", "Next sign-in", "1 day", "3 days", "7 days"],
+  );
+  assert.deepEqual(
+    MESSAGE_EXPIRY_OPTIONS.map((option) => option.label(STRINGS["zh-Hans"])),
+    ["关闭（不清理）", "下次登录", "1 天", "3 天", "7 天"],
+  );
+  assert.match(
+    sheet,
+    /key=\{option\.secs === null \? "off" : String\(option\.secs\)\}/,
+  );
+  assert.match(sheet, /const selected = messageExpiry === option\.secs;/);
+  assert.match(
+    sheet,
+    /onClick=\{\(\) => void selectMessageExpiry\(option\.secs\)\}/,
   );
   assert.match(sheet, /t\.settings\.disappearing\.note/);
+  assert.match(sheet, /t\.settings\.disappearing\.nextSignInNote/);
+  assert.equal(
+    (sheet.match(/className="dock-note expiry-note"/g) ?? []).length >= 2,
+    true,
+    "panel shows both the general and next sign-in notes",
+  );
   assert.match(sheet, /\{expiryErrorText \? \([\s\S]*?role="alert"[\s\S]*?\{expiryErrorText\}/);
   assert.match(
     settings,
@@ -156,6 +229,10 @@ test("Disappearing selection writes settingsUpdate, updates from the response an
     select,
     /finally \{\s*expiryBusyRef\.current = false;\s*if \(mountedRef\.current\) \{\s*setExpiryBusy\(false\);\s*\}\s*\}/,
   );
+  // 0 is a real setting value: never guard or transform it with truthiness.
+  assert.doesNotMatch(select, /if \(seconds\)/);
+  assert.doesNotMatch(select, /seconds \?/);
+  assert.match(select, /patch: \{ messageExpirySecs: seconds \}/);
 });
 
 test("Invalid or failed reads highlight no option and show the read-failed hint", () => {
@@ -253,17 +330,39 @@ test("menu focus prefers the selected option and Tab follows roving tabindex", (
   );
 });
 
-test("Disappearing copy states the global, future-only scope in both locales", () => {
-  const en = STRINGS.en.settings.disappearing.note;
-  const zh = STRINGS["zh-Hans"].settings.disappearing.note;
-  assert.equal(STRINGS.en.settings.disappearing.title, "Disappearing messages");
-  assert.equal(STRINGS["zh-Hans"].settings.disappearing.title, "消息自动删除");
+test("Disappearing copy states the five-option and next sign-in scope in both locales", () => {
+  const en = STRINGS.en.settings.disappearing;
+  const zh = STRINGS["zh-Hans"].settings.disappearing;
+  assert.equal(en.title, "Disappearing messages");
+  assert.equal(zh.title, "消息自动删除");
+  assert.equal(en.off, "Off");
+  assert.equal(zh.off, "关闭（不清理）");
+  assert.equal(en.nextSignIn, "Next sign-in");
+  assert.equal(zh.nextSignIn, "下次登录");
+  assert.equal(en.day1, "1 day");
+  assert.equal(zh.day1, "1 天");
+  assert.equal(en.days3, "3 days");
+  assert.equal(zh.days3, "3 天");
+  assert.equal(en.days7, "7 days");
+  assert.equal(zh.days7, "7 天");
   assert.equal(
-    en,
-    "Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
+    en.nextSignInNote,
+    "Next sign-in: each time you open the app or sign in again and unlock, all message content on this device (including photos and voice messages) is cleared. Your conversation list stays. Only this device is cleared; the other person is not affected. Messages from this session are cleared at your next sign-in.",
   );
   assert.equal(
-    zh,
-    "更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
+    zh.nextSignInNote,
+    "下次登录：每次打开 App 或重新登录并解锁后，自动清除本机所有会话的消息内容（含图片与语音），会话列表保留。只清除本机，不影响对方。本次登录期间的新消息会在下一次登录时清除。",
   );
+  assert.match(en.note, /Off does not clear messages/);
+  assert.match(en.note, /1, 3, or 7 days/);
+  assert.match(en.note, /Not per contact; already sent messages are not changed/);
+  assert.match(zh.note, /关闭（不清理）时不会清理消息/);
+  assert.match(zh.note, /1 天、3 天或 7 天/);
+  assert.match(zh.note, /不按联系人分别设置，已发送的消息不受影响/);
+});
+
+test("Settings expiry comment records the NL-3 boundary without the old gap note", () => {
+  assert.doesNotMatch(settings, /core 消费缺口：messageExpirySecs/);
+  assert.match(settings, /NL-3 UI batch/);
+  assert.match(settings, /Next sign-in \(0\)/);
 });
