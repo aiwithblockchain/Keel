@@ -1,10 +1,20 @@
 //! Android voice output routing bridge.
 //!
-//! The Kotlin session (`KeelVoiceRoute`) owns AudioManager routing, audio
-//! focus and external-device observation; it reports changes through
-//! `nativeVoiceEvent` below. This module parses those callback tuples, emits
-//! the `voice-route` Tauri event, and exposes the commands the TS adapter
-//! calls. Every parse/transport failure fails closed.
+//! The Kotlin session (`KeelVoiceRoute`) owns AudioManager route control,
+//! external-device observation, proximity screen blanking and audibility
+//! reporting; the WebView's Chromium AudioFocusDelegate owns system audio
+//! focus, so the Android shell neither requests/abandons focus nor emits
+//! `interruption` callbacks. It reports changes through `nativeVoiceEvent`
+//! below. This module parses those callback tuples, emits the `voice-route`
+//! Tauri event, and exposes the commands the TS adapter calls.
+//!
+//! The callback whitelist in `event_from_kind_value` still accepts legacy
+//! `interruption` `began`/`ended` tuples even though current Kotlin does not
+//! emit them. Capability answers use the six-field
+//! `supported|formFactor|hasEarpiece|hasProximity|external|audible` tuple;
+//! malformed, unsupported (`supported=false`) or transport-failed answers
+//! normalize to `unsupported_capabilities`. Every parse/transport failure
+//! fails closed.
 
 use std::sync::OnceLock;
 
@@ -223,6 +233,11 @@ fn parse_set_route_reply(raw: &str) -> SetRouteOutcome {
     }
 }
 
+/// Whitelist for `nativeVoiceEvent(kind, value)` tuples. Current Kotlin emits
+/// `proximity`, `external`, `audibility`, `suspended`, `routeApplied` and
+/// `routeFailed`; `interruption` `began`/`ended` remains accepted here as a
+/// legacy tuple even though the Android shell no longer emits it (the WebView
+/// owns audio focus). Unknown or malformed tuples return `None` and are dropped.
 fn event_from_kind_value(kind: &str, value: &str) -> Option<VoiceRouteEvent> {
     match kind {
         "proximity" => match value {
@@ -586,6 +601,9 @@ mod tests {
         }
     }
 
+    // Pins the full Rust whitelist, including legacy `interruption` tuples
+    // that current Android Kotlin no longer emits; the remaining cases cover
+    // every kind/value the shell reports today.
     #[test]
     fn event_whitelist_maps_every_kotlin_callback() {
         assert_eq!(
