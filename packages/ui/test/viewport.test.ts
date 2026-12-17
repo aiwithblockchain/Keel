@@ -346,13 +346,10 @@ test("the tab bar stays after the panels, so it anchors to the shell bottom", ()
 });
 
 test("the New page CTA clears the keyboard after the tab bar is hidden", () => {
-  // The New page scrolls; the CTA is the last action before the hint.
-  assert.match(newChatScreen, /<div className="content new-chat">/);
-  const ctaAt = newChatScreen.indexOf("className={`primary");
-  const hintAt = newChatScreen.indexOf(
-    '<p className="hint">{t.newChat.hint}',
-    ctaAt,
-  );
+  // The New page scrolls; Step 2's Send request is followed by its hint slot.
+  assert.match(newChatScreen, /<div className="content new-chat"/);
+  const ctaAt = newChatScreen.indexOf("className={`primary new-chat-send");
+  const hintAt = newChatScreen.indexOf('id="keel-new-send-hint"', ctaAt);
   assert.ok(ctaAt >= 0 && hintAt > ctaAt);
   // Keyboard open: the tab bar is gone, the shell ends at the keyboard, so
   // only the normal 24px content spacing is needed and scroll-into-view keeps

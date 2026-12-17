@@ -131,22 +131,24 @@
 - 默认从**已解锁、停在 Chats** 开始；从其他页面开始会注明。
 - 每条序列给“到达任务入口”和“完成任务”两个数字，避免把“打开表单”和“提交”混在一起。
 
-### 2.1 添加联系人并发第一条消息
+### 2.1 添加联系人并发第一条消息（2026-12-17 两步向导）
 
 | 路径 | 操作序列 | 点击/手势 |
 |---|---|---|
-| 扫码 | Chats → New chat（1）→ Scan QR（1）→ 扫描二维码（手势）→ 输入首条消息 → Send request（1） | 3 次点击 + 1 次手势 + 输入 |
-| 粘贴 | Chats → New chat（1）→ Paste（1）→ 输入首条消息 → Send request（1） | 3 次点击 + 输入 |
-| 手动输入 | Chats → New chat（1）→ 输入地址与首条消息 → Send request（1） | 2 次点击 + 输入 |
+| 扫码 | Chats → New chat（1）→ Scan QR（1）→ 扫描二维码（手势）→ Continue（1）→ 输入首条消息 → Send request（1） | 4 次点击 + 1 次手势 + 输入 |
+| 粘贴 | Chats → New chat（1）→ Paste（1）→ Continue（1）→ 输入首条消息 → Send request（1） | 4 次点击 + 输入 |
+| 手动输入 | Chats → New chat（1）→ 输入地址 → Continue（1）→ 输入首条消息 → Send request（1） | 3 次点击 + 输入 |
 
-- 入口统一为 Chats 页头 `New chat` 主操作或 Chats 空态 `New chat` 主按钮，进入全屏子页 **CH-03 New chat**；页头返回箭头返回 Chats，不显示底部 tab，离开后清空未发送内容；“Share your address”为另一入口，见 §2.11。
-- 页面字段：`Keel address` 与 `First message`；`Paste` / `Scan QR` 为次按钮；页面说明写清请求语义：“Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.”（zh-Hans 同步）；主按钮为 `Send request`，地址或首条消息为空时禁用。
-- 地址在提交时做精确查询并实时校验，不做猜测或自动更正；不接受“自动读取剪贴板”：必须由用户点 Paste 或长按粘贴。
-- 首条消息只允许纯文字；首条请求受密文 4 KiB 上限约束（约 3.7 KiB UTF-8 明文，严于会话 15 KiB 上限），超限时在字段下提示并禁用发送；附件按钮在请求被接受前不可用。
+- 入口统一为 Chats 页头 `New chat` 主操作或 Chats 空态 `New chat` 主按钮，进入全屏子页 **CH-03 New chat**；页头返回箭头 + 标题 `New chat`，不显示底部 tab。**两步向导：Step 1 Find address → Step 2 Send message**，不增加第三页；两步顶部共用 2 步进度条（当前步青绿实心序号 + `aria-current="step"`，已完成步青绿勾 + sr-only `(completed)`，连接线 `aria-hidden`）。返回为 step-aware：Step 2 返回 → Step 1，保留地址与首条消息草稿并清除错误；Step 1 返回 → Chats，清空未发送内容；发送中返回直接离开页面，不自动重发。
+- **Step 1 Find address**：lede “Paste, type or scan a Keel address.”；字段 `Keel address`（可见 label + `Required`，`aria-required="true"`），输入框 id `keel-new-address`、`enterKeyHint="next"`；`Paste` / `Scan QR` 为**并排等宽**的次按钮（`display:flex; gap:8px`；按钮 `flex:1 1 0; min-width:0; min-height:44px; white-space:nowrap`；仅一个可用时占满整行，均不可用时不渲染按钮区；顺序 Paste 在前，Scan 按能力显示）；地址 helper 与地址类错误共用同一槽位（错误替换 helper，`role="alert"`，`aria-invalid` / `aria-describedby`，重新输入即清除错误）；主按钮 `Continue` 全宽 primary，地址 `trim()` 为空时禁用，校验中显示 `Checking address…` 并禁用 Step 1 控件。CTA 下方保留 `min-height:18px` 的动态提示槽：空地址显示 “Enter a Keel address to continue.”，有地址后隐藏但保留槽位（`visibility:hidden`）防跳动。
+- **Step 1 分享替代块**（并行替代路径，不是第三步）：在主 CTA 组下方 divider 之后独立成块、居中排列：`Don’t have their address?`（13/600 ice）+ “Share yours so others can send you a request.”（11px muted，max-width 280px）+ 居中次级描边胶囊按钮 `Share your address`（`--card` 底 / `--line-strong` 边框 / `--ice` 13/500 文字 / 16px `--signal` 分享图标 / min-height 44px / width auto）；divider 与 prompt 之间按 16px（flex gap 8 + divider margin-bottom 8）。只跳转到账号页既有 Copy / Show QR；New chat 页不直接展示完整地址、二维码或地址弹层，不新增地址展示面（全应用只有账号页展示完整地址；首启 Done 为既有例外不改）。从账号页返回保留 Step 1 已填的地址与首条消息草稿。
+- **Step 2 Send message**：顶部收件人摘要卡仅显示 `shortAddress(resolvedAddress)`（`To` 11px muted + 地址 13/600 ice 单行省略）+ `Change`（44px 热区，`aria-label="Change address"`）；`shortAddress` 对 ≤22 字符地址返回原串是既有实现（`chats.ts:20-24`），同一函数同口径，不构成新增完整地址展示面。字段 `First message`（可见 label + `Required`），输入框 id `keel-first-message`、`enterKeyHint="send"`；说明写清请求语义：“Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.”（zh-Hans 同步）；主按钮 `Send request` 全宽 primary，消息 `trim()` 为空、超限或 busy 时禁用，发送中显示 `Sending…`；发送失败错误显示在 CTA 上方（`role="alert"`），留在 Step 2 可重试；CTA 下方同款动态提示槽：空消息显示 “Write a first message to enable Send request.”，有消息后隐藏但保留槽位；超限时由消息组内 `composer-limit` 说明，不重复空消息提示。
+- 两步字段均有可见 label 与 `Required`；`Change` 与 Step 2 返回回 Step 1，保留地址与消息草稿、清除错误、`resolvedAddress` 置空，再次 `Continue` 重新校验。Scan 回填写入地址并留在 Step 1，不自动前进；Paste 同（空/失败按现有错误文案）。Chats 空态的 `New chat` 只是进入同一 New chat 子页（Step 1）的快捷方式，不是第二套流程。
+- 地址在 `Continue` / 地址框 Enter 时做精确查询（`directoryLookup`），不做猜测或自动更正；`!exists` → notFound、`INVALID_INPUT` → invalidAddress、`NETWORK` → networkError、其余 → checkFailed，均留在 Step 1 就近提示；不接受“自动读取剪贴板”：必须由用户点 Paste 或长按粘贴；Scan QR 仅能力支持时渲染（见 E3 扫码规格）。
+- 首条消息只允许纯文字；首条请求受密文 4 KiB 上限约束（约 3.7 KiB UTF-8 明文，严于会话 15 KiB 上限），超限时在字段下提示并禁用发送、不自动截断；附件按钮在请求被接受前不可用。
 - Send request 成功即发送首条消息并打开该会话 CH-02（请求待接受）：页面显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”，输入区禁用并说明原因，不额外弹窗；发送方会话在 Chats 列表显示 `Pending` 徽标，首条请求不提供取消（**2026-12-07 已确认**）。
 - 对方接受后请求转为正常会话，输入区与附件/语音恢复；不要求发送方再确认。
-- Chats 空态的 `New chat` 只是进入同一 New chat 子页的快捷方式，不是第二套流程。
-- New chat 页底部提供 `Share your address` 入口，只跳转到账号页既有 Copy / Show QR；New chat 页不直接展示完整地址、二维码或地址弹层，不新增地址展示面（全应用只有账号页展示完整地址；首启 Done 为既有例外不改）。返回 New chat 时保留已填的地址与首条消息草稿。
+- 键盘：Step 1 地址框与 Step 2 消息框键盘展开时 `Send request` 必须完整可见或可滚动到键盘上方；共享 UI 保留 `html.keel-keyboard-open .content.new-chat` 底部 24px 滚动余量；Step 1→2 切换后内容区回滚顶部并聚焦 `#keel-first-message`。
 
 ### 2.2 处理一条陌生消息请求（接受 / 拒绝 / 拉黑）
 
@@ -359,7 +361,7 @@
 **行与排序**
 
 - 已接受会话与发送方待接受会话按最近活动倒序；收到或发出新消息后置顶。未接受的陌生请求不进入主列表。
-- 行：头像（预置头像或地址派生默认头像）、昵称（无昵称用短地址）、可选 `Pending` / `Request expired` 徽标、时间、未读数字。
+- 行：头像（预置头像或地址派生默认头像，42px→40px）、昵称（13px/600，无昵称用短地址）、可选 `Pending` / `Request expired` 徽标、时间、未读数字。
 - 不显示任何消息内容、片段或投递/已读状态；有未读时第二行固定为 “New message / 新消息”，无未读时只显示时间。列表只显示**请求状态**：`Pending`（待接受）或 `Request expired / 请求已过期`；消息投递状态只在聊天页显示。
 - 待接受请求行显示 `Pending`，不提供取消；首条只允许文字，附件在会话内禁用。requested 且最后一条消息 expired 时，徽标改为 `Request expired`，样式与 `Pending` 同级、不新增图标。
 - 未读：行内数字 + Chats tab 数字；打开会话清零；应用图标不显示角标；数字封顶 99+（**2026-12-08 已确认**）。
@@ -379,6 +381,13 @@
 | 离线 | 无网络 | 顶部 Offline 条；保留缓存列表 | 读缓存、打开会话、设置、锁定 | 发送、举报、删服务端 |
 | 请求已过期 | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired / 请求已过期”；同级样式、无新图标 | 打开会话、设置、锁定 | 显示投递状态、取消请求 |
 
+**视觉规格（2026-12-17 裁定，用户确认方案）**
+
+- 轨道与间距：`.chats` 纵向 flex + gap 12（请求条 / 检查条 / 列表 / 空态 / 错误卡间距 12，不粘连；清重复规则与 `.settings` 死 gap）；页头与内容统一 16px 横向轨道；会话行全宽、内距 16px，分隔线全宽通栏，去首行顶线；空态 / 错误内距对齐 14–16px。
+- 行：名称 13px/600 `--ice`（未读行 700；与 Settings 行主字 13px 同级，靠 600 字重维持会话列表层级）；预览 12px muted（未读行 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted（DOM 保持 `.hint`）。
+- 徽标：基础 `.badge` 9px/600 / letter-spacing .06em / padding 2px 6px；未读数字 18×18 / 10px/700；tab 徽标 700，tab 标签统一 11px。`Pending` 使用 **Signal 青绿状态色**（`color: --signal`、`background: --signal-dim`、`border-color: rgba(94,234,212,.42)`），弱于实心青绿未读数字、区别于中性 `Request expired`（`--line-strong` / `--card-2`）；Brass 仅会员相关，常规界面无 Brass。
+- 卡片语言（方案 b：跟 Settings）：请求入口 `.request-banner` 保留卡片按钮形态（`border: 1px solid --line`、radius 14、`--card` 底、padding 12px 14px；`strong` 13px/650；`Review ›` 用 `--ice`）；错误态 `.chats-error` 改 Settings 卡片（`border: 1px solid --line`、radius 14、`--card` 底、padding 16px；`strong` 16/650、`hint` 11px、错误引用 10px `--muted`）；检查条 `.refresh-strip` 11px、`--card` 底、radius 12、padding 8px 12px；骨架高 64px、圆角 12。分组标题 `.settings-group-head` 保持 11px/600 大写 Signal（不回退 400）。
+
 ### 2.12 头像与昵称显示（独立事项）
 
 完整规则见 [`docs/product/avatar-and-profile.md`](../product/avatar-and-profile.md)；账号卡与头像选择器口径以本文 6.1.1 为准。昵称与头像随消息携带（加密内层），默认头像由地址派生自 144 个预置素材；不做上传。
@@ -388,7 +397,7 @@
 | 会话列表行 / 会话页标题 | 预置头像（随消息携带）> 派生默认 | 昵称；无昵称显示短地址 | 行高不因短地址变化；列表不显示消息内容（见 2.11）；会话页副标题保留短地址 |
 | 会话内消息气泡 | 不显示 | — | 一对一习惯；不采用微信群聊的逐条头像 |
 | 消息请求卡 | 同上 | 昵称；无昵称显示短地址 | 短地址始终第二行 |
-| New chat 地址查询 | 不显示 | 只显示地址状态；未建立关系不可读资料 | 不猜测地址、不批量拉取 |
+| New chat 地址查询 / Step 2 收件人摘要 | 不显示 | Step 1 只显示地址校验状态；Step 2 收件人摘要仅显示短地址（`shortAddress` 既有口径），未建立关系不可读资料 | 不猜测地址、不批量拉取 |
 | New chat 最近联系人 | 本地已存或派生默认 | 已存昵称或短地址 | 只用本地值，不批量拉取 |
 | 黑名单行 | 本地已存或派生默认 | 已存昵称或短地址 | 只显示本地值，不联网 |
 | 账号卡 / 账号页 | 自己的预置头像或派生默认 | 自己的昵称；老数据为空时回退短地址（新用户首启必填，正常不会为空；不用「你 / You」） | 加载用骨架 |
@@ -846,7 +855,7 @@
 ## 11. 审核演示与商店截图（交互清单）
 
 - 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/提前续买、图片与语音（含非会员 Members only 门槛、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
-- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含页头 New chat、请求入口、未读与 Pending）、New chat（地址 + First message + Send request）、会话、图片预览/图片气泡/语音条、App permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标 + 4 组正式口径）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Settings（Help & legal 组）、About。
+- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含页头 New chat、请求入口、未读与 Pending）、New chat（Step 1 Find address → Step 2 Send message，含 Step 1 底部分享替代块）、会话、图片预览/图片气泡/语音条、App permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标 + 4 组正式口径）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Settings（Help & legal 组）、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
 - 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
 - 状态：演示模式未开始；截图未开始。
@@ -892,9 +901,9 @@
 | 整体 IA / 布局改版（2026-12-16 用户确认） | 设计/原型已确认，进入 0.3.10 实施 | 用户已确认高保真设计、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10）；由 Nova 单写者串行实现；实现完成后由 iOS/Android PM 发设计验收（按 §13.1 15 项清单 + 原型）；验收三项：语音路由、各类条款、最新布局设计 |
 | 2-tab 导航与页头统一 | 实现中（Nova，0.3.10，待设计验收） | Chats / Settings 两 tab；New chat 页头主操作 + 全屏子页真实返回；页头规范与根页/子页返回一致性见 §13.1 / §13.2 |
 | Chats 空态 Share your address | 实现中（Nova，0.3.10，待设计验收） | 仅跳账号页既有 Copy / Show QR 入口，不新增地址展示面；返回回 Chats 空态 |
-| New chat 子页（语义显性化） | 实现中（Nova，0.3.10，待设计验收） | 地址 + First message + Send request + 请求等待说明；页头/返回/词表统一；New chat 地址入口只跳账号页 |
-| CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready/empty/loading/checking/error 与 session/signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
-| 添加联系人 + 首条消息 | 已实现（共享 UI 当前文案为 Start chat） | 手动输入、Paste 与扫码入口（E3）已实现；NewChatScreen 收集地址 + First message 并发送首条请求；2026-12-16 用户确认更名 Send request、统一页头与请求说明，随 0.3.10 布局批次落地 |
+| New chat 子页（语义显性化） | 实现已完成，待设计验收（2026-12-17） | 两步向导：Step 1 Find address（地址 + 并排 Paste/Scan QR + Continue + 动态提示槽 + Share your address 替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request + 动态提示槽）；步骤条 / Required / step-aware 返回；页头/返回/词表统一；地址入口只跳账号页 |
+| CH-00 会话列表 | 已实现（2026-12-17 视觉改版已完成，待设计验收） | 2026-12-12 审计：已接 core；ready/empty/loading/checking/error 与 session/signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现；2026-12-17 视觉改版（行名 13/600、Pending 青绿、Settings 卡片语言、16px 同轨）待设计验收 |
+| 添加联系人 + 首条消息 | 实现已完成，待设计验收（2026-12-17 两步向导） | 手动输入、Paste 与扫码入口（E3）已实现；NewChatScreen 按两步向导收集地址（Step 1）与 First message（Step 2）并发送首条请求；2026-12-16 用户确认更名 Send request、统一页头与请求说明；2026-12-17 用户确认两步向导与分享替代块，代码已落码，待设计验收 |
 | 消息请求接受/拒绝/举报 | 已实现 | accept、reject-and-block 确认、本地过滤折叠、preview 与 Report 已接线 |
 | 会话内举报 ≤3 次点击 | 已实现 | 会话头菜单与长按消息可进 ReportSheet（分类即提交、默认不附明文） |
 | 媒体入口与会员门槛 | 已实现 | ＋/麦克风；非会员入口可见但禁用，点击只提示 “Members only”；接收方不受限 |
@@ -932,14 +941,14 @@
 |---|---|---|
 | 1 | Chats 根页页头 | 标题 + Lock now + New chat 主操作；**无返回箭头** |
 | 2 | Settings 根页页头 | 仅标题；**无返回箭头**；账号卡不是页头返回 |
-| 3 | New chat 子页页头 | 返回箭头 + 标题 `New chat`；点击返回与 Android 系统返回都回 Chats；不显示底部 tab；离开后输入清空 |
+| 3 | New chat 子页页头 | 返回箭头 + 标题 `New chat`；step-aware：Step 2 返回回 Step 1 并保留草稿，Step 1 返回与 Android 系统返回回 Chats 并清空草稿；发送中返回直接离开页面不重发；不显示底部 tab |
 | 4 | 会话页 CH-02 页头 | 返回箭头 + 头像/昵称/短地址 + 会话菜单；返回回 Chats；不显示底部 tab |
 | 5 | 消息请求 CH-01 页头 | 返回箭头 + `Message requests`；返回回 Chats |
 | 6 | Settings 子页页头 | 返回箭头 + 与根页行名一致的标题；返回回上一级；Account 由 Chats 空态进入时返回 Chats 空态，由 New chat 进入时返回 New chat 并保留草稿 |
 | 7 | 无假返回 / 无缺失返回 | 任意根页不得出现返回控件；任意子页不得缺少返回控件；iOS 边缘返回手势不被拦截（注：当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；以页头返回与系统返回一致为准） |
-| 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口与标题：`New chat`；主按钮：`Send request`；请求入口：`Message requests`；不再出现 `New` tab、`New contact`、`Start chat` 旧词表 |
+| 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口与标题：`New chat`；New chat 步骤：`Find address` / `Send message`；主按钮：`Continue` / `Send request`；请求入口：`Message requests`；不再出现 `New` tab、`New contact`、`Start chat` 旧词表 |
 | 9 | 地址展示面（严格口径） | 全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New chat 页放新 Show QR 弹层；空态与 New chat 本身不展示完整地址或二维码 |
-| 10 | 请求语义 | New chat 页说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
+| 10 | 请求语义 | New chat 两步：Step 1 `Continue` 前做地址精确查询，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径），说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
 | 11 | Settings 分组（用户已确认） | 账号卡在顶部；4 组顺序 Membership → General → Security → Help & legal；会员行仅 `Free` 或 `Member until …` / `Ends in N days`，不显示价格，价格只在会员页；Help & legal 含 Support/Report abuse/Community guidelines/Terms/Privacy/About Keel；About 保留 Version/Licenses/What Keel is |
 | 12 | 条款入口可达性（0.3.10 同批复核项） | Settings → Help & legal 组内直接可达 Terms of Service / Privacy Policy / Community guidelines & reporting / About Keel；About 保留 Version / Licenses / What Keel is；首启第 1 步链接仍可达 Terms/Privacy/Community guidelines；法务正文 Android 0.3.9 已 PASS 不重验 |
 | 13 | Notifications 如实处置 | Settings → General → Notifications 只展示系统权限状态行（未请求/已允许/已拒绝/不可用）+ 一句说明；不渲染应用级 Push / Preview / Sound 假开关（当前无推送能力） |
@@ -957,9 +966,9 @@
 **共享 UI 实现清单（Nova）**
 
 1. `AppTabs`：移动端 2 tab（Chats / Settings）；Chats 根页页头标题 + Lock now + New chat 主操作（44×44 热区）；根页无返回；Settings 根页仅标题。
-2. New chat：作为 Chats 栈内全屏子页（隐藏底部 tab；页头返回箭头 + 标题 `New chat`；返回与系统返回回 Chats）；表单地址 + First message + Paste / Scan QR + Send request + 请求说明 + 等待说明；地址/首条消息为空禁用发送；New chat 底部 `Share your address` 仅跳账号页既有 Copy / Show QR（返回保留草稿）。
+2. New chat：作为 Chats 栈内全屏子页（隐藏底部 tab；页头返回箭头 + 标题 `New chat`；step-aware 返回：Step 2 返回回 Step 1 保留草稿，Step 1 返回与系统返回回 Chats）；两步向导 Step 1 Find address（地址 + 并排 Paste / Scan QR + Continue + 动态提示槽 + 底部 `Share your address` 替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request + 动态提示槽）；请求说明与等待说明保留；Step 1 底部分享只跳账号页既有 Copy / Show QR（返回保留草稿）。
 3. Chats 空态：`No conversations yet` + 机制说明 + `New chat`（主）+ `Share your address`（次，跳账号页既有入口，返回 Chats 空态）。
-4. 词表：`Chats` / `Settings` / `New chat` / `Send request` / `Message requests`（en 与 zh-Hans 同步；130% 文案膨胀/布局以溢出不截断、操作位置不位移为准；系统字胀缩放未覆盖，不改变操作位置）。
+4. 词表：`Chats` / `Settings` / `New chat` / 步骤 `Find address` · `Send message` / `Continue` / `Send request` / `Message requests`（en 与 zh-Hans 同步；130% 文案膨胀/布局以溢出不截断、操作位置不位移为准；系统字胀缩放未覆盖，不改变操作位置）。
 5. Settings：账号卡 + 4 组（Membership / General / Security / Help & legal）；会员行 `Free` 或 `Member until …` / `Ends in N days`（无价格）；Notifications 只显示系统权限状态、无假开关；App permissions 行名与页面标题一致；About 保留 Version / Licenses / What Keel is；Terms/Privacy/Community guidelines 在 Help & legal 组内。
 6. 会话页 CH-02 隐藏 tab；输入区贴底；错误/离线/待接受状态不回归。
 
@@ -982,10 +991,10 @@
 **0.3.10 最新 UI 修改点（iPhone Duo 复验对照）**
 
 1. 导航：移动端 2 tab（Chats / Settings）；Chats 根页页头 = 标题 + Lock now + New chat 主操作，无返回；Settings 根页仅标题、无返回。
-2. 会话页与 New chat：全屏子页隐藏底部 tab；New chat 页头真实返回回 Chats；首条消息请求语义（地址 + First message + `Send request` + 等待说明 + Chats `Pending` 行）。
-3. 空态与地址入口：Chats 空态 `New chat` + `Share your address`；New chat 底部 `Share your address`；二者只跳账号页既有 Copy / Show QR（返回对应来源；New chat 返回保留草稿），空态/New 本身不展示完整地址或二维码。
+2. 会话页与 New chat：全屏子页隐藏底部 tab；New chat 页头返回 step-aware（Step 2 回 Step 1，Step 1 回 Chats）；两步向导（Step 1 Find address → Step 2 Send message）与首条消息请求语义（短地址收件人摘要 + `Send request` + 等待说明 + Chats `Pending` 行）。
+3. 空态与地址入口：Chats 空态 `New chat` + `Share your address`；New chat Step 1 底部 `Share your address` 替代块；二者只跳账号页既有 Copy / Show QR（返回对应来源；New chat 返回 Step 1 保留草稿），空态/New 本身不展示完整地址或二维码。
 4. Settings 4 组（Membership / General / Security / Help & legal）、账号卡顶部、会员行仅 `Free` 或 `Member until …` / `Ends in N days`（无价格，价格只在会员页）、Notifications 只显示系统权限状态（无假开关）、App permissions 行名与页面标题一致、Terms/Privacy 在 Help & legal 而 About 保留 Version / Licenses / What Keel is。
-5. 词表：`Chats` / `Settings` / `New chat` / `Send request` / `Message requests`；既有非目标不变（无 FAB、搜索、群聊、已读、新功能）。
+5. 词表：`Chats` / `Settings` / `New chat` / `Find address` / `Send message` / `Continue` / `Send request` / `Message requests`；既有非目标不变（无 FAB、搜索、群聊、已读、新功能）。
 6. 首启：Done 必填昵称、导入页词数 helper/隐私说明、Done Back 等最新首启口径与上面的 Back 期望样式。
 
 **iPhone Duo 旧包记录（2026-12-16）**
@@ -999,6 +1008,22 @@
 - **130% 文案膨胀/布局与系统字胀缩放区分**：文案膨胀/布局 130% 以**溢出不截断、操作位置不位移**为准；系统字号 Dynamic Type/accessibility-large 实测像素不变（固定 px + `text-size-adjust:100%` 为既有实现），**系统字胀缩放未覆盖**，记为「iOS 已知可访问性债务，不在本批修」。
 - **Community Guidelines 单段**：以官网正式文本为准，中/英单段可读即通过，记为 NOTE；文档形态旧措辞不一致（§2.8「整页内容（可滚动）」与 §6.2「合并为一篇文档弹层」）仅在备注记录，不改正文或代码。
 
+### 13.3 Chats / New chat 改版裁定（2026-12-17，用户确认方案，Vera PASS）
+
+来源方案：`steven-chats-newchat-plan.md`（2026-12-17 定稿）。本轮同步设计文档、原型说明与扫码规格描述；Stage 1 共享 UI 实现已完成，待设计验收（尚未验收）。
+
+| 项 | 裁定 |
+|---|---|
+| Chats 行名称 | **13px/600** `--ice`（与 Settings 行主字 13px 同级，靠 600 字重维持会话列表层级）；未读行 700；预览 12px（未读 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted |
+| Pending 徽标 | **Signal 青绿状态色**（`--signal` 字 + `--signal-dim` 底 + `rgba(94,234,212,.42)` 边），非中性 muted、非 Brass；弱于实心青绿未读数字，与中性 `Request expired` 区分；Brass 仅会员相关 |
+| 轨道与间距（P1-1 / P1-4） | `.chats` 纵向 flex + gap 12，清重复规则与 `.settings` 死 gap；页头/内容统一 16px 同轨；行全宽、内距 16、分隔线通栏、去首行顶线；`.field label` 全局 12px；`.tab-label` 统一 11px；`.settings-group-head` 保持 600 |
+| 请求条 / 错误态（P1-5） | **方案 (b) Settings 卡片语言**：request-banner / chats-error / refresh-strip 统一 `--line` 描边、`--card` 底与 14/12 圆角；`Review ›` 提亮为 `--ice`；同步更新原型与文档 |
+| New chat 结构 | **两步向导 Find address → Send message** + Step 1 底部 `Share your address` 并行替代块（divider → prompt → hint → 描边胶囊按钮）；**方案 B（原单页）不采纳**；不设第三页 |
+| 步骤与禁用原因 | 顶部 2 步进度条、字段可见 `Required`、CTA 下方 18px 固定提示槽（空地址 / 空消息文案，满足后隐藏保留槽位）；错误就近同槽替换、`role="alert"`；Change / 返回 step-aware；Scan 回填留 Step 1 不自动前进 |
+| 点击预算 | 扫码 4 次点击 + 1 手势 + 输入；粘贴 4 次点击 + 输入；手动输入 3 次点击 + 输入（各比单页 +1 次 Continue） |
+| 短地址口径 | Step 2 收件人摘要仅显示 `shortAddress(resolvedAddress)`；`shortAddress` 对 ≤22 字符地址返回原串是既有行为（`chats.ts:20-24`），同一函数同口径，不算新增完整地址展示面；验收不得用短地址样本误判为完整地址泄漏 |
+| 通用债登记 | `.ghost` 基类触控 <44px 记为通用债，不在本轮改；New chat `Share your address` 保持 min-height 44px |
+
 > 状态口径（2026-12-12 审计，2026-12-16 按设置 S1–S6、资料与头像批次验收结果更新对应行）：**已实现** = 功能可用且已接 core；**部分** = 主路径可用但有明确缺口；**进行中** = 有在途批次。扫码、Report、会话菜单、通知组、导出不得按完成计。
 
 ---
@@ -1008,7 +1033,7 @@
 1. 应用壳与导航（当前共享 UI 为 3 tab；0.3.10 布局批次改为 2 tab Chats / Settings + New chat 全屏子页 / 桌面左侧栏 / 根页与子页页头返回规则 / 锁定页）。
 2. 首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）。
 3. Chats、消息请求、会话页、消息长按菜单、输入与发送（文字、图片、语音，含会员门槛与权限拒绝）。
-4. New chat（地址输入/粘贴/扫码 + First message + Send request + 请求等待说明）与空态 / New chat 的 Share your address 地址跳转入口。
+4. New chat（两步向导：Step 1 Find address 地址输入/粘贴/扫码 + Continue，Step 2 Send message 首条消息 + Send request + 请求等待说明 + Step 1 底部分享替代块）与空态 / New chat 的 Share your address 地址跳转入口。
 5. Settings（用户确认四组 + 账号卡；账号页与预置头像、改密码、锁档位、黑名单、App permissions、存储与数据、导出、删除账号、会员）。
 6. 举报、拉黑、恢复购买/提前续买、Help & legal（条款入口可达性同 0.3.10 复核）。
 7. 演示模式、截图、无障碍与中英文回归。

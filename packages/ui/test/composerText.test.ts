@@ -73,7 +73,10 @@ test("New starts at the stricter first-request limit", () => {
   assert.match(newChat, /composerTextState\(\s*textByteLength\(text\),/);
   assert.match(newChat, /const overLimit = textState === "over"/);
   assert.match(newChat, /text\.trim\(\)\.length > 0 && !overLimit/);
-  assert.match(newChat, /if \(busy \|\| !ready \|\| overLimit\)/);
+  assert.match(
+    newChat,
+    /if \(\s*busy \|\|\s*step !== 2 \|\|\s*!resolvedAddress \|\|\s*!ready \|\|\s*overLimit\s*\)/,
+  );
   assert.match(newChat, /t\.chat\.textNearLimit/);
   assert.match(newChat, /t\.chat\.textTooLong/);
   // A too-long draft is reported, never truncated.

@@ -223,7 +223,13 @@ test("the system back key prompts to exit only at the active tab root", () => {
   // Settings delegates its root press to the shell's double-press prompt.
   assert.match(settings, /return onBackAtRoot\(\);/);
   assert.match(newChat, /onBackRef\.current\(\) !== false/);
-  assert.match(newChat, /onClick=\{\(\) => onBack\(\)\}/);
+  assert.match(newChat, /onClick=\{\(\) => handleBack\(\)\}/);
+  assert.match(newChat, /function handleBack\(\): boolean \| void/);
+  assert.match(newChat, /if \(busy === "sending"\) \{\s*return onBack\(\);/);
+  assert.match(
+    newChat,
+    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*return;/,
+  );
 });
 
 test("root tabs carry no back arrow; every subpage has a real back", () => {
@@ -235,7 +241,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   assert.match(newHead, /aria-label=\{t\.back\}/);
   assert.match(newHead, /←/);
   assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
-  assert.match(newHead, /onClick=\{\(\) => onBack\(\)\}/);
+  assert.match(newHead, /onClick=\{\(\) => handleBack\(\)\}/);
   assert.match(newChat, /platform\.subscribeBackButton/);
   assert.match(newChat, /onBackRef\.current\(\) !== false/);
 
@@ -419,6 +425,19 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
       t.newChat.sendRequest,
       t.newChat.requestNote,
       t.newChat.shareAddress,
+      t.newChat.stepNavLabel,
+      t.newChat.stepFindAddress,
+      t.newChat.stepSendMessage,
+      t.newChat.stepCompleted,
+      t.newChat.required,
+      t.newChat.toLabel,
+      t.newChat.changeAddress,
+      t.newChat.changeAddressAria,
+      t.newChat.continueHint,
+      t.newChat.sendHint,
+      t.newChat.sharePrompt,
+      t.newChat.shareHint,
+      t.newChat.checkFailed,
       t.chats.requests,
       t.settings.account.lockNow,
       t.settings.account.lockFailed,
@@ -439,7 +458,7 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
   assert.equal(en.chats.requests, "Message requests");
   assert.equal(
     en.newChat.requestNote,
-    "Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.",
+    "Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.",
   );
   assert.equal(
     en.chat.pendingNotice,

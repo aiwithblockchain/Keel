@@ -594,7 +594,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .field label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -1018,10 +1018,6 @@ html.keel-keyboard-open .content.new-chat {
   }
 }
 
-.settings {
-  gap: 14px;
-}
-
 /* Page bar: fixed above the scrolling content (prototype .appbar). Every
    root/subpage header uses the same structure; only subpages carry Back. */
 .chats-head,
@@ -1030,7 +1026,7 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--navy);
 }
@@ -1727,11 +1723,13 @@ html.keel-keyboard-open .content.new-chat {
 /* CH-00 conversation list. Rows are read-only except click-to-open; unread is
    shown as a number badge, never color alone. */
 .chats {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
 
-.chats {
-  gap: 12px;
+.chats > * {
+  flex: none;
 }
 
 .chats-lock {
@@ -1782,12 +1780,12 @@ html.keel-keyboard-open .content.new-chat {
 .chats-loading {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .skeleton {
-  height: 58px;
-  border-radius: 14px;
+  height: 64px;
+  border-radius: 12px;
   background: linear-gradient(
     100deg,
     var(--card) 30%,
@@ -1822,7 +1820,10 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 18px 2px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
 }
 
 .chats-empty strong,
@@ -1833,6 +1834,11 @@ html.keel-keyboard-open .content.new-chat {
 
 .chats-empty strong {
   color: var(--ice);
+}
+
+.chats-empty .hint {
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .empty-actions {
@@ -1850,7 +1856,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .chats-error-ref {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--muted);
 }
 
@@ -1858,15 +1864,17 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 2px;
-  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .refresh-strip .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--signal);
   animation: pulse-dot 1.2s ease-in-out infinite;
@@ -1885,10 +1893,10 @@ html.keel-keyboard-open .content.new-chat {
 .request-banner {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 12px 12px;
-  border: 1px solid var(--line-strong);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--card);
 }
@@ -1896,6 +1904,11 @@ html.keel-keyboard-open .content.new-chat {
 .request-banner strong {
   font-size: 13px;
   font-weight: 650;
+}
+
+.request-banner .tiny {
+  color: var(--ice);
+  white-space: nowrap;
 }
 
 .request-grow {
@@ -1906,26 +1919,26 @@ html.keel-keyboard-open .content.new-chat {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  padding: 1px 7px;
+  padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
 }
 
 .badge.signal {
-  border-color: var(--signal-dim);
-  background: var(--signal-dim);
+  border-color: var(--signal);
+  background: transparent;
   color: var(--signal);
 }
 
 .badge.pending {
   margin-left: 6px;
-  color: var(--brass);
-  border-color: var(--brass-dim);
-  background: var(--brass-dim);
+  color: var(--signal);
+  border-color: rgba(94, 234, 212, 0.42);
+  background: var(--signal-dim);
 }
 
 /* Same weight as Pending, but muted: the request is gone, not actionable. */
@@ -1939,6 +1952,8 @@ html.keel-keyboard-open .content.new-chat {
 .chats-list {
   display: flex;
   flex-direction: column;
+  margin-left: -16px;
+  margin-right: -16px;
 }
 
 .convo {
@@ -1946,18 +1961,14 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 12px 2px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
-}
-
-.convo:first-child {
-  border-top: 1px solid var(--line);
 }
 
 .avatar {
   flex: 0 0 auto;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -2010,7 +2021,7 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   min-width: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -2027,7 +2038,7 @@ html.keel-keyboard-open .content.new-chat {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .convo-meta {
@@ -2046,19 +2057,23 @@ html.keel-keyboard-open .content.new-chat {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: 999px;
   background: var(--signal);
   color: var(--navy);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .convo.unread .convo-name-text {
   font-weight: 700;
+}
+
+.convo.unread .convo-preview {
+  color: var(--ice);
 }
 
 /* CH-02 one-to-one chat. Outgoing bubbles carry the delivery status; failed
@@ -2802,33 +2817,257 @@ button.msg-voice-play:disabled {
   opacity: 0.55;
 }
 
-/* CH-03 new chat. Address check and the first message share one page; the
-   explicit Paste button is the only clipboard read. */
+/* CH-03 new chat, a two-step wizard: find the address, then write and send
+   the first message. Paste is the only clipboard read. */
 .new-chat {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
+.new-chat .ob-lede,
 .new-chat-lede {
-  margin: 0 0 12px;
+  margin: 0;
 }
 
-.new-chat-share {
-  width: 100%;
-  min-height: 44px;
-  padding: 12px 16px;
+.new-chat .field {
+  margin-bottom: 0;
 }
 
-/* Paste and Scan QR stack as full-width secondaries (scan-spec §一). */
-.new-chat-actions {
+.new-chat-group {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.new-chat-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.new-chat-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.new-chat-step .num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
+.new-chat-step.active {
+  color: var(--ice);
+  font-weight: 600;
+}
+
+.new-chat-step.active .num {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--navy);
+}
+
+.new-chat-step.done {
+  color: var(--ice);
+}
+
+.new-chat-step.done .num {
+  border-color: var(--signal);
+  background: var(--signal-dim);
+  color: var(--signal);
+}
+
+.new-chat-steps .line {
+  flex: 1;
+  height: 1px;
+  min-width: 12px;
+  background: var(--line-strong);
+}
+
+.new-chat-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.new-chat-req {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.new-chat-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .new-chat-actions > button {
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 44px;
+  padding: 12px 12px;
+  white-space: nowrap;
+}
+
+.new-chat-address-hint,
+.new-chat-note {
+  margin: 0;
+}
+
+.new-chat .hint.bad {
+  font-size: 12px;
+}
+
+.new-chat .composer-limit {
+  margin: 0;
+}
+
+.new-chat-cta-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.new-chat-cta-hint {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.new-chat-cta-hint[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+.new-chat-recipient {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.new-chat-recipient-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.new-chat-recipient .k {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.new-chat-recipient .addr {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ice);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-chat-edit {
+  min-height: 44px;
+  padding: 0 4px 0 12px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--signal);
+  flex: 0 0 auto;
+}
+
+.new-chat-send {
+  scroll-margin-bottom: 16px;
+}
+
+.new-chat-share-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.new-chat-share-block .divider {
+  margin: 0 0 8px;
+  width: 100%;
+}
+
+.new-chat-share-prompt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ice);
+}
+
+.new-chat-share-hint {
+  margin: 0;
+  max-width: 280px;
+}
+
+.new-chat-share {
+  width: auto;
+  min-height: 44px;
+  margin-top: 2px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ice);
+  font-size: 13px;
+  font-weight: 500;
+  gap: 8px;
+}
+
+.new-chat-share svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--signal);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
 }
 
 /* ST-05 blocked accounts inside Settings. Unblock sits on the row and skips
@@ -3010,7 +3249,7 @@ button.msg-voice-play:disabled {
 }
 
 .tab-label {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.2;
 }
 
@@ -3020,13 +3259,19 @@ button.msg-voice-play:disabled {
 }
 
 /* The count sits on the icon's top-right; the spoken label carries it. */
-.tab-badge {
+/* Chats tab count: the shared `.badge.signal` outline is overridden here
+   with the prototype's solid Signal pill (navy text); this selector matches
+   its specificity and comes later, so the solid fill wins. */
+.badge.tab-badge {
   position: absolute;
   top: -7px;
   right: -12px;
   min-width: 16px;
   padding: 0 5px;
-  font-size: 10px;
+  background: var(--signal);
+  color: var(--navy);
+  border-color: transparent;
+  font-weight: 700;
   line-height: 1.5;
 }
 

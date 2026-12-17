@@ -109,7 +109,7 @@ test("the Scan QR entry appears only on a true capability answer", async () => {
   );
 });
 
-test("the two entries stack full width with Paste first", () => {
+test("the two entries sit side by side with Paste first", () => {
   assert.match(newChat, /className="new-chat-actions"/);
   const paste = newChat.indexOf("t.newChat.paste}");
   const scan = newChat.indexOf("t.newChat.scan}");
@@ -126,9 +126,24 @@ test("the two entries stack full width with Paste first", () => {
     "the entry asks the app root for the overlay instead of mounting it",
   );
   assert.doesNotMatch(newChat, /ScanOverlay/, "the page tree never hosts the layer");
-  assert.match(styles, /\.new-chat-actions \{[^}]*flex-direction: column;/);
-  assert.match(styles, /\.new-chat-actions \{[^}]*gap: 8px;/);
+  assert.match(
+    styles,
+    /\.new-chat-actions \{[^}]*display: flex;[^}]*gap: 8px;/,
+  );
+  assert.doesNotMatch(styles, /\.new-chat-actions \{[^}]*flex-direction: column;/);
+  assert.match(styles, /\.new-chat-actions > button \{[^}]*flex: 1 1 0;/);
+  assert.match(styles, /\.new-chat-actions > button \{[^}]*min-width: 0;/);
   assert.match(styles, /\.new-chat-actions > button \{[^}]*min-height: 44px;/);
+  assert.match(styles, /\.new-chat-actions > button \{[^}]*white-space: nowrap;/);
+
+  // A scan fills the address and stays on Step 1; it never advances by itself.
+  const scanEffectAt = newChat.indexOf("if (scannedAddress === null)");
+  const scanEffectEnd = newChat.indexOf("}, [scannedAddress", scanEffectAt);
+  assert.ok(scanEffectAt > 0 && scanEffectEnd > scanEffectAt);
+  const scanEffect = newChat.slice(scanEffectAt, scanEffectEnd);
+  assert.match(scanEffect, /setAddress\(scannedAddress\)/);
+  assert.match(scanEffect, /setStep\(1\)/);
+  assert.doesNotMatch(scanEffect, /goNext|setStep\(2\)/);
 });
 
 test("the viewfinder follows the available-height formula", () => {

@@ -836,8 +836,8 @@ export function ChatsScreen({
                   <span className="avatar" aria-hidden="true">
                     <AvatarImage
                       id={conversation.peerAvatarId}
-                      width={42}
-                      height={42}
+                      width={40}
+                      height={40}
                       decoding="async"
                     />
                   </span>

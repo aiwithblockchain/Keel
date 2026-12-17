@@ -3,6 +3,7 @@
 > 状态：**原型进行中**。首启、锁定/解锁与「解锁中」已在应用代码与原型中验收；CH-00 会话列表设计基线已确认（2026-12-08），其余页面继续迭代。本文只验证操作过程——页面流转、点击数、状态分支——不是高保真视觉稿，也不代表已实现。
 >
 > **2026-12-16 整体 IA 改版（用户已确认高保真设计，主 PM review 通过，进入 0.3.10 实施，版本 bump 0.3.10；待 Nova 实现稿设计验收）**：原型与本文已更新为：移动端 2 个 tab（Chats / Settings）；New chat 作为 Chats 页头主操作并作为全屏子页（真实返回，返回/Android 系统返回均回 Chats）；Chats 空态给 `New chat`（主）与 `Share your address`（次，只跳账号页既有 Copy / Show QR）；New chat 页也提供 `Share your address` 跳账号页入口（不新增展示面、不放新 Show QR 弹层，返回保留草稿）；消息请求语义显性化（Address + First message + Send request + 等待说明）。**Settings 四组（Membership / General / Security / Help & legal）、会员行只显示 Free / Member until / Ends in N days（不显示价格，价格只在会员页）、Notifications 只展示系统权限状态不做假开关已按用户拍板写入。** 共享 UI 当前仍为 3-tab + 五组；高保真原型已获用户确认、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10），由 Nova 单写者在语音路由共享 UI 之后串行实现；实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 ui.md §13.1 15 项清单与原型），验收三项：语音路由、各类条款、最新布局设计。
+> **2026-12-17 Chats / New chat 方案确认（用户已确认，Vera 复核 PASS；设计文档已同步，实现已完成，待设计验收）**：Chats 行名称 **13px/600**（预览 12px、未读预览 `--ice`、头像 40px、时间 11px muted 右对齐）；`Pending` 徽标改 **Signal 青绿状态色**（非中性、非 Brass），`Request expired` 保持中性；请求条 / 错误卡 / 检查条统一 **Settings 卡片语言**（`--line` 描边、`--card` 底、radius 14/12；`Review ›` 为 `--ice`）；`.chats` gap 12，页头/内容 16px 同轨，分隔线通栏、首行无顶线。New chat 改为**两步向导（Step 1 Find address → Step 2 Send message）** + 顶部 2 步步骤条 + 字段 `Required` + CTA 下方 18px 动态提示槽 + Step 1 底部 `Share your address` 并行替代块（描边胶囊按钮，跳账号页 Copy/Show QR）；Step 2 收件人摘要仅短地址（`shortAddress` 既有口径）；原单页方案 B 不采纳。原型 `prototype/index.html` 已同步；`ui.md` §2.1 / §2.11 / §13.3 为准。
 > 交互基线见 [交互设计](ui.md)，配色见 [品牌](brand.md)，产品需求见 [产品需求](../product/requirements.md)。
 > 可交互文件：[`prototype/index.html`](../../prototype/index.html)（自包含、无构建、无依赖、不联网）。
 
@@ -32,7 +33,7 @@
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求入口 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
 | CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04；媒体 → CH-09 / CH-10 / CH-11 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 / 媒体发送中、失败重试 / 语音录音、加载、播放失败 |
 | CH-02a | Unknown message row | 入站未知内层类型时提示升级（行内状态，非独立页面） | CH-02 消息列表 | 无独立出口 | 未知内层类型（S6.5）；不可点、不可复制、不计未读 |
-| CH-03 | New chat | 输入地址与首条消息（可粘贴/扫码）；作为 Chats 全屏子页 | CH-00 页头 New chat 主操作；CH-00 空态 New chat | 返回 → CH-00；Send request → CH-02（请求待接受） | 空 / 地址校验错误 / 首条消息为空 / 有效 / 发送中；隐藏底部 tab |
+| CH-03 | New chat | 两步向导：Step 1 Find address（地址 + 并排 Paste / Scan QR + Continue + 分享替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request）；作为 Chats 全屏子页 | CH-00 页头 New chat 主操作；CH-00 空态 New chat | 返回 → 上一级（Step 2 → Step 1；Step 1 → CH-00）；Continue → Step 2；Send request → CH-02（请求待接受）；Share your address → ST-01 | 空 / 校验中 / 地址校验错误 / 空地址 / 空消息 / 首条消息超限 / 发送中；隐藏底部 tab |
 | CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05、CH-08 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
 | CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
 | CH-06 | Block confirm | 确认拉黑 | CH-08 会话菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
@@ -87,16 +88,16 @@
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| ready | 已解锁，`conversations_list` 返回列表或缓存 | 页头 = 标题 Chats + Lock now + New chat 主操作（无返回）；会话按最近活动倒序；行 = 头像 + 昵称 + 时间 + 未读数；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、New chat、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
+| ready | 已解锁，`conversations_list` 返回列表或缓存 | 页头 = 标题 Chats + Lock now + New chat 主操作（无返回）；会话按最近活动倒序；行 = 头像（40px）+ 昵称（13/600）+ 时间（11px muted 右对齐）+ 未读数（18×18）；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口（卡片语言） | 打开会话、打开请求入口、New chat、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
 | loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定、New chat | 打开行、重复拉取、发送 |
 | checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话、New chat | 把检查提示当成新消息、展示推送内容 |
 | empty | 无会话行且无待处理请求 | “No conversations yet” + 机制说明 + 主操作 New chat + 次操作 Share your address；不展示地址或二维码 | 新建、分享地址（跳账号页既有 Copy/Show QR）、切 tab、锁定 | 显示假会话、在空态展示完整地址或二维码 |
 | empty with requests | 无会话行，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态（New chat + Share your address）；空态不重复请求操作 | Review、New chat、分享地址、切 tab | 把未接受请求塞进主列表、在空态展示地址或二维码 |
-| error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡 + Retry + 错误编号；不把旧数据当成最新；离线时 Retry 禁用 | Retry（在线）、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
+| error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡（Settings 卡片语言：`--line` 描边、`--card` 底、radius 14）+ Retry + 错误编号；不把旧数据当成最新；离线时 Retry 禁用 | Retry（在线）、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
 | offline | 网络断开 | 顶部 Offline 条；保留已加载的缓存列表与请求计数 | 读缓存、打开会话、设置、锁定 | 发送、举报提交、删除服务端账号 |
 | unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标 | 打开会话、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
-| outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标；不显示已发文字或投递/已读状态（Pending 保留） | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
-| request expired | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired” 徽标；同级样式、无新图标；仍不显示投递状态 | 打开查看、设置、锁定 | 显示投递状态、取消请求 |
+| outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标（Signal 青绿状态色：`--signal` 字 + `--signal-dim` 底 + 42% 青绿边；弱于实心未读数字）；不显示已发文字或投递/已读状态（Pending 保留） | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
+| request expired | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired” 徽标（中性色：`--line-strong` 边 + `--card-2` 底 + muted 字）；同级样式、无新图标；仍不显示投递状态 | 打开查看、设置、锁定 | 显示投递状态、取消请求 |
 | incoming request | 收到陌生首条消息 | 不进入主列表；只在顶部 Message requests 入口与 Chats tab 计数中出现 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话 |
 
 > 原型中 Empty 控制展示纯空态（隐藏请求入口）；ready 下无会话行但有请求时，显示请求入口 + 空态。数字徽标封顶 99+ 与 tab 计数口径已确认（2026-12-08），见 7.1。
@@ -135,27 +136,32 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  CH[CH-00 Chats] -->|页头 New chat / 空态 New chat| N[CH-03 New chat 全屏子页]
-  N -->|Paste| V{地址 + First message}
-  N -->|Scan QR| V
-  N -->|手动输入| V
-  V -->|失败| ERR[行内错误（不跳转）]
-  V -->|通过 Send request| REQ[CH-02 请求待接受：显示等待说明；输入区禁用]
+  CH[CH-00 Chats] -->|页头 New chat / 空态 New chat| N1[CH-03 Step 1 Find address]
+  N1 -->|Paste / Scan QR / 手动输入 + Continue| L{地址精确查询}
+  L -->|失败| ERR1[Step 1 就近错误：同槽替换 helper，不跳转]
+  L -->|通过| N2[CH-03 Step 2 Send message]
+  N2 -->|Change / 返回| N1
+  N2 -->|Send request| REQ[CH-02 请求待接受：显示等待说明；输入区禁用]
+  N2 -->|发送失败| ERR2[Step 2 CTA 上方错误，可重试]
   REQ -->|返回| CH2[CH-00：会话带 Pending 徽标]
   REQ -->|对方接受| OK[正常会话；输入区恢复]
   CH -->|空态 Share your address| AC[ST-01 Account：既有 Copy / Show QR 入口]
   AC -->|返回| CH
-  N -->|Share your address| AC
-  AC -->|返回| N[CH-03 New chat：保留地址与首条消息草稿]
+  N1 -->|Share your address| AC
+  AC -->|返回| N1[CH-03 Step 1：保留地址与首条消息草稿]
 ```
 
-- 点击预算（从 Chats 起）：扫码 3 次点击（New chat → Scan QR → Send request；原型用按钮模拟扫码，真实实现为相机手势）+ 输入；粘贴 3 次点击（New chat → Paste → Send request）+ 输入；手动输入 2 次点击（New chat → Send request）+ 输入。
-- New chat 页字段：`Keel address`、`First message`，`Paste` / `Scan QR` 次按钮，主按钮 `Send request`；地址或首条消息为空时按钮禁用，地址校验失败在当前页显示错误行。
-- 页面说明必须显性写出请求语义：“Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.”；首条只允许纯文字，附件按钮在请求接受前禁用。
-- 首条请求受 4 KiB 密文上限约束（约 3.7 KiB UTF-8 明文），超限就地提示并禁用发送；地址不做猜测或自动更正。
-- Send request 成功后直接打开该会话 CH-02（请求待接受）：显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”；输入区禁用，不额外弹窗；返回 Chats 后该行带 `Pending` 徽标，不提供取消请求（**2026-12-07 已确认**）。
+- 点击预算（从 Chats 起）：扫码 4 次点击（New chat → Scan QR → Continue → Send request；原型用按钮模拟扫码，真实实现为相机手势）+ 输入；粘贴 4 次点击（New chat → Paste → Continue → Send request）+ 输入；手动输入 3 次点击（New chat → Continue → Send request）+ 输入。
+- 两步向导：顶部 2 步进度条（Step 1 `Find address` → Step 2 `Send message`，当前步青绿实心序号 + `aria-current="step"`，已完成步青绿勾 + sr-only `(completed)`），不增加第三页。`Change` 与 Step 2 返回回 Step 1，保留地址与首条消息草稿、清除错误并重新校验；Step 1 返回与系统返回回 Chats 并清空草稿；发送中返回直接离开页面，不自动重发。
+- Step 1：lede “Paste, type or scan a Keel address.”；字段 `Keel address`（可见 label + `Required`），`Paste` / `Scan QR` 为**并排等宽** secondary（flex 1 1 0、gap 8、min-height 44；仅一个可用时占满整行）；地址 helper 与错误同槽替换（`role="alert"`、`aria-invalid`、`aria-describedby`，输入即清除）；`Continue` 空地址禁用，校验中显示 `Checking address…`；CTA 下方固定提示槽：空地址显示 “Enter a Keel address to continue.”，有地址后隐藏但保留 18px 槽位。
+- Step 1 底部 `Share your address` 替代块（并行替代路径，不是第三步）：divider → “Don’t have their address?”（13/600 ice）→ “Share yours so others can send you a request.”（11px muted）→ 居中次级描边胶囊按钮（`--card` 底 / `--line-strong` 边框 / `--ice` 13/500 / 16px `--signal` 分享图标 / min-height 44px / width auto）；只跳转账号页既有 Copy / Show QR；返回 New chat 保留草稿；New chat 页不展示完整地址或二维码。
+- Step 2：收件人摘要卡仅显示 `shortAddress(resolvedAddress)`（`To` + 短地址 13/600 + `Change` 44px 热区；`shortAddress` 对 ≤22 字符地址返回原串是既有实现，不算新展示面）；`First message`（可见 label + `Required`）；说明 “Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.”；`Send request` 在消息为空 / `overLimit` / 发送中禁用（发送中显示 `Sending…`）；发送失败错误在 CTA 上方（`role="alert"`），留在 Step 2 可重试；CTA 下方固定提示槽：空消息显示 “Write a first message to enable Send request.”，有消息后隐藏但保留 18px 槽位；超限由消息组内 `composer-limit` 说明。
+- 首条只允许纯文字，附件按钮在请求接受前禁用；首条请求受 4 KiB 密文上限约束（约 3.7 KiB UTF-8 明文），超限就地提示并禁用发送、不自动截断；地址不做猜测或自动更正。
+- 地址在 `Continue` / 地址框 Enter 时做精确查询（`directoryLookup`）：`!exists` → notFound，`INVALID_INPUT` → invalidAddress，`NETWORK` → networkError，其余 → checkFailed；Scan 回填只填入地址并留在 Step 1，不自动前进；不接受“自动读取剪贴板”。
+- Send request 成功后直接打开该会话 CH-02（请求待接受）：显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”；输入区禁用，不额外弹窗；返回 Chats 后该行带 `Pending` 徽标（Signal 青绿状态色），不提供取消请求（**2026-12-07 已确认**）。
 - 对方接受后不要求发送方再确认；请求消息进入会话，输入区与媒体入口恢复。
-- 地址分享严格口径：全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的 `Share your address` 只跳转到账号页现有 Copy / Show QR 入口，不复制地址到空态/New，不新增完整地址展示面，不在 New 页放新 Show QR 弹层；从空态进入账号页返回 Chats 空态，从 New chat 进入返回 New chat 并保留草稿。
+- 地址分享严格口径：全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的 `Share your address` 只跳转到账号页现有 Copy / Show QR 入口，不复制地址到空态/New，不新增完整地址展示面，不在 New 页放新 Show QR 弹层；从空态进入账号页返回 Chats 空态，从 New chat 进入返回 New chat（Step 1）并保留草稿。
+- 键盘：Step 2 键盘展开时 `Send request` 必须完整可见或可滚动至键盘上方，不被遮挡。
 
 ### 4.3 陌生请求 → 接受 / 拒绝 / 举报
 
@@ -359,10 +365,11 @@ flowchart TD
 - 入口：首启完成后进入；解锁后回到锁定前的页面；底部 Chats tab；再次点击 Chats tab 回到本页。页头右侧为 Lock now 与 New chat 主操作，无返回箭头。
 - 空态：`No conversations yet` + 机制说明 + 主操作 `New chat`（进入 CH-03 子页）+ 次操作 `Share your address`（进入账号页既有 Copy / Show QR 入口，返回 CH-00 空态）；空态不显示完整地址或二维码。
 - 排序：已接受会话与发送方待接受会话按最近活动（最后消息或请求发送时间）倒序；收到或发出新消息后置顶。未接受的陌生请求不进入本列表。
-- 行构成：头像（预置头像或地址派生默认头像）、昵称（无昵称用短地址）、时间、未读数；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”，无未读只显示时间（2026-12-10 确认）。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。
+- 行构成：头像（预置头像或地址派生默认头像，40px）、昵称（13px/600，无昵称用短地址；未读行 700）、时间（11px muted 右对齐）、未读数（18×18 / 10px/700）；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”（预览 12px，未读 `--ice`），无未读只显示时间（2026-12-10 确认）；空态正文 14px muted。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。
+- 视觉与卡片语言（2026-12-17 裁定）：`.chats` 纵向 flex + gap 12，页头/内容统一 16px 同轨，行全宽、内距 16px、分隔线通栏、首行无顶线；请求入口 `.request-banner`、错误卡 `.chats-error`、检查条 `.refresh-strip` 统一 Settings 卡片语言（`border: 1px solid --line`、`--card` 底、radius 14/12；`request-banner` strong 13/650、`Review ›` 为 `--ice`；错误卡 padding 16、strong 16/650、hint 11px、错误引用 10px `--muted`）；骨架高 64px、圆角 12。基础 `.badge` 9px/600 / letter-spacing .06em；`.tab-label` 统一 11px；`.settings-group-head` 保持 11/600 大写 Signal。
 - 未读：只出现在行内数字与 Chats tab 数字；打开会话清零；应用图标不显示数字角标。数字封顶 99+（**2026-12-08 已确认**）。
 - 消息请求入口：固定在列表上方，仅当待处理请求数 > 0 时显示；显示数量并进入 CH-01；过滤折叠的请求仍计入入口数量（**2026-12-08 已确认**）。
-- 待接受请求：发送方行显示 `Pending`，不提供取消；requested 且最后一条消息 expired 时徽标改为 `Request expired`（同级样式、无新图标）；首条只允许文字；附件入口在会话内禁用。
+- 待接受请求：发送方行显示 `Pending`（Signal 青绿状态色：`--signal` 字 + `--signal-dim` 底 + 42% 青绿边；非 Brass），不提供取消；requested 且最后一条消息 expired 时徽标改为 `Request expired`（中性色 `--line-strong` / `--card-2`，同级样式、无新图标）；首条只允许文字；附件入口在会话内禁用。Brass 仅会员相关，常规界面无 Brass。
 - 交互：行只点击进入；不做滑动、长按、行内更多菜单；不做下拉刷新（2026-12-10 Q7 例外：下拉仅重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架；本轮原型未实现该手势）、搜索、悬浮按钮；错误只提供 Retry。
 - 错误：`NETWORK` 可重试；`INTERNAL` 显示错误编号/引用；离线时 Retry 禁用，保留缓存。原型以 `NETWORK` 展示错误卡，`INTERNAL` 共用同一布局并显示编号。
 - 数据来源：`conversations_list` 提供未读数、最后活动时间与 pending 状态（列表不再需要内容摘要）；`requests_list` 提供请求计数（或由 `conversations_list` 一并返回，待契约确认）；`conversation_mark_read` 清零未读；`profile_get` 取昵称与头像。契约待决：`ConversationSummary` 的最后消息摘要字段与 `MessageRequest.preview` 是否保留，只记录、不改冻结契约。
@@ -392,10 +399,10 @@ flowchart TD
 | 打开消息请求 | Chats | 1 点击 | 入口仅在有请求时显示 |
 | 打开 New chat | Chats | 1 点击 | 页头 New chat 主操作或空态 New chat；进入全屏子页 |
 | 从空态分享地址 | Chats 空态 | 1 点击 | Share your address → 账号页既有 Copy / Show QR；返回 Chats 空态 |
-| 从 New chat 分享地址 | Chats → New chat | 2 点击 | New chat 底部 Share your address → 账号页既有 Copy / Show QR；返回 New chat 保留草稿 |
-| 扫码添加并发首条 | Chats | 3 点击 + 1 手势 + 输入 | New chat → Scan QR → 输入首条消息 → Send request；原型用按钮模拟扫码 |
-| 粘贴添加并发首条 | Chats | 3 点击 + 输入 | New chat → Paste → 输入首条消息 → Send request |
-| 手动输入并发首条 | Chats | 2 点击 + 输入 | New chat → 输入地址与首条消息 → Send request |
+| 从 New chat 分享地址 | Chats → New chat | 2 点击 | New chat Step 1 底部 Share your address 替代块 → 账号页既有 Copy / Show QR；返回 Step 1 保留草稿 |
+| 扫码添加并发首条 | Chats | 4 点击 + 1 手势 + 输入 | New chat → Scan QR → Continue → 输入首条消息 → Send request；原型用按钮模拟扫码 |
+| 粘贴添加并发首条 | Chats | 4 点击 + 输入 | New chat → Paste → Continue → 输入首条消息 → Send request |
+| 手动输入并发首条 | Chats | 3 点击 + 输入 | New chat → 输入地址 → Continue → 输入首条消息 → Send request |
 | 接受请求 | Chats | 2–3 点击 | 仅接受 / 接受并回复 |
 | 拒绝请求 | Chats | 3 点击 | 含确认 |
 | 举报请求 | Chats | 3 点击 | 分类即提交 |
@@ -423,7 +430,7 @@ flowchart TD
 8. Chats 的顶部 Message requests 入口只在有待处理请求时出现；行内数字与 Chats tab 数字表示未读/待处理量，打开会话后该行清零；`push-wake` 在已有列表时显示 “Checking for messages…” 一行并保留缓存，不展示推送内容。
 9. 底部 tab 与会话输入区：高保真原型按 2026-12-16 用户确认口径为 **2 个 tab（Chats / Settings）**，24px 图标 + 11–12px 标签、未读徽标 99+；会话页（CH-02）与 New chat 全屏子页隐藏底部 tab，返回恢复 tab；输入区为自动增高 textarea（1–6 行），Enter 发送、Shift+Enter 换行；文字明文上限 **15 KiB（15,360 字节）**，13,824 字节起显示计数，超过则禁用发送（填充后密文 ≤16 KiB）。
 
-10. 2026-12-16 布局改版原型验证点（主 PM / 用户确认用）：Chats 根页页头无返回，含 Lock now + New chat 主操作；New chat 全屏子页有真实返回、隐藏 tab、地址 + First message + Paste/Scan + Send request，成功后进入请求待接受会话并显示等待说明，返回 Chats 见 Pending 行；Chats 空态 New chat + Share your address；空态与 New chat 的 Share your address 均只跳账号页既有 Copy / Show QR，各自返回对应来源页（New chat 返回保留草稿），空态/New 本身不展示完整地址或二维码；Settings 4 组（账号卡顶部；Membership / General / Security / Help & legal；会员行 Free 或 Member until / Ends in N days，无价格；Notifications 只显示系统权限状态、无 Push/Preview/Sound 假开关；About 仅 Version / Licenses / What Keel is；App permissions 行名与页面标题一致）。原型为高保真设计基准，用户已确认、主 PM review 通过并进入 0.3.10 实施；实现完成后按 ui.md §13.1 15 项清单做设计验收，偏差列清单回报。
+10. 2026-12-16 布局改版原型验证点（主 PM / 用户确认用）：Chats 根页页头无返回，含 Lock now + New chat 主操作；New chat 全屏子页有真实返回、隐藏 tab，2026-12-17 起为**两步向导**：Step 1 Find address（地址 + 并排 Paste/Scan QR + Continue + 动态提示槽 + Share your address 替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request + 动态提示槽），成功后进入请求待接受会话并显示等待说明，返回 Chats 见 Pending 行（Signal 青绿状态色）；Chats 行名称 13/600、请求条/错误卡/检查条为 Settings 卡片语言；Chats 空态 New chat + Share your address；空态与 New chat 的 Share your address 均只跳账号页既有 Copy / Show QR，各自返回对应来源页（New chat 返回保留草稿），空态/New 本身不展示完整地址或二维码；Settings 4 组（账号卡顶部；Membership / General / Security / Help & legal；会员行 Free 或 Member until / Ends in N days，无价格；Notifications 只显示系统权限状态、无 Push/Preview/Sound 假开关；About 仅 Version / Licenses / What Keel is；App permissions 行名与页面标题一致）。原型为高保真设计基准，用户已确认、主 PM review 通过并进入 0.3.10 实施；实现完成后按 ui.md §13.1 15 项清单做设计验收，偏差列清单回报。
 
 11. 原型与共享 UI 采用同一套原生触感基线（[交互设计](ui.md) §4.6，清单见 `docs/design/web-interaction-audit-2026-12-16.md`）：viewport 禁缩放；全局禁选中/callout/tap highlight、输入区与地址/导出 key 例外；hover 仅桌面指针生效、`:active` 变暗反馈、`:focus-visible` 焦点环；`overscroll-behavior` 阻止整页回弹；文字输入 16px、textarea 无缩放柄、桌面 hover/focus 不在触屏残留；上下文菜单/拖拽在输入区外阻止。
 
@@ -473,7 +480,7 @@ flowchart TD
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（页面与流程） | 原型进行中 | 仅操作验证，不代表实现 |
-| `prototype/index.html` | 高保真原型已确认（设计验收基准） | 自包含假数据，可点击；CH-00 已按本基线更新；2026-12-16 已更新 2-tab、New chat 全屏子页 + 页头真实返回、New chat / 空态 Share your address 地址跳转入口、请求语义、Settings 4 组（Notifications 无假开关）与 About/App permissions；用户已确认设计、主 PM review 通过，进入 0.3.10 实施；共享 UI 实现稿待设计验收 |
+| `prototype/index.html` | 高保真原型已确认（设计验收基准） | 自包含假数据，可点击；CH-00 已按本基线更新；2026-12-16 已更新 2-tab、New chat 全屏子页 + 页头真实返回、New chat / 空态 Share your address 地址跳转入口、请求语义、Settings 4 组（Notifications 无假开关）与 About/App permissions；2026-12-17 已同步 Chats 行名 13/600、Pending Signal 青绿状态色、Settings 卡片语言（request-banner/error/refresh-strip）与 New chat 两步向导/步骤条/动态提示槽/分享替代块；用户已确认设计、主 PM review 通过，进入 0.3.10 实施；共享 UI 实现稿待设计验收 |
 | 页面清单与状态矩阵 | 原型进行中 | CH-00 已补 3.1 状态矩阵；待产品项见 7.1 |
 | CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready / empty / loading / checking / error 与 session / signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
 | 点击预算 | 原型进行中 | 以交互设计口径计 |
@@ -481,4 +488,5 @@ flowchart TD
 | App permissions（ST-10） | 已实现（当前入口 Settings → Security → 系统权限） | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关；2026-12-16 用户确认更名并移入 General，随 0.3.10 布局批次由 Nova 单写者实现 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵；媒体 v3 已冻结，图案命令删除与昵称/头像 account 接口已定（D11/D12） |
 | 布局改版高保真原型与文档 | 已确认（用户确认 + 主 PM review 通过） | 2-tab、New chat 全屏子页、空态/New 地址跳转入口、请求语义、页头规范、Settings 4 组、Notifications 如实处置、既有非目标不变；见 ui.md §1.1、§6、§13.1、§13.2 |
+| Chats / New chat 改版（2026-12-17） | 设计已同步（用户确认 + Vera PASS）；实现已完成，待设计验收 | Chats：行名 13/600、Pending Signal 青绿状态色、Settings 卡片语言、16px 同轨与 gap 12；New chat：两步向导 + 步骤条 + Required + 动态提示槽 + Step 1 底部 Share your address 替代块，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径）；方案 B（单页）不采纳；见 ui.md §2.1、§2.11、§13.3 |
 | 0.3.10 布局改版实现（共享 UI + 壳侧边界） | 实施中（Nova；待设计验收） | 用户已确认高保真设计并进入 0.3.10 实施（版本 bump 0.3.10）；共享 UI 由 Nova 单写者在语音路由共享 UI 之后串行实现；验收三项 = 语音路由、各类条款、最新布局设计；实现完成后由 iOS/Android PM 发设计验收，按 ui.md §13.1 15 项清单与原型逐条核对；壳侧边界见 ui.md §13.2 |

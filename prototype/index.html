@@ -407,7 +407,7 @@
   .new-chat-actions > .secondary{flex:1 1 0;min-width:0;min-height:44px;padding:12px 12px;white-space:nowrap}
   .new-chat-address-hint,.new-chat-note{margin:0}
   .new-chat-cta-group{display:flex;flex-direction:column;gap:6px}
-  .new-chat-cta-hint{margin:0;min-height:17px;font-size:11px;color:var(--muted);line-height:1.5}
+  .new-chat-cta-hint{margin:0;min-height:18px;font-size:12px;color:var(--muted);line-height:1.5}
   .new-chat-cta-hint[hidden]{display:block;visibility:hidden}
   .new-chat-recipient{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 12px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
   .new-chat-recipient-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
@@ -1648,7 +1648,7 @@
       (step === 1
         ? '<li class="new-chat-step active" aria-current="step"><span class="num" aria-hidden="true">1</span><span>Find address</span></li>'
         : '<li class="new-chat-step done">' + done + '</li>') +
-      '<li class="line" aria-hidden="true"></li>' +
+      '<li role="presentation" class="line" aria-hidden="true"></li>' +
       (step === 2
         ? '<li class="new-chat-step active" aria-current="step">' + upcoming + '</li>'
         : '<li class="new-chat-step">' + upcoming + '</li>') +
@@ -1676,12 +1676,12 @@
             (addressError ? '<p class="hint bad" id="new-address-error" role="alert">' + esc(addressError) + '</p>' : '<p class="hint new-chat-address-hint" id="new-address-hint">The app never guesses or auto-corrects an address.</p>') +
           '</div>' +
           '<div class="new-chat-cta-group">' +
-            '<button class="primary' + (addrReady ? "" : " disabled") + '" data-action="new-continue"' + (addrReady ? "" : " disabled") + '>Continue</button>' +
+            '<button class="primary' + (addrReady ? "" : " disabled") + '" data-action="new-continue" aria-describedby="new-continue-hint"' + (addrReady ? "" : " disabled") + '>Continue</button>' +
             '<p class="new-chat-cta-hint" id="new-continue-hint"' + (addrReady ? " hidden" : "") + '>Enter a Keel address to continue.</p>' +
           '</div>' +
           '<div class="new-chat-share-block">' +
             '<div class="divider" aria-hidden="true"></div>' +
-            '<p class="new-chat-share-prompt">Don\'t have their address?</p>' +
+            '<p class="new-chat-share-prompt">Don’t have their address?</p>' +
             '<p class="hint new-chat-share-hint">Share yours so others can send you a request.</p>' +
             '<button class="ghost new-chat-share" data-action="new-share-address"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg><span>Share your address</span></button>' +
           '</div>' +
@@ -1698,10 +1698,10 @@
         '<div class="new-chat-group">' +
           '<div class="field"><div class="new-chat-label"><label for="new-message">First message</label><span class="new-chat-req">Required</span></div><input id="new-message" data-field="newText" placeholder="Say hello…" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="send" aria-required="true" aria-describedby="new-message-note' + (messageError ? " new-message-error" : "") + '"' + (messageError ? ' aria-invalid="true"' : '') + ' /></div>' +
           '<p class="hint new-chat-note" id="new-message-note">Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.</p>' +
-          (messageError ? '<p class="hint bad" id="new-message-error" role="alert">' + esc(messageError) + '</p>' : "") +
         '</div>' +
         '<div class="new-chat-cta-group">' +
-          '<button class="primary new-chat-send' + (textReady ? "" : " disabled") + '" data-action="start-chat"' + (textReady ? "" : " disabled") + '>Send request</button>' +
+          (messageError ? '<p class="hint bad" id="new-message-error" role="alert">' + esc(messageError) + '</p>' : "") +
+          '<button class="primary new-chat-send' + (textReady ? "" : " disabled") + '" data-action="start-chat" aria-describedby="new-send-hint"' + (textReady ? "" : " disabled") + '>Send request</button>' +
           '<p class="new-chat-cta-hint" id="new-send-hint"' + (textReady ? " hidden" : "") + '>Write a first message to enable Send request.</p>' +
         '</div>' +
       '</div></div>';
@@ -3583,8 +3583,6 @@
       case "new-continue": {
         const addr = (S.newAddress || "").trim();
         if(!addr){
-          S.newError = "Enter a Keel address to continue.";
-          render();
           return;
         }
         if(!/^kl1[a-z0-9]{10,}$/i.test(addr)){

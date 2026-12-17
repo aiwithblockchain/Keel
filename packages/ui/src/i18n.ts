@@ -341,6 +341,19 @@ export interface Strings {
     failed: string;
     hint: string;
     scan: string;
+    stepNavLabel: string;
+    stepFindAddress: string;
+    stepSendMessage: string;
+    stepCompleted: string;
+    required: string;
+    toLabel: string;
+    changeAddress: string;
+    changeAddressAria: string;
+    continueHint: string;
+    sendHint: string;
+    sharePrompt: string;
+    shareHint: string;
+    checkFailed: string;
   };
 
   scan: {
@@ -1041,7 +1054,7 @@ const en: Strings = {
     pasteFailed: "Couldn’t read the clipboard. Type the address instead.",
     sendRequest: "Send request",
     requestNote:
-      "Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.",
+      "Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.",
     shareAddress: "Share your address",
     checking: "Checking address…",
     sending: "Sending…",
@@ -1051,6 +1064,19 @@ const en: Strings = {
     failed: "Couldn’t send. Try again.",
     hint: "The app never guesses or auto-corrects an address.",
     scan: "Scan QR",
+    stepNavLabel: "New chat steps",
+    stepFindAddress: "Find address",
+    stepSendMessage: "Send message",
+    stepCompleted: "completed",
+    required: "Required",
+    toLabel: "To",
+    changeAddress: "Change",
+    changeAddressAria: "Change address",
+    continueHint: "Enter a Keel address to continue.",
+    sendHint: "Write a first message to enable Send request.",
+    sharePrompt: "Don’t have their address?",
+    shareHint: "Share yours so others can send you a request.",
+    checkFailed: "Couldn’t check this address. Try again.",
   },
   scan: {
     title: "Scan QR code",
@@ -1792,6 +1818,19 @@ const zhHans: Strings = {
     failed: "发送失败，请重试。",
     hint: "应用不会猜测或自动更正地址。",
     scan: "扫描二维码",
+    stepNavLabel: "新建聊天步骤",
+    stepFindAddress: "找到地址",
+    stepSendMessage: "发送消息",
+    stepCompleted: "已完成",
+    required: "必填",
+    toLabel: "发送给",
+    changeAddress: "修改",
+    changeAddressAria: "修改地址",
+    continueHint: "填写 Keel 地址后继续。",
+    sendHint: "请先填写第一条消息，才能发送请求。",
+    sharePrompt: "没有对方的地址？",
+    shareHint: "分享你的地址，让别人可以向你发送请求。",
+    checkFailed: "无法校验此地址，请重试。",
   },
   scan: {
     title: "扫描二维码",

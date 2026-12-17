@@ -323,9 +323,9 @@ final class KeelAcceptanceTests: XCTestCase {
     }
 
     /// Opens the first conversation row, or starts one with the fixed test
-    /// address when the list is empty. A network failure or an address the
-    /// relay doesn't know skips instead of failing: only the bubble assertion
-    /// is meaningful offline.
+    /// address when the list is empty (two-step New chat: Continue, then Send
+    /// request). A network failure or an address the relay doesn't know skips
+    /// instead of failing: only the bubble assertion is meaningful offline.
     private func openAnyConversation() throws {
         if let row = firstConversationRow() {
             row.tap()
@@ -369,14 +369,55 @@ final class KeelAcceptanceTests: XCTestCase {
             "new chat address did not reach the field"
         )
 
-        let messageField = app.textFields.element(boundBy: 1)
-        XCTAssertTrue(messageField.waitForExistence(timeout: 5), "first-message field missing")
+        let continueButton = app.buttons["Continue"]
+        XCTAssertTrue(
+            continueButton.waitForExistence(timeout: 10),
+            "Continue button missing after typing the address\n\(app.debugDescription)"
+        )
+        let continueEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: continueButton
+        )
+        XCTAssertTrue(
+            XCTWaiter.wait(for: [continueEnabled], timeout: 10) == .completed,
+            "Continue stayed disabled after typing the address\n\(app.debugDescription)"
+        )
+        continueButton.tap()
+        if !app.buttons["Send request"].waitForExistence(timeout: 20) {
+            let lookupReasons = [
+                "Network error. Try again.",
+                "No Keel account at this address.",
+                "That doesn’t look like a Keel address.",
+                "Couldn’t check this address. Try again.",
+            ]
+            let hit = lookupReasons.first {
+                app.staticTexts.matching(
+                    NSPredicate(format: "label CONTAINS %@", $0)
+                ).firstMatch.exists
+            }
+            guard let reason = hit else {
+                XCTFail(
+                    "new chat did not reach Step 2 and no lookup error was shown\n\(app.debugDescription)"
+                )
+                return
+            }
+            throw XCTSkip(
+                "new chat address lookup did not reach Step 2 (\(reason))"
+            )
+        }
+
+        // Step 2 has only the first-message field; the address field is gone.
+        let messageField = app.textFields.firstMatch
+        XCTAssertTrue(
+            messageField.waitForExistence(timeout: 5),
+            "first-message field missing\n\(app.debugDescription)"
+        )
         XCTAssertTrue(
             TypedInput.typeVerified(messageField, "acceptance ping", label: "first message", secret: false),
             "first message did not reach the field"
         )
         dismissKeyboard()
-        tap("Start chat")
+        tap("Send request")
 
         if app.textViews.firstMatch.waitForExistence(timeout: 20) {
             return
@@ -384,8 +425,6 @@ final class KeelAcceptanceTests: XCTestCase {
         let reasons = [
             "Network error. Try again.",
             "Couldn’t send. Try again.",
-            "No Keel account at this address.",
-            "That doesn’t look like a Keel address.",
         ]
         let hit = reasons.first {
             app.staticTexts.matching(

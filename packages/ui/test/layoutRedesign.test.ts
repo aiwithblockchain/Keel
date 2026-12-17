@@ -38,7 +38,7 @@ test("mobile keeps exactly two equal destinations and hides the bar on subpages"
   assert.match(styles, /\.tablist \{[^}]*flex: 1;[^}]*flex-direction: row/);
   assert.match(styles, /\.tab \{[^}]*flex: 1;/);
   assert.match(styles, /\.tab-icon svg \{[^}]*width: 24px;[^}]*height: 24px/);
-  assert.match(styles, /\.tab-label \{[^}]*font-size: 11\.5px/);
+  assert.match(styles, /\.tab-label \{[^}]*font-size: 11px/);
   const selected = styles.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
   assert.ok(selected);
   assert.match(selected![0], /color: var\(--signal\)/);
@@ -170,19 +170,106 @@ test("Chats empty state offers New chat and Share your address, never address/QR
   assert.ok(!newChat.includes("t.account.addressGroup"));
   assert.ok(!newChat.includes("copyAddressText("));
   assert.match(newChat, /className="ghost new-chat-share"/);
-  assert.match(newChat, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
+  assert.match(newChat, /onClick=\{shareAddress\}/);
 });
 
-test("New chat is a full-screen subpage with request note and Send request CTA", () => {
+test("New chat is a two-step wizard with stepper, hint slots and Send request", () => {
   assert.match(newChat, /id="keel-new-address"/);
   assert.match(newChat, /id="keel-first-message"/);
   assert.match(newChat, /t\.newChat\.paste/);
   assert.match(newChat, /t\.newChat\.scan/);
-  assert.match(newChat, /className="hint new-chat-note">\{t\.newChat\.requestNote\}/);
-  assert.match(newChat, /const ready =[\s\S]*?address\.trim\(\)\.length > 0[\s\S]*?text\.trim\(\)\.length > 0/);
+  assert.match(newChat, /t\.newChat\.sharePrompt/);
+  assert.match(newChat, /t\.newChat\.shareHint/);
+  assert.match(
+    newChat,
+    /className="hint new-chat-note" id="keel-first-message-note">\s*\{t\.newChat\.requestNote\}/,
+  );
+  // Step 1 is address-only; Step 2 is message-only.
+  assert.match(newChat, /const ready = text\.trim\(\)\.length > 0 && !overLimit;/);
+  assert.match(newChat, /const addressReady = address\.trim\(\)\.length > 0;/);
+  assert.match(newChat, /const \[step, setStep\] = useState<1 \| 2>\(1\)/);
+  assert.match(newChat, /const \[resolvedAddress, setResolvedAddress\] = useState\(""\)/);
+  assert.match(newChat, /aria-label=\{t\.newChat\.stepNavLabel\}/);
+  assert.match(newChat, /aria-current="step"/);
+  assert.match(newChat, /className="new-chat-step done"/);
+  assert.match(newChat, /t\.newChat\.stepCompleted/);
+  assert.match(newChat, /className="line" role="presentation" aria-hidden="true"/);
+  assert.match(newChat, /t\.newChat\.stepFindAddress/);
+  assert.match(newChat, /t\.newChat\.stepSendMessage/);
+  assert.match(newChat, /className="new-chat-req">\{t\.newChat\.required\}/);
+  // Step 1 Continue: empty address disabled; dynamic hint slot with reserved height.
+  assert.match(newChat, /disabled=\{busy !== null \|\| !addressReady\}/);
+  assert.match(newChat, /onClick=\{\(\) => void goNext\(\)\}/);
+  assert.match(newChat, /aria-describedby="keel-new-continue-hint"/);
+  assert.match(
+    newChat,
+    /\{busy === "checking" \? t\.newChat\.checking : t\.continue\}/,
+  );
+  assert.match(
+    newChat,
+    /className="new-chat-cta-hint"\s*id="keel-new-continue-hint"\s*hidden=\{addressReady\}/,
+  );
+  assert.match(newChat, /t\.newChat\.continueHint/);
+  // Step 1 controls lock while the lookup is in flight.
+  assert.match(
+    newChat,
+    /id="keel-new-address"[\s\S]{0,500}?disabled=\{busy !== null\}/,
+  );
+  const pasteAt = newChat.indexOf("t.newChat.paste}");
+  const scanAt = newChat.indexOf("t.newChat.scan}");
+  assert.match(
+    newChat.slice(newChat.lastIndexOf("<button", pasteAt), pasteAt),
+    /disabled=\{busy !== null\}/,
+  );
+  assert.match(
+    newChat.slice(newChat.lastIndexOf("<button", scanAt), scanAt),
+    /disabled=\{busy !== null\}/,
+  );
+  // Step 2 Send request: empty message / overLimit disabled; hint slot.
   assert.match(newChat, /disabled=\{busy !== null \|\| !ready\}/);
+  assert.match(newChat, /className=\{`primary new-chat-send/);
+  assert.match(newChat, /aria-describedby="keel-new-send-hint"/);
+  assert.match(
+    newChat,
+    /className="new-chat-cta-hint"\s*id="keel-new-send-hint"\s*hidden=\{text\.trim\(\)\.length > 0 \|\| overLimit\}/,
+  );
+  assert.match(newChat, /t\.newChat\.sendHint/);
   assert.match(newChat, /: t\.newChat\.sendRequest\}/);
   assert.match(newChat, /onOpenConversation\(to, "requested"\)/);
+  // The recipient summary shows only the short canonical address + Change.
+  assert.match(newChat, /className="new-chat-recipient"/);
+  assert.match(newChat, /className="new-chat-recipient-text"/);
+  assert.match(newChat, /\{t\.newChat\.toLabel\}/);
+  assert.match(newChat, /\{shortAddress\(resolvedAddress\)\}/);
+  assert.match(newChat, /className="new-chat-edit"/);
+  assert.match(newChat, /aria-label=\{t\.newChat\.changeAddressAria\}/);
+  assert.match(newChat, /\{t\.newChat\.changeAddress\}/);
+  // Step 1 substitution path: divider + prompt + hint + capsule share button.
+  assert.match(newChat, /className="new-chat-share-block"/);
+  assert.match(newChat, /className="ghost new-chat-share"/);
+  assert.match(newChat, /<svg viewBox="0 0 24 24" aria-hidden="true"/);
+  // Share stays reachable only when no lookup is in flight.
+  assert.match(
+    newChat,
+    /function shareAddress\(\) \{\s*if \(busy\) \{\s*return;\s*\}\s*onShareAddress\?\.\(\);\s*\}/,
+  );
+  assert.match(
+    newChat,
+    /className="ghost new-chat-share"[\s\S]{0,160}disabled=\{busy !== null\}[\s\S]{0,80}onClick=\{shareAddress\}/,
+  );
+  // Errors replace helper in place / sit above CTA with alert semantics.
+  assert.match(newChat, /role="alert"/);
+  assert.match(newChat, /id="keel-new-address-error"/);
+  assert.match(newChat, /id="keel-first-message-error"/);
+  const sendErrorAt = newChat.indexOf('id="keel-first-message-error"');
+  const sendButtonAt = newChat.indexOf("className={`primary new-chat-send");
+  assert.ok(
+    sendErrorAt > 0 && sendButtonAt > sendErrorAt,
+    "send failure alert sits directly above the Send request CTA",
+  );
+  assert.match(newChat, /aria-invalid=\{error \? true : undefined\}/);
+  assert.match(newChat, /aria-invalid=\{error \|\| overLimit \? true : undefined\}/);
+  assert.match(newChat, /aria-required="true"/);
   // The pending chat explains the waiting state and locks the composer.
   assert.match(chatScreen, /t\.chat\.pendingNotice/);
   assert.match(chatScreen, /const locked = composerLocked\(relation, requestExpired\)/);
@@ -191,6 +278,133 @@ test("New chat is a full-screen subpage with request note and Send request CTA",
   // No attachments entry on the New page.
   assert.ok(!newChat.includes("Attach"));
   assert.ok(!newChat.includes("<input type=\"file\""));
+});
+
+test("Chats and New chat styles follow the Vera review decisions", () => {
+  assert.match(styles, /\.chats \{\s*display: flex;\s*flex-direction: column;\s*gap: 12px;/);
+  assert.equal((styles.match(/^\.chats \{/gm) ?? []).length, 1);
+  assert.doesNotMatch(styles, /\.settings \{/);
+  assert.match(styles, /\.chats > \* \{\s*flex: none;/);
+  assert.match(styles, /\.chats-head,\s*\.settings-head \{[^}]*padding: 12px 16px;/);
+  assert.match(styles, /\.chats-list \{[^}]*margin-left: -16px;[^}]*margin-right: -16px;/);
+  assert.match(styles, /\.convo \{[^}]*padding: 12px 16px;/);
+  assert.doesNotMatch(styles, /\.convo:first-child/);
+  assert.match(styles, /\.convo-name \{[^}]*font-size: 13px;[^}]*font-weight: 600;/);
+  assert.match(styles, /\.convo-preview \{[^}]*font-size: 12px;/);
+  assert.match(styles, /\.convo\.unread \.convo-preview \{[^}]*color: var\(--ice\);/);
+  assert.match(styles, /\.chats-empty \.hint \{[^}]*font-size: 14px;/);
+  assert.match(styles, /\.badge \{[^}]*padding: 2px 6px;[^}]*font-size: 9px;[^}]*font-weight: 600;[^}]*letter-spacing: 0\.06em;/);
+  const pending = styles.match(/\.badge\.pending \{[^}]*\}/);
+  assert.ok(pending);
+  assert.match(pending![0], /color: var\(--signal\);/);
+  assert.match(pending![0], /border-color: rgba\(94, 234, 212, 0\.42\);/);
+  assert.match(pending![0], /background: var\(--signal-dim\);/);
+  assert.doesNotMatch(pending![0], /--brass/);
+  const signalBadge = styles.match(/\.badge\.signal \{[^}]*\}/);
+  assert.ok(signalBadge);
+  assert.match(signalBadge![0], /border-color: var\(--signal\);/);
+  assert.match(signalBadge![0], /background: transparent;/);
+  assert.match(signalBadge![0], /color: var\(--signal\);/);
+  assert.doesNotMatch(signalBadge![0], /--signal-dim/);
+  assert.match(styles, /\.unread-badge \{[^}]*min-width: 18px;[^}]*height: 18px;[^}]*padding: 0 5px;[^}]*font-size: 10px;[^}]*font-weight: 700;/);
+  const tabBadge = styles.match(/\.badge\.tab-badge \{[^}]*\}/);
+  assert.ok(tabBadge);
+  assert.match(tabBadge![0], /background: var\(--signal\);/);
+  assert.match(tabBadge![0], /color: var\(--navy\);/);
+  assert.match(tabBadge![0], /border-color: transparent;/);
+  assert.match(tabBadge![0], /font-weight: 700;/);
+  assert.match(styles, /\.field label \{[^}]*font-size: 12px;/);
+  assert.match(styles, /\.chats-loading \{[^}]*gap: 12px;/);
+  assert.match(styles, /\.skeleton \{[^}]*height: 64px;[^}]*border-radius: 12px;/);
+  assert.match(styles, /\.chats-error \{[^}]*padding: 16px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--card\);/);
+  assert.match(styles, /\.chats-error-ref \{[^}]*font-size: 10px;/);
+  assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--card\);[^}]*font-size: 11px;/);
+  assert.match(styles, /\.request-banner \{[^}]*padding: 12px 14px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--card\);/);
+  assert.match(styles, /\.request-banner \.tiny \{[^}]*color: var\(--ice\);/);
+  const avatar = styles.match(/^\.avatar \{[^}]*\}/m);
+  assert.ok(avatar);
+  assert.match(avatar![0], /width: 40px;/);
+  assert.match(avatar![0], /height: 40px;/);
+  assert.match(
+    chats,
+    /<AvatarImage\s+id=\{conversation\.peerAvatarId\}\s+width=\{40\}\s+height=\{40\}/,
+  );
+  assert.match(styles, /\.new-chat \{[^}]*gap: 16px;/);
+  assert.match(styles, /\.new-chat-steps \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 8px;/);
+  assert.match(styles, /\.new-chat-step\.active \.num \{[^}]*background: var\(--signal\);/);
+  assert.match(styles, /\.new-chat-step\.done \.num \{[^}]*color: var\(--signal\);/);
+  assert.match(styles, /\.new-chat-cta-hint \{[^}]*min-height: 18px;/);
+  assert.match(styles, /\.new-chat-cta-hint\[hidden\] \{[^}]*display: block;\s*visibility: hidden;/);
+  assert.match(styles, /\.new-chat-recipient \{[^}]*display: flex;[^}]*gap: 12px;[^}]*min-height: 56px;/);
+  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--card\);[^}]*font-size: 13px;/);
+  assert.match(styles, /\.new-chat-share svg \{[^}]*width: 16px;[^}]*height: 16px;[^}]*stroke: var\(--signal\);/);
+  assert.match(styles, /\.new-chat-send \{\s*scroll-margin-bottom: 16px;/);
+});
+
+test("New chat Step 1 lookup and Step 2 send keep their canonical and error semantics", () => {
+  const goNextAt = newChat.indexOf("async function goNext()");
+  const describeAt = newChat.indexOf("function describeLookup(");
+  const goNextEnd = newChat.indexOf("async function start()", goNextAt);
+  assert.ok(goNextAt > 0 && goNextEnd > goNextAt);
+  const goNext = newChat.slice(goNextAt, goNextEnd);
+  assert.match(goNext, /core\.directoryLookup\(\{ address: addr \}\)/);
+  assert.match(goNext, /if \(!addr \|\| busy\)/);
+  assert.match(goNext, /if \(!mounted\.current\) \{\s*return;/);
+  assert.match(goNext, /if \(!lookup\.exists\) \{\s*setError\(t\.newChat\.notFound\);\s*setBusy\(null\);/);
+  assert.match(goNext, /setResolvedAddress\(lookup\.address\);/);
+  assert.match(goNext, /setStep\(2\);/);
+  assert.match(goNext, /setBusy\("checking"\);/);
+  const describe = newChat.slice(describeAt, goNextAt);
+  assert.match(describe, /case "INVALID_INPUT":\s*return t\.newChat\.invalidAddress;/);
+  assert.match(describe, /case "NETWORK":\s*return t\.newChat\.networkError;/);
+  assert.match(describe, /default:\s*return t\.newChat\.checkFailed;/);
+
+  const startAt = newChat.indexOf("async function start()");
+  const stepsAt = newChat.indexOf("const steps = (");
+  assert.ok(startAt > 0 && stepsAt > startAt);
+  const start = newChat.slice(startAt, stepsAt);
+  assert.doesNotMatch(start, /directoryLookup/);
+  assert.match(start, /const to = resolvedAddress;/);
+  assert.match(start, /setBusy\("sending"\);/);
+  assert.match(start, /setError\(t\.newChat\.failed\);/);
+  assert.match(start, /messageList\(\{ address: to, limit: 1 \}\)/);
+  assert.match(start, /onOpenConversation\(to, "requested"\)/);
+
+  const changeAt = newChat.indexOf("function changeAddress()");
+  const changeEnd = newChat.indexOf("async function paste()", changeAt);
+  const change = newChat.slice(changeAt, changeEnd);
+  assert.match(change, /if \(busy\) \{\s*return;/);
+  assert.match(change, /setStep\(1\);/);
+  assert.match(change, /setResolvedAddress\(""\);/);
+  assert.match(change, /setError\(""\);/);
+
+  // Editing the address clears the error without blurring the field; busy
+  // controls lock while the lookup runs; Enter is ignored during IME.
+  assert.match(newChat, /disabled=\{busy !== null\}/);
+  assert.match(
+    newChat,
+    /onChange=\{\(event\) => \{\s*setAddress\(event\.target\.value\);\s*setResolvedAddress\(""\);\s*setError\(""\);/,
+  );
+  assert.match(
+    newChat,
+    /event\.key === "Enter" &&\s*event\.keyCode !== 229 &&\s*!event\.nativeEvent\.isComposing\s*\)\s*\{\s*event\.preventDefault\(\);\s*void goNext\(\);/,
+  );
+  assert.match(
+    newChat,
+    /aria-describedby=\{\s*error\s*\? "keel-new-address-error"\s*: "keel-new-address-hint"\s*\}/,
+  );
+  assert.match(
+    newChat,
+    /aria-describedby=\{`keel-first-message-note\$\{\s*textState !== "normal"\s*\? " keel-first-message-limit"\s*: ""\s*\}\$\{error \? " keel-first-message-error" : ""\}`\}/,
+  );
+  // Back is step-aware: sending leaves the page directly; Step 2 returns to
+  // Step 1 keeping drafts; Step 1 returns to Chats.
+  assert.match(newChat, /if \(busy === "sending"\) \{\s*return onBack\(\);/);
+  assert.match(
+    newChat,
+    /if \(step === 2\) \{\s*setStep\(1\);\s*setResolvedAddress\(""\);\s*setError\(""\);\s*return;/,
+  );
+  assert.match(newChat, /return onBack\(\);/);
 });
 
 test("Share your address reaches the existing account page and back returns to origin", () => {
