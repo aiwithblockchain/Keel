@@ -161,6 +161,13 @@ test("C-4/C-5: report hint spacing and full-width receipt Done styling are suppl
 test("viewer close keeps its own button as the icon hit-area containing block", () => {
   assert.match(cssRule(".viewer-close"), /position: relative/);
   assert.doesNotMatch(cssRule(".viewer-close"), /position: static/);
+  // The close button's expanded hit area must stack above the later sibling
+  // stage, which otherwise covers the lower 2px on Android.
+  assert.match(cssRule(".viewer-close"), /z-index:\s*2;/);
+  assert.match(cssRule(".viewer-stage"), /z-index:\s*0;/);
+  const closeZ = Number(cssRule(".viewer-close").match(/z-index:\s*(\d+)/)?.[1]);
+  const stageZ = Number(cssRule(".viewer-stage").match(/z-index:\s*(\d+)/)?.[1]);
+  assert.ok(closeZ > stageZ, "viewer close stacks above the stage");
   assert.match(cssRule(".icon-btn"), /position: relative/);
   assert.match(cssRule(".icon-btn::after"), /inset: -7px/);
   assert.match(cssRule("html.keel-platform-android .icon-btn::after"), /inset: -9px/);

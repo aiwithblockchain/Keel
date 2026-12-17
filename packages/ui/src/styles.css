@@ -2932,8 +2932,11 @@ button.msg-voice-play:disabled {
   min-height: 44px;
 }
 
+/* The close button keeps its own hit-area containing block; z-index lifts
+   its expanded ::after hit layer above the later-positioned stage sibling. */
 .viewer-close {
   position: relative;
+  z-index: 2;
 }
 
 .viewer-title {
@@ -2976,6 +2979,7 @@ button.msg-voice-play:disabled {
 
 .viewer-stage {
   position: relative;
+  z-index: 0;
   flex: 1;
   min-height: 0;
   width: 100%;
