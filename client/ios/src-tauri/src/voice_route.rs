@@ -21,6 +21,8 @@ use tauri::{AppHandle, Emitter};
 
 pub const VOICE_ROUTE_EVENT: &str = "voice-route-event";
 const SILENT_VOLUME_THRESHOLD: f32 = 0.01;
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+const DISCONNECT_CONFIRM_SAMPLES: u8 = 2;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static STATE: Mutex<RouteState> = Mutex::new(RouteState::new());
@@ -121,6 +123,13 @@ struct RouteState {
     proximity_active: bool,
     last_proximity: Option<bool>,
     session_category: Option<SessionCategory>,
+    pending_route_resample: bool,
+    pending_disconnect_confirm: bool,
+    pending_old_device_unavailable: bool,
+    resample_attempts: u8,
+    disconnect_confirm_attempts: u8,
+    disconnect_builtin_confirmations: u8,
+    resample_scheduled: bool,
 }
 
 impl RouteState {
@@ -134,6 +143,13 @@ impl RouteState {
             proximity_active: false,
             last_proximity: None,
             session_category: None,
+            pending_route_resample: false,
+            pending_disconnect_confirm: false,
+            pending_old_device_unavailable: false,
+            resample_attempts: 0,
+            disconnect_confirm_attempts: 0,
+            disconnect_builtin_confirmations: 0,
+            resample_scheduled: false,
         }
     }
 }
@@ -219,6 +235,13 @@ fn rollback_route_state(state: &mut RouteState) {
     state.manual_route = None;
     state.last_audible = None;
     state.session_category = None;
+    state.pending_route_resample = false;
+    state.pending_disconnect_confirm = false;
+    state.pending_old_device_unavailable = false;
+    state.resample_attempts = 0;
+    state.disconnect_confirm_attempts = 0;
+    state.disconnect_builtin_confirmations = 0;
+    state.resample_scheduled = false;
 }
 
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
@@ -280,6 +303,364 @@ pub(crate) fn form_factor_from_idiom(idiom: isize) -> FormFactor {
 /// map to `none`. iOS can report Bluetooth A2DP outputs as `HeadphonesBT`
 /// (and HFP routes as `HeadsetBT`) on newer OS versions in addition to the
 /// public `BluetoothA2DP`/`BluetoothHFP`/`BluetoothLE` port type names.
+/// Tri-state route sample. Empty `outputs`, a nil route, unrecognized ports or
+/// a built-in/unknown mix must never be treated as a confirmed built-in
+/// disconnect; only an explicit all-built-in output list reports `Known(None)`.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteSample {
+    Known(ExternalAudioRoute),
+    Unknown,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn classify_route_sample(ports: &[&str]) -> RouteSample {
+    let external = classify_external_port_types(ports);
+    if external != ExternalAudioRoute::None {
+        return RouteSample::Known(external);
+    }
+    if ports.is_empty() {
+        return RouteSample::Unknown;
+    }
+    let all_builtin = ports.iter().all(|port| {
+        matches!(
+            *port,
+            "BuiltInReceiver" | "BuiltInSpeaker" | "Speaker" | "Receiver"
+        )
+    });
+    if all_builtin {
+        RouteSample::Known(ExternalAudioRoute::None)
+    } else {
+        RouteSample::Unknown
+    }
+}
+
+/// Merge a fresh sample with prior knowledge. A confirmed external `Known`
+/// route updates immediately; `Unknown` and a single built-in sample keep a
+/// previously known external route until the transition confirmation window
+/// confirms a real disconnect. A built-in sample is only reported as
+/// `Known(None)` immediately when no external route was known.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn merge_route_sample(
+    sampled: RouteSample,
+    known_external: ExternalAudioRoute,
+    probed_external: Option<ExternalAudioRoute>,
+) -> ExternalAudioRoute {
+    match sampled {
+        RouteSample::Known(external) if external != ExternalAudioRoute::None => external,
+        RouteSample::Known(_) => {
+            if known_external != ExternalAudioRoute::None {
+                known_external
+            } else {
+                probed_external.unwrap_or(ExternalAudioRoute::None)
+            }
+        }
+        RouteSample::Unknown => {
+            if known_external != ExternalAudioRoute::None {
+                known_external
+            } else {
+                probed_external.unwrap_or(ExternalAudioRoute::None)
+            }
+        }
+    }
+}
+
+/// Returns the new external route only for a confirmed immediate change.
+/// Unknown never transitions; a built-in sample against a known external is
+/// reported as `Known(None)` but must go through disconnect confirmation
+/// instead of being emitted as an immediate disconnect.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn route_sample_change(
+    previous: ExternalAudioRoute,
+    sampled: RouteSample,
+) -> Option<ExternalAudioRoute> {
+    match sampled {
+        RouteSample::Known(external) if external != previous => Some(external),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn should_start_disconnect_confirmation(
+    known_external: ExternalAudioRoute,
+    sampled: RouteSample,
+) -> bool {
+    known_external != ExternalAudioRoute::None
+        && sampled == RouteSample::Known(ExternalAudioRoute::None)
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisconnectConfirmationDecision {
+    ConfirmDisconnect,
+    ApplyExternal(ExternalAudioRoute),
+    Retry,
+    KeepKnown,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn disconnect_transition(
+    known_external: ExternalAudioRoute,
+    sampled: RouteSample,
+    consecutive_builtin: u8,
+    unknown_attempts: u8,
+    max_attempts: u8,
+) -> (DisconnectConfirmationDecision, u8, u8) {
+    match sampled {
+        RouteSample::Known(external) if external != ExternalAudioRoute::None => (
+            DisconnectConfirmationDecision::ApplyExternal(external),
+            0,
+            0,
+        ),
+        RouteSample::Known(_) => {
+            if known_external != ExternalAudioRoute::None {
+                let next_builtin = consecutive_builtin.saturating_add(1);
+                if next_builtin >= DISCONNECT_CONFIRM_SAMPLES {
+                    (DisconnectConfirmationDecision::ConfirmDisconnect, 0, 0)
+                } else {
+                    (DisconnectConfirmationDecision::Retry, next_builtin, 0)
+                }
+            } else {
+                (
+                    DisconnectConfirmationDecision::ApplyExternal(ExternalAudioRoute::None),
+                    0,
+                    0,
+                )
+            }
+        }
+        RouteSample::Unknown => {
+            let next_unknown = unknown_attempts.saturating_add(1);
+            if next_unknown >= max_attempts {
+                (DisconnectConfirmationDecision::KeepKnown, 0, 0)
+            } else {
+                (DisconnectConfirmationDecision::Retry, 0, next_unknown)
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[allow(dead_code)]
+pub(crate) fn disconnect_confirmation_decision(
+    known_external: ExternalAudioRoute,
+    sampled: RouteSample,
+    consecutive_builtin: u8,
+    unknown_attempts: u8,
+    max_attempts: u8,
+) -> DisconnectConfirmationDecision {
+    disconnect_transition(
+        known_external,
+        sampled,
+        consecutive_builtin,
+        unknown_attempts,
+        max_attempts,
+    )
+    .0
+}
+
+/// Pure transition state machine shared by post-apply sampling, delayed
+/// resampling and route-change handling. It never treats `Unknown` as a
+/// disconnect and never lets a single built-in sample clear a known/probed
+/// external; those only clear after the delayed confirmation window emits
+/// `ConfirmDisconnect` (or an explicit `OldDeviceUnavailable` reason).
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteTransitionDecision {
+    ApplyExternal(ExternalAudioRoute),
+    StartDisconnectConfirmation,
+    ConfirmDisconnect,
+    RetryUnknown,
+    KeepKnown,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn route_transition_decision(
+    known_external: ExternalAudioRoute,
+    sampled: RouteSample,
+    pending_disconnect: bool,
+    consecutive_builtin: u8,
+    unknown_attempts: u8,
+    max_attempts: u8,
+) -> RouteTransitionDecision {
+    if pending_disconnect {
+        return match disconnect_transition(
+            known_external,
+            sampled,
+            consecutive_builtin,
+            unknown_attempts,
+            max_attempts,
+        )
+        .0
+        {
+            DisconnectConfirmationDecision::ConfirmDisconnect => {
+                RouteTransitionDecision::ConfirmDisconnect
+            }
+            DisconnectConfirmationDecision::ApplyExternal(external) => {
+                RouteTransitionDecision::ApplyExternal(external)
+            }
+            DisconnectConfirmationDecision::Retry => RouteTransitionDecision::RetryUnknown,
+            DisconnectConfirmationDecision::KeepKnown => RouteTransitionDecision::KeepKnown,
+        };
+    }
+    if should_start_disconnect_confirmation(known_external, sampled) {
+        RouteTransitionDecision::StartDisconnectConfirmation
+    } else {
+        match sampled {
+            RouteSample::Known(external) => RouteTransitionDecision::ApplyExternal(external),
+            RouteSample::Unknown => RouteTransitionDecision::RetryUnknown,
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RouteSampleOutcome {
+    pub(crate) external: ExternalAudioRoute,
+    pub(crate) pending_disconnect: bool,
+    pub(crate) decision: RouteTransitionDecision,
+    pub(crate) consecutive_builtin: u8,
+    pub(crate) unknown_attempts: u8,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn apply_route_transition(
+    known_external: ExternalAudioRoute,
+    probed_external: Option<ExternalAudioRoute>,
+    sampled: RouteSample,
+    pending_disconnect: bool,
+    consecutive_builtin: u8,
+    unknown_attempts: u8,
+    max_attempts: u8,
+) -> RouteSampleOutcome {
+    let known_for_transition = if known_external != ExternalAudioRoute::None {
+        known_external
+    } else {
+        probed_external.unwrap_or(ExternalAudioRoute::None)
+    };
+    let (decision, next_builtin, next_unknown) = if pending_disconnect {
+        let (disconnect, builtin, unknown) = disconnect_transition(
+            known_for_transition,
+            sampled,
+            consecutive_builtin,
+            unknown_attempts,
+            max_attempts,
+        );
+        let decision = match disconnect {
+            DisconnectConfirmationDecision::ConfirmDisconnect => {
+                RouteTransitionDecision::ConfirmDisconnect
+            }
+            DisconnectConfirmationDecision::ApplyExternal(external) => {
+                RouteTransitionDecision::ApplyExternal(external)
+            }
+            DisconnectConfirmationDecision::Retry => RouteTransitionDecision::RetryUnknown,
+            DisconnectConfirmationDecision::KeepKnown => RouteTransitionDecision::KeepKnown,
+        };
+        (decision, builtin, unknown)
+    } else {
+        let decision = route_transition_decision(
+            known_for_transition,
+            sampled,
+            false,
+            0,
+            0,
+            max_attempts,
+        );
+        (decision, 0, 0)
+    };
+    let external = match decision {
+        RouteTransitionDecision::ConfirmDisconnect => ExternalAudioRoute::None,
+        RouteTransitionDecision::ApplyExternal(external) => external,
+        RouteTransitionDecision::StartDisconnectConfirmation
+        | RouteTransitionDecision::RetryUnknown
+        | RouteTransitionDecision::KeepKnown => {
+            merge_route_sample(sampled, known_external, probed_external)
+        }
+    };
+    let pending = matches!(
+        decision,
+        RouteTransitionDecision::StartDisconnectConfirmation
+    ) || (pending_disconnect
+        && matches!(decision, RouteTransitionDecision::RetryUnknown));
+    RouteSampleOutcome {
+        external,
+        pending_disconnect: pending,
+        decision,
+        consecutive_builtin: next_builtin,
+        unknown_attempts: next_unknown,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EarpieceConfirmDecision {
+    Retry,
+    UseBuiltIn,
+    UseExternal(ExternalAudioRoute),
+    FailClosed,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn initial_earpiece_confirmation_decision(
+    sampled: RouteSample,
+    probe_confirmed_builtin: bool,
+    attempts: u8,
+    max_attempts: u8,
+) -> EarpieceConfirmDecision {
+    match sampled {
+        RouteSample::Known(external) if external != ExternalAudioRoute::None => {
+            EarpieceConfirmDecision::UseExternal(external)
+        }
+        RouteSample::Known(_) => EarpieceConfirmDecision::UseBuiltIn,
+        RouteSample::Unknown if attempts >= max_attempts => {
+            if probe_confirmed_builtin {
+                EarpieceConfirmDecision::UseBuiltIn
+            } else {
+                EarpieceConfirmDecision::FailClosed
+            }
+        }
+        RouteSample::Unknown => EarpieceConfirmDecision::Retry,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn is_old_device_unavailable_route_reason(reason: isize) -> bool {
+    // AVAudioSessionRouteChangeReasonOldDeviceUnavailable == 2
+    reason == 2
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeakerConfirmDecision {
+    Retry,
+    UseSpeaker,
+    UseExternal(ExternalAudioRoute),
+    FailClosed,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn initial_speaker_confirmation_decision(
+    sampled: RouteSample,
+    probe_confirmed_builtin: bool,
+    attempts: u8,
+    max_attempts: u8,
+) -> SpeakerConfirmDecision {
+    match sampled {
+        RouteSample::Known(external) if external != ExternalAudioRoute::None => {
+            SpeakerConfirmDecision::UseExternal(external)
+        }
+        RouteSample::Known(_) if attempts >= max_attempts => SpeakerConfirmDecision::UseSpeaker,
+        RouteSample::Known(_) => SpeakerConfirmDecision::Retry,
+        RouteSample::Unknown if attempts >= max_attempts => {
+            if probe_confirmed_builtin {
+                SpeakerConfirmDecision::UseSpeaker
+            } else {
+                SpeakerConfirmDecision::FailClosed
+            }
+        }
+        RouteSample::Unknown => SpeakerConfirmDecision::Retry,
+    }
+}
+
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub(crate) fn classify_external_port_types(ports: &[&str]) -> ExternalAudioRoute {
     let mut wired = false;
@@ -456,11 +837,14 @@ pub(crate) fn category_after_probe(
 
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub(crate) fn output_override_after_probe(
-    requested: VoiceRouteChoice,
-    category: SessionCategory,
-    external: ExternalAudioRoute,
+    _requested: VoiceRouteChoice,
+    _category: SessionCategory,
+    _external: ExternalAudioRoute,
 ) -> SessionOutputOverride {
-    desired_output_override(requested, category, external)
+    // Initial apply always starts with override None; a Speaker override is
+    // only applied after the transition confirmation window confirms there is
+    // no external route.
+    SessionOutputOverride::None
 }
 
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
@@ -629,7 +1013,8 @@ mod imp {
         AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification,
         AVAudioSessionInterruptionReasonKey, AVAudioSessionInterruptionTypeKey,
         AVAudioSessionModeDefault, AVAudioSessionPortOverride,
-        AVAudioSessionRouteChangeNotification, AVAudioSessionSetActiveOptions,
+        AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReasonKey,
+        AVAudioSessionSetActiveOptions,
     };
     use objc2_foundation::{
         NSArray, NSError, NSNotification, NSNotificationCenter, NSNotificationName,
@@ -647,8 +1032,14 @@ mod imp {
 
     const MAIN_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
     const PROXIMITY_DEBOUNCE_MS: u64 = 120;
+    const ROUTE_RESAMPLE_DELAY_MS: u64 = 100;
+    const ROUTE_RESAMPLE_MAX_ATTEMPTS: u8 = 3;
+    const SPEAKER_CONFIRM_STEP_MS: u64 = 50;
+    const SPEAKER_CONFIRM_MAX_ATTEMPTS: u8 = 3;
 
     static PROXIMITY_GEN: AtomicU64 = AtomicU64::new(0);
+    static ROUTE_RESAMPLE_GEN: AtomicU64 = AtomicU64::new(0);
+    static ROUTE_RECHECK_GEN: AtomicU64 = AtomicU64::new(0);
 
     thread_local! {
         /// Observer tokens retained for the process lifetime: `releaseAudio`
@@ -695,11 +1086,14 @@ mod imp {
         let center = NSNotificationCenter::defaultCenter();
         let main_queue = NSOperationQueue::mainQueue();
 
-        let route_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        let route_block = RcBlock::new(move |notification: NonNull<NSNotification>| {
             if MainThreadMarker::new().is_none() {
                 return;
             }
-            handle_route_change_on_main();
+            // SAFETY: the notification is live for the duration of the block.
+            let notification = unsafe { notification.as_ref() };
+            let old_device_unavailable = route_change_old_device_unavailable(notification);
+            handle_route_change_on_main(old_device_unavailable);
         });
         let route_token = unsafe {
             center.addObserverForName_object_queue_usingBlock(
@@ -775,12 +1169,37 @@ mod imp {
             observers.push(proximity_token);
         });
 
-        let external = current_external_route_on_main();
+        let sample = current_route_sample_on_main();
         with_state(|state| {
-            state.external = external;
+            if let RouteSample::Known(external) = sample {
+                state.external = external;
+            }
             state.last_audible = None;
             state.session_category = None;
+            state.pending_route_resample = false;
+            state.pending_disconnect_confirm = false;
+            state.pending_old_device_unavailable = false;
+            state.resample_attempts = 0;
+            state.disconnect_confirm_attempts = 0;
+            state.disconnect_builtin_confirmations = 0;
+            state.resample_scheduled = false;
         });
+    }
+
+    fn route_change_old_device_unavailable(notification: &NSNotification) -> bool {
+        let Some(user_info) = notification.userInfo() else {
+            return false;
+        };
+        let Some(reason_key) = (unsafe { AVAudioSessionRouteChangeReasonKey }) else {
+            return false;
+        };
+        let raw: *mut AnyObject =
+            unsafe { msg_send![&*user_info, objectForKey: reason_key] };
+        if raw.is_null() {
+            return false;
+        }
+        let reason: isize = unsafe { msg_send![raw, integerValue] };
+        is_old_device_unavailable_route_reason(reason)
     }
 
     fn interruption_details(
@@ -843,20 +1262,20 @@ mod imp {
         form_factor_from_idiom(idiom)
     }
 
-    fn current_external_route_on_main() -> ExternalAudioRoute {
+    fn current_route_sample_on_main() -> RouteSample {
         if MainThreadMarker::new().is_none() {
-            return ExternalAudioRoute::None;
+            return RouteSample::Unknown;
         }
         let session = unsafe { AVAudioSession::sharedInstance() };
         // SAFETY: AVAudioSessionRoute is not enabled in the manifest; reading
         // currentRoute/outputs/portType on the main thread is the same data.
         let route: *mut AnyObject = unsafe { msg_send![&*session, currentRoute] };
         if route.is_null() {
-            return ExternalAudioRoute::None;
+            return RouteSample::Unknown;
         }
         let outputs_ptr: *mut AnyObject = unsafe { msg_send![route, outputs] };
         if outputs_ptr.is_null() {
-            return ExternalAudioRoute::None;
+            return RouteSample::Unknown;
         }
         let outputs: &NSArray<AnyObject> =
             unsafe { &*(outputs_ptr as *const NSArray<AnyObject>) };
@@ -866,6 +1285,7 @@ mod imp {
             let port = outputs.objectAtIndex(index);
             let port_type: *mut NSString = unsafe { msg_send![&*port, portType] };
             if port_type.is_null() {
+                names.push(String::new());
                 continue;
             }
             // SAFETY: portType is an immutable NSString for the call.
@@ -873,7 +1293,7 @@ mod imp {
             names.push(name);
         }
         let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
-        classify_external_port_types(&borrowed)
+        classify_route_sample(&borrowed)
     }
 
     fn sample_audibility_on_main() -> bool {
@@ -970,7 +1390,9 @@ mod imp {
     struct AppliedSession {
         category: SessionCategory,
         output: SessionOutputOverride,
+        /// Probe-known external value; other sources are merged with state.
         probed_external: Option<ExternalAudioRoute>,
+        known_external: ExternalAudioRoute,
     }
 
     fn reconcile_output_override_on_main(
@@ -990,7 +1412,17 @@ mod imp {
             }
             override_output_port_on_main(&session, desired)?;
             output = desired;
-            external = current_external_route_on_main();
+            let sampled = current_route_sample_on_main();
+            external = apply_route_transition(
+                external,
+                None,
+                sampled,
+                false,
+                0,
+                0,
+                ROUTE_RESAMPLE_MAX_ATTEMPTS,
+            )
+            .external;
         }
         let desired = desired_output_override(requested, category, external);
         if desired == output {
@@ -1004,6 +1436,7 @@ mod imp {
         requested: VoiceRouteChoice,
         plan: SessionApplyPlan,
         handset: bool,
+        known_external: ExternalAudioRoute,
     ) -> Result<AppliedSession, VoiceRouteFailureReason> {
         let session = unsafe { AVAudioSession::sharedInstance() };
         let mode =
@@ -1014,19 +1447,34 @@ mod imp {
             .ok_or(VoiceRouteFailureReason::Unavailable)?;
         match plan {
             SessionApplyPlan::ProbePlayback => {
-                // Safe only before audio is playing: Playback implicitly allows
-                // Bluetooth A2DP and lets us detect an external output before
-                // committing the handset default.
+                // Playback is activated only before audio is playing; on this
+                // device it is the reliable window to read HeadphonesBT before
+                // the category change.
                 apply_playback_session_on_main(&session, playback, mode)?;
-                let probed_external = current_external_route_on_main();
-                let category = category_after_probe(requested, probed_external, handset);
+                let probe_sample = current_route_sample_on_main();
+                let probed_external = match probe_sample {
+                    RouteSample::Known(external) => Some(external),
+                    RouteSample::Unknown => None,
+                };
+                let probe_external = probed_external.unwrap_or(known_external);
+                let known_after_probe = apply_route_transition(
+                    known_external,
+                    None,
+                    probe_sample,
+                    false,
+                    0,
+                    0,
+                    ROUTE_RESAMPLE_MAX_ATTEMPTS,
+                )
+                .external;
+                let category = category_after_probe(requested, probe_external, handset);
                 let output = match category {
                     SessionCategory::Playback => SessionOutputOverride::None,
                     SessionCategory::PlayAndRecord => {
                         let output = output_override_after_probe(
                             requested,
                             category,
-                            probed_external,
+                            probe_external,
                         );
                         apply_play_and_record_session_on_main(
                             &session,
@@ -1040,7 +1488,8 @@ mod imp {
                 Ok(AppliedSession {
                     category,
                     output,
-                    probed_external: Some(probed_external),
+                    probed_external,
+                    known_external: known_after_probe,
                 })
             }
             SessionApplyPlan::KeepPlayback => {
@@ -1051,6 +1500,7 @@ mod imp {
                     category: SessionCategory::Playback,
                     output: SessionOutputOverride::None,
                     probed_external: None,
+                    known_external,
                 })
             }
             SessionApplyPlan::PlayAndRecordOverride(output) => {
@@ -1062,6 +1512,7 @@ mod imp {
                     category: SessionCategory::PlayAndRecord,
                     output,
                     probed_external: None,
+                    known_external,
                 })
             }
             SessionApplyPlan::FailClosed => Err(VoiceRouteFailureReason::Session),
@@ -1089,7 +1540,100 @@ mod imp {
         ) == RouteCommitGate::Commit
     }
 
+    fn cancel_delayed_route_resample_on_main() {
+        ROUTE_RESAMPLE_GEN.fetch_add(1, Ordering::SeqCst);
+        with_state(|state| state.resample_scheduled = false);
+    }
+
+    fn invalidate_route_rechecks_on_main() {
+        ROUTE_RECHECK_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn ensure_delayed_route_resample_on_main() {
+        let should_schedule = with_state(|state| {
+            if !state.active || state.resample_scheduled {
+                false
+            } else if state.pending_disconnect_confirm
+                || state.resample_attempts < ROUTE_RESAMPLE_MAX_ATTEMPTS
+            {
+                state.resample_scheduled = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !should_schedule {
+            return;
+        }
+        let generation = ROUTE_RESAMPLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let spawned = std::thread::Builder::new()
+            .name("keel-route-resample".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(ROUTE_RESAMPLE_DELAY_MS));
+                if ROUTE_RESAMPLE_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let Some(app) = APP.get().cloned() else {
+                    if ROUTE_RESAMPLE_GEN.load(Ordering::SeqCst) == generation {
+                        with_state(|state| state.resample_scheduled = false);
+                    }
+                    return;
+                };
+                if app
+                    .run_on_main_thread(move || {
+                        if ROUTE_RESAMPLE_GEN.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
+                        delayed_route_resample_on_main(generation);
+                    })
+                    .is_err()
+                    && ROUTE_RESAMPLE_GEN.load(Ordering::SeqCst) == generation
+                {
+                    with_state(|state| state.resample_scheduled = false);
+                }
+            });
+        if spawned.is_err() {
+            with_state(|state| state.resample_scheduled = false);
+        }
+    }
+
+    fn schedule_immediate_route_recheck_on_main() {
+        let token = ROUTE_RECHECK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let block = RcBlock::new(move || {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            if ROUTE_RECHECK_GEN.load(Ordering::SeqCst) != token {
+                return;
+            }
+            handle_route_change_on_main(false);
+        });
+        // SAFETY: mainQueue is process-wide and the block runs on the main
+        // thread, where AVAudioSession reads and route events belong.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    fn clear_route_transition_tracking_on_main() {
+        with_state(|state| {
+            state.pending_disconnect_confirm = false;
+            state.resample_attempts = 0;
+            state.disconnect_confirm_attempts = 0;
+            state.disconnect_builtin_confirmations = 0;
+        });
+    }
+
+    fn fail_closed_after_commit_on_main(
+        requested: VoiceRouteChoice,
+        reason: VoiceRouteFailureReason,
+    ) {
+        emit(VoiceRouteEvent::RouteFailed { requested, reason });
+        bump_route_generation();
+        release_on_main(true);
+    }
+
     fn rollback_route_session_on_main() {
+        cancel_delayed_route_resample_on_main();
+        invalidate_route_rechecks_on_main();
         with_state(rollback_route_state);
         stop_proximity_on_main();
         deactivate_session_on_main();
@@ -1106,7 +1650,18 @@ mod imp {
         if release_session || !live {
             rollback_route_session_on_main();
         } else {
-            with_state(|state| state.applying = false);
+            let pending = with_state(|state| {
+                state.applying = false;
+                let pending = state.pending_route_resample;
+                state.pending_route_resample = false;
+                if !pending {
+                    state.pending_old_device_unavailable = false;
+                }
+                pending
+            });
+            if pending {
+                schedule_immediate_route_recheck_on_main();
+            }
         }
         if live {
             emit(VoiceRouteEvent::RouteFailed { requested, reason });
@@ -1161,32 +1716,138 @@ mod imp {
             (state.active, state.external, state.session_category)
         });
         let plan = session_apply_plan(requested, active, known_external, current_category);
-        with_state(|state| state.applying = true);
-        let (external, audible, session_category) =
-            match apply_session_choice_on_main(requested, plan, handset) {
+        let initial_handset_start = !active && handset;
+        with_state(|state| {
+            state.applying = true;
+            state.pending_old_device_unavailable = false;
+        });
+        let (external, audible, session_category, sampled, pending_disconnect) =
+            match apply_session_choice_on_main(requested, plan, handset, known_external) {
                 Ok(applied) => {
                     if !attempt_still_live(entry_generation, &cancelled) {
                         rollback_route_session_on_main();
                         return false;
                     }
-                    let mut external = current_external_route_on_main();
-                    if let Some(probed) = applied.probed_external {
-                        if probed != ExternalAudioRoute::None
-                            && external == ExternalAudioRoute::None
-                        {
-                            // The post-apply route sample can still show the
-                            // built-in receiver while A2DP settles; keep the
-                            // probed external output and its override policy.
-                            external = probed;
+                    let mut sampled = current_route_sample_on_main();
+                    let external = apply_route_transition(
+                        applied.known_external,
+                        applied.probed_external,
+                        sampled,
+                        false,
+                        0,
+                        0,
+                        ROUTE_RESAMPLE_MAX_ATTEMPTS,
+                    )
+                    .external;
+                    if initial_handset_start
+                        && applied.category == SessionCategory::PlayAndRecord
+                        && external == ExternalAudioRoute::None
+                        && (matches!(requested, VoiceRouteChoice::Speaker)
+                            || matches!(sampled, RouteSample::Unknown))
+                    {
+                        // Speaker waits the full bounded window before applying
+                        // Speaker. Earpiece waits only when the post-apply sample
+                        // is Unknown; if Unknown persists to the end, fail closed
+                        // before returning true instead of silently proceeding as
+                        // external none.
+                        let mut resolved = false;
+                        let probe_confirmed_builtin =
+                            applied.probed_external == Some(ExternalAudioRoute::None);
+                        for attempt in 1..=SPEAKER_CONFIRM_MAX_ATTEMPTS {
+                            std::thread::sleep(Duration::from_millis(
+                                SPEAKER_CONFIRM_STEP_MS,
+                            ));
+                            if !attempt_still_live(entry_generation, &cancelled) {
+                                rollback_route_session_on_main();
+                                return false;
+                            }
+                            let next_sample = current_route_sample_on_main();
+                            sampled = next_sample;
+                            match requested {
+                                VoiceRouteChoice::Speaker => {
+                                    match initial_speaker_confirmation_decision(
+                                        next_sample,
+                                        probe_confirmed_builtin,
+                                        attempt,
+                                        SPEAKER_CONFIRM_MAX_ATTEMPTS,
+                                    ) {
+                                        SpeakerConfirmDecision::Retry => continue,
+                                        SpeakerConfirmDecision::UseSpeaker => {
+                                            resolved = true;
+                                            break;
+                                        }
+                                        SpeakerConfirmDecision::UseExternal(_) => {
+                                            resolved = true;
+                                            break;
+                                        }
+                                        SpeakerConfirmDecision::FailClosed => {
+                                            return fail_set_route_on_main(
+                                                requested,
+                                                VoiceRouteFailureReason::Route,
+                                                true,
+                                                entry_generation,
+                                                &cancelled,
+                                            );
+                                        }
+                                    }
+                                }
+                                VoiceRouteChoice::Earpiece => {
+                                    match initial_earpiece_confirmation_decision(
+                                        next_sample,
+                                        probe_confirmed_builtin,
+                                        attempt,
+                                        SPEAKER_CONFIRM_MAX_ATTEMPTS,
+                                    ) {
+                                        EarpieceConfirmDecision::Retry => continue,
+                                        EarpieceConfirmDecision::UseBuiltIn => {
+                                            resolved = true;
+                                            break;
+                                        }
+                                        EarpieceConfirmDecision::UseExternal(_) => {
+                                            resolved = true;
+                                            break;
+                                        }
+                                        EarpieceConfirmDecision::FailClosed => {
+                                            return fail_set_route_on_main(
+                                                requested,
+                                                VoiceRouteFailureReason::Route,
+                                                true,
+                                                entry_generation,
+                                                &cancelled,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !resolved {
+                            return fail_set_route_on_main(
+                                requested,
+                                VoiceRouteFailureReason::Route,
+                                true,
+                                entry_generation,
+                                &cancelled,
+                            );
                         }
                     }
-                    let (_, external) = match reconcile_output_override_on_main(
+                    let transition = apply_route_transition(
+                        applied.known_external,
+                        applied.probed_external,
+                        sampled,
+                        false,
+                        0,
+                        0,
+                        ROUTE_RESAMPLE_MAX_ATTEMPTS,
+                    );
+                    let mut external = transition.external;
+                    let pending_disconnect = transition.pending_disconnect;
+                    match reconcile_output_override_on_main(
                         requested,
                         applied.category,
                         applied.output,
                         external,
                     ) {
-                        Ok(reconciled) => reconciled,
+                        Ok((_, reconciled_external)) => external = reconciled_external,
                         Err(reason) => {
                             return fail_set_route_on_main(
                                 requested,
@@ -1196,7 +1857,7 @@ mod imp {
                                 &cancelled,
                             );
                         }
-                    };
+                    }
                     let category = applied.category;
                     let audible = sample_audibility_on_main();
                     if external != ExternalAudioRoute::None {
@@ -1205,7 +1866,7 @@ mod imp {
                         // proximity-enable call raced with this route attempt.
                         stop_proximity_on_main();
                     }
-                    (external, audible, category)
+                    (external, audible, category, sampled, pending_disconnect)
                 }
                 Err(reason) => {
                     return fail_set_route_on_main(
@@ -1228,18 +1889,39 @@ mod imp {
         };
         let previous_external = with_state(|state| state.external);
         let events = route_applied_events(previous_external, applied);
-        with_state(|state| {
+        let needs_delayed = initial_handset_start
+            || matches!(sampled, RouteSample::Unknown)
+            || pending_disconnect;
+        cancel_delayed_route_resample_on_main();
+        let pending_recheck = with_state(|state| {
             state.active = true;
             state.applying = false;
             state.manual_route = Some(requested);
             state.external = applied.external;
             state.last_audible = None;
             state.session_category = Some(session_category);
+            state.pending_disconnect_confirm = pending_disconnect;
+            state.resample_attempts = 0;
+            state.disconnect_confirm_attempts = 0;
+            state.disconnect_builtin_confirmations = 0;
+            state.resample_scheduled = false;
+            let pending = state.pending_route_resample;
+            state.pending_route_resample = false;
+            if !pending {
+                state.pending_old_device_unavailable = false;
+            }
+            pending
         });
         for event in events {
             emit(event);
         }
         maybe_emit_audibility(applied.audible);
+        if pending_recheck {
+            schedule_immediate_route_recheck_on_main();
+        }
+        if needs_delayed {
+            ensure_delayed_route_resample_on_main();
+        }
         true
     }
 
@@ -1287,12 +1969,15 @@ mod imp {
             return unsupported_capabilities();
         }
         let form_factor = current_device_form_factor_on_main();
-        let external = current_external_route_on_main();
+        let sample = current_route_sample_on_main();
         let audible = sample_audibility_on_main();
-        with_state(|state| {
+        let external = with_state(|state| {
             if !state.applying {
-                state.external = external;
+                if let RouteSample::Known(external) = sample {
+                    state.external = external;
+                }
             }
+            state.external
         });
         supported_capabilities(form_factor, external, audible)
     }
@@ -1301,20 +1986,233 @@ mod imp {
         on_main_result(app, capabilities_on_main).unwrap_or_else(unsupported_capabilities)
     }
 
-    fn handle_route_change_on_main() {
-        let external = current_external_route_on_main();
-        let applying = with_state(|state| state.applying);
-        if applying {
-            // The in-flight apply compares and emits any externalRoute event
-            // itself; do not change the snapshot silently while applying.
+    fn handle_route_change_on_main(old_device_unavailable: bool) {
+        if MainThreadMarker::new().is_none() {
             return;
         }
+        let pending_old = with_state(|state| {
+            let pending = state.pending_old_device_unavailable;
+            state.pending_old_device_unavailable = false;
+            pending
+        });
+        let old_device_unavailable = old_device_unavailable || pending_old;
+        let applying = with_state(|state| state.applying);
+        if applying {
+            // Remember that the route changed during apply; the commit/failure
+            // path will run a single recheck after applying is cleared.
+            with_state(|state| {
+                state.pending_route_resample = true;
+                if old_device_unavailable && state.external != ExternalAudioRoute::None {
+                    state.pending_old_device_unavailable = true;
+                }
+            });
+            return;
+        }
+        let sampled = current_route_sample_on_main();
+        let (known_external, pending_disconnect) = with_state(|state| {
+            (state.external, state.pending_disconnect_confirm)
+        });
+        if old_device_unavailable
+            && known_external != ExternalAudioRoute::None
+            && !matches!(
+                sampled,
+                RouteSample::Known(external) if external != ExternalAudioRoute::None
+            )
+        {
+            // An explicit OldDeviceUnavailable route change may confirm the
+            // disconnect directly even when the port sample is Unknown.
+            clear_route_transition_tracking_on_main();
+            cancel_delayed_route_resample_on_main();
+            handle_known_external_change_on_main(ExternalAudioRoute::None);
+            return;
+        }
+        if pending_disconnect {
+            match sampled {
+                RouteSample::Known(external) if external != ExternalAudioRoute::None => {
+                    clear_route_transition_tracking_on_main();
+                    cancel_delayed_route_resample_on_main();
+                    handle_known_external_change_on_main(external);
+                }
+                RouteSample::Unknown => {
+                    // A fresh route event gets a fresh bounded retry window
+                    // and interrupts any consecutive built-in confirmation.
+                    with_state(|state| {
+                        state.resample_attempts = 0;
+                        state.disconnect_builtin_confirmations = 0;
+                    });
+                    ensure_delayed_route_resample_on_main();
+                }
+                RouteSample::Known(_) => ensure_delayed_route_resample_on_main(),
+            }
+            return;
+        }
+        let outcome = apply_route_transition(
+            known_external,
+            None,
+            sampled,
+            false,
+            0,
+            0,
+            ROUTE_RESAMPLE_MAX_ATTEMPTS,
+        );
+        match outcome.decision {
+            RouteTransitionDecision::StartDisconnectConfirmation => {
+                // A built-in sample while an external route is known may be
+                // the Playback->PlayAndRecord transient. Keep the known
+                // external and confirm after a bounded delay before emitting
+                // disconnect.
+                with_state(|state| {
+                    state.pending_disconnect_confirm = true;
+                    state.disconnect_confirm_attempts = 0;
+                    state.disconnect_builtin_confirmations = 0;
+                    state.resample_attempts = 0;
+                });
+                ensure_delayed_route_resample_on_main();
+            }
+            RouteTransitionDecision::ApplyExternal(external) => {
+                clear_route_transition_tracking_on_main();
+                cancel_delayed_route_resample_on_main();
+                handle_known_external_change_on_main(external);
+            }
+            RouteTransitionDecision::RetryUnknown => {
+                // Every new route-change event re-arms a full bounded window;
+                // a previous exhausted KeepKnown must not permanently block
+                // future Unknown samples.
+                with_state(|state| {
+                    state.resample_attempts = 0;
+                });
+                ensure_delayed_route_resample_on_main();
+            }
+            RouteTransitionDecision::ConfirmDisconnect => {
+                clear_route_transition_tracking_on_main();
+                cancel_delayed_route_resample_on_main();
+                handle_known_external_change_on_main(ExternalAudioRoute::None);
+            }
+            RouteTransitionDecision::KeepKnown => {
+                clear_route_transition_tracking_on_main();
+                cancel_delayed_route_resample_on_main();
+            }
+        }
+    }
+
+    fn delayed_route_resample_on_main(timer_generation: u64) {
+        if ROUTE_RESAMPLE_GEN.load(Ordering::SeqCst) != timer_generation {
+            return;
+        }
+        with_state(|state| state.resample_scheduled = false);
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let applying = with_state(|state| state.applying);
+        if applying {
+            with_state(|state| state.pending_route_resample = true);
+            return;
+        }
+        let active = with_state(|state| state.active);
+        if !active {
+            return;
+        }
+        let sampled = current_route_sample_on_main();
+        let (
+            pending_disconnect,
+            known_external,
+            consecutive_builtin,
+            unknown_attempts,
+            normal_attempts,
+        ) = with_state(|state| {
+            if state.pending_disconnect_confirm {
+                (
+                    true,
+                    state.external,
+                    state.disconnect_builtin_confirmations,
+                    state.disconnect_confirm_attempts,
+                    0,
+                )
+            } else {
+                state.resample_attempts = state.resample_attempts.saturating_add(1);
+                (false, state.external, 0, 0, state.resample_attempts)
+            }
+        });
+        let outcome = apply_route_transition(
+            known_external,
+            None,
+            sampled,
+            pending_disconnect,
+            consecutive_builtin,
+            unknown_attempts,
+            ROUTE_RESAMPLE_MAX_ATTEMPTS,
+        );
+        match outcome.decision {
+            RouteTransitionDecision::ConfirmDisconnect => {
+                with_state(|state| {
+                    state.pending_disconnect_confirm = false;
+                    state.disconnect_confirm_attempts = 0;
+                    state.disconnect_builtin_confirmations = 0;
+                    state.resample_attempts = 0;
+                });
+                handle_known_external_change_on_main(ExternalAudioRoute::None);
+            }
+            RouteTransitionDecision::ApplyExternal(external) => {
+                with_state(|state| {
+                    state.pending_disconnect_confirm = false;
+                    state.disconnect_confirm_attempts = 0;
+                    state.disconnect_builtin_confirmations = 0;
+                    state.resample_attempts = 0;
+                });
+                handle_known_external_change_on_main(external);
+            }
+            RouteTransitionDecision::StartDisconnectConfirmation => {
+                // A delayed normal sample saw built-in against a known
+                // external; start a fresh confirmation window while keeping the
+                // known external.
+                with_state(|state| {
+                    state.pending_disconnect_confirm = true;
+                    state.disconnect_confirm_attempts = 0;
+                    state.disconnect_builtin_confirmations = 0;
+                    state.resample_attempts = 0;
+                });
+                ensure_delayed_route_resample_on_main();
+            }
+            RouteTransitionDecision::RetryUnknown => {
+                if pending_disconnect {
+                    // Persist the separated counters: built-in confirmations
+                    // reset on Unknown while the Unknown retry window advances.
+                    with_state(|state| {
+                        state.pending_disconnect_confirm = true;
+                        state.disconnect_builtin_confirmations =
+                            outcome.consecutive_builtin;
+                        state.disconnect_confirm_attempts = outcome.unknown_attempts;
+                        state.resample_attempts = 0;
+                    });
+                    ensure_delayed_route_resample_on_main();
+                } else if normal_attempts < ROUTE_RESAMPLE_MAX_ATTEMPTS {
+                    ensure_delayed_route_resample_on_main();
+                } else {
+                    with_state(|state| {
+                        state.resample_attempts = 0;
+                    });
+                }
+            }
+            RouteTransitionDecision::KeepKnown => {
+                with_state(|state| {
+                    state.pending_disconnect_confirm = false;
+                    state.disconnect_confirm_attempts = 0;
+                    state.disconnect_builtin_confirmations = 0;
+                    state.resample_attempts = 0;
+                });
+            }
+        }
+    }
+
+    fn handle_known_external_change_on_main(external: ExternalAudioRoute) {
         let previous = with_state(|state| state.external);
-        if previous == external {
+        if route_sample_change(previous, RouteSample::Known(external)).is_none() {
             maybe_emit_audibility(sample_audibility_on_main());
             return;
         }
-        let (active, _manual) = with_state(|state| {
+        let form_factor = current_device_form_factor_on_main();
+        let handset = matches!(form_factor, FormFactor::Handset);
+        let (active, manual) = with_state(|state| {
             state.external = external;
             (state.active, state.manual_route)
         });
@@ -1322,21 +2220,32 @@ mod imp {
             stop_proximity_on_main();
         }
         emit(VoiceRouteEvent::ExternalRoute { external });
-        let form_factor = current_device_form_factor_on_main();
         let effective = route_after_external_change(external, form_factor);
         if active && external != ExternalAudioRoute::None {
+            let requested = manual.unwrap_or(if handset {
+                VoiceRouteChoice::Earpiece
+            } else {
+                VoiceRouteChoice::Speaker
+            });
             let Some(category) = with_state(|state| state.session_category) else {
-                release_on_main(true);
+                fail_closed_after_commit_on_main(
+                    requested,
+                    VoiceRouteFailureReason::Session,
+                );
                 return;
             };
             if let Some(output) = active_external_connect_override(category, external) {
                 let session = unsafe { AVAudioSession::sharedInstance() };
                 if override_output_port_on_main(&session, output).is_err() {
-                    release_on_main(true);
+                    fail_closed_after_commit_on_main(
+                        requested,
+                        VoiceRouteFailureReason::Route,
+                    );
                     return;
                 }
             }
         }
+        let mut pending_after_apply = false;
         if active && external == ExternalAudioRoute::None {
             let choice = match effective {
                 VoiceRoute::Earpiece => Some(VoiceRouteChoice::Earpiece),
@@ -1349,14 +2258,21 @@ mod imp {
                     state.session_category
                 });
                 let plan = session_apply_plan(choice, true, external, current_category);
-                let handset = matches!(form_factor, FormFactor::Handset);
-                match apply_session_choice_on_main(choice, plan, handset) {
-                    Ok(applied) => with_state(|state| {
-                        state.applying = false;
-                        state.session_category = Some(applied.category);
-                    }),
+                match apply_session_choice_on_main(choice, plan, handset, external) {
+                    Ok(applied) => {
+                        pending_after_apply = with_state(|state| {
+                            state.applying = false;
+                            state.session_category = Some(applied.category);
+                            let pending = state.pending_route_resample;
+                            state.pending_route_resample = false;
+                            pending
+                        });
+                    }
                     Err(reason) => {
-                        with_state(|state| state.applying = false);
+                        with_state(|state| {
+                            state.applying = false;
+                            state.pending_route_resample = false;
+                        });
                         emit(VoiceRouteEvent::RouteFailed {
                             requested: choice,
                             reason,
@@ -1372,6 +2288,9 @@ mod imp {
             external,
         });
         maybe_emit_audibility(sample_audibility_on_main());
+        if pending_after_apply {
+            schedule_immediate_route_recheck_on_main();
+        }
     }
 
     fn stop_proximity_on_main() {
@@ -1419,9 +2338,11 @@ mod imp {
             stop_proximity_on_main();
             return;
         }
-        if with_state(|state| state.external != ExternalAudioRoute::None)
-            || current_external_route_on_main() != ExternalAudioRoute::None
-        {
+        let sampled_external = matches!(
+            current_route_sample_on_main(),
+            RouteSample::Known(external) if external != ExternalAudioRoute::None
+        );
+        if with_state(|state| state.external != ExternalAudioRoute::None) || sampled_external {
             stop_proximity_on_main();
             return;
         }
@@ -1504,6 +2425,8 @@ mod imp {
     }
 
     fn release_on_main(emit_suspended: bool) {
+        cancel_delayed_route_resample_on_main();
+        invalidate_route_rechecks_on_main();
         let was_active = with_state(|state| {
             let was_active = state.active;
             rollback_route_state(state);
@@ -1851,6 +2774,913 @@ mod tests {
     }
 
     #[test]
+    fn route_sample_classification_distinguishes_unknown_from_builtin_disconnect() {
+        for port in [
+            "BluetoothA2DP",
+            "BluetoothHFP",
+            "BluetoothLE",
+            "HeadphonesBT",
+            "HeadsetBT",
+        ] {
+            assert_eq!(
+                classify_route_sample(&[port]),
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                "port={port}"
+            );
+        }
+        // An external port wins regardless of unknown/extra entries.
+        assert_eq!(
+            classify_route_sample(&["HeadphonesBT", "Unknown"]),
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            classify_route_sample(&["BuiltInReceiver", "HeadphonesBT", "Unknown"]),
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            classify_route_sample(&["BuiltInReceiver", "USBAudio"]),
+            RouteSample::Known(ExternalAudioRoute::Wired)
+        );
+        assert_eq!(
+            classify_route_sample(&["CarAudio"]),
+            RouteSample::Known(ExternalAudioRoute::Car)
+        );
+        // Only a non-empty all-built-in output list is a confirmed disconnect.
+        for builtin in [
+            &["BuiltInReceiver"][..],
+            &["BuiltInSpeaker"][..],
+            &["Speaker"][..],
+            &["Receiver"][..],
+            &["BuiltInSpeaker", "BuiltInReceiver"][..],
+        ] {
+            assert_eq!(
+                classify_route_sample(builtin),
+                RouteSample::Known(ExternalAudioRoute::None),
+                "ports={builtin:?}"
+            );
+        }
+        // Empty, unrecognized, mixed or AirPlay outputs are inconclusive.
+        for unknown in [
+            &[][..],
+            &["Unknown"][..],
+            &["AirPlay"][..],
+            &["BuiltInReceiver", "Unknown"][..],
+            &["BuiltInReceiver", "AirPlay"][..],
+            &[""][..],
+        ] {
+            assert_eq!(
+                classify_route_sample(unknown),
+                RouteSample::Unknown,
+                "ports={unknown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_sample_merge_and_unknown_never_clear_known_external() {
+        // A single built-in sample against a known external is not an
+        // immediate disconnect: the known external is preserved until the
+        // transition confirmation window confirms the change.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Known(ExternalAudioRoute::None),
+                ExternalAudioRoute::Bluetooth,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        // A probed external also wins a transient built-in sample while state
+        // has none yet.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Known(ExternalAudioRoute::None),
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        // A confirmed built-in with no prior external remains built-in.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Known(ExternalAudioRoute::None),
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::None)
+            ),
+            ExternalAudioRoute::None
+        );
+        // Unknown keeps the state's known external.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Unknown,
+                ExternalAudioRoute::Bluetooth,
+                None
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        // Unknown also keeps known external when the probe saw built-in.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Unknown,
+                ExternalAudioRoute::Bluetooth,
+                Some(ExternalAudioRoute::None)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        // Unknown falls back to a probed known external when state has none.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Unknown,
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Unknown,
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::None)
+            ),
+            ExternalAudioRoute::None
+        );
+        // A confirmed external sample always updates immediately.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Known(ExternalAudioRoute::Wired),
+                ExternalAudioRoute::Bluetooth,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Wired
+        );
+        // Unknown never produces a confirmed route transition/disconnect.
+        assert_eq!(
+            route_sample_change(ExternalAudioRoute::Bluetooth, RouteSample::Unknown),
+            None
+        );
+        assert_eq!(
+            route_sample_change(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::Bluetooth)
+            ),
+            None
+        );
+        assert_eq!(
+            route_sample_change(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::None)
+            ),
+            Some(ExternalAudioRoute::None)
+        );
+        assert_eq!(
+            route_sample_change(
+                ExternalAudioRoute::None,
+                RouteSample::Known(ExternalAudioRoute::Bluetooth)
+            ),
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+    }
+
+    #[test]
+    fn active_reapply_keeps_known_external_and_emits_only_route_applied() {
+        // The frozen UI's externalRoute reapply calls set_route again while
+        // active. Both an empty/Unknown sample and a transient built-in sample
+        // must keep Bluetooth and the second commit must not emit another
+        // externalRoute.
+        for sampled in [
+            RouteSample::Unknown,
+            RouteSample::Known(ExternalAudioRoute::None),
+        ] {
+            let known = merge_route_sample(sampled, ExternalAudioRoute::Bluetooth, None);
+            assert_eq!(known, ExternalAudioRoute::Bluetooth, "sampled={sampled:?}");
+        }
+        let known = ExternalAudioRoute::Bluetooth;
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Earpiece,
+                true,
+                known,
+                Some(SessionCategory::PlayAndRecord)
+            ),
+            SessionApplyPlan::PlayAndRecordOverride(SessionOutputOverride::None)
+        );
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Speaker,
+                true,
+                known,
+                Some(SessionCategory::PlayAndRecord)
+            ),
+            SessionApplyPlan::PlayAndRecordOverride(SessionOutputOverride::None)
+        );
+        let applied = AppliedRoute {
+            route: route_applied_for_request(VoiceRouteChoice::Earpiece, known),
+            external: known,
+            audible: true,
+        };
+        assert_eq!(
+            route_applied_events(ExternalAudioRoute::Bluetooth, applied),
+            vec![VoiceRouteEvent::RouteApplied {
+                route: VoiceRoute::External,
+                external: ExternalAudioRoute::Bluetooth,
+            }]
+        );
+        let speaker = AppliedRoute {
+            route: route_applied_for_request(VoiceRouteChoice::Speaker, known),
+            external: known,
+            audible: true,
+        };
+        assert_eq!(
+            route_applied_events(ExternalAudioRoute::Bluetooth, speaker),
+            vec![VoiceRouteEvent::RouteApplied {
+                route: VoiceRoute::External,
+                external: ExternalAudioRoute::Bluetooth,
+            }]
+        );
+    }
+
+    #[test]
+    fn handset_start_keeps_initial_playback_probe_and_defers_speaker_override() {
+        for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
+            assert_eq!(
+                session_apply_plan(
+                    requested,
+                    false,
+                    ExternalAudioRoute::None,
+                    None
+                ),
+                SessionApplyPlan::ProbePlayback,
+                "requested={requested:?}"
+            );
+            assert_eq!(
+                session_apply_plan(
+                    requested,
+                    false,
+                    ExternalAudioRoute::Bluetooth,
+                    Some(SessionCategory::PlayAndRecord)
+                ),
+                SessionApplyPlan::ProbePlayback,
+                "requested={requested:?}"
+            );
+        }
+        // The probe always reports Known(external) on the handset window; the
+        // 40ms built-in transient after category switching must not erase it.
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Known(ExternalAudioRoute::None),
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
+            merge_route_sample(
+                RouteSample::Unknown,
+                ExternalAudioRoute::None,
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
+            category_after_probe(
+                VoiceRouteChoice::Speaker,
+                ExternalAudioRoute::Bluetooth,
+                true
+            ),
+            SessionCategory::PlayAndRecord
+        );
+        assert_eq!(
+            category_after_probe(
+                VoiceRouteChoice::Earpiece,
+                ExternalAudioRoute::None,
+                true
+            ),
+            SessionCategory::PlayAndRecord
+        );
+        // Initial PlayAndRecord apply always starts with override None; a
+        // Speaker override only happens after the bounded confirmation window.
+        for external in [
+            ExternalAudioRoute::None,
+            ExternalAudioRoute::Bluetooth,
+            ExternalAudioRoute::Wired,
+        ] {
+            assert_eq!(
+                output_override_after_probe(
+                    VoiceRouteChoice::Speaker,
+                    SessionCategory::PlayAndRecord,
+                    external
+                ),
+                SessionOutputOverride::None,
+                "external={external:?}"
+            );
+        }
+        assert_eq!(
+            desired_output_override(
+                VoiceRouteChoice::Speaker,
+                SessionCategory::PlayAndRecord,
+                ExternalAudioRoute::None
+            ),
+            SessionOutputOverride::Speaker
+        );
+        assert_eq!(
+            desired_output_override(
+                VoiceRouteChoice::Speaker,
+                SessionCategory::PlayAndRecord,
+                ExternalAudioRoute::Bluetooth
+            ),
+            SessionOutputOverride::None
+        );
+    }
+
+    #[test]
+    fn speaker_confirmation_is_bounded_and_disconnect_requires_stable_confirmation() {
+        // Initial Speaker confirmation: external wins immediately, a built-in
+        // sample needs the full bounded window, and Unknown times out closed.
+        assert_eq!(
+            initial_speaker_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                false,
+                1,
+                3
+            ),
+            SpeakerConfirmDecision::UseExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::None),
+                false,
+                1,
+                3
+            ),
+            SpeakerConfirmDecision::Retry
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::None),
+                false,
+                3,
+                3
+            ),
+            SpeakerConfirmDecision::UseSpeaker
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(RouteSample::Unknown, false, 1, 3),
+            SpeakerConfirmDecision::Retry
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(RouteSample::Unknown, false, 3, 3),
+            SpeakerConfirmDecision::FailClosed
+        );
+        // If the initial Playback probe already confirmed a built-in route,
+        // active empty/Unknown samples must not fail-close a manual Speaker
+        // start; the full window still guards against transient external
+        // appearances.
+        assert_eq!(
+            initial_speaker_confirmation_decision(RouteSample::Unknown, true, 1, 3),
+            SpeakerConfirmDecision::Retry
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(RouteSample::Unknown, true, 3, 3),
+            SpeakerConfirmDecision::UseSpeaker
+        );
+        assert_eq!(
+            initial_speaker_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::Wired),
+                true,
+                2,
+                3
+            ),
+            SpeakerConfirmDecision::UseExternal(ExternalAudioRoute::Wired)
+        );
+
+        // Disconnect confirmation: a single built-in sample against a known
+        // external must go through the delayed confirmation window.
+        assert!(should_start_disconnect_confirmation(
+            ExternalAudioRoute::Bluetooth,
+            RouteSample::Known(ExternalAudioRoute::None)
+        ));
+        assert!(!should_start_disconnect_confirmation(
+            ExternalAudioRoute::None,
+            RouteSample::Known(ExternalAudioRoute::None)
+        ));
+        assert!(!should_start_disconnect_confirmation(
+            ExternalAudioRoute::Bluetooth,
+            RouteSample::Unknown
+        ));
+        assert!(!should_start_disconnect_confirmation(
+            ExternalAudioRoute::Bluetooth,
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        ));
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::None),
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::Retry
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::None),
+                1,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ConfirmDisconnect
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::Wired),
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ApplyExternal(ExternalAudioRoute::Wired)
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::None,
+                RouteSample::Known(ExternalAudioRoute::None),
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ApplyExternal(ExternalAudioRoute::None)
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Unknown,
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::Retry
+        );
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Unknown,
+                0,
+                2,
+                3
+            ),
+            DisconnectConfirmationDecision::KeepKnown
+        );
+
+        // Real-device sequence 29.07 -> 29.19 -> 29.27: probe knows Bluetooth,
+        // then Keel reports empty outputs afterwards. The known external must
+        // survive the whole sequence with no disconnect event.
+        let mut known = merge_route_sample(
+            RouteSample::Known(ExternalAudioRoute::Bluetooth),
+            ExternalAudioRoute::None,
+            None,
+        );
+        assert_eq!(known, ExternalAudioRoute::Bluetooth);
+        known = merge_route_sample(RouteSample::Unknown, known, None);
+        assert_eq!(known, ExternalAudioRoute::Bluetooth);
+        known = merge_route_sample(RouteSample::Unknown, known, None);
+        assert_eq!(known, ExternalAudioRoute::Bluetooth);
+        // The post-category transient built-in keeps known Bluetooth and
+        // starts confirmation; a subsequent Bluetooth sample cancels it.
+        assert!(should_start_disconnect_confirmation(
+            known,
+            RouteSample::Known(ExternalAudioRoute::None)
+        ));
+        assert_eq!(
+            disconnect_confirmation_decision(
+                known,
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                0,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            route_applied_events(
+                ExternalAudioRoute::Bluetooth,
+                AppliedRoute {
+                    route: VoiceRoute::External,
+                    external: ExternalAudioRoute::Bluetooth,
+                    audible: true,
+                }
+            ),
+            vec![VoiceRouteEvent::RouteApplied {
+                route: VoiceRoute::External,
+                external: ExternalAudioRoute::Bluetooth,
+            }]
+        );
+        // Stable built-in confirmation eventually clears the external and emits
+        // externalRoute none before the fallback routeApplied.
+        assert_eq!(
+            disconnect_confirmation_decision(
+                ExternalAudioRoute::Bluetooth,
+                RouteSample::Known(ExternalAudioRoute::None),
+                1,
+                0,
+                3
+            ),
+            DisconnectConfirmationDecision::ConfirmDisconnect
+        );
+        assert_eq!(
+            route_applied_events(
+                ExternalAudioRoute::Bluetooth,
+                AppliedRoute {
+                    route: VoiceRoute::Earpiece,
+                    external: ExternalAudioRoute::None,
+                    audible: true,
+                }
+            ),
+            vec![
+                VoiceRouteEvent::ExternalRoute {
+                    external: ExternalAudioRoute::None,
+                },
+                VoiceRouteEvent::RouteApplied {
+                    route: VoiceRoute::Earpiece,
+                    external: ExternalAudioRoute::None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn transition_state_machine_distinguishes_transient_builtin_from_confirmed_disconnect() {
+        // Known(External) -> Known(None) transient must not clear external or
+        // emit disconnect; it only starts pending confirmation.
+        let start = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            Some(ExternalAudioRoute::Bluetooth),
+            RouteSample::Known(ExternalAudioRoute::Bluetooth),
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(
+            start.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(start.external, ExternalAudioRoute::Bluetooth);
+        assert!(!start.pending_disconnect);
+
+        let transient = apply_route_transition(
+            start.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            start.pending_disconnect,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(
+            transient.decision,
+            RouteTransitionDecision::StartDisconnectConfirmation
+        );
+        assert_eq!(transient.external, ExternalAudioRoute::Bluetooth);
+        assert!(transient.pending_disconnect);
+        assert_eq!(transient.consecutive_builtin, 0);
+
+        // Pending confirmation retries on Unknown, resets the consecutive
+        // built-in count, and keeps the known external.
+        let retry = apply_route_transition(
+            transient.external,
+            None,
+            RouteSample::Unknown,
+            transient.pending_disconnect,
+            transient.consecutive_builtin,
+            transient.unknown_attempts,
+            3,
+        );
+        assert_eq!(retry.decision, RouteTransitionDecision::RetryUnknown);
+        assert_eq!(retry.external, ExternalAudioRoute::Bluetooth);
+        assert!(retry.pending_disconnect);
+        assert_eq!(retry.consecutive_builtin, 0);
+        assert_eq!(retry.unknown_attempts, 1);
+
+        // Returning Bluetooth cancels pending and emits no disconnect.
+        let restored = apply_route_transition(
+            retry.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::Bluetooth),
+            retry.pending_disconnect,
+            retry.consecutive_builtin,
+            retry.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            restored.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(restored.external, ExternalAudioRoute::Bluetooth);
+        assert!(!restored.pending_disconnect);
+
+        // Unknown exhaustion keeps known external and ends pending.
+        let exhausted = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Unknown,
+            true,
+            0,
+            2,
+            3,
+        );
+        assert_eq!(exhausted.decision, RouteTransitionDecision::KeepKnown);
+        assert_eq!(exhausted.external, ExternalAudioRoute::Bluetooth);
+        assert!(!exhausted.pending_disconnect);
+
+        // Stable Known(None) during pending confirmation needs two consecutive
+        // delayed samples: the first keeps pending and stays on the known
+        // external, the second confirms disconnect.
+        let first_confirm = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            true,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(
+            first_confirm.decision,
+            RouteTransitionDecision::RetryUnknown
+        );
+        assert_eq!(first_confirm.external, ExternalAudioRoute::Bluetooth);
+        assert!(first_confirm.pending_disconnect);
+        assert_eq!(first_confirm.consecutive_builtin, 1);
+        assert_eq!(first_confirm.unknown_attempts, 0);
+        let confirmed = apply_route_transition(
+            first_confirm.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            first_confirm.pending_disconnect,
+            first_confirm.consecutive_builtin,
+            first_confirm.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            confirmed.decision,
+            RouteTransitionDecision::ConfirmDisconnect
+        );
+        assert_eq!(confirmed.external, ExternalAudioRoute::None);
+        assert!(!confirmed.pending_disconnect);
+
+        // Unknown followed by a single Known(None) must not confirm; Unknown
+        // interrupts the consecutive built-in count.
+        let unknown_first = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Unknown,
+            true,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(unknown_first.decision, RouteTransitionDecision::RetryUnknown);
+        assert!(unknown_first.pending_disconnect);
+        assert_eq!(unknown_first.consecutive_builtin, 0);
+        assert_eq!(unknown_first.unknown_attempts, 1);
+        let single_builtin = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            unknown_first.pending_disconnect,
+            unknown_first.consecutive_builtin,
+            unknown_first.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            single_builtin.decision,
+            RouteTransitionDecision::RetryUnknown
+        );
+        assert_eq!(single_builtin.external, ExternalAudioRoute::Bluetooth);
+        assert!(single_builtin.pending_disconnect);
+        assert_eq!(single_builtin.consecutive_builtin, 1);
+        let second_builtin = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            single_builtin.pending_disconnect,
+            single_builtin.consecutive_builtin,
+            single_builtin.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            second_builtin.decision,
+            RouteTransitionDecision::ConfirmDisconnect
+        );
+        assert_eq!(second_builtin.external, ExternalAudioRoute::None);
+
+        // Known(None) -> Unknown -> Known(None) also does not confirm on the
+        // single trailing built-in sample.
+        let known_unknown = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Unknown,
+            first_confirm.pending_disconnect,
+            first_confirm.consecutive_builtin,
+            first_confirm.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            known_unknown.decision,
+            RouteTransitionDecision::RetryUnknown
+        );
+        assert_eq!(known_unknown.external, ExternalAudioRoute::Bluetooth);
+        assert!(known_unknown.pending_disconnect);
+        assert_eq!(known_unknown.consecutive_builtin, 0);
+        let trailing_builtin = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            known_unknown.pending_disconnect,
+            known_unknown.consecutive_builtin,
+            known_unknown.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            trailing_builtin.decision,
+            RouteTransitionDecision::RetryUnknown
+        );
+        assert_eq!(trailing_builtin.external, ExternalAudioRoute::Bluetooth);
+        assert!(trailing_builtin.pending_disconnect);
+        assert_eq!(trailing_builtin.consecutive_builtin, 1);
+
+        // Unknown, Unknown, Known(None) still needs a second built-in tick.
+        let unknown_two = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Unknown,
+            unknown_first.pending_disconnect,
+            unknown_first.consecutive_builtin,
+            unknown_first.unknown_attempts,
+            3,
+        );
+        assert_eq!(unknown_two.decision, RouteTransitionDecision::RetryUnknown);
+        assert_eq!(unknown_two.unknown_attempts, 2);
+        let after_two_unknown = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            unknown_two.pending_disconnect,
+            unknown_two.consecutive_builtin,
+            unknown_two.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            after_two_unknown.decision,
+            RouteTransitionDecision::RetryUnknown
+        );
+        assert_eq!(after_two_unknown.external, ExternalAudioRoute::Bluetooth);
+        assert!(after_two_unknown.pending_disconnect);
+        assert_eq!(after_two_unknown.consecutive_builtin, 1);
+
+        // A delayed timer scheduled by needs_delayed that lands on the 40ms
+        // Receiver transient must start confirmation rather than disconnect
+        // immediately; two consecutive delayed Known(None) samples then confirm.
+        let delayed_transient = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(
+            delayed_transient.decision,
+            RouteTransitionDecision::StartDisconnectConfirmation
+        );
+        assert_eq!(delayed_transient.external, ExternalAudioRoute::Bluetooth);
+        assert!(delayed_transient.pending_disconnect);
+        let delayed_first = apply_route_transition(
+            delayed_transient.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            delayed_transient.pending_disconnect,
+            delayed_transient.consecutive_builtin,
+            delayed_transient.unknown_attempts,
+            3,
+        );
+        assert_eq!(delayed_first.decision, RouteTransitionDecision::RetryUnknown);
+        assert_eq!(delayed_first.external, ExternalAudioRoute::Bluetooth);
+        assert!(delayed_first.pending_disconnect);
+        assert_eq!(delayed_first.consecutive_builtin, 1);
+        let delayed_confirmed = apply_route_transition(
+            delayed_first.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::None),
+            delayed_first.pending_disconnect,
+            delayed_first.consecutive_builtin,
+            delayed_first.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            delayed_confirmed.decision,
+            RouteTransitionDecision::ConfirmDisconnect
+        );
+        assert_eq!(delayed_confirmed.external, ExternalAudioRoute::None);
+        // A Known(external) between the two delayed samples cancels pending.
+        let delayed_cancelled = apply_route_transition(
+            delayed_first.external,
+            None,
+            RouteSample::Known(ExternalAudioRoute::Bluetooth),
+            delayed_first.pending_disconnect,
+            delayed_first.consecutive_builtin,
+            delayed_first.unknown_attempts,
+            3,
+        );
+        assert_eq!(
+            delayed_cancelled.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(delayed_cancelled.external, ExternalAudioRoute::Bluetooth);
+        assert!(!delayed_cancelled.pending_disconnect);
+
+        // Probed external is also preserved against a single built-in sample.
+        let probed = apply_route_transition(
+            ExternalAudioRoute::None,
+            Some(ExternalAudioRoute::Bluetooth),
+            RouteSample::Known(ExternalAudioRoute::None),
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(
+            probed.decision,
+            RouteTransitionDecision::StartDisconnectConfirmation
+        );
+        assert_eq!(probed.external, ExternalAudioRoute::Bluetooth);
+        assert!(probed.pending_disconnect);
+        let probed_unknown = apply_route_transition(
+            ExternalAudioRoute::None,
+            Some(ExternalAudioRoute::Bluetooth),
+            RouteSample::Unknown,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(probed_unknown.external, ExternalAudioRoute::Bluetooth);
+    }
+
+    #[test]
+    fn earpiece_initial_confirmation_fails_closed_on_unknown_and_old_device_reason_is_direct() {
+        assert_eq!(
+            initial_earpiece_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::None),
+                false,
+                1,
+                3
+            ),
+            EarpieceConfirmDecision::UseBuiltIn
+        );
+        assert_eq!(
+            initial_earpiece_confirmation_decision(
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                false,
+                1,
+                3
+            ),
+            EarpieceConfirmDecision::UseExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            initial_earpiece_confirmation_decision(RouteSample::Unknown, false, 1, 3),
+            EarpieceConfirmDecision::Retry
+        );
+        assert_eq!(
+            initial_earpiece_confirmation_decision(RouteSample::Unknown, false, 3, 3),
+            EarpieceConfirmDecision::FailClosed
+        );
+        assert_eq!(
+            initial_earpiece_confirmation_decision(RouteSample::Unknown, true, 1, 3),
+            EarpieceConfirmDecision::Retry
+        );
+        assert_eq!(
+            initial_earpiece_confirmation_decision(RouteSample::Unknown, true, 3, 3),
+            EarpieceConfirmDecision::UseBuiltIn
+        );
+        assert!(is_old_device_unavailable_route_reason(2));
+        assert!(!is_old_device_unavailable_route_reason(0));
+        assert!(!is_old_device_unavailable_route_reason(1));
+        assert!(!is_old_device_unavailable_route_reason(3));
+    }
+
+    #[test]
     fn form_factor_and_capabilities_follow_device_idiom() {
         assert_eq!(form_factor_from_idiom(0), FormFactor::Handset);
         assert_eq!(form_factor_from_idiom(1), FormFactor::Tablet);
@@ -2015,6 +3845,13 @@ mod tests {
         state.external = ExternalAudioRoute::Bluetooth;
         state.last_audible = Some(false);
         state.session_category = Some(SessionCategory::Playback);
+        state.pending_route_resample = true;
+        state.pending_disconnect_confirm = true;
+        state.pending_old_device_unavailable = true;
+        state.resample_attempts = 2;
+        state.disconnect_confirm_attempts = 2;
+        state.disconnect_builtin_confirmations = 1;
+        state.resample_scheduled = true;
         rollback_route_state(&mut state);
         assert!(!state.active);
         assert!(!state.applying);
@@ -2022,6 +3859,13 @@ mod tests {
         assert_eq!(state.last_audible, None);
         assert_eq!(state.external, ExternalAudioRoute::Bluetooth);
         assert_eq!(state.session_category, None);
+        assert!(!state.pending_route_resample);
+        assert!(!state.pending_disconnect_confirm);
+        assert!(!state.pending_old_device_unavailable);
+        assert_eq!(state.resample_attempts, 0);
+        assert_eq!(state.disconnect_confirm_attempts, 0);
+        assert_eq!(state.disconnect_builtin_confirmations, 0);
+        assert!(!state.resample_scheduled);
     }
 
     #[test]
@@ -2206,13 +4050,15 @@ mod tests {
             ),
             SessionOutputOverride::None
         );
+        // Initial Speaker on PlayAndRecord also starts with override None; the
+        // Speaker override is only applied after the bounded confirmation.
         assert_eq!(
             output_override_after_probe(
                 VoiceRouteChoice::Speaker,
                 SessionCategory::PlayAndRecord,
                 ExternalAudioRoute::None
             ),
-            SessionOutputOverride::Speaker
+            SessionOutputOverride::None
         );
         // External output takes precedence over the handset speaker request.
         assert_eq!(
