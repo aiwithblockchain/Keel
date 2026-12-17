@@ -71,5 +71,8 @@ coverage/
 # 本地验收证据（大文件，不入库）
 _meta/
 
+# 临时验收脚本与合成素材（不入库）
+client/android/scripts/acceptance/final0311/
+
 # CodeGraph index (local, not shared)
 .codegraph/
