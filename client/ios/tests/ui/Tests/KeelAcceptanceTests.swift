@@ -3,7 +3,7 @@ import XCTest
 /// Acceptance checks requested 2026-12-15 (plan A): unlock, send text,
 /// lock/unlock, local account deletion and the About version.
 ///
-/// Runs against the 0.3.15 build already installed in the container
+/// Runs against the 0.3.16 build already installed in the container
 /// (`test-without-building`). No test installs, uninstalls or re-seeds the app;
 /// each `setUp` relaunches the process and recovers to the lock screen (or the
 /// Chats root when the relaunch resumed unlocked), so one failure cannot leak
