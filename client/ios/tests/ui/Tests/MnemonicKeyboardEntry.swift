@@ -26,7 +26,7 @@ extension XCUIApplication {
             Thread.sleep(forTimeInterval: 0.25)
         }
         XCTFail(
-            "import textarea did not appear\n\(debugDescription)",
+            "import textarea did not appear",
             file: file, line: line
         )
         return byIdView
@@ -53,7 +53,7 @@ extension XCUIApplication {
         }
         XCTAssertTrue(
             keyboards.firstMatch.waitForExistence(timeout: 10),
-            "system keyboard did not appear for the import textarea\n\(debugDescription)",
+            "system keyboard did not appear for the import textarea",
             file: file, line: line
         )
         return area
@@ -69,7 +69,7 @@ extension XCUIApplication {
         let area = waitForImportTextarea(file: file, line: line)
         XCTAssertTrue(
             area.exists,
-            "import textarea missing\n\(debugDescription)",
+            "import textarea missing",
             file: file, line: line
         )
         return focusImportTextarea(file: file, line: line)
@@ -89,7 +89,7 @@ extension XCUIApplication {
             area = waitForImportTextarea(file: file, line: line)
             XCTAssertTrue(
                 keyboards.firstMatch.exists,
-                "keyboard closed before appending the rest of the phrase\n\(debugDescription)",
+                "keyboard closed before appending the rest of the phrase",
                 file: file, line: line
             )
         } else {
@@ -166,7 +166,7 @@ extension XCUIApplication {
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [gone], timeout: timeout), .completed,
-            "keyboard did not close after tapping the background\n\(debugDescription)",
+            "keyboard did not close after tapping the background",
             file: file, line: line
         )
     }

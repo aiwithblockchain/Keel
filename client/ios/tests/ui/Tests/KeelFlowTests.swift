@@ -6,11 +6,19 @@ final class KeelFlowTests: XCTestCase {
     private let appBundleId = "com.huaxia.keel"
 
     override func setUpWithError() throws {
+        guard TestCredentials.createAccountAllowed else {
+            throw XCTSkip(
+                "requires a fresh onboarding account: set KEEL_TEST_CREATE_ACCOUNT=1 "
+                    + "with a clean install (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); "
+                    + "default runs reuse this device's existing account"
+            )
+        }
         continueAfterFailure = false
-        // The app now persists a real vault on disk. The runner script
-        // uninstalls the app (and its data container) before installing, so a
-        // fresh launch must land on onboarding; assert that instead of hiding
-        // a dirty simulator behind a reset switch inside the app.
+        // The app persists a real vault on disk. This specialized flow only
+        // runs with the explicit new-account opt-in and a clean install
+        // (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); a fresh launch must
+        // land on onboarding. Default reuse runs skip instead of clearing data
+        // or creating an account.
         app = XCUIApplication(bundleIdentifier: appBundleId)
         // The physical test device runs a zh-Hans system, while every locator
         // below matches the English (fallback) strings. Force the app's
@@ -23,7 +31,7 @@ final class KeelFlowTests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(
             create.waitForExistence(timeout: 30),
-            "expected a clean install to reach onboarding, got:\n\(app.debugDescription)"
+            "expected a clean install to reach onboarding"
         )
     }
 
@@ -49,13 +57,13 @@ final class KeelFlowTests: XCTestCase {
             any.tap()
             return
         }
-        XCTFail("missing control: \(label)\n\(app.debugDescription)")
+        XCTFail("missing control: \(label)")
     }
 
     private func waitForStaticText(_ label: String, timeout: TimeInterval = 15) {
         XCTAssertTrue(
             app.staticTexts[label].waitForExistence(timeout: timeout),
-            "missing text: \(label)\n\(app.debugDescription)"
+            "missing text: \(label)"
         )
     }
 
@@ -73,7 +81,7 @@ final class KeelFlowTests: XCTestCase {
     private func waitForHome(timeout: TimeInterval = 20) {
         XCTAssertTrue(
             homeLockButton.waitForExistence(timeout: timeout),
-            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+            "home screen (Lock now) did not appear"
         )
     }
 
@@ -178,24 +186,22 @@ final class KeelFlowTests: XCTestCase {
     }
 
     private func readMnemonicWords(timeout: TimeInterval = 20) -> [String] {
+        // Never print the words or the app hierarchy here: this page displays
+        // the app-generated recovery phrase, which is answered only from screen.
         XCTAssertTrue(
             app.buttons["I wrote it down"].waitForExistence(timeout: timeout),
-            "recovery-phrase page did not appear\n\(app.debugDescription)"
+            "recovery-phrase page did not appear"
         )
         let deadline = Date().addingTimeInterval(timeout)
         var words: [String] = []
         repeat {
             words = extractWordsOnce()
             if words.count == 12 {
-                print("MNEMONIC: \(words.joined(separator: " "))")
                 return words
             }
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline
 
-        print("MNEMONIC-HIERARCHY-START")
-        print(app.debugDescription)
-        print("MNEMONIC-HIERARCHY-END")
         XCTFail("could not read 12 words from the recovery-phrase page (got \(words.count))")
         return words
     }
@@ -210,7 +216,7 @@ final class KeelFlowTests: XCTestCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 10), "missing prompt Word #\(position)")
 
         let candidates = app.buttons.allElementsBoundByIndex.filter { $0.label == answer }
-        XCTAssertFalse(candidates.isEmpty, "no option offering \(answer) for word #\(position)")
+        XCTAssertFalse(candidates.isEmpty, "no option offering the expected word for word #\(position)")
         if candidates.count == 1 {
             candidates[0].tap()
             return
@@ -229,7 +235,6 @@ final class KeelFlowTests: XCTestCase {
         // Step 1: choose create; the unaccepted terms open the gate first.
         tap("Create new identity")
         tap("Agree and continue", timeout: 10)
-        shot("02-mnemonic")
 
         // Step 2: read whatever the kernel generated, then answer confirmation
         // from the words actually shown.
@@ -251,7 +256,6 @@ final class KeelFlowTests: XCTestCase {
         for position in positions {
             confirmWord(position, in: words)
         }
-        shot("03-confirm-filled")
 
         let continueButton = app.buttons["Continue"]
         let enabled = XCTNSPredicateExpectation(
@@ -260,7 +264,7 @@ final class KeelFlowTests: XCTestCase {
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [enabled], timeout: 10), .completed,
-            "confirmation did not complete: \(words)\n\(app.debugDescription)"
+            "confirmation did not complete"
         )
         continueButton.tap()
 
@@ -277,7 +281,7 @@ final class KeelFlowTests: XCTestCase {
         // Step 4: the kernel commits the vault (disk write + crypto).
         waitForStaticText("You’re set", timeout: 40)
         waitForStaticText("Your address", timeout: 10)
-        app.enterOnboardingNickname("Tester")
+        app.enterOnboardingNickname(TestCredentials.nickname)
         shot("05-created")
         tap("Start")
 

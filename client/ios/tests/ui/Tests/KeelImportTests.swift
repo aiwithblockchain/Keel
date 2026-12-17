@@ -6,36 +6,52 @@ import XCTest
 ///
 /// `testImportFlow` covers typing, partial word counts, checksum rejection, the
 /// password-step round trip, the required nickname and lock/unlock with the
-/// import password. The old paste-authorization test is gone with the in-app
-/// Paste button: the UI now mounts a plain textarea, so system paste is a
-/// platform gesture obeying the OS paste consent, not a shared-UI button.
+/// import password. Each run generates fresh valid BIP-39 phrases in memory
+/// (or uses this device's own configured import phrase); no fixed shared seed
+/// is used. This specialized flow creates a vault from clean onboarding and
+/// requires explicit `KEEL_TEST_CREATE_ACCOUNT=1` plus a clean install
+/// (`KEEL_TEST_CLEAN_INSTALL=1` in ios-ui-test.sh); default reuse runs skip
+/// instead of clearing data or creating an account. The old paste-authorization
+/// test is gone with the in-app Paste button: the UI now mounts a plain
+/// textarea, so system paste is a platform gesture obeying the OS paste
+/// consent, not a shared-UI button.
 final class KeelImportTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
     private let password = TestCredentials.master
-    /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
-    private let words = Array(repeating: "abandon", count: 11) + ["about"]
+    /// Fresh valid BIP-39 words for this run (12 and 24 words). Generated in
+    /// memory with CSPRNG entropy and a SHA-256 checksum, or taken from this
+    /// device's own configured import phrase in the process environment; never
+    /// printed, logged or written.
+    private let words = TestMnemonic.wordsForImport(count: 12)
+    private let words24 = TestMnemonic.wordsForImport(count: 24)
     /// Every word is in the BIP-39 list and the count is valid, so only the
-    /// checksum can reject it.
+    /// checksum can reject it. Scribbled synthetic input, not a wallet seed.
     private let wrongChecksum = Array(repeating: "abandon", count: 12)
-    /// Zero 256-bit entropy: 23 × abandon + art, a valid 24-word checksum.
-    private let words24 = Array(repeating: "abandon", count: 23) + ["art"]
 
     override func setUpWithError() throws {
+        guard TestCredentials.createAccountAllowed else {
+            throw XCTSkip(
+                "requires a fresh onboarding account: set KEEL_TEST_CREATE_ACCOUNT=1 "
+                    + "with a clean install (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); "
+                    + "default runs reuse this device's existing account"
+            )
+        }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     }
 
-    /// A clean install lands on the create/import choice; the suite uninstalls
-    /// between classes.
+    /// A clean install lands on the create/import choice; run this suite with
+    /// `KEEL_TEST_CLEAN_INSTALL=1` and `KEEL_TEST_CREATE_ACCOUNT=1` (or a
+    /// clean onboarding while explicitly opted in).
     private func expectCleanOnboarding() {
         let create = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "Create new identity")
         ).firstMatch
         XCTAssertTrue(
             create.waitForExistence(timeout: 30),
-            "expected a clean install to reach onboarding, got:\n\(app.debugDescription)"
+            "expected a clean install to reach onboarding"
         )
     }
 
@@ -59,13 +75,13 @@ final class KeelImportTests: XCTestCase {
             any.tap()
             return
         }
-        XCTFail("missing control: \(label)\n\(app.debugDescription)")
+        XCTFail("missing control: \(label)")
     }
 
     private func waitForStaticText(_ label: String, timeout: TimeInterval = 15) {
         XCTAssertTrue(
             app.staticTexts[label].waitForExistence(timeout: timeout),
-            "missing text: \(label)\n\(app.debugDescription)"
+            "missing text: \(label)"
         )
     }
 
@@ -102,7 +118,7 @@ final class KeelImportTests: XCTestCase {
         }
         XCTAssertTrue(
             chatsRootAnchor.waitForExistence(timeout: 20),
-            "import did not reach the Chats root\n\(app.debugDescription)"
+            "import did not reach the Chats root"
         )
     }
 
@@ -149,7 +165,7 @@ final class KeelImportTests: XCTestCase {
         let button = app.buttons[label]
         XCTAssertTrue(
             button.waitForExistence(timeout: timeout),
-            "missing control: \(label)\n\(app.debugDescription)"
+            "missing control: \(label)"
         )
         let enabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "isEnabled == true"),
@@ -157,7 +173,7 @@ final class KeelImportTests: XCTestCase {
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [enabled], timeout: timeout), .completed,
-            "\(label) stayed disabled\n\(app.debugDescription)"
+            "\(label) stayed disabled"
         )
         reveal(button, name: label)
         button.tap()
@@ -181,7 +197,7 @@ final class KeelImportTests: XCTestCase {
     ) -> XCUIElement {
         XCTAssertTrue(
             element.waitForExistence(timeout: 10),
-            "\(name) missing\n\(app.debugDescription)",
+            "\(name) missing",
             file: file, line: line
         )
         let limit = app.frame.height - bottomGestureBand
@@ -200,11 +216,10 @@ final class KeelImportTests: XCTestCase {
         if element.frame.minY >= 0, element.frame.maxY <= limit {
             return element
         }
-        shot("i06b-\(name)-unreachable")
         XCTFail(
             "\(name) frame \(element.frame) is outside the visible area " +
                 "(limit \(limit), screen \(app.frame.height)); scrollviews " +
-                "\(app.scrollViews.count)\n\(app.debugDescription)",
+                "\(app.scrollViews.count)",
             file: file, line: line
         )
         return element
@@ -218,7 +233,7 @@ final class KeelImportTests: XCTestCase {
         let button = app.buttons[label]
         XCTAssertTrue(
             button.waitForExistence(timeout: 10),
-            "missing control: \(label)\n\(app.debugDescription)",
+            "missing control: \(label)",
             file: file, line: line
         )
         return reveal(button, name: label, file: file, line: line)
@@ -245,9 +260,8 @@ final class KeelImportTests: XCTestCase {
         shot("i02-import-textarea")
 
         // --- partial typing updates the word count --------------------------
-        app.typeMnemonicWordWithSpace("abandon")
+        app.typeMnemonicWordWithSpace(words[0])
         waitForStaticText("1 word · 12, 15, 18, 21 or 24", timeout: 10)
-        shot("i03-import-partial")
         app.dismissKeyboardByBackgroundTap()
 
         // --- all-valid words with a wrong checksum are rejected ------------
@@ -273,26 +287,24 @@ final class KeelImportTests: XCTestCase {
         app.dismissKeyboardByBackgroundTap()
         XCTAssertTrue(
             app.waitForImportTextarea().exists,
-            "import textarea missing at 24 words\n\(app.debugDescription)"
+            "import textarea missing at 24 words"
         )
         revealButton("Continue")
         XCTAssertTrue(app.buttons["Continue"].isHittable, "Continue must be reachable at 24 words")
         revealBack()
         XCTAssertTrue(app.buttons["Back"].isHittable, "Back must be tappable at 24 words")
-        shot("i06-24-words")
 
         // --- 12-word phrase, typed, with a password-step round trip --------
         backToRoot()
         openImportPage()
         // First word followed by a space, then the rest into the same focus.
-        app.typeMnemonicWordWithSpace("abandon")
+        app.typeMnemonicWordWithSpace(words[0])
         waitForStaticText("1 word · 12, 15, 18, 21 or 24", timeout: 10)
         app.typeMnemonicPhrase(Array(words.dropFirst()), append: true)
         waitForStaticText("12 words ✓", timeout: 20)
         app.dismissKeyboardByBackgroundTap()
         revealButton("Continue")
         XCTAssertTrue(app.buttons["Continue"].isHittable, "Continue must be reachable at 12 words")
-        shot("i07-12-words")
 
         tapWhenEnabled("Continue")
         waitForStaticText("Set a local password", timeout: 20)
@@ -304,14 +316,13 @@ final class KeelImportTests: XCTestCase {
         let restored = app.waitForImportTextarea()
         let restoredValue = TypedInput.fieldValue(restored)
         XCTAssertTrue(
-            restoredValue.contains("about"),
-            "entered words must still be in the textarea after back\n\(app.debugDescription)"
+            restoredValue.contains(words.last!),
+            "entered words must still be in the textarea after back"
         )
         XCTAssertFalse(
             restoredValue.isEmpty,
             "word box must not read as empty after back"
         )
-        shot("i08-back-preserved")
         tapWhenEnabled("Continue")
         waitForStaticText("Set a local password", timeout: 20)
 
@@ -341,11 +352,11 @@ final class KeelImportTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
-        app.enterOnboardingNickname("Tester")
+        app.enterOnboardingNickname(TestCredentials.nickname)
         let start = app.buttons["Start"]
         XCTAssertTrue(
             start.waitForExistence(timeout: 10),
-            "Start missing on the Done page\n\(app.debugDescription)"
+            "Start missing on the Done page"
         )
         let startEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "isEnabled == true"),
@@ -353,7 +364,7 @@ final class KeelImportTests: XCTestCase {
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
-            "Start stayed disabled after entering the nickname\n\(app.debugDescription)"
+            "Start stayed disabled after entering the nickname"
         )
         shot("i10-imported")
         start.tap()
@@ -374,7 +385,7 @@ final class KeelImportTests: XCTestCase {
         tap("Unlock")
         XCTAssertTrue(
             chatsRootAnchor.waitForExistence(timeout: 20),
-            "unlock with the import password did not reach the Chats root\n\(app.debugDescription)"
+            "unlock with the import password did not reach the Chats root"
         )
         shot("i13-unlocked")
         #endif

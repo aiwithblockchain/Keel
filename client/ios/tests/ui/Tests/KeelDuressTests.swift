@@ -5,19 +5,28 @@ import XCTest
 /// back to the normal first-run onboarding page, no wipe is announced, and the
 /// erased vault does not come back as a lock or home screen on relaunch.
 ///
-/// The vault is created by importing the fixed BIP-39 vector, and duress is
-/// enabled from the shared Settings page, so the password path needs no
-/// biometrics.
+/// This specialized flow creates a fresh account for this device through the
+/// onboarding UI (`Create new identity`, app-generated mnemonic; password and
+/// nickname from the test environment) and requires explicit
+/// `KEEL_TEST_CREATE_ACCOUNT=1` plus a clean install
+/// (`KEEL_TEST_CLEAN_INSTALL=1` in ios-ui-test.sh); default reuse runs skip
+/// instead of clearing data or creating an account. Duress is then enabled from
+/// the shared Settings page, so the password path needs no biometrics. No fixed
+/// or shared recovery phrase is used.
 final class KeelDuressTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
     private let password = TestCredentials.master
     private let duressPassword = TestCredentials.duress
-    /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
-    private let vector =
-        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
     override func setUpWithError() throws {
+        guard TestCredentials.createAccountAllowed else {
+            throw XCTSkip(
+                "requires a fresh onboarding account: set KEEL_TEST_CREATE_ACCOUNT=1 "
+                    + "with a clean install (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); "
+                    + "default runs reuse this device's existing account"
+            )
+        }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -112,50 +121,6 @@ final class KeelDuressTests: XCTestCase {
         XCTFail("field did not take keyboard focus\n\(app.debugDescription)")
     }
 
-    /// Imports the fixed vector through the recovery-phrase textarea and the
-    /// system keyboard.
-    private func completeOnboardingByImport() {
-        tap("Import recovery phrase")
-        let agree = app.buttons["Agree and continue"]
-        if agree.waitForExistence(timeout: 5) {
-            agree.tap()
-        }
-        app.waitForImportTextarea()
-        app.typeMnemonicPhrase(vector.split(separator: " ").map(String.init))
-        waitForStaticText("12 words ✓", timeout: 15)
-        app.dismissKeyboardByBackgroundTap()
-        tap("Continue")
-
-        waitForStaticText("Set a local password", timeout: 15)
-        let passwordFields = app.secureTextFields.allElementsBoundByIndex
-        XCTAssertEqual(
-            passwordFields.count, 2,
-            "expected two password fields, got \(passwordFields.count)"
-        )
-        typeText(passwordFields[0], password)
-        typeText(passwordFields[1], password)
-        dismissKeyboard()
-        tap("Continue")
-
-        waitForStaticText("You’re set", timeout: 40)
-        app.enterOnboardingNickname("Tester")
-        let start = app.buttons["Start"]
-        XCTAssertTrue(
-            start.waitForExistence(timeout: 10),
-            "Start missing on the Done page\n\(app.debugDescription)"
-        )
-        let startEnabled = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isEnabled == true"),
-            object: start
-        )
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
-            "Start stayed disabled after entering the nickname\n\(app.debugDescription)"
-        )
-        start.tap()
-        waitForHome(timeout: 15)
-    }
-
     private func openSecurity() {
         tap("Settings")
         waitForStaticText("Settings", timeout: 10)
@@ -208,9 +173,9 @@ final class KeelDuressTests: XCTestCase {
     }
 
     func testDuressWipe() throws {
-        // --- fixed-vector vault -------------------------------------------
+        // --- fresh device account -----------------------------------------
         shot("d01-onboarding-root")
-        completeOnboardingByImport()
+        TestOnboarding.createFreshIdentity(app)
         shot("d02-home-unlocked")
 
         // --- enable duress from Settings ----------------------------------

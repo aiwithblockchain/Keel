@@ -2,9 +2,12 @@ import XCTest
 
 /// Drives the shared Settings surface: password change and the duress toggle.
 ///
-/// Self-contained: the runner installs the app fresh before this class, so the
-/// test creates its own vault. The duress erase path is covered by its own
-/// acceptance; this test never enters the duress password on the lock screen.
+/// Self-contained: this specialized class creates its own vault from a clean
+/// onboarding and runs only with explicit `KEEL_TEST_CREATE_ACCOUNT=1` plus a
+/// clean install (`KEEL_TEST_CLEAN_INSTALL=1` in ios-ui-test.sh); default reuse
+/// runs skip instead of clearing data or creating an account. The duress erase
+/// path is covered by its own acceptance; this test never enters the duress
+/// password on the lock screen.
 final class KeelSettingsTests: XCTestCase {
     private var app: XCUIApplication!
     private let password = TestCredentials.master
@@ -13,6 +16,13 @@ final class KeelSettingsTests: XCTestCase {
     private let appBundleId = "com.huaxia.keel"
 
     override func setUpWithError() throws {
+        guard TestCredentials.createAccountAllowed else {
+            throw XCTSkip(
+                "requires a fresh onboarding account: set KEEL_TEST_CREATE_ACCOUNT=1 "
+                    + "with a clean install (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); "
+                    + "default runs reuse this device's existing account"
+            )
+        }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -22,7 +32,7 @@ final class KeelSettingsTests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(
             create.waitForExistence(timeout: 30),
-            "expected a clean install to reach onboarding, got:\n\(app.debugDescription)"
+            "expected a clean install to reach onboarding"
         )
     }
 
@@ -46,13 +56,13 @@ final class KeelSettingsTests: XCTestCase {
             any.tap()
             return
         }
-        XCTFail("missing control: \(label)\n\(app.debugDescription)")
+        XCTFail("missing control: \(label)")
     }
 
     private func waitForStaticText(_ label: String, timeout: TimeInterval = 15) {
         XCTAssertTrue(
             app.staticTexts[label].waitForExistence(timeout: timeout),
-            "missing text: \(label)\n\(app.debugDescription)"
+            "missing text: \(label)"
         )
     }
 
@@ -70,7 +80,7 @@ final class KeelSettingsTests: XCTestCase {
     private func waitForHome(timeout: TimeInterval = 20) {
         XCTAssertTrue(
             homeLockButton.waitForExistence(timeout: timeout),
-            "home screen (Lock now) did not appear\n\(app.debugDescription)"
+            "home screen (Lock now) did not appear"
         )
     }
 
@@ -162,24 +172,22 @@ final class KeelSettingsTests: XCTestCase {
     }
 
     private func readMnemonicWords(timeout: TimeInterval = 20) -> [String] {
+        // Never print the words or the app hierarchy here: this page displays
+        // the app-generated recovery phrase, which is answered only from screen.
         XCTAssertTrue(
             app.buttons["I wrote it down"].waitForExistence(timeout: timeout),
-            "recovery-phrase page did not appear\n\(app.debugDescription)"
+            "recovery-phrase page did not appear"
         )
         let deadline = Date().addingTimeInterval(timeout)
         var words: [String] = []
         repeat {
             words = extractWordsOnce()
             if words.count == 12 {
-                print("MNEMONIC: \(words.joined(separator: " "))")
                 return words
             }
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline
 
-        print("MNEMONIC-HIERARCHY-START")
-        print(app.debugDescription)
-        print("MNEMONIC-HIERARCHY-END")
         XCTFail("could not read 12 words from the recovery-phrase page (got \(words.count))")
         return words
     }
@@ -194,7 +202,7 @@ final class KeelSettingsTests: XCTestCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 10), "missing prompt Word #\(position)")
 
         let candidates = app.buttons.allElementsBoundByIndex.filter { $0.label == answer }
-        XCTAssertFalse(candidates.isEmpty, "no option offering \(answer) for word #\(position)")
+        XCTAssertFalse(candidates.isEmpty, "no option offering the expected word for word #\(position)")
         if candidates.count == 1 {
             candidates[0].tap()
             return
@@ -235,7 +243,7 @@ final class KeelSettingsTests: XCTestCase {
         )
         XCTAssertEqual(
             XCTWaiter.wait(for: [enabled], timeout: 10), .completed,
-            "confirmation did not complete: \(words)\n\(app.debugDescription)"
+            "confirmation did not complete"
         )
         continueButton.tap()
 
@@ -248,7 +256,7 @@ final class KeelSettingsTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
-        app.enterOnboardingNickname("Tester")
+        app.enterOnboardingNickname(TestCredentials.nickname)
         tap("Start")
         waitForHome(timeout: 15)
         shot("s02-home-unlocked")
@@ -294,7 +302,7 @@ final class KeelSettingsTests: XCTestCase {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(
             field.waitForExistence(timeout: 10),
-            "lock password field missing after relaunch\n\(app.debugDescription)"
+            "lock password field missing after relaunch"
         )
         tap("Unlock")
         waitForStaticText("Enter your password.", timeout: 10)
@@ -311,7 +319,7 @@ final class KeelSettingsTests: XCTestCase {
         openSecurity()
         shot("s03-security")
         openPasswordPage()
-        fillPasswordFields(current: "wrongpass1", new: changedPassword)
+        fillPasswordFields(current: TestCredentials.master + "-wrong", new: changedPassword)
         tap("Save")
         waitForStaticText("Incorrect password.", timeout: 15)
         shot("s04-password-rejected")
@@ -362,7 +370,7 @@ final class KeelSettingsTests: XCTestCase {
 
         // --- duress: enable then disable --------------------------------
         let row = duressRow()
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "duress row missing\n\(app.debugDescription)")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "duress row missing")
         XCTAssertTrue(row.label.contains("Off"), "duress should start off: \(row.label)")
         row.tap()
         waitForStaticText("Duress password", timeout: 10)
@@ -389,7 +397,7 @@ final class KeelSettingsTests: XCTestCase {
         let persistedOnRow = duressRow()
         XCTAssertTrue(
             persistedOnRow.waitForExistence(timeout: 10),
-            "duress row missing after relaunch\n\(app.debugDescription)"
+            "duress row missing after relaunch"
         )
         XCTAssertTrue(
             persistedOnRow.label.contains("On"),
@@ -417,7 +425,7 @@ final class KeelSettingsTests: XCTestCase {
         let persistedOffRow = duressRow()
         XCTAssertTrue(
             persistedOffRow.waitForExistence(timeout: 10),
-            "duress row missing after relaunch\n\(app.debugDescription)"
+            "duress row missing after relaunch"
         )
         XCTAssertTrue(
             persistedOffRow.label.contains("Off"),

@@ -5,14 +5,24 @@ import XCTest
 ///
 /// Runs against the 0.3.18 build already installed in the container
 /// (`test-without-building`). No test installs, uninstalls or re-seeds the app;
-/// each `setUp` relaunches the process and recovers to the lock screen (or the
-/// Chats root when the relaunch resumed unlocked), so one failure cannot leak
-/// state into the next test. Failure screenshots come from xcodebuild's result
-/// bundle, so none are attached here.
+/// each `setUp` relaunches the process and lands on the lock screen, the Chats
+/// root (when the relaunch resumed unlocked), or onboarding on a clean install.
+/// Default reuse mode: a locked or unlocked existing device account is reused
+/// (unlocking with `KEEL_TEST_PASSWORD` when needed) without creating an
+/// account. Landing on onboarding never assumes a pre-seeded vault: the shared
+/// onboarding helper restores this device's own account when its recorded
+/// phrase is supplied through `KEEL_TEST_MNEMONIC_FILE`/`KEEL_TEST_RECOVERY_PHRASE`.
+/// Only explicit `KEEL_TEST_CREATE_ACCOUNT=1` lets onboarding create a fresh
+/// device identity through the UI (`Create new identity`, app-generated
+/// mnemonic), as in the centralized acceptance pass run with
+/// `KEEL_TEST_CLEAN_INSTALL=1` + `KEEL_TEST_CREATE_ACCOUNT=1`; without a phrase
+/// or that opt-in onboarding fails with guidance. Every device/simulator has
+/// its own account, seed and nickname; nothing is shared. Failure screenshots
+/// come from xcodebuild's result bundle, so none are attached here.
 ///
 /// Deletion is the one destructive case: it erases the vault, so it runs last
 /// (`testZ…`) and only when the runner exports `TEST_RUNNER_KEEL_ACCEPT_DELETE=1`.
-/// Without that opt-in it skips and the seeded vault survives the run.
+/// Without that opt-in it skips and this device's account survives the run.
 ///
 /// Reviewable assertions, per test:
 /// 1. unlock      → the Chats header's "Lock now" button exists.
@@ -128,18 +138,20 @@ final class KeelAcceptanceTests: XCTestCase {
         _ = XCTWaiter.wait(for: [gone], timeout: 5)
     }
 
-    /// Every test runs against the seeded vault. Landing on onboarding means
-    /// the environment is wrong (container wiped or app reinstalled), which
-    /// must fail loudly rather than quietly skip the acceptance run.
-    private func requireVault() {
-        if landing == .onboarding {
-            XCTFail(
-                "expected the seeded vault in the simulator container, but the app launched into onboarding"
-            )
-        }
+    /// Ensures the run is backed by this device's own account. An existing
+    /// locked/Chats session is reused as-is. A clean install lands on
+    /// onboarding: the shared helper restores this device's recorded phrase
+    /// when provided through the process environment/protected file, or creates
+    /// a fresh identity only with explicit `KEEL_TEST_CREATE_ACCOUNT=1`;
+    /// otherwise it fails with guidance. No pre-seeded vault is assumed.
+    private func prepareAccount() {
+        guard landing == .onboarding else { return }
+        TestOnboarding.completeFromCleanOnboarding(app)
+        landing = .chats
     }
 
-    /// Recovers to the Chats root from either start state.
+    /// Recovers to the Chats root from either start state, creating or
+    /// restoring this device's account first when onboarding is showing.
     private func ensureChatsRoot() {
         switch landing {
         case .chats:
@@ -147,10 +159,9 @@ final class KeelAcceptanceTests: XCTestCase {
         case .locked:
             unlockViaPassword()
         case .onboarding:
-            XCTFail("no vault to unlock\n\(app.debugDescription)")
-            return
+            prepareAccount()
         }
-        assertOnChatsRoot("after unlock")
+        assertOnChatsRoot("after onboarding/unlock")
     }
 
     private func unlockViaPassword() {
@@ -192,7 +203,7 @@ final class KeelAcceptanceTests: XCTestCase {
     // MARK: - 1. Unlock
 
     func testUnlockExistingVault() throws {
-        requireVault()
+        prepareAccount()
         if landing == .chats {
             // A relaunch that resumed unlocked must still exercise the real
             // lock screen → password → Chats path.
@@ -209,7 +220,7 @@ final class KeelAcceptanceTests: XCTestCase {
     // MARK: - 2. Send text
 
     func testSendTextMessage() throws {
-        requireVault()
+        prepareAccount()
         ensureChatsRoot()
         try openAnyConversation()
 
@@ -444,7 +455,7 @@ final class KeelAcceptanceTests: XCTestCase {
     // MARK: - 3. Lock then unlock
 
     func testLockThenUnlock() throws {
-        requireVault()
+        prepareAccount()
         ensureChatsRoot()
 
         tap("Lock now")
@@ -460,7 +471,6 @@ final class KeelAcceptanceTests: XCTestCase {
     // MARK: - 4. Local account deletion (destructive, opt-in, runs last)
 
     func testZLocalAccountDeletion() throws {
-        requireVault()
         // The test process reads KEEL_ACCEPT_DELETE; the shell exports
         // TEST_RUNNER_KEEL_ACCEPT_DELETE=1 and xcodebuild strips the prefix
         // before handing it to the runner — do not rename either side alone.
@@ -468,6 +478,7 @@ final class KeelAcceptanceTests: XCTestCase {
             ProcessInfo.processInfo.environment["KEEL_ACCEPT_DELETE"] == "1",
             "destructive: export TEST_RUNNER_KEEL_ACCEPT_DELETE=1 to erase the vault"
         )
+        prepareAccount()
         ensureChatsRoot()
 
         tap("Settings")
@@ -602,7 +613,7 @@ final class KeelAcceptanceTests: XCTestCase {
     }
 
     func testAboutVersion() throws {
-        requireVault()
+        prepareAccount()
         ensureChatsRoot()
 
         tap("Settings")

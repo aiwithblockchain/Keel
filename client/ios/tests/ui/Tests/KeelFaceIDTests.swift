@@ -7,6 +7,14 @@ import XCTest
 /// 130s in the background. Enabling duress removes the biometric wrap on
 /// purpose, so the duress stage must fall back to the password.
 ///
+/// This specialized flow creates a fresh account for this device through the
+/// onboarding `Create new identity` UI (password and nickname from the test
+/// environment) and requires explicit `KEEL_TEST_CREATE_ACCOUNT=1` plus a clean
+/// install (`KEEL_TEST_CLEAN_INSTALL=1` in ios-ui-test.sh); default reuse runs
+/// skip instead of clearing data or creating an account. Because this suite
+/// tests Face ID rather than import, it never uses a fixed or shared recovery
+/// phrase.
+///
 /// Do not add this class to `ios-ui-test.sh`: the simulator has no Face ID and
 /// the system prompt can never be completed there.
 final class KeelFaceIDTests: XCTestCase {
@@ -16,15 +24,19 @@ final class KeelFaceIDTests: XCTestCase {
     private let changedPassword = TestCredentials.changed
     private let duressPassword = TestCredentials.duress
     private var systemAlertMonitor: NSObjectProtocol?
-    /// Android acceptance lib.mjs TEST_MNEMONIC: valid BIP-39 checksum.
-    private let vector =
-        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
     /// The soft lock needs 120s; 130s leaves margin without ever reaching the
     /// 1h hard-lock interval.
     private let backgroundSeconds: TimeInterval = 130
 
     override func setUpWithError() throws {
+        guard TestCredentials.createAccountAllowed else {
+            throw XCTSkip(
+                "requires a fresh onboarding account: set KEEL_TEST_CREATE_ACCOUNT=1 "
+                    + "with a clean install (KEEL_TEST_CLEAN_INSTALL=1 in ios-ui-test.sh); "
+                    + "default runs reuse this device's existing account"
+            )
+        }
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -298,44 +310,10 @@ final class KeelFaceIDTests: XCTestCase {
         XCTFail("field did not take keyboard focus\n\(app.debugDescription)")
     }
 
-    private func importField() -> XCUIElement {
-        let area = app.textViews.firstMatch
-        if area.waitForExistence(timeout: 5) {
-            return area
-        }
-        let line = app.textFields.firstMatch
-        if line.waitForExistence(timeout: 5) {
-            return line
-        }
-        XCTFail("recovery phrase field missing\n\(app.debugDescription)")
-        return area
-    }
-
-    private func completeOnboardingByImport() {
-        tap("Import recovery phrase")
-        let agree = app.buttons["Agree and continue"]
-        if agree.waitForExistence(timeout: 5) {
-            agree.tap()
-        }
-        typeText(importField(), vector)
-        dismissKeyboard()
-        tap("Continue")
-
-        waitForStaticText("Set a local password", timeout: 15)
-        let passwordFields = app.secureTextFields.allElementsBoundByIndex
-        XCTAssertEqual(
-            passwordFields.count, 2,
-            "expected two password fields, got \(passwordFields.count)"
-        )
-        typeText(passwordFields[0], password)
-        typeText(passwordFields[1], password)
-        dismissKeyboard()
-        tap("Continue")
-
-        waitForStaticText("You’re set", timeout: 40)
-        app.enterOnboardingNickname("Tester")
-        tap("Start")
-        waitForHome(timeout: 15)
+    /// Creates a fresh account for this device through the onboarding UI
+    /// (`Create new identity`) with the environment password and nickname.
+    private func completeOnboarding() {
+        TestOnboarding.createFreshIdentity(app)
     }
 
     private func openSecurity() {
@@ -581,7 +559,7 @@ final class KeelFaceIDTests: XCTestCase {
         // The consent can also surface once the app reaches the network; poll
         // again before the first typing begins.
         dismissCellularDataAlertIfPresent(seconds: 5)
-        completeOnboardingByImport()
+        completeOnboarding()
         shot("f02-home-unlocked")
         openSecurity()
         // Fresh vault: the Face ID switch starts off and is actionable.
