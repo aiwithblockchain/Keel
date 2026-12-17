@@ -789,9 +789,8 @@ pub(crate) fn classify_external_port_types(ports: &[&str]) -> ExternalAudioRoute
     let mut car = false;
     for port in ports {
         match *port {
-            "Headphones" | "HeadsetMic" | "LineOut" | "USBAudio" | "HDMI" | "DisplayPort" => {
-                wired = true
-            }
+            "Headphones" | "HeadsetMic" | "LineOut" | "USBAudio" | "HDMI" | "DisplayPort"
+            | "PCI" | "FireWire" | "AVB" | "Thunderbolt" => wired = true,
             "BluetoothA2DP"
             | "BluetoothA2DPOutput"
             | "BluetoothHFP"
@@ -2909,6 +2908,13 @@ mod tests {
             classify_external_port_types(&["HDMI", "DisplayPort"]),
             ExternalAudioRoute::Wired
         );
+        for port in ["PCI", "FireWire", "AVB", "Thunderbolt"] {
+            assert_eq!(
+                classify_external_port_types(&[port]),
+                ExternalAudioRoute::Wired,
+                "port={port}"
+            );
+        }
         assert_eq!(
             classify_external_port_types(&["BluetoothA2DP"]),
             ExternalAudioRoute::Bluetooth
@@ -2950,6 +2956,7 @@ mod tests {
                 "Speaker",
                 "Receiver",
                 "AirPlay",
+                "Virtual",
                 "Unknown"
             ]),
             ExternalAudioRoute::None
