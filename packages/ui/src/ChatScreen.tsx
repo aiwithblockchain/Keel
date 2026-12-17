@@ -3552,6 +3552,10 @@ function VoicePlayer({
   // Pause() calls we initiated while the element was playing; their queued
   // `pause` events must not be treated as a system audio interruption.
   const expectedSelfPause = useRef(0);
+  // Only a play() authorized right before it may surface as playing; a browser
+  // auto-resume on focus regain is re-paused and takes the interruption path.
+  const playAuthorized = useRef(false);
+  const pausedProgress = useRef<number | null>(null);
   function markSelfPause(audio: HTMLAudioElement | null) {
     if (audio && !audio.paused) {
       expectedSelfPause.current += 1;
@@ -3560,14 +3564,20 @@ function VoicePlayer({
 
   useEffect(() => {
     mountedRef.current = true;
+    if (audioRef.current) {
+      audioRef.current.muted = true;
+    }
     return () => {
       mountedRef.current = false;
       const audio = audioRef.current;
       if (audio) {
+        audio.muted = true;
         markSelfPause(audio);
         audio.pause();
         audio.currentTime = 0;
       }
+      playAuthorized.current = false;
+      pausedProgress.current = null;
       playAttempt.current += 1;
       playPending.current = false;
       const wasActive = voice.clearActive(messageId);
@@ -3591,6 +3601,11 @@ function VoicePlayer({
     failureReported.current = true;
     playAttempt.current += 1;
     playPending.current = false;
+    playAuthorized.current = false;
+    pausedProgress.current = null;
+    if (audioRef.current) {
+      audioRef.current.muted = true;
+    }
     voice.clearActive(messageId);
     setStatus("failed");
     voice.session.fail();
@@ -3627,10 +3642,13 @@ function VoicePlayer({
         attempted.current = false;
         const audio = audioRef.current;
         if (audio) {
+          audio.muted = true;
           markSelfPause(audio);
           audio.pause();
           audio.currentTime = 0;
         }
+        playAuthorized.current = false;
+        pausedProgress.current = null;
         if (mountedRef.current) {
           setElapsed(0);
           setStatus("idle");
@@ -3639,6 +3657,12 @@ function VoicePlayer({
       pauseKeep: () => {
         playAttempt.current += 1;
         playPending.current = false;
+        playAuthorized.current = false;
+        const audio = audioRef.current;
+        if (audio) {
+          audio.muted = true;
+          pausedProgress.current = audio.currentTime;
+        }
         markSelfPause(audioRef.current);
         audioRef.current?.pause();
         if (mountedRef.current) {
@@ -3656,6 +3680,8 @@ function VoicePlayer({
     if (blockedRef.current) {
       return;
     }
+    playAuthorized.current = false;
+    audio.muted = true;
     const attempt = ++playAttempt.current;
     playPending.current = true;
     failureReported.current = false;
@@ -3688,35 +3714,47 @@ function VoicePlayer({
         }
         return;
       }
-      // A new play() clears any expected self-pause whose event was dropped.
-      expectedSelfPause.current = 0;
-      audio.play().then(
-        () => {
-          if (playAttempt.current === attempt) {
-            playPending.current = false;
-            voice.session.markPlaying();
-          }
-        },
-        (error: unknown) => {
-          if (playAttempt.current !== attempt) {
-            return;
-          }
-          playPending.current = false;
-          if (isInterruptedPlay(error)) {
-            // A system pause during play() rejects it with AbortError before
-            // any pause event may be dispatched; run the same interruption
-            // path so a starting clip pauses in place and keeps progress.
-            voice.session.handleAudioPaused();
-            if (mountedRef.current) {
-              setStatus((current) =>
-                current === "starting" ? "paused" : current,
-              );
+      playAuthorized.current = true;
+      pausedProgress.current = null;
+      audio.muted = false;
+      try {
+        // A new play() clears any expected self-pause whose event was dropped.
+        expectedSelfPause.current = 0;
+        audio.play().then(
+          () => {
+            if (playAttempt.current === attempt) {
+              playPending.current = false;
+              voice.session.markPlaying();
             }
-            return;
-          }
-          reportFailure();
-        },
-      );
+          },
+          (error: unknown) => {
+            if (playAttempt.current !== attempt) {
+              return;
+            }
+            playPending.current = false;
+            if (isInterruptedPlay(error)) {
+              // A system pause during play() rejects it with AbortError before
+              // any pause event may be dispatched; run the same interruption
+              // path so a starting clip pauses in place and keeps progress.
+              playAuthorized.current = false;
+              pausedProgress.current = audio.currentTime;
+              audio.muted = true;
+              voice.session.handleAudioPaused();
+              if (mountedRef.current) {
+                setStatus((current) =>
+                  current === "starting" ? "paused" : current,
+                );
+              }
+              return;
+            }
+            reportFailure();
+          },
+        );
+      } catch {
+        playAuthorized.current = false;
+        audio.muted = true;
+        reportFailure();
+      }
     })();
   }
 
@@ -3748,6 +3786,9 @@ function VoicePlayer({
       // Playing is always pausable, even if play() has not settled yet.
       playAttempt.current += 1;
       playPending.current = false;
+      playAuthorized.current = false;
+      audio.muted = true;
+      pausedProgress.current = audio.currentTime;
       markSelfPause(audio);
       audio.pause();
       voice.session.pause();
@@ -3820,15 +3861,47 @@ function VoicePlayer({
           src={url}
           preload="metadata"
           onPlay={() => {
-            playPending.current = false;
-            setStatus("playing");
+            if (playAuthorized.current) {
+              playPending.current = false;
+              setStatus("playing");
+              return;
+            }
+            playAuthorized.current = false;
+            const audio = audioRef.current;
+            if (audio) {
+              audio.muted = true;
+              markSelfPause(audio);
+              audio.pause();
+              const pausedAt = pausedProgress.current;
+              if (
+                pausedAt !== null &&
+                Math.abs(audio.currentTime - pausedAt) > 0.001
+              ) {
+                audio.currentTime = pausedAt;
+                if (mountedRef.current) {
+                  setElapsed(pausedAt * 1000);
+                }
+              }
+            }
+            voice.session.handleAudioPaused();
+            setStatus((current) =>
+              current === "playing" || current === "starting"
+                ? "paused"
+                : current,
+            );
           }}
           onPause={() => {
             if (expectedSelfPause.current > 0) {
               expectedSelfPause.current -= 1;
+              playAuthorized.current = false;
             } else {
               const audio = audioRef.current;
               if (audio && !audio.ended && !audio.error) {
+                playAuthorized.current = false;
+                pausedProgress.current = audio.currentTime;
+                audio.muted = true;
+                markSelfPause(audio);
+                audio.pause();
                 voice.session.handleAudioPaused();
               }
             }
@@ -3839,6 +3912,11 @@ function VoicePlayer({
             );
           }}
           onEnded={() => {
+            playAuthorized.current = false;
+            pausedProgress.current = null;
+            if (audioRef.current) {
+              audioRef.current.muted = true;
+            }
             setStatus("ended");
             setElapsed(0);
             voice.session.end();

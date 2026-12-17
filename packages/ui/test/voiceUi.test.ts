@@ -193,6 +193,141 @@ test("VoicePlayer treats only unexpected pauses as system interruption", () => {
   assert.match(start, /expectedSelfPause\.current = 0;\s*audio\.play\(\)\.then\(/);
 });
 
+test("VoicePlayer rejects unauthorized play resumes and keeps paused progress", () => {
+  const cleanup = slice(
+    voice,
+    "useEffect(() => {\n    mountedRef.current = true;",
+    "// One reporter for both",
+  );
+  const report = slice(voice, "function reportFailure() {", "// pause() while play()");
+  const stop = slice(voice, "stop: () => {", "pauseKeep: () => {");
+  const pauseKeep = slice(voice, "pauseKeep: () => {", "function startPlayback(");
+  const start = slice(voice, "function startPlayback(", "useEffect(() => {\n    if (!autoPlay)");
+  const toggle = slice(voice, "function toggle()", "async function toggleRoute()");
+  const playing = slice(toggle, 'if (status === "playing") {', "if (playPending.current)");
+  const onPlay = slice(voice, "onPlay={() => {", "onPause={() => {");
+  const onPause = slice(voice, "onPause={() => {", "onEnded={() => {");
+  const onEnded = slice(voice, "onEnded={() => {", "onError={() => {");
+  const abortBranch = slice(start, "if (isInterruptedPlay(error)) {", "reportFailure();");
+  const syncCatch = slice(start, "} catch {", "})();");
+
+  // Mounted muted before any playback; only an authorized start unmutes.
+  assert.match(
+    cleanup,
+    /mountedRef\.current = true;\s*if \(audioRef\.current\) \{\s*audioRef\.current\.muted = true;/,
+  );
+  const unmutes = voice.match(/\.muted = false/g) ?? [];
+  assert.equal(unmutes.length, 1);
+  assert.match(
+    start,
+    /playAuthorized\.current = true;\s*pausedProgress\.current = null;\s*audio\.muted = false;\s*try \{/,
+  );
+  assert.doesNotMatch(onPlay, /\.muted = false/);
+
+  // Authorization flips only after beginAttempt succeeds and the attempt is
+  // still current; a synchronous play() throw resets and reports failure.
+  const begin = start.indexOf("await voice.session.beginAttempt");
+  const attemptCheck = start.indexOf("if (playAttempt.current !== attempt)");
+  const notOk = start.indexOf("if (!result.ok) {");
+  const authorized = start.indexOf("playAuthorized.current = true;");
+  const unmute = start.indexOf("audio.muted = false;");
+  const play = start.indexOf("audio.play()");
+  assert.ok(
+    begin >= 0 &&
+      attemptCheck > begin &&
+      notOk > attemptCheck &&
+      authorized > notOk &&
+      unmute > authorized &&
+      play > unmute,
+    "authorization runs immediately before play() after the result checks",
+  );
+  const notOkBlock = slice(start, "if (!result.ok) {", "playAuthorized.current = true;");
+  assert.doesNotMatch(notOkBlock, /playAuthorized\.current = true|audio\.muted = false/);
+  assert.match(
+    start,
+    /playAuthorized\.current = true;\s*pausedProgress\.current = null;\s*audio\.muted = false;\s*try \{[\s\S]*?expectedSelfPause\.current = 0;\s*audio\.play\(\)\.then\(/,
+  );
+  assert.match(
+    syncCatch,
+    /playAuthorized\.current = false;\s*audio\.muted = true;\s*reportFailure\(\);/,
+  );
+
+  // Every pause/failure/lifecycle path revokes authorization and mutes.
+  for (const [name, part] of [
+    ["cleanup", cleanup],
+    ["reportFailure", report],
+    ["stop", stop],
+    ["pauseKeep", pauseKeep],
+    ["toggle playing", playing],
+    ["onPause", onPause],
+    ["onPlay", onPlay],
+    ["onEnded", onEnded],
+    ["AbortError", abortBranch],
+    ["sync catch", syncCatch],
+  ] as const) {
+    assert.match(part, /playAuthorized\.current = false/, name);
+    assert.match(part, /muted = true;/, name);
+  }
+  assert.match(report, /playAuthorized\.current = false;\s*pausedProgress\.current = null;\s*if \(audioRef\.current\) \{\s*audioRef\.current\.muted = true;/);
+  assert.match(onEnded, /playAuthorized\.current = false;\s*pausedProgress\.current = null;\s*if \(audioRef\.current\) \{\s*audioRef\.current\.muted = true;/);
+
+  // Progress is recorded on every pause route and cleared on lifecycle exits.
+  for (const [name, part] of [
+    ["toggle playing", playing],
+    ["pauseKeep", pauseKeep],
+    ["onPause", onPause],
+    ["AbortError", abortBranch],
+  ] as const) {
+    assert.match(part, /pausedProgress\.current = audio\.currentTime;/, name);
+  }
+  for (const [name, part] of [
+    ["startPlayback", start],
+    ["stop", stop],
+    ["cleanup", cleanup],
+    ["reportFailure", report],
+    ["onEnded", onEnded],
+  ] as const) {
+    assert.match(part, /pausedProgress\.current = null;/, name);
+  }
+  assert.doesNotMatch(onPlay, /pausedProgress\.current = null/);
+  assert.doesNotMatch(abortBranch, /pausedProgress\.current = null/);
+  const stopZero = stop.indexOf("audio.currentTime = 0;");
+  const stopNull = stop.indexOf("pausedProgress.current = null;");
+  const cleanupZero = cleanup.indexOf("audio.currentTime = 0;");
+  const cleanupNull = cleanup.indexOf("pausedProgress.current = null;");
+  assert.ok(stopZero >= 0 && stopNull > stopZero);
+  assert.ok(cleanupZero >= 0 && cleanupNull > cleanupZero);
+  assert.match(playing, /playAuthorized\.current = false;\s*audio\.muted = true;\s*pausedProgress\.current = audio\.currentTime;\s*markSelfPause\(audio\);\s*audio\.pause\(\);/);
+  assert.match(pauseKeep, /playAuthorized\.current = false;[\s\S]*?audio\.muted = true;[\s\S]*?pausedProgress\.current = audio\.currentTime;[\s\S]*?markSelfPause\(audioRef\.current\);\s*audioRef\.current\?\.pause\(\);/);
+
+  // onPause guards external pauses and only consumes exact self pauses.
+  assert.match(onPause, /if \(expectedSelfPause\.current > 0\) \{\s*expectedSelfPause\.current -= 1;\s*playAuthorized\.current = false;/);
+  const externalPause = slice(
+    onPause,
+    "if (audio && !audio.ended && !audio.error) {",
+    "voice.session.handleAudioPaused();",
+  );
+  assert.match(
+    externalPause,
+    /playAuthorized\.current = false;[\s\S]*?pausedProgress\.current = audio\.currentTime;[\s\S]*?audio\.muted = true;[\s\S]*?markSelfPause\(audio\);\s*audio\.pause\(\);/,
+  );
+
+  // Authorized onPlay surfaces playing; an unauthorized browser resume is
+  // immediately muted, paused, progress-restored and routed as interruption.
+  assert.match(onPlay, /if \(playAuthorized\.current\) \{\s*playPending\.current = false;\s*setStatus\("playing"\);\s*return;/);
+  const unauthorizedPlay = onPlay.slice(onPlay.indexOf("playAuthorized.current = false;"));
+  assert.match(
+    unauthorizedPlay,
+    /audio\.muted = true;\s*markSelfPause\(audio\);\s*audio\.pause\(\);\s*const pausedAt = pausedProgress\.current;\s*if \(\s*pausedAt !== null &&\s*Math\.abs\(audio\.currentTime - pausedAt\) > 0\.001\s*\) \{\s*audio\.currentTime = pausedAt;\s*if \(mountedRef\.current\) \{\s*setElapsed\(pausedAt \* 1000\);/,
+  );
+  assert.match(unauthorizedPlay, /voice\.session\.handleAudioPaused\(\);[\s\S]*?current === "playing" \|\| current === "starting"\s*\?\s*"paused"/);
+  assert.doesNotMatch(unauthorizedPlay, /playPending\.current = false|setStatus\("playing"\)|markPlaying|clearActive|setElapsed\(0\)/);
+  const pauseAt = unauthorizedPlay.indexOf("audio.pause();");
+  const restoreAt = unauthorizedPlay.indexOf("audio.currentTime = pausedAt;");
+  const pauseSessionAt = unauthorizedPlay.indexOf("voice.session.handleAudioPaused();");
+  assert.ok(pauseAt >= 0 && restoreAt > pauseAt && pauseSessionAt > restoreAt);
+});
+
 test("reportFailure cancels pending attempts and ignores re-entry", () => {
   const report = slice(voice, "function reportFailure() {", "// pause() while play()");
   assert.match(report, /if \(failureReported\.current\) \{\s*return;/);

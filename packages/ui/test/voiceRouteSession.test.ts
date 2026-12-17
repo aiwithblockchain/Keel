@@ -573,6 +573,7 @@ test("system audio pause follows the interruption path and is idempotent", async
   assert.equal(snap.interrupted, false);
   assert.equal(snap.phase, "paused");
   assert.equal(fake.releaseCalls, 1);
+  assert.equal(fake.setCalls.length, 2);
 
   const resumed = await session.beginAttempt({ resume: true });
   assert.deepEqual(resumed, { ok: true, route: "earpiece" });
