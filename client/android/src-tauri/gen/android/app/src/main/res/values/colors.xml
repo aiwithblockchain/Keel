@@ -1,0 +1,5 @@
+<resources>
+    <!-- Matches the navy color in packages/ui/src/styles.css so the launch window and
+         the WebView first frame have no colour jump. -->
+    <color name="keel_navy">#0b1220</color>
+</resources>

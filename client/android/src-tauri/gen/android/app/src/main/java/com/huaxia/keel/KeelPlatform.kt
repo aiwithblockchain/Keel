@@ -162,6 +162,13 @@ object KeelPlatform {
     private var navigationModeObserver: ContentObserver? = null
     /** Foreground re-dispatch: the cheap double insurance after a return. */
     private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+    /**
+     * True between the live Activity's onResume and onPause. The window-focus
+     * flag can still read true while the system already hides the clipboard
+     * during a background transition; this flag closes that gap.
+     */
+    @Volatile
+    private var activityForeground = false
 
     /** Longest a recreate/restore may swallow back before the user is let out. */
     private const val BACK_GUARD_TIMEOUT_MS = 5_000L
@@ -235,6 +242,10 @@ object KeelPlatform {
     /** The live Activity; media pickers and recorders need it for results. */
     @JvmStatic
     fun activity(): Activity? = activityRef?.get()
+
+    /** True between the live Activity's onResume and onPause. */
+    @JvmStatic
+    fun isForeground(): Boolean = activityForeground
 
     @JvmStatic
     fun attach(activity: Activity) {
@@ -367,6 +378,14 @@ object KeelPlatform {
                     if (activityRef?.get() !== resumed) {
                         return
                     }
+                    activityForeground = true
+                    KeelVoiceRoute.onAppForegrounded()
+                    // A conditional clipboard clear remembered while backgrounded
+                    // retries as soon as the app resumes; the window-focus
+                    // callback covers a focus that only returns later still.
+                    pendingClipboardClear?.let { pending ->
+                        attemptClipboardClear(resumed, pending, dropWhenUnreadable = false)
+                    }
                     val content = resumed.findViewById<View>(android.R.id.content) ?: return
                     // Only redispatch: the insets path updates the inset and
                     // the padding, and the layout listener publishes both
@@ -378,9 +397,23 @@ object KeelPlatform {
 
                 override fun onActivityStarted(activity: Activity) {}
 
-                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {
+                    if (activityRef?.get() !== activity) {
+                        return
+                    }
+                    activityForeground = false
+                    KeelVoiceRoute.onAppBackgrounded()
+                }
 
-                override fun onActivityStopped(activity: Activity) {}
+                override fun onActivityStopped(activity: Activity) {
+                    if (activityRef?.get() !== activity) {
+                        return
+                    }
+                    // Backstop for a missed pause: releaseOnMain emits
+                    // suspended only once per active session, so a normal
+                    // pause→stop pair stays single-shot.
+                    KeelVoiceRoute.onAppBackgrounded()
+                }
 
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
 
@@ -529,6 +562,7 @@ object KeelPlatform {
         activity.runOnUiThread {
             if (activityRef?.get() === activity) {
                 activityRef = null
+                activityForeground = false
                 webViewRef = null
                 documentStartScript = null
                 envBottomScript = null
@@ -543,6 +577,7 @@ object KeelPlatform {
                 activePrompt?.cancelAuthentication()
                 activePrompt = null
                 activeCallbackId = 0
+                KeelVoiceRoute.onAppDetached()
             }
         }
     }
@@ -762,44 +797,103 @@ object KeelPlatform {
     }
 
     /**
+     * Hash of the secret the export page asked to clear while the window had
+     * no input focus. Android 10+ returns a null primary clip to an unfocused
+     * app, so the clear issued on backgrounding cannot run then; regaining
+     * focus retries this one hash. Only a clipboard still holding exactly that
+     * text is cleared — anything copied since hashes differently.
+     */
+    @Volatile
+    private var pendingClipboardClear: String? = null
+
+    /**
      * Clears the clipboard only when its text still hashes to `expectedHash`
      * (lowercase SHA-256 hex). The read, compare and clear happen inside this
      * one call on the caller's thread — best effort only, since the system
      * clipboard has no CAS and another process can still write between the
      * two ClipboardManager calls. Empty or missing text, a mismatching hash
      * and any failure all leave the clipboard untouched and answer false.
+     * While the app is not resumed/focused the system hides the clip
+     * (Android 10+), so the hash is remembered and retried on resume and on
+     * window focus. The focus flag can still read true during the background
+     * transition while the clip is already hidden, so a null/empty read is
+     * remembered too; a retry that still reads nothing drops it instead of
+     * re-pending forever.
      */
     @JvmStatic
     fun clearClipboardIfHash(context: Context, expectedHash: String): Boolean {
         if (expectedHash.isEmpty()) return false
-        return try {
-            val manager =
-                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    ?: return false
-            val clip = manager.primaryClip ?: return false
-            if (clip.itemCount == 0) return false
-            val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return false
-            if (text.isEmpty()) return false
-            val digest =
-                MessageDigest
-                    .getInstance("SHA-256")
-                    .digest(text.toByteArray(Charsets.UTF_8))
-            val hash =
-                digest.joinToString("") { byte ->
-                    // Locale.ROOT keeps %x ASCII: localized digits would never
-                    // match the Rust side's lowercase hex.
-                    String.format(Locale.ROOT, "%02x", byte.toInt() and 0xFF)
+        return attemptClipboardClear(context, expectedHash, dropWhenUnreadable = false)
+    }
+
+    /**
+     * Retries the conditional clear remembered while backgrounded or while a
+     * transitional read came back hidden. Called on the main thread from
+     * MainActivity.onWindowFocusChanged; a mismatching or still-empty
+     * clipboard drops the pending hash, never clears.
+     */
+    @JvmStatic
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) return
+        val pending = pendingClipboardClear ?: return
+        val activity = activityRef?.get() ?: return
+        attemptClipboardClear(activity, pending, dropWhenUnreadable = true)
+    }
+
+    private fun attemptClipboardClear(
+        context: Context,
+        expectedHash: String,
+        dropWhenUnreadable: Boolean,
+    ): Boolean {
+        val foreground = activityForeground
+        val focused = activityRef?.get()?.window?.decorView?.hasWindowFocus() == true
+        var manager: ClipboardManager? = null
+        val clipText: String? = if (foreground && focused) {
+            try {
+                manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = manager?.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0).coerceToText(context)?.toString()
+                } else {
+                    null
                 }
-            if (hash != expectedHash) return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                manager.clearPrimaryClip()
-            } else {
-                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            } catch (_: Throwable) {
+                null
             }
-            true
+        } else {
+            null
+        }
+        val step =
+            decideClipboardClear(
+                expectedHash = expectedHash,
+                pending = pendingClipboardClear,
+                foreground = foreground,
+                focused = focused,
+                dropWhenUnreadable = dropWhenUnreadable,
+                clipText = clipText,
+                hash = ::clipboardTextHash,
+            )
+        if (!step.clear) {
+            pendingClipboardClear = step.pending
+            return false
+        }
+        val cleared = try {
+            val m = manager
+            if (m == null) {
+                false
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    m.clearPrimaryClip()
+                } else {
+                    m.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+                true
+            }
         } catch (_: Throwable) {
             false
         }
+        pendingClipboardClear = if (cleared || dropWhenUnreadable) null else expectedHash
+        return cleared
     }
 
     private const val PERMISSION_PREFS = "keel.permissions"
@@ -825,6 +919,36 @@ object KeelPlatform {
                 .apply()
         } catch (_: Throwable) {
             // Best effort: a lost flag only makes the state look unasked.
+        }
+    }
+
+    private const val KEY_NOTIFICATION_GRANTED_SEEN = "notification_granted_seen"
+
+    /**
+     * Whether the POST_NOTIFICATIONS grant was observed at least once. Tells
+     * an external revocation (`pm revoke` or the system settings toggle) apart
+     * from an in-app dialog denial: a revoked grant reports the never-asked
+     * state again so the row can prompt, while a denial stays denied.
+     */
+    private fun notificationGrantedSeen(context: Context): Boolean {
+        return try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_NOTIFICATION_GRANTED_SEEN, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun setNotificationGrantedSeen(context: Context, seen: Boolean) {
+        try {
+            context
+                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_NOTIFICATION_GRANTED_SEEN, seen)
+                .apply()
+        } catch (_: Throwable) {
+            // Best effort: a lost flag only affects the revoked-grant state.
         }
     }
 
@@ -863,7 +987,10 @@ object KeelPlatform {
      * reports denied). A not-granted permission distinguishes never-asked
      * (notDetermined, can request) from a prior denial: a denial stays
      * requestable while the system offers a rationale, otherwise it is
-     * permanent (settings-only). Encoded as "status|canRequest" (1/0).
+     * permanent (settings-only). A grant that disappeared without an in-app
+     * dialog denial (revoked via `pm revoke` or system settings) reports
+     * notDetermined again so the system can prompt once more. Encoded as
+     * "status|canRequest" (1/0).
      */
     @JvmStatic
     fun notificationPermission(context: Context): String {
@@ -876,10 +1003,21 @@ object KeelPlatform {
                 val granted =
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                         PackageManager.PERMISSION_GRANTED
+                if (granted && !notificationGrantedSeen(context)) {
+                    setNotificationGrantedSeen(context, true)
+                }
                 val status: String
                 var canRequest = false
                 when {
                     granted -> status = if (enabled) "granted" else "denied"
+                    notificationGrantedSeen(context) -> {
+                        // A prior grant is gone without an in-app dialog
+                        // denial: external revocation. Leave the flag set
+                        // until a dialog result rewrites it, so repeated reads
+                        // keep reporting the requestable state.
+                        status = "notDetermined"
+                        canRequest = true
+                    }
                     !notificationRequested(context) -> {
                         status = "notDetermined"
                         canRequest = true
@@ -1033,7 +1171,13 @@ object KeelPlatform {
         pendingPermission = null
         activityRef?.get()?.let { activity ->
             when (pending.name) {
-                Manifest.permission.POST_NOTIFICATIONS -> markNotificationRequested(activity)
+                Manifest.permission.POST_NOTIFICATIONS -> {
+                    markNotificationRequested(activity)
+                    // The dialog result owns the granted state: a denial
+                    // clears the revoked-grant hint so the next read reports
+                    // denied, a grant keeps it set.
+                    setNotificationGrantedSeen(activity, grants[pending.name] == true)
+                }
                 Manifest.permission.CAMERA -> markCameraRequested(activity)
             }
         }
@@ -1375,4 +1519,63 @@ internal fun encodeCameraPermission(
     !requested -> "notDetermined|1"
     !hasActivity -> "unknown|0"
     else -> "denied|${if (rationale) 1 else 0}"
+}
+
+/** Lowercase SHA-256 hex of clipboard text; matches the Rust marker. */
+internal fun clipboardTextHash(text: String): String =
+    MessageDigest
+        .getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8))
+        .joinToString("") { byte ->
+            // Locale.ROOT keeps %x ASCII: localized digits would never match
+            // the Rust side's lowercase hex.
+            String.format(Locale.ROOT, "%02x", byte.toInt() and 0xFF)
+        }
+
+/** Outcome of one conditional-clear attempt: whether to clear and what stays pending. */
+internal data class ClipboardClearStep(val clear: Boolean, val pending: String?)
+
+/**
+ * Pure decision for the conditional clipboard clear, split out of
+ * [KeelPlatform] so the background-transition race is unit-testable without
+ * Android framework classes.
+ *
+ * - Not resumed or not focused: remember [expectedHash] for the return retry.
+ * - Resumed and focused but the clip reads null/empty: during a background
+ *   transition the focus flag can still read true while the system already
+ *   hides the clip. Remember the hash on a first attempt; a retry
+ *   ([dropWhenUnreadable]) that still reads nothing drops it instead of
+ *   pending forever.
+ * - Different text: the user copied something else — drop the pending hash,
+ *   never clear.
+ * - Matching hash: clear and empty the pending slot.
+ */
+internal fun decideClipboardClear(
+    expectedHash: String,
+    pending: String?,
+    foreground: Boolean,
+    focused: Boolean,
+    dropWhenUnreadable: Boolean,
+    clipText: String?,
+    hash: (String) -> String,
+): ClipboardClearStep {
+    if (!foreground || !focused) {
+        return ClipboardClearStep(clear = false, pending = expectedHash)
+    }
+    if (clipText.isNullOrEmpty()) {
+        val next =
+            if (dropWhenUnreadable) {
+                if (pending == expectedHash) null else pending
+            } else {
+                expectedHash
+            }
+        return ClipboardClearStep(clear = false, pending = next)
+    }
+    if (hash(clipText) != expectedHash) {
+        return ClipboardClearStep(
+            clear = false,
+            pending = if (pending == expectedHash) null else pending,
+        )
+    }
+    return ClipboardClearStep(clear = true, pending = null)
 }

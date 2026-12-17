@@ -1,11 +1,14 @@
 package com.huaxia.keel
 
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
@@ -43,7 +46,12 @@ class MainActivity : TauriActivity() {
     // Draft cleanup is not this Activity's job: the shell's startup
     // maintenance runs it under the storage fence before the command channel
     // opens (design v7 §5.4), and onDestroy hands the rest to RunEvent::Exit.
-    enableEdgeToEdge()
+    // The UI is always dark, so keep light system-bar icons even when the
+    // device is in light mode.
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+    )
     // Edge-to-edge delivers the IME inset instead of resizing the window;
     // KeelPlatform shrinks the content area by that inset. adjustResize keeps
     // the system from panning the window on top of that.
@@ -67,6 +75,7 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     lockWebViewZoom(webView)
+    applyNativeWebViewSettings(webView)
     // Registers the console bridge before wry loads the page, so the shim is
     // in place for the first document. A recreated Activity re-registers on
     // its own WebView here.
@@ -92,11 +101,30 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /**
+   * Stops WebView-only chrome from showing through: system overscroll
+   * glow/stretch, root scrollbars, and the autofill picker. minSdk is 30, so
+   * the API 26 autofill property needs no version guard.
+   */
+  private fun applyNativeWebViewSettings(webView: WebView) {
+    webView.overScrollMode = View.OVER_SCROLL_NEVER
+    webView.isVerticalScrollBarEnabled = false
+    webView.isHorizontalScrollBarEnabled = false
+    webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+  }
+
   override fun onPause() {
     // The outgoing instance can still receive the press while a recreate is in
     // flight; arm the shared guard from there too.
     if (isChangingConfigurations) KeelPlatform.armBackGuard()
     super.onPause()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    // Android hides the clipboard from an unfocused app, so a conditional
+    // clear issued while backgrounding is retried here once focus returns.
+    KeelPlatform.onWindowFocusChanged(hasFocus)
   }
 
   override fun onDestroy() {

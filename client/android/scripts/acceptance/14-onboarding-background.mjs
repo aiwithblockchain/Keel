@@ -124,9 +124,9 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   // otherwise it opens the gate dialog instead of entering the mode.
   await sleep(200);
   await evalValue(conn, `document.querySelectorAll(".choice")[1].click()`);
-  const importReady = await waitForSelector(conn, ".mn-words", 60000);
+  const importReady = await waitForSelector(conn, "#keel-import-words", 60000);
   step(
-    "import step 2 shows the in-app keyboard",
+    "import step 2 shows the recovery phrase textarea",
     true,
     importReady,
     importReady === true,
@@ -143,11 +143,12 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   const typed = await typeMnemonicKeyboard(conn, TEST_MNEMONIC);
   const typedWords = typed?.ok === true ? await readMnemonicKeyboard(conn) : [];
   step(
-    "the phrase is committed on the in-app keyboard",
+    "the phrase is committed in the import textarea",
     { words: 12, matches: true },
     {
       typed: typed?.ok === true,
-      missing: typed?.missing ?? null,
+      reason: typed?.ok === true ? null : typed?.reason ?? null,
+      helper: typed?.helper ?? null,
       words: typedWords.length,
       matches: typedWords.join(" ") === TEST_MNEMONIC,
     },
@@ -189,9 +190,8 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     kept === TEST_MNEMONIC,
   );
 
-  // Back to step 1 without writing a vault. The in-app keyboard's Paste
-  // button is also a `.ghost` earlier in the DOM, so take the last one (the
-  // step's Back button).
+  // Back to step 1 without writing a vault. Back is the last `.ghost` in the
+  // DOM and the only ghost button left on the import step.
   await evalValue(
     conn,
     `(() => {

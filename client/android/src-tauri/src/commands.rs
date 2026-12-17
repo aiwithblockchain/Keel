@@ -196,6 +196,43 @@ pub async fn scan_torch(state: State<'_, CoreState>, on: bool) -> Result<bool, C
     .map_err(|_| crate::error::internal())
 }
 
+/// Voice output routing capabilities; a failed read reports speaker-only.
+#[tauri::command]
+pub async fn voice_route_capabilities() -> crate::voice_route::VoiceRouteCapabilities {
+    tauri::async_runtime::spawn_blocking(crate::voice_route::capabilities)
+        .await
+        .unwrap_or_else(|_| crate::voice_route::unsupported_capabilities())
+}
+
+/// Requests a local voice output route. The boolean is the single failure
+/// authority; `routeApplied`/`routeFailed` carry the applied route and reason.
+#[tauri::command]
+pub async fn voice_route_set(route: String) -> bool {
+    let requested = crate::voice_route::parse_route_choice(&route);
+    match tauri::async_runtime::spawn_blocking(move || crate::voice_route::set_route(&route)).await {
+        Ok(applied) => applied,
+        Err(_) => {
+            if let Some(requested) = requested {
+                crate::voice_route::publish_failure(
+                    requested,
+                    crate::voice_route::VoiceRouteFailureReason::Other,
+                );
+            }
+            false
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn voice_route_proximity(active: bool) {
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::voice_route::set_proximity(active)).await;
+}
+
+#[tauri::command]
+pub async fn voice_route_release() {
+    let _ = tauri::async_runtime::spawn_blocking(crate::voice_route::release).await;
+}
+
 #[tauri::command]
 pub fn open_app_settings(
     state: State<'_, CoreState>,

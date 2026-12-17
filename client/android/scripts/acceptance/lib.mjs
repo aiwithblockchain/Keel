@@ -483,44 +483,55 @@ export async function waitForSelector(conn, selector, timeoutMs = 60000) {
 }
 
 /**
- * Type a recovery phrase into the in-app BIP-39 keyboard on the import page.
- * The page renders no input/textarea on purpose (it must not summon the
- * system keyboard), so automation clicks the drawn keys instead. Returns
- * { ok } or { ok: false, missing } for a missing key.
+ * Type a recovery phrase into the import page's textarea (#keel-import-words),
+ * which uses the system keyboard. Automation sets the value through the native
+ * setter and fires an input event so React's controlled state updates, then
+ * waits for the helper (#keel-import-helper) to report the valid word count
+ * with "✓" (copy is localized, e.g. "12 words ✓" / "12 个词 ✓"). Returns
+ * { ok: true } or { ok: false, reason, helper }.
  */
 export async function typeMnemonicKeyboard(conn, phrase, timeoutMs = 120000) {
   const words = phrase.trim().split(/\s+/).filter(Boolean);
   return conn.evaluate(
     `(async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      const words = ${JSON.stringify(words)};
-      for (const word of words) {
-        for (const letter of word) {
-          const key = [...document.querySelectorAll(".mn-key")].find(
-            (button) => (button.textContent || "").trim() === letter,
-          );
-          if (!key) return { ok: false, missing: letter };
-          key.click();
-          await wait(20);
+      const el = document.querySelector("#keel-import-words");
+      if (!el) return { ok: false, reason: "missing import textarea" };
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      ).set;
+      setter.call(el, ${JSON.stringify(words.join(" "))});
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      const expected = ${JSON.stringify(words.length)};
+      const deadline = Date.now() + 10000;
+      let helper = "";
+      while (Date.now() < deadline) {
+        helper = (
+          document.querySelector("#keel-import-helper")?.textContent || ""
+        ).trim();
+        const match = helper.match(/^(\\d+)\\b/);
+        if (helper.includes("✓") && match && Number(match[1]) === expected) {
+          return { ok: true, words: expected, helper };
         }
-        const space = [...document.querySelectorAll(".mn-key.wide")][0];
-        if (!space) return { ok: false, missing: "space" };
-        space.click();
-        await wait(40);
+        await wait(50);
       }
-      return { ok: true };
+      return { ok: false, reason: "helper did not confirm word count", helper };
     })()`,
     timeoutMs,
   );
 }
 
-/** The words currently committed on the in-app keyboard, in order. */
+/** The words currently in the import textarea (#keel-import-words), in order. */
 export async function readMnemonicKeyboard(conn) {
-  return conn.evaluate(
-    `[...document.querySelectorAll(".mn-word:not(.current)")].map(
-      (el) => (el.textContent || "").trim(),
-    )`,
+  const value = await conn.evaluate(
+    `document.querySelector("#keel-import-words")?.value ?? ""`,
   );
+  if (typeof value !== "string") return [];
+  return value
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
 }
 
 /** Start (or bring to front) the app and attach CDP. */

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppState,
   NotificationPermission,
+  PermissionKind,
   PlatformAdapter,
   SafeAreaInsets,
 } from "@keel/contracts";
@@ -18,6 +19,13 @@ import {
   subscribeScanError,
   subscribeScanResult,
 } from "./scanner.ts";
+import {
+  getVoiceRouteCapabilities,
+  proximityEnable,
+  releaseAudio,
+  setVoiceRoute,
+  subscribeVoiceRoute,
+} from "./voiceRoute.ts";
 
 declare global {
   interface Window {
@@ -27,20 +35,6 @@ declare global {
      * press"; a missing function or `false` falls through to native back.
      */
     __keelBack?: () => boolean;
-  }
-}
-
-function readNotificationPermission(): NotificationPermission {
-  if (typeof Notification === "undefined") {
-    return "undetermined";
-  }
-  switch (Notification.permission) {
-    case "granted":
-      return "granted";
-    case "denied":
-      return "denied";
-    default:
-      return "undetermined";
   }
 }
 
@@ -62,6 +56,22 @@ function permissionState(
     supported,
     canRequest,
   };
+}
+
+/** Maps the permission-center status onto the push contract's three states. */
+function toNotificationPermission(
+  state: PermissionStateShape,
+): NotificationPermission {
+  switch (state.status) {
+    case "granted":
+    case "limited":
+      return "granted";
+    case "denied":
+    case "restricted":
+      return "denied";
+    default:
+      return "undetermined";
+  }
 }
 
 /**
@@ -135,6 +145,32 @@ export function createAndroidPlatform(): PlatformAdapter {
     }
   };
 
+  async function fetchPermission(
+    kind: PermissionKind,
+  ): Promise<PermissionStateShape> {
+    try {
+      const [stateKind, status, supported, canRequest] = await invoke<
+        [string, string, boolean, boolean]
+      >("permission_get", { kind });
+      return permissionState(stateKind, status, supported, canRequest);
+    } catch {
+      return { kind, status: "unknown", supported: false, canRequest: false };
+    }
+  }
+
+  async function requestPermissionState(
+    kind: PermissionKind,
+  ): Promise<PermissionStateShape> {
+    try {
+      const [stateKind, status, supported, canRequest] = await invoke<
+        [string, string, boolean, boolean]
+      >("permission_request", { kind });
+      return permissionState(stateKind, status, supported, canRequest);
+    } catch {
+      return { kind, status: "unknown", supported: false, canRequest: false };
+    }
+  }
+
   return {
     kind: "android",
     // Build-time switch: a production build always carries false at runtime;
@@ -142,17 +178,16 @@ export function createAndroidPlatform(): PlatformAdapter {
     // keeps `node --test` working, where Vite define has not replaced the name.
     demoMode: typeof __KEEL_DEMO__ !== "undefined" && __KEEL_DEMO__ === true,
     async getNotificationPermission() {
-      return readNotificationPermission();
+      // Same native source as the permission center: Android WebView has no
+      // Notification API, so its own state would always read undetermined.
+      return toNotificationPermission(await fetchPermission("notifications"));
     },
     async requestNotificationPermission() {
-      if (typeof Notification === "undefined") {
-        return readNotificationPermission();
-      }
-      try {
-        return (await Notification.requestPermission()) as NotificationPermission;
-      } catch {
-        return readNotificationPermission();
-      }
+      // Must reach the native prompt: without this the settings row fell
+      // straight back to "undetermined" and never asked the OS.
+      return toNotificationPermission(
+        await requestPermissionState("notifications"),
+      );
     },
     getAppState() {
       return appState();
@@ -211,24 +246,10 @@ export function createAndroidPlatform(): PlatformAdapter {
     // canRequest] tuple (no serde on the Rust side); rebuild the contract
     // object here. Unknown/unsupported kinds are hidden by the UI.
     async getPermission(kind) {
-      try {
-        const [stateKind, status, supported, canRequest] = await invoke<
-          [string, string, boolean, boolean]
-        >("permission_get", { kind });
-        return permissionState(stateKind, status, supported, canRequest);
-      } catch {
-        return { kind, status: "unknown", supported: false, canRequest: false };
-      }
+      return fetchPermission(kind);
     },
     async requestPermission(kind) {
-      try {
-        const [stateKind, status, supported, canRequest] = await invoke<
-          [string, string, boolean, boolean]
-        >("permission_request", { kind });
-        return permissionState(stateKind, status, supported, canRequest);
-      } catch {
-        return { kind, status: "unknown", supported: false, canRequest: false };
-      }
+      return requestPermissionState(kind);
     },
     async openAppSettings(target) {
       try {
@@ -248,5 +269,12 @@ export function createAndroidPlatform(): PlatformAdapter {
     scanSetTorch,
     subscribeScanResult,
     subscribeScanError,
+    // Voice output routing: the shell owns AudioManager/focus/external
+    // devices; the shared UI owns the routing state machine and <audio>.
+    getVoiceRouteCapabilities,
+    setVoiceRoute,
+    proximityEnable,
+    releaseAudio,
+    subscribeVoiceRoute,
   };
 }

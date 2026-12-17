@@ -4,7 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
@@ -57,6 +57,33 @@ internal fun settleLateBind(halted: Boolean, release: () -> Unit): Boolean {
         return false
     }
     return true
+}
+
+/** WebView background while the camera preview sits behind it (transparent). */
+internal const val SCAN_WEBVIEW_BACKGROUND_ARGB: Int = 0x00000000
+
+/** How teardown must put the WebView background back after a scan session. */
+internal sealed interface WebViewBackgroundRestore {
+    /** The WebView had no background; clear it so the dark window shows. */
+    data object Clear : WebViewBackgroundRestore
+    /** The original was a ColorDrawable; paint the same colour back. */
+    data class Color(val argb: Int) : WebViewBackgroundRestore
+    /** Any other Drawable: restore the captured instance as is. */
+    data object OriginalDrawable : WebViewBackgroundRestore
+}
+
+/**
+ * Picks the teardown restore for the background captured when scanning
+ * started. A null original stays null instead of a hard-coded white backdrop;
+ * a ColorDrawable gets its original colour back.
+ */
+internal fun planWebViewBackgroundRestore(
+    originalPresent: Boolean,
+    originalColorArgb: Int?,
+): WebViewBackgroundRestore = when {
+    !originalPresent -> WebViewBackgroundRestore.Clear
+    originalColorArgb != null -> WebViewBackgroundRestore.Color(originalColorArgb)
+    else -> WebViewBackgroundRestore.OriginalDrawable
 }
 
 /**
@@ -327,7 +354,7 @@ object KeelScanner {
         parent.addView(preview, parent.indexOfChild(webView))
         previewView = preview
         webViewBackground = webView.background
-        webView.setBackgroundColor(Color.TRANSPARENT)
+        webView.setBackgroundColor(SCAN_WEBVIEW_BACKGROUND_ARGB)
         this.webView = webView
 
         val executor = Executors.newSingleThreadExecutor()
@@ -427,13 +454,16 @@ object KeelScanner {
         }
         previewView = null
         webView?.let { view ->
-            // The captured drawable is usually null. Restoring only a non-null
-            // one would leave the WebView stuck transparent, so the null case
-            // goes back to the white page backdrop that setBackgroundColor
-            // replaced. Assigning null first drops the tint drawable.
-            view.background = webViewBackground
-            if (webViewBackground == null) {
-                view.setBackgroundColor(Color.WHITE)
+            val original = webViewBackground
+            when (
+                val restore = planWebViewBackgroundRestore(
+                    originalPresent = original != null,
+                    originalColorArgb = (original as? ColorDrawable)?.color,
+                )
+            ) {
+                WebViewBackgroundRestore.Clear -> view.background = null
+                is WebViewBackgroundRestore.Color -> view.setBackgroundColor(restore.argb)
+                WebViewBackgroundRestore.OriginalDrawable -> view.background = original
             }
         }
         webView = null

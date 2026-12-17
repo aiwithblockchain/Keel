@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
-    <style name="Theme.keel_android" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+    <!-- Base application theme. Fixed dark: the UI does not follow system
+         light mode, so neither should the launch window or Material controls. -->
+    <style name="Theme.keel_android" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/keel_navy</item>
     </style>
 </resources>

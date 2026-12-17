@@ -598,6 +598,10 @@ object KeelMedia {
             else -> return "DENIED"
         }
         clearAutoStop()
+        // Drop any active voice route/focus/communication mode before the
+        // recorder takes the audio path; idempotent, emits no suspended and
+        // never touches KeelMedia's recorder state.
+        releaseVoiceRouteForRecording()
         val created = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(activity)

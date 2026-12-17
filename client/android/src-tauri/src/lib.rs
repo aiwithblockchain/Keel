@@ -6,6 +6,7 @@ mod error;
 mod media;
 mod platform;
 mod scanner;
+mod voice_route;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub fn run() {
             let state = core::CoreState::new(platform.clone(), gate);
             state.attach_app(app.handle().clone());
             scanner::attach(app.handle().clone());
+            voice_route::attach(app.handle().clone());
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
             // whitelisted residue before the first paint, under the same gate.
@@ -79,6 +81,10 @@ pub fn run() {
         commands::scan_start,
         commands::scan_stop,
         commands::scan_torch,
+        commands::voice_route_capabilities,
+        commands::voice_route_set,
+        commands::voice_route_proximity,
+        commands::voice_route_release,
         commands::open_app_settings,
         commands::media_pick_image,
         commands::media_pick_images,
@@ -163,6 +169,10 @@ pub fn run() {
         commands::scan_start,
         commands::scan_stop,
         commands::scan_torch,
+        commands::voice_route_capabilities,
+        commands::voice_route_set,
+        commands::voice_route_proximity,
+        commands::voice_route_release,
         commands::open_app_settings,
         commands::media_pick_image,
         commands::media_pick_images,
