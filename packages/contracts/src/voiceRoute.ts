@@ -1,8 +1,16 @@
 /**
  * Voice message output routing contract (design:
  * docs/design/voice-output-routing.md). The shared UI owns the routing state
- * machine and the `<audio>` element; the shell applies the output route,
- * proximity screen blanking and audio focus. The shell never touches `<audio>`.
+ * machine and the `<audio>` element; the shell applies the output route and
+ * proximity screen blanking, and applies audio focus only where the shell
+ * owns it. The shell never touches `<audio>`.
+ *
+ * Audio-focus ownership differs by platform. On iOS the shell reports
+ * `interruption` events. On Android the WebView's Chromium
+ * AudioFocusDelegate is the sole system audio-focus holder and the shell
+ * neither requests/abandons focus nor emits `interruption`; the UI treats an
+ * unexpected `<audio>` pause during `starting`/`playing` (not caused by its
+ * own pause paths or lifecycle) as the same interruption transition.
  *
  * Semantics shared by both platforms:
  * - Missing members (or capabilities `supported: false`) mean speaker-only
@@ -37,10 +45,15 @@
  *   Bluetooth are never blocked by the ringer/mute state.
  * - `interruption` `began`: the UI pauses, keeps progress and does not
  *   auto-resume; the next resume starts from the default earpiece. `ended`
- *   only clears the interruption flag. `suspended`: the shell has already
- *   released audio; the UI stops and resets with no resume.
+ *   only clears the interruption flag. Shells that own audio focus (iOS)
+ *   report it; where the WebView owns focus (Android) the UI derives the same
+ *   transition from an unexpected `<audio>` pause while starting/playing.
+ *   Duplicate `began` while already interrupted is idempotent. `suspended`:
+ *   the shell has already released audio; the UI stops and resets with no
+ *   resume.
  * - `release` is idempotent. It stops output, releases the audio session and
- *   focus, leaves communication mode and disables proximity, but does not
+ *   (where the shell holds it) focus, leaves communication mode and disables
+ *   proximity, but does not
  *   unregister external-route observation: while subscribed, external-route
  *   events keep arriving (so a Bluetooth/wired device plugged in during pause
  *   is reported before resume). `subscribe` returns an unsubscribe function;

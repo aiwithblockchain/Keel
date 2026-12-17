@@ -154,6 +154,45 @@ test("VoicePlayer routes attempts, keeps pause/resume and shows failure hints on
   );
 });
 
+test("VoicePlayer treats only unexpected pauses as system interruption", () => {
+  const onPause = slice(voice, "onPause={() => {", "onEnded={() => {");
+  assert.match(
+    onPause,
+    /if \(expectedSelfPause\.current > 0\) \{[\s\S]*?expectedSelfPause\.current -= 1;[\s\S]*?\} else \{[\s\S]*?if \(audio && !audio\.ended && !audio\.error\) \{[\s\S]*?voice\.session\.handleAudioPaused\(\);/,
+  );
+  assert.doesNotMatch(onPause, /session\.pause/);
+  assert.doesNotMatch(onPause, /setElapsed\(0\)|clearActive|switchMessage/);
+  assert.match(
+    onPause,
+    /current === "playing" \|\| current === "starting"\s*\?\s*"paused"/,
+  );
+  // Every UI-initiated pause is marked before pausing the element.
+  const stop = slice(voice, "stop: () => {", "pauseKeep: () => {");
+  assert.match(stop, /markSelfPause\(audio\);\s*audio\.pause\(\);/);
+  assert.match(
+    voice,
+    /pauseKeep: \(\) => \{[\s\S]*?markSelfPause\(audioRef\.current\);\s*audioRef\.current\?\.pause\(\);/,
+  );
+  const pauseKeep = slice(voice, "pauseKeep: () => {", "function startPlayback(");
+  assert.doesNotMatch(pauseKeep, /setElapsed\(0\)/);
+  assert.match(pauseKeep, /"paused"/);
+  const toggle = slice(voice, "function toggle()", "async function toggleRoute()");
+  const playing = slice(toggle, 'if (status === "playing") {', "if (playPending.current)");
+  assert.match(playing, /markSelfPause\(audio\);\s*audio\.pause\(\);/);
+  const cleanup = slice(
+    voice,
+    "useEffect(() => {\n    mountedRef.current = true;",
+    "// One reporter for both",
+  );
+  assert.match(cleanup, /markSelfPause\(audio\);\s*audio\.pause\(\);/);
+  // A pending play() rejected by a system pause takes the interruption path.
+  const start = slice(voice, "function startPlayback(", "useEffect(() => {\n    if (!autoPlay)");
+  const abortBranch = slice(start, "if (isInterruptedPlay(error)) {", "reportFailure();");
+  assert.match(abortBranch, /voice\.session\.handleAudioPaused\(\);/);
+  assert.doesNotMatch(abortBranch, /clearActive|setElapsed\(0\)/);
+  assert.match(start, /expectedSelfPause\.current = 0;\s*audio\.play\(\)\.then\(/);
+});
+
 test("reportFailure cancels pending attempts and ignores re-entry", () => {
   const report = slice(voice, "function reportFailure() {", "// pause() while play()");
   assert.match(report, /if \(failureReported\.current\) \{\s*return;/);

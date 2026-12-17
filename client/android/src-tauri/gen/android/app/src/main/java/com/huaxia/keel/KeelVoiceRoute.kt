@@ -8,10 +8,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -222,55 +220,6 @@ internal fun planExternalDisconnect(
     }
 }
 
-internal enum class VoiceFocusChangeKind {
-    LOSS_PERMANENT,
-    LOSS_TRANSIENT,
-    GAIN,
-    IGNORE,
-}
-
-/**
- * Only real losses interrupt the voice session. LOSS_TRANSIENT_CAN_DUCK is
- * ignored: the WebView's own <audio> element requests
- * GAIN_TRANSIENT_MAY_DUCK as USAGE_MEDIA while playing, which reaches this
- * listener as CAN_DUCK; treating it as an interruption would tear down the
- * communication route (clearCommunicationDevice / MODE_NORMAL) and send the
- * track back to the speaker. Playback just keeps going under the system's
- * ducking rules.
- */
-internal fun classifyFocusChange(change: Int): VoiceFocusChangeKind =
-    when (change) {
-        AudioManager.AUDIOFOCUS_LOSS -> VoiceFocusChangeKind.LOSS_PERMANENT
-        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> VoiceFocusChangeKind.LOSS_TRANSIENT
-        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> VoiceFocusChangeKind.IGNORE
-        AudioManager.AUDIOFOCUS_GAIN -> VoiceFocusChangeKind.GAIN
-        else -> VoiceFocusChangeKind.IGNORE
-    }
-
-internal fun shouldBeginInterruption(
-    interruptionActive: Boolean,
-    sessionActive: Boolean,
-    activeRoute: String?,
-): Boolean = !interruptionActive && (sessionActive || activeRoute != null)
-
-/** Permanent loss drops our focus request; transient loss waits for GAIN. */
-internal fun focusChangeAbandonsFocus(change: Int): Boolean =
-    classifyFocusChange(change) == VoiceFocusChangeKind.LOSS_PERMANENT
-
-/** Whether this focus change releases the route and emits interruption began. */
-internal fun focusChangeTearsDownSession(
-    change: Int,
-    interruptionActive: Boolean,
-    sessionActive: Boolean,
-    activeRoute: String?,
-): Boolean {
-    val kind = classifyFocusChange(change)
-    if (kind != VoiceFocusChangeKind.LOSS_PERMANENT && kind != VoiceFocusChangeKind.LOSS_TRANSIENT) {
-        return false
-    }
-    return shouldBeginInterruption(interruptionActive, sessionActive, activeRoute)
-}
-
 /** setMode() can be silently rejected (missing permission); confirm by read-back. */
 internal fun communicationModeConfirmed(mode: Int): Boolean =
     mode == AudioManager.MODE_IN_COMMUNICATION
@@ -409,19 +358,20 @@ internal class ProximityGate(
 }
 
 /**
- * Android voice output routing: AudioManager route/focus control, external
- * device observation and proximity screen blanking for the voice playback
- * contract in packages/contracts/src/voiceRoute.ts. Main-thread state; JNI
- * entry points marshal onto the main looper and wait bounded for the answer.
+ * Android voice output routing: AudioManager route control, external device
+ * observation and proximity screen blanking for the voice playback contract
+ * in packages/contracts/src/voiceRoute.ts. Main-thread state; JNI entry points
+ * marshal onto the main looper and wait bounded for the answer.
+ *
+ * The WebView's Chromium AudioFocusDelegate is the sole system audio-focus
+ * holder during playback; this shell never requests or abandons focus and
+ * does not emit `interruption` events.
  */
 object KeelVoiceRoute {
     private const val WAIT_TIMEOUT_MS = 2_000L
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var audioManager: AudioManager? = null
-    private var focusRequest: AudioFocusRequest? = null
-    private var hasFocus = false
-    private var interruptionActive = false
     private var sessionActive = false
     private var activeRoute: String? = null
     private var activeExternal: String = "none"
@@ -626,11 +576,6 @@ object KeelVoiceRoute {
         val plan = planVoiceRoute(route, hasEarpiece, external, foreground = true)
         if (plan.kind == VoiceRoutePlanKind.FAIL) {
             return encodeSetRouteReply(plan)
-        }
-        if (!ensureFocus(audio)) {
-            return encodeSetRouteReply(
-                VoiceRoutePlan(VoiceRoutePlanKind.FAIL, "none", external, VOICE_ROUTE_FAILED_ROUTE),
-            )
         }
         audioManager = audio
         activeExternal = external
@@ -894,55 +839,6 @@ object KeelVoiceRoute {
         proximityPowerManager = null
     }
 
-    private fun ensureFocus(audio: AudioManager): Boolean {
-        if (hasFocus) {
-            return true
-        }
-        abandonFocus(audio)
-        return try {
-            val attributes =
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            val listener = AudioManager.OnAudioFocusChangeListener { change -> onFocusChange(change) }
-            val request =
-                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                    .setAudioAttributes(attributes)
-                    .setAcceptsDelayedFocusGain(false)
-                    // Must stay false: when true, AOSP delivers duck requests
-                    // (WebView's own GAIN_TRANSIENT_MAY_DUCK focus request)
-                    // as AUDIOFOCUS_LOSS_TRANSIENT instead of CAN_DUCK, which
-                    // would tear down the earpiece route on every playback.
-                    .setWillPauseWhenDucked(false)
-                    .setOnAudioFocusChangeListener(listener, mainHandler)
-                    .build()
-            val result = audio.requestAudioFocus(request)
-            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                focusRequest = request
-                hasFocus = true
-                // A fresh grant supersedes any stale interruption flag without
-                // emitting `ended`, so a later loss can begin a new interruption
-                // even if the UI never called releaseAudio in between.
-                interruptionActive = false
-                true
-            } else {
-                false
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun abandonFocus(audio: AudioManager?) {
-        val request = focusRequest ?: return
-        focusRequest = null
-        hasFocus = false
-        try {
-            audio?.abandonAudioFocusRequest(request)
-        } catch (_: Throwable) {}
-    }
-
     @Suppress("DEPRECATION")
     private fun applyLocalRoute(audio: AudioManager, route: String): Boolean =
         try {
@@ -1063,48 +959,9 @@ object KeelVoiceRoute {
         }
     }
 
-    private fun onFocusChange(change: Int) {
-        val kind = classifyFocusChange(change)
-        when (kind) {
-            VoiceFocusChangeKind.LOSS_PERMANENT,
-            VoiceFocusChangeKind.LOSS_TRANSIENT,
-            -> {
-                // Permanent loss means the other app owns audio for good:
-                // drop the focus request itself. Transient losses keep the
-                // request so the system can deliver AUDIOFOCUS_GAIN (ended).
-                if (focusChangeAbandonsFocus(change)) {
-                    audioManager?.let { abandonFocus(it) }
-                }
-                if (focusChangeTearsDownSession(change, interruptionActive, sessionActive, activeRoute)) {
-                    interruptionActive = true
-                    hasFocus = false
-                    sessionActive = false
-                    activeRoute = null
-                    proximityRequested = false
-                    stopProximityOnMain()
-                    stopAudibilityMonitor()
-                    audioManager?.let { stopForcedRoute(it) }
-                    emit("interruption", "began")
-                }
-            }
-            VoiceFocusChangeKind.GAIN -> {
-                // GAIN only closes a transient interruption flag; it never
-                // re-applies a route or resumes playback on its own.
-                if (interruptionActive) {
-                    interruptionActive = false
-                    hasFocus = true
-                    emit("interruption", "ended")
-                }
-            }
-            VoiceFocusChangeKind.IGNORE -> {}
-        }
-    }
-
     private fun releaseOnMain(emitSuspended: Boolean) {
         val wasActive = sessionActive
         val audio = audioManager
-        abandonFocus(audio)
-        interruptionActive = false
         audio?.let { stopForcedRoute(it) }
         activeRoute = null
         sessionActive = false

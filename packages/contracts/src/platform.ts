@@ -180,8 +180,10 @@ export interface PlatformAdapter {
    * docs/design/voice-output-routing.md). A missing member means
    * `supported: false`: speaker-only playback, no route toggle, no proximity.
    * The UI owns the routing state machine and the `<audio>` element; the shell
-   * applies routes, proximity screen blanking and audio focus, and never
-   * touches `<audio>`. All failures fail closed.
+   * applies routes and proximity screen blanking (and audio focus only where
+   * the shell owns it; on Android Chromium is the sole focus holder and the
+   * shell emits no `interruption` events), and never touches `<audio>`. All
+   * failures fail closed.
    */
   getVoiceRouteCapabilities?(): Promise<VoiceRouteCapabilities>;
 
@@ -210,11 +212,11 @@ export interface PlatformAdapter {
   proximityEnable?(active: boolean): Promise<void>;
 
   /**
-   * Stops playback output, releases the audio session/focus, leaves
-   * communication mode and disables proximity. Idempotent. It does not
-   * unregister external-route observation: while subscribed, external-route
-   * events keep arriving (a device plugged in during pause is reported before
-   * resume).
+   * Stops playback output, releases the audio session (and audio focus where
+   * the shell holds it), leaves communication mode and disables proximity.
+   * Idempotent. It does not unregister external-route observation: while
+   * subscribed, external-route events keep arriving (a device plugged in
+   * during pause is reported before resume).
    */
   releaseAudio?(): Promise<void>;
 

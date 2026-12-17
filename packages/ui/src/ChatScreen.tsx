@@ -3549,6 +3549,14 @@ function VoicePlayer({
   // attempt's guard.
   const playPending = useRef(false);
   const playAttempt = useRef(0);
+  // Pause() calls we initiated while the element was playing; their queued
+  // `pause` events must not be treated as a system audio interruption.
+  const expectedSelfPause = useRef(0);
+  function markSelfPause(audio: HTMLAudioElement | null) {
+    if (audio && !audio.paused) {
+      expectedSelfPause.current += 1;
+    }
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -3556,9 +3564,12 @@ function VoicePlayer({
       mountedRef.current = false;
       const audio = audioRef.current;
       if (audio) {
+        markSelfPause(audio);
         audio.pause();
         audio.currentTime = 0;
       }
+      playAttempt.current += 1;
+      playPending.current = false;
       const wasActive = voice.clearActive(messageId);
       if (wasActive) {
         voice.session.switchMessage();
@@ -3616,6 +3627,7 @@ function VoicePlayer({
         attempted.current = false;
         const audio = audioRef.current;
         if (audio) {
+          markSelfPause(audio);
           audio.pause();
           audio.currentTime = 0;
         }
@@ -3627,6 +3639,7 @@ function VoicePlayer({
       pauseKeep: () => {
         playAttempt.current += 1;
         playPending.current = false;
+        markSelfPause(audioRef.current);
         audioRef.current?.pause();
         if (mountedRef.current) {
           setStatus((current) =>
@@ -3675,6 +3688,8 @@ function VoicePlayer({
         }
         return;
       }
+      // A new play() clears any expected self-pause whose event was dropped.
+      expectedSelfPause.current = 0;
       audio.play().then(
         () => {
           if (playAttempt.current === attempt) {
@@ -3688,11 +3703,15 @@ function VoicePlayer({
           }
           playPending.current = false;
           if (isInterruptedPlay(error)) {
-            // An interruption leaves no onPause if the start itself was cut;
-            // return to idle so the next tap can start again.
-            voice.session.pause();
-            voice.clearActive(messageId);
-            setStatus((current) => (current === "starting" ? "idle" : current));
+            // A system pause during play() rejects it with AbortError before
+            // any pause event may be dispatched; run the same interruption
+            // path so a starting clip pauses in place and keeps progress.
+            voice.session.handleAudioPaused();
+            if (mountedRef.current) {
+              setStatus((current) =>
+                current === "starting" ? "paused" : current,
+              );
+            }
             return;
           }
           reportFailure();
@@ -3729,6 +3748,7 @@ function VoicePlayer({
       // Playing is always pausable, even if play() has not settled yet.
       playAttempt.current += 1;
       playPending.current = false;
+      markSelfPause(audio);
       audio.pause();
       voice.session.pause();
       setStatus("paused");
@@ -3804,6 +3824,14 @@ function VoicePlayer({
             setStatus("playing");
           }}
           onPause={() => {
+            if (expectedSelfPause.current > 0) {
+              expectedSelfPause.current -= 1;
+            } else {
+              const audio = audioRef.current;
+              if (audio && !audio.ended && !audio.error) {
+                voice.session.handleAudioPaused();
+              }
+            }
             setStatus((current) =>
               current === "playing" || current === "starting"
                 ? "paused"

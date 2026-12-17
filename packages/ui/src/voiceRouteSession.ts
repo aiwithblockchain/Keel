@@ -3,7 +3,8 @@
  * docs/design/voice-output-routing.md). Pure state/controller: no React, no
  * DOM, no <audio>; it works through the optional voice-route members on
  * PlatformAdapter. The UI owns the <audio> element and forwards its lifecycle
- * here; a shell-reported `suspended` or `interruption` event reaches the UI
+ * here; a shell-reported `suspended` or `interruption` event, or an unexpected
+ * <audio> pause during playback (Android system focus loss), reaches the UI
  * through the callbacks below.
  */
 
@@ -501,6 +502,38 @@ export class VoiceRouteSession {
     this.resetAndRelease();
   }
 
+  /**
+   * The UI observed its `<audio>` element pause outside any UI-initiated
+   * pause (for example Chromium suspending playback when another app takes
+   * audio focus on Android). Runs the same path as the shell's
+   * `interruption began` event. Ignored outside `starting`/`playing`, so
+   * user pauses, self-initiated pauseKeep/release, lifecycle resets, iOS
+   * shell interruptions that already paused the session, stale async
+   * callbacks and duplicate pause events are no-ops.
+   */
+  handleAudioPaused(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.phase !== "starting" && this.phase !== "playing") {
+      return;
+    }
+    this.beginInterruption();
+  }
+
+  private beginInterruption(): void {
+    this.attemptSeq += 1;
+    this.invalidateRouteJobs();
+    this.interrupted = true;
+    this.phase = "paused";
+    this.state = interruptionToPaused(this.state);
+    this.confirmedManual = "default";
+    this.nearEar = false;
+    this.releaseShellAudio();
+    this.notify();
+    this.callbacks.onPauseRequested?.();
+  }
+
   switchMessage(): void {
     if (this.disposed) {
       return;
@@ -914,16 +947,10 @@ export class VoiceRouteSession {
         ) {
           return;
         }
-        this.attemptSeq += 1;
-        this.invalidateRouteJobs();
-        this.interrupted = true;
-        this.phase = "paused";
-        this.state = interruptionToPaused(this.state);
-        this.confirmedManual = "default";
-        this.nearEar = false;
-        this.releaseShellAudio();
-        this.notify();
-        this.callbacks.onPauseRequested?.();
+        if (this.interrupted && this.phase === "paused") {
+          return;
+        }
+        this.beginInterruption();
         return;
       }
       case "audibility": {

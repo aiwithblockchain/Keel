@@ -536,6 +536,171 @@ test("interruption pauses in place and resets the next resume to earpiece", asyn
   assert.equal(session.getSnapshot().manualRoute, "default");
 });
 
+test("system audio pause follows the interruption path and is idempotent", async () => {
+  let pauses = 0;
+  const fake = createFake();
+  const session = makeSession(fake, {
+    onPauseRequested: () => {
+      pauses += 1;
+    },
+  });
+  await session.start();
+  await session.beginAttempt({ resume: false });
+  session.markPlaying();
+  await session.toggleRoute(); // speaker
+  assert.equal(session.getSnapshot().manualRoute, "speaker");
+
+  session.handleAudioPaused();
+  assert.equal(pauses, 1);
+  let snap = session.getSnapshot();
+  assert.equal(snap.phase, "paused");
+  assert.equal(snap.manualRoute, "default");
+  assert.equal(snap.interrupted, true);
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(snap.proximityEnabled, false);
+  assert.equal(snap.shieldVisible, false);
+  assert.equal(fake.releaseCalls, 1);
+  assert.deepEqual(fake.proximityCalls, [true, false]);
+  assert.deepEqual(fake.setCalls, ["earpiece", "speaker"]);
+
+  // Duplicate pause events are no-ops.
+  session.handleAudioPaused();
+  assert.equal(pauses, 1);
+  assert.equal(fake.releaseCalls, 1);
+
+  fake.emit({ type: "interruption", phase: "ended" });
+  snap = session.getSnapshot();
+  assert.equal(snap.interrupted, false);
+  assert.equal(snap.phase, "paused");
+  assert.equal(fake.releaseCalls, 1);
+
+  const resumed = await session.beginAttempt({ resume: true });
+  assert.deepEqual(resumed, { ok: true, route: "earpiece" });
+  assert.equal(fake.setCalls.at(-1), "earpiece");
+  assert.equal(session.getSnapshot().manualRoute, "default");
+});
+
+test("system audio pause while starting cancels the attempt and pauses", async () => {
+  const held = deferred<boolean>();
+  let pauses = 0;
+  const fake = createFake({ setRoute: () => held.promise });
+  const session = makeSession(fake, {
+    onPauseRequested: () => {
+      pauses += 1;
+    },
+  });
+  await session.start();
+  const attempt = session.beginAttempt({ resume: false });
+  assert.equal(session.getSnapshot().phase, "starting");
+
+  session.handleAudioPaused();
+  assert.equal(pauses, 1);
+  assert.equal(fake.releaseCalls, 1);
+  let snap = session.getSnapshot();
+  assert.equal(snap.phase, "paused");
+  assert.equal(snap.interrupted, true);
+  assert.equal(snap.manualRoute, "default");
+  assert.equal(snap.proximityEnabled, false);
+
+  held.resolve(true);
+  assert.deepEqual(await attempt, { ok: false, hintKey: null });
+  await flush();
+  snap = session.getSnapshot();
+  assert.equal(snap.phase, "paused");
+  assert.equal(snap.manualRoute, "default");
+  assert.equal(snap.interrupted, true);
+  assert.equal(fake.releaseCalls, 1);
+  assert.equal(pauses, 1);
+});
+
+test("system audio pause is ignored for idle, user pause, ended and failed", async () => {
+  for (const phase of ["idle", "paused", "ended", "failed"] as const) {
+    let pauses = 0;
+    const fake = createFake();
+    const session = makeSession(fake, {
+      onPauseRequested: () => {
+        pauses += 1;
+      },
+    });
+    await session.start();
+    if (phase !== "idle") {
+      await session.beginAttempt({ resume: false });
+      session.markPlaying();
+      await session.toggleRoute(); // speaker
+      if (phase === "paused") {
+        session.pause();
+      } else if (phase === "ended") {
+        session.end();
+      } else {
+        session.fail();
+      }
+    }
+    const releasesBefore = fake.releaseCalls;
+    const proximityBefore = fake.proximityCalls.length;
+    const callsBefore = fake.setCalls.length;
+    session.handleAudioPaused();
+    assert.equal(pauses, 0, phase);
+    assert.equal(fake.releaseCalls, releasesBefore, phase);
+    assert.equal(fake.proximityCalls.length, proximityBefore, phase);
+    assert.equal(fake.setCalls.length, callsBefore, phase);
+    const snap = session.getSnapshot();
+    assert.equal(snap.phase, phase, phase);
+    assert.equal(snap.interrupted, false, phase);
+    if (phase === "paused") {
+      assert.equal(snap.manualRoute, "speaker", phase);
+    }
+  }
+});
+
+test("shell interruption and observed audio pause never double release", async () => {
+  let pauses = 0;
+  const fake = createFake();
+  const session = makeSession(fake, {
+    onPauseRequested: () => {
+      pauses += 1;
+    },
+  });
+  await session.start();
+  await session.beginAttempt({ resume: false });
+  session.markPlaying();
+  await session.toggleRoute(); // speaker
+  fake.emit({ type: "interruption", phase: "began" });
+  assert.equal(pauses, 1);
+  assert.equal(fake.releaseCalls, 1);
+  let snap = session.getSnapshot();
+  assert.equal(snap.phase, "paused");
+  assert.equal(snap.interrupted, true);
+  assert.equal(snap.manualRoute, "default");
+
+  session.handleAudioPaused();
+  fake.emit({ type: "interruption", phase: "began" });
+  assert.equal(pauses, 1);
+  assert.equal(fake.releaseCalls, 1);
+  snap = session.getSnapshot();
+  assert.equal(snap.phase, "paused");
+  assert.equal(snap.interrupted, true);
+  fake.emit({ type: "interruption", phase: "ended" });
+  assert.equal(session.getSnapshot().interrupted, false);
+
+  // Reverse order: the DOM pause arrives before the iOS shell event.
+  let pauses2 = 0;
+  const fake2 = createFake();
+  const session2 = makeSession(fake2, {
+    onPauseRequested: () => {
+      pauses2 += 1;
+    },
+  });
+  await session2.start();
+  await session2.beginAttempt({ resume: false });
+  session2.markPlaying();
+  session2.handleAudioPaused();
+  fake2.emit({ type: "interruption", phase: "began" });
+  assert.equal(pauses2, 1);
+  assert.equal(fake2.releaseCalls, 1);
+  assert.equal(session2.getSnapshot().phase, "paused");
+  assert.equal(session2.getSnapshot().interrupted, true);
+});
+
 test("pause keeps the subscription; release does not unregister external events", async () => {
   const fake = createFake();
   const session = makeSession(fake);

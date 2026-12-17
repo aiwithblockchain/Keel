@@ -260,52 +260,6 @@ class KeelVoiceRouteTest {
     }
 
     @Test
-    fun focusChangesClassifyPermanentTransientAndGain() {
-        assertEquals(
-            VoiceFocusChangeKind.LOSS_PERMANENT,
-            classifyFocusChange(AudioManager.AUDIOFOCUS_LOSS),
-        )
-        assertEquals(
-            VoiceFocusChangeKind.LOSS_TRANSIENT,
-            classifyFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT),
-        )
-        assertEquals(
-            VoiceFocusChangeKind.IGNORE,
-            classifyFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK),
-        )
-        assertEquals(
-            VoiceFocusChangeKind.GAIN,
-            classifyFocusChange(AudioManager.AUDIOFOCUS_GAIN),
-        )
-        assertEquals(VoiceFocusChangeKind.IGNORE, classifyFocusChange(99))
-        assertTrue(shouldBeginInterruption(false, true, "earpiece"))
-        assertTrue(shouldBeginInterruption(false, false, "external"))
-        assertFalse(shouldBeginInterruption(false, false, null))
-        assertFalse(shouldBeginInterruption(true, true, "earpiece"))
-    }
-
-    @Test
-    fun canDuckIsIgnoredAndNeverTearsDownOrAbandons() {
-        val duck = AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-        assertFalse(focusChangeTearsDownSession(duck, false, true, "earpiece"))
-        assertFalse(focusChangeTearsDownSession(duck, false, false, "external"))
-        assertFalse(focusChangeAbandonsFocus(duck))
-
-        val transient = AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-        assertTrue(focusChangeTearsDownSession(transient, false, true, "earpiece"))
-        assertFalse(focusChangeTearsDownSession(transient, true, true, "earpiece"))
-        assertFalse(focusChangeAbandonsFocus(transient))
-
-        val permanent = AudioManager.AUDIOFOCUS_LOSS
-        assertTrue(focusChangeTearsDownSession(permanent, false, true, "earpiece"))
-        assertTrue(focusChangeAbandonsFocus(permanent))
-
-        val gain = AudioManager.AUDIOFOCUS_GAIN
-        assertFalse(focusChangeTearsDownSession(gain, false, true, "earpiece"))
-        assertFalse(focusChangeAbandonsFocus(gain))
-    }
-
-    @Test
     fun communicationModeRequiresReadBackConfirmation() {
         assertTrue(communicationModeConfirmed(AudioManager.MODE_IN_COMMUNICATION))
         assertFalse(communicationModeConfirmed(AudioManager.MODE_NORMAL))
