@@ -11,7 +11,12 @@ import { REPORT_CATEGORIES } from "@keel/contracts";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
-import { formatReportTime, reportCategoryLabel } from "./reportText.ts";
+import {
+  formatReportTime,
+  reportCategoryLabel,
+  reportMessageQuote,
+  reportPeerTargetLabel,
+} from "./reportText.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -24,7 +29,9 @@ export function ReportSheet({
   t,
   locale,
   address,
+  peerNickname,
   target,
+  messageSummary,
   allowEvidence = false,
   demoSubmit,
   demoBlock,
@@ -33,9 +40,13 @@ export function ReportSheet({
   core: VaultCoreClient;
   t: Strings;
   locale: string;
-  /** The reported peer, shown as the sheet's subject. */
+  /** The reported peer, shown through the short-address display rule. */
   address: string;
+  /** Peer nickname when known: the target row is `nickname · short address`. */
+  peerNickname?: string;
   target: ReportTarget;
+  /** Truncated-quote source for a message target (text or media summary). */
+  messageSummary?: string;
   /** Media messages cannot carry plaintext, so the opt-in is hidden. */
   allowEvidence?: boolean;
   /** Demo builds submit locally; the real core path is untouched. */
@@ -59,6 +70,10 @@ export function ReportSheet({
   // A message target only offers plaintext when the message is text; media
   // messages are rejected by the kernel and never send includePlaintext.
   const messageTarget = "messageId" in target && allowEvidence;
+  const messageIdTarget = "messageId" in target;
+  const targetLabel = messageIdTarget
+    ? reportMessageQuote(messageSummary, t.report.thisMessage)
+    : reportPeerTargetLabel(peerNickname, address);
 
   async function submit(category: ReportCategory) {
     if (submitting) {
@@ -110,59 +125,81 @@ export function ReportSheet({
       className="sheet-wrap show"
       role="dialog"
       aria-modal="true"
-      aria-label={t.report.title}
+      aria-labelledby="report-sheet-title"
     >
-      <div className="sheet report-sheet">
+      <div className="sheet sheet-dock report-sheet">
+        <div className="sheet-handle" aria-hidden="true" />
         <div className="sheet-head">
-          <h2>{receipt ? t.report.receiptTitle : t.report.title}</h2>
+          <h2 id="report-sheet-title">
+            {receipt ? t.report.receiptTitle : t.report.title}
+          </h2>
           <button
-            className="icon-btn"
+            className="ghost"
             type="button"
             aria-label={t.report.close}
             onClick={onClose}
           >
-            ✕
+            {t.close}
           </button>
         </div>
 
         {receipt ? (
           <div className="report-receipt" role="status">
-            <div className="req-addr mono">{t.report.receiptId(receipt.reportId)}</div>
-            <p className="hint">
-              {t.report.receiptTime(formatReportTime(receipt.receivedAt, locale))}
-            </p>
-            <p className="hint">{t.report.receiptNote}</p>
+            <div className="dock-group-card">
+              <div className="dock-row">
+                <span className="grow">
+                  <span className="label">
+                    {t.report.receiptId(receipt.reportId)}
+                  </span>
+                </span>
+              </div>
+              <div className="dock-row">
+                <span className="grow">
+                  <span className="label">
+                    {t.report.receiptTime(formatReportTime(receipt.receivedAt, locale))}
+                  </span>
+                </span>
+              </div>
+            </div>
+            <p className="dock-note">{t.report.receiptNote}</p>
             {blockFailed ? (
-              <p className="hint report-block-failed" role="status">
+              <p className="report-error report-block-failed" role="status">
                 {t.report.blockFailedNote}
               </p>
             ) : null}
-            <button className="secondary" type="button" onClick={onClose}>
-              {t.report.close}
-            </button>
+            <div className="report-actions">
+              <button className="secondary" type="button" onClick={onClose}>
+                {t.report.close}
+              </button>
+            </div>
           </div>
         ) : (
           <>
-            <p className="hint">{t.report.lede}</p>
-            <div className="req-addr mono">{address.toUpperCase()}</div>
+            <p className="hint report-target">
+              {t.report.targetLine(targetLabel)}
+            </p>
+            <p className="hint report-lede">{t.report.lede}</p>
 
             {messageTarget ? (
-              <label className="report-evidence">
-                <input
-                  type="checkbox"
-                  checked={includePlaintext}
-                  disabled={submitting}
-                  onChange={(event) => setIncludePlaintext(event.target.checked)}
-                />
+              <button
+                className={`report-check${includePlaintext ? " on" : ""}`}
+                type="button"
+                aria-pressed={includePlaintext}
+                disabled={submitting}
+                onClick={() => setIncludePlaintext(!includePlaintext)}
+              >
+                <span className="box" aria-hidden="true">
+                  {includePlaintext ? "✓" : ""}
+                </span>
                 <span>{t.report.evidenceLabel}</span>
-              </label>
+              </button>
             ) : null}
 
             <div className="report-categories" role="group" aria-label={t.report.title}>
               {REPORT_CATEGORIES.map((category) => (
                 <button
                   key={category}
-                  className="secondary report-category"
+                  className="report-category"
                   type="button"
                   disabled={submitting}
                   onClick={() => void submit(category)}
@@ -173,24 +210,27 @@ export function ReportSheet({
             </div>
 
             {demoBlock || typeof core.blockAdd === "function" ? (
-              <label className="report-evidence">
-                <input
-                  type="checkbox"
-                  checked={alsoBlock}
-                  disabled={submitting}
-                  onChange={(event) => setAlsoBlock(event.target.checked)}
-                />
+              <button
+                className={`report-check${alsoBlock ? " on" : ""}`}
+                type="button"
+                aria-pressed={alsoBlock}
+                disabled={submitting}
+                onClick={() => setAlsoBlock(!alsoBlock)}
+              >
+                <span className="box" aria-hidden="true">
+                  {alsoBlock ? "✓" : ""}
+                </span>
                 <span>{t.report.alsoBlock}</span>
-              </label>
+              </button>
             ) : null}
 
             {submitting ? (
-              <p className="hint" role="status">
+              <p className="hint report-submitting" role="status">
                 {t.report.submitting}
               </p>
             ) : null}
             {error ? (
-              <p className="lock-error" role="alert">
+              <p className="report-error" role="alert">
                 {error} {t.report.retryHint}
               </p>
             ) : null}

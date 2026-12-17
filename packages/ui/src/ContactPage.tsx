@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AvatarImage } from "./AvatarImage.tsx";
-import { displayAddress } from "./chats.ts";
+import { displayAddress, peerDisplayName, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { validateNote, type NoteReason } from "./note.ts";
 import { copyAddressText } from "./settingsAddress.ts";
@@ -56,6 +56,11 @@ export function ContactPage({
   const check = validateNote(draft);
   const count = Array.from(draft.trim()).length;
   const hint = !check.ok ? noteProblemText(t, check.reason) : "";
+  // Strict address rule (P1-2): the page shows the nickname plus the short
+  // address, or only the short address when no nickname is known. The full
+  // address is used solely for Copy address.
+  const nickname = peerDisplayName(contact.nickname, address);
+  const displayName = nickname ?? shortAddress(address);
 
   function focusNoteButton(): void {
     requestAnimationFrame(() => noteReturnRef.current?.focus());
@@ -107,12 +112,19 @@ export function ContactPage({
   }
 
   return (
-    <section className="profile-page contact-page" aria-label={contact.nickname}>
+    <section className="profile-page contact-page" aria-label={displayName}>
       <div className="profile-row profile-contact-head">
         <span className="profile-avatar large">
           <AvatarImage id={contact.avatarId} width={96} height={96} decoding="async" />
         </span>
-        <span className="profile-row-label">{contact.nickname}</span>
+        <span className="profile-contact-text">
+          <span className="profile-row-label">{displayName}</span>
+          {nickname ? (
+            <span className="profile-contact-addr mono">
+              {shortAddress(address)}
+            </span>
+          ) : null}
+        </span>
       </div>
 
       <section className="settings-address" aria-label={t.profile.addressLabel}>
@@ -126,7 +138,6 @@ export function ContactPage({
             {t.profile.copyAddress}
           </button>
         </div>
-        <p className="settings-address-value mono">{displayAddress(address)}</p>
         <p className="hint" role="alert">
           {copyNotice}
         </p>
@@ -152,7 +163,7 @@ export function ContactPage({
             onChange={(event) => setDraft(event.target.value)}
           />
           <div className="profile-count">{t.profile.noteCount(count)}</div>
-          <p className="lock-error" role="alert">
+          <p className="report-error" role="alert">
             {noteSaveError || hint}
           </p>
           <div className="profile-actions">

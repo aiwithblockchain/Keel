@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { formatBytes } from "./storage.ts";
+import { stepIndex } from "./viewerPaging.ts";
 import {
   TAP_MAX_MOVE_PX,
   VIEWER_SLIDE_MS,
@@ -37,6 +40,11 @@ export function MediaViewer({
   entryKey,
   prevUrl,
   nextUrl,
+  position,
+  total,
+  sizeBytes,
+  fileName,
+  failureNotice,
   t,
   onClose,
   onNavigate,
@@ -48,11 +56,27 @@ export function MediaViewer({
   /** Neighbouring page URLs, null at the ends of the list. */
   prevUrl: string | null;
   nextUrl: string | null;
+  /** 1-based page position and total count across the viewer's entry list. */
+  position?: number;
+  total?: number;
+  /** Plaintext size of the shown original, formatted in the meta row. */
+  sizeBytes?: number;
+  /** Optional file name; falls back to the localized Photo label. */
+  fileName?: string;
+  /** Original failed while the preview is shown: retry bar inside the dialog. */
+  failureNotice?: {
+    message: string;
+    retryLabel: string;
+    onRetry: () => void;
+  } | null;
   t: Strings;
   onClose: () => void;
   /** One page step: +1 newer, -1 older. */
   onNavigate?: (delta: -1 | 1) => void;
 }) {
+  const count = typeof total === "number" && total > 0 ? total : 1;
+  const current = Math.min(count, Math.max(1, position ?? 1));
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [phase, setPhase] = useState<Phase>("idle");
@@ -86,6 +110,11 @@ export function MediaViewer({
 
   const hasPrev = prevUrl !== null;
   const hasNext = nextUrl !== null;
+  const prevIndex = stepIndex(current - 1, -1, count);
+  const nextIndex = stepIndex(current - 1, 1, count);
+  const canPrev = hasPrev && prevIndex !== current - 1;
+  const canNext = hasNext && nextIndex !== current - 1;
+  const showNav = count > 1;
 
   function enterPhase(next: Phase) {
     phaseRef.current = next;
@@ -136,6 +165,9 @@ export function MediaViewer({
     onClose();
   }, [clearPendingClose, clearNavigationTimers, onClose]);
 
+  // Escape, initial focus and Tab trapping share the app's dialog contract.
+  useDialogFocus(true, dialogRef, closeViewer);
+
   useEffect(() => clearPendingClose, [clearPendingClose]);
   useEffect(() => clearNavigationTimers, [clearNavigationTimers]);
 
@@ -148,16 +180,6 @@ export function MediaViewer({
     setPhase("idle");
     setDrag(0);
   }, [entryKey, reset, clearNavigationTimers, clearPendingClose]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeViewer();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeViewer]);
 
   // React registers wheel listeners as passive, so prevention needs a native
   // listener; otherwise the message list scrolls behind the overlay.
@@ -263,16 +285,45 @@ export function MediaViewer({
         ? `translateX(${signForSlide(slideDir) * 100}%)`
         : "translateX(0)";
 
+  function stepBy(delta: -1 | 1) {
+    if (
+      !onNavigate ||
+      phaseRef.current === "sliding" ||
+      phaseRef.current === "snapping"
+    ) {
+      return;
+    }
+    const from = current - 1;
+    if (stepIndex(from, delta, count) === from) {
+      return;
+    }
+    slideTo(delta);
+  }
+
   return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label={alt}>
-      <button
-        className="viewer-close icon-btn"
-        type="button"
-        aria-label={t.close}
-        onClick={closeViewer}
-      >
-        ×
-      </button>
+    <div
+      ref={dialogRef}
+      className="viewer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="viewer-title"
+    >
+      <div className="viewer-bar">
+        <button
+          className="viewer-close icon-btn"
+          type="button"
+          aria-label={t.close}
+          onClick={closeViewer}
+        >
+          ×
+        </button>
+        <h2 id="viewer-title" className="viewer-title">
+          {alt || t.chat.photo}
+        </h2>
+        {count > 1 ? (
+          <span className="viewer-count">{`${current} / ${count}`}</span>
+        ) : null}
+      </div>
       <div
         className="viewer-stage"
         ref={stageRef}
@@ -544,7 +595,51 @@ export function MediaViewer({
           </div>
         </div>
       </div>
-      <div className="viewer-hint">{t.chat.zoomHint}</div>
+      <div className="viewer-meta">
+        <span>{fileName || t.chat.photo}</span>
+        {typeof sizeBytes === "number" && sizeBytes > 0 ? (
+          <span>{formatBytes(sizeBytes)}</span>
+        ) : null}
+      </div>
+      {showNav ? (
+        <div className="viewer-actions">
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label={t.chat.previousPhoto}
+            disabled={!canPrev}
+            onClick={() => stepBy(-1)}
+          >
+            ‹
+          </button>
+          <span className="hint">{t.chat.viewerPosition(current, count)}</span>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label={t.chat.nextPhoto}
+            disabled={!canNext}
+            onClick={() => stepBy(1)}
+          >
+            ›
+          </button>
+        </div>
+      ) : null}
+      <p className="viewer-hint">
+        {count > 1 ? t.chat.zoomHintBrowse : t.chat.zoomHint}
+      </p>
+      <p className="viewer-note">{t.chat.viewerPrivacyNote}</p>
+      {failureNotice ? (
+        <div className="viewer-notice" role="alert">
+          <span>{failureNotice.message}</span>
+          <button
+            className="secondary"
+            type="button"
+            onClick={failureNotice.onRetry}
+          >
+            {failureNotice.retryLabel}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

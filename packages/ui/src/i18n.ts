@@ -284,6 +284,11 @@ export interface Strings {
     voiceRouteFailed: string;
     voiceUnplayedAria: string;
     zoomHint: string;
+    zoomHintBrowse: string;
+    previousPhoto: string;
+    nextPhoto: string;
+    viewerPosition: (current: number, total: number) => string;
+    viewerPrivacyNote: string;
     voiceAria: (duration: string) => string;
     playbackComingSoon: string;
     unknownMessage: string;
@@ -456,6 +461,8 @@ export interface Strings {
     errorInvalid: string;
     errorGeneric: string;
     retryHint: string;
+    targetLine: (label: string) => string;
+    thisMessage: string;
     messageMenuTitle: string;
     headerMenuTitle: string;
     copy: string;
@@ -1018,6 +1025,12 @@ const en: Strings = {
     voiceRouteFailed: "Couldn’t switch audio output.",
     voiceUnplayedAria: "Play, unplayed voice message",
     zoomHint: "Pinch to zoom",
+    zoomHintBrowse: "Pinch to zoom · Swipe to browse",
+    previousPhoto: "Previous photo",
+    nextPhoto: "Next photo",
+    viewerPosition: (current, total) => `${current} of ${total}`,
+    viewerPrivacyNote:
+      "Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.",
     voiceAria: (duration) => `Voice message, ${duration}`,
     playbackComingSoon: "Playback coming soon",
     unknownMessage:
@@ -1198,6 +1211,8 @@ const en: Strings = {
     errorInvalid: "That report couldn’t be sent as requested.",
     errorGeneric: "The report didn’t go through.",
     retryHint: "Choose a category to try again.",
+    targetLine: (label) => `Target: ${label}`,
+    thisMessage: "this message",
     messageMenuTitle: "Message",
     headerMenuTitle: "Conversation",
     copy: "Copy",
@@ -1786,6 +1801,11 @@ const zhHans: Strings = {
     voiceRouteFailed: "无法切换播放通道。",
     voiceUnplayedAria: "播放，未播放的语音消息",
     zoomHint: "双指缩放",
+    zoomHintBrowse: "双指缩放 · 左右滑动浏览",
+    previousPhoto: "上一张图片",
+    nextPhoto: "下一张图片",
+    viewerPosition: (current, total) => `第 ${current} 张，共 ${total} 张`,
+    viewerPrivacyNote: "服务器副本在发送 7 天后删除，或对方确认收到后提前删除。",
     voiceAria: (duration) => `语音消息，${duration}`,
     playbackComingSoon: "播放即将支持",
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
@@ -1957,6 +1977,8 @@ const zhHans: Strings = {
     errorInvalid: "该举报无法按所选方式提交。",
     errorGeneric: "举报提交失败。",
     retryHint: "重新选择分类即可重试。",
+    targetLine: (label) => `举报对象：${label}`,
+    thisMessage: "这条消息",
     messageMenuTitle: "消息",
     headerMenuTitle: "会话",
     copy: "复制",

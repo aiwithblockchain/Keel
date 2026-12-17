@@ -449,7 +449,7 @@ test("touch targets and safe areas follow the P2 implementation notes", () => {
     ".profile-row > .secondary",
     ".settings-address-head .secondary",
     ".profile-actions > button",
-    ".report-evidence",
+    ".report-check",
     ".report-category",
     ".new-messages",
     ".load-earlier .secondary",

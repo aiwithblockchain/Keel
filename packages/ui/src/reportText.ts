@@ -1,6 +1,6 @@
 import type { ReportCategory } from "@keel/contracts";
 
-import { messageBodyKind } from "./chats.ts";
+import { messageBodyKind, peerDisplayName, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 
 /** Only text messages can be attached as evidence; media is rejected. */
@@ -26,4 +26,31 @@ export function reportCategoryLabel(
   category: ReportCategory,
 ): string {
   return strings.report.categories[category];
+}
+
+/**
+ * Strict address rule (P1-2): nickname followed by the short address, or only
+ * the short address when no nickname is known. The full address never renders.
+ */
+export function reportPeerTargetLabel(
+  nickname: string | undefined,
+  address: string,
+): string {
+  const name = peerDisplayName(nickname, address);
+  return name ? `${name} · ${shortAddress(address)}` : shortAddress(address);
+}
+
+/** Message target row: a quoted, code-point-safe 42-character excerpt. */
+export function reportMessageQuote(
+  summary: string | undefined,
+  fallback: string,
+): string {
+  const text = summary?.trim() ?? "";
+  if (!text) {
+    return fallback;
+  }
+  const chars = Array.from(text);
+  const clipped =
+    chars.length > 42 ? `${chars.slice(0, 42).join("")}…` : text;
+  return `“${clipped}”`;
 }

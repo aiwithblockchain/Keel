@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -65,6 +66,7 @@ import {
 } from "./membershipI18n.ts";
 import {
   gateMediaSend,
+  membershipEnforced,
   refreshMembership,
 } from "./membershipState.ts";
 import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocate.ts";
@@ -269,6 +271,13 @@ export function ChatScreen({
 
   const platform = usePlatform();
   const membership = useMembership();
+  // The media gates and members-only entry styling must follow entitlement
+  // changes while the chat stays mounted.
+  const membershipSnapshot = useSyncExternalStore(
+    membership.subscribe,
+    membership.getSnapshot,
+    membership.getSnapshot,
+  );
   const membershipT = membershipStrings(locale);
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
@@ -362,6 +371,7 @@ export function ChatScreen({
   const [blockToast, setBlockToast] = useState("");
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
+  const [reportMessageSummary, setReportMessageSummary] = useState("");
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
   const messageMenuListRef = useRef<HTMLDivElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
@@ -406,6 +416,7 @@ export function ChatScreen({
   const recordHeld = useRef(false);
   const recordLimitSent = useRef(false);
   const viewerRef = useRef(viewer);
+  const viewerReturnRef = useRef<HTMLElement | null>(null);
   const attachMenuRef = useRef(attachMenu);
   const messageMenuRef = useRef(messageMenu);
   const headerMenuRef = useRef(headerMenu);
@@ -1409,7 +1420,11 @@ export function ChatScreen({
     if (seconds === EXPIRY_7D_SECS) {
       return t.chat.disappearing7d;
     }
-    return t.chat.disappearingOff;
+    if (seconds === null) {
+      return t.chat.disappearingOff;
+    }
+    // Undefined or an unknown server value: show no label and do not claim Off.
+    return "";
   }
 
   // Disappearing messages uses the real settings_get/settings_update value
@@ -1555,7 +1570,23 @@ export function ChatScreen({
   function closeReport() {
     setReportTarget(null);
     setReportAllowEvidence(false);
+    setReportMessageSummary("");
     reportReturnRef.current?.focus();
+  }
+
+  /** Restores focus to the thumbnail (or its row) after the viewer closes. */
+  function restoreViewerFocus(entryKey: string | undefined) {
+    const row = entryKey
+      ? document.getElementById(messageDomId(entryKey))
+      : null;
+    const thumbnail =
+      row?.querySelector<HTMLElement>(".media-bubble-image") ??
+      viewerReturnRef.current;
+    requestAnimationFrame(() => {
+      if (thumbnail?.isConnected) {
+        thumbnail.focus();
+      }
+    });
   }
 
   // Long press (touch/pen) or right click opens Copy/Report; moving past the
@@ -1629,6 +1660,8 @@ export function ChatScreen({
     if (Date.now() - viewerClosedAt.current < VIEWER_CLOSE_OPEN_GUARD_MS) {
       return false;
     }
+    const active = document.activeElement;
+    viewerReturnRef.current = active instanceof HTMLElement ? active : null;
     setViewer({ entries, index: index < 0 ? 0 : index });
     return true;
   }
@@ -1761,8 +1794,10 @@ export function ChatScreen({
           return true;
         }
         if (viewerRef.current) {
+          const entry = viewerRef.current.entries[viewerRef.current.index];
           viewerClosedAt.current = Date.now();
           setViewer(null);
+          restoreViewerFocus(entry?.key);
           return true;
         }
         if (attachMenuRef.current) {
@@ -2336,18 +2371,23 @@ export function ChatScreen({
   // the action itself stays available so it can reach the paywall/explanation.
   const memberLocked =
     membersOnly ||
-    (platform.kind === "ios" && membership.phase() === "expired");
+    (platform.kind === "ios" &&
+      membershipSnapshot !== null &&
+      membershipEnforced(membership) &&
+      membership.phase() === "expired");
   const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
   const canSend =
     draft.trim().length > 0 && !locked && !overLimit && online;
   const selectedExpiry =
     expirySecs === undefined
       ? undefined
-      : expirySecs === EXPIRY_24H_SECS
-        ? EXPIRY_24H_SECS
-        : expirySecs === EXPIRY_7D_SECS
-          ? EXPIRY_7D_SECS
-          : null;
+      : expirySecs === null
+        ? null
+        : expirySecs === EXPIRY_24H_SECS
+          ? EXPIRY_24H_SECS
+          : expirySecs === EXPIRY_7D_SECS
+            ? EXPIRY_7D_SECS
+            : "unknown";
 
   function send() {
     // Synchronous ref guard: the state update from clearing the draft may not
@@ -3362,6 +3402,19 @@ export function ChatScreen({
             if (!entry) {
               return null;
             }
+            const owner = messages.find((item) => item.id === entry.key);
+            const sizeBytes = owner?.attachments?.[0]?.plaintextSize;
+            const original = downloads[entry.mediaId];
+            const failureNotice =
+              entry.retryable &&
+              original?.phase === "failed" &&
+              !isMediaGone(original.code)
+                ? {
+                    message: t.chat.mediaLoadFailed,
+                    retryLabel: t.retry,
+                    onRetry: () => retryDownload(entry.mediaId),
+                  }
+                : null;
             return (
               <MediaViewer
                 key={entry.key}
@@ -3370,41 +3423,18 @@ export function ChatScreen({
                 entryKey={entry.key}
                 prevUrl={viewer.entries[viewer.index - 1]?.url ?? null}
                 nextUrl={viewer.entries[viewer.index + 1]?.url ?? null}
+                position={viewer.index + 1}
+                total={viewer.entries.length}
+                sizeBytes={sizeBytes}
+                failureNotice={failureNotice}
                 t={t}
                 onClose={() => {
                   viewerClosedAt.current = Date.now();
                   setViewer(null);
+                  restoreViewerFocus(entry.key);
                 }}
                 onNavigate={navigateViewer}
               />
-            );
-          })()
-        : null}
-      {viewer
-        ? (() => {
-            const entry = viewer.entries[viewer.index];
-            if (!entry) {
-              return null;
-            }
-            const original = downloads[entry.mediaId];
-            if (
-              !entry.retryable ||
-              original?.phase !== "failed" ||
-              isMediaGone(original.code)
-            ) {
-              return null;
-            }
-            return (
-              <div className="viewer-notice" role="alert">
-                <span>{t.chat.mediaLoadFailed}</span>
-                <button
-                  className="secondary"
-                  type="button"
-                  onClick={() => retryDownload(entry.mediaId)}
-                >
-                  {t.retry}
-                </button>
-              </div>
             );
           })()
         : null}
@@ -3457,10 +3487,19 @@ export function ChatScreen({
                   onClick={() => {
                     const target: ReportTarget = { messageId: messageMenu.id };
                     const evidence = reportEvidenceAvailable(messageMenu);
+                    const mediaKind = messageMenu.attachments?.[0]?.kind;
+                    const summary = evidence
+                      ? (messageMenu.text ?? "")
+                      : mediaKind === "voice"
+                        ? t.chat.voiceMessage
+                        : mediaKind === "image"
+                          ? t.chat.photo
+                          : "";
                     reportReturnRef.current = messageReturnRef.current;
                     setMessageMenu(null);
                     setCopyError("");
                     setReportAllowEvidence(evidence);
+                    setReportMessageSummary(summary);
                     setReportTarget(target);
                   }}
                 >
@@ -3585,6 +3624,7 @@ export function ChatScreen({
                   onClick={() => {
                     reportReturnRef.current = headerButtonRef.current;
                     setHeaderMenu(false);
+                    setReportMessageSummary("");
                     setReportTarget({ peer: address });
                   }}
                 >
@@ -3757,7 +3797,9 @@ export function ChatScreen({
           t={t}
           locale={locale}
           address={address}
+          peerNickname={peerProfile?.nickname}
           target={reportTarget}
+          messageSummary={reportMessageSummary}
           allowEvidence={reportAllowEvidence}
           onClose={closeReport}
         />
@@ -4018,6 +4060,14 @@ function IncomingImage({
         className="media-bubble-image"
         src={state.url}
         alt={t.chat.photo}
+        tabIndex={0}
+        role="button"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onOpen(state.url);
+          }
+        }}
         style={{
           aspectRatio:
             state.width && state.height

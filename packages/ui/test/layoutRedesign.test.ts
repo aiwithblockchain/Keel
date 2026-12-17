@@ -126,7 +126,7 @@ test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   assert.match(cta![0], /flex: 0 0 auto/);
   assert.match(styles, /\.header-cta::after \{[^}]*inset: -6px/);
   assert.match(styles, /\.icon-btn \{[^}]*width: 32px;[^}]*height: 32px/);
-  assert.match(styles, /\.icon-btn::after \{[^}]*inset: -6px/);
+  assert.match(styles, /\.icon-btn::after \{[^}]*inset: -7px/);
   const titleRule = styles.match(/\.chats-head h1,\s*\.settings-head h1 \{[^}]*\}/);
   assert.ok(titleRule);
   assert.match(titleRule![0], /flex: 1/);

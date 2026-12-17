@@ -34,6 +34,29 @@ export function peerTitle(nickname: string | undefined, address: string): string
   return name ? name : shortAddress(address);
 }
 
+/**
+ * The peer's nickname for places that display it alongside the short address.
+ * A nickname that trims to nothing, or that equals the full/short address in
+ * any letter case, counts as absent (never render an address as a nickname).
+ */
+export function peerDisplayName(
+  nickname: string | undefined,
+  address: string,
+): string | null {
+  const name = nickname?.trim();
+  if (!name) {
+    return null;
+  }
+  const lowered = name.toLowerCase();
+  if (
+    lowered === displayAddress(address).toLowerCase() ||
+    lowered === shortAddress(address).toLowerCase()
+  ) {
+    return null;
+  }
+  return name;
+}
+
 /** Row and tab badges cap at 99+ (2026-12-08 product decision). */
 export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
