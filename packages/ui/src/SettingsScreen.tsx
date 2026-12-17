@@ -43,6 +43,7 @@ import {
   type SettingsPage,
 } from "./settingsBack.ts";
 import { copyAddressText } from "./settingsAddress.ts";
+import { formatVersionLabel } from "./versionLabel.ts";
 import {
   biometryLabel,
   notificationRootValue,
@@ -108,7 +109,7 @@ export function SettingsScreen({
   accountEntry?: { token: number; from: "chats" | "new" } | null;
   onAccountShareBack?: () => void;
 }) {
-  const versionLabel = appBuild ? `${appVersion} (${appBuild})` : appVersion;
+  const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
   const [exportKind, setExportKind] = useState<ExportKind | null>(null);
   const exportOpenRef = useRef(false);

@@ -904,7 +904,11 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
   );
   assert.match(
     settings,
-    /appBuild \? `\$\{appVersion\} \(\$\{appBuild\}\)` : appVersion/,
+    /import \{ formatVersionLabel \} from "\.\/versionLabel\.ts";/,
+  );
+  assert.match(
+    settings,
+    /const versionLabel = formatVersionLabel\(appVersion, appBuild\);/,
     "the host build number joins the version when supplied",
   );
   assert.match(

@@ -54,6 +54,7 @@ import { isEditableElement } from "./keyboardDismiss.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
+import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
@@ -339,6 +340,9 @@ export function ChatScreen({
   const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
+  const headerMenuListRef = useRef<HTMLDivElement | null>(null);
+  const attachMenuListRef = useRef<HTMLDivElement | null>(null);
+  const attachButtonRef = useRef<HTMLButtonElement | null>(null);
   const blockConfirmDialogRef = useRef<HTMLDivElement | null>(null);
   const blockCancelRef = useRef<HTMLButtonElement | null>(null);
   // The confirm dialog reads this through a ref for the system back key.
@@ -530,6 +534,8 @@ export function ChatScreen({
     '[role="menuitem"]:not([disabled])',
   );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
+  useMenuKeyboard(headerMenu, headerMenuListRef);
+  useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -1256,6 +1262,11 @@ export function ChatScreen({
     headerButtonRef.current?.focus();
   }
 
+  function closeAttachMenu() {
+    setAttachMenu(false);
+    attachButtonRef.current?.focus();
+  }
+
   /** Empty input deletes the local note row; the response is authoritative. */
   async function saveContactNote(note: string): Promise<void> {
     const response = await core.contactNoteSet({
@@ -1479,7 +1490,7 @@ export function ChatScreen({
           return true;
         }
         if (attachMenuRef.current) {
-          setAttachMenu(false);
+          closeAttachMenu();
           return true;
         }
         onBackRef.current();
@@ -2652,7 +2663,12 @@ export function ChatScreen({
         ) : null}
 
         {attachMenu && media && !locked && !membersOnly ? (
-          <div className="attach-menu" role="menu" aria-label={t.chat.attach}>
+          <div
+            ref={attachMenuListRef}
+            className="attach-menu"
+            role="menu"
+            aria-label={t.chat.attach}
+          >
             <button
               type="button"
               role="menuitem"
@@ -2675,7 +2691,7 @@ export function ChatScreen({
               className="ghost"
               type="button"
               role="menuitem"
-              onClick={() => setAttachMenu(false)}
+              onClick={closeAttachMenu}
             >
               {t.close}
             </button>
@@ -2751,6 +2767,7 @@ export function ChatScreen({
         <div className="composer">
           {media && !locked ? (
             <button
+              ref={attachButtonRef}
               className="composer-icon"
               type="button"
               aria-label={t.chat.attach}
@@ -2942,11 +2959,11 @@ export function ChatScreen({
           className="sheet-wrap show"
           role="dialog"
           aria-modal="true"
-          aria-label={t.report.messageMenuTitle}
+          aria-labelledby="message-menu-title"
         >
           <div className="sheet report-menu">
             <div className="sheet-head">
-              <h2>{t.report.messageMenuTitle}</h2>
+              <h2 id="message-menu-title">{t.report.messageMenuTitle}</h2>
               <button
                 className="icon-btn"
                 type="button"
@@ -3004,11 +3021,11 @@ export function ChatScreen({
           className="sheet-wrap show"
           role="dialog"
           aria-modal="true"
-          aria-label={t.report.headerMenuTitle}
+          aria-labelledby="header-menu-title"
         >
           <div className="sheet report-menu">
             <div className="sheet-head">
-              <h2>{t.report.headerMenuTitle}</h2>
+              <h2 id="header-menu-title">{t.report.headerMenuTitle}</h2>
               <button
                 className="icon-btn"
                 type="button"
@@ -3018,7 +3035,7 @@ export function ChatScreen({
                 ✕
               </button>
             </div>
-            <div className="report-menu-actions" role="menu">
+            <div ref={headerMenuListRef} className="report-menu-actions" role="menu">
               <button
                 className="secondary"
                 type="button"
@@ -3091,11 +3108,11 @@ export function ChatScreen({
           className="sheet-wrap show"
           role="dialog"
           aria-modal="true"
-          aria-label={t.blocked.blockConfirmTitle}
+          aria-labelledby="block-confirm-title"
         >
           <div className="sheet">
             <div className="sheet-head">
-              <h2>{t.blocked.blockConfirmTitle}</h2>
+              <h2 id="block-confirm-title">{t.blocked.blockConfirmTitle}</h2>
             </div>
             <ul className="hint block-confirm-points">
               <li>{t.blocked.blockConfirmHide}</li>

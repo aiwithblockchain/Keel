@@ -1,10 +1,11 @@
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
 import pkg from "./package.json";
+
+import { readAppBuild } from "./src/appBuild.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -19,26 +20,14 @@ const demo = process.env.KEEL_DEMO === "1";
  * unparsable plist yields undefined: About falls back to the plain version
  * rather than showing a made-up build.
  */
-function readAppBuild(): string | undefined {
-  try {
-    const path = fileURLToPath(
-      new URL(
-        "./src-tauri/gen/apple/keel-ios_iOS/Info.plist",
-        import.meta.url,
-      ),
-    );
-    const plist = readFileSync(path, "utf8");
-    const match = plist.match(
-      /<key>CFBundleVersion<\/key>\s*<string>([^<]*)<\/string>/,
-    );
-    const value = match?.[1]?.trim();
-    return value && !value.includes("$(") ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const appBuild = readAppBuild();
+const appBuild = readAppBuild(
+  fileURLToPath(
+    new URL(
+      "./src-tauri/gen/apple/keel-ios_iOS/Info.plist",
+      import.meta.url,
+    ),
+  ),
+);
 
 // The iOS shell now talks to the Rust core over Tauri IPC. The in-memory dev
 // core (@keel/ui/dev) must never be bundled again: the entry no longer imports

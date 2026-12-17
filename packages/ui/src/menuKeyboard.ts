@@ -1,0 +1,170 @@
+import { useEffect, useRef, type RefObject } from "react";
+
+export type MenuItemElement = HTMLElement & { disabled?: boolean };
+
+/**
+ * Next enabled item index for a menu navigation key. Enter/Space and other
+ * keys return null so native button activation keeps working untouched.
+ */
+export function menuMoveIndex(
+  key: string,
+  currentIndex: number,
+  count: number,
+): number | null {
+  if (count <= 0) {
+    return null;
+  }
+  switch (key) {
+    case "ArrowDown":
+      return currentIndex < 0 ? 0 : (currentIndex + 1) % count;
+    case "ArrowUp":
+      return currentIndex < 0 ? count - 1 : (currentIndex - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/** A menu item is navigable only when enabled, visible and not aria-hidden. */
+export function isUsableMenuItem(item: MenuItemElement): boolean {
+  if (item.disabled === true) {
+    return false;
+  }
+  if (item.getAttribute("aria-disabled") === "true") {
+    return false;
+  }
+  if (item.hidden) {
+    return false;
+  }
+  if (item.getAttribute("aria-hidden") === "true") {
+    return false;
+  }
+  return item.getClientRects().length > 0;
+}
+
+export function usableMenuItems<T extends MenuItemElement>(
+  items: readonly T[],
+): T[] {
+  return items.filter(isUsableMenuItem);
+}
+
+export function queryUsableMenuItems(
+  root: ParentNode | null,
+): MenuItemElement[] {
+  if (!root) {
+    return [];
+  }
+  return usableMenuItems(
+    Array.from(root.querySelectorAll<MenuItemElement>('[role="menuitem"]')),
+  );
+}
+
+/** Keeps a single Tab stop on the current item; every other item is -1. */
+export function applyRovingTabIndex(
+  items: readonly MenuItemElement[],
+  current: MenuItemElement | null,
+): void {
+  for (const item of items) {
+    item.tabIndex = item === current ? 0 : -1;
+  }
+}
+
+/**
+ * Shared keyboard contract for `role="menu"` surfaces: roving tabindex,
+ * ArrowUp/ArrowDown cycling, Home/End, and skipping disabled/hidden items.
+ * Enter/Space are deliberately left to native button activation. Escape is
+ * handled by the caller's onEscape when supplied; dialogs that already use
+ * useDialogFocus keep their existing Escape/Tab behavior.
+ */
+export function useMenuKeyboard(
+  open: boolean,
+  menuRef: RefObject<HTMLElement | null>,
+  onEscape?: () => void,
+): void {
+  const escapeRef = useRef(onEscape);
+  useEffect(() => {
+    escapeRef.current = onEscape;
+  });
+  useEffect(() => {
+    if (!open || !menuRef.current) {
+      return;
+    }
+    const root = menuRef.current;
+    const allItems = () =>
+      Array.from(root.querySelectorAll<MenuItemElement>('[role="menuitem"]'));
+    const focusedItem = (): MenuItemElement | null => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        root.contains(active) &&
+        active.matches('[role="menuitem"]')
+      ) {
+        return active as MenuItemElement;
+      }
+      return null;
+    };
+    const usable = queryUsableMenuItems(root);
+    let current = focusedItem();
+    if (current && !isUsableMenuItem(current)) {
+      current = null;
+    }
+    if (!current) {
+      current = usable[0] ?? null;
+    }
+    applyRovingTabIndex(allItems(), current);
+    if (current && focusedItem() !== current) {
+      current.focus();
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (
+        !(target instanceof HTMLElement) ||
+        !target.matches('[role="menuitem"]') ||
+        !isUsableMenuItem(target as MenuItemElement)
+      ) {
+        return;
+      }
+      applyRovingTabIndex(allItems(), target as MenuItemElement);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      ) {
+        return;
+      }
+      if (event.key === "Escape") {
+        if (escapeRef.current) {
+          event.preventDefault();
+          escapeRef.current();
+        }
+        return;
+      }
+      const items = queryUsableMenuItems(root);
+      if (items.length === 0) {
+        return;
+      }
+      const active = focusedItem();
+      const index = active ? items.indexOf(active) : -1;
+      const next = menuMoveIndex(event.key, index, items.length);
+      if (next === null) {
+        return;
+      }
+      event.preventDefault();
+      const target = items[next];
+      applyRovingTabIndex(allItems(), target);
+      target.focus();
+    };
+    root.addEventListener("focusin", onFocusIn);
+    root.addEventListener("keydown", onKeyDown);
+    return () => {
+      root.removeEventListener("focusin", onFocusIn);
+      root.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, menuRef]);
+}

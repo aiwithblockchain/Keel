@@ -22,7 +22,7 @@ import XCTest
 ///                  password the Chats root is back.
 /// 4. delete      → "What to delete" form, confirm dialog "Delete this account?",
 ///                  then onboarding "Create new identity".
-/// 5. about       → heading "Version" plus the text "0.3.11".
+/// 5. about       → heading "Version" plus "0.3.11 (build)" with a numeric build.
 final class KeelAcceptanceTests: XCTestCase {
     private enum Landing {
         case locked
@@ -573,13 +573,18 @@ final class KeelAcceptanceTests: XCTestCase {
             ).firstMatch.waitForExistence(timeout: 10),
             "About page did not open\n\(app.debugDescription)"
         )
-        // The page renders the marketing version from the frontend define; it
-        // has no build-number row today, so only 0.3.11 is asserted here.
+        // About renders `<marketing version> (<CFBundleVersion>)`; staging or
+        // debug builds can carry either the checked-in `1` or a timestamp, so
+        // require the 0.3.11 prefix and a numeric build without pinning it.
         XCTAssertTrue(
             app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS %@", "0.3.11")
+                NSPredicate(
+                    format: "label CONTAINS %@ AND label MATCHES %@",
+                    "0.3.11 (",
+                    ".*0\\.3\\.11 \\([0-9]+\\)$"
+                )
             ).firstMatch.waitForExistence(timeout: 10),
-            "About page does not show version 0.3.11\n\(app.debugDescription)"
+            "About page does not show version 0.3.11 (build)\n\(app.debugDescription)"
         )
     }
 }

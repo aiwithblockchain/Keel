@@ -30,6 +30,7 @@ test("the ⋯ trigger is a labelled dialog launcher that reports its open state"
   // dialog; the inner menu stays for item semantics only.
   assert.match(trigger, /aria-haspopup="dialog"/);
   assert.match(trigger, /aria-expanded=\{headerMenu\}/);
+  assert.doesNotMatch(trigger, /\brole=/);
   // The same state opens the sheet and drives the AX expanded flag.
   assert.match(trigger, /setHeaderMenu\(true\)/);
   assert.match(chat, /\{headerMenu \? \(/);
@@ -42,6 +43,7 @@ test("the header menu exposes its actions as menu items", () => {
   const menu = headerMenuSlice();
   // No aria-label on the inner menu: the surrounding dialog is already named.
   assert.match(menu, /className="report-menu-actions" role="menu">/);
+  assert.match(menu, /ref=\{headerMenuListRef\} className="report-menu-actions" role="menu"/);
   assert.doesNotMatch(
     menu,
     /className="report-menu-actions"\s+role="menu"\s+aria-label/,
@@ -91,5 +93,84 @@ test("escape, focus entry and focus return stay wired", () => {
   assert.match(
     chat,
     /function closeHeaderMenu\(\) \{\s*setHeaderMenu\(false\);\s*headerButtonRef\.current\?\.focus\(\);/,
+  );
+});
+
+test("header and attach menus share the keyboard helper and roving tabindex", () => {
+  assert.match(chat, /useMenuKeyboard\(headerMenu, headerMenuListRef\);/);
+  assert.match(
+    chat,
+    /useMenuKeyboard\(attachMenu, attachMenuListRef, closeAttachMenu\);/,
+  );
+  const menu = headerMenuSlice();
+  assert.match(
+    menu,
+    /ref=\{headerMenuListRef\} className="report-menu-actions" role="menu"/,
+  );
+  const attachStart = chat.indexOf(
+    "{attachMenu && media && !locked && !membersOnly ? (",
+  );
+  assert.ok(attachStart >= 0, "the attach menu is conditionally rendered");
+  const attach = chat.slice(
+    attachStart,
+    chat.indexOf(") : null}", attachStart),
+  );
+  assert.match(attach, /ref=\{attachMenuListRef\}/);
+  assert.match(attach, /className="attach-menu"/);
+  assert.match(attach, /role="menu"/);
+  assert.match(attach, /onClick=\{closeAttachMenu\}/);
+  // The header close button stays outside the menu list and is not a menuitem.
+  const closeAt = menu.indexOf("aria-label={t.report.close}");
+  assert.ok(closeAt > 0);
+  const closeButton = menu.slice(
+    menu.lastIndexOf("<button", closeAt),
+    menu.indexOf("</button>", closeAt),
+  );
+  assert.doesNotMatch(closeButton, /role="menuitem"/);
+  // The first enabled menuitem in DOM order is View contact, not close/container.
+  const viewContactAt = menu.indexOf("t.chat.viewContact");
+  const reportAt = menu.indexOf("t.report.report");
+  const cancelAt = menu.indexOf("t.report.cancel");
+  assert.ok(viewContactAt > 0 && viewContactAt < reportAt && reportAt < cancelAt);
+});
+
+test("chat dialogs take their accessible name from the heading once", () => {
+  const messageStart = chat.indexOf("{messageMenu ? (");
+  const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
+  assert.ok(messageStart >= 0 && messageEnd > messageStart);
+  const message = chat.slice(messageStart, messageEnd);
+  assert.match(
+    message,
+    /role="dialog"[\s\S]{0,120}aria-labelledby="message-menu-title"/,
+  );
+  assert.doesNotMatch(message, /aria-label=\{t\.report\.messageMenuTitle\}/);
+  assert.match(
+    message,
+    /<h2 id="message-menu-title">\{t\.report\.messageMenuTitle\}<\/h2>/,
+  );
+
+  const header = headerMenuSlice();
+  assert.match(
+    header,
+    /role="dialog"[\s\S]{0,120}aria-labelledby="header-menu-title"/,
+  );
+  assert.doesNotMatch(header, /aria-label=\{t\.report\.headerMenuTitle\}/);
+  assert.match(
+    header,
+    /<h2 id="header-menu-title">\{t\.report\.headerMenuTitle\}<\/h2>/,
+  );
+
+  const blockStart = chat.indexOf("{blockConfirm ? (");
+  const blockEnd = chat.indexOf("{reportTarget ? (", blockStart);
+  assert.ok(blockStart >= 0 && blockEnd > blockStart);
+  const block = chat.slice(blockStart, blockEnd);
+  assert.match(
+    block,
+    /role="dialog"[\s\S]{0,120}aria-labelledby="block-confirm-title"/,
+  );
+  assert.doesNotMatch(block, /aria-label=\{t\.blocked\.blockConfirmTitle\}/);
+  assert.match(
+    block,
+    /<h2 id="block-confirm-title">\{t\.blocked\.blockConfirmTitle\}<\/h2>/,
   );
 });
