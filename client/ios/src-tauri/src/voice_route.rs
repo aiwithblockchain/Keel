@@ -7,11 +7,10 @@
 //! closed and no failure path panics.
 //!
 //! Feature-gap workaround: `Cargo.toml` does not enable `objc2-ui-kit`'s
-//! `UIDevice` or `objc2-avf-audio`'s `AVAudioSessionRoute` features, so those
-//! selectors (`UIDevice.currentDevice`, `userInterfaceIdiom`, proximity
-//! monitoring/state, `AVAudioSession.currentRoute.outputs`,
-//! `overrideOutputAudioPort:error:`) are reached through `objc2::msg_send!`.
-//! Everything else uses the typed bindings already enabled.
+//! `UIDevice` feature, so those selectors (`UIDevice.currentDevice`,
+//! `userInterfaceIdiom`, proximity monitoring/state) and
+//! `overrideOutputAudioPort:error:` are reached through `objc2::msg_send!`.
+//! Audio route descriptions use the typed `AVAudioSessionRoute` bindings.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -126,6 +125,7 @@ struct RouteState {
     pending_route_resample: bool,
     pending_disconnect_confirm: bool,
     pending_old_device_unavailable: bool,
+    pending_previous_external: Option<ExternalAudioRoute>,
     resample_attempts: u8,
     disconnect_confirm_attempts: u8,
     disconnect_builtin_confirmations: u8,
@@ -146,6 +146,7 @@ impl RouteState {
             pending_route_resample: false,
             pending_disconnect_confirm: false,
             pending_old_device_unavailable: false,
+            pending_previous_external: None,
             resample_attempts: 0,
             disconnect_confirm_attempts: 0,
             disconnect_builtin_confirmations: 0,
@@ -238,6 +239,7 @@ fn rollback_route_state(state: &mut RouteState) {
     state.pending_route_resample = false;
     state.pending_disconnect_confirm = false;
     state.pending_old_device_unavailable = false;
+    state.pending_previous_external = None;
     state.resample_attempts = 0;
     state.disconnect_confirm_attempts = 0;
     state.disconnect_builtin_confirmations = 0;
@@ -302,7 +304,8 @@ pub(crate) fn form_factor_from_idiom(idiom: isize) -> FormFactor {
 /// kind. Wired wins over Bluetooth, Bluetooth over Car, unknown/built-in ports
 /// map to `none`. iOS can report Bluetooth A2DP outputs as `HeadphonesBT`
 /// (and HFP routes as `HeadsetBT`) on newer OS versions in addition to the
-/// public `BluetoothA2DP`/`BluetoothHFP`/`BluetoothLE` port type names.
+/// public `BluetoothA2DP`/`BluetoothHFP`/`BluetoothLE` port type names, and
+/// the live A2DP port type constant string is `BluetoothA2DPOutput`.
 /// Tri-state route sample. Empty `outputs`, a nil route, unrecognized ports or
 /// a built-in/unknown mix must never be treated as a confirmed built-in
 /// disconnect; only an explicit all-built-in output list reports `Known(None)`.
@@ -615,6 +618,101 @@ pub(crate) fn initial_probe_settle_decision(
     }
 }
 
+/// A route-change notification may carry the previous route's external kind.
+/// It is recovery evidence only for an otherwise Unknown sample when no
+/// disconnect confirmation is pending; explicit old-device disconnects and
+/// pending disconnect confirmations always use the original sample.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn route_change_evidence(
+    sampled: RouteSample,
+    previous_external: Option<ExternalAudioRoute>,
+    old_device_unavailable: bool,
+    pending_disconnect: bool,
+) -> RouteSample {
+    if old_device_unavailable || pending_disconnect {
+        return sampled;
+    }
+    match sampled {
+        RouteSample::Unknown => match previous_external {
+            Some(external) if external != ExternalAudioRoute::None => {
+                RouteSample::Known(external)
+            }
+            _ => RouteSample::Unknown,
+        },
+        RouteSample::Known(_) => sampled,
+    }
+}
+
+/// Notification previous-route evidence wins when it names an external route;
+/// otherwise fall back to evidence captured while an apply was in flight.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn merge_pending_route_evidence(
+    notification_previous: Option<ExternalAudioRoute>,
+    pending_previous: Option<ExternalAudioRoute>,
+) -> Option<ExternalAudioRoute> {
+    match notification_previous {
+        Some(external) if external != ExternalAudioRoute::None => Some(external),
+        _ => pending_previous.filter(|external| *external != ExternalAudioRoute::None),
+    }
+}
+
+/// Records route-change evidence while an apply owns the state machine.
+/// Explicit old-device disconnects take priority and clear captured previous
+/// route evidence; only the initial startup apply captures previous route
+/// evidence, and Some(None)/None never erase an already captured external.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn record_applying_route_change(
+    state: &mut RouteState,
+    old_device_unavailable: bool,
+    previous_external: Option<ExternalAudioRoute>,
+) {
+    let effective_old = old_device_unavailable || state.pending_old_device_unavailable;
+    state.pending_route_resample = true;
+    if effective_old {
+        state.pending_previous_external = None;
+        state.pending_old_device_unavailable = state.external != ExternalAudioRoute::None;
+    } else if let Some(external) = previous_external {
+        if external != ExternalAudioRoute::None && !state.active {
+            state.pending_previous_external = Some(external);
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn begin_route_apply_state(state: &mut RouteState) {
+    state.pending_route_resample = false;
+    state.pending_old_device_unavailable = false;
+    state.pending_previous_external = None;
+    state.applying = true;
+}
+
+/// Clears pending route-change evidence when an apply commits or fails
+/// without a pending resample; with a pending resample the captured previous
+/// external stays in state for the single recheck to consume.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn consume_pending_route_evidence(state: &mut RouteState) -> bool {
+    let pending = state.pending_route_resample;
+    state.pending_route_resample = false;
+    if !pending {
+        state.pending_old_device_unavailable = false;
+        state.pending_previous_external = None;
+    }
+    pending
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn cancel_route_apply_state(state: &mut RouteState) {
+    state.applying = false;
+    state.pending_route_resample = false;
+    state.pending_old_device_unavailable = false;
+    state.pending_previous_external = None;
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn route_recheck_token_live(token: u64, current: u64) -> bool {
+    token == current
+}
+
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub(crate) fn probed_external_from_sample(
     sampled: RouteSample,
@@ -695,6 +793,7 @@ pub(crate) fn classify_external_port_types(ports: &[&str]) -> ExternalAudioRoute
                 wired = true
             }
             "BluetoothA2DP"
+            | "BluetoothA2DPOutput"
             | "BluetoothHFP"
             | "BluetoothLE"
             | "HeadphonesBT"
@@ -1036,11 +1135,12 @@ mod imp {
         AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification,
         AVAudioSessionInterruptionReasonKey, AVAudioSessionInterruptionTypeKey,
         AVAudioSessionModeDefault, AVAudioSessionPortOverride,
-        AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReasonKey,
+        AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangePreviousRouteKey,
+        AVAudioSessionRouteChangeReasonKey, AVAudioSessionRouteDescription,
         AVAudioSessionSetActiveOptions,
     };
     use objc2_foundation::{
-        NSArray, NSError, NSNotification, NSNotificationCenter, NSNotificationName,
+        NSError, NSNotification, NSNotificationCenter, NSNotificationName,
         NSObjectProtocol, NSOperationQueue, NSString,
     };
     use objc2_ui_kit::{
@@ -1117,8 +1217,11 @@ mod imp {
             }
             // SAFETY: the notification is live for the duration of the block.
             let notification = unsafe { notification.as_ref() };
-            let old_device_unavailable = route_change_old_device_unavailable(notification);
-            handle_route_change_on_main(old_device_unavailable);
+            let old_device_unavailable = route_change_reason(notification)
+                .map(is_old_device_unavailable_route_reason)
+                .unwrap_or(false);
+            let previous_external = route_change_previous_external(notification);
+            handle_route_change_on_main(old_device_unavailable, previous_external);
         });
         let route_token = unsafe {
             center.addObserverForName_object_queue_usingBlock(
@@ -1195,6 +1298,7 @@ mod imp {
         });
 
         let sample = current_route_sample_on_main();
+        invalidate_route_rechecks_on_main();
         with_state(|state| {
             if let RouteSample::Known(external) = sample {
                 state.external = external;
@@ -1204,6 +1308,7 @@ mod imp {
             state.pending_route_resample = false;
             state.pending_disconnect_confirm = false;
             state.pending_old_device_unavailable = false;
+            state.pending_previous_external = None;
             state.resample_attempts = 0;
             state.disconnect_confirm_attempts = 0;
             state.disconnect_builtin_confirmations = 0;
@@ -1211,20 +1316,44 @@ mod imp {
         });
     }
 
-    fn route_change_old_device_unavailable(notification: &NSNotification) -> bool {
-        let Some(user_info) = notification.userInfo() else {
-            return false;
-        };
-        let Some(reason_key) = (unsafe { AVAudioSessionRouteChangeReasonKey }) else {
-            return false;
-        };
+    fn route_change_reason(notification: &NSNotification) -> Option<isize> {
+        let user_info = notification.userInfo()?;
+        let reason_key = unsafe { AVAudioSessionRouteChangeReasonKey }?;
         let raw: *mut AnyObject =
             unsafe { msg_send![&*user_info, objectForKey: reason_key] };
         if raw.is_null() {
-            return false;
+            return None;
         }
-        let reason: isize = unsafe { msg_send![raw, integerValue] };
-        is_old_device_unavailable_route_reason(reason)
+        Some(unsafe { msg_send![raw, integerValue] })
+    }
+
+    fn route_change_previous_external(
+        notification: &NSNotification,
+    ) -> Option<ExternalAudioRoute> {
+        let user_info = notification.userInfo()?;
+        let previous_key = unsafe { AVAudioSessionRouteChangePreviousRouteKey }?;
+        let raw: *mut AnyObject =
+            unsafe { msg_send![&*user_info, objectForKey: previous_key] };
+        if raw.is_null() {
+            return None;
+        }
+        let is_route: bool = unsafe {
+            msg_send![
+                raw,
+                isKindOfClass: objc2::class!(AVAudioSessionRouteDescription)
+            ]
+        };
+        if !is_route {
+            return None;
+        }
+        // SAFETY: the kind check above confirms the Objective-C object is an
+        // AVAudioSessionRouteDescription for this notification's lifetime.
+        let route: &AVAudioSessionRouteDescription =
+            unsafe { &*(raw as *const AVAudioSessionRouteDescription) };
+        match route_description_sample(route) {
+            RouteSample::Known(external) if external != ExternalAudioRoute::None => Some(external),
+            _ => None,
+        }
     }
 
     fn interruption_details(
@@ -1287,38 +1416,26 @@ mod imp {
         form_factor_from_idiom(idiom)
     }
 
+    fn route_description_sample(route: &AVAudioSessionRouteDescription) -> RouteSample {
+        let outputs = unsafe { route.outputs() };
+        let count = outputs.count();
+        let mut names: Vec<String> = Vec::with_capacity(count.min(16));
+        for index in 0..count {
+            let port = outputs.objectAtIndex(index);
+            let port_type = unsafe { port.portType() };
+            names.push(port_type.to_string());
+        }
+        let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
+        classify_route_sample(&borrowed)
+    }
+
     fn current_route_sample_on_main() -> RouteSample {
         if MainThreadMarker::new().is_none() {
             return RouteSample::Unknown;
         }
         let session = unsafe { AVAudioSession::sharedInstance() };
-        // SAFETY: AVAudioSessionRoute is not enabled in the manifest; reading
-        // currentRoute/outputs/portType on the main thread is the same data.
-        let route: *mut AnyObject = unsafe { msg_send![&*session, currentRoute] };
-        if route.is_null() {
-            return RouteSample::Unknown;
-        }
-        let outputs_ptr: *mut AnyObject = unsafe { msg_send![route, outputs] };
-        if outputs_ptr.is_null() {
-            return RouteSample::Unknown;
-        }
-        let outputs: &NSArray<AnyObject> =
-            unsafe { &*(outputs_ptr as *const NSArray<AnyObject>) };
-        let count = outputs.count();
-        let mut names: Vec<String> = Vec::new();
-        for index in 0..count {
-            let port = outputs.objectAtIndex(index);
-            let port_type: *mut NSString = unsafe { msg_send![&*port, portType] };
-            if port_type.is_null() {
-                names.push(String::new());
-                continue;
-            }
-            // SAFETY: portType is an immutable NSString for the call.
-            let name = unsafe { &*port_type }.to_string();
-            names.push(name);
-        }
-        let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
-        classify_route_sample(&borrowed)
+        let route = unsafe { session.currentRoute() };
+        route_description_sample(&route)
     }
 
     fn sample_audibility_on_main() -> bool {
@@ -1339,9 +1456,9 @@ mod imp {
             SessionOutputOverride::None => AVAudioSessionPortOverride::None,
             SessionOutputOverride::Speaker => AVAudioSessionPortOverride::Speaker,
         };
-        // SAFETY: typed binding is gated behind the unavailable
-        // AVAudioSessionRoute feature; overrideOutputAudioPort:error: takes
-        // the NSUInteger port override plus an optional NSError out-pointer.
+        // SAFETY: overrideOutputAudioPort:error: takes the NSUInteger port
+        // override plus an optional NSError out-pointer; this raw call keeps
+        // the existing explicit error handling.
         let ok: bool = unsafe {
             msg_send![
                 session,
@@ -1664,10 +1781,10 @@ mod imp {
             if MainThreadMarker::new().is_none() {
                 return;
             }
-            if ROUTE_RECHECK_GEN.load(Ordering::SeqCst) != token {
+            if !route_recheck_token_live(token, ROUTE_RECHECK_GEN.load(Ordering::SeqCst)) {
                 return;
             }
-            handle_route_change_on_main(false);
+            handle_route_change_on_main(false, None);
         });
         // SAFETY: mainQueue is process-wide and the block runs on the main
         // thread, where AVAudioSession reads and route events belong.
@@ -1713,12 +1830,7 @@ mod imp {
         } else {
             let pending = with_state(|state| {
                 state.applying = false;
-                let pending = state.pending_route_resample;
-                state.pending_route_resample = false;
-                if !pending {
-                    state.pending_old_device_unavailable = false;
-                }
-                pending
+                consume_pending_route_evidence(state)
             });
             if pending {
                 schedule_immediate_route_recheck_on_main();
@@ -1778,10 +1890,8 @@ mod imp {
         });
         let plan = session_apply_plan(requested, active, known_external, current_category);
         let initial_handset_start = !active && handset;
-        with_state(|state| {
-            state.applying = true;
-            state.pending_old_device_unavailable = false;
-        });
+        invalidate_route_rechecks_on_main();
+        with_state(begin_route_apply_state);
         let (external, audible, session_category, sampled, pending_disconnect) =
             match apply_session_choice_on_main(
                 requested,
@@ -1955,12 +2065,7 @@ mod imp {
             state.disconnect_confirm_attempts = 0;
             state.disconnect_builtin_confirmations = 0;
             state.resample_scheduled = false;
-            let pending = state.pending_route_resample;
-            state.pending_route_resample = false;
-            if !pending {
-                state.pending_old_device_unavailable = false;
-            }
-            pending
+            consume_pending_route_evidence(state)
         });
         for event in events {
             emit(event);
@@ -2036,8 +2141,24 @@ mod imp {
         on_main_result(app, capabilities_on_main).unwrap_or_else(unsupported_capabilities)
     }
 
-    fn handle_route_change_on_main(old_device_unavailable: bool) {
+    fn handle_route_change_on_main(
+        old_device_unavailable: bool,
+        previous_external: Option<ExternalAudioRoute>,
+    ) {
         if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let applying = with_state(|state| state.applying);
+        if applying {
+            // Remember route-change evidence while apply owns the state
+            // machine; the commit/failure path schedules a single recheck.
+            with_state(|state| {
+                record_applying_route_change(
+                    state,
+                    old_device_unavailable,
+                    previous_external,
+                );
+            });
             return;
         }
         let pending_old = with_state(|state| {
@@ -2046,22 +2167,19 @@ mod imp {
             pending
         });
         let old_device_unavailable = old_device_unavailable || pending_old;
-        let applying = with_state(|state| state.applying);
-        if applying {
-            // Remember that the route changed during apply; the commit/failure
-            // path will run a single recheck after applying is cleared.
-            with_state(|state| {
-                state.pending_route_resample = true;
-                if old_device_unavailable && state.external != ExternalAudioRoute::None {
-                    state.pending_old_device_unavailable = true;
-                }
-            });
-            return;
-        }
         let sampled = current_route_sample_on_main();
-        let (known_external, pending_disconnect) = with_state(|state| {
-            (state.external, state.pending_disconnect_confirm)
-        });
+        let (known_external, pending_disconnect, pending_previous_external) =
+            with_state(|state| {
+                (
+                    state.external,
+                    state.pending_disconnect_confirm,
+                    state.pending_previous_external.take(),
+                )
+            });
+        let previous_external = merge_pending_route_evidence(
+            previous_external,
+            pending_previous_external,
+        );
         if old_device_unavailable
             && known_external != ExternalAudioRoute::None
             && !matches!(
@@ -2096,10 +2214,16 @@ mod imp {
             }
             return;
         }
+        let effective_sample = route_change_evidence(
+            sampled,
+            previous_external,
+            old_device_unavailable,
+            pending_disconnect,
+        );
         let outcome = apply_route_transition(
             known_external,
             None,
-            sampled,
+            effective_sample,
             false,
             0,
             0,
@@ -2303,8 +2427,9 @@ mod imp {
                 VoiceRoute::External => None,
             };
             if let Some(choice) = choice {
+                invalidate_route_rechecks_on_main();
                 let current_category = with_state(|state| {
-                    state.applying = true;
+                    begin_route_apply_state(state);
                     state.session_category
                 });
                 let plan = session_apply_plan(choice, true, external, current_category);
@@ -2322,23 +2447,15 @@ mod imp {
                         pending_after_apply = with_state(|state| {
                             state.applying = false;
                             state.session_category = Some(applied.category);
-                            let pending = state.pending_route_resample;
-                            state.pending_route_resample = false;
-                            pending
+                            consume_pending_route_evidence(state)
                         });
                     }
                     Err(ApplyChoiceError::Cancelled) => {
-                        with_state(|state| {
-                            state.applying = false;
-                            state.pending_route_resample = false;
-                        });
+                        with_state(cancel_route_apply_state);
                         return;
                     }
                     Err(ApplyChoiceError::Failed(reason)) => {
-                        with_state(|state| {
-                            state.applying = false;
-                            state.pending_route_resample = false;
-                        });
+                        with_state(cancel_route_apply_state);
                         emit(VoiceRouteEvent::RouteFailed {
                             requested: choice,
                             reason,
@@ -2797,6 +2914,10 @@ mod tests {
             ExternalAudioRoute::Bluetooth
         );
         assert_eq!(
+            classify_external_port_types(&["BluetoothA2DPOutput"]),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
             classify_external_port_types(&["BluetoothHFP"]),
             ExternalAudioRoute::Bluetooth
         );
@@ -2843,6 +2964,7 @@ mod tests {
     fn route_sample_classification_distinguishes_unknown_from_builtin_disconnect() {
         for port in [
             "BluetoothA2DP",
+            "BluetoothA2DPOutput",
             "BluetoothHFP",
             "BluetoothLE",
             "HeadphonesBT",
@@ -3254,9 +3376,68 @@ mod tests {
     }
 
     #[test]
-    fn otis_unknown_probe_and_play_and_record_sequence_continues_without_fail_closed() {
-        // Probe settles as Unknown after the bounded retries, then PlayAndRecord
-        // active sampling returns Unknown again (empty outputs).
+    fn bluetooth_a2dp_output_probe_settle_and_commit_events() {
+        let sampled = classify_route_sample(&["BluetoothA2DPOutput"]);
+        assert_eq!(
+            sampled,
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        let settled = match initial_probe_settle_decision(sampled, 0, 3) {
+            ProbeSettleDecision::Settle(sample) => sample,
+            ProbeSettleDecision::Retry => panic!("Known sample must settle immediately"),
+        };
+        assert_eq!(settled, RouteSample::Known(ExternalAudioRoute::Bluetooth));
+        let probed_external = probed_external_from_sample(settled);
+        assert_eq!(probed_external, Some(ExternalAudioRoute::Bluetooth));
+        let committed = apply_route_transition(
+            ExternalAudioRoute::None,
+            probed_external,
+            settled,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(committed.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(
+            committed.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert!(!committed.pending_disconnect);
+        for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
+            let applied = AppliedRoute {
+                route: route_applied_for_request(requested, committed.external),
+                external: committed.external,
+                audible: true,
+            };
+            let events = route_applied_events(ExternalAudioRoute::None, applied);
+            assert_eq!(
+                events,
+                vec![
+                    VoiceRouteEvent::ExternalRoute {
+                        external: ExternalAudioRoute::Bluetooth,
+                    },
+                    VoiceRouteEvent::RouteApplied {
+                        route: VoiceRoute::External,
+                        external: ExternalAudioRoute::Bluetooth,
+                    },
+                ]
+            );
+            assert_eq!(
+                json(&events[0]),
+                r#"{"type":"externalRoute","external":"bluetooth"}"#
+            );
+            assert_eq!(
+                json(&events[1]),
+                r#"{"type":"routeApplied","route":"external","external":"bluetooth"}"#
+            );
+        }
+    }
+
+    #[test]
+    fn otis_unknown_probe_recovers_bluetooth_evidence_without_fail_closed() {
+        // Probe settles as Unknown after the bounded retries, and the initial
+        // post-apply sample is Unknown again (empty outputs).
         let probed_external = match initial_probe_settle_decision(RouteSample::Unknown, 3, 3) {
             ProbeSettleDecision::Settle(RouteSample::Known(external)) => Some(external),
             ProbeSettleDecision::Settle(RouteSample::Unknown) => None,
@@ -3275,6 +3456,31 @@ mod tests {
         assert_eq!(post.external, ExternalAudioRoute::None);
         assert_eq!(post.decision, RouteTransitionDecision::RetryUnknown);
         assert!(!post.pending_disconnect);
+
+        // The route-change notification still carries the previous Bluetooth
+        // route; it recovers the external kind despite empty outputs.
+        let effective = route_change_evidence(
+            RouteSample::Unknown,
+            Some(ExternalAudioRoute::Bluetooth),
+            false,
+            false,
+        );
+        assert_eq!(effective, RouteSample::Known(ExternalAudioRoute::Bluetooth));
+        let recovered = apply_route_transition(
+            ExternalAudioRoute::None,
+            probed_external,
+            effective,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(recovered.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(
+            recovered.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+        assert!(!recovered.pending_disconnect);
 
         // Earpiece Unknown x3 -> UseBuiltIn; Speaker Unknown x3 -> UseSpeaker;
         // neither fail-closes or releases the session.
@@ -3302,30 +3508,416 @@ mod tests {
             initial_speaker_confirmation_decision(RouteSample::Unknown, 3, 3),
             SpeakerConfirmDecision::UseSpeaker
         );
-        // Successful commit with external none emits only RouteApplied, never
-        // RouteFailed or Suspended.
+        // A successful commit with recovered Bluetooth emits externalRoute
+        // first, then routeApplied external/bluetooth, never RouteFailed or
+        // Suspended.
         for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
             let applied = AppliedRoute {
-                route: route_applied_for_request(requested, ExternalAudioRoute::None),
-                external: ExternalAudioRoute::None,
+                route: route_applied_for_request(requested, recovered.external),
+                external: recovered.external,
                 audible: true,
             };
             let events = route_applied_events(ExternalAudioRoute::None, applied);
             assert_eq!(
                 events,
-                vec![VoiceRouteEvent::RouteApplied {
-                    route: match requested {
-                        VoiceRouteChoice::Earpiece => VoiceRoute::Earpiece,
-                        VoiceRouteChoice::Speaker => VoiceRoute::Speaker,
+                vec![
+                    VoiceRouteEvent::ExternalRoute {
+                        external: ExternalAudioRoute::Bluetooth,
                     },
-                    external: ExternalAudioRoute::None,
-                }]
+                    VoiceRouteEvent::RouteApplied {
+                        route: VoiceRoute::External,
+                        external: ExternalAudioRoute::Bluetooth,
+                    },
+                ]
             );
             assert!(events.iter().all(|event| !matches!(
                 event,
                 VoiceRouteEvent::RouteFailed { .. } | VoiceRouteEvent::Suspended
             )));
         }
+    }
+
+    #[test]
+    fn route_change_evidence_table_prioritizes_old_and_pending_disconnect() {
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Unknown,
+                Some(ExternalAudioRoute::Bluetooth),
+                false,
+                false
+            ),
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        for previous in [None, Some(ExternalAudioRoute::None)] {
+            assert_eq!(
+                route_change_evidence(RouteSample::Unknown, previous, false, false),
+                RouteSample::Unknown
+            );
+        }
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Known(ExternalAudioRoute::None),
+                Some(ExternalAudioRoute::Bluetooth),
+                false,
+                false
+            ),
+            RouteSample::Known(ExternalAudioRoute::None)
+        );
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Known(ExternalAudioRoute::Bluetooth),
+                Some(ExternalAudioRoute::None),
+                false,
+                false
+            ),
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Unknown,
+                Some(ExternalAudioRoute::Bluetooth),
+                true,
+                false
+            ),
+            RouteSample::Unknown
+        );
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Unknown,
+                Some(ExternalAudioRoute::Bluetooth),
+                false,
+                true
+            ),
+            RouteSample::Unknown
+        );
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Known(ExternalAudioRoute::None),
+                Some(ExternalAudioRoute::Bluetooth),
+                true,
+                true
+            ),
+            RouteSample::Known(ExternalAudioRoute::None)
+        );
+
+        assert_eq!(
+            merge_pending_route_evidence(
+                Some(ExternalAudioRoute::Wired),
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            Some(ExternalAudioRoute::Wired)
+        );
+        assert_eq!(
+            merge_pending_route_evidence(
+                Some(ExternalAudioRoute::None),
+                Some(ExternalAudioRoute::Bluetooth)
+            ),
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            merge_pending_route_evidence(None, Some(ExternalAudioRoute::Bluetooth)),
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            merge_pending_route_evidence(
+                Some(ExternalAudioRoute::Bluetooth),
+                Some(ExternalAudioRoute::Wired)
+            ),
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+        assert_eq!(
+            merge_pending_route_evidence(
+                Some(ExternalAudioRoute::None),
+                Some(ExternalAudioRoute::None)
+            ),
+            None
+        );
+        assert_eq!(merge_pending_route_evidence(None, None), None);
+    }
+
+    #[test]
+    fn record_applying_route_change_merges_and_old_device_has_priority() {
+        let mut state = RouteState::new();
+        record_applying_route_change(
+            &mut state,
+            false,
+            Some(ExternalAudioRoute::Bluetooth),
+        );
+        assert!(state.pending_route_resample);
+        assert_eq!(
+            state.pending_previous_external,
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+        assert!(!state.pending_old_device_unavailable);
+        record_applying_route_change(&mut state, false, Some(ExternalAudioRoute::Wired));
+        assert_eq!(
+            state.pending_previous_external,
+            Some(ExternalAudioRoute::Wired)
+        );
+        // Some(None)/None never erase captured external evidence.
+        record_applying_route_change(&mut state, false, Some(ExternalAudioRoute::None));
+        assert_eq!(
+            state.pending_previous_external,
+            Some(ExternalAudioRoute::Wired)
+        );
+        record_applying_route_change(&mut state, false, None);
+        assert_eq!(
+            state.pending_previous_external,
+            Some(ExternalAudioRoute::Wired)
+        );
+
+        // Old-device priority clears previous evidence even when external is
+        // None, and only sets pending old-device when external is known.
+        let mut state = RouteState::new();
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        record_applying_route_change(&mut state, true, Some(ExternalAudioRoute::Wired));
+        assert_eq!(state.pending_previous_external, None);
+        assert!(!state.pending_old_device_unavailable);
+        assert!(state.pending_route_resample);
+
+        let mut state = RouteState::new();
+        state.external = ExternalAudioRoute::Bluetooth;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        record_applying_route_change(&mut state, true, Some(ExternalAudioRoute::Wired));
+        assert_eq!(state.pending_previous_external, None);
+        assert!(state.pending_old_device_unavailable);
+
+        // A pending old-device flag is effective old-device even when the new
+        // notification itself is not.
+        let mut state = RouteState::new();
+        state.external = ExternalAudioRoute::Bluetooth;
+        state.pending_old_device_unavailable = true;
+        state.pending_previous_external = Some(ExternalAudioRoute::Wired);
+        record_applying_route_change(&mut state, false, Some(ExternalAudioRoute::Wired));
+        assert_eq!(state.pending_previous_external, None);
+        assert!(state.pending_old_device_unavailable);
+
+        // Pending old-device with external None is cleared rather than kept.
+        let mut state = RouteState::new();
+        state.pending_old_device_unavailable = true;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        record_applying_route_change(&mut state, false, Some(ExternalAudioRoute::Bluetooth));
+        assert_eq!(state.pending_previous_external, None);
+        assert!(!state.pending_old_device_unavailable);
+
+        // Active reapply never captures previous-route evidence.
+        let mut state = RouteState::new();
+        state.active = true;
+        record_applying_route_change(
+            &mut state,
+            false,
+            Some(ExternalAudioRoute::Bluetooth),
+        );
+        assert_eq!(state.pending_previous_external, None);
+        assert!(state.pending_route_resample);
+    }
+
+    #[test]
+    fn applying_previous_route_is_consumed_by_commit_or_fail_recheck() {
+        let mut state = RouteState::new();
+        begin_route_apply_state(&mut state);
+        record_applying_route_change(
+            &mut state,
+            false,
+            Some(ExternalAudioRoute::Bluetooth),
+        );
+        // Commit/fail without release keeps captured evidence only while a
+        // recheck is pending.
+        state.active = true;
+        state.applying = false;
+        let pending = consume_pending_route_evidence(&mut state);
+        assert!(pending);
+        assert_eq!(
+            state.pending_previous_external,
+            Some(ExternalAudioRoute::Bluetooth)
+        );
+        let taken = state.pending_previous_external.take();
+        let merged = merge_pending_route_evidence(None, taken);
+        assert_eq!(merged, Some(ExternalAudioRoute::Bluetooth));
+        assert_eq!(state.pending_previous_external, None);
+        let effective = route_change_evidence(RouteSample::Unknown, merged, false, false);
+        assert_eq!(
+            effective,
+            RouteSample::Known(ExternalAudioRoute::Bluetooth)
+        );
+        let outcome = apply_route_transition(
+            ExternalAudioRoute::None,
+            None,
+            effective,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(outcome.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(
+            outcome.decision,
+            RouteTransitionDecision::ApplyExternal(ExternalAudioRoute::Bluetooth)
+        );
+
+        // A commit/fail without a pending recheck drops stale evidence.
+        let mut state = RouteState::new();
+        state.active = true;
+        state.applying = true;
+        state.pending_old_device_unavailable = true;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        let pending = consume_pending_route_evidence(&mut state);
+        assert!(!pending);
+        assert!(!state.pending_old_device_unavailable);
+        assert_eq!(state.pending_previous_external, None);
+        let merged =
+            merge_pending_route_evidence(None, state.pending_previous_external.take());
+        assert_eq!(merged, None);
+        let effective = route_change_evidence(RouteSample::Unknown, merged, false, false);
+        assert_eq!(effective, RouteSample::Unknown);
+        let outcome = apply_route_transition(
+            ExternalAudioRoute::None,
+            None,
+            effective,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(outcome.external, ExternalAudioRoute::None);
+        assert_eq!(outcome.decision, RouteTransitionDecision::RetryUnknown);
+    }
+
+    #[test]
+    fn pending_disconnect_branch_uses_original_sample_not_previous_route() {
+        let merged = merge_pending_route_evidence(
+            Some(ExternalAudioRoute::Bluetooth),
+            Some(ExternalAudioRoute::Wired),
+        );
+        assert_eq!(merged, Some(ExternalAudioRoute::Bluetooth));
+        let sampled_builtin = RouteSample::Known(ExternalAudioRoute::None);
+        let effective =
+            route_change_evidence(sampled_builtin, merged, false, true);
+        assert_eq!(effective, sampled_builtin);
+        let outcome = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            effective,
+            true,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(outcome.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(outcome.decision, RouteTransitionDecision::RetryUnknown);
+        assert!(outcome.pending_disconnect);
+        assert_eq!(outcome.consecutive_builtin, 1);
+
+        let effective = route_change_evidence(
+            RouteSample::Unknown,
+            Some(ExternalAudioRoute::Bluetooth),
+            false,
+            true,
+        );
+        assert_eq!(effective, RouteSample::Unknown);
+        let outcome = apply_route_transition(
+            ExternalAudioRoute::Bluetooth,
+            None,
+            effective,
+            true,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(outcome.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(outcome.decision, RouteTransitionDecision::RetryUnknown);
+        assert!(outcome.pending_disconnect);
+        assert_eq!(outcome.unknown_attempts, 1);
+    }
+
+    #[test]
+    fn cancel_route_apply_clears_evidence_and_stale_recheck_token_is_rejected() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut state = RouteState::new();
+        state.active = true;
+        state.applying = true;
+        state.pending_route_resample = true;
+        state.pending_old_device_unavailable = true;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        cancel_route_apply_state(&mut state);
+        assert!(!state.applying);
+        assert!(!state.pending_route_resample);
+        assert!(!state.pending_old_device_unavailable);
+        assert_eq!(state.pending_previous_external, None);
+        assert!(!consume_pending_route_evidence(&mut state));
+        assert_eq!(
+            route_change_evidence(
+                RouteSample::Unknown,
+                merge_pending_route_evidence(
+                    None,
+                    state.pending_previous_external.take()
+                ),
+                false,
+                false
+            ),
+            RouteSample::Unknown
+        );
+
+        // A new attempt/reapply bump makes the old recheck token stale.
+        let generation = AtomicU64::new(7);
+        let old_token = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(route_recheck_token_live(
+            old_token,
+            generation.load(Ordering::SeqCst)
+        ));
+        let new_token = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_ne!(old_token, new_token);
+        assert!(!route_recheck_token_live(
+            old_token,
+            generation.load(Ordering::SeqCst)
+        ));
+        assert!(route_recheck_token_live(
+            new_token,
+            generation.load(Ordering::SeqCst)
+        ));
+    }
+
+    #[test]
+    fn active_reapply_after_confirmed_disconnect_does_not_revive_bluetooth() {
+        let mut state = RouteState::new();
+        state.active = true;
+        state.external = ExternalAudioRoute::None;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
+        begin_route_apply_state(&mut state);
+        assert!(state.applying);
+        assert!(!state.pending_route_resample);
+        assert!(!state.pending_old_device_unavailable);
+        assert_eq!(state.pending_previous_external, None);
+        record_applying_route_change(
+            &mut state,
+            false,
+            Some(ExternalAudioRoute::Bluetooth),
+        );
+        assert!(state.pending_route_resample);
+        assert_eq!(state.pending_previous_external, None);
+        state.applying = false;
+        let pending = consume_pending_route_evidence(&mut state);
+        assert!(pending);
+        assert_eq!(state.pending_previous_external, None);
+        let merged = merge_pending_route_evidence(
+            None,
+            state.pending_previous_external.take(),
+        );
+        let effective = route_change_evidence(RouteSample::Unknown, merged, false, false);
+        assert_eq!(effective, RouteSample::Unknown);
+        let outcome = apply_route_transition(
+            state.external,
+            None,
+            effective,
+            false,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(outcome.external, ExternalAudioRoute::None);
+        assert_eq!(outcome.decision, RouteTransitionDecision::RetryUnknown);
+        assert!(!outcome.pending_disconnect);
     }
 
     #[test]
@@ -4214,6 +4806,7 @@ mod tests {
         state.pending_route_resample = true;
         state.pending_disconnect_confirm = true;
         state.pending_old_device_unavailable = true;
+        state.pending_previous_external = Some(ExternalAudioRoute::Bluetooth);
         state.resample_attempts = 2;
         state.disconnect_confirm_attempts = 2;
         state.disconnect_builtin_confirmations = 1;
@@ -4228,6 +4821,7 @@ mod tests {
         assert!(!state.pending_route_resample);
         assert!(!state.pending_disconnect_confirm);
         assert!(!state.pending_old_device_unavailable);
+        assert_eq!(state.pending_previous_external, None);
         assert_eq!(state.resample_attempts, 0);
         assert_eq!(state.disconnect_confirm_attempts, 0);
         assert_eq!(state.disconnect_builtin_confirmations, 0);
@@ -4743,7 +5337,12 @@ mod tests {
 
     #[test]
     fn bluetooth_external_route_is_reported_for_both_local_choices() {
-        for port in ["BluetoothA2DP", "HeadphonesBT", "HeadsetBT"] {
+        for port in [
+            "BluetoothA2DP",
+            "BluetoothA2DPOutput",
+            "HeadphonesBT",
+            "HeadsetBT",
+        ] {
             let external = classify_external_port_types(&[port]);
             assert_eq!(external, ExternalAudioRoute::Bluetooth, "port={port}");
             for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
