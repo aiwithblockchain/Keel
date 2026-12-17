@@ -4,6 +4,11 @@ import type {
   PermissionKind,
   PermissionState,
 } from "./permissions.ts";
+import type {
+  VoiceRouteCapabilities,
+  VoiceRouteChoice,
+  VoiceRouteEvent,
+} from "./voiceRoute.ts";
 
 export type PlatformKind = "ios" | "android" | "macos" | "windows";
 
@@ -168,5 +173,68 @@ export interface PlatformAdapter {
    */
   subscribeScanError?(
     handler: (payload: ScanErrorPayload) => void,
+  ): () => void;
+
+  /**
+   * Voice output routing (see voiceRoute.ts and
+   * docs/design/voice-output-routing.md). A missing member means
+   * `supported: false`: speaker-only playback, no route toggle, no proximity.
+   * The UI owns the routing state machine and the `<audio>` element; the shell
+   * applies routes, proximity screen blanking and audio focus, and never
+   * touches `<audio>`. All failures fail closed.
+   */
+  getVoiceRouteCapabilities?(): Promise<VoiceRouteCapabilities>;
+
+  /**
+   * Requests a local output route. Resolves `true` when applied (including
+   * when an external device is connected: the shell still answers `true` and
+   * reports `routeApplied` with `route: "external"` and the `external` kind,
+   * never `false`/`routeFailed` for that reason).
+   *
+   * The Promise is the single failure authority: a real session/route failure
+   * resolves `false` (it must not reject; a rejection is treated as `false` by
+   * the UI), and the UI rolls back and shows the failure hint once.
+   * `routeFailed` is observational/diagnostic only, emitted solely when a
+   * `setVoiceRoute` attempt fails, and must not drive a second rollback/toast.
+   */
+  setVoiceRoute?(input: { route: VoiceRouteChoice }): Promise<boolean>;
+
+  /**
+   * Enables or disables proximity sensing. The shell debounces near/far
+   * (100–150 ms; Android ignores the first ~500 ms), blanks the screen and
+   * blocks touches while near (the UI may draw a fallback overlay), and
+   * restores the screen on far, disable or release. The UI enables sensing
+   * only for a handset with no external audio during starting/playing
+   * (including manual speaker mode).
+   */
+  proximityEnable?(active: boolean): Promise<void>;
+
+  /**
+   * Stops playback output, releases the audio session/focus, leaves
+   * communication mode and disables proximity. Idempotent. It does not
+   * unregister external-route observation: while subscribed, external-route
+   * events keep arriving (a device plugged in during pause is reported before
+   * resume).
+   */
+  releaseAudio?(): Promise<void>;
+
+  /**
+   * Subscribes to route events: `proximity {near}`, `externalRoute {external}`
+   * and `routeApplied {route, external}` (always `externalRoute` first, then
+   * `routeApplied`: on connect `routeApplied { route: "external", external:
+   * kind }`; on disconnect the fallback `routeApplied { route: "earpiece" |
+   * "speaker", external: "none" }`; see voiceRoute.ts; the UI resets the
+   * manual route to default on external changes), `interruption {phase}`
+   * (`began` pauses while keeping progress
+   * and never auto-resumes, next resume uses the default earpiece; `ended`
+   * only clears the interruption flag), `audibility {audible}` (best effort;
+   * only speaker output with `audible: false` blocks playback and shows the
+   * muted hint; earpiece/headphones/Bluetooth are never blocked),
+   * `suspended` (the shell has already released audio; the UI stops and
+   * resets with no resume), `routeApplied` and `routeFailed`. Returns an
+   * unsubscribe function.
+   */
+  subscribeVoiceRoute?(
+    handler: (event: VoiceRouteEvent) => void,
   ): () => void;
 }

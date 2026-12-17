@@ -15,5 +15,6 @@ export * from "./ws.ts";
 export * from "./permissions.ts";
 export * from "./events.ts";
 export * from "./platform.ts";
+export * from "./voiceRoute.ts";
 export * from "./commands.ts";
 export * from "./core.ts";
