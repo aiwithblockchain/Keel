@@ -405,3 +405,92 @@ test("client ids are UUID v4 or unavailable", () => {
       ),
   );
 });
+
+test("mergeMessages drops rows inside the newest page window that vanished", () => {
+  const msg = (id: string, localSeq?: number, status: Message["status"] = "delivered"): Message => ({
+    id,
+    address: "kl1peer",
+    direction: "out",
+    status,
+    sentAt: localSeq ?? 1,
+    ...(localSeq === undefined ? {} : { localSeq }),
+    text: id,
+  });
+  const current = [
+    msg("old", 1),
+    msg("gone", 8),
+    msg("updated", 7, "sent"),
+    msg("optimistic"),
+  ];
+  const page = [msg("updated", 7, "delivered"), msg("fresh", 9)];
+  const merged = mergeMessages(current, page, { hasMore: true });
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["old", "updated", "optimistic", "fresh"],
+  );
+  assert.equal(merged.find((entry) => entry.id === "updated")?.status, "delivered");
+  // Pure and idempotent.
+  const snapshot = current.map((entry) => ({ ...entry }));
+  assert.deepEqual(mergeMessages(merged, page, { hasMore: true }), merged);
+  assert.deepEqual(current, snapshot);
+});
+
+test("mergeMessages drops expired ids everywhere, even older pages", () => {
+  const msg = (id: string, localSeq?: number): Message => ({
+    id,
+    address: "kl1peer",
+    direction: "in",
+    status: "delivered",
+    sentAt: localSeq ?? 1,
+    ...(localSeq === undefined ? {} : { localSeq }),
+  });
+  const current = [msg("ancient", 1), msg("fresh", 2), msg("optimistic")];
+  const page = [msg("fresh", 2), msg("new", 3)];
+  const merged = mergeMessages(current, page, {
+    hasMore: true,
+    expiredIds: new Set(["ancient", "new"]),
+  });
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["fresh", "optimistic"],
+  );
+});
+
+test("mergeMessages clears persisted rows on an empty final page but keeps optimistic ones", () => {
+  const msg = (id: string, localSeq?: number): Message => ({
+    id,
+    address: "kl1peer",
+    direction: "out",
+    status: "sent",
+    sentAt: localSeq ?? 1,
+    ...(localSeq === undefined ? {} : { localSeq }),
+  });
+  const current = [msg("persisted", 4), msg("optimistic")];
+  assert.deepEqual(
+    mergeMessages(current, [], { hasMore: false }).map((entry) => entry.id),
+    ["optimistic"],
+  );
+  // Without hasMore the legacy behavior keeps everything.
+  assert.deepEqual(
+    mergeMessages(current, []).map((entry) => entry.id),
+    ["persisted", "optimistic"],
+  );
+});
+
+test("mergeMessages keeps rows when the page carries no localSeq", () => {
+  const msg = (id: string, localSeq?: number): Message => ({
+    id,
+    address: "kl1peer",
+    direction: "in",
+    status: "delivered",
+    sentAt: localSeq ?? 1,
+    ...(localSeq === undefined ? {} : { localSeq }),
+  });
+  const current = [msg("old", 1), msg("kept", 2), msg("optimistic")];
+  const page = [msg("unsequenced")];
+  const merged = mergeMessages(current, page, { hasMore: true });
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["old", "kept", "optimistic", "unsequenced"],
+  );
+});

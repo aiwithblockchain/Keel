@@ -1373,6 +1373,7 @@ export function KeelApp({
           scannedAddress={scannedAddress}
           onScannedConsumed={() => setScannedAddress(null)}
           addressFocusRequest={addressFocusRequest}
+          vaultInteractive={unlockedNow}
         />
       )}
       </div>

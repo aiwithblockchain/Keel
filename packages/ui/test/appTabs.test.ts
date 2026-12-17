@@ -317,7 +317,7 @@ test("reading an open chat refreshes the list and the badge", () => {
   assert.match(chatScreen, /onRead\?: \(\) => void/);
   assert.match(
     chatScreen,
-    /\.conversationMarkRead\(address\)\s*\.then\(\(\) => \{\s*if \(readNotified\.current\) \{/,
+    /\.conversationMarkRead\(address\)\s*\.then\(\(\) => \{\s*if \(\s*!mounted\.current \|\|\s*!vaultInteractiveRef\.current \|\|\s*lockEpochRef\.current !== lockEpoch\s*\) \{\s*return;\s*\}\s*if \(readNotified\.current\) \{/,
   );
   assert.match(chatScreen, /readNotified\.current = true;\s*onReadRef\.current\?\.\(\);/);
 

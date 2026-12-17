@@ -111,6 +111,7 @@ export function AppTabs({
   scannedAddress,
   onScannedConsumed,
   addressFocusRequest,
+  vaultInteractive = false,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -131,6 +132,8 @@ export function AppTabs({
   onScannedConsumed?: () => void;
   /** Bumped when the manual-entry path should focus the address field. */
   addressFocusRequest?: number;
+  /** vaultUi is unlocked and interactive; false (default) is fail-closed. */
+  vaultInteractive?: boolean;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -451,6 +454,7 @@ export function AppTabs({
         initialRelation={page.relation}
         focus={page.focus}
         syncTick={syncTick}
+        vaultInteractive={vaultInteractive}
         onRead={() => setReadTick((tick) => tick + 1)}
         onPeerBlocked={(peer) => {
           setBlockedPeer((current) => ({

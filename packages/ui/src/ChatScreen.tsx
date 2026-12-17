@@ -239,6 +239,7 @@ export function ChatScreen({
   onRead,
   onPeerBlocked,
   syncTick,
+  vaultInteractive = false,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -255,6 +256,8 @@ export function ChatScreen({
   onPeerBlocked?: (address: string) => void;
   /** Advances when `sync_pull` found increments; refetch the open thread. */
   syncTick?: number;
+  /** vaultUi is unlocked and interactive; false (default) is fail-closed. */
+  vaultInteractive?: boolean;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [relation, setRelation] = useState<Relation>(
@@ -307,7 +310,12 @@ export function ChatScreen({
   // Once an older page reports no more history, a newest-page refresh must not
   // resurrect the Load earlier control.
   const historyComplete = useRef(false);
-  const appActive = useRef(true);
+  const appActive = useRef(platform.getAppState() === "active");
+  // Latest lock gate from the shell; false means no core read may land.
+  const vaultInteractiveRef = useRef(vaultInteractive);
+  vaultInteractiveRef.current = vaultInteractive;
+  const previousVaultInteractive = useRef(vaultInteractive);
+  const lockEpochRef = useRef(0);
 
   const media = useMedia();
   const [mediaFlow, setMediaFlow] = useState<MediaFlow>({ phase: "idle" });
@@ -1291,10 +1299,18 @@ export function ChatScreen({
     if (typeof core.blockList !== "function") {
       return Promise.resolve();
     }
+    if (!vaultInteractiveRef.current) {
+      return Promise.resolve();
+    }
+    const lockEpoch = lockEpochRef.current;
     return core
       .blockList()
       .then((list) => {
-        if (!mounted.current) {
+        if (
+          !mounted.current ||
+          !vaultInteractiveRef.current ||
+          lockEpochRef.current !== lockEpoch
+        ) {
           return;
         }
         const target = address.toLowerCase();
@@ -1307,25 +1323,34 @@ export function ChatScreen({
 
   useEffect(() => {
     void refreshBlockState();
-  }, [refreshBlockState]);
+  }, [refreshBlockState, vaultInteractive]);
 
   // The peer's nickname/avatar/note only change with a new message; re-read on
   // mount, on message-received and on returning to the app (§6: the UI never
   // infers, it renders the stored values).
   const refreshPeerProfile = useCallback((): Promise<void> => {
+    if (!vaultInteractiveRef.current) {
+      return Promise.resolve();
+    }
+    const lockEpoch = lockEpochRef.current;
     return core
       .peerProfileGet({ peer: address })
       .then((next) => {
-        if (mounted.current) {
-          setPeerProfile(next);
+        if (
+          !mounted.current ||
+          !vaultInteractiveRef.current ||
+          lockEpochRef.current !== lockEpoch
+        ) {
+          return;
         }
+        setPeerProfile(next);
       })
       .catch(() => undefined);
   }, [core, address]);
 
   useEffect(() => {
     void refreshPeerProfile();
-  }, [refreshPeerProfile]);
+  }, [refreshPeerProfile, vaultInteractive]);
 
   useEffect(() => {
     if (!blockToast) {
@@ -2091,17 +2116,27 @@ export function ChatScreen({
 
   const refreshMessages = useCallback(
     async (initial = false): Promise<Message[] | null> => {
+      if (!vaultInteractiveRef.current) {
+        return null;
+      }
+      const lockEpoch = lockEpochRef.current;
       try {
         const page = await core.messageList({
           address,
           limit: MESSAGE_PAGE_SIZE,
         });
-        if (!mounted.current) {
+        if (
+          !mounted.current ||
+          !vaultInteractiveRef.current ||
+          lockEpochRef.current !== lockEpoch
+        ) {
           return null;
         }
         const next = initial
           ? page.messages
-          : mergeMessages(messagesRef.current, page.messages);
+          : mergeMessages(messagesRef.current, page.messages, {
+              hasMore: page.hasMore,
+            });
         applyMessages(next);
         setErrorCode("");
         // The first page settles whether older history exists, so a locate
@@ -2119,10 +2154,23 @@ export function ChatScreen({
         // Order matters: persist/display first, then ack, then mark read. A
         // backgrounded chat must not clear unread for messages nobody saw.
         ackInbound(page.messages);
-        if (appActive.current && isDocumentVisible()) {
+        if (
+          vaultInteractiveRef.current &&
+          lockEpochRef.current === lockEpoch &&
+          appActive.current &&
+          platform.getAppState() === "active" &&
+          isDocumentVisible()
+        ) {
           void core
             .conversationMarkRead(address)
             .then(() => {
+              if (
+                !mounted.current ||
+                !vaultInteractiveRef.current ||
+                lockEpochRef.current !== lockEpoch
+              ) {
+                return;
+              }
               if (readNotified.current) {
                 return;
               }
@@ -2133,7 +2181,11 @@ export function ChatScreen({
         }
         return next;
       } catch (failure) {
-        if (!mounted.current) {
+        if (
+          !mounted.current ||
+          !vaultInteractiveRef.current ||
+          lockEpochRef.current !== lockEpoch
+        ) {
           return null;
         }
         if (initial || messagesRef.current.length === 0) {
@@ -2143,7 +2195,7 @@ export function ChatScreen({
         return null;
       }
     },
-    [address, ackInbound, applyMessages, core],
+    [address, ackInbound, applyMessages, core, platform],
   );
   // The session effect above runs before this callback during render, so the
   // callbacks reach the latest refresh through this ref.
@@ -2159,6 +2211,17 @@ export function ChatScreen({
     }
   }, [refreshMessages]);
 
+  // A lock freezes every in-flight read; once the shell is interactive again,
+  // load once from scratch so the chat catches up and leaves the lock's
+  // non-ready phase. The initial true state does not repeat the mount load.
+  useEffect(() => {
+    const wasInteractive = previousVaultInteractive.current;
+    previousVaultInteractive.current = vaultInteractive;
+    if (!wasInteractive && vaultInteractive) {
+      void loadInitial();
+    }
+  }, [vaultInteractive, loadInitial]);
+
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
@@ -2167,12 +2230,20 @@ export function ChatScreen({
   // page arrives ascending and is deduped by message id. The locate effect
   // below calls the same read, so its bounds and dedupe match the button.
   async function fetchEarlierPage(beforeSeq: number): Promise<boolean> {
+    if (!vaultInteractiveRef.current) {
+      return false;
+    }
+    const lockEpoch = lockEpochRef.current;
     const page = await core.messageList({
       address,
       limit: MESSAGE_PAGE_SIZE,
       beforeSeq,
     });
-    if (!mounted.current) {
+    if (
+      !mounted.current ||
+      !vaultInteractiveRef.current ||
+      lockEpochRef.current !== lockEpoch
+    ) {
       return false;
     }
     const next = mergeOlderMessages(messagesRef.current, page.messages);
@@ -2203,16 +2274,25 @@ export function ChatScreen({
     if (typeof beforeSeq !== "number") {
       return;
     }
+    const lockEpoch = lockEpochRef.current;
     setLoadingEarlier(true);
     setEarlierError("");
     try {
       await fetchEarlierPage(beforeSeq);
     } catch {
-      if (mounted.current) {
+      if (
+        mounted.current &&
+        vaultInteractiveRef.current &&
+        lockEpochRef.current === lockEpoch
+      ) {
         setEarlierError(t.chat.retryEarlier);
       }
     } finally {
-      if (mounted.current) {
+      if (
+        mounted.current &&
+        vaultInteractiveRef.current &&
+        lockEpochRef.current === lockEpoch
+      ) {
         setLoadingEarlier(false);
       }
     }
@@ -2229,20 +2309,23 @@ export function ChatScreen({
     }
     let cancelled = false;
     const runAddress = address;
+    const locateEpoch = lockEpochRef.current;
+    const locateStillAllowed = () =>
+      !cancelled &&
+      mounted.current &&
+      addressRef.current === runAddress &&
+      vaultInteractiveRef.current &&
+      lockEpochRef.current === locateEpoch;
     void (async () => {
       let pages = 0;
-      while (!cancelled && mounted.current && addressRef.current === runAddress) {
+      while (locateStillAllowed()) {
         const outcome = locateOutcome(messagesRef.current, target, {
           pages,
           messages: messagesRef.current.length,
           historyComplete: historyComplete.current,
         });
         if (outcome === "found") {
-          if (
-            cancelled ||
-            !mounted.current ||
-            addressRef.current !== runAddress
-          ) {
+          if (!locateStillAllowed()) {
             return;
           }
           // Only mark; the committed row is in the DOM by the effect below.
@@ -2257,10 +2340,16 @@ export function ChatScreen({
         if (typeof beforeSeq !== "number") {
           return;
         }
+        if (!locateStillAllowed()) {
+          return;
+        }
         pages += 1;
         try {
           await fetchEarlierPage(beforeSeq);
         } catch {
+          return;
+        }
+        if (!locateStillAllowed()) {
           return;
         }
       }
@@ -2302,14 +2391,24 @@ export function ChatScreen({
   // The list's relation snapshot can be stale; re-read it on open so a
   // blocked/rejected peer locks the composer immediately.
   useEffect(() => {
+    if (!vaultInteractiveRef.current) {
+      return;
+    }
     let active = true;
+    const lockEpoch = lockEpochRef.current;
     void core
       .conversationList()
       .then((list) => {
         const row = list.conversations.find(
           (conversation) => conversation.address === address,
         );
-        if (row && active && mounted.current) {
+        if (
+          row &&
+          active &&
+          mounted.current &&
+          vaultInteractiveRef.current &&
+          lockEpochRef.current === lockEpoch
+        ) {
           setRelation(row.relation);
         }
       })
@@ -2317,7 +2416,7 @@ export function ChatScreen({
     return () => {
       active = false;
     };
-  }, [address, core]);
+  }, [address, core, vaultInteractive]);
 
   useEffect(() => {
     return platform.subscribeAppState((state) => {
@@ -2356,13 +2455,22 @@ export function ChatScreen({
         );
       }),
       core.subscribeUiEvent("relation-updated", () => {
+        if (!vaultInteractiveRef.current) {
+          return;
+        }
+        const lockEpoch = lockEpochRef.current;
         void core
           .conversationList()
           .then((list) => {
             const row = list.conversations.find(
               (conversation) => conversation.address === address,
             );
-            if (row && mounted.current) {
+            if (
+              row &&
+              mounted.current &&
+              vaultInteractiveRef.current &&
+              lockEpochRef.current === lockEpoch
+            ) {
               setRelation(row.relation);
             }
           })
@@ -2372,9 +2480,11 @@ export function ChatScreen({
       // keep a still-mounted page silent if a lock event arrives first.
       core.subscribeUiEvent("app-locked", () => {
         stopActiveVoiceRef.current();
+        lockEpochRef.current += 1;
       }),
       core.subscribeUiEvent("soft-locked", () => {
         stopActiveVoiceRef.current();
+        lockEpochRef.current += 1;
       }),
     ];
     return () => {

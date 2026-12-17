@@ -264,19 +264,69 @@ export function formatConversationTime(
   }).format(at);
 }
 
+export interface MergeMessagesOptions {
+  /** Rows deleted by expiry since they were loaded; always dropped. */
+  expiredIds?: ReadonlySet<string>;
+  /** Whether an older page exists; an empty final page clears persisted rows. */
+  hasMore?: boolean;
+}
+
 /**
  * Merges a freshly fetched newest page into the loaded history: rows present
  * in both take the page's values, rows only in the page are appended in page
- * order (ascending), and older loaded rows are kept.
+ * order (ascending), and older loaded rows outside the newest page's localSeq
+ * window are kept. Rows inside the window that the page no longer contains
+ * are dropped, as are expired ids; an empty final page clears persisted rows
+ * while optimistic rows without a localSeq survive. `hasMore` only affects the
+ * empty-page branch: a non-empty page always prunes by the minPageSeq window.
  */
-export function mergeMessages(current: Message[], page: Message[]): Message[] {
+export function mergeMessages(
+  current: Message[],
+  page: Message[],
+  options: MergeMessagesOptions = {},
+): Message[] {
+  const { expiredIds, hasMore } = options;
   const latest = new Map(page.map((message) => [message.id, message]));
-  const merged = current.map((message) => latest.get(message.id) ?? message);
-  const known = new Set(merged.map((message) => message.id));
+  let minPageSeq: number | null = null;
   for (const message of page) {
-    if (!known.has(message.id)) {
-      merged.push(message);
+    if (
+      typeof message.localSeq === "number" &&
+      (minPageSeq === null || message.localSeq < minPageSeq)
+    ) {
+      minPageSeq = message.localSeq;
     }
+  }
+  const pageEmpty = page.length === 0;
+  const merged: Message[] = [];
+  const known = new Set<string>();
+  for (const message of current) {
+    if (expiredIds?.has(message.id)) {
+      continue;
+    }
+    const seq =
+      typeof message.localSeq === "number" ? message.localSeq : null;
+    if (seq !== null) {
+      if (pageEmpty) {
+        if (hasMore === false) {
+          continue;
+        }
+      } else if (
+        minPageSeq !== null &&
+        seq >= minPageSeq &&
+        !latest.has(message.id)
+      ) {
+        continue;
+      }
+    }
+    merged.push(latest.get(message.id) ?? message);
+    known.add(message.id);
+  }
+  for (const message of page) {
+    if (expiredIds?.has(message.id) || known.has(message.id)) {
+      continue;
+    }
+    merged.push(message);
+    known.add(message.id);
   }
   return merged;
 }
