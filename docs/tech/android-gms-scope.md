@@ -4,7 +4,7 @@
 
 ## 结论
 
-1. **支持范围**：只支持带 Google Play services（GMS）与 Google Play 商店的 Android 设备（Android 11+，minSdk 30）。Android 8–10（API 26–29）不再支持；无 GMS 设备（含 2019 年后无 GMS 授权的华为新机等）不在支持范围。
+1. **支持范围**：只支持带 Google Play services（GMS）与 Google Play 商店的 Android 设备（Android 11+，minSdk 30）；无 GMS 设备（含 2019 年后无 GMS 授权的华为新机等）不在支持范围。
 2. **推送**：Android 推送仅支持 GMS 设备，只走 FCM；不接 HMS / ADM / UnifiedPush。
 3. **支付**：Android 应用内购买只走 Google Play Billing；支付与推送统一依赖 GMS；不接厂商支付。
 4. **扫码**：Android 扫码用 ZXing 3.5.4 + CameraX，零 GMS 依赖，不使用 ML Kit / play-services；构建守卫强制审计。
