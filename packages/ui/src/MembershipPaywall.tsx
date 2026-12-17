@@ -1,10 +1,13 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import type { PlatformKind } from "@keel/contracts";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
-import type { MembershipStrings } from "./membershipI18n.ts";
+import {
+  membershipPlatformNote,
+  type MembershipStrings,
+} from "./membershipI18n.ts";
 import type { MembershipPhase } from "./membershipState.ts";
 
 /**
@@ -24,9 +27,9 @@ export function paywallActions(input: {
 
 /**
  * The membership paywall shown when the iOS media gate blocks a send or the
- * server answers 403 `membership_required`. Memberships are one-time
- * purchases; the price comes only from the store product (`displayPrice`) and
- * the button sells the annual plan by default. The non-iOS note keys off
+ * server answers 403 `membership_required`. Memberships are auto-renewing
+ * subscriptions; the price comes only from the store product (`displayPrice`)
+ * and the button sells the annual plan by default. The non-iOS note keys off
  * `platform`, never off `canPurchase`.
  */
 export function MembershipPaywall({
@@ -37,8 +40,12 @@ export function MembershipPaywall({
   product,
   canPurchase,
   busy = false,
+  offline = false,
+  checkingFailed = false,
+  retrying = false,
   error = "",
   onUpgrade,
+  onRetry,
   onRestore,
   onClose,
   onOpenDoc,
@@ -52,21 +59,50 @@ export function MembershipPaywall({
   product: { displayPrice: string } | null;
   canPurchase: boolean;
   busy?: boolean;
+  offline?: boolean;
+  /** First membership read failed with no cached answer. */
+  checkingFailed?: boolean;
+  retrying?: boolean;
   /** Localized failure text; empty when nothing failed. */
   error?: string;
   onUpgrade?: () => void;
+  onRetry?: () => void;
   onRestore?: () => void;
   onClose: () => void;
   onOpenDoc?: (doc: "terms" | "privacy") => void;
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const openerCapturedRef = useRef(false);
+  // Capture before useDialogFocus moves focus into the dialog (layout effects
+  // run before the hook's passive effect), then restore on unmount/close.
+  useLayoutEffect(() => {
+    if (!openerCapturedRef.current) {
+      openerCapturedRef.current = true;
+      const opener = document.activeElement;
+      openerRef.current =
+        opener instanceof HTMLElement &&
+        opener !== document.body &&
+        opener !== document.documentElement
+          ? opener
+          : null;
+    }
+    return () => {
+      const opener = openerRef.current;
+      if (opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus();
+      }
+    };
+  }, []);
   useDialogFocus(true, dialogRef, onClose);
 
   const show = paywallActions({
     canPurchase,
     hasUpgrade: typeof onUpgrade === "function",
   });
-  const price = show.upgrade && product ? product.displayPrice : null;
+  const checking = phase === "unknown";
+  const price = product ? product.displayPrice : null;
+  const platformNote = membershipPlatformNote(platform, t);
 
   return (
     <div className="dialog-wrap show">
@@ -84,31 +120,70 @@ export function MembershipPaywall({
             {t.statusActive(untilLabel)}
           </p>
         ) : null}
-        {error ? (
-          <p className="lock-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {platform !== "ios" ? (
-          <p className="membership-note">{t.nonIosNote}</p>
-        ) : null}
+        {checking ? (
+          checkingFailed ? (
+            <div className="membership-notice" role="alert">
+              <p>{t.checkingFailed}</p>
+              {onRetry ? (
+                <div className="membership-notice-actions">
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={retrying}
+                    onClick={onRetry}
+                  >
+                    {retrying ? t.checkingRetrying : t.checkingRetry}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="membership-note" role="status">
+              {t.checkingStatus}
+            </p>
+          )
+        ) : (
+          <>
+            {offline ? (
+              <p className="membership-note" role="status">
+                {t.offlineNote}
+              </p>
+            ) : null}
+            {!canPurchase ? (
+              <p className="membership-note" role="status">
+                {t.purchaseUnavailable}
+              </p>
+            ) : null}
+            {error ? (
+              <p className="lock-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            {platformNote ? (
+              <p className="membership-note">{platformNote}</p>
+            ) : null}
+          </>
+        )}
         <div className="dialog-actions">
           {show.upgrade ? (
             <button
               className="primary"
-              disabled={busy}
+              disabled={busy || checking || offline}
               onClick={onUpgrade}
               type="button"
             >
-              {price
-                ? t.buyWithPrice(t.planAnnualLabel, price)
-                : t.buy(t.planAnnualLabel)}
+              {price ? t.subscribeWithPrice(price) : t.subscribe}
             </button>
           ) : null}
           {show.restore ? (
             <button
               className="secondary"
-              disabled={busy || typeof onRestore !== "function"}
+              disabled={
+                busy ||
+                checking ||
+                offline ||
+                typeof onRestore !== "function"
+              }
               onClick={onRestore}
               type="button"
             >
@@ -124,7 +199,7 @@ export function MembershipPaywall({
             {t.paywallNotNow}
           </button>
         </div>
-        {typeof onRestore !== "function" ? (
+        {!checking && typeof onRestore !== "function" ? (
           <p className="membership-note">{t.restoreUnavailable}</p>
         ) : null}
         {onOpenDoc ? (

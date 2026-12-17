@@ -13,9 +13,20 @@ export function resolveLocale(input?: string | null): Locale {
   return "en";
 }
 
+/**
+ * Legal documents render as structured blocks, not plain text. The Licenses
+ * entry keeps the current MIT text; publishing the real third-party dependency
+ * list with its complete license texts remains a release gate before shipping.
+ */
+export type DocBlock =
+  | { kind: "heading"; text: string }
+  | { kind: "paragraph"; text: string }
+  | { kind: "list"; items: string[] };
+
 export interface DocContent {
   title: string;
-  body: string;
+  meta?: string;
+  blocks: DocBlock[];
 }
 
 export interface Strings {
@@ -862,15 +873,96 @@ const en: Strings = {
     docs: {
       terms: {
         title: "Terms of Service",
-        body: "Effective date: December 16, 2026\n\nThese terms govern your use of Keel, a product of OmniWin Technologies LLC (\"OmniWin\", \"we\"). By using Keel, you agree to these terms. If you do not agree, do not use the app.\n\nThe service\n\nKeel is an end-to-end encrypted messenger. It does not use a phone number or email; your address is derived from keys generated on your device. There is no separate account registration: your address is your identity. Messages and media are encrypted on your device and decrypted only on the recipient's device. You are responsible for your device, your password, and your recovery phrase. If you lose them, we cannot recover your keys or your messages.\n\nDemo builds\n\nA demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled and can be reset in the app. It does not add hidden features to release builds, and real messages still use the production service.\n\nAccounts and acceptable use\n\nYou are responsible for activity under your address. Do not use Keel unlawfully, interfere with its operation, attempt unauthorized access, or abuse other users or systems. Do not send or share child sexual abuse material; we report and remove it. We may suspend or terminate access for violations.\n\nA first message from an unknown sender waits in Requests until you accept or reject it. You can block addresses and report abuse from the app.\n\nFree service and membership\n\nSending text messages is free. Receiving messages is never limited. A membership lets you send photos and voice messages, and other non-text types when we make them available. Membership is an auto-renewing subscription: $105.99 per quarter (90 days) or $352.99 per year (365 days). It renews automatically at the end of each period and the same price is charged for the next period, unless you cancel before the current period ends. On iOS, purchases are billed through the App Store; on Android, through Google Play. We do not offer purchases on the web or desktop.\n\nPrices and features are shown at checkout, and taxes may apply. Membership is tied to your address. You can cancel at any time from “Manage subscription” in the app, or in your store subscription settings: on iOS, open Settings → your Apple ID → Subscriptions (or App Store → your account → Subscriptions); on Android, open Google Play → Payments & subscriptions → Subscriptions. After you cancel, your membership remains active until the end of the current paid period and does not renew or charge again. When a membership ends, you keep your message history and can still send text messages; sending non-text messages stops until you subscribe again. Because your address can only be restored with your recovery phrase, keep it safe: if you lose the phrase, the remaining membership time cannot be transferred to another address, but you can still cancel the subscription in the App Store or Google Play.\n\nYour content\n\nYou are responsible for the messages you send and the profile you set on your device. A nickname you choose travels inside the encrypted message envelope and is visible to a recipient only once the recipient receives your message; the server does not store or log it in readable form. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content. You grant us the limited permission needed to transmit and temporarily store ciphertext so the service can work.\n\nAccount deletion\n\nYou can delete your account in the app. By default this clears data on your device only; when online, you can also choose to delete your server-side account, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Deleting server-side data is irreversible: even if you keep your recovery phrase, your message history and relationships cannot be restored. Report records are retained as described in our Privacy Policy.\n\nAvailability and changes\n\nWe may update, change, or discontinue features. Undelivered ciphertext, including media, expires after 7 days; delivered ciphertext and media are deleted from the server once the recipient's device confirms receipt.\n\nRefunds\n\nSee our Refund Policy. App Store purchases are refunded by Apple and Google Play purchases by Google, each under its own rules.\n\nDisclaimers\n\nThe service is provided \"as is\" to the extent permitted by law, without warranties of merchantability, fitness for a particular purpose, or non-infringement.\n\nLimitation of liability\n\nTo the extent permitted by law, OmniWin is not liable for indirect, incidental, or consequential damages, or for lost profits or data, arising from use of the service.\n\nGoverning law\n\nThese terms are governed by the laws of Wyoming, USA, without regard to conflict-of-law rules. Mandatory consumer protections in your place of residence are unaffected.\n\nChanges\n\nWe may update these terms; the effective date above will change when we do. Material changes may require you to accept the revised terms before you can continue using the app. Continued use after an update means you accept the revised terms.\n\nContact\n\nQuestions about these terms: omniwin@dessage.org.",
+        meta: "Effective date: December 16, 2026",
+        blocks: [
+          { kind: "paragraph", text: "These terms govern your use of Keel, a product of OmniWin Technologies LLC (\"OmniWin\", \"we\"). By using Keel, you agree to these terms. If you do not agree, do not use the app." },
+          { kind: "heading", text: "The service" },
+          { kind: "paragraph", text: "Keel is an end-to-end encrypted messenger. It does not use a phone number or email; your address is derived from keys generated on your device. There is no separate account registration: your address is your identity. Messages and media are encrypted on your device and decrypted only on the recipient's device. You are responsible for your device, your password, and your recovery phrase. If you lose them, we cannot recover your keys or your messages." },
+          { kind: "heading", text: "Demo builds" },
+          { kind: "paragraph", text: "A demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled and can be reset in the app. It does not add hidden features to release builds, and real messages still use the production service." },
+          { kind: "heading", text: "Accounts and acceptable use" },
+          { kind: "paragraph", text: "You are responsible for activity under your address. Do not use Keel unlawfully, interfere with its operation, attempt unauthorized access, or abuse other users or systems. Do not send or share child sexual abuse material; we report and remove it. We may suspend or terminate access for violations." },
+          { kind: "paragraph", text: "A first message from an unknown sender waits in Requests until you accept or reject it. You can block addresses and report abuse from the app." },
+          { kind: "heading", text: "Free service and membership" },
+          { kind: "paragraph", text: "Sending text messages is free. Receiving messages is never limited. A membership lets you send photos and voice messages, and other non-text types when we make them available. Membership is an auto-renewing subscription: $105.99 per quarter (90 days) or $352.99 per year (365 days). It renews automatically at the end of each period and the same price is charged for the next period, unless you cancel before the current period ends. On iOS, purchases are billed through the App Store; on Android, through Google Play. We do not offer purchases on the web or desktop." },
+          { kind: "paragraph", text: "Prices and features are shown at checkout, and taxes may apply. Membership is tied to your address. You can cancel at any time from “Manage subscription” in the app, or in your store subscription settings: on iOS, open Settings → your Apple ID → Subscriptions (or App Store → your account → Subscriptions); on Android, open Google Play → Payments & subscriptions → Subscriptions. After you cancel, your membership remains active until the end of the current paid period and does not renew or charge again. When a membership ends, you keep your message history and can still send text messages; sending non-text messages stops until you subscribe again. Because your address can only be restored with your recovery phrase, keep it safe: if you lose the phrase, the remaining membership time cannot be transferred to another address, but you can still cancel the subscription in the App Store or Google Play." },
+          { kind: "heading", text: "Your content" },
+          { kind: "paragraph", text: "You are responsible for the messages you send and the profile you set on your device. A nickname you choose travels inside the encrypted message envelope and is visible to a recipient only once the recipient receives your message; the server does not store or log it in readable form. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content. You grant us the limited permission needed to transmit and temporarily store ciphertext so the service can work." },
+          { kind: "heading", text: "Account deletion" },
+          { kind: "paragraph", text: "You can delete your account in the app. By default this clears data on your device only; when online, you can also choose to delete your server-side account, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Deleting server-side data is irreversible: even if you keep your recovery phrase, your message history and relationships cannot be restored. Report records are retained as described in our Privacy Policy." },
+          { kind: "heading", text: "Availability and changes" },
+          { kind: "paragraph", text: "We may update, change, or discontinue features. Undelivered ciphertext, including media, expires after 7 days; delivered ciphertext and media are deleted from the server once the recipient's device confirms receipt." },
+          { kind: "heading", text: "Refunds" },
+          { kind: "paragraph", text: "See our Refund Policy. App Store purchases are refunded by Apple and Google Play purchases by Google, each under its own rules." },
+          { kind: "heading", text: "Disclaimers" },
+          { kind: "paragraph", text: "The service is provided \"as is\" to the extent permitted by law, without warranties of merchantability, fitness for a particular purpose, or non-infringement." },
+          { kind: "heading", text: "Limitation of liability" },
+          { kind: "paragraph", text: "To the extent permitted by law, OmniWin is not liable for indirect, incidental, or consequential damages, or for lost profits or data, arising from use of the service." },
+          { kind: "heading", text: "Governing law" },
+          { kind: "paragraph", text: "These terms are governed by the laws of Wyoming, USA, without regard to conflict-of-law rules. Mandatory consumer protections in your place of residence are unaffected." },
+          { kind: "heading", text: "Changes" },
+          { kind: "paragraph", text: "We may update these terms; the effective date above will change when we do. Material changes may require you to accept the revised terms before you can continue using the app. Continued use after an update means you accept the revised terms." },
+          { kind: "heading", text: "Contact" },
+          { kind: "paragraph", text: "Questions about these terms: omniwin@dessage.org." },
+        ],
       },
       privacy: {
         title: "Privacy Policy",
-        body: "Effective date: December 16, 2026\n\nKeel is an end-to-end encrypted messenger from OmniWin Technologies LLC (\"OmniWin\", \"we\"). This policy explains what we process, why, and the choices you have. It applies to the Keel apps and this website.\n\nWhat Keel protects\n\nMessages and media are encrypted on your device and decrypted only on the recipient's device. Your private keys and recovery phrase are generated and stored on your device and are never sent to us. The server relays and temporarily stores ciphertext only; it does not receive the keys needed to read your content.\n\nWhat we process\n\nIdentity and keys: your address and public keys. Keel does not use an email address, phone number, or real name. A nickname is text you choose yourself; it travels inside the encrypted message envelope and becomes visible to a recipient only once the recipient receives your message — until then they see only your address. The server does not store or log nicknames in readable form and does not review them. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content.\n\nMessage delivery: ciphertext, sender and recipient addresses, timestamps, sequence numbers, delivery state, and ciphertext size. We store this metadata to route messages and manage delivery. IP addresses are processed for rate limiting and abuse prevention and are not stored with message records.\n\nDevice: a device identifier and last-seen time, used for login and device management.\n\nMedia delivery: encrypted media and related metadata such as size, status, and expiration time, stored in Cloudflare R2 so the recipient can download it. The server cannot read the media content.\n\nRelationships and blocks: message requests, accepted relationships, and your block list, stored on the server so requests can be handled and unwanted messages filtered.\n\nLocal data: your recovery phrase and keys stay on your device, protected by a password-derived keystore; the message store holds ciphertext only, and the database is protected by your device's full-disk encryption and app sandbox. Contact notes you add are stored only on your device and are never uploaded.\n\nMembership: your membership status and its validity period.\n\nPayments: processed by Apple on iOS (App Store) and by Google on Android (Google Play). We receive the purchase result and transaction details, such as product, transaction ID, and purchase and expiry dates; we do not receive full card numbers.\n\nReports: the reported address, the category, any optional plaintext you choose to attach, and, when a specific message is reported and its record is still within the retention period, a copy of the reported message envelope used as evidence. The reporter's address is stored only as a keyed one-way hash. Reports are assessed against automated thresholds that may throttle or block the reported address, and we do not promise a reply to individual reports.\n\nSupport: the content of messages you send to our support address.\n\nTechnical data: our hosting provider, Cloudflare, processes standard request data such as IP address, time, and requested URL to deliver and protect the service.\n\nWhat we do not collect\n\nKeel does not require an email address, phone number, or real name to create or use an identity. It does not include advertising, analytics, or crash-reporting SDKs, does not use advertising identifiers, and does not track you across other apps or websites. Push notifications are not currently enabled, so no push token is collected. Nicknames travel only inside encrypted message envelopes and are not stored on the server in readable form; avatars are chosen from a built-in set, so there is no avatar upload.\n\nHow we use data\n\nWe use data to provide and secure the service, deliver messages and media, manage membership, process payments, respond to support requests, prevent abuse and enforce rate limits, and comply with law. IP addresses are used for rate limiting and abuse prevention only, and rate-limit counters expire within 48 hours. Keel has no ads, no analytics SDK, and no cross-app tracking, and we do not sell personal information.\n\nRetention\n\nUndelivered message ciphertext is kept for at most 7 days and then deleted.\n\nDelivered ciphertext is deleted from the server once the recipient's device confirms receipt.\n\nEncrypted media is kept in Cloudflare R2 for at most 7 days if not acknowledged; once the recipient confirms receipt, the stored object is deleted. A minimal record (media ID, status, and timestamps, without content) may be kept for up to 14 days from upload.\n\nIP-based rate-limit counters expire within 48 hours.\n\nYour address, public keys, membership record, message requests, and block list are kept while your server-side identity exists.\n\nReport records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope where applicable, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule.\n\nPayment records are held by Apple or Google under their own rules; our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request.\n\nYour choices\n\nYou can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first.\n\nSharing\n\nWe share information with service providers that host, protect, and store the service (Cloudflare, including Cloudflare R2), process payments (Apple App Store and Google Play), and with authorities when required by law. We do not sell personal information.\n\nSecurity\n\nWe use encryption in transit, end-to-end encryption for message content and media, and access controls, and we limit data collection to what the service needs. No method of transmission or storage is completely secure.\n\nChildren\n\nKeel is intended for users aged 17 and older and is not directed to children. We do not knowingly collect personal information from children.\n\nDemo builds\n\nA demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled, can be reset in the app, and does not add hidden features to release builds.\n\nChanges\n\nWe may update this policy; the effective date above will change when we do. Please review this page periodically to stay informed of the current version.\n\nContact\n\nPrivacy questions: omniwin@dessage.org.",
+        meta: "Effective date: December 16, 2026",
+        blocks: [
+          { kind: "paragraph", text: "Keel is an end-to-end encrypted messenger from OmniWin Technologies LLC (\"OmniWin\", \"we\"). This policy explains what we process, why, and the choices you have. It applies to the Keel apps and this website." },
+          { kind: "heading", text: "What Keel protects" },
+          { kind: "paragraph", text: "Messages and media are encrypted on your device and decrypted only on the recipient's device. Your private keys and recovery phrase are generated and stored on your device and are never sent to us. The server relays and temporarily stores ciphertext only; it does not receive the keys needed to read your content." },
+          { kind: "heading", text: "What we process" },
+          {
+            kind: "list",
+            items: [
+              "Identity and keys: your address and public keys. Keel does not use an email address, phone number, or real name. A nickname is text you choose yourself; it travels inside the encrypted message envelope and becomes visible to a recipient only once the recipient receives your message — until then they see only your address. The server does not store or log nicknames in readable form and does not review them. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content.",
+              "Message delivery: ciphertext, sender and recipient addresses, timestamps, sequence numbers, delivery state, and ciphertext size. We store this metadata to route messages and manage delivery. IP addresses are processed for rate limiting and abuse prevention and are not stored with message records.",
+              "Device: a device identifier and last-seen time, used for login and device management.",
+              "Media delivery: encrypted media and related metadata such as size, status, and expiration time, stored in Cloudflare R2 so the recipient can download it. The server cannot read the media content.",
+              "Relationships and blocks: message requests, accepted relationships, and your block list, stored on the server so requests can be handled and unwanted messages filtered.",
+              "Local data: your recovery phrase and keys stay on your device, protected by a password-derived keystore; the message store holds ciphertext only, and the database is protected by your device's full-disk encryption and app sandbox. Contact notes you add are stored only on your device and are never uploaded.",
+              "Membership: your membership status and its validity period.",
+              "Payments: processed by Apple on iOS (App Store) and by Google on Android (Google Play). We receive the purchase result and transaction details, such as product, transaction ID, and purchase and expiry dates; we do not receive full card numbers.",
+              "Reports: the reported address, the category, any optional plaintext you choose to attach, and, when a specific message is reported and its record is still within the retention period, a copy of the reported message envelope used as evidence. The reporter's address is stored only as a keyed one-way hash. Reports are assessed against automated thresholds that may throttle or block the reported address, and we do not promise a reply to individual reports.",
+              "Support: the content of messages you send to our support address.",
+              "Technical data: our hosting provider, Cloudflare, processes standard request data such as IP address, time, and requested URL to deliver and protect the service.",
+            ],
+          },
+          { kind: "heading", text: "What we do not collect" },
+          { kind: "paragraph", text: "Keel does not require an email address, phone number, or real name to create or use an identity. It does not include advertising, analytics, or crash-reporting SDKs, does not use advertising identifiers, and does not track you across other apps or websites. Push notifications are not currently enabled, so no push token is collected. Nicknames travel only inside encrypted message envelopes and are not stored on the server in readable form; avatars are chosen from a built-in set, so there is no avatar upload." },
+          { kind: "heading", text: "How we use data" },
+          { kind: "paragraph", text: "We use data to provide and secure the service, deliver messages and media, manage membership, process payments, respond to support requests, prevent abuse and enforce rate limits, and comply with law. IP addresses are used for rate limiting and abuse prevention only, and rate-limit counters expire within 48 hours. Keel has no ads, no analytics SDK, and no cross-app tracking, and we do not sell personal information." },
+          { kind: "heading", text: "Retention" },
+          { kind: "paragraph", text: "Undelivered message ciphertext is kept for at most 7 days and then deleted." },
+          { kind: "paragraph", text: "Delivered ciphertext is deleted from the server once the recipient's device confirms receipt." },
+          { kind: "paragraph", text: "Encrypted media is kept in Cloudflare R2 for at most 7 days if not acknowledged; once the recipient confirms receipt, the stored object is deleted. A minimal record (media ID, status, and timestamps, without content) may be kept for up to 14 days from upload." },
+          { kind: "paragraph", text: "IP-based rate-limit counters expire within 48 hours." },
+          { kind: "paragraph", text: "Your address, public keys, membership record, message requests, and block list are kept while your server-side identity exists." },
+          { kind: "paragraph", text: "Report records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope where applicable, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule." },
+          { kind: "paragraph", text: "Payment records are held by Apple or Google under their own rules; our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request." },
+          { kind: "heading", text: "Your choices" },
+          { kind: "paragraph", text: "You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first." },
+          { kind: "heading", text: "Sharing" },
+          { kind: "paragraph", text: "We share information with service providers that host, protect, and store the service (Cloudflare, including Cloudflare R2), process payments (Apple App Store and Google Play), and with authorities when required by law. We do not sell personal information." },
+          { kind: "heading", text: "Security" },
+          { kind: "paragraph", text: "We use encryption in transit, end-to-end encryption for message content and media, and access controls, and we limit data collection to what the service needs. No method of transmission or storage is completely secure." },
+          { kind: "heading", text: "Children" },
+          { kind: "paragraph", text: "Keel is intended for users aged 17 and older and is not directed to children. We do not knowingly collect personal information from children." },
+          { kind: "heading", text: "Demo builds" },
+          { kind: "paragraph", text: "A demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled, can be reset in the app, and does not add hidden features to release builds." },
+          { kind: "heading", text: "Changes" },
+          { kind: "paragraph", text: "We may update this policy; the effective date above will change when we do. Please review this page periodically to stay informed of the current version." },
+          { kind: "heading", text: "Contact" },
+          { kind: "paragraph", text: "Privacy questions: omniwin@dessage.org." },
+        ],
       },
       community: {
         title: "Community Guidelines",
-        body: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.",
+        blocks: [
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours." },
+        ],
       },
     },
     startupFailed: "Keel couldn’t start. Try again.",
@@ -1355,15 +1447,21 @@ const en: Strings = {
     docs: {
       licenses: {
         title: "Licenses",
-        body: "Keel includes open-source components. Preset avatar artwork uses Microsoft Fluent Emoji (3D), © Microsoft Corporation, licensed under the MIT License. MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. Scenery avatars are CC0-1.0 photographs from Openverse and need no attribution. A full dependency notice list will be published with the release build.",
+        blocks: [
+          { kind: "paragraph", text: "Keel includes open-source components. Preset avatar artwork uses Microsoft Fluent Emoji (3D), © Microsoft Corporation, licensed under the MIT License. MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. Scenery avatars are CC0-1.0 photographs from Openverse and need no attribution. A full dependency notice list will be published with the release build." },
+        ],
       },
       productBoundary: {
         title: "What Keel is",
-        body: "Keel is an identity wallet and private messenger: it generates and stores your identity and messaging keys on your device. It does not hold, custody, or manage any assets, and it is not a bank or a custodian. Keel does not provide payments, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramps, lending, staking, delegated signing, or any on-chain transaction entry point. Membership billing for the messaging service is not a crypto-asset payment.",
+        blocks: [
+          { kind: "paragraph", text: "Keel is an identity wallet and private messenger: it generates and stores your identity and messaging keys on your device. It does not hold, custody, or manage any assets, and it is not a bank or a custodian. Keel does not provide payments, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramps, lending, staking, delegated signing, or any on-chain transaction entry point. Membership billing for the messaging service is not a crypto-asset payment." },
+        ],
       },
       communityReporting: {
         title: "Community guidelines & reporting",
-        body: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.",
+        blocks: [
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours." },
+        ],
       },
     },
     aboutPage: {
@@ -1655,15 +1753,96 @@ const zhHans: Strings = {
     docs: {
       terms: {
         title: "服务条款",
-        body: "生效日期：2026 年 12 月 16 日\n\n本条款适用于你使用 OmniWin Technologies LLC（“OmniWin”“我们”）的产品 Keel。使用 Keel 即表示你同意本条款；如不同意，请勿使用本应用。\n\n服务说明\n\nKeel 是一款端到端加密的即时通讯应用，不使用手机号或邮箱；你的地址由设备本地生成的密钥派生。没有单独的账户注册流程：地址即身份。消息与媒体在你的设备上加密，只在接收方设备上解密。你需要自行保管设备、密码与助记词；一旦丢失，我们无法恢复你的密钥或消息。\n\n演示版本\n\n供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置。它不会给正式版本增加隐藏功能，真实消息仍通过生产服务收发。\n\n账户与可接受使用\n\n你对自己地址下的活动负责。不得违法使用 Keel、干扰其运行、尝试未经授权的访问，或滥用其他用户与系统。不得发送或传播儿童性虐待材料；我们会举报并移除相关内容。对违规行为我们可暂停或终止访问。\n\n陌生人发来的第一条消息会进入请求，等待你接受或拒绝。你可以在应用内拉黑地址并举报滥用。\n\n免费服务与会员\n\n发送文字消息免费，接收消息始终不受限制。会员可发送图片与语音消息，以及我们后续提供的其他非文字类型。会员为自动续订订阅：季度（90 天）$105.99，年度（365 天）$352.99。每个周期结束时自动续订并按当期价格扣款，除非你在当前周期结束前取消。iOS 购买通过 App Store 结算，Android 通过 Google Play 结算；网页与桌面端不提供购买入口。\n\n价格与功能以结账页面为准，可能另需缴纳税费。会员状态绑定你的地址。你可以随时在 App 内点“管理订阅”取消，或在商店订阅设置中取消：iOS 打开“设置 → Apple ID → 订阅”（或 App Store → 账户 → 订阅）；Android 打开 Google Play →“付款和订阅 → 订阅”。取消后当前已付费周期内的权益保留至到期，不再续订和扣款。会员到期后，历史消息保留，仍可发送文字消息；再次订阅前不能发送非文字消息。你的地址只能通过助记词恢复，请妥善保管：一旦丢失助记词，剩余会员时长无法转移到其他地址，但订阅仍可在 App Store 或 Google Play 中取消。\n\n你的内容\n\n你对自己发送的消息与在设备上设置的资料负责。你选择的昵称随加密消息信封传输，只有对方收到你的消息后才能看到；服务器不会以可读形式存储或记录昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。你授予我们为运行服务所必需的有限权限，以传输与暂存密文。\n\n账号删除\n\n你可以在应用内删除账号。默认只清除设备上的数据；联网时，你也可以选择同时删除服务端账号，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。删除服务端数据后不可恢复：即使你保留助记词，历史消息与关系也无法恢复。举报记录按《隐私政策》所述保留。\n\n可用性与变更\n\n我们可能更新、调整或停止部分功能。未送达的密文与媒体 7 天后过期；已送达的密文与媒体在接收方设备确认后从服务器删除。\n\n退款\n\n请参阅退款政策。通过 App Store 的购买由 Apple 按其规则退款，通过 Google Play 的购买由 Google 按其规则退款。\n\n免责声明\n\n在法律允许的范围内，本服务按“现状”提供，不作适销性、特定用途适用性或非侵权的保证。\n\n责任限制\n\n在法律允许的范围内，OmniWin 不对因使用本服务产生的间接、附带或后果性损害，或利润、数据损失承担责任。\n\n适用法律\n\n本条款受美国怀俄明州法律管辖，不适用冲突法规则。你居住地的强制性消费者保护不受影响。\n\n条款变更\n\n我们可能更新本条款，更新时会修改上方的生效日期。对于重大变更，我们可能要求你重新接受修订后的条款后才能继续使用。更新后继续使用即表示接受修订后的条款。\n\n联系我们\n\n与本条款相关的问题请联系：omniwin@dessage.org。",
+        meta: "生效日期：2026 年 12 月 16 日",
+        blocks: [
+          { kind: "paragraph", text: "本条款适用于你使用 OmniWin Technologies LLC（“OmniWin”“我们”）的产品 Keel。使用 Keel 即表示你同意本条款；如不同意，请勿使用本应用。" },
+          { kind: "heading", text: "服务说明" },
+          { kind: "paragraph", text: "Keel 是一款端到端加密的即时通讯应用，不使用手机号或邮箱；你的地址由设备本地生成的密钥派生。没有单独的账户注册流程：地址即身份。消息与媒体在你的设备上加密，只在接收方设备上解密。你需要自行保管设备、密码与助记词；一旦丢失，我们无法恢复你的密钥或消息。" },
+          { kind: "heading", text: "演示版本" },
+          { kind: "paragraph", text: "供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置。它不会给正式版本增加隐藏功能，真实消息仍通过生产服务收发。" },
+          { kind: "heading", text: "账户与可接受使用" },
+          { kind: "paragraph", text: "你对自己地址下的活动负责。不得违法使用 Keel、干扰其运行、尝试未经授权的访问，或滥用其他用户与系统。不得发送或传播儿童性虐待材料；我们会举报并移除相关内容。对违规行为我们可暂停或终止访问。" },
+          { kind: "paragraph", text: "陌生人发来的第一条消息会进入请求，等待你接受或拒绝。你可以在应用内拉黑地址并举报滥用。" },
+          { kind: "heading", text: "免费服务与会员" },
+          { kind: "paragraph", text: "发送文字消息免费，接收消息始终不受限制。会员可发送图片与语音消息，以及我们后续提供的其他非文字类型。会员为自动续订订阅：季度（90 天）$105.99，年度（365 天）$352.99。每个周期结束时自动续订并按当期价格扣款，除非你在当前周期结束前取消。iOS 购买通过 App Store 结算，Android 通过 Google Play 结算；网页与桌面端不提供购买入口。" },
+          { kind: "paragraph", text: "价格与功能以结账页面为准，可能另需缴纳税费。会员状态绑定你的地址。你可以随时在 App 内点“管理订阅”取消，或在商店订阅设置中取消：iOS 打开“设置 → Apple ID → 订阅”（或 App Store → 账户 → 订阅）；Android 打开 Google Play →“付款和订阅 → 订阅”。取消后当前已付费周期内的权益保留至到期，不再续订和扣款。会员到期后，历史消息保留，仍可发送文字消息；再次订阅前不能发送非文字消息。你的地址只能通过助记词恢复，请妥善保管：一旦丢失助记词，剩余会员时长无法转移到其他地址，但订阅仍可在 App Store 或 Google Play 中取消。" },
+          { kind: "heading", text: "你的内容" },
+          { kind: "paragraph", text: "你对自己发送的消息与在设备上设置的资料负责。你选择的昵称随加密消息信封传输，只有对方收到你的消息后才能看到；服务器不会以可读形式存储或记录昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。你授予我们为运行服务所必需的有限权限，以传输与暂存密文。" },
+          { kind: "heading", text: "账号删除" },
+          { kind: "paragraph", text: "你可以在应用内删除账号。默认只清除设备上的数据；联网时，你也可以选择同时删除服务端账号，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。删除服务端数据后不可恢复：即使你保留助记词，历史消息与关系也无法恢复。举报记录按《隐私政策》所述保留。" },
+          { kind: "heading", text: "可用性与变更" },
+          { kind: "paragraph", text: "我们可能更新、调整或停止部分功能。未送达的密文与媒体 7 天后过期；已送达的密文与媒体在接收方设备确认后从服务器删除。" },
+          { kind: "heading", text: "退款" },
+          { kind: "paragraph", text: "请参阅退款政策。通过 App Store 的购买由 Apple 按其规则退款，通过 Google Play 的购买由 Google 按其规则退款。" },
+          { kind: "heading", text: "免责声明" },
+          { kind: "paragraph", text: "在法律允许的范围内，本服务按“现状”提供，不作适销性、特定用途适用性或非侵权的保证。" },
+          { kind: "heading", text: "责任限制" },
+          { kind: "paragraph", text: "在法律允许的范围内，OmniWin 不对因使用本服务产生的间接、附带或后果性损害，或利润、数据损失承担责任。" },
+          { kind: "heading", text: "适用法律" },
+          { kind: "paragraph", text: "本条款受美国怀俄明州法律管辖，不适用冲突法规则。你居住地的强制性消费者保护不受影响。" },
+          { kind: "heading", text: "条款变更" },
+          { kind: "paragraph", text: "我们可能更新本条款，更新时会修改上方的生效日期。对于重大变更，我们可能要求你重新接受修订后的条款后才能继续使用。更新后继续使用即表示接受修订后的条款。" },
+          { kind: "heading", text: "联系我们" },
+          { kind: "paragraph", text: "与本条款相关的问题请联系：omniwin@dessage.org。" },
+        ],
       },
       privacy: {
         title: "隐私政策",
-        body: "生效日期：2026 年 12 月 16 日\n\nKeel 是 OmniWin Technologies LLC（“OmniWin”“我们”）提供的端到端加密即时通讯应用。本政策说明我们处理哪些数据、用途以及你可以做的选择。本政策适用于 Keel 各客户端与本网站。\n\nKeel 保护什么\n\n消息与媒体在你的设备上加密，只在接收方设备上解密。私钥与助记词在你的设备本地生成并保存，不会发送给我们。服务器只中转与暂存密文，不会获得读取内容所需的密钥。\n\n我们处理的数据\n\n身份与密钥：你的地址与公钥。Keel 不使用邮箱、手机号或真实姓名。昵称由你自由输入，随加密消息信封传输，只有在对方收到你的消息后才能看到；在此之前对方只看到你的地址。服务器不会以可读形式存储或记录昵称，也不审核昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。\n\n消息投递：密文、收发地址、时间戳、序号、投递状态与密文大小。我们存储这些元数据用于路由消息与管理投递。IP 地址仅用于限流与防范滥用，不随消息记录存储。\n\n设备：设备标识与最近活跃时间，用于登录与设备管理。\n\n媒体投递：加密后的媒体及大小、状态、过期时间等相关元数据，存放在 Cloudflare R2 供接收方下载。服务器无法读取媒体内容。\n\n关系与拉黑：消息请求、已接受的关系与你的拉黑列表，存储在服务器，用于处理请求与过滤不希望收到的消息。\n\n本地数据：助记词与密钥保存在你的设备上，由密码派生的 keystore 保护；本地消息库只保存密文，数据库由设备全盘加密与应用沙箱保护。你添加的联系人备注只保存在本机，从不上传。\n\n会员状态：你的会员状态与有效期。\n\n支付：iOS 由 Apple（App Store）处理，Android 由 Google（Google Play）处理。我们接收购买结果与交易信息，如产品、交易标识、购买与到期日期；我们不接触完整卡号。\n\n举报：被举报地址、举报分类、你选择附带的可选明文，以及在举报具体消息且该消息记录仍在保留期内时，作为证据保留的被举报消息信封副本。举报人地址只以带密钥的单向哈希形式存储。举报按自动阈值评估，可能对被举报地址限流或封禁，我们不承诺逐条回复。\n\n客服：你发送到客服邮箱的消息内容。\n\n技术数据：托管服务商 Cloudflare 会处理常规请求数据，如 IP 地址、时间与请求的 URL，用于提供并保护服务。\n\n我们不收集的数据\n\nKeel 不要求你提供邮箱、手机号或真实姓名来创建或使用身份。应用不含广告、分析或崩溃上报 SDK，不使用广告标识符，也不跨其他应用或网站追踪你。当前未启用推送通知，因此不收集推送令牌。昵称只随加密消息信封传输，不以可读形式保存在服务器；头像从内置素材中选择，因此不存在头像上传。\n\n数据的使用方式\n\n我们使用数据来提供并保护服务、投递消息与媒体、管理会员、处理支付、答复客服请求、防范滥用并执行限流，以及遵守法律。IP 地址仅用于限流与防范滥用，限流计数在 48 小时内过期。Keel 不含广告、分析 SDK 与跨应用追踪，我们不出售个人信息。\n\n保留期限\n\n未送达的消息密文最长保留 7 天，到期删除。\n\n接收方设备确认收到后，已送达密文即从服务器删除。\n\n未确认的加密媒体在 Cloudflare R2 中最长保留 7 天；接收方确认收到后，已存对象即被删除。不含内容的最小记录（媒体 ID、状态与时间戳）可能自上传起最长保留 14 天。\n\n基于 IP 的限流计数在 48 小时内过期。\n\n你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。\n\n举报记录（被举报地址、分类、你选择附带的可选明文、适用时保留的被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。\n\n支付记录由 Apple 或 Google 按其规则保留；我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。\n\n你的选择\n\n你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。\n\n信息共享\n\n我们与提供托管、防护与存储的服务商（Cloudflare，含 Cloudflare R2）、处理支付的服务商（Apple App Store 与 Google Play）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。\n\n安全\n\n我们使用传输加密、消息内容与媒体的端到端加密以及访问控制，并将数据收集限制在服务所需范围内。任何传输或存储方式都无法做到绝对安全。\n\n未成年人\n\nKeel 面向 17 岁及以上用户，不面向儿童。我们不会在知情情况下收集儿童的个人信息。\n\n演示版本\n\n供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置，不会给正式版本增加隐藏功能。\n\n政策变更\n\n我们可能更新本政策，更新时会修改上方的生效日期。请定期查看本页面以了解当前版本。\n\n联系我们\n\n隐私问题请联系：omniwin@dessage.org。",
+        meta: "生效日期：2026 年 12 月 16 日",
+        blocks: [
+          { kind: "paragraph", text: "Keel 是 OmniWin Technologies LLC（“OmniWin”“我们”）提供的端到端加密即时通讯应用。本政策说明我们处理哪些数据、用途以及你可以做的选择。本政策适用于 Keel 各客户端与本网站。" },
+          { kind: "heading", text: "Keel 保护什么" },
+          { kind: "paragraph", text: "消息与媒体在你的设备上加密，只在接收方设备上解密。私钥与助记词在你的设备本地生成并保存，不会发送给我们。服务器只中转与暂存密文，不会获得读取内容所需的密钥。" },
+          { kind: "heading", text: "我们处理的数据" },
+          {
+            kind: "list",
+            items: [
+              "身份与密钥：你的地址与公钥。Keel 不使用邮箱、手机号或真实姓名。昵称由你自由输入，随加密消息信封传输，只有在对方收到你的消息后才能看到；在此之前对方只看到你的地址。服务器不会以可读形式存储或记录昵称，也不审核昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。",
+              "消息投递：密文、收发地址、时间戳、序号、投递状态与密文大小。我们存储这些元数据用于路由消息与管理投递。IP 地址仅用于限流与防范滥用，不随消息记录存储。",
+              "设备：设备标识与最近活跃时间，用于登录与设备管理。",
+              "媒体投递：加密后的媒体及大小、状态、过期时间等相关元数据，存放在 Cloudflare R2 供接收方下载。服务器无法读取媒体内容。",
+              "关系与拉黑：消息请求、已接受的关系与你的拉黑列表，存储在服务器，用于处理请求与过滤不希望收到的消息。",
+              "本地数据：助记词与密钥保存在你的设备上，由密码派生的 keystore 保护；本地消息库只保存密文，数据库由设备全盘加密与应用沙箱保护。你添加的联系人备注只保存在本机，从不上传。",
+              "会员状态：你的会员状态与有效期。",
+              "支付：iOS 由 Apple（App Store）处理，Android 由 Google（Google Play）处理。我们接收购买结果与交易信息，如产品、交易标识、购买与到期日期；我们不接触完整卡号。",
+              "举报：被举报地址、举报分类、你选择附带的可选明文，以及在举报具体消息且该消息记录仍在保留期内时，作为证据保留的被举报消息信封副本。举报人地址只以带密钥的单向哈希形式存储。举报按自动阈值评估，可能对被举报地址限流或封禁，我们不承诺逐条回复。",
+              "客服：你发送到客服邮箱的消息内容。",
+              "技术数据：托管服务商 Cloudflare 会处理常规请求数据，如 IP 地址、时间与请求的 URL，用于提供并保护服务。",
+            ],
+          },
+          { kind: "heading", text: "我们不收集的数据" },
+          { kind: "paragraph", text: "Keel 不要求你提供邮箱、手机号或真实姓名来创建或使用身份。应用不含广告、分析或崩溃上报 SDK，不使用广告标识符，也不跨其他应用或网站追踪你。当前未启用推送通知，因此不收集推送令牌。昵称只随加密消息信封传输，不以可读形式保存在服务器；头像从内置素材中选择，因此不存在头像上传。" },
+          { kind: "heading", text: "数据的使用方式" },
+          { kind: "paragraph", text: "我们使用数据来提供并保护服务、投递消息与媒体、管理会员、处理支付、答复客服请求、防范滥用并执行限流，以及遵守法律。IP 地址仅用于限流与防范滥用，限流计数在 48 小时内过期。Keel 不含广告、分析 SDK 与跨应用追踪，我们不出售个人信息。" },
+          { kind: "heading", text: "保留期限" },
+          { kind: "paragraph", text: "未送达的消息密文最长保留 7 天，到期删除。" },
+          { kind: "paragraph", text: "接收方设备确认收到后，已送达密文即从服务器删除。" },
+          { kind: "paragraph", text: "未确认的加密媒体在 Cloudflare R2 中最长保留 7 天；接收方确认收到后，已存对象即被删除。不含内容的最小记录（媒体 ID、状态与时间戳）可能自上传起最长保留 14 天。" },
+          { kind: "paragraph", text: "基于 IP 的限流计数在 48 小时内过期。" },
+          { kind: "paragraph", text: "你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。" },
+          { kind: "paragraph", text: "举报记录（被举报地址、分类、你选择附带的可选明文、适用时保留的被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。" },
+          { kind: "paragraph", text: "支付记录由 Apple 或 Google 按其规则保留；我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。" },
+          { kind: "heading", text: "你的选择" },
+          { kind: "paragraph", text: "你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。" },
+          { kind: "heading", text: "信息共享" },
+          { kind: "paragraph", text: "我们与提供托管、防护与存储的服务商（Cloudflare，含 Cloudflare R2）、处理支付的服务商（Apple App Store 与 Google Play）共享必要信息，并在法律要求时向主管机关提供。我们不出售个人信息。" },
+          { kind: "heading", text: "安全" },
+          { kind: "paragraph", text: "我们使用传输加密、消息内容与媒体的端到端加密以及访问控制，并将数据收集限制在服务所需范围内。任何传输或存储方式都无法做到绝对安全。" },
+          { kind: "heading", text: "未成年人" },
+          { kind: "paragraph", text: "Keel 面向 17 岁及以上用户，不面向儿童。我们不会在知情情况下收集儿童的个人信息。" },
+          { kind: "heading", text: "演示版本" },
+          { kind: "paragraph", text: "供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置，不会给正式版本增加隐藏功能。" },
+          { kind: "heading", text: "政策变更" },
+          { kind: "paragraph", text: "我们可能更新本政策，更新时会修改上方的生效日期。请定期查看本页面以了解当前版本。" },
+          { kind: "heading", text: "联系我们" },
+          { kind: "paragraph", text: "隐私问题请联系：omniwin@dessage.org。" },
+        ],
       },
       community: {
         title: "社区准则",
-        body: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。",
+        blocks: [
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。" },
+        ],
       },
     },
     startupFailed: "Keel 无法启动，请重试。",
@@ -2129,15 +2308,21 @@ const zhHans: Strings = {
     docs: {
       licenses: {
         title: "开源许可",
-        body: "Keel 使用开源组件。预置头像素材：微软 Fluent Emoji（3D），© Microsoft Corporation，依 MIT 许可证授权（以所列英文许可证文本为准）。MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. 风景头像为 Openverse 的 CC0-1.0 照片，无需署名。完整依赖声明将随发布构建一并公布。",
+        blocks: [
+          { kind: "paragraph", text: "Keel 使用开源组件。预置头像素材：微软 Fluent Emoji（3D），© Microsoft Corporation，依 MIT 许可证授权（以所列英文许可证文本为准）。MIT License: Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. 风景头像为 Openverse 的 CC0-1.0 照片，无需署名。完整依赖声明将随发布构建一并公布。" },
+        ],
       },
       productBoundary: {
         title: "Keel 是什么",
-        body: "Keel 是身份钱包与私密通讯工具：在你的设备本地生成并保管身份与通信密钥。它不持有、托管或代管任何资产，也不是银行或托管机构。Keel 不提供支付、转账、代付矿工费、代币发行、兑换、法币出入金、借贷、质押、代签名或任何链上交易入口。会员订阅计费不属于加密资产支付。",
+        blocks: [
+          { kind: "paragraph", text: "Keel 是身份钱包与私密通讯工具：在你的设备本地生成并保管身份与通信密钥。它不持有、托管或代管任何资产，也不是银行或托管机构。Keel 不提供支付、转账、代付矿工费、代币发行、兑换、法币出入金、借贷、质押、代签名或任何链上交易入口。会员订阅计费不属于加密资产支付。" },
+        ],
       },
       communityReporting: {
         title: "社区准则与举报",
-        body: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。",
+        blocks: [
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。" },
+        ],
       },
     },
     aboutPage: {

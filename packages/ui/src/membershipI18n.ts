@@ -1,13 +1,11 @@
+import type { PlatformKind } from "@keel/contracts";
+
 import { resolveLocale, type Locale } from "./i18n.ts";
 
 /**
- * Membership copy lives here instead of the shared `i18n.ts`: the paywall and
- * settings page are the only consumers, and keeping the strings local avoids
- * touching the main catalog while other batches are editing it.
- *
- * Memberships are one-time purchases (3 months / 12 months), never
- * auto-renewing: there is no Manage copy, and buying again before expiry adds
- * time. Prices always arrive from the store (`displayPrice`), never composed.
+ * Membership copy for the membership page and paywall. Plans are modeled as
+ * auto-renewing subscriptions (3 months / 12 months); prices always arrive
+ * from the store (`displayPrice`), never composed or hardcoded here.
  */
 export interface MembershipStrings {
   pageTitle: string;
@@ -15,6 +13,15 @@ export interface MembershipStrings {
   lede: string;
   badgeFree: string;
   badgePlus: string;
+  badgeChecking: string;
+  /** Shown while the entitlement has never been read (phase unknown). */
+  checkingStatus: string;
+  /** Shown when the first read fails and no cached status exists. */
+  checkingFailed: string;
+  checkingRetry: string;
+  checkingRetrying: string;
+  /** Settings root membership row while the phase is unknown. */
+  checkingValue: string;
   planGroup: string;
   planQuarterlyLabel: string;
   planQuarterlySub: string;
@@ -23,29 +30,34 @@ export interface MembershipStrings {
   bestValue: string;
   priceQuarterly: (price: string) => string;
   priceAnnual: (price: string) => string;
-  /** Root-row value while the address has no active membership. */
-  fromPrice: string;
   memberUntil: (date: string) => string;
   endsInDays: (days: number) => string;
   endingSoon: (days: number) => string;
-  buy: (label: string) => string;
-  buyWithPrice: (label: string, price: string) => string;
-  add: (label: string) => string;
-  addWithPrice: (label: string, price: string) => string;
+  subscribe: string;
+  subscribeWithPrice: (price: string) => string;
+  switchTo: (label: string) => string;
+  switchWithPrice: (label: string, price: string) => string;
   purchasing: string;
   restore: string;
   restoring: string;
   restored: string;
   restoreNone: string;
   restoreUnavailable: string;
-  oneTimeNote: string;
+  autoRenewNote: string;
   offlineNote: string;
   retryPurchase: string;
   dismiss: string;
   termsLink: string;
   privacyLink: string;
   statusActive: (date: string) => string;
-  nonIosNote: string;
+  androidNote: string;
+  desktopNote: string;
+  manageSubscription: string;
+  manageTitle: string;
+  manageProduct: string;
+  manageNote: string;
+  manageClose: string;
+  purchaseUnavailable: string;
   paywallTitle: string;
   paywallBody: string;
   paywallRestore: string;
@@ -65,42 +77,58 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     lede: "Send photos and voice messages. Receiving is always free. Membership follows this address.",
     badgeFree: "FREE",
     badgePlus: "PLUS",
-    planGroup: "Membership length",
+    badgeChecking: "CHECKING",
+    checkingStatus:
+      "Checking membership status… Purchases and Restore are unavailable until this finishes.",
+    checkingFailed:
+      "Couldn’t check membership status. Check your connection and try again.",
+    checkingRetry: "Try again",
+    checkingRetrying: "Checking…",
+    checkingValue: "Checking…",
+    planGroup: "Membership plan",
     planQuarterlyLabel: "3 months",
-    planQuarterlySub: "90 days, one-time",
+    planQuarterlySub: "Auto-renews every 3 months",
     planAnnualLabel: "12 months",
-    planAnnualSub: "365 days, one-time",
+    planAnnualSub: "Auto-renews every 12 months",
     bestValue: "Best value",
     priceQuarterly: (price) => `${price} / 3 months`,
     priceAnnual: (price) => `${price} / year`,
-    fromPrice: "From $90",
     memberUntil: (date) => `Member until ${date}`,
     endsInDays: (days) => `Ends in ${days} ${days === 1 ? "day" : "days"}`,
     endingSoon: (days) =>
-      `Your membership ends in ${days} ${days === 1 ? "day" : "days"}. Add time before it ends to keep sending.`,
-    buy: (label) => `Buy ${label}`,
-    buyWithPrice: (label, price) => `Buy ${label} — ${price}`,
-    add: (label) => `Add ${label}`,
-    addWithPrice: (label, price) => `Add ${label} — ${price}`,
+      `Your membership ends in ${days} ${days === 1 ? "day" : "days"}. Manage your plan below.`,
+    subscribe: "Subscribe",
+    subscribeWithPrice: (price) => `Subscribe — ${price}`,
+    switchTo: (label) => `Switch to ${label}`,
+    switchWithPrice: (label, price) => `Switch to ${label} — ${price}`,
     purchasing: "Purchasing…",
     restore: "Restore purchases",
     restoring: "Restoring…",
     restored: "Membership restored.",
     restoreNone: "No purchases to restore.",
     restoreUnavailable: "Restore purchases is unavailable on this device.",
-    oneTimeNote:
-      "One-time purchase, no auto-renewal. Buying again before it ends adds time.",
+    autoRenewNote:
+      "Auto-renews each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
     offlineNote: "Offline — purchases and Restore need a connection.",
     retryPurchase: "Retry purchase",
     dismiss: "Dismiss",
     termsLink: "Terms of Service",
     privacyLink: "Privacy Policy",
     statusActive: (date) => `Active until ${date}`,
-    nonIosNote:
-      "Memberships are purchased in the iOS app. This device shows the current status only.",
+    androidNote:
+      "Membership is managed in Google Play. This device shows the current status only.",
+    desktopNote:
+      "Membership is managed in the iOS or Android app. This device shows the current status only.",
+    manageSubscription: "Manage subscription",
+    manageTitle: "Manage subscription",
+    manageProduct: "Keel Plus",
+    manageNote:
+      "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by App Store or Google Play; access continues until the end of the current paid period.",
+    manageClose: "Close",
+    purchaseUnavailable: "Purchases aren’t available in this build yet.",
     paywallTitle: "Membership required",
     paywallBody:
-      "Sending photos or voice messages requires membership. It is a one-time purchase; it does not auto-renew.",
+      "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
     paywallRestore: "Restore purchases",
     paywallNotNow: "Not now",
     voiceDraftPlay: "Play voice message",
@@ -118,38 +146,53 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     lede: "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
     badgeFree: "FREE",
     badgePlus: "PLUS",
-    planGroup: "会员时长",
+    badgeChecking: "CHECKING",
+    checkingStatus: "正在检查会员状态… 完成前无法购买或恢复购买。",
+    checkingFailed: "无法检查会员状态，请检查网络后重试。",
+    checkingRetry: "重试",
+    checkingRetrying: "正在检查…",
+    checkingValue: "正在检查…",
+    planGroup: "会员方案",
     planQuarterlyLabel: "3 个月",
-    planQuarterlySub: "90 天，一次性",
+    planQuarterlySub: "每 3 个月自动续订",
     planAnnualLabel: "12 个月",
-    planAnnualSub: "365 天，一次性",
+    planAnnualSub: "每 12 个月自动续订",
     bestValue: "最超值",
     priceQuarterly: (price) => `${price} / 3 个月`,
     priceAnnual: (price) => `${price} / 年`,
-    fromPrice: "$90 起",
     memberUntil: (date) => `会员有效期至 ${date}`,
     endsInDays: (days) => `还剩 ${days} 天`,
-    endingSoon: (days) => `会员将在 ${days} 天后到期，到期前加购可继续发送。`,
-    buy: (label) => `购买 ${label}`,
-    buyWithPrice: (label, price) => `购买 ${label} — ${price}`,
-    add: (label) => `加购 ${label}`,
-    addWithPrice: (label, price) => `加购 ${label} — ${price}`,
+    endingSoon: (days) => `会员将在 ${days} 天后到期，请在下方管理方案。`,
+    subscribe: "订阅",
+    subscribeWithPrice: (price) => `订阅 — ${price}`,
+    switchTo: (label) => `切换到 ${label}`,
+    switchWithPrice: (label, price) => `切换到 ${label} — ${price}`,
     purchasing: "正在购买…",
     restore: "恢复购买",
     restoring: "正在恢复…",
     restored: "会员已恢复。",
     restoreNone: "没有可恢复的购买。",
     restoreUnavailable: "此设备暂时无法恢复购买。",
-    oneTimeNote: "一次性购买，不会自动续订；到期前再次购买会顺延时长。",
+    autoRenewNote:
+      "除非在 App Store 或 Google Play 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
     offlineNote: "离线：购买与恢复需要联网。",
     retryPurchase: "重试购买",
     dismiss: "关闭",
     termsLink: "服务条款",
     privacyLink: "隐私政策",
     statusActive: (date) => `有效期至 ${date}`,
-    nonIosNote: "会员需在 iOS App 内购买；本设备仅显示当前状态。",
+    androidNote: "会员由 Google Play 管理；本设备仅显示当前状态。",
+    desktopNote: "会员需在 iOS 或 Android App 中管理；本设备仅显示当前状态。",
+    manageSubscription: "管理订阅",
+    manageTitle: "管理订阅",
+    manageProduct: "Keel Plus",
+    manageNote:
+      "除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 或 Google Play 处理；当前已付费周期内仍可继续使用。",
+    manageClose: "关闭",
+    purchaseUnavailable: "此版本暂不支持购买。",
     paywallTitle: "需要会员",
-    paywallBody: "发送图片或语音消息需要会员。会员为一次性购买，不会自动续订。",
+    paywallBody:
+      "发送图片或语音消息需要会员。会员为自动续订订阅，可在 App Store 或 Google Play 订阅设置中管理或取消；取消后当前已付费周期内仍可继续使用。",
     paywallRestore: "恢复购买",
     paywallNotNow: "暂不",
     voiceDraftPlay: "播放语音",
@@ -164,6 +207,21 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
 /** Resolves the membership strings for an OS locale (en fallback). */
 export function membershipStrings(locale?: string | null): MembershipStrings {
   return MEMBERSHIP_STRINGS[resolveLocale(locale)];
+}
+
+/** Which store/status note applies to the host platform. */
+export function membershipPlatformNote(
+  platform: PlatformKind,
+  t: MembershipStrings,
+): string | null {
+  switch (platform) {
+    case "ios":
+      return null;
+    case "android":
+      return t.androidNote;
+    default:
+      return t.desktopNote;
+  }
 }
 
 /**

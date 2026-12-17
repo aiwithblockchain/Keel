@@ -172,7 +172,14 @@ test("the gate lifts only after the accepted record lands", () => {
 test("the 17+ and CSAM notices stay where they were", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     assert.ok(STRINGS[locale].onboarding.age.length > 0);
-    assert.match(STRINGS[locale].onboarding.docs.community.body, /CSAM/);
+    const community = STRINGS[locale].onboarding.docs.community;
+    assert.ok(
+      community.blocks.some(
+        (block) =>
+          (block.kind === "paragraph" || block.kind === "heading") &&
+          /CSAM/.test(block.text),
+      ),
+    );
   }
 });
 

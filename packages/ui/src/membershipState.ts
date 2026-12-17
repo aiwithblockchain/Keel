@@ -52,6 +52,31 @@ export function membershipPhase(
     : "expired";
 }
 
+/** Plan selected by an arrow key in the two-option radiogroup (wraps). */
+export function membershipPlanForArrow(
+  key: string,
+  current: "quarterly" | "annual",
+): "quarterly" | "annual" | null {
+  switch (key) {
+    case "ArrowLeft":
+    case "ArrowUp":
+      return current === "quarterly" ? "annual" : "quarterly";
+    case "ArrowRight":
+    case "ArrowDown":
+      return current === "annual" ? "quarterly" : "annual";
+    default:
+      return null;
+  }
+}
+
+/**
+ * True when the first read failed and there is still no cached answer, so the
+ * UI can show a retry instead of an endless CHECKING state.
+ */
+export function membershipRefreshFailed(store: MembershipStore): boolean {
+  return store.getSnapshot() === null && store.retryDelayMs() > 0;
+}
+
 /**
  * iOS blocks media only when the cached entitlement is definitively expired.
  * An unknown phase passes and lets the server make the call.
@@ -175,6 +200,9 @@ export async function refreshMembership(
   now = Date.now(),
 ): Promise<MembershipPhase> {
   if (typeof core.membershipStatus !== "function") {
+    // A missing adapter cannot answer the read; record the failure so the UI
+    // offers a retry instead of an endless CHECKING state.
+    store.noteFailure();
     return store.phase(now);
   }
   const epoch = store.epoch;

@@ -70,6 +70,18 @@
   color: rgba(233, 244, 242, 0.84);
 }
 
+.membership-checking {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.membership-manage-plan {
+  margin: 0 0 6px;
+  color: var(--ice);
+}
+
 .membership-notice {
   border: 1px solid var(--line-strong);
   border-radius: 12px;
@@ -159,6 +171,10 @@
   margin-top: 10px;
 }
 
+.membership-notice-actions > button {
+  min-height: 44px;
+}
+
 .membership-notice-actions .ghost {
   align-self: flex-start;
 }
@@ -194,7 +210,12 @@
 }
 
 .membership-link {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 4px;
   border: 0;
   background: none;
   color: var(--signal);
@@ -203,9 +224,25 @@
   text-underline-offset: 2px;
 }
 
-.membership-paywall .dialog-actions > button {
+html.keel-platform-android .membership-link {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+html.keel-platform-android .membership-actions > button,
+html.keel-platform-android .membership-notice-actions > button {
+  min-height: 48px;
+}
+
+.membership-paywall .dialog-actions > button,
+.membership-manage .dialog-actions > button {
   min-height: 44px;
   width: 100%;
+}
+
+html.keel-platform-android .membership-paywall .dialog-actions > button,
+html.keel-platform-android .membership-manage .dialog-actions > button {
+  min-height: 48px;
 }
 
 .membership-paywall-status {

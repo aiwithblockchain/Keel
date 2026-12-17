@@ -79,8 +79,9 @@ test("the root renders the account card and never the address block", () => {
   assert.match(settings, /t\.settings\.account\.you/);
   assert.match(
     settings,
-    /tier-badge \$\{membershipActive \? "plus" : "free"\}/,
+    /tier-badge \$\{membershipChecking \? "checking" : membershipActive \? "plus" : "free"\}/,
   );
+  assert.match(settings, /membershipT\.badgeChecking/);
   assert.match(settings, /t\.settings\.account\.plus/);
   assert.match(settings, /t\.settings\.account\.free/);
   // Root must not show address, Copy/QR, export or delete (§6.1). The copy
@@ -171,7 +172,10 @@ test("the membership row shows plan status, never a price", () => {
   assert.doesNotMatch(settings, /t\.settings\.rows\.upgrade/);
   assert.match(settings, /membershipT\.memberUntil\(/);
   assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
+  assert.match(settings, /membershipT\.checkingValue/);
   assert.match(settings, /t\.settings\.account\.free/);
+  assert.match(settings, /const membershipChecking = membershipPhaseNow === "unknown";/);
+  assert.match(settings, /const membershipActive = membershipPhaseNow === "active";/);
   assert.doesNotMatch(settings, /membershipT\.fromPrice/);
   assert.match(
     settings,
@@ -546,7 +550,11 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.aboutPage.legal,
       t.settings.aboutPage.product,
       t.settings.docs.communityReporting.title,
-      t.settings.docs.communityReporting.body,
+      t.settings.docs.communityReporting.blocks
+        .map((block) =>
+          block.kind === "list" ? block.items.join(" ") : block.text,
+        )
+        .join(" "),
       t.settings.securityGroups.lock,
       t.settings.lockPassword,
       t.settings.autoLock.title,

@@ -513,6 +513,7 @@ test("Settings groups stay in fixed order with Help & legal direct entries", () 
 test("Settings root values and truthful notification page stay narrow", () => {
   assert.match(settings, /membershipT\.memberUntil\(/);
   assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
+  assert.match(settings, /membershipT\.checkingValue/);
   assert.match(settings, /: t\.settings\.account\.free;/);
   assert.ok(!settings.includes("membershipT.fromPrice"));
   assert.match(

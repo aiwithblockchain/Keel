@@ -1202,9 +1202,24 @@ export function Onboarding({
                 {t.close}
               </button>
             </div>
-            {copy.docs[doc].body.split("\n\n").map((para, i) => (
-              <p key={i}>{para}</p>
-            ))}
+            <div className="doc-body">
+              {copy.docs[doc].meta ? (
+                <p className="doc-meta">{copy.docs[doc].meta}</p>
+              ) : null}
+              {copy.docs[doc].blocks.map((block, i) =>
+                block.kind === "heading" ? (
+                  <h3 key={i}>{block.text}</h3>
+                ) : block.kind === "list" ? (
+                  <ul key={i}>
+                    {block.items.map((item, j) => (
+                      <li key={j}>{item}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p key={i}>{block.text}</p>
+                ),
+              )}
+            </div>
           </div>
         </div>
       ) : null}

@@ -16,6 +16,8 @@ import {
   mediaGateDecision,
   membershipEnforced,
   membershipPhase,
+  membershipPlanForArrow,
+  membershipRefreshFailed,
   preGateRefresh,
   refreshMembership,
   shouldRefreshOnForeground,
@@ -238,6 +240,21 @@ test("a core without membership commands leaves the phase unchanged", async () =
 
   const bare = createMembershipStore();
   assert.equal(await refreshMembership(bare, {}, 2_000), "unknown");
+});
+
+test("a missing membership adapter counts as a failed first read and offers retry", async () => {
+  const store = createMembershipStore();
+  assert.equal(membershipRefreshFailed(store), false);
+  assert.equal(await refreshMembership(store, {}, 2_000), "unknown");
+  assert.equal(store.getSnapshot(), null, "no snapshot is fabricated");
+  assert.equal(store.retryDelayMs(), 30_000);
+  assert.equal(membershipRefreshFailed(store), true);
+
+  // With a cached answer the missing adapter still leaves the cache intact.
+  const seededStore = createMembershipStore();
+  seeded(seededStore, 50_000, 1_000);
+  assert.equal(await refreshMembership(seededStore, {}, 2_000), "active");
+  assert.equal(membershipRefreshFailed(seededStore), false);
 });
 
 test("membership copy covers both locales with no empty or missing keys", () => {
@@ -704,19 +721,22 @@ test("the notice and the paywall keep their platform conditions", () => {
   );
   assert.match(
     paywallSource,
-    /platform !== "ios" \? \(/,
+    /const platformNote = membershipPlatformNote\(platform, t\);/,
     "the non-iOS note keys off platform, not canPurchase",
+  );
+  assert.match(
+    paywallSource,
+    /\{platformNote \? \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\) : null\}/,
   );
   assert.doesNotMatch(
     paywallSource,
     /!canPurchase \? <p className="membership-note">/,
-    "canPurchase must not decide the note",
+    "canPurchase must not decide the platform note",
   );
 });
 
 // S5: the paywall gates only the purchase. Restore purchases stays reachable
-// (and honest about missing wiring) whether or not the host can sell yet, and
-// one-time memberships have no Manage action at all.
+// (and honest about missing wiring) whether or not the host can sell yet.
 test("the paywall gates only the purchase, never Restore", () => {
   assert.match(
     paywallSource,
@@ -731,7 +751,7 @@ test("the paywall gates only the purchase, never Restore", () => {
   assert.doesNotMatch(
     paywallSource,
     /onManage|membershipManageUrl/,
-    "one-time purchases have no Manage action",
+    "the paywall leaves subscription management to Settings",
   );
   assert.doesNotMatch(
     paywallSource,
@@ -740,41 +760,92 @@ test("the paywall gates only the purchase, never Restore", () => {
   );
   assert.match(
     paywallSource,
-    /disabled=\{busy \|\| typeof onRestore !== "function"\}/,
+    /disabled=\{\s*busy \|\|\s*checking \|\|\s*offline \|\|\s*typeof onRestore !== "function"\s*\}/,
     "a missing restore adapter renders disabled, not missing",
   );
   assert.match(
     paywallSource,
-    /\{typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
+    /\{!checking && typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
     "the disabled Restore button explains itself",
   );
+  assert.match(
+    paywallSource,
+    /\{checking \? \(\s*checkingFailed \? \([\s\S]*?\) : \(\s*<p className="membership-note" role="status">\s*\{t\.checkingStatus\}\s*<\/p>\s*\)\s*\) : \(/,
+    "CHECKING explains why purchase and Restore are disabled",
+  );
+  assert.match(
+    paywallSource,
+    /\{offline \? \(\s*<p className="membership-note" role="status">\s*\{t\.offlineNote\}\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    paywallSource,
+    /\{!canPurchase \? \(\s*<p className="membership-note" role="status">\s*\{t\.purchaseUnavailable\}\s*<\/p>\s*\) : null\}/,
+  );
+  // Closing returns focus to the control that opened the paywall; the opener
+  // must be captured before useDialogFocus moves focus into the dialog.
+  assert.match(paywallSource, /useLayoutEffect\(\(\) => \{/);
+  assert.match(paywallSource, /const opener = document\.activeElement;/);
+  assert.match(paywallSource, /opener !== document\.body/);
+  assert.match(paywallSource, /opener !== document\.documentElement/);
+  assert.match(paywallSource, /if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/);
+  const layoutAt = paywallSource.indexOf("useLayoutEffect(");
+  const captureAt = paywallSource.indexOf("const opener = document.activeElement;");
+  const dialogAt = paywallSource.indexOf("useDialogFocus(true, dialogRef, onClose)");
+  assert.ok(layoutAt > 0 && captureAt > layoutAt && captureAt < dialogAt);
+  assert.doesNotMatch(paywallSource, /const trigger = document\.activeElement;/);
 });
 
-test("the membership copy covers both one-time plans", () => {
+test("membership copy includes checking failure and retry copy", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(
+    en.checkingFailed,
+    "Couldn’t check membership status. Check your connection and try again.",
+  );
+  assert.equal(en.checkingRetry, "Try again");
+  assert.equal(en.checkingRetrying, "Checking…");
+  assert.equal(zh.checkingFailed, "无法检查会员状态，请检查网络后重试。");
+  assert.equal(zh.checkingRetry, "重试");
+  assert.equal(zh.checkingRetrying, "正在检查…");
+});
+
+test("the membership copy covers both auto-renewing plans", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(en.plusTitle, "Plus membership");
   assert.equal(en.badgeFree, "FREE");
   assert.equal(en.badgePlus, "PLUS");
+  assert.equal(en.badgeChecking, "CHECKING");
+  assert.equal(en.checkingValue, "Checking…");
+  assert.equal(
+    en.checkingStatus,
+    "Checking membership status… Purchases and Restore are unavailable until this finishes.",
+  );
+  assert.equal(en.planGroup, "Membership plan");
   assert.equal(en.planQuarterlyLabel, "3 months");
   assert.equal(en.planAnnualLabel, "12 months");
-  assert.equal(en.planQuarterlySub, "90 days, one-time");
-  assert.equal(en.planAnnualSub, "365 days, one-time");
+  assert.equal(en.planQuarterlySub, "Auto-renews every 3 months");
+  assert.equal(en.planAnnualSub, "Auto-renews every 12 months");
   assert.equal(en.bestValue, "Best value");
-  assert.equal(en.priceQuarterly("$90"), "$90 / 3 months");
-  assert.equal(en.priceAnnual("$300"), "$300 / year");
+  assert.equal(en.priceQuarterly("$105.99"), "$105.99 / 3 months");
+  assert.equal(en.priceAnnual("$352.99"), "$352.99 / year");
   assert.equal(en.memberUntil("2027-12-07"), "Member until 2027-12-07");
   assert.equal(en.endsInDays(1), "Ends in 1 day");
   assert.equal(en.endsInDays(3), "Ends in 3 days");
   assert.equal(
-    en.paywallBody,
-    "Sending photos or voice messages requires membership. It is a one-time purchase; it does not auto-renew.",
+    en.endingSoon(3),
+    "Your membership ends in 3 days. Manage your plan below.",
   );
-  assert.equal(en.buyWithPrice("3 months", "$90"), "Buy 3 months — $90");
-  assert.equal(en.addWithPrice("12 months", "$300"), "Add 12 months — $300");
+  assert.equal(en.subscribe, "Subscribe");
+  assert.equal(en.subscribeWithPrice("$105.99"), "Subscribe — $105.99");
+  assert.equal(en.switchTo("3 months"), "Switch to 3 months");
   assert.equal(
-    en.oneTimeNote,
-    "One-time purchase, no auto-renewal. Buying again before it ends adds time.",
+    en.switchWithPrice("3 months", "$105.99"),
+    "Switch to 3 months — $105.99",
+  );
+  assert.equal(
+    en.autoRenewNote,
+    "Auto-renews each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
   );
   assert.equal(
     en.offlineNote,
@@ -784,45 +855,120 @@ test("the membership copy covers both one-time plans", () => {
     en.lede,
     "Send photos and voice messages. Receiving is always free. Membership follows this address.",
   );
+  assert.equal(
+    en.androidNote,
+    "Membership is managed in Google Play. This device shows the current status only.",
+  );
+  assert.equal(
+    en.desktopNote,
+    "Membership is managed in the iOS or Android app. This device shows the current status only.",
+  );
+  assert.equal(en.manageSubscription, "Manage subscription");
+  assert.equal(en.manageProduct, "Keel Plus");
+  assert.equal(en.manageClose, "Close");
+  assert.match(en.manageNote, /App Store or Google Play/);
+  assert.equal(
+    en.paywallBody,
+    "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
+  );
   assert.equal(zh.plusTitle, "Plus 会员");
+  assert.equal(zh.badgeChecking, "CHECKING");
+  assert.equal(zh.checkingValue, "正在检查…");
+  assert.equal(zh.checkingStatus, "正在检查会员状态… 完成前无法购买或恢复购买。");
+  assert.equal(zh.endingSoon(3), "会员将在 3 天后到期，请在下方管理方案。");
+  assert.equal(zh.planQuarterlySub, "每 3 个月自动续订");
+  assert.equal(zh.planAnnualSub, "每 12 个月自动续订");
   assert.equal(zh.priceAnnual("¥198"), "¥198 / 年");
-  assert.equal(zh.badgePlus, "PLUS");
-  assert.equal(zh.oneTimeNote, "一次性购买，不会自动续订；到期前再次购买会顺延时长。");
+  assert.equal(zh.subscribeWithPrice("¥198"), "订阅 — ¥198");
+  assert.equal(zh.switchWithPrice("12 个月", "¥198"), "切换到 12 个月 — ¥198");
+  assert.equal(
+    zh.autoRenewNote,
+    "除非在 App Store 或 Google Play 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
+  );
+  assert.equal(zh.manageSubscription, "管理订阅");
+  assert.equal(zh.paywallTitle, "需要会员");
+  assert.ok(
+    !("fromPrice" in en) &&
+      !("buyWithPrice" in en) &&
+      !("addWithPrice" in en) &&
+      !("oneTimeNote" in en) &&
+      !("nonIosNote" in en),
+    "obsolete one-time copy is removed",
+  );
 });
 
-test("the membership page starts on the annual plan with two cards", () => {
+test("the membership page starts on the annual plan with two radio cards", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
   assert.match(page, /useState<MembershipPlan>\("annual"\)/);
-  assert.match(page, /aria-label=\{t\.planGroup\}/);
-  assert.match(page, /aria-pressed=\{selected\}/);
-  assert.doesNotMatch(
+  assert.match(page, /role="radiogroup"[\s\S]*?aria-label=\{t\.planGroup\}/);
+  assert.match(page, /role="radio"/);
+  assert.match(page, /aria-checked=\{selected\}/);
+  assert.doesNotMatch(page, /aria-pressed=\{selected\}/);
+  assert.match(
     page,
-    /role="radiogroup"|role="radio"/,
-    "plan cards are toggle buttons, not half radio semantics",
+    /disabled=\{purchasing \|\| checking\}/,
+    "plan cards lock while a purchase runs or status is checking",
   );
   assert.match(
     page,
-    /disabled=\{purchasing\}/,
-    "plan cards lock while a purchase is in flight",
-  );
-  assert.match(
-    page,
-    /!restoring && !purchasing/,
-    "Restore waits for the purchase to settle",
+    /!restoring &&\s*!purchasing &&\s*!offline &&\s*!checking/,
+    "Restore waits for purchase, network and status",
   );
   assert.match(page, /id: "quarterly"/);
   assert.match(page, /id: "annual"/);
   assert.match(page, /t\.bestValue/);
-  assert.match(page, /t\.buyWithPrice\(planLabel, price\)/);
-  assert.match(page, /t\.addWithPrice\(planLabel, price\)/);
+  assert.match(page, /t\.subscribeWithPrice\(price\)/);
+  assert.match(page, /t\.subscribe\b/);
+  assert.match(page, /t\.switchWithPrice\(planLabel, price\)/);
+  assert.match(page, /t\.switchTo\(planLabel\)/);
   assert.match(page, /onPurchase\?\.\(plan\)/, "purchases carry the plan");
   assert.doesNotMatch(page, /\$90|¥\d/, "the page never hardcodes a price");
+  // MembershipStatus has no plan field, so no fabricated Current plan/Renew.
+  assert.doesNotMatch(page, /t\.(currentPlan|renew)\b|"[^"\n]*Current plan[^"\n]*"/);
 });
 
-test("membership styles keep brass for values and Signal for doc links", () => {
+test("the membership page shows CHECKING, Manage subscription and platform modes", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /const checking = phase === "unknown";/);
+  assert.match(
+    page,
+    /checking \? t\.badgeChecking : active \? t\.badgePlus : t\.badgeFree/,
+  );
+  assert.match(
+    page,
+    /\{checking \? \(\s*checkFailed \? \([\s\S]*?role="alert">\s*\{t\.checkingFailed\}[\s\S]*?t\.checkingRetry[\s\S]*?\) : \(\s*<p className="membership-checking" role="status">\s*\{t\.checkingStatus\}\s*<\/p>\s*\)\s*\) : null\}/,
+  );
+  assert.match(page, /\{checking \? null : \(/);
+  assert.match(page, /await refreshMembership\(store, core\)/);
+  assert.match(page, /membershipRefreshFailed\(store\)/);
+  assert.match(page, /const mobileStore = platform === "ios" \|\| platform === "android";/);
+  assert.match(page, /t\.manageSubscription/);
+  assert.match(page, /useDialogFocus\(manageOpen, manageDialogRef, closeManage\)/);
+  assert.match(page, /t\.manageProduct/);
+  assert.match(page, /t\.manageNote/);
+  assert.match(page, /t\.memberUntil\(untilLabel\)/);
+  assert.match(page, /t\.manageClose/);
+  const manage = sliceBetween(
+    page,
+    "{manageOpen ? (",
+    "    </div>\n  );\n}",
+  );
+  assert.doesNotMatch(
+    manage,
+    /planAnnualLabel|planQuarterlyLabel|planPrice/,
+    "Manage dialog never invents the purchased plan",
+  );
+  assert.match(page, /t\.desktopNote/);
+  assert.match(page, /t\.autoRenewNote/);
+});
+
+test("membership styles keep brass for values and 44/48 doc link targets", () => {
   const css = readFileSync(
     new URL("../src/membership.css", import.meta.url),
     "utf8",
@@ -840,6 +986,11 @@ test("membership styles keep brass for values and Signal for doc links", () => {
     css,
     /\.membership-link\s*\{[^}]*color:\s*var\(--signal\);/,
     "the footer links keep the Signal link color",
+  );
+  assert.match(css, /\.membership-link\s*\{[^}]*min-height:\s*44px;/);
+  assert.match(
+    css,
+    /html\.keel-platform-android \.membership-link\s*\{\s*min-width:\s*48px;\s*min-height:\s*48px;\s*\}/,
   );
   assert.match(
     css,
@@ -864,7 +1015,7 @@ test("membership styles keep brass for values and Signal for doc links", () => {
   assert.doesNotMatch(page, /membershipManageUrl|onManage/);
 });
 
-test("the membership footer renders the one-time note and doc links", () => {
+test("the membership footer renders the auto-renew note and doc links", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
@@ -873,11 +1024,10 @@ test("the membership footer renders the one-time note and doc links", () => {
     new URL("../src/SettingsScreen.tsx", import.meta.url),
     "utf8",
   );
-  // The one-time note and doc links live in the footer (landed before 0.3.1).
   const footerAt = page.indexOf('<div className="membership-footer">');
   assert.ok(footerAt > 0, "membership footer exists");
   const footer = page.slice(footerAt);
-  assert.match(footer, /t\.oneTimeNote/);
+  assert.match(footer, /t\.autoRenewNote/);
   assert.match(footer, /\{onOpenDoc \? \(/);
   assert.match(footer, /onOpenDoc\("terms"\)/);
   assert.match(footer, /onOpenDoc\("privacy"\)/);
@@ -885,7 +1035,7 @@ test("the membership footer renders the one-time note and doc links", () => {
   assert.match(footer, /t\.privacyLink/);
   assert.match(
     settings,
-    /<MembershipPage[\s\S]*?onOpenDoc=\{openDoc\}/,
+    /<MembershipPage[\s\S]*?platform=\{platform\.kind\}[\s\S]*?onOpenDoc=\{openDoc\}/,
   );
 });
 
@@ -920,19 +1070,16 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
   assert.match(keelApp, /appBuild=\{appBuild\}/);
 });
 
-test("S6 paywall Buy is the primary button", () => {
+test("S6 paywall Subscribe is the primary button", () => {
   const upgradeButton = sliceBetween(
     paywallSource,
     "{show.upgrade ? (",
     ") : null}",
   );
   assert.match(upgradeButton, /className="primary"/);
-  assert.match(
-    upgradeButton,
-    /t\.buyWithPrice\(t\.planAnnualLabel, price\)/,
-    "the single plan is named on the button",
-  );
-  assert.doesNotMatch(paywallSource, /paywallPrice|membership-price/);
+  assert.match(upgradeButton, /t\.subscribeWithPrice\(price\)/);
+  assert.match(upgradeButton, /t\.subscribe\b/);
+  assert.doesNotMatch(paywallSource, /buyWithPrice|addWithPrice|paywallPrice|membership-price/);
 });
 
 test("S6 Dismiss hides only the failure on screen", () => {
@@ -949,15 +1096,176 @@ test("S6 Dismiss hides only the failure on screen", () => {
   );
 });
 
-test("S6 unknown entitlement keeps Free but blocks the purchase", () => {
+test("S6 unknown entitlement shows CHECKING and blocks purchase and Restore", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
   assert.match(page, /const phase = membershipPhase\(snapshot, Date\.now\(\)\)/);
-  assert.match(page, /const active = phase === "active"/);
-  assert.match(page, /phase !== "unknown"/, "the purchase waits for a real answer");
+  assert.match(page, /const checking = phase === "unknown";/);
+  assert.match(page, /const active = phase === "active";/);
+  assert.match(page, /!checking/);
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(settings, /const membershipChecking = membershipPhaseNow === "unknown";/);
+  assert.match(settings, /membershipT\.badgeChecking/);
+  assert.match(settings, /membershipT\.checkingValue/);
 });
 
 
+test("the paywall captures the opener before useDialogFocus and ignores body", () => {
+  const paywall = readFileSync(
+    new URL("../src/MembershipPaywall.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(paywall, /import \{ useLayoutEffect, useRef \} from "react";/);
+  assert.match(paywall, /const openerRef = useRef<HTMLElement \| null>\(null\);/);
+  assert.match(paywall, /const openerCapturedRef = useRef\(false\);/);
+  assert.match(paywall, /if \(!openerCapturedRef\.current\) \{\s*openerCapturedRef\.current = true;/);
+  assert.match(paywall, /opener instanceof HTMLElement &&\s*opener !== document\.body &&\s*opener !== document\.documentElement\s*\? opener\s*: null/);
+  assert.match(paywall, /if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/);
+  assert.doesNotMatch(paywall, /trigger\./);
+});
 
+test("the Manage dialog restores focus, cleans up and consumes system back", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /function openManage\(trigger: HTMLElement\)/);
+  assert.match(page, /onClick=\{\(event\) => openManage\(event\.currentTarget\)\}/);
+  assert.match(page, /manageReturnRef\.current = trigger;/);
+  assert.match(page, /function closeManage\(\) \{\s*setManageOpen\(false\);\s*restoreManageFocus\(\);/);
+  assert.match(page, /requestAnimationFrame\(\(\) => \{\s*if \(returnTo\.isConnected\) \{\s*returnTo\.focus\(\);/);
+  assert.match(page, /useEffect\(\s*\(\) => \(\) => \{\s*restoreManageFocus\(\);/);
+  assert.match(page, /backRef\.current = \(\) => \{\s*if \(!manageOpen\) \{\s*return false;\s*\}\s*closeManage\(\);\s*return true;/);
+  assert.match(settings, /const membershipBackRef = useRef<\(\(\) => boolean\) \| null>\(null\);/);
+  assert.match(settings, /if \(membershipBackRef\.current\?\.\(\)\) \{\s*return true;\s*\}/);
+  assert.match(settings, /backRef=\{membershipBackRef\}/);
+  const backAt = settings.indexOf("if (membershipBackRef.current?.())");
+  const docBackAt = settings.indexOf("if (docRef.current)");
+  assert.ok(backAt > 0 && docBackAt > backAt, "Manage closes before Settings sheets/page back");
+});
+
+test("the plan radiogroup uses roving tabindex and arrow keys", () => {
+  assert.equal(membershipPlanForArrow("ArrowLeft", "annual"), "quarterly");
+  assert.equal(membershipPlanForArrow("ArrowUp", "annual"), "quarterly");
+  assert.equal(membershipPlanForArrow("ArrowRight", "quarterly"), "annual");
+  assert.equal(membershipPlanForArrow("ArrowDown", "quarterly"), "annual");
+  assert.equal(membershipPlanForArrow("ArrowRight", "annual"), "quarterly");
+  assert.equal(membershipPlanForArrow("ArrowDown", "annual"), "quarterly");
+  assert.equal(membershipPlanForArrow("ArrowLeft", "quarterly"), "annual");
+  assert.equal(membershipPlanForArrow("ArrowUp", "quarterly"), "annual");
+  assert.equal(membershipPlanForArrow("Enter", "annual"), null);
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /onKeyDown=\{pickPlanFromKey\}/);
+  assert.match(page, /tabIndex=\{selected \? 0 : -1\}/);
+  assert.match(page, /data-plan=\{id\}/);
+  assert.match(page, /membershipPlanForArrow\(event\.key, plan\)/);
+  assert.match(page, /function pickPlanFromKey\(event: KeyboardEvent<HTMLDivElement>\) \{\s*if \(purchasing \|\| checking\) \{\s*return;\s*\}/);
+  assert.match(page, /event\.preventDefault\(\);/);
+  assert.match(page, /group\.querySelector<HTMLButtonElement>\(`\[data-plan="\$\{next\}"\]`\)\?\.focus\(\);/);
+});
+
+test("a failed first membership read offers retry instead of endless CHECKING", async () => {
+  const store = createMembershipStore();
+  assert.equal(membershipRefreshFailed(store), false);
+  const offline = {
+    membershipStatus: () => Promise.reject(new Error("offline")),
+  };
+  await refreshMembership(store, offline, 1_000);
+  assert.equal(membershipRefreshFailed(store), true);
+
+  const seededStore = createMembershipStore();
+  seeded(seededStore, 50_000, 1_000);
+  await refreshMembership(seededStore, offline, 2_000);
+  assert.equal(
+    membershipRefreshFailed(seededStore),
+    false,
+    "a cached answer is never replaced by a retry error",
+  );
+
+  const online = {
+    membershipStatus: () => Promise.resolve(status({ until: 9_999 })),
+  };
+  await refreshMembership(store, online, 2_000);
+  assert.equal(membershipRefreshFailed(store), false);
+
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /membershipRefreshFailed/);
+  assert.match(page, /t\.checkingFailed/);
+  assert.match(page, /t\.checkingRetry/);
+  assert.match(page, /t\.checkingRetrying/);
+  assert.match(page, /onClick=\{\(\) => void runRefresh\(\)\}/);
+  const paywall = readFileSync(
+    new URL("../src/MembershipPaywall.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(paywall, /checkingFailed = false/);
+  assert.match(paywall, /onRetry\?/);
+  assert.match(paywall, /onRetry \? \(/);
+  assert.match(paywall, /t\.checkingFailed/);
+});
+
+test("checking hides purchase wiring notes and touch targets cover 44/48", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  const paywall = readFileSync(
+    new URL("../src/MembershipPaywall.tsx", import.meta.url),
+    "utf8",
+  );
+  const membershipCss = readFileSync(
+    new URL("../src/membership.css", import.meta.url),
+    "utf8",
+  );
+  const stylesCss = readFileSync(
+    new URL("../src/styles.css", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /\{!canPurchase && !checking \?/);
+  assert.match(page, /\{!checking && typeof onRestore !== "function" \?/);
+  assert.match(paywall, /\{!checking && typeof onRestore !== "function" \?/);
+  assert.match(
+    paywall,
+    /\{checking \? \([\s\S]*?\) : \(\s*<>\s*\{offline \?/,
+    "checking branch owns the only status note; wiring notes stay in non-checking",
+  );
+  assert.match(
+    membershipCss,
+    /\.membership-notice-actions > button \{\s*min-height: 44px;\s*\}/,
+  );
+  assert.match(
+    membershipCss,
+    /html\.keel-platform-android \.membership-actions > button,\s*html\.keel-platform-android \.membership-notice-actions > button \{\s*min-height: 48px;\s*\}/,
+  );
+  assert.match(
+    membershipCss,
+    /\.membership-paywall \.dialog-actions > button,\s*\.membership-manage \.dialog-actions > button \{\s*min-height: 44px;\s*width: 100%;\s*\}/,
+  );
+  assert.match(
+    membershipCss,
+    /html\.keel-platform-android \.membership-paywall \.dialog-actions > button,\s*html\.keel-platform-android \.membership-manage \.dialog-actions > button \{\s*min-height: 48px;\s*\}/,
+  );
+  assert.match(
+    membershipCss,
+    /html\.keel-platform-android \.membership-link \{\s*min-width: 48px;\s*min-height: 48px;\s*\}/,
+  );
+  assert.match(
+    stylesCss,
+    /html\.keel-platform-android \.sheet\.doc \.sheet-head \.ghost \{\s*min-width: 48px;\s*min-height: 48px;\s*\}/,
+  );
+});

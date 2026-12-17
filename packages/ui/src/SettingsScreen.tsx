@@ -285,6 +285,7 @@ export function SettingsScreen({
   const [profileError, setProfileError] = useState("");
   const profileReading = useRef(false);
   const storageBackRef = useRef<(() => boolean) | null>(null);
+  const membershipBackRef = useRef<(() => boolean) | null>(null);
   const accountBackRef = useRef<(() => boolean) | null>(null);
   const demoBackRef = useRef<(() => boolean) | null>(null);
   // Restart demo reuses the deletion page (local erase) in demo builds only.
@@ -309,19 +310,20 @@ export function SettingsScreen({
     typeof document !== "undefined" ? document.documentElement.lang : "",
   );
   const membershipT = membershipStrings(membershipLocale);
-  const membershipActive =
-    !!membershipSnapshot &&
-    membershipPhase(membershipSnapshot, Date.now()) === "active";
+  const membershipPhaseNow = membershipPhase(membershipSnapshot, Date.now());
+  const membershipChecking = membershipPhaseNow === "unknown";
+  const membershipActive = membershipPhaseNow === "active";
   const membershipDaysLeft =
     membershipSnapshot && membershipSnapshot.status.until > 0
       ? Math.ceil(
           (membershipSnapshot.status.until - Date.now()) / 86_400_000,
         )
       : 0;
-  const membershipValue =
-    membershipSnapshot &&
-    membershipActive &&
-    membershipSnapshot.status.until > 0
+  const membershipValue = membershipChecking
+    ? membershipT.checkingValue
+    : membershipSnapshot &&
+        membershipActive &&
+        membershipSnapshot.status.until > 0
       ? membershipDaysLeft > 0 && membershipDaysLeft <= 7
         ? membershipT.endsInDays(membershipDaysLeft)
         : membershipT.memberUntil(
@@ -478,6 +480,10 @@ export function SettingsScreen({
           }
           // An open storage confirmation closes first.
           if (storageBackRef.current?.()) {
+            return true;
+          }
+          // Membership's Manage sheet closes before the page returns.
+          if (membershipBackRef.current?.()) {
             return true;
           }
           // The account page owns the back press while one of its dialogs,
@@ -994,6 +1000,29 @@ export function SettingsScreen({
     }
   }
 
+  function docBody(content: DocContent) {
+    return (
+      <div className="doc-body">
+        {content.meta ? <p className="doc-meta">{content.meta}</p> : null}
+        {content.blocks.map((block, index) => {
+          if (block.kind === "heading") {
+            return <h3 key={index}>{block.text}</h3>;
+          }
+          if (block.kind === "list") {
+            return (
+              <ul key={index}>
+                {block.items.map((item, itemIndex) => (
+                  <li key={itemIndex}>{item}</li>
+                ))}
+              </ul>
+            );
+          }
+          return <p key={index}>{block.text}</p>;
+        })}
+      </div>
+    );
+  }
+
   // The doc/link sheets return focus to the row that opened them; both open
   // paths record that row before switching the state.
   function openDoc(next: SettingsDocument): void {
@@ -1285,11 +1314,13 @@ export function SettingsScreen({
                 <span className="settings-account-text">
                   <span className="settings-account-name">{accountName}</span>
                   <span
-                    className={`tier-badge ${membershipActive ? "plus" : "free"}`}
+                    className={`tier-badge ${membershipChecking ? "checking" : membershipActive ? "plus" : "free"}`}
                   >
-                    {membershipActive
-                      ? t.settings.account.plus
-                      : t.settings.account.free}
+                    {membershipChecking
+                      ? membershipT.badgeChecking
+                      : membershipActive
+                        ? t.settings.account.plus
+                        : t.settings.account.free}
                   </span>
                 </span>
                 <span className="settings-chevron">›</span>
@@ -1767,8 +1798,10 @@ export function SettingsScreen({
           <MembershipPage
             core={core}
             t={membershipT}
+            platform={platform.kind}
             canPurchase={false}
             onOpenDoc={openDoc}
+            backRef={membershipBackRef}
           />
         ) : null}
       </div>
@@ -1787,9 +1820,7 @@ export function SettingsScreen({
                 {t.close}
               </button>
             </div>
-            {docContent(doc).body.split("\n\n").map((para, i) => (
-              <p key={i}>{para}</p>
-            ))}
+            {docBody(docContent(doc))}
           </div>
         </div>
       ) : null}
