@@ -95,6 +95,38 @@ export const SCAN_REENTER_DELAY_MS = 1500;
  */
 export const SCAN_START_TIMEOUT_MS = 8000;
 
+/** Bounded wait for a suspended session's `scanStop` to settle. */
+export const SCAN_STOP_TIMEOUT_MS = 4000;
+
+export type ScanStopWaitResult = "settled" | "timeout" | "rejected";
+
+/**
+ * Waits for a stop promise with a bound and converts rejection into a result
+ * instead of an unhandled rejection. A never-settling bridge times out so
+ * suspend/resume can still park and restart.
+ */
+export async function waitForScanStop(
+  stop: Promise<unknown>,
+  timeoutMs: number = SCAN_STOP_TIMEOUT_MS,
+): Promise<ScanStopWaitResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(stop).then(
+        () => "settled" as const,
+        () => "rejected" as const,
+      ),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Runs the start and reports whether the preview came up. A refusal (`false`),
  * a rejection, a missing member and a start that never settles all take the
@@ -265,6 +297,95 @@ export type ScanPermissionRoute =
  * from here instead of spelling their own state.
  */
 export const SCAN_FAILED_PHASE = { kind: "failed" } as const;
+
+/**
+ * Ordinary background (including Control Center, notification center and
+ * system alerts) parks the live camera on a neutral phase instead of the
+ * failure card, so returning never flashes 「相机启动失败」.
+ */
+export const SCAN_SUSPENDED_PHASE = { kind: "suspended" } as const;
+
+export type ScanPhaseKind =
+  | "starting"
+  | "requesting"
+  | "previewing"
+  | "blocked"
+  | "unavailable"
+  | "failed"
+  | "error"
+  | "suspended";
+
+/**
+ * Suspend keeps failed/blocked/error/unavailable/suspended as-is and only
+ * records the background marker; a live session must stop the camera.
+ */
+export function scanSuspendPlan(kind: ScanPhaseKind): "stop" | "keep" {
+  return kind === "starting" ||
+    kind === "requesting" ||
+    kind === "previewing"
+    ? "stop"
+    : "keep";
+}
+
+/**
+ * A flow owns the live session only while mounted, not suspended, in the same
+ * suspend/resume lifecycle epoch, and on its own generation. Late callbacks
+ * from an older flow must not touch a restarted session.
+ */
+export function scanFlowActive({
+  alive,
+  suspended,
+  flowEpoch,
+  lifecycleEpoch,
+  generation,
+  flowGeneration,
+}: {
+  alive: boolean;
+  suspended: boolean;
+  flowEpoch: number;
+  lifecycleEpoch: number;
+  generation: number;
+  flowGeneration: number;
+}): boolean {
+  return (
+    alive &&
+    !suspended &&
+    lifecycleEpoch === flowEpoch &&
+    generation === flowGeneration
+  );
+}
+
+/**
+ * One automatic restart per foreground cycle: a live session parked by
+ * suspend (including the D30 window when the stop has not settled yet and the
+ * phase is still previewing/starting) restarts on resume via `suspended`, as
+ * do the three retryable cards. `unavailable` keeps its existing no-restart
+ * behavior.
+ */
+export function scanResumeDecision({
+  suspended,
+  restartDone,
+  phaseKind,
+}: {
+  suspended: boolean;
+  restartDone: boolean;
+  phaseKind: ScanPhaseKind;
+}): "skip" | "restart" {
+  if (restartDone) {
+    return "skip";
+  }
+  if (phaseKind === "unavailable") {
+    return "skip";
+  }
+  if (
+    phaseKind === "failed" ||
+    phaseKind === "blocked" ||
+    phaseKind === "error"
+  ) {
+    return "restart";
+  }
+  return suspended ? "restart" : "skip";
+}
 
 /**
  * The multi-code notice follows the same re-entry rule as the other notices:

@@ -6,16 +6,21 @@ import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   SCAN_FAILED_PHASE,
+  SCAN_SUSPENDED_PHASE,
   createScanPresence,
   decideFrame,
   noteScanPresence,
   readFrame,
   resetScanPresence,
   runScanStart,
+  scanFlowActive,
   scanLayout,
   scanPermissionRoute,
   scanRequestOutcome,
+  scanResumeDecision,
+  scanSuspendPlan,
   shouldAnnounceMultiple,
+  waitForScanStop,
 } from "./scan.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -26,7 +31,8 @@ type Phase =
   | { kind: "blocked"; copy: "denied" | "restricted" }
   | { kind: "unavailable" }
   | { kind: "failed" }
-  | { kind: "error" };
+  | { kind: "error" }
+  | { kind: "suspended" };
 
 interface Notice {
   text: string;
@@ -83,6 +89,12 @@ export function ScanOverlay({
   const multipleKeyRef = useRef("");
   /** One automatic restart per foreground cycle; never a retry loop. */
   const restartDoneRef = useRef(true);
+  /** True from suspend until the next resume consumes it (D30 guard). */
+  const suspendedRef = useRef(false);
+  /** Invalidates in-flight permission/start work across suspend/resume. */
+  const lifecycleEpochRef = useRef(0);
+  /** In-flight suspend stop; resume waits for it before starting again. */
+  const pendingStopRef = useRef<Promise<void> | null>(null);
   const onScannedRef = useRef(onScanned);
   onScannedRef.current = onScanned;
   const tRef = useRef(t);
@@ -108,15 +120,29 @@ export function ScanOverlay({
     // Bumping the generation first means any event still in flight fails the
     // liveness check the moment it lands.
     generationRef.current += 1;
-    unsubscribeRef.current.result?.();
-    unsubscribeRef.current.error?.();
+    const stoppingGeneration = generationRef.current;
+    const subscriptions = unsubscribeRef.current;
     unsubscribeRef.current = {};
+    try {
+      subscriptions.result?.();
+    } catch {
+      // A broken subscriber must not block the rest of the teardown.
+    }
+    try {
+      subscriptions.error?.();
+    } catch {
+      // Same as above.
+    }
     try {
       await platform.scanStop?.();
     } catch {
       // Fail closed: the shell owns the preview teardown.
     }
-    setTorchOn(false);
+    // A suspended stop that times out may settle after resume started a new
+    // flow; only the still-current session may clear the torch state.
+    if (aliveRef.current && generationRef.current === stoppingGeneration) {
+      setTorchOn(false);
+    }
   }, [platform]);
 
   const handleFrame = useCallback(
@@ -182,10 +208,27 @@ export function ScanOverlay({
   );
 
   const startPreview = useCallback(async () => {
+    if (!aliveRef.current || suspendedRef.current) {
+      return;
+    }
+    const flowEpoch = lifecycleEpochRef.current;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     const live = () =>
-      aliveRef.current && generationRef.current === generation;
+      scanFlowActive({
+        alive: aliveRef.current,
+        suspended: suspendedRef.current,
+        flowEpoch,
+        lifecycleEpoch: lifecycleEpochRef.current,
+        generation: generationRef.current,
+        flowGeneration: generation,
+      });
+    const stopFlow = async (): Promise<void> => {
+      if (!live()) {
+        return;
+      }
+      await stopSession();
+    };
     setPhase({ kind: "starting" });
     // Subscribe before the start, and drop anything from an older session.
     unsubscribeRef.current.result?.();
@@ -211,12 +254,17 @@ export function ScanOverlay({
     };
     const outcome = await runScanStart(
       platform.scanStart?.bind(platform),
-      stopSession,
+      stopFlow,
     );
     if (outcome === "failed") {
       // Refused, threw, missing or timed out: the helper already stopped, and
-      // every path lands on the same retryable card.
-      if (aliveRef.current) {
+      // every path lands on the same retryable card. A stale attempt parked
+      // by suspend/resume must not flash that card while backgrounded.
+      if (
+        aliveRef.current &&
+        !suspendedRef.current &&
+        lifecycleEpochRef.current === flowEpoch
+      ) {
         setPhase(SCAN_FAILED_PHASE);
       }
       return;
@@ -240,6 +288,7 @@ export function ScanOverlay({
   }, [platform, handleFrame, setPhase, stopSession]);
 
   const requestCamera = useCallback(async () => {
+    const flowEpoch = lifecycleEpochRef.current;
     setPhase({ kind: "requesting" });
     let state: PermissionState | null = null;
     try {
@@ -247,7 +296,12 @@ export function ScanOverlay({
     } catch {
       state = null;
     }
-    if (!aliveRef.current || phaseRef.current.kind === "failed") {
+    if (
+      !aliveRef.current ||
+      suspendedRef.current ||
+      lifecycleEpochRef.current !== flowEpoch ||
+      phaseRef.current.kind === "failed"
+    ) {
       return;
     }
     const route = scanRequestOutcome(state);
@@ -265,6 +319,7 @@ export function ScanOverlay({
   }, [platform, setPhase, startPreview]);
 
   const readPermission = useCallback(async () => {
+    const flowEpoch = lifecycleEpochRef.current;
     setPhase({ kind: "starting" });
     let state: PermissionState | null = null;
     try {
@@ -272,7 +327,12 @@ export function ScanOverlay({
     } catch {
       state = null;
     }
-    if (!aliveRef.current || phaseRef.current.kind === "failed") {
+    if (
+      !aliveRef.current ||
+      suspendedRef.current ||
+      lifecycleEpochRef.current !== flowEpoch ||
+      phaseRef.current.kind === "failed"
+    ) {
       return;
     }
     switch (scanPermissionRoute(state)) {
@@ -332,33 +392,73 @@ export function ScanOverlay({
     };
   }, [platform]);
 
-  // Backgrounding keeps the overlay but parks the camera; the card says why
-  // and offers a retry. One automatic restart per foreground cycle, never a
-  // loop. Locking is handled above this component: the overlay unmounts.
+  // Backgrounding keeps the overlay but parks the camera on a neutral
+  // suspended phase (never the failure card). Resume re-reads permission and
+  // restarts the preview once, waiting for any in-flight suspend stop so a
+  // late scanStop cannot tear down the new session. Locking unmounts above.
   useEffect(() => {
     const suspend = () => {
-      restartDoneRef.current = false;
-      const kind = phaseRef.current.kind;
-      if (kind === "previewing" || kind === "starting") {
-        void stopSession().then(() => {
-          if (aliveRef.current) {
-            setPhase(SCAN_FAILED_PHASE);
-          }
-        });
-      }
-    };
-    const resume = () => {
-      if (restartDoneRef.current) {
+      if (suspendedRef.current) {
         return;
       }
-      const kind = phaseRef.current.kind;
-      if (kind !== "failed" && kind !== "blocked" && kind !== "error") {
+      suspendedRef.current = true;
+      restartDoneRef.current = false;
+      const epoch = lifecycleEpochRef.current + 1;
+      lifecycleEpochRef.current = epoch;
+      if (scanSuspendPlan(phaseRef.current.kind) !== "stop") {
+        return;
+      }
+      // Park the UI immediately; the native stop may settle later.
+      setPhase(SCAN_SUSPENDED_PHASE);
+      const stopping = pendingStopRef.current ?? stopSession();
+      pendingStopRef.current = stopping;
+      void waitForScanStop(stopping).then(() => {
+        if (pendingStopRef.current === stopping) {
+          pendingStopRef.current = null;
+        }
+        if (
+          aliveRef.current &&
+          suspendedRef.current &&
+          lifecycleEpochRef.current === epoch
+        ) {
+          setPhase(SCAN_SUSPENDED_PHASE);
+        }
+      });
+    };
+    const resume = () => {
+      const wasSuspended = suspendedRef.current;
+      suspendedRef.current = false;
+      const decision = scanResumeDecision({
+        suspended: wasSuspended,
+        restartDone: restartDoneRef.current,
+        phaseKind: phaseRef.current.kind,
+      });
+      if (decision !== "restart") {
         return;
       }
       restartDoneRef.current = true;
+      const epoch = lifecycleEpochRef.current + 1;
+      lifecycleEpochRef.current = epoch;
       // Re-read first: permission may have changed in system settings, and a
       // locked vault never reaches here (the overlay is unmounted).
-      void readPermission();
+      const pending = pendingStopRef.current;
+      if (pending === null) {
+        void readPermission();
+        return;
+      }
+      void waitForScanStop(pending).then(() => {
+        if (pendingStopRef.current === pending) {
+          pendingStopRef.current = null;
+        }
+        if (
+          !aliveRef.current ||
+          suspendedRef.current ||
+          lifecycleEpochRef.current !== epoch
+        ) {
+          return;
+        }
+        void readPermission();
+      });
     };
     const stopState = platform.subscribeAppState((state) => {
       if (state === "active") {
@@ -495,7 +595,7 @@ export function ScanOverlay({
             {t.scan.manual}
           </button>
         </>
-      ) : (
+      ) : phase.kind === "suspended" ? null : (
         <div className="scan-card-wrap">
           <div className="scan-card" role="alert">
             <strong>{cardTitle(phase, t)}</strong>

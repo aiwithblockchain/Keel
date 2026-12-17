@@ -7,9 +7,11 @@ import type { PlatformAdapter, PermissionState } from "@keel/contracts";
 import {
   SCAN_FAILED_PHASE,
   SCAN_FRAME_MAX_PX,
+  SCAN_SUSPENDED_PHASE,
   SCAN_HINT_MIN_PX,
   SCAN_REENTER_DELAY_MS,
   SCAN_START_TIMEOUT_MS,
+  SCAN_STOP_TIMEOUT_MS,
   createScanPresence,
   decideFrame,
   normalizeScanText,
@@ -18,11 +20,15 @@ import {
   resetScanPresence,
   runScanStart,
   scanEntryAvailable,
+  scanFlowActive,
   scanFrameSize,
   scanLayout,
   scanPermissionRoute,
   scanRequestOutcome,
+  scanResumeDecision,
+  scanSuspendPlan,
   shouldAnnounceMultiple,
+  waitForScanStop,
 } from "../src/scan.ts";
 import type { VaultCoreClient } from "../src/types.ts";
 
@@ -33,6 +39,14 @@ const newChat = source("../src/NewChatScreen.tsx");
 const overlay = source("../src/ScanOverlay.tsx");
 const keelApp = source("../src/KeelApp.tsx");
 const styles = source("../src/styles.css");
+
+function slice(text: string, start: string, end: string): string {
+  const from = text.indexOf(start);
+  assert.ok(from >= 0, `${start} exists`);
+  const to = text.indexOf(end, from + start.length);
+  assert.ok(to > from, `${end} follows ${start}`);
+  return text.slice(from, to);
+}
 
 const ADDRESS_LOWER = "kl1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 const OTHER_LOWER = "kl1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
@@ -505,4 +519,279 @@ test("a multi-code notice obeys the same re-entry window", () => {
   noteScanPresence(presence, [], 3000);
   const again = noteScanPresence(presence, frame, 4500);
   assert.equal(shouldAnnounceMultiple(again, key, ""), true);
+});
+
+
+test("ordinary background parks a live scanner on suspended, never a failure card", () => {
+  for (const kind of ["starting", "requesting", "previewing"] as const) {
+    assert.equal(scanSuspendPlan(kind), "stop", kind);
+  }
+  for (const kind of [
+    "blocked",
+    "unavailable",
+    "failed",
+    "error",
+    "suspended",
+  ] as const) {
+    assert.equal(scanSuspendPlan(kind), "keep", kind);
+  }
+  assert.equal(SCAN_SUSPENDED_PHASE.kind, "suspended");
+
+  const suspend = slice(
+    overlay,
+    "const suspend = () => {",
+    "const resume = () => {",
+  );
+  assert.match(suspend, /if \(suspendedRef\.current\) \{\s*return;\s*\}/);
+  assert.match(
+    suspend,
+    /suspendedRef\.current = true;\s*restartDoneRef\.current = false;/,
+  );
+  assert.match(suspend, /scanSuspendPlan\(phaseRef\.current\.kind\)/);
+  const planAt = suspend.indexOf("scanSuspendPlan(phaseRef.current.kind)");
+  const parkAt = suspend.indexOf("setPhase(SCAN_SUSPENDED_PHASE);");
+  const stopAt = suspend.indexOf(
+    "const stopping = pendingStopRef.current ?? stopSession();",
+  );
+  assert.ok(planAt >= 0 && parkAt > planAt, "live phase is checked first");
+  assert.ok(
+    parkAt > 0 && stopAt > parkAt,
+    "suspend parks on suspended synchronously before waiting for stop",
+  );
+  assert.match(
+    suspend,
+    /const stopping = pendingStopRef\.current \?\? stopSession\(\);/,
+  );
+  assert.match(suspend, /pendingStopRef\.current = stopping;/);
+  assert.match(
+    suspend,
+    /void waitForScanStop\(stopping\)\.then\(\(\) => \{[\s\S]*?pendingStopRef\.current === stopping[\s\S]*?aliveRef\.current &&\s*suspendedRef\.current &&\s*lifecycleEpochRef\.current === epoch/,
+  );
+  assert.match(suspend, /setPhase\(SCAN_SUSPENDED_PHASE\);/);
+  assert.doesNotMatch(
+    suspend,
+    /SCAN_FAILED_PHASE/,
+    "ordinary background must never show the start-failed card",
+  );
+});
+
+test("resume restarts once from suspend or retryable cards, but not unavailable", () => {
+  for (const phaseKind of [
+    "starting",
+    "requesting",
+    "previewing",
+    "suspended",
+  ] as const) {
+    assert.equal(
+      scanResumeDecision({ suspended: true, restartDone: false, phaseKind }),
+      "restart",
+      `D30/background restart for ${phaseKind}`,
+    );
+  }
+  for (const phaseKind of ["failed", "blocked", "error"] as const) {
+    for (const suspended of [false, true]) {
+      assert.equal(
+        scanResumeDecision({ suspended, restartDone: false, phaseKind }),
+        "restart",
+        `${phaseKind} keeps its existing resume recheck`,
+      );
+    }
+  }
+  // No suspend event means no restart of a live/previewing page.
+  assert.equal(
+    scanResumeDecision({
+      suspended: false,
+      restartDone: false,
+      phaseKind: "previewing",
+    }),
+    "skip",
+  );
+  // Unavailable keeps its existing no-restart behavior even when marked.
+  assert.equal(
+    scanResumeDecision({
+      suspended: true,
+      restartDone: false,
+      phaseKind: "unavailable",
+    }),
+    "skip",
+  );
+  // One automatic restart per foreground cycle, never a loop.
+  for (const phaseKind of ["failed", "blocked", "error", "previewing"] as const) {
+    assert.equal(
+      scanResumeDecision({ suspended: true, restartDone: true, phaseKind }),
+      "skip",
+      phaseKind,
+    );
+  }
+
+  const resume = slice(
+    overlay,
+    "const resume = () => {",
+    "const stopState = platform.subscribeAppState",
+  );
+  assert.match(
+    resume,
+    /const wasSuspended = suspendedRef\.current;\s*suspendedRef\.current = false;/,
+  );
+  assert.match(
+    resume,
+    /scanResumeDecision\(\{\s*suspended: wasSuspended,\s*restartDone: restartDoneRef\.current,\s*phaseKind: phaseRef\.current\.kind,\s*\}\)/,
+  );
+  assert.match(resume, /if \(decision !== "restart"\) \{\s*return;\s*\}/);
+  assert.match(
+    resume,
+    /restartDoneRef\.current = true;\s*const epoch = lifecycleEpochRef\.current \+ 1;\s*lifecycleEpochRef\.current = epoch;/,
+  );
+  assert.match(
+    resume,
+    /const pending = pendingStopRef\.current;\s*if \(pending === null\) \{\s*void readPermission\(\);\s*return;\s*\}/,
+  );
+  assert.match(
+    resume,
+    /void waitForScanStop\(pending\)\.then\(\(\) => \{[\s\S]*?if \(\s*!aliveRef\.current \|\|\s*suspendedRef\.current \|\|\s*lifecycleEpochRef\.current !== epoch\s*\) \{\s*return;\s*\}\s*void readPermission\(\);/,
+  );
+  assert.doesNotMatch(resume, /SCAN_FAILED_PHASE/);
+});
+
+test("late suspend stops and permission reads cannot override a resumed phase", () => {
+  const start = slice(
+    overlay,
+    "const startPreview = useCallback",
+    "const requestCamera = useCallback",
+  );
+  assert.match(
+    start,
+    /if \(!aliveRef\.current \|\| suspendedRef\.current\) \{\s*return;\s*\}/,
+  );
+  assert.match(start, /const flowEpoch = lifecycleEpochRef\.current;/);
+  assert.match(
+    start,
+    /const live = \(\) =>\s*scanFlowActive\(\{[\s\S]*?alive: aliveRef\.current,[\s\S]*?suspended: suspendedRef\.current,[\s\S]*?flowEpoch,[\s\S]*?lifecycleEpoch: lifecycleEpochRef\.current,[\s\S]*?generation: generationRef\.current,[\s\S]*?flowGeneration: generation,[\s\S]*?\}\);/,
+  );
+  assert.match(
+    start,
+    /const stopFlow = async \(\): Promise<void> => \{\s*if \(!live\(\)\) \{\s*return;\s*\}\s*await stopSession\(\);\s*\};/,
+    "an expired flow's stop cleanup must be a no-op",
+  );
+  assert.match(
+    start,
+    /const outcome = await runScanStart\(\s*platform\.scanStart\?\.bind\(platform\),\s*stopFlow,\s*\);/,
+    "runScanStart must receive the flow-scoped stop, not the unguarded session stop",
+  );
+  assert.match(
+    start,
+    /if \(\s*aliveRef\.current &&\s*!suspendedRef\.current &&\s*lifecycleEpochRef\.current === flowEpoch\s*\) \{\s*setPhase\(SCAN_FAILED_PHASE\);/,
+    "a stale start failure cannot flash the failure card while suspended",
+  );
+
+  for (const [from, to, label] of [
+    [
+      "const requestCamera = useCallback",
+      "const readPermission = useCallback",
+      "request",
+    ],
+    [
+      "const readPermission = useCallback",
+      "// Boot once",
+      "read",
+    ],
+  ] as const) {
+    const flow = slice(overlay, from, to);
+    assert.match(flow, /const flowEpoch = lifecycleEpochRef\.current;/, label);
+    assert.match(
+      flow,
+      /!aliveRef\.current \|\|\s*suspendedRef\.current \|\|\s*lifecycleEpochRef\.current !== flowEpoch \|\|\s*phaseRef\.current\.kind === "failed"/,
+      label,
+    );
+  }
+});
+
+test("suspended renders no viewfinder and no failure card", () => {
+  assert.match(overlay, /\) : phase\.kind === "suspended" \? null : \(/);
+  const cardFns = overlay.slice(overlay.indexOf("function cardTitle"));
+  assert.match(cardFns, /default:\s*return t\.scan\.title;/);
+  assert.match(cardFns, /default:\s*return "";/);
+  // The scanError path still fails closed to the shared failure phase.
+  assert.match(
+    overlay,
+    /void stopSession\(\);\s*setPhase\(SCAN_FAILED_PHASE\);/,
+  );
+});
+
+
+test("flow ownership rejects stale generations, epochs, suspended and dead flows", () => {
+  const current = {
+    alive: true,
+    suspended: false,
+    flowEpoch: 2,
+    lifecycleEpoch: 2,
+    generation: 5,
+    flowGeneration: 5,
+  };
+  assert.equal(scanFlowActive(current), true);
+  assert.equal(scanFlowActive({ ...current, alive: false }), false);
+  assert.equal(scanFlowActive({ ...current, suspended: true }), false);
+  assert.equal(
+    scanFlowActive({ ...current, lifecycleEpoch: 3 }),
+    false,
+    "a resumed lifecycle must not be stopped by the old flow",
+  );
+  assert.equal(
+    scanFlowActive({ ...current, generation: 6 }),
+    false,
+    "a newer flow owns the live session",
+  );
+  assert.equal(
+    scanFlowActive({ ...current, flowGeneration: 4 }),
+    false,
+    "only the flow's own generation may stop",
+  );
+});
+
+test("waiting for stop is bounded and turns rejection into a recoverable result", async () => {
+  assert.ok(SCAN_STOP_TIMEOUT_MS >= 3000 && SCAN_STOP_TIMEOUT_MS <= 5000);
+  assert.equal(await waitForScanStop(Promise.resolve(), 20), "settled");
+  assert.equal(
+    await waitForScanStop(Promise.reject(new Error("stop failed")), 20),
+    "rejected",
+    "a rejecting stop must settle as a result, not an unhandled rejection",
+  );
+  let settled = false;
+  const never = new Promise<void>(() => {
+    settled = true;
+  });
+  const started = Date.now();
+  assert.equal(await waitForScanStop(never, 25), "timeout");
+  assert.ok(settled);
+  assert.ok(Date.now() - started >= 15);
+});
+
+test("stopSession contains unsubscriber and bridge failures", () => {
+  const stop = slice(
+    overlay,
+    "const stopSession = useCallback",
+    "const handleFrame = useCallback",
+  );
+  assert.match(
+    stop,
+    /const subscriptions = unsubscribeRef\.current;\s*unsubscribeRef\.current = \{\};/,
+  );
+  assert.match(
+    stop,
+    /try \{\s*subscriptions\.result\?\.\(\);\s*\} catch \{/,
+  );
+  assert.match(
+    stop,
+    /try \{\s*subscriptions\.error\?\.\(\);\s*\} catch \{/,
+  );
+  assert.match(
+    stop,
+    /try \{\s*await platform\.scanStop\?\.\(\);\s*\} catch \{/,
+  );
+  assert.match(stop, /const stoppingGeneration = generationRef\.current;/);
+  assert.match(
+    stop,
+    /aliveRef\.current && generationRef\.current === stoppingGeneration/,
+    "a late old stop cannot clear the new flow's torch",
+  );
 });
