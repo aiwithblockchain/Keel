@@ -112,15 +112,18 @@ final class KeelDuressTests: XCTestCase {
         XCTFail("field did not take keyboard focus\n\(app.debugDescription)")
     }
 
-    /// Imports the fixed vector through the in-app BIP-39 keyboard.
+    /// Imports the fixed vector through the recovery-phrase textarea and the
+    /// system keyboard.
     private func completeOnboardingByImport() {
         tap("Import recovery phrase")
         let agree = app.buttons["Agree and continue"]
         if agree.waitForExistence(timeout: 5) {
             agree.tap()
         }
-        app.enterMnemonicPhrase(vector.split(separator: " ").map(String.init))
-        waitForStaticText("12 words", timeout: 15)
+        app.waitForImportTextarea()
+        app.typeMnemonicPhrase(vector.split(separator: " ").map(String.init))
+        waitForStaticText("12 words ✓", timeout: 15)
+        app.dismissKeyboardByBackgroundTap()
         tap("Continue")
 
         waitForStaticText("Set a local password", timeout: 15)
@@ -135,7 +138,21 @@ final class KeelDuressTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
-        tap("Start")
+        app.enterOnboardingNickname("Tester")
+        let start = app.buttons["Start"]
+        XCTAssertTrue(
+            start.waitForExistence(timeout: 10),
+            "Start missing on the Done page\n\(app.debugDescription)"
+        )
+        let startEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: start
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
+            "Start stayed disabled after entering the nickname\n\(app.debugDescription)"
+        )
+        start.tap()
         waitForHome(timeout: 15)
     }
 

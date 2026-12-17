@@ -248,6 +248,7 @@ final class KeelSettingsTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
+        app.enterOnboardingNickname("Tester")
         tap("Start")
         waitForHome(timeout: 15)
         shot("s02-home-unlocked")

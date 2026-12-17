@@ -18,6 +18,13 @@ import {
   subscribeScanError,
   subscribeScanResult,
 } from "./scanner.ts";
+import {
+  getVoiceRouteCapabilities,
+  proximityEnable,
+  releaseAudio,
+  setVoiceRoute,
+  subscribeVoiceRoute,
+} from "./voiceRoute.ts";
 
 const PERMISSION_KINDS: readonly PermissionKind[] = [
   "camera",
@@ -294,5 +301,10 @@ export function createIosPlatform(): PlatformAdapter {
     scanSetTorch,
     subscribeScanResult,
     subscribeScanError,
+    getVoiceRouteCapabilities,
+    setVoiceRoute,
+    proximityEnable,
+    releaseAudio,
+    subscribeVoiceRoute,
   };
 }

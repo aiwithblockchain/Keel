@@ -277,6 +277,7 @@ final class KeelFlowTests: XCTestCase {
         // Step 4: the kernel commits the vault (disk write + crypto).
         waitForStaticText("You’re set", timeout: 40)
         waitForStaticText("Your address", timeout: 10)
+        app.enterOnboardingNickname("Tester")
         shot("05-created")
         tap("Start")
 

@@ -16,6 +16,7 @@ mod scanner;
 mod screen_guard;
 mod session_env;
 mod storage;
+mod voice_route;
 
 use keel_platform::{PlatformError, PlatformErrorCode};
 use tauri::Manager;
@@ -82,6 +83,10 @@ pub fn run() {
             // Scan events go to the WebView through this sink; attaching here
             // keeps the camera-session module free of Tauri state lookups.
             scanner::attach(app.handle().clone());
+            // Voice output routing keeps observing external devices while the
+            // UI is subscribed; audio session work and proximity events are
+            // all dispatched to the main thread inside the module.
+            voice_route::attach(app.handle().clone());
             crate::screen_guard::install(std::sync::Arc::new(move || {
                 preview_state.is_previewing()
             }));
@@ -182,6 +187,10 @@ pub fn run() {
         scanner::scan_start,
         scanner::scan_stop,
         scanner::scan_torch,
+        voice_route::voice_route_capabilities,
+        voice_route::voice_route_set_route,
+        voice_route::voice_route_set_proximity,
+        voice_route::voice_route_release,
         commands::open_app_settings,
         commands::open_external,
         commands::clipboard_clear,
@@ -264,6 +273,10 @@ pub fn run() {
         scanner::scan_start,
         scanner::scan_stop,
         scanner::scan_torch,
+        voice_route::voice_route_capabilities,
+        voice_route::voice_route_set_route,
+        voice_route::voice_route_set_proximity,
+        voice_route::voice_route_release,
         commands::open_app_settings,
         commands::open_external,
         commands::clipboard_clear,
@@ -328,7 +341,9 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     let state = app.state::<crate::core::CoreState>();
     if backgrounded {
         // No background audio mode: a running recording ends with the
-        // background, and a partial draft must not survive.
+        // background, and a partial draft must not survive. Voice playback
+        // releases its session and proximity sensing before anything else.
+        crate::voice_route::suspend_for_background();
         let _ = crate::media::record_cancel();
     }
     match state.sample_clock() {

@@ -4,9 +4,10 @@
 //! messaged on the main thread only**. They live in a main-thread registry and
 //! are addressed by an id; the session slot and the safety boundaries only ever
 //! hold [`ScanHandle`], which carries that id plus the app handle and reaches
-//! the main thread for every action. The metadata delegate is the one object
-//! AVFoundation itself moves onto its own serial queue; it only touches
-//! `Arc<Status>` and a `Mutex<FrameDiff>`, never the capture session.
+//! the main thread for every action. The metadata delegate (QR text) and the
+//! heartbeat delegate (every video frame) are the two objects AVFoundation
+//! itself moves onto their own serial queues; they only touch `Arc<Status>`
+//! (and a `Mutex<FrameDiff>`), never the capture session.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,10 +23,11 @@ use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker};
 use objc2_av_foundation::{
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureMetadataOutput,
     AVCaptureMetadataOutputObjectsDelegate, AVCaptureSession, AVCaptureTorchMode,
+    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureVideoPreviewLayer, AVMediaType, AVMediaTypeVideo, AVMetadataMachineReadableCodeObject,
     AVMetadataObject, AVMetadataObjectType, AVMetadataObjectTypeQRCode,
 };
-use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSArray, NSString};
 use tauri::{AppHandle, Manager};
 
@@ -244,7 +246,6 @@ define_class!(
                     Some(value.to_string())
                 })
                 .collect();
-            self.ivars().status.mark_frame();
             if self.ivars().status.is_stopped() {
                 return;
             }
@@ -272,6 +273,47 @@ impl MetadataDelegate {
     }
 }
 
+// ---- frame heartbeat delegate ---------------------------------------------
+
+struct HeartbeatIvars {
+    status: Arc<super::Status>,
+}
+
+define_class!(
+    // SAFETY: plain NSObject subclass; the delegate method arrives on the
+    // video data output's own serial queue and only touches the atomic status.
+    #[unsafe(super(NSObject))]
+    #[name = "KeelScanHeartbeatDelegate"]
+    #[ivars = HeartbeatIvars]
+    struct HeartbeatDelegate;
+
+    unsafe impl NSObjectProtocol for HeartbeatDelegate {}
+
+    unsafe impl AVCaptureVideoDataOutputSampleBufferDelegate for HeartbeatDelegate {}
+
+    impl HeartbeatDelegate {
+        // The protocol method is optional and the sample buffer is unused, so
+        // the object is taken untyped rather than pulling in CoreMedia here.
+        #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
+        fn did_output_sample_buffer(
+            &self,
+            _output: &AnyObject,
+            _sample_buffer: &AnyObject,
+            _connection: &AnyObject,
+        ) {
+            self.ivars().status.mark_frame();
+        }
+    }
+);
+
+impl HeartbeatDelegate {
+    fn new(status: Arc<super::Status>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(HeartbeatIvars { status });
+        // SAFETY: NSObject's init on a fully initialized allocation.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
 // ---- main-thread session registry -----------------------------------------
 
 /// Everything a running scan owns. Created, held and dropped on the main
@@ -285,6 +327,10 @@ struct MainSession {
     _delegate: Retained<MetadataDelegate>,
     /// Kept alive for as long as the output may deliver on it.
     _queue: DispatchRetained<DispatchQueue>,
+    video_output: Retained<AVCaptureVideoDataOutput>,
+    _heartbeat: Retained<HeartbeatDelegate>,
+    /// Kept alive for as long as the video output may deliver on it.
+    _heartbeat_queue: DispatchRetained<DispatchQueue>,
     preview: Option<PreviewAttachment>,
     status: Arc<super::Status>,
 }
@@ -297,70 +343,58 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 // ---- preview layer --------------------------------------------------------
 
-/// The preview layer plus the WebView state it replaced. Main thread only.
-struct PreviewAttachment {
-    preview: Retained<AVCaptureVideoPreviewLayer>,
+/// One view in the WebView's ancestry whose surface was cleared for the
+/// preview, with what it looked like before so detach can put it back.
+struct ClearedView {
+    view: *mut AnyObject,
     was_opaque: bool,
     background: Option<[f64; 4]>,
 }
 
-/// Inserts the preview layer below the WebView and makes the WebView
-/// transparent, so the camera shows through where the page paints nothing.
-///
-/// # Safety
-///
-/// Must run on the main thread with the window's live WKWebView.
-unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> PreviewAttachment {
-    let was_opaque: bool = msg_send![view, isOpaque];
-    let background: *mut AnyObject = msg_send![view, backgroundColor];
-    let background = if background.is_null() {
-        None
-    } else {
-        let (mut red, mut green, mut blue, mut alpha) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        let readable: bool = msg_send![
-            background,
-            getRed: &mut red as *mut f64 as *mut std::ffi::c_void,
-            green: &mut green as *mut f64 as *mut std::ffi::c_void,
-            blue: &mut blue as *mut f64 as *mut std::ffi::c_void,
-            alpha: &mut alpha as *mut f64 as *mut std::ffi::c_void
-        ];
-        readable.then_some([red, green, blue, alpha])
-    };
-    let _: () = msg_send![view, setOpaque: false];
-    let clear: *mut AnyObject = msg_send![objc2::class!(UIColor), clearColor];
-    let _: () = msg_send![view, setBackgroundColor: clear];
-
-    let bounds: CGRect = msg_send![view, bounds];
-    let preview = AVCaptureVideoPreviewLayer::initWithSession(
-        AVCaptureVideoPreviewLayer::alloc(),
-        session,
-    );
-    let frame = CGRect {
-        origin: CGPoint { x: 0.0, y: 0.0 },
-        size: bounds.size,
-    };
-    let _: () = msg_send![&*preview, setFrame: frame];
-    // The overlay draws its own framing; fill the screen behind it.
-    let gravity = NSString::from_str("AVLayerVideoGravityResizeAspectFill");
-    let _: () = msg_send![&*preview, setVideoGravity: &*gravity];
-    let layer: *mut AnyObject = msg_send![view, layer];
-    let sublayer = &*preview;
-    let _: () = msg_send![layer, insertSublayer: sublayer, atIndex: 0u32];
-    PreviewAttachment {
-        preview,
-        was_opaque,
-        background,
-    }
+/// The preview layer plus every surface state it replaced. Main thread only.
+struct PreviewAttachment {
+    preview: Retained<AVCaptureVideoPreviewLayer>,
+    /// WebView → superview → … → window, each cleared and restored in turn.
+    cleared: Vec<ClearedView>,
+    // WKWebView's inner scroll view is opaque on its own; recorded separately
+    // so detach puts its flag and background back too.
+    scroll_was_opaque: bool,
+    scroll_background: Option<[f64; 4]>,
+    // iOS 15+ WebKit paints `underPageBackgroundColor` behind the page; the
+    // setter is only present there, so this records whether it was cleared.
+    under_page_cleared: bool,
+    under_page_background: Option<[f64; 4]>,
 }
 
-/// Removes the preview layer and restores the WebView's original surface.
+/// Snapshots a color as RGBA so detach can rebuild it; `None` for nil or a
+/// color without RGB components (detach then restores clear).
 ///
 /// # Safety
 ///
-/// Must run on the main thread with the same WKWebView `insert_preview` saw.
-unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
-    let _: () = msg_send![&*attachment.preview, removeFromSuperlayer];
-    let restored: *mut AnyObject = match attachment.background {
+/// `color` comes from a background-color getter on the main thread.
+unsafe fn snapshot_color(color: *mut AnyObject) -> Option<[f64; 4]> {
+    if color.is_null() {
+        return None;
+    }
+    let (mut red, mut green, mut blue, mut alpha) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let readable: bool = msg_send![
+        color,
+        getRed: &mut red as *mut f64 as *mut std::ffi::c_void,
+        green: &mut green as *mut f64 as *mut std::ffi::c_void,
+        blue: &mut blue as *mut f64 as *mut std::ffi::c_void,
+        alpha: &mut alpha as *mut f64 as *mut std::ffi::c_void
+    ];
+    readable.then_some([red, green, blue, alpha])
+}
+
+/// Rebuilds a color from [`snapshot_color`]; an unreadable original falls back
+/// to clear, which is as transparent as the nil it stood for.
+///
+/// # Safety
+///
+/// Main thread; the returned color is autoreleased like `clearColor`.
+unsafe fn restore_color(snapshot: Option<[f64; 4]>) -> *mut AnyObject {
+    match snapshot {
         Some([red, green, blue, alpha]) => msg_send![
             objc2::class!(UIColor),
             colorWithRed: red,
@@ -369,9 +403,142 @@ unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
             alpha: alpha
         ],
         None => msg_send![objc2::class!(UIColor), clearColor],
+    }
+}
+
+/// Inserts the preview layer beneath the WebView and clears every opaque
+/// surface between the window and the page, so the camera shows through where
+/// the page paints nothing:
+///
+/// * the whole ancestor chain from the WebView up to the window, which Tauri
+///   paints with the launch colour (`backgroundColor: "#0B1220"`): every view
+///   gets `opaque = false` and `backgroundColor = clear`;
+/// * the WebView's inner scroll view: WebKit gives it its own opaque
+///   background that no ancestor clearing can reach;
+/// * `underPageBackgroundColor` (iOS 15+): WebKit paints it behind page
+///   content regardless of `opaque`.
+///
+/// The layer goes into the outermost non-window view's layer (the window root
+/// view) at index 0: above that view's own background and below every subview,
+/// the WebView included.
+///
+/// # Safety
+///
+/// Must run on the main thread with the window's live WKWebView.
+unsafe fn insert_preview(view: &AnyObject, session: &AVCaptureSession) -> PreviewAttachment {
+    let clear: *mut AnyObject = msg_send![objc2::class!(UIColor), clearColor];
+
+    // Walk up from the WebView and stop at the window. A scene-based
+    // UIWindow can have a system-private superview; walking past it would
+    // clear (and later restore) framework internals, so the window itself is
+    // cleared and is the last entry. The outermost non-window view below it
+    // is the container to insert into: its layer paints above its own (now
+    // clear) background and below all of its subviews.
+    let mut cleared: Vec<ClearedView> = Vec::new();
+    let mut host_view = view as *const AnyObject as *mut AnyObject;
+    let mut cursor = host_view;
+    while !cursor.is_null() {
+        let was_opaque: bool = msg_send![cursor, isOpaque];
+        let raw_background: *mut AnyObject = msg_send![cursor, backgroundColor];
+        let background = snapshot_color(raw_background);
+        let _: () = msg_send![cursor, setOpaque: false];
+        let _: () = msg_send![cursor, setBackgroundColor: clear];
+        cleared.push(ClearedView {
+            view: cursor,
+            was_opaque,
+            background,
+        });
+        let is_window: bool = msg_send![cursor, isKindOfClass: objc2::class!(UIWindow)];
+        if is_window {
+            break;
+        }
+        host_view = cursor;
+        let parent: *mut AnyObject = msg_send![cursor, superview];
+        cursor = parent;
+    }
+
+    let scroll: *mut AnyObject = msg_send![view, scrollView];
+    let mut scroll_was_opaque = false;
+    let mut scroll_background = None;
+    if !scroll.is_null() {
+        scroll_was_opaque = msg_send![scroll, isOpaque];
+        let raw_scroll_background: *mut AnyObject = msg_send![scroll, backgroundColor];
+        scroll_background = snapshot_color(raw_scroll_background);
+        let _: () = msg_send![scroll, setOpaque: false];
+        let _: () = msg_send![scroll, setBackgroundColor: clear];
+    }
+
+    let mut under_page_cleared = false;
+    let mut under_page_background = None;
+    let under_page_setter = objc2::sel!(setUnderPageBackgroundColor:);
+    let responds: bool = msg_send![view, respondsToSelector: under_page_setter];
+    if responds {
+        let raw_under_page: *mut AnyObject = msg_send![view, underPageBackgroundColor];
+        under_page_background = snapshot_color(raw_under_page);
+        let _: () = msg_send![view, setUnderPageBackgroundColor: clear];
+        under_page_cleared = true;
+    }
+
+    // Portrait-only and full screen: the window bounds are the final preview
+    // frame and are non-zero once the window is on screen. Without a window
+    // (never in practice) fall back to the host view's own bounds.
+    let window: *mut AnyObject = msg_send![view, window];
+    let host_layer: *mut AnyObject = msg_send![host_view, layer];
+    let bounds: CGRect = if window.is_null() {
+        let host_bounds: CGRect = msg_send![host_view, bounds];
+        host_bounds
+    } else {
+        let window_bounds: CGRect = msg_send![window, bounds];
+        window_bounds
     };
-    let _: () = msg_send![view, setBackgroundColor: restored];
-    let _: () = msg_send![view, setOpaque: attachment.was_opaque];
+    let preview = AVCaptureVideoPreviewLayer::initWithSession(
+        AVCaptureVideoPreviewLayer::alloc(),
+        session,
+    );
+    let frame = CGRect {
+        origin: bounds.origin,
+        size: bounds.size,
+    };
+    let _: () = msg_send![&*preview, setFrame: frame];
+    // The overlay draws its own framing; fill the screen behind it.
+    let gravity = NSString::from_str("AVLayerVideoGravityResizeAspectFill");
+    let _: () = msg_send![&*preview, setVideoGravity: &*gravity];
+    let sublayer = &*preview;
+    let _: () = msg_send![host_layer, insertSublayer: sublayer, atIndex: 0u32];
+    PreviewAttachment {
+        preview,
+        cleared,
+        scroll_was_opaque,
+        scroll_background,
+        under_page_cleared,
+        under_page_background,
+    }
+}
+
+/// Removes the preview layer and restores every surface `insert_preview`
+/// changed, so later pages see the WebView and its host window as before.
+///
+/// # Safety
+///
+/// Must run on the main thread with the same WKWebView `insert_preview` saw.
+unsafe fn detach_preview(view: &AnyObject, attachment: PreviewAttachment) {
+    let _: () = msg_send![&*attachment.preview, removeFromSuperlayer];
+    for cleared in &attachment.cleared {
+        let target: &AnyObject = &*cleared.view;
+        let restored = restore_color(cleared.background);
+        let _: () = msg_send![target, setBackgroundColor: restored];
+        let _: () = msg_send![target, setOpaque: cleared.was_opaque];
+    }
+    let scroll: *mut AnyObject = msg_send![view, scrollView];
+    if !scroll.is_null() {
+        let restored = restore_color(attachment.scroll_background);
+        let _: () = msg_send![scroll, setBackgroundColor: restored];
+        let _: () = msg_send![scroll, setOpaque: attachment.scroll_was_opaque];
+    }
+    if attachment.under_page_cleared {
+        let restored = restore_color(attachment.under_page_background);
+        let _: () = msg_send![view, setUnderPageBackgroundColor: restored];
+    }
 }
 
 // ---- build, stop, torch (main thread only) --------------------------------
@@ -479,6 +646,21 @@ unsafe fn build_session(
         Some(&queue),
     );
 
+    let video_output = AVCaptureVideoDataOutput::new();
+    if !session.canAddOutput(&video_output) {
+        return Err(BuildFailure::Failed);
+    }
+    session.addOutput(&video_output);
+    let heartbeat_queue = DispatchQueue::new("org.dessage.keel.scan.heartbeat", None);
+    let heartbeat = HeartbeatDelegate::new(Arc::clone(&status));
+    video_output.setSampleBufferDelegate_queue(
+        Some(ProtocolObject::from_ref(&*heartbeat)),
+        Some(&heartbeat_queue),
+    );
+    // Frames arriving while the queue is busy are dropped; the heartbeat only
+    // needs the latest one.
+    unsafe { video_output.setAlwaysDiscardsLateVideoFrames(true) };
+
     let attachment = insert_preview(view, &session);
     session.startRunning();
     if !session.isRunning() {
@@ -497,6 +679,9 @@ unsafe fn build_session(
                 output,
                 _delegate: delegate,
                 _queue: queue,
+                video_output,
+                _heartbeat: heartbeat,
+                _heartbeat_queue: heartbeat_queue,
                 preview: Some(attachment),
                 status: Arc::clone(&status),
             },
@@ -523,6 +708,7 @@ fn stop_on_main(id: u64) {
         entry.session.stopRunning();
         // A frame already in flight must not reach the UI after the stop.
         entry.output.setMetadataObjectsDelegate_queue(None, None);
+        entry.video_output.setSampleBufferDelegate_queue(None, None);
     }
     if let Some(attachment) = entry.preview {
         // SAFETY: main thread; the view pointer was taken on this thread.

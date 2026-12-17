@@ -3,7 +3,7 @@ import XCTest
 /// Acceptance checks requested 2026-12-15 (plan A): unlock, send text,
 /// lock/unlock, local account deletion and the About version.
 ///
-/// Runs against the 0.3.1 build already installed in the container
+/// Runs against the 0.3.11 build already installed in the container
 /// (`test-without-building`). No test installs, uninstalls or re-seeds the app;
 /// each `setUp` relaunches the process and recovers to the lock screen (or the
 /// Chats root when the relaunch resumed unlocked), so one failure cannot leak
@@ -22,7 +22,7 @@ import XCTest
 ///                  password the Chats root is back.
 /// 4. delete      → "What to delete" form, confirm dialog "Delete this account?",
 ///                  then onboarding "Create new identity".
-/// 5. about       → heading "Version" plus the text "0.3.1".
+/// 5. about       → heading "Version" plus the text "0.3.11".
 final class KeelAcceptanceTests: XCTestCase {
     private enum Landing {
         case locked
@@ -574,12 +574,12 @@ final class KeelAcceptanceTests: XCTestCase {
             "About page did not open\n\(app.debugDescription)"
         )
         // The page renders the marketing version from the frontend define; it
-        // has no build-number row today, so only 0.3.1 is asserted here.
+        // has no build-number row today, so only 0.3.11 is asserted here.
         XCTAssertTrue(
             app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS %@", "0.3.1")
+                NSPredicate(format: "label CONTAINS %@", "0.3.11")
             ).firstMatch.waitForExistence(timeout: 10),
-            "About page does not show version 0.3.1\n\(app.debugDescription)"
+            "About page does not show version 0.3.11\n\(app.debugDescription)"
         )
     }
 }

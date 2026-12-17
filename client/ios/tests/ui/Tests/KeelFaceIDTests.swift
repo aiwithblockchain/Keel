@@ -333,6 +333,7 @@ final class KeelFaceIDTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
+        app.enterOnboardingNickname("Tester")
         tap("Start")
         waitForHome(timeout: 15)
     }

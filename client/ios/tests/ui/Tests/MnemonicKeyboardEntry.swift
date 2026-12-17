@@ -1,177 +1,173 @@
+import CoreGraphics
 import XCTest
-import UIKit
 
-/// Drives the in-app BIP-39 keyboard the import screen renders. The shared UI
-/// draws its own keys and never mounts an input, so entries are letter taps
-/// plus candidate picks; Paste is an explicit button. Kept as an extension so
-/// every import-dependent test class uses the same interaction.
+/// Drives the import screen's recovery-phrase `<textarea id="keel-import-words">`
+/// through the system keyboard. The shared UI no longer draws its own keyboard,
+/// so entries are typed into the focused textarea with words separated by spaces.
 extension XCUIApplication {
-    /// Commits one word: types letters until the exact candidate appears and
-    /// taps it, falling back to typing the whole word and pressing Space.
-    func enterMnemonicWord(_ word: String) {
-        for (index, character) in word.enumerated() {
-            let key = buttons[String(character)]
-            XCTAssertTrue(
-                key.waitForExistence(timeout: 10),
-                "missing keyboard key \(character)\n\(debugDescription)"
-            )
-            key.tap()
-            guard index >= 1 else { continue }
-            let candidate = buttons[word]
-            if candidate.waitForExistence(timeout: 2) {
-                candidate.tap()
-                return
-            }
+    /// The import page's recovery-phrase textarea. WebKit may surface it as a
+    /// text view or (on some hosts) a text field, and the id may arrive as an
+    /// identifier or not at all, so try the id first and then the first input.
+    func waitForImportTextarea(
+        timeout: TimeInterval = 15,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let byIdView = textViews["keel-import-words"]
+        let firstView = textViews.firstMatch
+        let byIdField = textFields["keel-import-words"]
+        let firstField = textFields.firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if byIdView.exists { return byIdView }
+            if firstView.exists { return firstView }
+            if byIdField.exists { return byIdField }
+            if firstField.exists { return firstField }
+            Thread.sleep(forTimeInterval: 0.25)
         }
-        let space = buttons["Space"]
-        XCTAssertTrue(space.waitForExistence(timeout: 5), "Space key missing\n\(debugDescription)")
-        space.tap()
+        XCTFail(
+            "import textarea did not appear\n\(debugDescription)",
+            file: file, line: line
+        )
+        return byIdView
     }
 
-    func enterMnemonicPhrase(_ words: [String]) {
-        for word in words {
-            enterMnemonicWord(word)
+    private func hasKeyboardFocus(_ field: XCUIElement) -> Bool {
+        let focused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+            object: field
+        )
+        return XCTWaiter.wait(for: [focused], timeout: 0.5) == .completed
+    }
+
+    /// Taps the textarea and waits for the system keyboard, proving the import
+    /// page accepts typed input.
+    @discardableResult
+    func focusImportTextarea(
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let area = waitForImportTextarea(file: file, line: line)
+        if !hasKeyboardFocus(area) {
+            area.tap()
         }
+        XCTAssertTrue(
+            keyboards.firstMatch.waitForExistence(timeout: 10),
+            "system keyboard did not appear for the import textarea\n\(debugDescription)",
+            file: file, line: line
+        )
+        return area
     }
 
-    /// Types the whole word letter by letter and commits it with the Space
-    /// key, exercising the no-candidate path.
-    func typeMnemonicWordWithSpace(_ word: String) {
-        for character in word {
-            let key = buttons[String(character)]
-            XCTAssertTrue(
-                key.waitForExistence(timeout: 10),
-                "missing keyboard key \(character)\n\(debugDescription)"
-            )
-            key.tap()
-        }
-        let space = buttons["Space"]
-        XCTAssertTrue(space.waitForExistence(timeout: 5), "Space key missing\n\(debugDescription)")
-        space.tap()
+    /// Asserts the import page exposes its textarea and that tapping it opens
+    /// the system keyboard.
+    @discardableResult
+    func assertImportTextareaReady(
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let area = waitForImportTextarea(file: file, line: line)
+        XCTAssertTrue(
+            area.exists,
+            "import textarea missing\n\(debugDescription)",
+            file: file, line: line
+        )
+        return focusImportTextarea(file: file, line: line)
     }
 
-    /// The import page renders no input, so the system keyboard must stay
-    /// closed: its first QuickType use is what pulls the cellular-data prompt.
-    func assertNoSystemKeyboard(file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(
-            keyboards.count, 0,
-            "system keyboard appeared during import", file: file, line: line
-        )
-        XCTAssertEqual(
-            textFields.count, 0,
-            "a text field is present on the import page", file: file, line: line
-        )
-        XCTAssertEqual(
-            textViews.count, 0,
-            "a text view is present on the import page", file: file, line: line
-        )
-    }
-
-    /// Writes `text` and reads it back immediately, so a refused write fails
-    /// here instead of surfacing later as a wrong word count.
-    ///
-    /// iOS only lets the frontmost app write the pasteboard, and terminating
-    /// the app under test hands focus to SpringBoard rather than to the
-    /// runner, so the runner is explicitly activated first. Callers must
-    /// terminate the app first and launch it afterwards.
-    func writePasteboardFromRunner(
-        _ text: String,
+    /// Focuses the textarea and types the words separated by single spaces.
+    /// Pass `append: true` to continue typing into a field that already has the
+    /// keyboard without tapping it again (tapping could move the caret).
+    func typeMnemonicPhrase(
+        _ words: [String],
+        append: Bool = false,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        let runnerIsForeground = activateRunner()
-        UIPasteboard.general.string = text
-        let readBack = UIPasteboard.general.string
-        let emptyWrite = text.isEmpty && (readBack ?? "").isEmpty
-        guard readBack == text || emptyWrite else {
-            let activation = runnerIsForeground
-                ? "runner 已在前台，写入仍被拒"
-                : "runner.activate() 后仍无法取得前台"
-            XCTFail(
-                "runner 无法在 App 启动前取得前台剪贴板写权限（\(activation)）：wrote " +
-                    "\(text.count) chars, " +
-                    "read back \(readBack.map { "\($0.count) chars" } ?? "nil")",
+        let area: XCUIElement
+        if append {
+            area = waitForImportTextarea(file: file, line: line)
+            XCTAssertTrue(
+                keyboards.firstMatch.exists,
+                "keyboard closed before appending the rest of the phrase\n\(debugDescription)",
                 file: file, line: line
             )
+        } else {
+            area = focusImportTextarea(file: file, line: line)
+        }
+        area.typeText(words.joined(separator: " "))
+    }
+
+    /// Types one word followed by a space, exercising the partial-phrase state.
+    func typeMnemonicWordWithSpace(
+        _ word: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let area = focusImportTextarea(file: file, line: line)
+        area.typeText(word + " ")
+    }
+
+    /// Fills the Done step's required nickname and closes the system keyboard.
+    @discardableResult
+    func enterOnboardingNickname(
+        _ nickname: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let byId = textFields["keel-nickname"]
+        let field = byId.waitForExistence(timeout: 5) ? byId : textFields.firstMatch
+        XCTAssertTrue(
+            field.waitForExistence(timeout: 10),
+            "nickname field missing\n\(debugDescription)",
+            file: file, line: line
+        )
+        XCTAssertTrue(
+            TypedInput.typeVerified(field, nickname, label: "onboarding nickname", secret: false),
+            "could not type the nickname\n\(debugDescription)",
+            file: file, line: line
+        )
+        dismissKeyboardByBackgroundTap(file: file, line: line)
+        return field
+    }
+
+    /// Taps a non-interactive part of the page. The shared UI blurs the active
+    /// editor on background taps (keyboardDismiss.ts), which closes the system
+    /// keyboard without inserting text (a textarea's return key adds a newline).
+    func dismissKeyboardByBackgroundTap(
+        timeout: TimeInterval = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let keyboard = keyboards.firstMatch
+        guard keyboard.exists else {
             return
         }
-    }
-
-    /// Brings the test runner itself to the foreground and reports whether it
-    /// got there within `timeout`.
-    @discardableResult
-    private func activateRunner(timeout: TimeInterval = 5) -> Bool {
-        guard let bundleId = Bundle.main.bundleIdentifier else {
-            return false
-        }
-        let runner = XCUIApplication(bundleIdentifier: bundleId)
-        runner.activate()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if runner.state == .runningForeground {
-                return true
+        let headings = [
+            "Import recovery phrase",
+            "Set a local password",
+            "You’re set",
+        ]
+        var tappedHeading = false
+        for label in headings {
+            let heading = staticTexts[label]
+            if heading.exists, heading.isHittable {
+                heading.tap()
+                tappedHeading = true
+                break
             }
-            Thread.sleep(forTimeInterval: 0.1)
         }
-        return runner.state == .runningForeground
-    }
-
-    /// Uses the explicit Paste button and waits for the word count, answering
-    /// the system "Allow Paste" consent when it is shown.
-    func tapPaste(expectingWordCount count: Int, timeout: TimeInterval = 30) {
-        tap("Paste")
-        let expected = staticTexts["\(count) words"]
-        XCTAssertTrue(
-            waitForPasteOutcome(timeout: timeout) { expected.exists },
-            "paste did not reach \(count) words\n\(debugDescription)"
-        )
-    }
-
-    /// Taps Paste after the caller has prepared the pasteboard and waits for
-    /// the shared failure notice (refused read, empty clipboard, …).
-    func pasteExpectingNotice(_ notice: String, timeout: TimeInterval = 30) {
-        tap("Paste")
-        XCTAssertTrue(
-            waitForPasteOutcome(timeout: timeout) { self.staticTexts[notice].exists },
-            "missing paste notice: \(notice)\n\(debugDescription)"
-        )
-    }
-
-    /// Answers the system "Allow Paste" alert whenever it appears while the
-    /// outcome is pending; the alert can surface in the app's layer or in
-    /// SpringBoard depending on the OS build.
-    private func waitForPasteOutcome(
-        timeout: TimeInterval,
-        _ outcome: () -> Bool
-    ) -> Bool {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let alerts = self.alerts.allElementsBoundByIndex
-                + springboard.alerts.allElementsBoundByIndex
-            for alert in alerts {
-                for label in ["允许粘贴", "Allow Paste", "Allow", "允许"] {
-                    let allow = alert.buttons[label]
-                    if allow.exists, allow.isHittable {
-                        allow.tap()
-                        break
-                    }
-                }
-            }
-            if outcome() {
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.5)
+        if !tappedHeading {
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
         }
-        return outcome()
-    }
-
-    private func tap(_ label: String) {
-        let button = buttons[label]
-        XCTAssertTrue(
-            button.waitForExistence(timeout: 10),
-            "missing control: \(label)\n\(debugDescription)"
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: keyboard
         )
-        button.tap()
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [gone], timeout: timeout), .completed,
+            "keyboard did not close after tapping the background\n\(debugDescription)",
+            file: file, line: line
+        )
     }
 }

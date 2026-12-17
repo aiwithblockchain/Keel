@@ -62,20 +62,20 @@ targets:
         UIUserInterfaceStyle: Dark
         NSFaceIDUsageDescription: Keel uses Face ID to unlock your vault.
         UIRequiredDeviceCapabilities: [arm64, metal]
+        UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.3.1
+        CFBundleShortVersionString: 0.3.11
         CFBundleVersion: "1"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
         # placeholder that messaging.rs expands at build time.
         KeelMessagingBaseURL: "$(KEEL_MESSAGING_BASE_URL)"
+        # Same wording as src-tauri/Info.{ios,production,staging}.plist and the
+        # checked-in Info.plist; declared here so regenerating keeps both keys.
+        NSCameraUsageDescription: "Keel uses the camera to take photos you attach to messages and to scan Keel address QR codes."
+        NSMicrophoneUsageDescription: "Keel uses the microphone only while you record a voice message."
     entitlements:
       path: keel-ios_iOS/keel-ios_iOS.entitlements
       properties:

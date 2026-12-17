@@ -1,15 +1,14 @@
 import CoreGraphics
 import XCTest
 
-/// Drives the import branch of onboarding through the in-app BIP-39 keyboard.
+/// Drives the import branch of onboarding through the recovery-phrase textarea
+/// and the system keyboard.
 ///
-/// The two entry paths are split by platform:
-/// - `testImportFlow` (simulator): typing, checksum rejection and the whole
-///   password/lock flow. The iOS 27 simulator refuses programmatic pasteboard
-///   reads (PBErrorDomain 13, no authorization prompt), so the refused-paste
-///   notice is asserted here and every phrase is typed.
-/// - `testPasteAuthorization` (device): the authorized read and the system
-///   "Allow Paste" prompt only exist on a real device.
+/// `testImportFlow` covers typing, partial word counts, checksum rejection, the
+/// password-step round trip, the required nickname and lock/unlock with the
+/// import password. The old paste-authorization test is gone with the in-app
+/// Paste button: the UI now mounts a plain textarea, so system paste is a
+/// platform gesture obeying the OS paste consent, not a shared-UI button.
 final class KeelImportTests: XCTestCase {
     private var app: XCUIApplication!
     private let appBundleId = "com.huaxia.keel"
@@ -21,19 +20,15 @@ final class KeelImportTests: XCTestCase {
     private let wrongChecksum = Array(repeating: "abandon", count: 12)
     /// Zero 256-bit entropy: 23 × abandon + art, a valid 24-word checksum.
     private let words24 = Array(repeating: "abandon", count: 23) + ["art"]
-    private let pasteFailed = "Couldn’t read the clipboard. Type the words instead."
-    private let emptyHint = "Type each word with the keyboard below."
 
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: appBundleId)
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        // Launching is left to each test: the device test must write the
-        // pasteboard from the runner before the app comes to the foreground.
     }
 
-    /// A clean install lands on the create/import choice. Both tests need one;
-    /// the suite uninstalls between classes.
+    /// A clean install lands on the create/import choice; the suite uninstalls
+    /// between classes.
     private func expectCleanOnboarding() {
         let create = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "Create new identity")
@@ -137,19 +132,19 @@ final class KeelImportTests: XCTestCase {
         if agree.waitForExistence(timeout: 5) {
             agree.tap()
         }
-        XCTAssertTrue(
-            app.buttons["a"].waitForExistence(timeout: 10),
-            "import keyboard did not appear\n\(app.debugDescription)"
-        )
+        app.waitForImportTextarea()
     }
 
     private func backToRoot() {
+        app.dismissKeyboardByBackgroundTap()
+        revealBack()
         tap("Back")
         waitForStaticText("Create or import", timeout: 15)
     }
 
     /// Waits for a control to be enabled before tapping it; import validation
-    /// disables Continue while a check is in flight.
+    /// disables Continue while a check is in flight. Scrolls it above the
+    /// bottom band first when the page is taller than the viewport.
     private func tapWhenEnabled(_ label: String, timeout: TimeInterval = 15) {
         let button = app.buttons[label]
         XCTAssertTrue(
@@ -164,29 +159,36 @@ final class KeelImportTests: XCTestCase {
             XCTWaiter.wait(for: [enabled], timeout: timeout), .completed,
             "\(label) stayed disabled\n\(app.debugDescription)"
         )
+        reveal(button, name: label)
         button.tap()
     }
 
     /// Home-indicator strip below which the system swallows taps.
     private let bottomGestureBand: CGFloat = 34
 
-    /// Scrolls the page until Back's frame clears the home-indicator strip.
-    /// `isHittable` reads true for a button under the indicator even though the
-    /// tap never reaches it, so the frame is the only usable signal. Each
-    /// swipe is short and slow, followed by a settle: a gesture still in
-    /// flight would swallow the next tap (simulator 444E4F41).
-    private func revealBack(file: StaticString = #filePath, line: UInt = #line) {
-        let back = app.buttons["Back"]
+    /// Scrolls the page until `element` sits fully inside the visible area
+    /// above the home-indicator strip. `isHittable` reads true for a button
+    /// under the indicator even though the tap never reaches it, so the frame
+    /// is the only usable signal. Each swipe is short and slow, followed by a
+    /// settle: a gesture still in flight would swallow the next tap
+    /// (simulator 444E4F41).
+    @discardableResult
+    private func reveal(
+        _ element: XCUIElement,
+        name: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
         XCTAssertTrue(
-            back.waitForExistence(timeout: 10),
-            "Back missing\n\(app.debugDescription)",
+            element.waitForExistence(timeout: 10),
+            "\(name) missing\n\(app.debugDescription)",
             file: file, line: line
         )
         let limit = app.frame.height - bottomGestureBand
         let scroller = app.scrollViews.firstMatch
         for attempt in 0..<8 {
-            if back.frame.maxY <= limit {
-                return
+            if element.frame.minY >= 0, element.frame.maxY <= limit {
+                return element
             }
             if attempt.isMultiple(of: 2), scroller.exists {
                 scroller.swipeUp(velocity: .slow)
@@ -195,67 +197,66 @@ final class KeelImportTests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.6)
         }
-        if back.frame.maxY <= limit {
-            return
+        if element.frame.minY >= 0, element.frame.maxY <= limit {
+            return element
         }
-        shot("i06b-back-unreachable")
+        shot("i06b-\(name)-unreachable")
         XCTFail(
-            "Back frame \(back.frame) still inside the bottom \(bottomGestureBand)pt " +
-                "band (screen \(app.frame.height)); scrollviews \(app.scrollViews.count)" +
-                "\n\(app.debugDescription)",
+            "\(name) frame \(element.frame) is outside the visible area " +
+                "(limit \(limit), screen \(app.frame.height)); scrollviews " +
+                "\(app.scrollViews.count)\n\(app.debugDescription)",
             file: file, line: line
         )
+        return element
+    }
+
+    private func revealButton(
+        _ label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let button = app.buttons[label]
+        XCTAssertTrue(
+            button.waitForExistence(timeout: 10),
+            "missing control: \(label)\n\(app.debugDescription)",
+            file: file, line: line
+        )
+        return reveal(button, name: label, file: file, line: line)
+    }
+
+    private func revealBack(file: StaticString = #filePath, line: UInt = #line) {
+        revealButton("Back", file: file, line: line)
     }
 
     // MARK: - Simulator
 
     func testImportFlow() throws {
         #if !targetEnvironment(simulator)
-        throw XCTSkip("simulator-only import flow; testPasteAuthorization covers device paste")
+        throw XCTSkip("simulator-only import flow")
         #else
         app.launch()
         expectCleanOnboarding()
         shot("i01-onboarding-root")
 
-        // --- the built-in keyboard is the only entry surface ---------------
+        // --- the import page mounts a textarea on the system keyboard ------
         openImportPage()
-        app.assertNoSystemKeyboard()
-        XCTAssertTrue(app.buttons["Space"].exists, "Space key missing")
-        XCTAssertTrue(app.buttons["Backspace"].exists, "Backspace key missing")
-        XCTAssertTrue(app.buttons["Paste"].exists, "Paste button missing")
-        let initialKeyFrame = app.buttons["a"].frame
-        let initialSpaceFrame = app.buttons["Space"].frame
-        shot("i02-import-keyboard")
+        app.assertImportTextareaReady()
+        waitForStaticText("12, 15, 18, 21 or 24 words", timeout: 10)
+        shot("i02-import-textarea")
 
-        // --- a refused paste reports and leaves the box empty --------------
-        // iOS 27 simulator: pasted lacks the CFUserNotification entitlement,
-        // so the read fails with PBErrorDomain 13 and no prompt is shown.
-        tap("Paste")
-        waitForStaticText(pasteFailed, timeout: 20)
-        XCTAssertTrue(
-            app.staticTexts["0 words"].exists,
-            "word count must stay 0 after a refused paste\n\(app.debugDescription)"
-        )
-        waitForStaticText(emptyHint, timeout: 5)
-        shot("i03-paste-rejected")
-
-        // --- candidates appear, backspace restores the hint ----------------
-        tap("z")
-        XCTAssertTrue(app.buttons["zebra"].waitForExistence(timeout: 5), "candidate strip missing")
-        XCTAssertEqual(app.buttons["a"].frame, initialKeyFrame, "candidates moved the keyboard")
-        app.assertNoSystemKeyboard()
-        shot("i04-candidates")
-        tap("Backspace")
-        waitForStaticText(emptyHint, timeout: 5)
-        XCTAssertFalse(app.buttons["zebra"].exists, "candidate strip should be gone after backspace")
-        XCTAssertFalse(
-            app.staticTexts[pasteFailed].exists, "paste notice should clear once typing resumes"
-        )
+        // --- partial typing updates the word count --------------------------
+        app.typeMnemonicWordWithSpace("abandon")
+        waitForStaticText("1 word · 12, 15, 18, 21 or 24", timeout: 10)
+        shot("i03-import-partial")
+        app.dismissKeyboardByBackgroundTap()
 
         // --- all-valid words with a wrong checksum are rejected ------------
-        app.enterMnemonicPhrase(wrongChecksum)
-        waitForStaticText("12 words", timeout: 20)
-        tap("Continue")
+        backToRoot()
+        openImportPage()
+        app.typeMnemonicPhrase(wrongChecksum)
+        waitForStaticText("12 words ✓", timeout: 20)
+        app.dismissKeyboardByBackgroundTap()
+        tapWhenEnabled("Continue")
         // vault_validate_mnemonic reports reason=checksum; the shared UI maps
         // that to this copy rather than the INVALID_INPUT path.
         waitForStaticText(
@@ -264,57 +265,52 @@ final class KeelImportTests: XCTestCase {
         )
         shot("i05-checksum-rejected")
 
-        // --- 24-word phrase typed on the keyboard --------------------------
+        // --- 24-word phrase typed into the textarea -------------------------
         backToRoot()
         openImportPage()
-        app.enterMnemonicPhrase(words24)
-        waitForStaticText("24 words", timeout: 30)
+        app.typeMnemonicPhrase(words24)
+        waitForStaticText("24 words ✓", timeout: 30)
+        app.dismissKeyboardByBackgroundTap()
+        XCTAssertTrue(
+            app.waitForImportTextarea().exists,
+            "import textarea missing at 24 words\n\(app.debugDescription)"
+        )
+        revealButton("Continue")
         XCTAssertTrue(app.buttons["Continue"].isHittable, "Continue must be reachable at 24 words")
-        // The 140px word box keeps the keyboard in place as words fill it.
-        XCTAssertEqual(app.buttons["a"].frame, initialKeyFrame, "keyboard moved at 24 words")
-        XCTAssertEqual(app.buttons["Space"].frame, initialSpaceFrame, "keyboard moved at 24 words")
-        // No drag/swipe is used to prove the inner scroll: a gesture still in
-        // progress swallows the next tap (simulator 444E4F41).
-        XCTAssertTrue(app.buttons["Continue"].isHittable, "Continue must stay reachable at 24 words")
-        // The page is taller than the viewport here, so the footer can sit
-        // below the fold even with the shell's bottom inset: scroll Back into
-        // reach before navigating away.
         revealBack()
         XCTAssertTrue(app.buttons["Back"].isHittable, "Back must be tappable at 24 words")
-        app.assertNoSystemKeyboard()
         shot("i06-24-words")
 
         // --- 12-word phrase, typed, with a password-step round trip --------
         backToRoot()
         openImportPage()
-        // First word commits through letters + Space (no candidate pick).
+        // First word followed by a space, then the rest into the same focus.
         app.typeMnemonicWordWithSpace("abandon")
-        waitForStaticText("1 word", timeout: 10)
-        app.enterMnemonicPhrase(Array(repeating: "abandon", count: 10) + ["about"])
-        waitForStaticText("12 words", timeout: 20)
-        XCTAssertEqual(app.buttons["a"].frame, initialKeyFrame, "keyboard moved at 12 words")
-        XCTAssertEqual(app.buttons["Space"].frame, initialSpaceFrame, "keyboard moved at 12 words")
+        waitForStaticText("1 word · 12, 15, 18, 21 or 24", timeout: 10)
+        app.typeMnemonicPhrase(Array(words.dropFirst()), append: true)
+        waitForStaticText("12 words ✓", timeout: 20)
+        app.dismissKeyboardByBackgroundTap()
+        revealButton("Continue")
         XCTAssertTrue(app.buttons["Continue"].isHittable, "Continue must be reachable at 12 words")
-        app.assertNoSystemKeyboard()
         shot("i07-12-words")
 
-        tap("Continue")
+        tapWhenEnabled("Continue")
         waitForStaticText("Set a local password", timeout: 20)
         // goBack's step === 3 branch keeps importText and returns to step 2,
-        // where the keyboard remounts from it with the words still in the box.
+        // where the textarea remounts with the words still in the box.
+        revealBack()
         tap("Back")
-        waitForStaticText("12 words", timeout: 15)
+        waitForStaticText("12 words ✓", timeout: 15)
+        let restored = app.waitForImportTextarea()
+        let restoredValue = TypedInput.fieldValue(restored)
         XCTAssertTrue(
-            app.staticTexts.matching(
-                NSPredicate(format: "label CONTAINS %@", "about")
-            ).count > 0,
-            "entered words must still be shown after back\n\(app.debugDescription)"
+            restoredValue.contains("about"),
+            "entered words must still be in the textarea after back\n\(app.debugDescription)"
         )
         XCTAssertFalse(
-            app.staticTexts[emptyHint].exists,
+            restoredValue.isEmpty,
             "word box must not read as empty after back"
         )
-        app.assertNoSystemKeyboard()
         shot("i08-back-preserved")
         tapWhenEnabled("Continue")
         waitForStaticText("Set a local password", timeout: 20)
@@ -345,8 +341,22 @@ final class KeelImportTests: XCTestCase {
         tap("Continue")
 
         waitForStaticText("You’re set", timeout: 40)
+        app.enterOnboardingNickname("Tester")
+        let start = app.buttons["Start"]
+        XCTAssertTrue(
+            start.waitForExistence(timeout: 10),
+            "Start missing on the Done page\n\(app.debugDescription)"
+        )
+        let startEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: start
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [startEnabled], timeout: 10), .completed,
+            "Start stayed disabled after entering the nickname\n\(app.debugDescription)"
+        )
         shot("i10-imported")
-        tap("Start")
+        start.tap()
         waitForChatsRootAfterImport()
         shot("i11-home-unlocked")
 
@@ -367,71 +377,6 @@ final class KeelImportTests: XCTestCase {
             "unlock with the import password did not reach the Chats root\n\(app.debugDescription)"
         )
         shot("i13-unlocked")
-        #endif
-    }
-
-    // MARK: - Device
-
-    func testPasteAuthorization() throws {
-        #if targetEnvironment(simulator)
-        throw XCTSkip("iOS 27 simulator paste authorization is broken: PBErrorDomain 13")
-        #else
-        // The runner is only allowed to write the pasteboard while it is
-        // frontmost, i.e. before the app launches: write first, then launch.
-        // --- valid phrase ---------------------------------------------------
-        app.terminate()
-        XCTAssertTrue(
-            app.wait(for: .notRunning, timeout: 10),
-            "AUT did not terminate before pasteboard write"
-        )
-        app.writePasteboardFromRunner(words.joined(separator: " "))
-        app.launch()
-        expectCleanOnboarding()
-        shot("p01-onboarding-root")
-        openImportPage()
-        app.assertNoSystemKeyboard()
-        shot("p02-import-keyboard")
-        // The "Allow Paste" consent appears because the pasteboard was
-        // written by another bundle; the helper answers it when shown.
-        app.tapPaste(expectingWordCount: 12)
-        XCTAssertTrue(
-            app.buttons["Continue"].isHittable,
-            "Continue must be usable after an authorized paste"
-        )
-        app.assertNoSystemKeyboard()
-        shot("p03-paste-allowed")
-
-        // --- empty clipboard reports instead of clearing --------------------
-        app.terminate()
-        XCTAssertTrue(
-            app.wait(for: .notRunning, timeout: 10),
-            "AUT did not terminate before pasteboard write"
-        )
-        app.writePasteboardFromRunner("")
-        app.launch()
-        openImportPage()
-        app.pasteExpectingNotice(pasteFailed, timeout: 30)
-        XCTAssertTrue(
-            app.staticTexts["0 words"].exists,
-            "an empty clipboard must leave the word box empty\n\(app.debugDescription)"
-        )
-        shot("p04-paste-empty")
-
-        // --- words outside the BIP-39 list are flagged per word -------------
-        app.terminate()
-        XCTAssertTrue(
-            app.wait(for: .notRunning, timeout: 10),
-            "AUT did not terminate before pasteboard write"
-        )
-        app.writePasteboardFromRunner(
-            (Array(repeating: "abandon", count: 11) + ["zzzz"]).joined(separator: " ")
-        )
-        app.launch()
-        openImportPage()
-        app.tapPaste(expectingWordCount: 12)
-        waitForStaticText("Word #12 isn’t in the BIP-39 list.", timeout: 10)
-        app.assertNoSystemKeyboard()
-        shot("p05-paste-invalid")
         #endif
     }
 }

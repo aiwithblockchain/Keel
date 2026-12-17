@@ -87,6 +87,7 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
     "AVCaptureOutput",
     "AVCaptureOutputBase",
     "AVCaptureMetadataOutput",
+    "AVCaptureVideoDataOutput",
     "AVMetadataObject",
     "AVMetadataFormat",
     "AVCaptureVideoPreviewLayer",
