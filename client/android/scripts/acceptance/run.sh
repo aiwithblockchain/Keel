@@ -3,7 +3,10 @@
 #
 # Usage:
 #   ./run.sh doctor
-#   ./run.sh install
+#   ./run.sh install     # adb install -r (reuses existing vault/account data)
+#   KEEL_UNINSTALL=1 ./run.sh install  # explicit uninstall before install
+#   ./run.sh uninstall   # explicit only: remove app data before a fresh account
+#   ./run.sh fresh-install  # explicit only: uninstall + install latest APK
 #   ./run.sh release-check
 #   ./run.sh setup | 00
 #   ./run.sh 01 | 01-cold-start-lock
@@ -12,6 +15,16 @@
 #   ./run.sh 16            # standalone: vault export commands (keeps the vault)
 #   ./run.sh 18            # Android HTTPS verifier probe (staging/prod builds)
 #   ./run.sh all
+#
+# Account norm: each device keeps its own unique seed/account (managed only by
+# the Android line/device operator; never put seeds in the repo/logs/evidence).
+# Default is reuse: install -r keeps existing data, or restore an uninstalled
+# device with KEEL_DEVICE_MNEMONIC=<this device's recorded seed> (no default).
+# Only when the current checklist explicitly requires a fresh account:
+#   ./run.sh fresh-install
+#   KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh setup
+# (optional KEEL_SEED_RECORD_WAIT_MS lets the operator record the words shown
+# on the device screen; the script never prints or saves them).
 #
 # Parameters (env):
 #   KEEL_SERIAL       device serial; explicit value wins. Otherwise a single
@@ -23,8 +36,13 @@
 #   KEEL_CDP_PORT     host CDP port (default 9335 emulator / 9336 device)
 #   KEEL_EVIDENCE_ROOT evidence root (default /tmp/keel-phase2/evidence)
 #   KEEL_RUN_ID       evidence subdirectory per run (default local timestamp)
-#   KEEL_CLEAR=1      pm clear before setup (DESTROYS THE VAULT)
+#   KEEL_CLEAR=1      pm clear before setup (DESTROYS THE VAULT; explicit only)
+#   KEEL_UNINSTALL=1  uninstall the old APK before `run.sh install` (explicit only)
+#   KEEL_DEVICE_MNEMONIC  this device's recorded 12-word seed for restore (no default)
+#   KEEL_CREATE_DEVICE_ACCOUNT=1  explicit new-account mode: 00-setup clears app
+#                     data and creates a new account through the APP UI
 #   KEEL_RELEASE_APK  release APK path for release-check
+#   KEEL_TEST_PASSWORD  required, no default (injected only via environment)
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -116,10 +134,27 @@ doctor() {
   echo "evidence: $KEEL_EVIDENCE_ROOT"
 }
 
+uninstall_apk() {
+  require_tools
+  if "${ADB[@]}" uninstall "$KEEL_PACKAGE" >/dev/null 2>&1; then
+    ok "uninstalled $KEEL_PACKAGE (old vault/account removed)"
+  else
+    echo "package $KEEL_PACKAGE not installed"
+  fi
+}
+
 install_apk() {
   require_tools
+  if [[ "${KEEL_UNINSTALL:-0}" == "1" ]]; then
+    uninstall_apk
+  fi
   [[ -f "$KEEL_APK" ]] || fail "APK not found: $KEEL_APK"
   "${ADB[@]}" install -r "$KEEL_APK" | tail -1
+}
+
+fresh_install_apk() {
+  uninstall_apk
+  KEEL_UNINSTALL=0 install_apk
 }
 
 resolve_scenario() {
@@ -221,12 +256,14 @@ release_check() {
 
 case "${1:-all}" in
   doctor) doctor ;;
+  uninstall) uninstall_apk ;;
   install) install_apk ;;
+  fresh-install) fresh_install_apk ;;
   release-check) release_check ;;
   evidence) ls -la "$KEEL_EVIDENCE_ROOT" 2>/dev/null || echo "no evidence yet" ;;
   all) run_all ;;
   -h|--help|help)
-    sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     ;;
   *) run_one "$1" ;;
 esac

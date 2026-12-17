@@ -1,6 +1,6 @@
 // 17 — Settings: change-password flow and the duress on/off switch.
 //
-// Runs against the fixed-vector vault that `00-setup`/16 leave behind (the
+// Runs against the per-device vault that `00-setup`/16/23 leave behind (the
 // vault must exist and be unlockable with the injected test password). It
 // changes the password to NEW_PASSWORD and back, enables and disables duress,
 // and leaves the vault unlocked with the injected test password and duress off.
@@ -27,9 +27,11 @@
 //      evidence).
 //
 // Standalone: run explicitly (`./run.sh 17`), never from `run.sh all`.
+import { randomBytes } from "node:crypto";
 import {
   adb,
   alive,
+  currentVaultMnemonic,
   ensureHome,
   freshProcess,
   invoke,
@@ -40,7 +42,6 @@ import {
   saveText,
   sleep,
   status,
-  TEST_MNEMONIC,
   requireEnvSecret,
   testPassword,
   waitForSelector,
@@ -60,7 +61,8 @@ const EVIDENCE_SCENARIO = "settings";
 const SAVED_TEXT = ["Saved.", "已保存"];
 const DURESS_ON_TEXT = ["On", "已开启"];
 const DURESS_OFF_TEXT = ["Off", "已关闭"];
-const UNIQUE_WORDS = [...new Set(TEST_MNEMONIC.split(" "))];
+let WRONG_PASSWORD = randomBytes(18).toString("hex");
+while (WRONG_PASSWORD === testPassword()) WRONG_PASSWORD = randomBytes(18).toString("hex");
 
 function includesAny(haystack, needles) {
   return needles.some((needle) => haystack.includes(needle));
@@ -303,7 +305,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     log(`device ${device.serial} ${device.model} API ${device.sdk}`);
     logcatClear();
 
-    // --- precondition: fixed-vector vault, unlocked, duress off ----------
+    // --- precondition: per-device vault, unlocked, duress off ------------
     conn = await freshProcess();
     const ready = await statusReady(conn);
     step(
@@ -317,11 +319,15 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     conn = ensured.conn;
     const unlocked = await statusReady(conn);
     step(
-      "vault is unlocked with the fixed vector",
+      "vault is unlocked with the injected test password",
       "unlocked",
       { state: unlocked?.value?.state ?? null },
       unlocked?.ok === true && unlocked.value?.state === "unlocked",
     );
+    const mnemonicForLeakCheck = await currentVaultMnemonic(conn);
+    const uniqueWordsForLeakCheck = [
+      ...new Set(mnemonicForLeakCheck.split(" ").filter(Boolean)),
+    ];
     step(
       "precondition: duress is off",
       false,
@@ -352,7 +358,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     step("the change-password page opens", true, openedChange, openedChange.ok);
     await submitChangePassword(
       conn,
-      "wrongpass17",
+      WRONG_PASSWORD,
       NEW_PASSWORD,
       NEW_PASSWORD,
     );
@@ -469,7 +475,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     const savedRestore = await waitSavedBack(conn, 60000);
     timings.restorePasswordMs = Date.now() - after;
     step(
-      "changing back to the fixed password returns to Security with Saved.",
+      "changing back to the injected password returns to Security with Saved.",
       true,
       { saved: savedRestore !== null },
       savedRestore !== null,
@@ -481,7 +487,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     await lockAndSubmit(conn, testPassword());
     const homeRestored = await waitForSelector(conn, ".chats, .home-placeholder", 90000);
     step(
-      "the fixed password unlocks again",
+      "the injected password unlocks again",
       true,
       { home: homeRestored === true },
       homeRestored === true,
@@ -574,7 +580,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     const finalHome = await backToHome(conn);
     const finalStatus = await statusReady(conn);
     step(
-      "the vault is left unlocked with the fixed password and duress off",
+      "the vault is left unlocked with the injected password and duress off",
       { state: "unlocked", duressEnabled: false, home: true },
       {
         state: finalStatus?.value?.state ?? null,
@@ -601,9 +607,9 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
       { label: "password", value: testPassword() },
       { label: "new password", value: NEW_PASSWORD },
       { label: "duress password", value: DURESS_PASSWORD },
-      { label: "mnemonic (full phrase)", value: TEST_MNEMONIC },
+      { label: "mnemonic (full phrase)", value: mnemonicForLeakCheck },
     ];
-    const wordNeedles = UNIQUE_WORDS.map((word) => ({
+    const wordNeedles = uniqueWordsForLeakCheck.map((word) => ({
       label: "mnemonic word (app process)",
       value: word,
     }));

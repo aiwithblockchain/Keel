@@ -3,23 +3,32 @@
 //
 // Flow:
 //   1. Uninitialized vault: the onboarding page holds FLAG_SECURE.
-//   2. Import the fixed test vector, enable a duress password (no product UI
-//      yet, so the command is driven directly through the Tauri bridge), lock.
+//   2. Provision this device's vault through the app UI: restore its recorded
+//      seed via KEEL_DEVICE_MNEMONIC (reuse path), or create a new account only
+//      with explicit KEEL_CREATE_DEVICE_ACCOUNT=1. Then enable a duress password
+//      (no product UI yet, so the command is driven directly through the Tauri
+//      bridge) and lock.
 //   3. Unlock with the duress password through the real lock screen: the
 //      primary operation fails with AUTH_FAILED, the keystore disappears, the
 //      status turns uninitialized, the normal password no longer unlocks, and
 //      biometrics stay off.
 //   4. The app falls back to onboarding in the same process (no reload/init):
 //      the window must still hold FLAG_SECURE. This is the hole under test.
-//   5. Rebuild the vault with the fixed vector and prove Home is reachable and
-//      the flag is released.
-//   6. The logcat buffer must never contain the password or the phrase.
+//   5. Rebuild the vault through the UI (same recorded seed when supplied) and
+//      prove Home is reachable and the flag is released.
+//   6. The logcat buffer must never contain the password or either phrase.
 //
 // Destroys the current test vault. Run explicitly, never from `run.sh all`:
-//   KEEL_ALLOW_CLEAR=1 KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 15
+//   KEEL_ALLOW_CLEAR=1 KEEL_DEVICE_MNEMONIC="<this device's recorded seed>" \
+//     KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 15
+// or, only when the checklist explicitly asks for a new account:
+//   KEEL_ALLOW_CLEAR=1 KEEL_CREATE_DEVICE_ACCOUNT=1 KEEL_SERIAL=... ./run.sh 15
 import {
   adb,
+  createVaultViaUi,
+  explicitDeviceMnemonic,
   freshProcess,
+  importVaultViaUi,
   invoke,
   logcatClear,
   log,
@@ -32,9 +41,7 @@ import {
   secureWindowInfo,
   sleep,
   status,
-  TEST_MNEMONIC,
   testPassword,
-  typeMnemonicKeyboard,
   waitForSelector,
 } from "./lib.mjs";
 
@@ -43,6 +50,18 @@ const DURESS_PASSWORD = requireEnvSecret(
   ">= 8 chars and different from KEEL_TEST_PASSWORD",
 );
 const EVIDENCE_SCENARIO = "duress"; // keeps the required evidence dir name
+
+async function provisionForDuress(conn) {
+  const seed = explicitDeviceMnemonic();
+  if (seed) return importVaultViaUi(conn, { mnemonic: seed, keepPhrase: true });
+  if (process.env.KEEL_CREATE_DEVICE_ACCOUNT === "1") {
+    return createVaultViaUi(conn, { keepPhrase: true });
+  }
+  throw new Error(
+    "15 destroys/recreates the vault: set KEEL_DEVICE_MNEMONIC to this device's recorded seed " +
+      "to restore the same account, or explicitly set KEEL_CREATE_DEVICE_ACCOUNT=1 for a new UI account.",
+  );
+}
 
 let originalScreenTimeout = null;
 process.on("exit", () => {
@@ -60,60 +79,6 @@ process.on("exit", () => {
 
 async function evalValue(conn, expression, timeoutMs = 15000) {
   return conn.evaluate(expression, timeoutMs);
-}
-
-async function setNativeValue(conn, selector, value) {
-  return evalValue(
-    conn,
-    `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) return { ok: false, reason: "missing ${selector}" };
-      const proto = el instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, "value").set.call(
-        el,
-        ${JSON.stringify(value)},
-      );
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      return { ok: true, value: el.value };
-    })()`,
-  );
-}
-
-/** Walk the existing import onboarding flow with a known vector. */
-async function importOnboarding(conn, { mnemonic, password }) {
-  const stepOne = await waitForSelector(conn, ".choice", 60000);
-  if (!stepOne) throw new Error("onboarding step 1 did not render");
-
-  await evalValue(conn, `document.querySelector(".consent .cbox").click()`);
-  // Let React commit the consent state before the choice handler reads it.
-  await sleep(200);
-  await evalValue(conn, `document.querySelectorAll(".choice")[1].click()`);
-
-  const importReady = await waitForSelector(conn, "#keel-import-words", 60000);
-  if (!importReady) throw new Error("import step did not render");
-  const typed = await typeMnemonicKeyboard(conn, mnemonic);
-  if (!typed?.ok) {
-    throw new Error(`mnemonic input failed: ${JSON.stringify(typed)}`);
-  }
-  await evalValue(conn, `document.querySelector(".divider + .primary").click()`);
-
-  const passwordReady = await waitForSelector(conn, "#keel-password", 30000);
-  if (!passwordReady) throw new Error("password step did not render");
-  await setNativeValue(conn, "#keel-password", password);
-  await setNativeValue(conn, "#keel-password2", password);
-  await sleep(200);
-  await evalValue(conn, `document.querySelector(".divider + .primary").click()`);
-
-  const done = await waitForSelector(conn, ".identity-addr", 60000);
-  if (!done) throw new Error("onboarding done step did not render");
-  await evalValue(
-    conn,
-    `document.querySelector(".identity-card + .primary").click()`,
-  );
-  const homeReady = await waitForSelector(conn, ".chats, .home-placeholder", 30000);
-  return { homeReady: homeReady === true };
 }
 
 /** Type a password into the hard lock screen and submit. */
@@ -202,7 +167,7 @@ function captureSecureEvidence(dir, name, summary, key) {
 }
 
 /** Plaintext leak check over the raw buffer; never log the secret itself. */
-function findLogcatLeaks() {
+function findLogcatLeaks(phrases) {
   let raw = "";
   try {
     raw = adb("logcat", "-d");
@@ -211,16 +176,16 @@ function findLogcatLeaks() {
   }
   const needles = [
     { label: "password", value: testPassword() },
-    { label: "mnemonic", value: TEST_MNEMONIC },
+    ...phrases.map((value) => ({ label: "mnemonic", value })),
     { label: "duress", value: DURESS_PASSWORD },
   ];
   const leaks = needles
     .filter((needle) => needle.value && raw.includes(needle.value))
     .map((needle) => needle.label);
-  const sanitized = raw
-    .replaceAll(testPassword(), "[REDACTED]")
-    .replaceAll(TEST_MNEMONIC, "[REDACTED]")
-    .replaceAll(DURESS_PASSWORD, "[REDACTED]");
+  let sanitized = raw;
+  for (const needle of needles) {
+    if (needle.value) sanitized = sanitized.split(needle.value).join("[REDACTED]");
+  }
   return { raw, sanitized, leaks };
 }
 
@@ -262,30 +227,29 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     onboardingSecure.info.secure === true,
   );
 
-  // --- 2. fixed-vector vault, duress enabled, locked ---------------------
-  const imported = await importOnboarding(conn, {
-    mnemonic: TEST_MNEMONIC,
-    password: testPassword(),
-  });
+  // --- 2. per-device vault (restored seed or explicit UI create) --------
+  const phrasesInMemory = [];
+  const created = await provisionForDuress(conn);
+  phrasesInMemory.push(created.phrase);
   step(
-    "the fixed-vector import lands on Home",
-    true,
-    imported,
-    imported.homeReady === true,
+    "the per-device UI vault lands on Home",
+    { wordCount: 12 },
+    { created: created.created === true, restored: created.restored === true, wordCount: created.wordCount },
+    created.wordCount === 12 && (created.created === true || created.restored === true),
   );
-  const afterImport = await status(conn);
+  const afterCreate = await status(conn);
   step(
-    "vault_status is unlocked after import",
+    "vault_status is unlocked after onboarding",
     "unlocked",
-    afterImport?.value?.state,
-    afterImport?.ok === true && afterImport.value?.state === "unlocked",
+    afterCreate?.value?.state,
+    afterCreate?.ok === true && afterCreate.value?.state === "unlocked",
   );
-  const secureAfterImport = secureWindowInfo();
+  const secureAfterCreate = secureWindowInfo();
   step(
     "FLAG_SECURE clears once the vault exists",
     false,
-    { secure: secureAfterImport.secure },
-    secureAfterImport.secure === false,
+    { secure: secureAfterCreate.secure },
+    secureAfterCreate.secure === false,
   );
   step("the keystore file exists", true, keystoreExists(), keystoreExists());
 
@@ -414,16 +378,14 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     afterDuress.info.secure === true,
   );
 
-  // --- 5. rebuild the fixed-vector vault --------------------------------
-  const rebuilt = await importOnboarding(conn, {
-    mnemonic: TEST_MNEMONIC,
-    password: testPassword(),
-  });
+  // --- 5. rebuild the per-device vault through onboarding ----------------
+  const rebuilt = await provisionForDuress(conn);
+  phrasesInMemory.push(rebuilt.phrase);
   step(
-    "the vault is rebuilt and Home is reachable",
-    true,
-    rebuilt,
-    rebuilt.homeReady === true,
+    "a per-device vault is rebuilt through onboarding and Home is reachable",
+    { wordCount: 12 },
+    { created: rebuilt.created === true, restored: rebuilt.restored === true, wordCount: rebuilt.wordCount },
+    rebuilt.wordCount === 12 && (rebuilt.created === true || rebuilt.restored === true),
   );
   const rebuiltStatus = await status(conn);
   step(
@@ -460,7 +422,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   // --- 6. no plaintext credentials in logcat ----------------------------
-  const leak = findLogcatLeaks();
+  const leak = findLogcatLeaks(phrasesInMemory);
   if (leak.sanitized !== undefined) {
     saveText(dir, "logcat-sanitized.txt", leak.sanitized);
   }

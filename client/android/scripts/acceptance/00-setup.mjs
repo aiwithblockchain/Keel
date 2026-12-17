@@ -1,10 +1,18 @@
-// 00 — establish a known vault and Home screen.
-// Optional KEEL_CLEAR=1 wipes app data first (destroys the vault).
+// 00 — establish/reuse this device's account and show Home.
+// Existing vault data is reused by default (no uninstall/clear/new account).
+// Explicit new-account mode: KEEL_CREATE_DEVICE_ACCOUNT=1 clears app data and
+// creates a new per-device account through the APP UI.
+// Explicit clear: KEEL_CLEAR=1 wipes app data first, then restores
+// KEEL_DEVICE_MNEMONIC (explicit per-device recorded seed, no default) via the
+// APP import UI or creates through the APP UI when no seed is supplied.
+// With no vault at all, ensureHome restores KEEL_DEVICE_MNEMONIC if supplied,
+// otherwise creates via the APP UI.
 import {
   adb,
   APK,
   connectApp,
   ensureHome,
+  explicitDeviceMnemonic,
   logcatClear,
   logcatTail,
   PKG,
@@ -19,7 +27,17 @@ import {
 await runScenario("00-setup", async ({ dir, summary, step }) => {
   logcatClear();
 
-  if (process.env.KEEL_CLEAR === "1") {
+  const seedSelected = explicitDeviceMnemonic();
+  if (seedSelected && process.env.KEEL_CREATE_DEVICE_ACCOUNT === "1") {
+    throw new Error(
+      "ambiguous provisioning: set KEEL_DEVICE_MNEMONIC to restore this device's existing account, " +
+        "or set KEEL_CREATE_DEVICE_ACCOUNT=1 for a new UI account, not both.",
+    );
+  }
+  if (
+    process.env.KEEL_CLEAR === "1" ||
+    process.env.KEEL_CREATE_DEVICE_ACCOUNT === "1"
+  ) {
     adb("shell", `pm clear ${PKG}`);
     summary.cleared = true;
   }
@@ -45,4 +63,7 @@ await runScenario("00-setup", async ({ dir, summary, step }) => {
   saveScreenshot(dir, "home.png");
 
   summary.createdVault = ensured.created === true;
+  summary.restoredVault = ensured.restored === true;
+  summary.accountFlow = ensured.accountFlow || "existing-vault";
+  summary.reusedExistingVault = ensured.accountFlow === "existing-vault";
 });

@@ -85,8 +85,10 @@ export const RUN_ID =
     .replace(/\.\d+Z$/, "")
     .replace("T", "-");
 
-// Fixed test vectors. The mnemonic is a public BIP39 test vector; passwords
-// are injected per run and have no default (a missing value aborts).
+// Credentials have no defaults. Passwords are injected per run via the
+// environment; each device has its own recorded seed/account that may be
+// reused (restored via explicit per-device env or the app UI). Never ship a
+// shared mnemonic vector or reuse another device's seed.
 export function requireEnvSecret(name, hint = "") {
   const value = process.env[name];
   if (!value) {
@@ -105,9 +107,142 @@ export function testPassword() {
   );
 }
 
-export const TEST_MNEMONIC =
-  process.env.KEEL_TEST_MNEMONIC ||
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+let cachedDeviceNickname = null;
+
+function sanitizeNicknamePart(value) {
+  return String(value || "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function shortenEmulatorModel(model) {
+  const cleaned = sanitizeNicknamePart(model);
+  if (!cleaned) return "";
+  if (/^Android SDK built for/i.test(cleaned)) return "Android SDK";
+  const withoutAbi = cleaned
+    .replace(/[_-](?:arm64-v8a|armeabi-v7a|arm64|x86_64|x86)$/i, "")
+    .trim();
+  return withoutAbi || cleaned;
+}
+
+function fitNickname(prefix, model) {
+  const cleanPrefix = sanitizeNicknamePart(prefix);
+  const maxModel = 24 - [...cleanPrefix].length - 1;
+  let modelScalars = [...sanitizeNicknamePart(model)];
+  if (modelScalars.length > maxModel) {
+    modelScalars = [...modelScalars.slice(0, Math.max(1, maxModel)).join("")];
+    while (modelScalars.length > 1) {
+      const last = modelScalars[modelScalars.length - 1];
+      if (!/[\s_-]/u.test(last)) break;
+      modelScalars.pop();
+    }
+  }
+  const modelPart = modelScalars.join("") || "device";
+  return `${cleanPrefix} ${modelPart}`;
+}
+
+/**
+ * Nickname that identifies platform + device type + model in a multi-device
+ * round: real device "Android真机 SM-F711U1" (19 scalars), emulator
+ * "Android模拟器 sdk_gphone64" (23 scalars; the ro.product.model ABI suffix
+ * "_arm64" is dropped). The app/kernel limit is 24 Unicode scalars; any other
+ * over-long model is shortened cleanly to a <=24-scalar identifiable name
+ * without an ellipsis, and the exact requested/used values are printed.
+ */
+export function deviceNickname() {
+  if (cachedDeviceNickname !== null) return cachedDeviceNickname;
+  let model = "";
+  try {
+    model = (deviceInfo().model || "").trim();
+  } catch {
+    model = "";
+  }
+  let qemu = false;
+  try {
+    qemu =
+      sh("getprop ro.kernel.qemu").trim() === "1" ||
+      sh("getprop ro.boot.qemu").trim() === "1";
+  } catch {
+    qemu = false;
+  }
+  const emulator =
+    /^emulator-/i.test(String(SERIAL || "")) ||
+    qemu ||
+    /sdk_gphone|android sdk built for|emulator/i.test(model);
+  const rawModel = model || String(SERIAL || "device");
+  const requestedModel = emulator ? shortenEmulatorModel(rawModel) : rawModel;
+  const prefix = `Android${emulator ? "模拟器" : "真机"}`;
+  const requested = `${prefix} ${sanitizeNicknamePart(rawModel)}`.trim();
+  const chosen = fitNickname(prefix, requestedModel);
+  if (chosen !== requested || chosen !== `${prefix} ${requestedModel}`.trim()) {
+    log(
+      `[nickname] requested "${requested}" (${[...requested].length} Unicode scalars); ` +
+        `using "${chosen}" (${[...chosen].length}) to fit app nickname limit 24.`,
+    );
+  }
+  cachedDeviceNickname = chosen;
+  return cachedDeviceNickname;
+}
+
+// Runtime-only secrets (generated/recorded phrases and passwords) kept in
+// memory so evidence redaction can remove them without writing them anywhere.
+const runtimeSecrets = new Set();
+
+export function registerSecretForRedaction(value) {
+  if (typeof value === "string" && value.trim()) {
+    runtimeSecrets.add(value.trim());
+  }
+}
+
+/**
+ * Explicit per-device seed for restoring/reusing this device's own account.
+ * There is NO default: null when unset; when supplied it is kept in memory
+ * only and never shared across devices or written to evidence/logs.
+ */
+export function explicitDeviceMnemonic() {
+  const raw = process.env.KEEL_DEVICE_MNEMONIC;
+  if (!raw || !raw.trim()) return null;
+  const words = raw.trim().split(/\s+/).filter(Boolean);
+  if (words.length !== 12) {
+    throw new Error(
+      "KEEL_DEVICE_MNEMONIC must be this device's recorded 12-word seed (no default; never share it across devices).",
+    );
+  }
+  const phrase = words.join(" ");
+  registerSecretForRedaction(phrase);
+  return phrase;
+}
+
+function requireProvisioningChoice() {
+  const seed = explicitDeviceMnemonic();
+  if (seed && process.env.KEEL_CREATE_DEVICE_ACCOUNT === "1") {
+    throw new Error(
+      "ambiguous provisioning: set KEEL_DEVICE_MNEMONIC to restore this device's existing account, " +
+        "or set KEEL_CREATE_DEVICE_ACCOUNT=1 for a new UI account, not both.",
+    );
+  }
+  if (seed) return { mode: "seed", seed };
+  return { mode: "ui-create", seed: null };
+}
+
+function redactSecrets(text) {
+  let out = String(text ?? "");
+  for (const name of [
+    "KEEL_TEST_PASSWORD",
+    "KEEL_TEST_NEW_PASSWORD",
+    "KEEL_TEST_PASSWORD_ALT",
+    "KEEL_TEST_DURESS",
+    "KEEL_DEVICE_MNEMONIC",
+  ]) {
+    const value = process.env[name];
+    if (value) out = out.split(value).join("[REDACTED]");
+  }
+  for (const value of runtimeSecrets) {
+    out = out.split(value).join("[REDACTED]");
+  }
+  return out;
+}
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -534,6 +669,316 @@ export async function readMnemonicKeyboard(conn) {
     .filter(Boolean);
 }
 
+/** Accept the onboarding consent checkbox if it is not already accepted. */
+export async function acceptOnboardingConsent(conn) {
+  const read = () =>
+    conn.evaluate(
+      `document.querySelector(".consent .cbox")?.getAttribute("aria-pressed") ?? null`,
+    );
+  if ((await read()) === "true") return true;
+  const clicked = await conn.evaluate(`(() => {
+    const el = document.querySelector(".consent .cbox");
+    if (!el || el.disabled) return false;
+    el.click();
+    return true;
+  })()`);
+  if (!clicked) return false;
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if ((await read()) === "true") return true;
+    await sleep(100);
+  }
+  return false;
+}
+
+/** Click a visible primary/ghost button in onboarding's .ob-actions row. */
+export async function clickOnboardingAction(conn, kind) {
+  return conn.evaluate(`(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden";
+    };
+    const buttons = [...document.querySelectorAll(".ob-actions button")].filter(visible);
+    const button = buttons.find((b) =>
+      ${JSON.stringify(kind)} === "primary"
+        ? /\\bprimary\\b/.test(String(b.className))
+        : /\\bghost\\b/.test(String(b.className)),
+    );
+    if (!button) return { ok: false, reason: "button missing" };
+    if (button.disabled) return { ok: false, reason: "button disabled" };
+    button.click();
+    return { ok: true, text: (button.innerText || "").trim() };
+  })()`);
+}
+
+/** Read the 12 words shown in the create preview. Keep them in memory only. */
+export async function readMnemonicGrid(conn) {
+  const words = await conn.evaluate(
+    `(() => [...document.querySelectorAll(".word-grid .word")]
+      .map((el) => (el.textContent || "").replace(/^\\d+\\s*/, "").trim()))()`,
+  );
+  return Array.isArray(words) ? words.filter(Boolean) : [];
+}
+
+/**
+ * Enter the app's create-account preview and return its freshly generated
+ * phrase (registered for evidence redaction only, never logged or saved).
+ * Leaves the UI on the word grid; caller decides whether to continue or back.
+ */
+export async function previewCreateMnemonic(conn) {
+  if (!(await waitForSelector(conn, ".choice", 60000))) {
+    throw new Error("onboarding step 1 did not render");
+  }
+  if (!(await acceptOnboardingConsent(conn))) {
+    throw new Error("onboarding consent was not accepted");
+  }
+  const clicked = await conn.evaluate(`(() => {
+    const choices = [...document.querySelectorAll(".choice")];
+    const createChoice = choices[0] || choices.find((el) => /create|创建/i.test(el.innerText || ""));
+    if (!createChoice || createChoice.disabled) return false;
+    createChoice.click();
+    return true;
+  })()`);
+  if (!clicked) throw new Error("onboarding create choice missing");
+  if (!(await waitForSelector(conn, ".word-grid .word", 60000))) {
+    throw new Error("create preview did not render");
+  }
+  const words = await readMnemonicGrid(conn);
+  if (words.length !== 12) {
+    throw new Error(`create preview returned ${words.length} words; expected 12`);
+  }
+  const phrase = words.join(" ");
+  registerSecretForRedaction(phrase);
+  return phrase;
+}
+
+async function setInputValue(conn, selector, value) {
+  const result = await conn.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return { ok: false, reason: "missing" };
+    const proto = el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true };
+  })()`);
+  await sleep(120);
+  if (!result?.ok) throw new Error(`could not fill ${selector}`);
+  return result;
+}
+
+async function waitForPrimaryEnabled(conn, timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const enabled = await conn
+      .evaluate(`(() => {
+        const button = [...document.querySelectorAll(".ob-actions button")]
+          .find((b) => /\\bprimary\\b/.test(String(b.className)));
+        return !!button && !button.disabled;
+      })()`)
+      .catch(() => false);
+    if (enabled === true) return true;
+    await sleep(120);
+  }
+  return false;
+}
+
+async function maybePauseForSeedRecord() {
+  const waitMs = Number(process.env.KEEL_SEED_RECORD_WAIT_MS || 0);
+  if (Number.isFinite(waitMs) && waitMs > 0) {
+    log(
+      `[create] record this device's 12-word seed from the device screen now; ` +
+        `continuing in ${Math.round(waitMs / 1000)}s (seed is never printed/logged by this script).`,
+    );
+    await sleep(waitMs);
+  }
+}
+
+/** Walk create-account from step 1 through the mnemonic confirmation page to step 3. */
+async function enterCreateToPassword(conn) {
+  const phrase = await previewCreateMnemonic(conn);
+  const words = phrase.split(" ");
+  await maybePauseForSeedRecord();
+  const wrote = await clickOnboardingAction(conn, "primary");
+  if (!wrote?.ok) {
+    throw new Error(`create preview continue failed: ${wrote?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, ".confirm-block", 30000))) {
+    throw new Error("create confirmation step did not render");
+  }
+  const picked = await conn.evaluate(
+    `(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const words = ${JSON.stringify(words)};
+      const blocks = [...document.querySelectorAll(".confirm-block")];
+      if (blocks.length === 0) return { ok: false, reason: "no confirmation blocks" };
+      for (const block of blocks) {
+        const label = block.querySelector(".tiny")?.textContent || "";
+        const match = label.match(/\\d+/);
+        if (!match) return { ok: false, reason: "confirmation label has no index" };
+        const target = words[Number(match[0]) - 1];
+        if (!target) return { ok: false, reason: "confirmation index out of range" };
+        const option = [...block.querySelectorAll(".confirm-row .word, .word")]
+          .find((el) => (el.textContent || "").trim() === target);
+        if (!option) return { ok: false, reason: "confirmation option missing" };
+        option.click();
+        await wait(120);
+      }
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        const button = [...document.querySelectorAll(".ob-actions button")]
+          .find((b) => /\\bprimary\\b/.test(String(b.className)));
+        if (button && !button.disabled) return { ok: true };
+        await wait(100);
+      }
+      return { ok: false, reason: "confirmation continue stayed disabled" };
+    })()`,
+  );
+  if (!picked?.ok) {
+    throw new Error(`create confirmation failed: ${picked?.reason || "unknown"}`);
+  }
+  const cont = await clickOnboardingAction(conn, "primary");
+  if (!cont?.ok) {
+    throw new Error(`create confirmation continue failed: ${cont?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, "#keel-password", 30000))) {
+    throw new Error("password step did not render after create confirmation");
+  }
+  return { words, phrase };
+}
+
+export async function enterCreateOnboardingToPassword(conn) {
+  const { words } = await enterCreateToPassword(conn);
+  return { wordCount: words.length };
+}
+
+/** Walk import onboarding from step 1 to step 3 using this device's recorded seed. */
+export async function enterImportOnboardingToPassword(
+  conn,
+  mnemonic = explicitDeviceMnemonic(),
+) {
+  if (!mnemonic) {
+    throw new Error(
+      "import onboarding requires this device's recorded 12-word seed via KEEL_DEVICE_MNEMONIC (no default).",
+    );
+  }
+  const words = mnemonic.trim().split(/\s+/).filter(Boolean);
+  if (words.length !== 12) {
+    throw new Error("import onboarding seed must contain exactly 12 words");
+  }
+  const phrase = words.join(" ");
+  registerSecretForRedaction(phrase);
+  if (!(await waitForSelector(conn, ".choice", 60000))) {
+    throw new Error("onboarding step 1 did not render");
+  }
+  if (!(await acceptOnboardingConsent(conn))) {
+    throw new Error("onboarding consent was not accepted");
+  }
+  const clicked = await conn.evaluate(`(() => {
+    const choices = [...document.querySelectorAll(".choice")];
+    const importChoice = choices[1] || choices.find((el) => /import|导入/i.test(el.innerText || ""));
+    if (!importChoice || importChoice.disabled) return false;
+    importChoice.click();
+    return true;
+  })()`);
+  if (!clicked) throw new Error("onboarding import choice missing");
+  if (!(await waitForSelector(conn, "#keel-import-words", 60000))) {
+    throw new Error("import step did not render");
+  }
+  const typed = await typeMnemonicKeyboard(conn, phrase);
+  if (!typed?.ok) {
+    throw new Error(`import phrase input failed: ${typed?.reason || "unknown"}`);
+  }
+  const cont = await clickOnboardingAction(conn, "primary");
+  if (!cont?.ok) {
+    throw new Error(`import continue failed: ${cont?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, "#keel-password", 30000))) {
+    throw new Error("password step did not render after import validation");
+  }
+  return { wordCount: words.length };
+}
+
+async function completeOnboardingAfterPassword(conn, nickname) {
+  const password = testPassword();
+  await setInputValue(conn, "#keel-password", password);
+  await setInputValue(conn, "#keel-password2", password);
+  await sleep(250);
+  const cont = await clickOnboardingAction(conn, "primary");
+  if (!cont?.ok) {
+    throw new Error(`password continue failed: ${cont?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, "#keel-nickname", 60000))) {
+    throw new Error("done step did not render after password");
+  }
+  await setInputValue(conn, "#keel-nickname", nickname);
+  if (!(await waitForPrimaryEnabled(conn, 10000))) {
+    throw new Error("done Start did not enable after nickname");
+  }
+  const start = await clickOnboardingAction(conn, "primary");
+  if (!start?.ok) {
+    throw new Error(`done Start failed: ${start?.reason || "unknown"}`);
+  }
+  if (!(await waitForSelector(conn, ".chats, .home-placeholder", 60000))) {
+    throw new Error("Home did not render after completing onboarding");
+  }
+}
+
+/**
+ * Create a brand-new vault through the real onboarding create-account UI.
+ * Every device gets its own app-generated phrase and device-platform nickname;
+ * the password comes only from KEEL_TEST_PASSWORD. Never logs or persists the
+ * phrase (returns it only when keepPhrase=true, for in-memory leak checks).
+ */
+export async function createVaultViaUi(conn, { nickname = deviceNickname(), keepPhrase = false } = {}) {
+  const { words, phrase } = await enterCreateToPassword(conn);
+  await completeOnboardingAfterPassword(conn, nickname);
+  return {
+    created: true,
+    restored: false,
+    wordCount: words.length,
+    phrase: keepPhrase ? phrase : null,
+  };
+}
+
+/**
+ * Restore/reuse this device's account by importing its recorded seed through
+ * the real onboarding UI. The seed is in memory only (never logged or saved).
+ */
+export async function importVaultViaUi(
+  conn,
+  { mnemonic = explicitDeviceMnemonic(), nickname = deviceNickname(), keepPhrase = false } = {},
+) {
+  const { wordCount } = await enterImportOnboardingToPassword(conn, mnemonic);
+  const phrase = mnemonic.trim().split(/\s+/).filter(Boolean).join(" ");
+  await completeOnboardingAfterPassword(conn, nickname);
+  return {
+    created: false,
+    restored: true,
+    wordCount,
+    phrase: keepPhrase ? phrase : null,
+  };
+}
+
+/** Export the current vault phrase for in-memory leak checks only. */
+export async function currentVaultMnemonic(conn) {
+  const result = await invoke(
+    conn,
+    "vault_export_mnemonic",
+    { password: testPassword() },
+    120000,
+  );
+  if (!result?.ok || !Array.isArray(result.value?.words)) {
+    throw new Error("vault_export_mnemonic failed for the in-memory leak check");
+  }
+  const phrase = result.value.words.join(" ");
+  registerSecretForRedaction(phrase);
+  return phrase;
+}
+
 /** Start (or bring to front) the app and attach CDP. */
 export async function connectApp({ foreground = true, previousPid = "" } = {}) {
   let pid = "";
@@ -777,25 +1222,12 @@ export async function reloadPage(conn, timeoutMs = 120000) {
   throw new Error("page did not reload/settle");
 }
 
-export async function seedVault(conn) {
-  const imported = await invoke(conn, "vault_import", {
-    words: TEST_MNEMONIC.split(" "),
-    password: testPassword(),
-  }, 60000);
-  if (!imported?.ok) {
-    throw new Error(`vault_import failed: ${JSON.stringify(imported?.error)}`);
-  }
-  const next = await reloadPage(conn);
-  if (!(await waitForSelector(next, ".chats, .home-placeholder", 60000))) {
-    throw new Error("home did not render after seeding a vault");
-  }
-  return { conn: next, imported };
-}
-
 /** Ensure a vault exists and the UI is on Home. Returns the (possibly new) conn. */
 export async function ensureHome(conn) {
   let state = await settleUi(conn, 60000);
-  if (state?.home) return { conn, state, created: false };
+  if (state?.home) {
+    return { conn, state, created: false, restored: false, accountFlow: "existing-vault" };
+  }
 
   if (state?.lockInput || state?.soft) {
     const result = await uiUnlock(conn);
@@ -804,13 +1236,30 @@ export async function ensureHome(conn) {
     }
     state = await uiState(conn);
     if (!state?.home) throw new Error("unlock succeeded but Home is absent");
-    return { conn, state, created: false };
+    return { conn, state, created: false, restored: false, accountFlow: "existing-vault" };
   }
 
   const st = await status(conn);
   if (st?.ok && st.value?.state === "uninitialized") {
-    const seeded = await seedVault(conn);
-    return { conn: seeded.conn, state: await uiState(seeded.conn), created: true };
+    const choice = requireProvisioningChoice();
+    if (choice.mode === "seed") {
+      await importVaultViaUi(conn, { mnemonic: choice.seed });
+      return {
+        conn,
+        state: await uiState(conn),
+        created: false,
+        restored: true,
+        accountFlow: "restored-from-recorded-seed",
+      };
+    }
+    const created = await createVaultViaUi(conn);
+    return {
+      conn,
+      state: await uiState(conn),
+      created: created.created === true,
+      restored: false,
+      accountFlow: "ui-create",
+    };
   }
 
   if (st?.ok && st.value?.state === "locked") {
@@ -824,7 +1273,13 @@ export async function ensureHome(conn) {
     if (!(await waitForSelector(next, ".chats, .home-placeholder", 60000))) {
       throw new Error("Home did not render after direct unlock");
     }
-    return { conn: next, state: await uiState(next), created: false };
+    return {
+      conn: next,
+      state: await uiState(next),
+      created: false,
+      restored: false,
+      accountFlow: "existing-vault",
+    };
   }
 
   throw new Error(`unexpected UI/state: ${JSON.stringify({ state, status: st })}`);
@@ -1073,11 +1528,9 @@ export function logcatTail(lines = 800) {
   try {
     const text = adb("logcat", "-d", "-t", String(lines));
     // Never persist test credentials, even if some layer echoes command args.
-    return text
-      .replaceAll(testPassword(), "[REDACTED]")
-      .replaceAll(TEST_MNEMONIC, "[REDACTED]");
+    return redactSecrets(text);
   } catch (error) {
-    return String(error);
+    return redactSecrets(String(error));
   }
 }
 

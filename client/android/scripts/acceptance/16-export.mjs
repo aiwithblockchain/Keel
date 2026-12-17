@@ -1,25 +1,23 @@
 // 16 — vault export commands (standalone; keeps the existing vault usable).
 //
 // Assertions:
-//   1. Unlocked, correct password: the mnemonic is 12 words and matches the
-//      fixed vector; two calls agree. The wallet key is 64 lowercase hex and
-//      two calls agree (and match the repository's known vector for this
-//      mnemonic).
+//   1. Unlocked, correct password: the mnemonic is 12 words and two calls
+//      agree. The wallet key is 64 lowercase hex and two calls agree.
 //   2. Locked, correct password: the shared kernel's export path derives the
 //      key from the supplied password and never reads the session's unlocked
 //      state, so both exports succeed while locked. The vault stays locked.
 //   3. Wrong password: AUTH_FAILED for both commands, and the error payload
 //      carries none of the export material.
-//   4. Evidence stores only descriptors (word count, SHA-256, format, codes,
-//      timings); it never stores the phrase or the private key. The raw key is
-//      compared in memory against the known vector.
+//   4. Evidence stores only non-secret descriptors (word count, format, codes,
+//      timings); it never stores the phrase, its hash or the private key. The
+//      exported values are compared only in memory against each other.
 //   5. logcat must not contain the password, any mnemonic word, or the private
 //      key. The buffer is sanitized before it is saved.
 //   6. The vault is left unlocked and Home is reachable.
 //
-// Never run from `run.sh all`; it needs the fixed-vector vault that
-// `00-setup`/15 leave behind. It does not create, change or clear the vault.
-import { createHash } from "node:crypto";
+// Never run from `run.sh all`; it needs a per-device vault that
+// `00-setup`/15/23 leave behind. It does not create, change or clear the vault.
+import { randomBytes } from "node:crypto";
 import {
   adb,
   alive,
@@ -34,31 +32,17 @@ import {
   saveText,
   sleep,
   status,
-  TEST_MNEMONIC,
   testPassword,
   waitForSelector,
 } from "./lib.mjs";
 
 const EVIDENCE_SCENARIO = "export";
 
-// The all-zero-entropy BIP-39 vector ("abandon … about") is the repository's
-// independent reference vector; `crates/keel-core/src/keys.rs` pins this
-// wallet key for it. It is a public test vector, never a real key.
-const KNOWN_WALLET_KEY =
-  "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727";
-const KNOWN_WORDS = TEST_MNEMONIC.split(" ");
-const UNIQUE_WORDS = [...new Set(KNOWN_WORDS)];
-
-const sha256 = (value) =>
-  createHash("sha256").update(value, "utf8").digest("hex");
-
 function mnemonicDescriptor(result) {
   const words = Array.isArray(result?.value?.words) ? result.value.words : null;
   return {
     ok: result?.ok === true,
     wordCount: words ? words.length : null,
-    matchesVector: words ? words.join(" ") === TEST_MNEMONIC : false,
-    sha256: words ? sha256(words.join(" ")) : null,
   };
 }
 
@@ -66,21 +50,15 @@ function walletKeyDescriptor(result, key) {
   return {
     ok: result?.ok === true,
     format: typeof key === "string" && /^[0-9a-f]{64}$/.test(key),
-    matchesKnownVector: key === KNOWN_WALLET_KEY,
-    sha256: typeof key === "string" ? sha256(key) : null,
   };
 }
 
 /** The CommandError payload must not echo any exported material. */
-function errorPayloadLeaks(error, extraKey) {
+function errorPayloadLeaks(error, extraKey, phrase) {
   const text = JSON.stringify(error ?? null);
-  const leaked = [
-    testPassword(),
-    TEST_MNEMONIC,
-    ...UNIQUE_WORDS,
-    KNOWN_WALLET_KEY,
-    extraKey,
-  ].filter((needle) => needle && text.includes(needle));
+  const leaked = [testPassword(), phrase, extraKey].filter(
+    (needle) => needle && text.includes(needle),
+  );
   return leaked.length > 0;
 }
 
@@ -128,7 +106,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   log(`device ${device.serial} ${device.model} API ${device.sdk}`);
   logcatClear();
 
-  // --- precondition: fixed-vector vault exists -------------------------
+  // --- precondition: per-device vault exists ---------------------------
   let conn = await freshProcess();
   const initial = await statusReady(conn);
   step(
@@ -142,7 +120,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   conn = ensured.conn;
   const unlocked = await statusReady(conn);
   step(
-    "vault is unlocked with the fixed vector",
+    "vault is unlocked with the injected test password",
     "unlocked",
     { state: unlocked?.value?.state ?? null },
     unlocked?.ok === true && unlocked.value?.state === "unlocked",
@@ -160,21 +138,20 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   after = Date.now();
   const m2 = await exportMnemonic(conn, testPassword());
   timings.mnemonicUnlocked2Ms = Date.now() - after;
-  const m2d = mnemonicDescriptor(m2);
   const m2Phrase = Array.isArray(m2?.value?.words)
     ? m2.value.words.join(" ")
     : null;
 
   step(
-    "unlocked: mnemonic export succeeds and matches the fixed vector",
-    { ok: true, wordCount: 12, matchesVector: true },
+    "unlocked: mnemonic export succeeds with 12 words",
+    { ok: true, wordCount: 12 },
     m1d,
-    m1d.ok && m1d.wordCount === 12 && m1d.matchesVector === true,
+    m1d.ok && m1d.wordCount === 12,
   );
   step(
     "unlocked: two mnemonic exports agree",
-    true,
-    { equal: m1Phrase !== null && m1Phrase === m2Phrase, sha256: m2d.sha256 },
+    { equal: true },
+    { equal: m1Phrase !== null && m1Phrase === m2Phrase },
     m1Phrase !== null && m1Phrase === m2Phrase,
   );
 
@@ -188,18 +165,17 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   const k2 = await exportWalletKey(conn, testPassword());
   timings.walletKeyUnlocked2Ms = Date.now() - after;
   const k2Key = typeof k2?.value?.privateKey === "string" ? k2.value.privateKey : null;
-  const k2d = walletKeyDescriptor(k2, k2Key);
 
   step(
-    "unlocked: wallet key is 64 lowercase hex and matches the known vector",
-    { ok: true, format: true, matchesKnownVector: true },
+    "unlocked: wallet key is 64 lowercase hex",
+    { ok: true, format: true },
     k1d,
-    k1d.ok && k1d.format === true && k1d.matchesKnownVector === true,
+    k1d.ok && k1d.format === true,
   );
   step(
     "unlocked: two wallet-key exports agree",
-    true,
-    { equal: k1Key !== null && k1Key === k2Key, sha256: k2d.sha256 },
+    { equal: true },
+    { equal: k1Key !== null && k1Key === k2Key },
     k1Key !== null && k1Key === k2Key,
   );
 
@@ -234,15 +210,15 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
 
   step(
     "locked: mnemonic export succeeds with the correct password",
-    { ok: true, wordCount: 12, matchesVector: true },
+    { ok: true, wordCount: 12 },
     mLockedD,
-    mLockedD.ok && mLockedD.wordCount === 12 && mLockedD.matchesVector === true,
+    mLockedD.ok && mLockedD.wordCount === 12,
   );
   step(
-    "locked: wallet-key export succeeds and matches the known vector",
-    { ok: true, format: true, matchesKnownVector: true },
+    "locked: wallet-key export succeeds with 64 lowercase hex",
+    { ok: true, format: true },
     kLockedD,
-    kLockedD.ok && kLockedD.format === true && kLockedD.matchesKnownVector === true,
+    kLockedD.ok && kLockedD.format === true,
   );
   step(
     "export does not depend on session unlock (kernel semantic)",
@@ -264,16 +240,18 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   );
 
   // --- 3. wrong password ------------------------------------------------
+  let wrongPassword = randomBytes(18).toString("hex");
+  while (wrongPassword === testPassword()) wrongPassword = randomBytes(18).toString("hex");
   after = Date.now();
-  const wrongMnemonic = await exportMnemonic(conn, "wrong-pass-16");
+  const wrongMnemonic = await exportMnemonic(conn, wrongPassword);
   timings.mnemonicWrongPasswordMs = Date.now() - after;
   after = Date.now();
-  const wrongKey = await exportWalletKey(conn, "wrong-pass-16");
+  const wrongKey = await exportWalletKey(conn, wrongPassword);
   timings.walletKeyWrongPasswordMs = Date.now() - after;
   const stateAfterWrong = await status(conn);
 
-  const mnemonicErrorLeak = errorPayloadLeaks(wrongMnemonic?.error, k1Key);
-  const keyErrorLeak = errorPayloadLeaks(wrongKey?.error, k1Key);
+  const mnemonicErrorLeak = errorPayloadLeaks(wrongMnemonic?.error, k1Key, m1Phrase);
+  const keyErrorLeak = errorPayloadLeaks(wrongKey?.error, k1Key, m1Phrase);
 
   step(
     "wrong password: mnemonic export fails with AUTH_FAILED and no content",
@@ -341,13 +319,13 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   }
   const appPid = alive();
   const appLog = appPid ? logLinesForPid(raw, appPid) : null;
+  const actualUniqueWords = [...new Set((m1Phrase ?? "").split(" ").filter(Boolean))];
   const secretNeedles = [
     { label: "password", value: testPassword() },
-    { label: "mnemonic (full phrase)", value: TEST_MNEMONIC },
-    { label: "wallet key (known vector)", value: KNOWN_WALLET_KEY },
+    { label: "mnemonic (full phrase)", value: m1Phrase },
     { label: "wallet key (exported)", value: k1Key },
   ];
-  const wordNeedles = UNIQUE_WORDS.map((word) => ({
+  const wordNeedles = actualUniqueWords.map((word) => ({
     label: "mnemonic word (app process)",
     value: word,
   }));
@@ -386,11 +364,10 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     logcatError === null && appLeaks.length === 0 && fullBufferLeaks.length === 0,
   );
 
-  // --- evidence: descriptors only, never plaintext ---------------------
+  // --- evidence: descriptors only, never plaintext or secret-derived hashes
   summary.mnemonicWordCount = m1d.wordCount;
-  summary.mnemonicSha256 = m1d.sha256;
-  summary.walletKeySha256 = k1d.sha256;
-  summary.walletKeyFormat = /^[0-9a-f]{64}$/.test(k1Key ?? "");
+  summary.walletKeyFormat = k1d.format === true;
+  summary.walletKeyDeterministic = k1Key !== null && k1Key === k2Key;
   summary.wrongPassword = {
     mnemonicCode: wrongMnemonic?.error?.code ?? null,
     walletKeyCode: wrongKey?.error?.code ?? null,

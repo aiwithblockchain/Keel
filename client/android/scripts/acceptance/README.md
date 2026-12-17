@@ -6,8 +6,15 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 
 - Node >= 26（全局 `fetch` / `WebSocket`，无 npm 依赖）。
 - `adb`、`python3`（仅用于 PNG 亮度分析，stdlib）。
-- 已安装 debug APK；设备已开 USB 调试 / 模拟器已启动。
-- 测试库存在或允许脚本用固定测试词创建。**口令没有默认值：必须由操作员经 `KEEL_TEST_PASSWORD`（以及 `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS`）注入，不落文件、不写日志；助记词为固定测试向量，可用 `KEEL_TEST_MNEMONIC` 覆盖。**
+- 已安装最新 staging-debug APK；设备已开 USB 调试 / 模拟器已启动。
+- **账号与种子口径**：每台设备各有独立账号与种子，禁止跨设备复用；种子由 Android 线/设备操作员按设备安全保管，**不得写入仓库、脚本、日志、验收证据，也不得发主 PM**。脚本已移除默认固定助记词向量/共享 fallback，无任何默认种子。
+- **默认模式（复用设备已有账号）**：不卸载、不清数据、不新建账号；设备已有 vault 时直接启动并复用。若设备已卸载/重装或 vault 未初始化，用该设备**自己已记录**的 12 词种子经 `KEEL_DEVICE_MNEMONIC` 由 APP 导入页恢复同一账号（无默认值）；无 vault 且未提供种子时经 APP 创建 UI 新建本设备账号（不共享其他设备种子）。`install` 为 `adb install -r` 保留现有数据；卸载仅显式 `./run.sh uninstall` 或 `KEEL_UNINSTALL=1 ./run.sh install`（或清单要求时 `fresh-install`）才执行。
+- **全新账号模式（仅当主 PM 当次验收清单明确要求时）**：清单未明确要求时不得默认执行。明确要求「先卸载旧包 → 安装最新 staging-debug → APP 内新建账号」时，显式执行 `./run.sh fresh-install`（或 `KEEL_UNINSTALL=1 ./run.sh install` / `uninstall` + `install`），再以 `KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh setup` 清库并经 APP「创建新账号」新建本设备独立账号（昵称按平台/设备类型+机型生成：真机如 `Android真机 SM-F711U1`，模拟器如 `Android模拟器 sdk_gphone64`（由 model `sdk_gphone64_arm64` 去掉 `_arm64` ABI 后缀，23 个 Unicode 标量）；App 昵称上限为 24 个 Unicode 标量，其他超长 emulator 机型由脚本生成 ≤24 标量清晰短名（不带省略号）并在 stdout 打印实际使用值；已有 vault 时该显式 flag 会清数据重建，禁止在默认复用场景设置）；脚本不落盘种子，可在创建预览页用 `KEEL_SEED_RECORD_WAIT_MS` 暂停，由操作员从设备屏幕记录本设备种子到受控台账。当前 Disappearing/C 类集中验收按主 PM 明确要求仍执行「先全部卸载→新装→APP 内新建」，例如：
+  ```bash
+  ./run.sh fresh-install
+  KEEL_CREATE_DEVICE_ACCOUNT=1 KEEL_SEED_RECORD_WAIT_MS=60000 ./run.sh setup
+  ```
+- **口令**：`KEEL_TEST_PASSWORD`（以及 `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS` / `KEEL_TEST_PASSWORD_ALT`）**没有默认值**，只由操作员经环境变量或 APP UI 注入，不落文件、不 echo/不进日志/证据/脚本字面量；助记词/口令不打印、不进日志/证据/仓库。`00-setup`/`ensureHome` 默认复用已有 vault；显式 `KEEL_CLEAR=1` 或 `KEEL_CREATE_DEVICE_ACCOUNT=1` 才清数据；无 vault 时按 `KEEL_DEVICE_MNEMONIC` 经导入 UI 恢复，否则经创建 UI 新建本设备账号。`14`/导入导出测试只用当次 APP 创建预览在内存中的短语或该设备 env 种子，不存在共享固定种子。
 
 默认参数（均可用环境变量覆盖）：
 
@@ -20,11 +27,38 @@ T1 开工时从 `/tmp/keel-phase2/acceptance/` 拷入 `client/android/scripts/ac
 | `KEEL_CDP_PORT` | 串号以 `emulator-` 开头为 `9335`，其余（含自动选中的真机）为 `9336` |
 | `KEEL_EVIDENCE_ROOT` | `/tmp/keel-phase2/evidence` |
 | `KEEL_RUN_ID` | 每次 `run.sh` 调用生成一个时间戳（`YYYYMMDD-HHMMSS`）；证据写入其子目录，避免跨轮混文件 |
-| `KEEL_TEST_PASSWORD` | **必填，无默认值**；由操作员经环境变量注入（口令不落文件） |
-| `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS` | 场景 17/15 使用，**必填且无默认值**，由操作员注入 |
-| `KEEL_TEST_MNEMONIC` | BIP39 `abandon ... about`（固定测试向量，可用 env 覆盖） |
+| `KEEL_TEST_PASSWORD` | **必填，无默认值**；由操作员经环境变量/APP UI 注入（口令不落文件，不 echo/不进日志/证据） |
+| `KEEL_TEST_NEW_PASSWORD` / `KEEL_TEST_DURESS` / `KEEL_TEST_PASSWORD_ALT` | 场景 17/15/23 使用，**必填或可选派生项，均无默认固定字面量**，由操作员注入或内存随机生成 |
+| `KEEL_DEVICE_MNEMONIC` | **无默认值**；仅恢复本设备已有账号时传入该设备已记录的 12 词种子（内存传入；禁止跨设备共享、不得进仓库/日志/证据）。已有可用 vault 时默认不读取、不清空 |
+| `KEEL_CREATE_DEVICE_ACCOUNT=1` | **默认未设置**；仅当清单明确要求新账号时显式设置：`00-setup` 会清库（含已有 vault）并经 APP UI 新建本设备账号；14/15/23 走 UI 新建（无共享种子）。与 `KEEL_DEVICE_MNEMONIC` 互斥 |
+| `KEEL_UNINSTALL=1` | 默认未设置；仅显式设置时 `run.sh install` 先卸载旧包再安装（`fresh-install`/`uninstall` 子命令另行显式） |
+| `KEEL_SEED_RECORD_WAIT_MS` | `0`；可选，新建创建预览页暂停毫秒供操作员从设备屏幕记录种子（脚本不打印/不保存） |
+| `KEEL_CLEAR=1` / `KEEL_ALLOW_CLEAR=1` | 未设置；显式清库（销毁 vault，仅可丢弃测试数据或清单允许时；独立场景 14/15/22/23 用 `KEEL_ALLOW_CLEAR`） |
+| 助记词向量 | **无默认向量、无共享 fallback**；每设备经 env 恢复自己的种子或显式 UI 新建；导入页测试仅在内存中临时使用当次 APP 预览短语 |
 
-真机优先，模拟器补充。默认流程（未显式指定 serial 时，只接受恰好一台在线设备；多台同时在线会报错并要求显式 `KEEL_SERIAL`）：
+真机优先，模拟器补充。**默认复用模式**（不卸载、不清数据、不新建账号；每台设备仍只使用自己的账号/种子）：
+
+```bash
+# 已有 vault：直接安装覆盖保留数据并运行
+./run.sh install
+./run.sh doctor
+./run.sh all
+# 已卸载/重装、vault 未初始化：由操作员注入该设备已记录种子，经 APP 导入页恢复同一账号
+KEEL_DEVICE_MNEMONIC="<this device's recorded seed>" ./run.sh setup
+```
+
+**全新账号模式**（仅清单明确要求「卸载旧包→装最新 staging-debug→APP 内新建」时；例如本次 Disappearing/C 类集中验收要求全部卸载新建）：
+
+```bash
+# 每台设备独立执行：卸载旧包（销毁旧 vault/账号数据）→ 装最新 staging-debug
+./run.sh fresh-install
+./run.sh doctor
+# 经 APP 创建 UI 新建本设备独立账号；操作员按需暂停并从设备屏幕记录新种子
+KEEL_CREATE_DEVICE_ACCOUNT=1 KEEL_SEED_RECORD_WAIT_MS=60000 ./run.sh setup
+./run.sh all
+```
+
+`./run.sh uninstall`、`KEEL_UNINSTALL=1 ./run.sh install` 与 `./run.sh fresh-install` 都是显式动作，不会在默认流程中执行。默认流程（未显式指定 serial 时，只接受恰好一台在线设备；多台同时在线会报错并要求显式 `KEEL_SERIAL`）：
 
 ```bash
 ./run.sh doctor
@@ -113,9 +147,9 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 11 | 生物识别启用/解锁/取消 | 强生物识别已注册：enable → 锁 → 指纹解锁 → 再次锁定后取消 = `BIOMETRIC_CANCELLED`，取消后仍 locked | B1 |
 | 12 | 生物识别软锁 | 已启用生物识别：后台 + `advance(130000)` → soft 屏含生物按钮，指纹解锁回 Home | B1 |
 | 13 | 生物识别清理 | `change_password`/`disable` 后 `biometricEnabled=false` 且 `vault_unlock_biometric`=`BIOMETRIC_UNAVAILABLE`；`KEEL_BIOMETRIC_INVALIDATE=1` 额外验 `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` | B1 |
-| 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建 | 引导跨后台 |
-| 15 | duress 擦除 | 固定向量建库并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
-| 16 | 导出命令 | 解锁态与锁定态、正确密码：mnemonic 返回 12 词且与固定向量一致，wallet key 为 64 位小写 hex 且与仓库已知向量一致，各两次调用一致；锁定态导出成功且 vault 仍为 locked（export 自验密码、不依赖会话解锁）；错误密码两命令均 `AUTH_FAILED` 且错误体不含导出内容；logcat 不含口令、任一助记词、私钥原文；结束保持 unlocked 并在 Home | 导出 |
+| 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建（仅显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 且未设 `KEEL_DEVICE_MNEMONIC`，不覆盖已记录账号种子） | 引导跨后台 |
+| 15 | duress 擦除 | 经 APP UI 恢复本设备记录种子（`KEEL_DEVICE_MNEMONIC`）或显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 新建当次设备专属 vault（无固定向量）并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；经 APP UI 用同一记录种子（或显式新建）重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
+| 16 | 导出命令 | 解锁态与锁定态、正确密码：mnemonic 返回 12 词且两次调用一致（不再比对固定向量），wallet key 为 64 位小写 hex 且两次调用一致；锁定态导出成功且 vault 仍为 locked（export 自验密码、不依赖会话解锁）；错误密码两命令均 `AUTH_FAILED` 且错误体不含导出内容；logcat 不含口令、任一助记词、私钥原文；证据不落助记词/私钥及其哈希；结束保持 unlocked 并在 Home | 导出 |
 | 18 | HTTPS 验证器探针 | 重启进程后 `network_enable` 10s 内 settle；`request_list` 必须返回成功或 `AUTH_FAILED`（NETWORK/挂起即失败）；https 走平台验证器（rustls-platform-verifier），logcat 无 `Expect rustls-platform-verifier to be initialized` 与 `rustls-platform-verifier-0.7.1/src/android.rs:90`；已登录时另验 WSS（tungstenite/webpki-roots，不经平台验证器）在 25s 内出现 `keel-messaging: auth_ok`；未登录（AUTH_FAILED）时 WS 步骤记为 skipped | TLS 初始化 / WSS |
 
 18 号探针验收口径：
@@ -129,25 +163,30 @@ UI 选择器约定：Home 就绪统一按 `.chats, .home-placeholder` 判定（�
 
 B1 用例前置：设备已注册强生物识别。模拟器用 `adb emu finger touch 1` 驱动；真机需 `KEEL_BIOMETRIC_MANUAL=1`，按提示触摸指纹传感器（脚本等待 30s）。未注册、需人工触摸而无人操作或无法稳定触发 lockout 时如实 `skipped`，不伪造通过；B1 的 11/12/13 若 `skipped` 按失败计（`exit 1`），其他场景的 skip 仍不影响退出码。`KEEL_BIOMETRIC_INVALIDATE=1` 的增删指纹步骤需人工完成。
 
-14 需要**未初始化**的 vault，因此不在 `run.sh all` 的既有序列里（`00-setup` 会先建库）。单独运行：
+14 需要**未初始化**的 vault，因此不在 `run.sh all` 的既有序列里（`00-setup` 会先建库）。脚本会先经 APP 创建预览取一组本设备内存短语用于导入页检查，不创建 vault，随后走创建流程完成新账号；因会生成新种子，必须显式设置 `KEEL_CREATE_DEVICE_ACCOUNT=1` 且不得设置 `KEEL_DEVICE_MNEMONIC`（避免覆盖该设备已记录账号）。单独运行：
 
 ```bash
-./run.sh 14
+# 已有 vault 时先按清单确认是否允许清库（破坏性）
+KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh 14
 # 若设备上已有 vault，可显式清库（会销毁测试库）：
-KEEL_ALLOW_CLEAR=1 ./run.sh 14
+KEEL_ALLOW_CLEAR=1 KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh 14
 ```
 
-脚本默认把系统息屏超时临时调到 10 分钟并在退出时恢复，保证 32s 后台期间屏幕不会熄灭；`KEEL_BACKGROUND_MS` 可覆盖后台时长。
+脚本默认把系统息屏超时临时调到 10 分钟并在退出时恢复，保证 32s 后台期间屏幕不会熄灭；`KEEL_BACKGROUND_MS` 可覆盖后台时长；`KEEL_SEED_RECORD_WAIT_MS` 可在创建词页暂停供操作员记录设备屏幕种子（脚本不打印/不落盘）。
 
-15 duress 擦除同样需要（或会销毁）测试库，因此也是 standalone，不进 `run.sh all`。只有 `KEEL_ALLOW_CLEAR=1` 时脚本才先 `pm clear com.huaxia.keel`；duress 口令必须由 `KEEL_TEST_DURESS` 注入（无默认值，≥8 位且必须不同于主密码）：
+15 duress 擦除同样需要（或会销毁）测试库，因此也是 standalone，不进 `run.sh all`。只有 `KEEL_ALLOW_CLEAR=1` 时脚本才先 `pm clear com.huaxia.keel`；duress 口令必须由 `KEEL_TEST_DURESS` 注入（无默认值，≥8 位且必须不同于主密码）。默认复用模式用该设备已记录的种子恢复并重建同一账号；仅清单明确要求新建账号时才用 `KEEL_CREATE_DEVICE_ACCOUNT=1`：
 
 ```bash
-KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 ./run.sh 15
+# 复用：恢复本设备记录种子并重建同一账号
+KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 \
+  KEEL_DEVICE_MNEMONIC="<this device's recorded seed>" ./run.sh 15
+# 明确要求新建账号时：
+KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh 15
 ```
 
-脚本用固定助记词向量（`abandon … about`）与操作员注入的 `KEEL_TEST_PASSWORD` 经既有导入引导建库；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾会再重建同一固定向量库、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。
+脚本通过 APP 引导页（`KEEL_DEVICE_MNEMONIC` 导入恢复，或显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 创建预览随机助记词→确认 3 词）并用注入的 `KEEL_TEST_PASSWORD` 与设备昵称建立本设备 vault；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾再经 APP 引导页用同一记录种子（或显式新建）重建 vault、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。助记词只保留在内存中用于 logcat 泄漏检查，不落盘、不打印、不进证据。
 
-16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有固定向量库（`00-setup`/15 留下），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic`/`export_wallet_key` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、SHA-256 摘要、格式、错误码与耗时，不落助记词或私钥原文。logcat 检查对全缓冲区断言口令、完整助记词与私钥；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词（实测有一条 telephone 日志含 `about`）：
+16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有本设备独立 vault（`00-setup`/15/23 留下；卸载重装后用该设备 `KEEL_DEVICE_MNEMONIC` 经 `./run.sh setup` 恢复），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic`/`export_wallet_key` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、格式、错误码与耗时，不落助记词/私钥原文，也不落其哈希；导出结果只在内存中比较两次一致。logcat 检查对全缓冲区断言口令、完整助记词与私钥；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词：
 
 ```bash
 KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
@@ -193,7 +232,7 @@ KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16
 3. `input keyevent` 只有窗口获得焦点后才可靠；脚本在启动后等待 `topResumedActivity` 再发按键。09 用 CDP `Input.dispatchMouseEvent` 聚焦输入框。
 4. `font_scale` 会触发 Activity 重建；重建期间旧 CDP target 失效，脚本等待新 target 并重新连接。
 5. 后台 WebView 计时器会被节流，但 `Runtime.evaluate` / IPC 仍可用；若 `advanceClock` 在后台失败，脚本会明确报错。
-6. `pm clear` 会销毁 vault；只有 `KEEL_CLEAR=1`（14/15 用 `KEEL_ALLOW_CLEAR=1`）才执行。
+6. `pm clear` 会销毁 vault；只有 `KEEL_CLEAR=1`（14/15/22/23 用 `KEEL_ALLOW_CLEAR=1`）才执行，默认复用模式不清理/不卸载/不新建账号。
 7. 05 的 secure 截图可能全黑导致 `png_luma.py` 也全 0；这是预期，不要据此判断解码失败。
 8. 03 需已启用生物识别且 `KEEL_SOFT_GATE=1`；B1 后 gate 按真实能力计算，12 覆盖软锁主路径。
 9. 07 的“事件丢失”是锁定 + WebView reload 的模拟，不是真的丢弃 IPC；真正的补偿逻辑由 T6 验收。

@@ -8,22 +8,31 @@
 //
 // Requires an uninitialized vault. The scenario walks import first, goes back
 // to step 1 (no vault written), then runs create once, so no pm clear is
-// needed. Set KEEL_ALLOW_CLEAR=1 to pm clear first when a vault already exists.
-import { createHash } from "node:crypto";
-
+// needed. Creating a new account is explicit-only: set
+// KEEL_CREATE_DEVICE_ACCOUNT=1 when this device should receive its new
+// per-device account (it refuses KEEL_DEVICE_MNEMONIC so a recorded seed is never
+// overwritten). Set KEEL_SEED_RECORD_WAIT_MS>0 to pause on the word screen so
+// the operator can record the seed; the script never prints or saves it.
+// Set KEEL_ALLOW_CLEAR=1 to pm clear first when a vault already exists.
 import {
   ACTIVITY,
+  acceptOnboardingConsent,
   adb,
   backgroundHome,
+  clickOnboardingAction,
   connectApp,
+  deviceNickname,
+  explicitDeviceMnemonic,
   freshProcess,
+  log,
   lumaOf,
+  previewCreateMnemonic,
+  registerSecretForRedaction,
   runScenario,
   saveScreenshot,
   secureWindowInfo,
   sleep,
   status,
-  TEST_MNEMONIC,
   testPassword,
   readMnemonicKeyboard,
   typeMnemonicKeyboard,
@@ -60,13 +69,6 @@ async function ensureConn(conn) {
   } catch {
     return connectApp({ foreground: false });
   }
-}
-
-function digest(words) {
-  return createHash("sha256")
-    .update(words.join(" "))
-    .digest("hex")
-    .slice(0, 16);
 }
 
 async function setNativeValue(conn, selector, value) {
@@ -117,12 +119,35 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     initial?.value?.state,
     initial?.ok === true && initial.value?.state === "uninitialized",
   );
+  if (explicitDeviceMnemonic()) {
+    throw new Error(
+      "14 creates a brand-new UI seed/account and cannot reuse KEEL_DEVICE_MNEMONIC; " +
+        "unset KEEL_DEVICE_MNEMONIC and set KEEL_CREATE_DEVICE_ACCOUNT=1 only when this device should get a new recorded seed.",
+    );
+  }
+  if (process.env.KEEL_CREATE_DEVICE_ACCOUNT !== "1") {
+    throw new Error(
+      "14 creates a new per-device account through onboarding create UI; set " +
+        "KEEL_CREATE_DEVICE_ACCOUNT=1 explicitly (never a default for existing recorded accounts).",
+    );
+  }
+
+  // The import page needs a valid phrase. Generate a fresh one on this device
+  // via the app's own create preview, leave without creating a vault, and keep
+  // the phrase only in memory for the import-page checks below.
+  const importPhrase = await previewCreateMnemonic(conn);
+  const previewBack = await clickOnboardingAction(conn, "ghost");
+  const backToStepOneFromPreview = await waitForSelector(conn, ".choice", 30000);
+  step(
+    "fresh create preview returns to step 1 without writing a vault",
+    { stepOne: true, backClicked: true },
+    { stepOne: backToStepOneFromPreview, backClicked: previewBack.ok === true },
+    backToStepOneFromPreview === true && previewBack.ok === true,
+  );
 
   // --- import page -------------------------------------------------------
-  await evalValue(conn, `document.querySelector(".consent .cbox").click()`);
-  // Let React commit the consent state before the choice handler reads it,
-  // otherwise it opens the gate dialog instead of entering the mode.
-  await sleep(200);
+  const consentReady = await acceptOnboardingConsent(conn);
+  step("onboarding consent is ready", true, { consent: consentReady }, consentReady === true);
   await evalValue(conn, `document.querySelectorAll(".choice")[1].click()`);
   const importReady = await waitForSelector(conn, "#keel-import-words", 60000);
   step(
@@ -140,19 +165,20 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     secureImport.secure === true,
   );
 
-  const typed = await typeMnemonicKeyboard(conn, TEST_MNEMONIC);
+  const typed = await typeMnemonicKeyboard(conn, importPhrase);
   const typedWords = typed?.ok === true ? await readMnemonicKeyboard(conn) : [];
+  const typedMatches = typedWords.join(" ") === importPhrase;
   step(
-    "the phrase is committed in the import textarea",
+    "the app-generated phrase is committed in the import textarea",
     { words: 12, matches: true },
     {
       typed: typed?.ok === true,
       reason: typed?.ok === true ? null : typed?.reason ?? null,
       helper: typed?.helper ?? null,
       words: typedWords.length,
-      matches: typedWords.join(" ") === TEST_MNEMONIC,
+      matches: typedMatches,
     },
-    typed?.ok === true && typedWords.join(" ") === TEST_MNEMONIC,
+    typed?.ok === true && typedMatches,
   );
   const importShot = saveScreenshot(dir, "01-import-page.png");
   summary.importPageLuma = importShot ? lumaOf(importShot) : null;
@@ -185,9 +211,9 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   const kept = keptWords.join(" ");
   step(
     "the typed import phrase survives the background trip",
-    TEST_MNEMONIC,
-    kept === TEST_MNEMONIC ? "[same]" : "[changed]",
-    kept === TEST_MNEMONIC,
+    { words: 12, same: true },
+    { words: keptWords.length, same: kept === importPhrase },
+    keptWords.length === 12 && kept === importPhrase,
   );
 
   // Back to step 1 without writing a vault. Back is the last `.ghost` in the
@@ -211,10 +237,21 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   );
 
   // --- create flow -------------------------------------------------------
+  const createConsentReady = await acceptOnboardingConsent(conn);
+  step("consent remains accepted for create flow", true, { consent: createConsentReady }, createConsentReady === true);
   await evalValue(conn, `document.querySelectorAll(".choice")[0].click()`);
   const gridReady = await waitForSelector(conn, ".word-grid .word", 60000);
   step("the mnemonic grid renders", true, gridReady, gridReady === true);
   const wordsBefore = await readWords(conn);
+  registerSecretForRedaction(wordsBefore.join(" "));
+  const recordWaitMs = Number(process.env.KEEL_SEED_RECORD_WAIT_MS || 0);
+  if (Number.isFinite(recordWaitMs) && recordWaitMs > 0) {
+    log(
+      `[14] record this device's new 12-word seed from the device screen now; ` +
+        `continuing in ${Math.round(recordWaitMs / 1000)}s (script never prints/saves it).`,
+    );
+    await sleep(recordWaitMs);
+  }
   step(
     "the preview shows twelve words",
     12,
@@ -279,13 +316,14 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   const sameWords =
     wordsAfter.length === wordsBefore.length &&
     wordsAfter.every((word, index) => word === wordsBefore[index]);
-  summary.wordsDigestBefore = digest(wordsBefore);
-  summary.wordsDigestAfter = digest(wordsAfter);
+  summary.createWordsBeforeCount = wordsBefore.length;
+  summary.createWordsAfterCount = wordsAfter.length;
+  summary.createWordsSame = sameWords;
   step(
     "the same preview words come back after the background trip",
-    { count: 12, digest: summary.wordsDigestBefore },
-    { count: wordsAfter.length, digest: summary.wordsDigestAfter },
-    sameWords,
+    { count: 12, same: true },
+    { countBefore: wordsBefore.length, countAfter: wordsAfter.length, same: sameWords },
+    wordsBefore.length === 12 && sameWords,
   );
 
   const secureCreate = secureWindowInfo();
@@ -361,18 +399,19 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   await setNativeValue(conn, "#keel-password", testPassword());
   await setNativeValue(conn, "#keel-password2", testPassword());
   await sleep(250);
-  await evalValue(conn, `document.querySelector(".primary").click()`);
+  await evalValue(conn, `document.querySelector(".ob-actions button.primary").click()`);
 
-  const done = await waitForSelector(conn, ".identity-addr", 60000);
+  const nicknameReady = await waitForSelector(conn, "#keel-nickname", 60000);
+  const done = await waitForSelector(conn, ".identity-addr", 30000);
   const error = await evalValue(
     conn,
     `document.querySelector(".keel-error-hint")?.textContent ?? null`,
   );
   step(
     "the vault is created from the surviving preview",
-    true,
-    { done, error },
-    done === true && error === null,
+    { done: true },
+    { nicknameStep: nicknameReady, done, error },
+    nicknameReady === true && done === true && error === null,
   );
 
   const st = await status(conn);
@@ -396,8 +435,20 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   const doneShot = saveScreenshot(dir, "04-done.png");
   summary.doneLuma = doneShot ? lumaOf(doneShot) : null;
 
-  await evalValue(conn, `document.querySelector(".identity-addr")?.closest(".content")
-    ?.querySelector(".primary")?.click()`);
+  // Done requires a nickname that identifies this platform/device account.
+  await setNativeValue(conn, "#keel-nickname", deviceNickname());
+  let startClick = { ok: false, reason: "not clicked" };
+  for (let i = 0; i < 50; i += 1) {
+    startClick = await clickOnboardingAction(conn, "primary");
+    if (startClick.ok) break;
+    await sleep(120);
+  }
+  step(
+    "Done Start is accepted with the per-device nickname",
+    { clicked: true },
+    { clicked: startClick.ok === true, reason: startClick.reason ?? null },
+    startClick.ok === true,
+  );
   const homeReady = await waitForSelector(conn, ".chats, .home-placeholder", 30000);
   step("the flow lands on Home", true, homeReady, homeReady === true);
 });
