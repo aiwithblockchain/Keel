@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>Keel — PROTOTYPE (non-production)</title>
 <style>
   :root{
@@ -21,7 +21,18 @@
     --danger:#f87171;
   }
   *{box-sizing:border-box}
-  html,body{height:100%}
+  html,body{height:100%;-webkit-text-size-adjust:100%;text-size-adjust:100%;overscroll-behavior:none}
+  /* Native-app touch surface: outside inputs nothing is selectable, long
+     presses open no WebKit callout, taps flash no grey highlight and the page
+     never rubber-bands past its ends. */
+  html,body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  *,*::before,*::after{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  img,a{-webkit-touch-callout:none;-webkit-user-drag:none}
+  input,textarea,[contenteditable="true"]{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+  /* Addresses, URLs and export keys stay selectable by hand (Copy stays the
+     primary path; manual selection is the copy-failed fallback). */
+  .identity-addr,.addr,.export-key,.settings-address-value,.settings-url,.qr-address{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+  button,a,[role="button"]{touch-action:manipulation}
   body{
     margin:0;
     background:var(--navy);
@@ -36,7 +47,8 @@
   input,textarea{font-family:inherit;font-size:16px;line-height:1.3;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:100%;outline:none}
   input::placeholder,textarea::placeholder{color:rgba(233,244,242,.6)}
   input:focus,textarea:focus{border-color:var(--signal)}
-  textarea{resize:vertical;min-height:96px}
+  input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus,textarea:-webkit-autofill{-webkit-box-shadow:0 0 0 1000px var(--card) inset;-webkit-text-fill-color:var(--ice);caret-color:var(--ice);transition:background-color 99999s ease-out}
+  textarea{resize:none;min-height:96px}
   h1,h2,h3,p{margin:0}
   .shell{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100vh}
   .sidebar{
@@ -53,7 +65,6 @@
   .ctrl-group{display:flex;flex-direction:column;gap:8px}
   .ctrl-title{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted-2);margin-bottom:2px}
   .ctrl{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:12px;color:var(--ice)}
-  .ctrl:hover{border-color:var(--line-strong);background:var(--card-2)}
   .ctrl .k{color:var(--muted);font-size:11px}
   .ctrl-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .readout{border:1px dashed var(--line);border-radius:10px;padding:10px;color:var(--muted);font-size:11px;white-space:pre-wrap;min-height:70px}
@@ -89,9 +100,9 @@
     display:flex;align-items:center;justify-content:center;
   }
   .page{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-  .content{flex:1;min-height:0;overflow-y:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom, 0px))}
+  .content{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px 16px calc(24px + env(safe-area-inset-bottom, 0px))}
   .appbar{
-    flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:12px 14px;
+    flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:12px 16px;
     border-bottom:1px solid var(--line);background:var(--navy);
   }
   .appbar h1{font-size:18px;font-weight:650;letter-spacing:.01em}
@@ -99,7 +110,13 @@
   .appbar .grow{flex:1}
   .icon-btn{position:relative;width:32px;height:32px;border:1px solid var(--line);border-radius:10px;display:inline-flex;align-items:center;justify-content:center;color:var(--ice);flex:0 0 auto}
   .icon-btn::after{content:"";position:absolute;inset:-6px}
-  .icon-btn:hover{border-color:var(--line-strong);background:var(--card)}
+  .header-cta{
+    position:relative;height:32px;padding:0 11px;border-radius:10px;flex:0 0 auto;
+    display:inline-flex;align-items:center;gap:4px;border:1px solid var(--signal);background:var(--signal-dim);color:var(--signal);
+    font-size:12px;font-weight:700;white-space:nowrap;
+  }
+  .header-cta::after{content:"";position:absolute;inset:-6px}
+  .header-cta svg{width:14px;height:14px;display:block}
   .muted{color:var(--muted)}
   .tiny{font-size:11px;color:var(--muted)}
   .hint{font-size:11px;color:var(--muted);line-height:1.5}
@@ -125,13 +142,11 @@
     display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
     padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card);
   }
-  .choice:hover{border-color:var(--line-strong);background:var(--card-2)}
   .choice.selected{border-color:var(--signal);background:var(--signal-dim)}
   .choice strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
   .choice span{color:var(--muted);font-size:13px;line-height:1.45}
   .plan-wrap{display:flex;flex-direction:column;gap:10px}
   .plan-card{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
-  .plan-card:hover{border-color:var(--line-strong);background:var(--card-2)}
   .plan-card.selected{border-color:var(--brass);background:var(--brass-dim)}
   .plan-card strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
   .plan-sub{color:var(--muted);font-size:13px}
@@ -141,22 +156,16 @@
     display:flex;align-items:center;justify-content:center;gap:8px;width:100%;
     padding:13px 16px;border-radius:12px;background:var(--signal);color:var(--navy);font-weight:700;font-size:14px;
   }
-  .primary:hover{filter:brightness(1.05)}
   .primary.disabled{background:var(--card-2);color:var(--muted)}
   .secondary{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:12px 16px;border-radius:12px;border:1px solid var(--line-strong);color:var(--ice);font-size:13px}
-  .secondary:hover{background:var(--card)}
   .ghost{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:12px 16px;min-height:44px}
-  .ghost:hover{color:var(--ice)}
   .danger{border-color:var(--line-strong);color:var(--ice)}
-  .danger:hover{background:var(--card-2)}
   .brass{color:var(--brass)}
   .brass-border{border-color:var(--brass);background:var(--brass-dim)}
   .stack{display:flex;flex-direction:column;gap:12px}
   .stack-sm{display:flex;flex-direction:column;gap:8px}
   .row{display:flex;align-items:center;gap:12px;padding:13px 14px;border-bottom:1px solid var(--line);width:100%}
   .row:last-child{border-bottom:0}
-  .row:hover{background:var(--card)}
-  .row.static:hover{background:none}
   .row .grow{flex:1;min-width:0}
   .row .label{font-size:13px}
   .row .value{font-size:11px;color:var(--muted);text-align:right;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -172,7 +181,7 @@
   .seg button{flex:1;padding:9px 10px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px;color:var(--muted)}
   .seg button.on{border-color:var(--signal);background:var(--signal-dim);color:var(--ice)}
   .group{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card);margin-bottom:14px}
-  .group-title{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--signal);padding:0 4px 8px}
+  .group-title{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--signal);font-weight:600;padding:0 4px 8px}
   .card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px}
   .account-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:15px;margin-bottom:14px}
   .addr{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--muted);word-break:break-all;line-height:1.5}
@@ -205,10 +214,9 @@
   .avatar-btn{display:flex;padding:0;border:0;background:none;flex:0 0 auto}
   .nickname-actions{display:flex;gap:8px;margin-top:8px}
   .addr-actions{display:flex;gap:8px;margin-top:10px}
-  .convo{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);width:100%}
-  .convo:hover{background:var(--card)}
+  .convo{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);width:100%}
   .convo .grow{flex:1;min-width:0}
-  .convo .name{font-size:14px;font-weight:600;display:flex;align-items:center;gap:7px;min-width:0}
+  .convo .name{font-size:13px;font-weight:600;display:flex;align-items:center;gap:7px;min-width:0}
   .convo .name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .convo .name .badge{flex:0 0 auto}
   .convo .preview{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;display:block;min-height:17px}
@@ -218,34 +226,37 @@
   .badge{font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line-strong);color:var(--muted);letter-spacing:.06em;font-weight:600}
   .badge.signal{border-color:var(--signal);color:var(--signal)}
   .badge.brass{border-color:var(--brass);color:var(--brass);background:var(--brass-dim);font-weight:700;letter-spacing:.08em}
-  .badge.pending{border-color:var(--muted-2);color:var(--muted)}
+  .badge.pending{border-color:rgba(94,234,212,.42);background:var(--signal-dim);color:var(--signal)}
   .badge.expired{border-color:var(--line-strong);color:var(--muted);background:var(--card-2)}
   .unread{min-width:18px;height:18px;border-radius:999px;background:var(--signal);color:var(--navy);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px}
-  .request-banner{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--signal-dim)}
-  .request-banner:hover{filter:brightness(1.05)}
-  .request-banner strong{font-size:13px}
+  .request-banner{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .request-banner strong{font-size:13px;font-weight:650}
   .request-banner .grow{flex:1}
   .request-banner .tiny{color:var(--ice);white-space:nowrap}
   .request-banner .badge{flex:0 0 auto}
   .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:48px 20px;color:var(--muted)}
-  .empty strong{color:var(--ice);font-size:16px}
-  .error-card{border:1px solid var(--line-strong);border-radius:14px;padding:16px;background:var(--card);display:flex;flex-direction:column;gap:10px;margin-top:12px}
-  .err-ref{font-size:10px;color:var(--muted-2);letter-spacing:.03em}
-  .chats-pad{padding:14px}
-  .empty-cta{width:auto;padding:11px 20px}
-  .skeleton{height:64px;border-radius:12px;background:linear-gradient(90deg,var(--card),var(--card-2),var(--card));background-size:200% 100%;animation:sk 1.4s linear infinite;margin-bottom:10px}
+  .empty strong{color:var(--ice);font-size:16px;font-weight:650}
+  .error-card{border:1px solid var(--line);border-radius:14px;padding:16px;background:var(--card);display:flex;flex-direction:column;gap:10px;margin-top:0}
+  .error-card strong{font-size:16px;font-weight:650}
+  .err-ref{font-size:10px;color:var(--muted);letter-spacing:.03em}
+  .chats-pad{padding:0 16px}
+  .empty-actions{display:flex;flex-direction:column;gap:10px;width:100%;max-width:260px;margin-top:4px}
+  .empty-cta{width:100%;padding:11px 20px}
+  .skeleton{height:64px;border-radius:12px;background:linear-gradient(90deg,var(--card),var(--card-2),var(--card));background-size:200% 100%;animation:sk 1.4s linear infinite;margin-bottom:12px}
   @keyframes sk{0%{background-position:0 0}100%{background-position:-200% 0}}
-  .refresh-strip{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:11px;color:var(--muted)}
+  .refresh-strip{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:11px;color:var(--muted)}
   .refresh-strip .dot{width:6px;height:6px;border-radius:50%;background:var(--signal);animation:recpulse 1s ease-in-out infinite}
+  .chats-content{display:flex;flex-direction:column;gap:12px;padding:16px 0 calc(24px + env(safe-area-inset-bottom, 0px))}
+  .chats-content > .request-banner,.chats-content > .refresh-strip{margin-left:16px;margin-right:16px;width:auto}
+  .chats-list{display:flex;flex-direction:column}
   .req-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:14px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
   .req-card .top{display:flex;align-items:center;gap:10px}
   .req-card .quote{font-size:13px;color:var(--ice);background:var(--card-2);border-radius:10px;padding:10px 12px}
   .req-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
   .btn-sm{display:flex;align-items:center;justify-content:center;padding:9px 8px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px}
-  .btn-sm:hover{background:var(--card-2)}
   .btn-sm.primary-sm{border-color:var(--signal);color:var(--signal);background:var(--signal-dim)}
   .chat-page{height:100%}
-  .messages{flex:1;min-height:0;overflow-y:auto;padding:14px 14px 8px;display:flex;flex-direction:column;gap:10px}
+  .messages{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 8px;display:flex;flex-direction:column;gap:10px}
   .msg{max-width:82%;border-radius:14px;padding:9px 11px 7px;position:relative;font-size:13px}
   .msg.them{align-self:flex-start;background:var(--card-2);border:1px solid var(--line);border-bottom-left-radius:5px}
   .msg.me{align-self:flex-end;background:var(--signal-dim);border:1px solid var(--line);border-bottom-right-radius:5px}
@@ -293,6 +304,13 @@
   .voice-track{height:3px;border-radius:999px;background:var(--card-2);overflow:hidden;margin-top:6px}
   .voice-track i{display:block;height:100%;background:var(--signal)}
   .voice-status{font-size:10px;color:var(--muted);margin-top:4px}
+  .voice-route{position:relative;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid var(--line-strong);background:var(--card);color:var(--muted);flex:0 0 auto}
+  .voice-route::after{content:"";position:absolute;inset:-6px;border-radius:999px}
+  .voice-route[aria-pressed="true"]{color:var(--signal);border-color:var(--signal);background:var(--signal-dim)}
+  .voice-route svg{width:16px;height:16px;display:block}
+  .voice-unread{position:absolute;top:5px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--signal);box-shadow:0 0 0 2px var(--navy)}
+  .ear-shield{position:absolute;inset:0;z-index:70;background:#000;display:none;align-items:flex-end;justify-content:center;padding:28px;color:var(--muted);font-size:11px;letter-spacing:.02em;pointer-events:none;text-align:center}
+  .ear-shield.show{display:flex}
   .image-full{position:absolute;inset:0;background:var(--navy);display:flex;flex-direction:column;padding:14px;z-index:1}
   .image-full .appbar{padding:0 0 12px;background:transparent}
   .image-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 0}
@@ -307,7 +325,7 @@
   .system-badge{display:inline-flex;align-self:flex-start;font-size:9px;letter-spacing:.12em;text-transform:uppercase;border:1px solid var(--ice);border-radius:999px;padding:2px 7px;color:var(--ice)}
   .system-dialog h2{font-size:16px}
   .sys-path{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;color:var(--ice);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 11px;word-break:break-word}
-  .notice{border:1px solid var(--line-strong);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--ice);background:var(--card);margin:12px 14px 0}
+  .notice{border:1px solid var(--line-strong);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--ice);background:var(--card);margin:12px 16px 0}
   .notice.pending{border-color:var(--signal);background:var(--signal-dim)}
   .notice.brass{border-color:var(--brass);background:var(--brass-dim);color:var(--brass)}
   .notice.nudge{display:flex;flex-direction:column;gap:8px;border-color:var(--signal);background:var(--signal-dim)}
@@ -336,7 +354,8 @@
   .ob-error{font-size:12px;color:var(--signal);line-height:1.5;margin:8px 2px 0}
   .ob-actions{display:flex;flex-direction:column;gap:8px;flex:0 0 auto;padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));background:var(--navy);border-top:1px solid var(--line)}
   :focus-visible{outline:2px solid var(--signal);outline-offset:2px;border-radius:4px}
-  .primary:active,.secondary:active,.choice:active,.plan-card:active,.ghost:active,.tab:active,.cbox:active{filter:brightness(.92)}
+  button:focus:not(:focus-visible),a:focus:not(:focus-visible),[role="button"]:focus:not(:focus-visible){outline:none}
+  .primary:active,.secondary:active,.choice:active,.plan-card:active,.ghost:active,.tab:active,.cbox:active,button:not(:disabled):active,[role="button"]:active{filter:brightness(.92)}
   .link{color:var(--signal);text-decoration:underline;text-underline-offset:2px}
   .lock-screen{flex:1;display:flex;flex-direction:column;padding:44px 24px 34px}
   .lock-brand{display:flex;align-items:center;gap:10px}
@@ -351,15 +370,14 @@
   .tabbar-space{height:0}
   .sheet-wrap{position:absolute;inset:0;z-index:30;display:none;align-items:flex-end;background:rgba(11,18,32,.72)}
   .sheet-wrap.show{display:flex}
-  .sheet{width:100%;max-height:82%;overflow-y:auto;background:var(--navy);border-top:1px solid var(--line-strong);border-radius:20px 20px 0 0;padding:16px 16px 22px}
+  .sheet{width:100%;max-height:82%;overflow-y:auto;overscroll-behavior:contain;background:var(--navy);border-top:1px solid var(--line-strong);border-radius:20px 20px 0 0;padding:16px 16px 22px}
   .sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
   .sheet-head h2{font-size:17px;flex:1}
   .sheet .cats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
   .sheet .cat{border:1px solid var(--line-strong);border-radius:11px;padding:12px;font-size:12px;text-align:center}
-  .sheet .cat:hover{background:var(--card-2)}
   .dialog-wrap{position:absolute;inset:0;z-index:31;display:none;align-items:center;justify-content:center;padding:24px;background:rgba(11,18,32,.76)}
   .dialog-wrap.show{display:flex}
-  .dialog{width:100%;border:1px solid var(--line-strong);border-radius:16px;background:var(--navy);padding:18px;display:flex;flex-direction:column;gap:12px}
+  .dialog{width:100%;border:1px solid var(--line-strong);border-radius:16px;background:var(--navy);padding:18px;display:flex;flex-direction:column;gap:12px;max-height:calc(100% - 48px);overflow-y:auto;overscroll-behavior:contain}
   .dialog h2{font-size:17px}
   .dialog p{font-size:12px;color:var(--muted);line-height:1.55}
   .dialog-actions{display:flex;flex-direction:column;gap:8px}
@@ -371,6 +389,39 @@
   .toast{position:absolute;left:50%;bottom:74px;transform:translateX(-50%) translateY(8px);max-width:320px;padding:9px 13px;border-radius:10px;background:var(--card-2);border:1px solid var(--line-strong);color:var(--ice);font-size:12px;opacity:0;pointer-events:none;transition:.18s;z-index:40;text-align:center}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   .divider{height:1px;background:var(--line);margin:12px 0}
+  .new-chat{display:flex;flex-direction:column;gap:16px}
+  .new-chat .ob-lede{margin:0}
+  .new-chat .field{margin-bottom:0}
+  .new-chat-steps{list-style:none;margin:0;padding:0;display:flex;align-items:center;gap:8px}
+  .new-chat-step{display:inline-flex;align-items:center;gap:7px;min-height:24px;color:var(--muted);font-size:12px;font-weight:500;white-space:nowrap}
+  .new-chat-step .num{width:20px;height:20px;border-radius:999px;border:1px solid var(--line-strong);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;line-height:1;flex:0 0 auto}
+  .new-chat-step.active{color:var(--ice);font-weight:600}
+  .new-chat-step.active .num{background:var(--signal);border-color:var(--signal);color:var(--navy)}
+  .new-chat-step.done{color:var(--ice)}
+  .new-chat-step.done .num{border-color:var(--signal);background:var(--signal-dim);color:var(--signal)}
+  .new-chat-steps .line{flex:1;height:1px;min-width:12px;background:var(--line-strong)}
+  .new-chat-label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .new-chat-req{font-size:11px;color:var(--muted);font-weight:400}
+  .new-chat-group{display:flex;flex-direction:column;gap:8px}
+  .new-chat-actions{display:flex;gap:8px}
+  .new-chat-actions > .secondary{flex:1 1 0;min-width:0;min-height:44px;padding:12px 12px;white-space:nowrap}
+  .new-chat-address-hint,.new-chat-note{margin:0}
+  .new-chat-cta-group{display:flex;flex-direction:column;gap:6px}
+  .new-chat-cta-hint{margin:0;min-height:17px;font-size:11px;color:var(--muted);line-height:1.5}
+  .new-chat-cta-hint[hidden]{display:block;visibility:hidden}
+  .new-chat-recipient{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 12px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+  .new-chat-recipient-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .new-chat-recipient .k{font-size:11px;color:var(--muted);line-height:1.4}
+  .new-chat-recipient .addr{font-size:13px;font-weight:600;color:var(--ice);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .new-chat-edit{min-height:44px;padding:0 4px 0 12px;display:inline-flex;align-items:center;font-size:13px;font-weight:600;color:var(--signal);flex:0 0 auto}
+  .new-chat-send{scroll-margin-bottom:16px}
+  .new-chat-share-block{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+  .new-chat-share-block .divider{margin:0 0 8px;width:100%}
+  .new-chat-share-prompt{font-size:13px;font-weight:600;color:var(--ice)}
+  .new-chat-share-hint{margin:0;max-width:280px}
+  .new-chat-share{width:auto;min-height:44px;margin-top:2px;padding:10px 16px;border-radius:12px;border:1px solid var(--line-strong);background:var(--card);color:var(--ice);font-size:13px;font-weight:500;gap:8px}
+  .new-chat-share svg{width:16px;height:16px;display:block;flex:0 0 auto;fill:none;stroke:var(--signal);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .new-chat .hint.bad{font-size:12px}
   .kv{display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:6px 0;color:var(--muted)}
   .kv b{color:var(--ice);font-weight:600}
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -393,6 +444,24 @@
     .shell{height:100vh;min-height:0}
     .sidebar{height:100vh;overflow-y:auto}
     .stage{height:100vh;min-height:0}
+  }
+
+  /* Desktop hover only: touch devices never keep a tapped :hover state. */
+  @media (hover:hover) and (pointer:fine){
+    .ctrl:hover{border-color:var(--line-strong);background:var(--card-2)}
+    .icon-btn:hover{border-color:var(--line-strong);background:var(--card)}
+    .choice:hover{border-color:var(--line-strong);background:var(--card-2)}
+    .plan-card:hover{border-color:var(--line-strong);background:var(--card-2)}
+    .primary:hover{filter:brightness(1.05)}
+    .secondary:hover{background:var(--card)}
+    .ghost:hover{color:var(--ice)}
+    .danger:hover{background:var(--card-2)}
+    .row:hover{background:var(--card)}
+    .row.static:hover{background:none}
+    .convo:hover{background:var(--card)}
+    .request-banner:hover{filter:brightness(1.05)}
+    .btn-sm:hover{background:var(--card-2)}
+    .sheet .cat:hover{background:var(--card-2)}
   }
 </style>
 </head>
@@ -439,6 +508,9 @@
         <button class="ctrl" data-action="ctrl-media-voice-recording"><span>Voice recording</span></button>
         <button class="ctrl" data-action="ctrl-media-voice-demo"><span>Voice bubbles</span></button>
         <button class="ctrl" data-action="ctrl-media-mic-denied"><span>Mic denied</span></button>
+        <button class="ctrl" data-action="ctrl-voice-headphones" id="voice-headphones-toggle"><span>Headphones: off</span></button>
+        <button class="ctrl" data-action="ctrl-voice-near" id="voice-near-toggle"><span>Near ear: off</span></button>
+        <button class="ctrl" data-action="ctrl-voice-silent" id="voice-silent-toggle"><span>Silent mode: off</span></button>
       </div>
     </div>
 
@@ -497,6 +569,7 @@
       <div class="sheet-wrap" id="sheet"></div>
       <div class="dialog-wrap" id="dialog" role="dialog" aria-modal="true"></div>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
+      <div class="ear-shield" id="ear-shield" aria-hidden="true"><span>Near ear · screen off · Earpiece</span></div>
     </div>
   </main>
 </div>
@@ -595,7 +668,10 @@
       activeId: null,
       draft: "",
       newAddress: "",
+      newText: "",
       newError: "",
+      newStep: 1,
+      accountBackTo: "settings",
       menuMsg: null,
       reportTarget: null,
       reportInclude: false,
@@ -625,6 +701,10 @@
       imageView: null,
       voice: null,
       voicePlaying: null,
+      voiceRoute: "earpiece",
+      voiceDevice: "handset",
+      nearEar: false,
+      silentMode: false,
       permissions: { camera: "undetermined", photos: "undetermined", microphone: "undetermined", notifications: "undetermined" },
       notificationNudge: false,
       notificationNudgeSeen: false,
@@ -870,6 +950,22 @@
     return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">' +
       '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
   }
+  function speakerIcon(){
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>';
+  }
+  function earpieceIcon(){
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M6 4h4l2 5-2.5 1.5a12 12 0 0 0 4 4L15 12l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 4 6a2 2 0 0 1 2-2Z"/></svg>';
+  }
+  function playingVoiceMessage(){
+    return S.voicePlaying ? findMessage(S.voicePlaying) : null;
+  }
+  function effectiveVoiceRoute(){
+    if(S.voiceDevice === "headphones") return "headphones";
+    if(S.voiceRoute === "speaker" && !S.nearEar) return "speaker";
+    return "earpiece";
+  }
   function photoHTML(){
     return '<span class="demo-photo" aria-hidden="true"><span class="sun"></span><span class="hill"></span><span class="hill h2"></span></span>';
   }
@@ -964,13 +1060,12 @@
     return ["settings","about","account","delete","security","password","permissions","blocked","membership","notifications","storage","doc"].indexOf(S.view) >= 0;
   }
   function tabForView(){
-    if(S.view === "new") return "new";
     if(isSettingsView()) return "settings";
     return "chats";
   }
   function showTabs(){
     if(S.view === "doc") return !S.lock && S.docReturn !== "onboarding";
-    return !S.lock && S.view !== "onboarding" && S.view !== "delete-progress" && S.view !== "chat";
+    return !S.lock && S.view !== "onboarding" && S.view !== "delete-progress" && S.view !== "chat" && S.view !== "new";
   }
 
   // ---------------------------------------------------------------------------
@@ -1000,6 +1095,12 @@
         if(r.bottom > cr.bottom - 8) err.scrollIntoView({ block: "nearest" });
       }
     }
+    const shield = $("#ear-shield");
+    if(shield){
+      const active = playingVoiceMessage();
+      const on = !!(active && active.playing && !S.lock && S.voiceDevice === "handset" && S.nearEar && effectiveVoiceRoute() === "earpiece");
+      shield.classList.toggle("show", on);
+    }
     if(S.view === "chat" && !S.lock) requestAnimationFrame(scrollMessages);
   }
 
@@ -1015,7 +1116,6 @@
     const attention = attentionCount();
     tabs.innerHTML = [
       {id:"chats", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.1 9.1 0 0 1-3.8-.9L3 21l1.9-4.6A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4Z"/></svg>', label:"Chats"},
-      {id:"new", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>', label:"New"},
       {id:"settings", icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>', label:"Settings"}
     ].map(function(t){
       const badge = t.id === "chats" && attention
@@ -1039,6 +1139,7 @@
         "online    " + (S.online ? "yes" : "no") + "\n" +
         "member    " + (S.membership.active ? "yes" : "no") + "\n" +
         "media     " + (S.voice ? "recording" : S.imageDraft ? "preview" : "—") + "\n" +
+        "voice     " + (S.voicePlaying ? effectiveVoiceRoute() + (S.silentMode ? " · silent" : "") : "—") + "\n" +
         "platform  " + platformLabel() + "\n" +
         "event     " + S.lastEvent;
     }
@@ -1048,6 +1149,12 @@
     if(mem) mem.querySelector("span").textContent = S.membership.active ? "Set non-member" : "Set member";
     const plat = $("#platform-toggle");
     if(plat) plat.querySelector("span").textContent = "Platform: " + platformLabel();
+    const vh = $("#voice-headphones-toggle");
+    if(vh) vh.querySelector("span").textContent = "Headphones: " + (S.voiceDevice === "headphones" ? "on" : "off");
+    const vn = $("#voice-near-toggle");
+    if(vn) vn.querySelector("span").textContent = "Near ear: " + (S.nearEar ? "on" : "off");
+    const vs = $("#voice-silent-toggle");
+    if(vs) vs.querySelector("span").textContent = "Silent mode: " + (S.silentMode ? "on" : "off");
   }
 
   function restoreFields(){
@@ -1212,8 +1319,8 @@
       body =
         '<h1 class="ob-title">Set a local password</h1>' +
         '<p class="ob-lede">You’ll use this to unlock Keel on this device. The server never sees it.</p>' +
-        '<div class="field"><label for="pw1">Password</label><input id="pw1" type="password" data-field="password" autocomplete="new-password" /><span class="hint">At least 8 characters.</span></div>' +
-        '<div class="field"><label for="pw2">Confirm password</label><input id="pw2" type="password" data-field="password2" autocomplete="new-password" /></div>' +
+        '<div class="field"><label for="pw1">Password</label><input id="pw1" type="password" data-field="password" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" /><span class="hint">At least 8 characters.</span></div>' +
+        '<div class="field"><label for="pw2">Confirm password</label><input id="pw2" type="password" data-field="password2" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" /></div>' +
         (S.obError ? '<p class="ob-error" role="alert">' + esc(S.obError) + '</p>' : "");
       actions =
         '<div class="ob-actions">' +
@@ -1225,8 +1332,8 @@
       body =
         '<h1 class="ob-title">You’re set</h1>' +
         '<div class="field"><label for="nickname">Your name (required)</label>' +
-          '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="Your name" autocomplete="nickname" aria-required="true" aria-describedby="nickname-helper"' + (nick.reason === "tooLong" ? ' aria-invalid="true"' : '') + ' />' +
-          '<span class="hint' + (nick.reason === "tooLong" ? " bad" : "") + '" id="nickname-helper" style="font-size:12px">' + nicknameHelper(nick) + '</span></div>' +
+          '<input id="nickname" data-field="nickname" value="' + esc(S.nickname) + '" placeholder="Your name" autocomplete="nickname" autocorrect="off" autocapitalize="words" spellcheck="false" aria-required="true" aria-describedby="nickname-helper"' + (nick.reason === "tooLong" || nick.reason === "forbidden" ? ' aria-invalid="true"' : '') + ' />' +
+          '<span class="hint' + (nick.reason === "tooLong" || nick.reason === "forbidden" ? " bad" : "") + '" id="nickname-helper" style="font-size:12px">' + nicknameHelper(nick) + '</span></div>' +
         '<div class="identity-card">' +
           '<div class="tiny" style="font-size:12px">Your address</div>' +
           '<div class="identity-addr mono" style="margin-top:6px">' + esc(displayAddr(ADDR.alice)) + '</div>' +
@@ -1275,15 +1382,27 @@
     });
   }
 
+  function nicknameForbidden(text){
+    const chars = Array.from(text);
+    for(let i = 0; i < chars.length; i++){
+      const ch = chars[i];
+      if(ch === "\u200D") continue;
+      if(/[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u.test(ch)) continue;
+      if(/[\p{Cc}\p{Cf}]/u.test(ch)) return true;
+    }
+    return false;
+  }
   function nicknameState(){
-    const value = (S.nickname || "").replace(/[\u0000-\u001F\u007F-\u009F]/g, "").trim();
-    if(!value) return { ok: false, reason: "empty", value: value };
+    const value = (S.nickname || "").trim();
+    if(!value || !/\S/u.test(value)) return { ok: false, reason: "empty", value: value };
     if(Array.from(value).length > 24) return { ok: false, reason: "tooLong", value: value };
+    if(nicknameForbidden(value)) return { ok: false, reason: "forbidden", value: value };
     return { ok: true, reason: "", value: value };
   }
 
   function nicknameHelper(state){
     if(state.reason === "tooLong") return "Use 24 characters or fewer.";
+    if(state.reason === "forbidden") return "Remove invisible characters.";
     return "Contacts will see this name.";
   }
 
@@ -1321,10 +1440,14 @@
         '<button class="secondary" data-action="chats-retry"' + (offline ? " disabled" : "") + '>Retry</button>' +
         '</div></div>';
     } else if(state === "empty" || S.conversations.length === 0){
-      body = '<div class="empty"><strong>No conversations yet</strong><p>Start with an address or a QR code.</p>' +
-        '<button class="primary empty-cta" data-action="tab" data-tab="new">New chat</button></div>';
+      body = '<div class="empty"><strong>No conversations yet</strong>' +
+        '<p>New chats start as a message request. Share your address so others can reach you.</p>' +
+        '<div class="empty-actions">' +
+          '<button class="primary empty-cta" data-action="new-chat">New chat</button>' +
+          '<button class="secondary empty-cta" data-action="share-address">Share your address</button>' +
+        '</div></div>';
     } else {
-      body = sortedConversations().map(function(c){
+      body = '<div class="chats-list">' + sortedConversations().map(function(c){
         const count = c.unread || 0;
         const summary = count ? "New message" : "";
         const name = displayNameFor(c.name, c.addr);
@@ -1344,7 +1467,7 @@
           '<span class="meta"><span class="tiny">' + esc(c.time) + '</span>' +
             (count ? '<span class="unread">' + capCount(count) + '</span>' : '') +
           '</span></button>';
-      }).join("");
+      }).join("") + '</div>';
     }
 
     const checking = S.chatsChecking && state === "ready"
@@ -1358,8 +1481,12 @@
     return '<div class="page"><div class="appbar"><h1>Chats</h1>' +
       '<button class="icon-btn" style="margin-left:auto" data-action="lock-now" aria-label="Lock">' +
         '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>' +
+      '</button>' +
+      '<button class="header-cta" data-action="new-chat" aria-label="New chat">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>' +
+        '<span>New chat</span>' +
       '</button></div>' +
-      offlineBar() + checking + reqRow + '<div class="content" style="padding:0">' + body + '</div></div>';
+      offlineBar() + '<div class="content chats-content">' + checking + reqRow + body + '</div></div>';
   }
 
   function requestsHTML(){
@@ -1418,25 +1545,42 @@
     const playing = !!m.playing;
     const pct = Math.max(0, Math.min(100, m.progress || 0));
     const bars = [9,15,21,12,19,10,17,23,11,16,8];
+    const unread = !mine && m.status === "ready" && !m.played;
+    const route = effectiveVoiceRoute();
     let control;
     if(m.status === "failed"){
       control = '<button class="btn-sm primary-sm" data-action="voice-retry" data-id="' + m.id + '">Retry</button>';
     } else if(m.status === "loading" || m.status === "sending"){
       control = '<span class="voice-play ghost-play" aria-hidden="true">…</span>';
     } else {
-      control = '<button class="voice-play" data-action="voice-toggle" data-id="' + m.id + '" aria-label="' + (playing ? "Pause" : "Play") + '">' + (playing ? "❚❚" : "▶") + '</button>';
+      const playLabel = playing ? "Pause" : (unread ? "Play, unplayed voice message" : "Play");
+      control = '<button class="voice-play" data-action="voice-toggle" data-id="' + m.id + '" aria-label="' + playLabel + '">' + (playing ? "❚❚" : "▶") + '</button>';
     }
-    const status = m.status === "failed" ? "Voice unavailable"
+    const showRoute = playing && S.voiceDevice === "handset" && (m.status === "ready" || m.status === "sent");
+    const routeBtn = showRoute
+      ? '<button class="voice-route" data-action="voice-route" data-id="' + m.id + '"' +
+        ' aria-label="' + (route === "speaker" ? "Play through earpiece" : "Play through speaker") + '"' +
+        ' title="' + (route === "speaker" ? "Play through earpiece" : "Play through speaker") + '"' +
+        ' aria-pressed="' + (route === "speaker" ? "true" : "false") + '">' +
+        (route === "speaker" ? speakerIcon() : earpieceIcon()) + '</button>'
+      : "";
+    let status = m.status === "failed" ? "Voice unavailable"
       : m.status === "loading" ? "Loading voice…"
       : m.status === "sending" ? "Sending…"
       : "";
+    if(!status && playing){
+      if(route === "headphones") status = "Playing through headphones";
+      else if(S.silentMode && route === "speaker") status = "Silent mode is on — turn off mute to listen.";
+    }
     return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
       '<div class="voice-row">' + control +
         '<span class="voice-wave" aria-hidden="true">' + bars.map(function(h){ return '<i style="height:' + h + 'px"></i>'; }).join("") + '</span>' +
         '<span class="voice-time">' + formatDur(dur) + '</span>' +
+        routeBtn +
       '</div>' +
       '<div class="voice-track"><i style="width:' + pct + '%"></i></div>' +
       (status ? '<div class="voice-status">' + status + '</div>' : '') +
+      (unread ? '<span class="voice-unread" aria-hidden="true"></span>' : '') +
       '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine && deliveryStatusLabel(m.status) ? '<span class="msg-status' + (m.status === "expired" ? " expired" : "") + '">' + esc(deliveryStatusLabel(m.status)) + '</span>' : '') + '</div></div>';
   }
 
@@ -1461,7 +1605,7 @@
     }).join("");
 
     const notice = pending
-      ? '<div class="notice pending">Request sent — waiting for acceptance. You can send 1 text message until they accept.</div>'
+      ? '<div class="notice pending">Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.</div>'
       : (!S.online ? '<div class="notice">Offline — messages are not sent. Drafts stay on this device.</div>' : "");
     const notifNudge = S.notificationNudge && S.permissions.notifications === "undetermined"
       ? '<div class="notice nudge">' +
@@ -1482,7 +1626,7 @@
           '<span class="rec-hint' + (S.voice.cancel ? " cancel" : "") + '">' + (S.voice.cancel ? "Release to cancel" : "Release to send · up to 1:00<br>Slide up to cancel") + '</span>' +
           '<button class="ghost" data-action="voice-cancel">Cancel</button></div>'
         : '<div class="composer"><div class="compose-hint" data-draft-hint hidden aria-live="polite"></div>' +
-          '<textarea data-field="draft" rows="1" placeholder="Message" ' + (S.online ? "" : "disabled") + '></textarea>' +
+          '<textarea data-field="draft" rows="1" placeholder="Message" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" autocorrect="on" spellcheck="false" ' + (S.online ? "" : "disabled") + '></textarea>' +
           '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="attachment" aria-label="Attach photo' + memberTitle + '" title="Attach photo' + memberTitle + '">＋</button>' +
           '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="voice-hold" aria-label="Hold to record voice message' + memberTitle + '" title="Hold to record' + memberTitle + '">' + micIcon() + '</button>' +
           '<button class="send ' + (S.online ? "" : "disabled") + '" data-action="send" aria-label="Send">↑</button></div>';
@@ -1497,30 +1641,76 @@
       '</div>' + notice + notifNudge + '<div class="messages">' + msgs + '</div>' + composer + '</div>';
   }
 
+  function newStepperHTML(step){
+    const done = '<span class="num" aria-hidden="true">✓</span><span>Find address</span><span class="sr"> (completed)</span>';
+    const upcoming = '<span class="num" aria-hidden="true">2</span><span>Send message</span>';
+    return '<ol class="new-chat-steps" aria-label="New chat steps">' +
+      (step === 1
+        ? '<li class="new-chat-step active" aria-current="step"><span class="num" aria-hidden="true">1</span><span>Find address</span></li>'
+        : '<li class="new-chat-step done">' + done + '</li>') +
+      '<li class="line" aria-hidden="true"></li>' +
+      (step === 2
+        ? '<li class="new-chat-step active" aria-current="step">' + upcoming + '</li>'
+        : '<li class="new-chat-step">' + upcoming + '</li>') +
+      '</ol>';
+  }
+
   function newHTML(){
-    return '<div class="page"><div class="appbar"><h1>New</h1><span class="muted">Add contact</span></div>' +
-      offlineBar() +
-      '<div class="content">' +
-        '<h2 class="ob-title" style="font-size:20px">Start a chat</h2>' +
-        '<p class="ob-lede">Paste, type or scan a Keel address. First message is text only.</p>' +
-        '<div class="field"><label for="new-address">Keel address</label><input id="new-address" data-field="newAddress" placeholder="kl1…" spellcheck="false" /></div>' +
-        (S.newError ? '<p class="hint" style="color:var(--ice)">' + esc(S.newError) + '</p>' : "") +
-        '<div class="stack-sm" style="margin:12px 0">' +
-          '<button class="secondary" data-action="new-paste">Paste demo address</button>' +
-          '<button class="secondary" data-action="new-scan">Scan QR (demo)</button>' +
+    const step = S.newStep === 2 ? 2 : 1;
+    const addr = (S.newAddress || "").trim();
+    const addrReady = addr.length > 0;
+    const textReady = (S.newText || "").trim().length > 0;
+    const appbar = '<div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>New chat</h1></div>';
+    if(step === 1){
+      const addressError = S.newError || "";
+      return '<div class="page">' + appbar + offlineBar() +
+        '<div class="content new-chat">' +
+          newStepperHTML(1) +
+          '<p class="ob-lede">Paste, type or scan a Keel address.</p>' +
+          '<div class="new-chat-group">' +
+            '<div class="field"><div class="new-chat-label"><label for="new-address">Keel address</label><span class="new-chat-req">Required</span></div><input id="new-address" data-field="newAddress" placeholder="KL1…" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="next" aria-required="true" aria-describedby="' + (addressError ? "new-address-error" : "new-address-hint") + '"' + (addressError ? ' aria-invalid="true"' : '') + ' /></div>' +
+            '<div class="new-chat-actions">' +
+              '<button class="secondary" data-action="new-paste">Paste</button>' +
+              '<button class="secondary" data-action="new-scan">Scan QR</button>' +
+            '</div>' +
+            (addressError ? '<p class="hint bad" id="new-address-error" role="alert">' + esc(addressError) + '</p>' : '<p class="hint new-chat-address-hint" id="new-address-hint">The app never guesses or auto-corrects an address.</p>') +
+          '</div>' +
+          '<div class="new-chat-cta-group">' +
+            '<button class="primary' + (addrReady ? "" : " disabled") + '" data-action="new-continue"' + (addrReady ? "" : " disabled") + '>Continue</button>' +
+            '<p class="new-chat-cta-hint" id="new-continue-hint"' + (addrReady ? " hidden" : "") + '>Enter a Keel address to continue.</p>' +
+          '</div>' +
+          '<div class="new-chat-share-block">' +
+            '<div class="divider" aria-hidden="true"></div>' +
+            '<p class="new-chat-share-prompt">Don\'t have their address?</p>' +
+            '<p class="hint new-chat-share-hint">Share yours so others can send you a request.</p>' +
+            '<button class="ghost new-chat-share" data-action="new-share-address"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg><span>Share your address</span></button>' +
+          '</div>' +
+        '</div></div>';
+    }
+    const messageError = S.newError || "";
+    return '<div class="page">' + appbar + offlineBar() +
+      '<div class="content new-chat">' +
+        newStepperHTML(2) +
+        '<div class="new-chat-recipient">' +
+          '<div class="new-chat-recipient-text"><span class="k">To</span><span class="addr mono">' + esc(shortAddr(addr)) + '</span></div>' +
+          '<button class="new-chat-edit" data-action="new-edit-address" aria-label="Change address">Change</button>' +
         '</div>' +
-        '<div class="divider"></div>' +
-        '<button class="primary" data-action="start-chat">Start chat</button>' +
-        '<p class="hint" style="margin-top:12px">The app never guesses or auto-corrects an address.</p>' +
+        '<div class="new-chat-group">' +
+          '<div class="field"><div class="new-chat-label"><label for="new-message">First message</label><span class="new-chat-req">Required</span></div><input id="new-message" data-field="newText" placeholder="Say hello…" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="send" aria-required="true" aria-describedby="new-message-note' + (messageError ? " new-message-error" : "") + '"' + (messageError ? ' aria-invalid="true"' : '') + ' /></div>' +
+          '<p class="hint new-chat-note" id="new-message-note">Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.</p>' +
+          (messageError ? '<p class="hint bad" id="new-message-error" role="alert">' + esc(messageError) + '</p>' : "") +
+        '</div>' +
+        '<div class="new-chat-cta-group">' +
+          '<button class="primary new-chat-send' + (textReady ? "" : " disabled") + '" data-action="start-chat"' + (textReady ? "" : " disabled") + '>Send request</button>' +
+          '<p class="new-chat-cta-hint" id="new-send-hint"' + (textReady ? " hidden" : "") + '>Write a first message to enable Send request.</p>' +
+        '</div>' +
       '</div></div>';
   }
 
   function notificationRowsHTML(){
     const state = S.permissions.notifications;
     if(state === "allowed"){
-      return switchRow("Push notifications", S.settings.push, "toggle", 'data-key="push"') +
-        switchRow("Notification preview", S.settings.preview, "toggle", 'data-key="preview"', !S.settings.push) +
-        switchRow("Sound", S.settings.sound, "toggle", 'data-key="sound"', !S.settings.push);
+      return staticRow("Notifications", "On");
     }
     if(state === "undetermined"){
       return row("Notifications", "Not asked", "request-notifications");
@@ -1539,30 +1729,28 @@
         '</button>' +
 
         group("Membership", [
-          row("Membership", S.membership.active ? membershipStatusText() : "From $90",
+          row("Membership", S.membership.active ? membershipStatusText() : "Free",
             "settings-membership", "", false,
             S.membership.active ? "brass" : "")
         ]) +
 
         group("General", [
-          row("Default disappearing messages", S.settings.expiry, "modal-expiry"),
           row("Notifications", notificationSummary(), "settings-notifications"),
-          row("Storage & data", STORAGE_DEMO.total, "settings-storage")
+          row("Storage & data", STORAGE_DEMO.total, "settings-storage"),
+          row("App permissions", "", "settings-permissions")
         ]) +
 
         group("Security", [
           row("Lock & password", "", "settings-security"),
-          row("Blocked accounts", String(S.blocked.length), "settings-blocked"),
-          row("System permissions", "", "settings-permissions")
+          row("Blocked accounts", String(S.blocked.length), "settings-blocked")
         ]) +
 
-        group("Help & Report", [
+        group("Help & legal", [
           row("Support", "keel.dessage.org", "open-external", 'data-url="https://keel.dessage.org/support/"', false, "link"),
           row("Report abuse", "omniwin@dessage.org", "open-external", 'data-url="mailto:omniwin@dessage.org"', false, "link"),
-          row("Community guidelines & reporting", "", "open-doc", 'data-doc="communityReporting"')
-        ]) +
-
-        group("About", [
+          row("Community guidelines & reporting", "", "open-doc", 'data-doc="communityReporting"'),
+          row("Terms of Service", "", "open-doc", 'data-doc="terms"'),
+          row("Privacy Policy", "", "open-doc", 'data-doc="privacy"'),
           row("About Keel", "0.1.0 (108)", "settings-about")
         ]) +
       '</div></div>';
@@ -1575,8 +1763,6 @@
           staticRow("Keel", "0.1.0 (108)")
         ]) +
         group("Legal", [
-          row("Terms of Service", "", "open-doc", 'data-doc="terms"'),
-          row("Privacy Policy", "", "open-doc", 'data-doc="privacy"'),
           row("Licenses", "", "open-doc", 'data-doc="licenses"')
         ]) +
         group("Product", [
@@ -1636,7 +1822,7 @@
   function accountHTML(){
     const nameBlock = S.nicknameEditing
       ? '<div class="grow">' +
-          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name (optional)" autocomplete="nickname" maxlength="24" />' +
+          '<input id="acct-nickname" data-field="nicknameDraft" value="' + esc(S.nicknameDraft) + '" placeholder="Your name (optional)" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" maxlength="24" />' +
           '<div class="tiny">' + (S.nicknameDraft || "").length + '/24</div>' +
           '<div class="nickname-actions">' +
             '<button class="btn-sm primary-sm" data-action="nickname-save">Save</button>' +
@@ -1696,7 +1882,7 @@
           ? '<button class="checkbox ' + (S.deleteServer ? "on" : "") + '" data-action="delete-server" style="margin-bottom:8px"><span class="box">' + (S.deleteServer ? "✓" : "") + '</span><span>Also delete my account from the server.</span></button>' +
             '<p class="hint" style="margin:0 2px 14px">Off by default. If you skip this, the server account remains and can be restored only with your 12 words.</p>'
           : '<div class="notice" style="margin:0 0 12px">Offline — only this device can be deleted. Your server account stays and can be restored with your 12 words.</div>') +
-        '<div class="field"><label for="del-pw">Confirm with your password</label><input id="del-pw" type="password" data-field="deletePassword" autocomplete="current-password" /></div>' +
+        '<div class="field"><label for="del-pw">Confirm with your password</label><input id="del-pw" type="password" data-field="deletePassword" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" /></div>' +
         '<button class="checkbox ' + (S.deleteUnderstood ? "on" : "") + '" data-action="delete-understood"><span class="box">' + (S.deleteUnderstood ? "✓" : "") + '</span><span>I understand this cannot be undone.</span></button>' +
         (S.deleteError ? '<p class="hint" style="color:var(--ice);margin-top:10px">' + esc(S.deleteError) + '</p>' : "") +
         '<div class="divider"></div>' +
@@ -1749,8 +1935,8 @@
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Lock &amp; password</h1></div>' +
       '<div class="content">' +
         group("Lock", [
-          row("Auto-lock", autoLockLabel(), "modal-autolock"),
           bioRow,
+          row("Auto-lock", autoLockLabel(), "modal-autolock"),
           row("Change password", "", "settings-password"),
           row("Duress password", S.duress ? "On" : "Off", "duress-toggle")
         ]) +
@@ -1781,7 +1967,7 @@
   }
 
   function permissionsHTML(){
-    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>System permissions</h1></div>' +
+    return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>App permissions</h1></div>' +
       '<div class="content">' +
         '<div class="group-title">Media</div>' +
         '<div class="group">' +
@@ -1854,7 +2040,7 @@
         '<div class="card ' + (active ? "brass-border" : "") + '" style="margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:8px">' +
             '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
-            (active ? '<span class="tiny brass">' + esc(membershipStatusText()) + '</span>' : '<span class="tiny brass" style="font-weight:600">$90 / 3 months · $300 / year</span>') +
+            (active ? '<span class="tiny brass">' + esc(membershipStatusText()) + '</span>' : '<span class="tiny brass" style="font-weight:600">$105.99 / 3 months · $352.99 / year</span>') +
           '</div>' +
           '<h2 style="font-size:22px;margin:10px 0 0" class="brass">Plus membership</h2>' +
           '<p class="membership-lede">Send photos and voice messages. Receiving is always free. Membership follows this address.</p>' +
@@ -1890,10 +2076,9 @@
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Notifications</h1></div>' +
       '<div class="content">' +
         '<div class="group">' + notificationRowsHTML() + '</div>' +
-        (S.permissions.notifications === "allowed" ? "" :
-          '<p class="hint">System-controlled; Keel can\'t switch it on from here.</p>') +
-        (S.permissions.notifications === "allowed" && S.settings.push
-          ? '<p class="hint">Sender and message text appear on the lock screen.</p>' : '') +
+        (S.permissions.notifications === "allowed"
+          ? '<p class="hint">System-controlled; Keel can\'t turn it off from here.</p>'
+          : '<p class="hint">System-controlled; Keel can\'t switch it on from here.</p>') +
       '</div></div>';
   }
 
@@ -1999,7 +2184,7 @@
         : "Enter your password to change biometric unlock. Without " + biometricName() + ", the 2-minute quick return is off and your password is required after the auto-lock time.";
       showDialog('<div class="dialog"><h2>' + (turningOn ? "Turn on " : "Turn off ") + esc(biometricName()) + '?</h2>' +
         '<p>' + esc(body) + '</p>' +
-        '<div class="field"><label for="bio-pw">Password</label><input id="bio-pw" type="password" data-field="bioPassword" autocomplete="current-password" /></div>' +
+        '<div class="field"><label for="bio-pw">Password</label><input id="bio-pw" type="password" data-field="bioPassword" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" /></div>' +
         '<div class="dialog-actions"><button class="primary" data-action="bio-confirm">' + (turningOn ? "Turn on" : "Turn off") + '</button>' +
         '<button class="secondary" data-action="close-overlay">Cancel</button></div></div>');
     } else if(S.modal === "duress"){
@@ -2443,7 +2628,11 @@
     });
     S.voicePlaying = id;
     m.playing = true;
-    if(!m.progress || m.progress >= 100) m.progress = 0;
+    m.played = true;
+    if(!m.progress || m.progress >= 100){
+      m.progress = 0;
+      S.voiceRoute = "earpiece";
+    }
     voiceTimer = setInterval(function(){
       const mm = findMessage(id);
       if(!mm || !mm.playing){
@@ -2455,6 +2644,7 @@
         mm.progress = 0;
         mm.playing = false;
         S.voicePlaying = null;
+        S.voiceRoute = "earpiece";
         if(voiceTimer){ clearInterval(voiceTimer); voiceTimer = null; }
       }
       render();
@@ -2538,7 +2728,7 @@
     if(!c) return;
     c.messages = c.messages.filter(function(x){ return x.id !== "demo-voice-ready" && x.id !== "demo-voice-fail"; });
     c.messages.push({ id: "demo-voice-ready", media: "voice", from: "them", status: "ready",
-      duration: 14, progress: 0, text: "Voice message", time: nowTime() });
+      duration: 14, progress: 0, played: false, text: "Voice message", time: nowTime() });
     c.messages.push({ id: "demo-voice-fail", media: "voice", from: "them", status: "failed",
       duration: 8, progress: 0, text: "Voice message", time: nowTime() });
     c.preview = "Voice message";
@@ -2680,8 +2870,8 @@
       const state = nicknameState();
       const helper = document.getElementById("nickname-helper");
       helper.textContent = nicknameHelper(state);
-      helper.classList.toggle("bad", state.reason === "tooLong");
-      if(state.reason === "tooLong") ev.target.setAttribute("aria-invalid", "true");
+      helper.classList.toggle("bad", state.reason === "tooLong" || state.reason === "forbidden");
+      if(state.reason === "tooLong" || state.reason === "forbidden") ev.target.setAttribute("aria-invalid", "true");
       else ev.target.removeAttribute("aria-invalid");
       const start = document.querySelector('[data-action="start"]');
       if(start){
@@ -2711,11 +2901,64 @@
       autoGrowDraft(ev.target);
       updateDraftMeter();
     }
+    if(field === "newAddress" || field === "newText"){
+      if(field === "newAddress" && S.newError){
+        S.newError = "";
+        const err = document.getElementById("new-address-error");
+        if(err){
+          const hint = document.createElement("p");
+          hint.className = "hint new-chat-address-hint";
+          hint.id = "new-address-hint";
+          hint.textContent = "The app never guesses or auto-corrects an address.";
+          err.replaceWith(hint);
+          ev.target.setAttribute("aria-describedby", "new-address-hint");
+          ev.target.removeAttribute("aria-invalid");
+        }
+      }
+      if(field === "newText" && S.newError){
+        S.newError = "";
+        const err = document.getElementById("new-message-error");
+        if(err){
+          err.remove();
+          ev.target.setAttribute("aria-describedby", "new-message-note");
+          ev.target.removeAttribute("aria-invalid");
+        }
+      }
+      const addrReady = (S.newAddress || "").trim().length > 0;
+      const textReady = (S.newText || "").trim().length > 0;
+      const cont = document.querySelector('[data-action="new-continue"]');
+      if(cont){
+        cont.disabled = !addrReady;
+        cont.classList.toggle("disabled", !addrReady);
+      }
+      const continueHint = document.getElementById("new-continue-hint");
+      if(continueHint) continueHint.hidden = addrReady;
+      const send = document.querySelector('[data-action="start-chat"]');
+      if(send){
+        send.disabled = !textReady;
+        send.classList.toggle("disabled", !textReady);
+      }
+      const sendHint = document.getElementById("new-send-hint");
+      if(sendHint) sendHint.hidden = textReady;
+    }
   });
 
   document.addEventListener("keydown", function(ev){
     const el = ev.target;
-    if(!el || !el.getAttribute || el.getAttribute("data-field") !== "draft") return;
+    if(!el || !el.getAttribute) return;
+    if(el.getAttribute("data-field") === "newAddress" && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229){
+      ev.preventDefault();
+      const btn = document.querySelector('[data-action="new-continue"]');
+      if(btn && !btn.disabled) btn.click();
+      return;
+    }
+    if(el.getAttribute("data-field") === "newText" && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229){
+      ev.preventDefault();
+      const btn = document.querySelector('[data-action="start-chat"]');
+      if(btn && !btn.disabled) btn.click();
+      return;
+    }
+    if(el.getAttribute("data-field") !== "draft") return;
     if(ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229){
       ev.preventDefault();
       sendMessage();
@@ -3022,11 +3265,31 @@
       case "tab": {
         const tab = el.getAttribute("data-tab");
         if(S.voice){ if(recTimer) clearInterval(recTimer); recTimer = null; S.voice = null; }
-        S.view = tab === "settings" ? "settings" : tab === "new" ? "new" : "chats";
+        S.view = tab === "settings" ? "settings" : "chats";
         S.modal = null;
         render();
         break;
       }
+
+      case "new-chat":
+        S.newAddress = ""; S.newText = ""; S.newError = ""; S.newStep = 1;
+        S.view = "new"; S.modal = null;
+        render();
+        break;
+
+      case "share-address":
+        S.accountBackTo = "chats";
+        S.nicknameEditing = false;
+        S.view = "account"; S.modal = null;
+        render();
+        break;
+
+      case "new-share-address":
+        S.accountBackTo = "new";
+        S.nicknameEditing = false;
+        S.view = "account"; S.modal = null;
+        render();
+        break;
 
       case "terms-toggle": S.terms = !S.terms; S.termsNudge = false; render(); { const b = document.querySelector(".cbox"); if(b) b.focus(); } break;
       case "terms-agree": {
@@ -3156,9 +3419,12 @@
 
       case "back": {
         if(S.view === "doc"){ S.view = S.docReturn || "settings"; S.docReturn = null; render(); break; }
-        const parent = { chat:"chats", requests:"chats", new:"chats", account:"settings", about:"settings", delete:"account", security:"settings", password:"security", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
+        if(S.view === "new" && S.newStep === 2){ S.newError = ""; S.newStep = 1; render(); break; }
+        const parent = { chat:"chats", requests:"chats", new:"chats", about:"settings", delete:"account", security:"settings", password:"security", permissions:"settings", blocked:"settings", membership:"settings", notifications:"settings", storage:"settings" };
         if(S.view === "password"){ S.pwCurrent = ""; S.pwNew = ""; S.pwConfirm = ""; S.pwError = ""; }
-        S.view = parent[S.view] || "chats";
+        let target = S.view === "account" ? (S.accountBackTo || "settings") : (parent[S.view] || "chats");
+        S.accountBackTo = "settings";
+        S.view = target;
         S.modal = null;
         S.nicknameEditing = false;
         render();
@@ -3253,8 +3519,34 @@
         render();
         break;
       case "voice-toggle": toggleVoice(el.getAttribute("data-id")); break;
+      case "voice-route": {
+        const vm = playingVoiceMessage();
+        if(!vm || !vm.playing) break;
+        if(S.voiceRoute !== "speaker" && S.silentMode){
+          toast("Silent mode is on — turn off mute to listen.");
+          break;
+        }
+        S.voiceRoute = S.voiceRoute === "speaker" ? "earpiece" : "speaker";
+        render();
+        break;
+      }
       case "voice-retry": retryVoice(el.getAttribute("data-id")); break;
       case "voice-cancel": cancelVoice(); break;
+      case "ctrl-voice-headphones":
+        S.voiceDevice = S.voiceDevice === "headphones" ? "handset" : "headphones";
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-voice-near":
+        S.nearEar = !S.nearEar;
+        render();
+        closeSidebar();
+        break;
+      case "ctrl-voice-silent":
+        S.silentMode = !S.silentMode;
+        render();
+        closeSidebar();
+        break;
 
       case "msg-menu": openMessageMenu(el.getAttribute("data-id")); break;
       case "chat-menu": S.modal = "chat-menu"; render(); break;
@@ -3288,32 +3580,70 @@
 
       case "new-paste": S.newAddress = ADDR.carol; S.newError = ""; render(); break;
       case "new-scan": S.newAddress = ADDR.carol; S.newError = ""; toast("QR scanned (demo)"); render(); break;
-      case "start-chat": {
+      case "new-continue": {
         const addr = (S.newAddress || "").trim();
+        if(!addr){
+          S.newError = "Enter a Keel address to continue.";
+          render();
+          return;
+        }
         if(!/^kl1[a-z0-9]{10,}$/i.test(addr)){
           S.newError = "Address must start with kl1 and pass the checksum.";
+          render();
+          return;
+        }
+        S.newAddress = addr;
+        S.newError = "";
+        S.newStep = 2;
+        render();
+        break;
+      }
+      case "new-edit-address":
+        S.newError = "";
+        S.newStep = 1;
+        render();
+        break;
+      case "start-chat": {
+        const addr = (S.newAddress || "").trim();
+        const body = (S.newText || "").trim();
+        if(!/^kl1[a-z0-9]{10,}$/i.test(addr)){
+          S.newError = "Address must start with kl1 and pass the checksum.";
+          S.newStep = 1;
+          render();
+          return;
+        }
+        if(!body){
+          S.newError = "Write a first message.";
           render();
           return;
         }
         const existing = S.conversations.find(function(c){ return c.addr === addr; });
         if(existing){
           existing.unread = 0;
-          S.activeId = existing.id; S.view = "chat"; S.newError = ""; render(); return;
+          S.activeId = existing.id; S.view = "chat";
+          S.newAddress = ""; S.newText = ""; S.newError = ""; S.newStep = 1;
+          render(); return;
         }
+        const t = nowTime();
         const convo = {
-          id: "c-" + Date.now(), addr: addr, name: "new contact", relation: "none",
-          pending: false, unread: 0, lastAt: ++activitySeq, time: nowTime(), preview: "No messages yet", messages: []
+          id: "c-" + Date.now(), addr: addr, name: "new contact", relation: "requested",
+          pending: true, unread: 0, lastAt: ++activitySeq, time: t, preview: body,
+          messages: [
+            { id: "m-" + Date.now(), from: "me", text: body, time: t, status: "sent" }
+          ]
         };
         S.conversations.unshift(convo);
         S.activeId = convo.id;
         S.view = "chat";
         S.newAddress = "";
+        S.newText = "";
         S.newError = "";
+        S.newStep = 1;
         render();
         break;
       }
 
-      case "settings-account": S.nicknameEditing = false; S.view = "account"; render(); break;
+      case "settings-account": S.nicknameEditing = false; S.accountBackTo = "settings"; S.view = "account"; render(); break;
       case "settings-about": S.view = "about"; render(); break;
       case "settings-security": S.pwNotice = ""; S.view = "security"; render(); break;
       case "settings-password":
@@ -3567,6 +3897,21 @@
 
   document.addEventListener("keydown", function(ev){
     if(ev.key === "Escape"){ hideOverlays(); closeSidebar(); }
+  });
+
+  // Native-app touch surface: no WebKit context menu or image/text drag on
+  // editable fields and selectable address/URL/key exceptions, where the
+  // system edit/selection menu stays; everything else is suppressed.
+  var SELECTABLE_SELECTOR = 'input,textarea,[contenteditable="true"],.settings-address-value,.settings-url,.qr-address,.export-key,.identity-addr,.addr';
+  document.addEventListener("contextmenu", function(ev){
+    var target = ev.target;
+    if(target && target.closest && target.closest(SELECTABLE_SELECTOR)) return;
+    ev.preventDefault();
+  });
+  document.addEventListener("dragstart", function(ev){
+    var target = ev.target;
+    if(target && target.closest && target.closest(SELECTABLE_SELECTOR)) return;
+    ev.preventDefault();
   });
 
   render();

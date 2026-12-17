@@ -1,6 +1,8 @@
 # Keel 操作原型与页面流转
 
 > 状态：**原型进行中**。首启、锁定/解锁与「解锁中」已在应用代码与原型中验收；CH-00 会话列表设计基线已确认（2026-12-08），其余页面继续迭代。本文只验证操作过程——页面流转、点击数、状态分支——不是高保真视觉稿，也不代表已实现。
+>
+> **2026-12-16 整体 IA 改版（用户已确认高保真设计，主 PM review 通过，进入 0.3.10 实施，版本 bump 0.3.10；待 Nova 实现稿设计验收）**：原型与本文已更新为：移动端 2 个 tab（Chats / Settings）；New chat 作为 Chats 页头主操作并作为全屏子页（真实返回，返回/Android 系统返回均回 Chats）；Chats 空态给 `New chat`（主）与 `Share your address`（次，只跳账号页既有 Copy / Show QR）；New chat 页也提供 `Share your address` 跳账号页入口（不新增展示面、不放新 Show QR 弹层，返回保留草稿）；消息请求语义显性化（Address + First message + Send request + 等待说明）。**Settings 四组（Membership / General / Security / Help & legal）、会员行只显示 Free / Member until / Ends in N days（不显示价格，价格只在会员页）、Notifications 只展示系统权限状态不做假开关已按用户拍板写入。** 共享 UI 当前仍为 3-tab + 五组；高保真原型已获用户确认、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10），由 Nova 单写者在语音路由共享 UI 之后串行实现；实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 ui.md §13.1 15 项清单与原型），验收三项：语音路由、各类条款、最新布局设计。
 > 交互基线见 [交互设计](ui.md)，配色见 [品牌](brand.md)，产品需求见 [产品需求](../product/requirements.md)。
 > 可交互文件：[`prototype/index.html`](../../prototype/index.html)（自包含、无构建、无依赖、不联网）。
 
@@ -25,12 +27,12 @@
 | OB-03 | Mnemonic | 展示 12 词、允许复制并抄写确认 | OB-01 Create | 确认 3 个位置 → OB-04 | 不可跳过；可返回查看；Copy → 已复制 toast（非阻断） |
 | OB-03b | Import | 输入/粘贴助记词 | OB-01 Import | 校验通过 → OB-04 | 词数/词表/校验和错误 |
 | OB-04 | Password | 设置本地密码 | OB-03 / OB-03b | Continue → OB-05 | 少于 8 位、两次不一致 |
-| OB-05 | Done | 昵称 + 地址 | OB-04 | Start → CH-00 | 昵称可选；不显示二维码与语言/生物识别提示 |
-| CH-00 | Chats | 已接受会话列表 + 消息请求入口 | 首启完成；底部 Chats tab；解锁后回到原页 | 会话 → CH-02；请求入口 → CH-01；New → CH-03 | ready / empty / loading / checking / error / offline；未读、发送方 Pending、请求待处理 |
+| OB-05 | Done | 地址 + 必填昵称 | OB-04 | Start → CH-00（Back → OB-04） | 昵称 1–24 字符、有效前 Start 不可用；头像不问；不显示二维码与语言/生物识别提示 |
+| CH-00 | Chats | 已接受会话列表 + 消息请求入口；页头 Lock now + New chat 主操作 | 首启完成；底部 Chats tab；解锁后回到原页 | 会话 → CH-02；请求入口 → CH-01；页头 New chat / 空态 New chat → CH-03；空态 Share your address → ST-01 | ready / empty / loading / checking / error / offline；未读、发送方 Pending、请求待处理；空态含 Share your address |
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求入口 | Accept → CH-02；Reject → 拉黑；Report → CH-04 | 空 / 列表 / 过滤折叠 / 提交中 |
 | CH-02 | Chat | 一对一对话 | CH-00 / CH-01 / CH-03 | 返回 CH-00；菜单 → CH-08；举报 → CH-04；媒体 → CH-09 / CH-10 / CH-11 | 正常 / 请求待接受 / 离线 / 未送达 / 会员限制 / 媒体发送中、失败重试 / 语音录音、加载、播放失败 |
 | CH-02a | Unknown message row | 入站未知内层类型时提示升级（行内状态，非独立页面） | CH-02 消息列表 | 无独立出口 | 未知内层类型（S6.5）；不可点、不可复制、不计未读 |
-| CH-03 | New contact | 输入、粘贴或扫码地址 | New tab；CH-00 空态 | Start chat → CH-02 | 空 / 校验错误 / 有效 |
+| CH-03 | New chat | 输入地址与首条消息（可粘贴/扫码）；作为 Chats 全屏子页 | CH-00 页头 New chat 主操作；CH-00 空态 New chat | 返回 → CH-00；Send request → CH-02（请求待接受） | 空 / 地址校验错误 / 首条消息为空 / 有效 / 发送中；隐藏底部 tab |
 | CH-04 | Report sheet | 选择分类并提交举报 | CH-01、CH-02、CH-05、CH-08 | 选择分类 → CH-07；关闭 → 原页 | 默认不附明文 / 已勾选附明文 / 提交中 / 失败 |
 | CH-05 | Message menu | 消息级操作 | 长按/右键消息 | Report → CH-04；关闭 → CH-02 | Reply / Copy / Report |
 | CH-06 | Block confirm | 确认拉黑 | CH-08 会话菜单 | Block → 拉黑；Cancel → CH-02 | 确认 / 取消 |
@@ -39,18 +41,18 @@
 | CH-09 | Media picker | 选择相册/拍照；提示 10 MB、格式与 TTL | CH-02 ＋ | 相册 → CH-10；拍照 → CH-10；关闭 → CH-02 | 相册/拍照；超限/格式错误在本页提示 |
 | CH-10 | Media preview | 图片预览与发送 | CH-09 | Send → CH-02 发送中；Cancel → CH-02 | 预览 / 无选择；发送失败在 CH-02 |
 | CH-11 | Image viewer | 全屏查看图片 | CH-02 图片气泡 | 关闭 → CH-02 | 正常 / 图片不可用 |
-| ST-00 | Settings | 头像、昵称、会员等级 + 6 个分组 | 底部 tab | 各子页 | 正常 / 离线 / 演示标识 |
-| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（`kl1…`、Copy、QR）、导出、删除入口 | ST-00 账号块 | Delete → ST-02；返回 → ST-00 | 地址界面大写（canonical 小写）；Copy/QR 用同一完整地址 |
+| ST-00 | Settings | 顶部账号卡 + 4 个分组（用户已确认：Membership / General / Security / Help & legal）；Notifications 如实只展示系统权限状态 | 底部 Settings tab | 各子页 | 正常 / 离线 / 演示标识 |
+| ST-01 | Account | 身份卡（头像 + 昵称）、地址块（`kl1…`、Copy、QR）、导出、删除入口 | ST-00 账号卡；CH-00 空态 Share your address | Delete → ST-02；返回 → ST-00 或来处（空态进入则回 CH-00） | 地址界面大写（canonical 小写）；Copy/QR 用同一完整地址；全应用仅此处（与首启 Done）展示完整地址/二维码 |
 | ST-02 | Delete account | 密码、后果确认、范围选择 | ST-01 | 确认 → 本地处理 → OB-01 | 默认只清本地；在线可选删服务端；离线只清本地；密码错误 |
 | ST-03 | Delete progress（已移除） | — | ST-02 | — | 2026-12-12 拍板：受理后立即擦除并回 OB-01；`taskId` 不展示不轮询，进度页取消 |
-| ST-04 | Security & Privacy | 锁、生物识别、改密码、自毁、黑名单、系统权限入口 | ST-00 | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
-| ST-05 | Blocked accounts | 黑名单管理 | ST-04 | Unblock → 原页 | 空 / 列表 |
-| ST-10 | Permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-04 系统权限 | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
+| ST-04 | Lock & password | 生物识别、Auto-lock、改密码、自毁口令 | ST-00 Security 组 → Lock & password | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
+| ST-05 | Blocked accounts | 黑名单管理 | ST-00 Security 组 → Blocked accounts | Unblock → 原页 | 空 / 列表 |
+| ST-10 | App permissions | 相机/相册/麦克风/通知四态；只读系统状态 | ST-00 General 组 → App permissions | Open Settings → 系统设置；返回 → 原页 | 未决定 / 已允许 / 已拒绝 / 受限或不再询问 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
 | ST-06 | Membership | 会员等级、购买（季度 / 年度）、恢复购买 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | 有效 / 过期 / 恢复失败 |
-| ST-07 | Help & Report | Support/Abuse、社区准则、举报说明 | ST-00 | 邮件/链接 | 正常；邮箱待运营配置 |
-| ST-08 | About | 版本、条款、隐私、产品边界、Demo mode | ST-00 | 各页 | 正常 |
-| ST-09 | Demo mode | 演示说明、重启、重置 | ST-08 | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
+| ST-07 | Help & legal | Support/Abuse、社区准则、Terms of Service、Privacy Policy、举报说明 | ST-00 Help & legal 组；首启第 1 步 | 邮件/文档/链接 | 正常；邮箱待运营配置 |
+| ST-08 | About | 版本、Licenses、What Keel is（Terms/Privacy 已移到 Help & legal 组） | ST-00 Help & legal 组 → About Keel | 文档弹层/返回 | 正常 |
+| ST-09 | Demo mode | 演示说明、重启、重置 | 内部调试入口（设置与关于页不设 Demo 行；不进设置） | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
 | LK-01 | Hard lock | 密码/生物识别解锁 | 到期、锁屏、手动、进程死亡、`app-locked` | 解锁 → 原页 | 密码错误 / 退避 / 生物识别失效 / 解锁中 |
 | LK-02 | Soft lock | 生物识别软锁 | 后台满 2 分钟、`soft-locked` | 生物识别 → 原页；Use password 回退硬锁 | 生物识别失败；未启用或不支持时直接进入 |
 
@@ -65,13 +67,11 @@
 | hard lock | 到期/锁屏/手动/进程死亡 | 全屏 LK-01 | 密码/生物识别解锁 | 查看消息、进入设置 |
 | unlocking | 点 Unlock 且解锁请求进行中 | 主按钮文案切为 “Unlocking…”（zh-Hans “解锁中…”），按钮保持禁用；无遮罩、无转圈、不改布局 | 等待 | 重复提交、切换入口 |
 | soft lock | 后台 ≥2 分钟且已启用生物识别 | 生物识别遮罩 LK-02 | 生物识别、Use password | 查看会话列表内容、切 tab |
-| request pending | 首条陌生消息已发 | 输入区禁用 + “Waiting for acceptance” | 查看、设置、锁定 | 继续发送、发附件 |
+| request pending | 首条消息（Message request）已发 | 输入区禁用 + “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.” | 查看、返回 Chats（行带 Pending）、设置、锁定 | 继续发送、发附件、取消请求 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
 | non-member | 无有效会员 | 附件/语音入口可见但禁用，点击只提示 “Members only” | 读、发文字、接收媒体 | 发媒体、打开升级页/选择器、开始录音 |
 | media uploading | 已选图片并点 Send | 图片气泡内进度 + Cancel | 取消 | 重复发送、伪装已发送 |
 | media upload failed | 上传失败 | “Upload failed” + Retry | Retry、取消 | 伪装成功 |
-| avatar uploading（上传批次） | 点 Save 上传头像 | 头像区 “Uploading…” + 按钮禁用 | 等待 | 重复提交、伪装已保存 |
-| avatar upload failed（上传批次） | 头像上传失败 | 错误说明 + Retry | Retry、取消 | 伪装成功 |
 | media downloading | 收到图片/语音，尚未下载 | 占位 + “Downloading…” / “Loading voice…” | 等待 | 查看/播放 |
 | media download failed | 下载或解码失败 | 失败说明 + Retry | Retry | 伪装成功 |
 | voice recording | 按住麦克风 | 录音条：时长、Release to send、Slide up to cancel；最长 1:00 | 松手发送、上滑取消 | 同时输入文字 |
@@ -87,11 +87,11 @@
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| ready | 已解锁，`conversations_list` 返回列表或缓存 | 会话按最近活动倒序；行 = 头像 + 昵称 + 时间 + 未读数；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
-| loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定 | 打开行、重复拉取、发送 |
-| checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话 | 把检查提示当成新消息、展示推送内容 |
-| empty | 无会话行且无待处理请求 | “No conversations yet” + 唯一主操作 New chat | 新建、切 tab、锁定 | 显示假会话、隐藏的第二个主操作 |
-| empty with requests | 无会话行，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态；空态不重复请求操作 | Review、New chat、切 tab | 把未接受请求塞进主列表 |
+| ready | 已解锁，`conversations_list` 返回列表或缓存 | 页头 = 标题 Chats + Lock now + New chat 主操作（无返回）；会话按最近活动倒序；行 = 头像 + 昵称 + 时间 + 未读数；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口 | 打开会话、打开请求入口、New chat、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
+| loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定、New chat | 打开行、重复拉取、发送 |
+| checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话、New chat | 把检查提示当成新消息、展示推送内容 |
+| empty | 无会话行且无待处理请求 | “No conversations yet” + 机制说明 + 主操作 New chat + 次操作 Share your address；不展示地址或二维码 | 新建、分享地址（跳账号页既有 Copy/Show QR）、切 tab、锁定 | 显示假会话、在空态展示完整地址或二维码 |
+| empty with requests | 无会话行，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态（New chat + Share your address）；空态不重复请求操作 | Review、New chat、分享地址、切 tab | 把未接受请求塞进主列表、在空态展示地址或二维码 |
 | error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡 + Retry + 错误编号；不把旧数据当成最新；离线时 Retry 禁用 | Retry（在线）、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
 | offline | 网络断开 | 顶部 Offline 条；保留已加载的缓存列表与请求计数 | 读缓存、打开会话、设置、锁定 | 发送、举报提交、删除服务端账号 |
 | unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标 | 打开会话、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
@@ -125,7 +125,7 @@ flowchart TD
 - 第 1 步在条款勾选上方放一句数据使用说明：聊天地址、消息元数据与推送令牌发给自有中继以投递消息和通知，密文 7 天或送达即删，确认前不发起外部请求（**2026-12-07 已确认**）。
 - 不可跳过：条款、助记词（创建分支）、密码。
 - 密码规则：最少 8 位，不校验字符类型、大小写或强度评分（**2026-12-07 已确认**）；两次输入必须一致。
-- 生物识别不进首启：用户先进入 App，需要时在 Settings → Security & Privacy 开启；图案已移除（**2026-12-07 已确认**），设备不支持生物识别时只保留密码。
+- 生物识别不进首启：用户先进入 App，需要时在 Settings → Security → Lock & password 开启；图案已移除（**2026-12-07 已确认**），设备不支持生物识别时只保留密码。
 - 语言不设选择步骤：shell 读取 OS locale，经 `core_init.locale` 传入 core。
 - Done 页只保留昵称与地址；不显示二维码。二维码在 Settings → Account 查看。
 - 地址展示为完整 `kl1…`（canonical 小写，界面大写；品牌前缀与协议前缀均为 kl、连续等宽不分组），二维码与复制使用同一地址。
@@ -135,22 +135,27 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  CH[CH-00 Chats] -->|New tab / New chat| N[CH-03 New contact]
-  N -->|Paste| V{地址校验}
-  N -->|Scan| V
+  CH[CH-00 Chats] -->|页头 New chat / 空态 New chat| N[CH-03 New chat 全屏子页]
+  N -->|Paste| V{地址 + First message}
+  N -->|Scan QR| V
   N -->|手动输入| V
-  V -->|失败| ERR[行内错误（点击 Start chat 后校验）]
-  V -->|通过| S[Start chat]
-  S --> C[CH-02 Chat：正常空会话]
-  C -->|输入文字 + Send| REQ[进入请求待接受；输入区禁用]
-  REQ -->|返回| CH2[CH-00：会话带 Pending 标记]
+  V -->|失败| ERR[行内错误（不跳转）]
+  V -->|通过 Send request| REQ[CH-02 请求待接受：显示等待说明；输入区禁用]
+  REQ -->|返回| CH2[CH-00：会话带 Pending 徽标]
   REQ -->|对方接受| OK[正常会话；输入区恢复]
+  CH -->|空态 Share your address| AC[ST-01 Account：既有 Copy / Show QR 入口]
+  AC -->|返回| CH
+  N -->|Share your address| AC
+  AC -->|返回| N[CH-03 New chat：保留地址与首条消息草稿]
 ```
 
-- 点击预算：扫码 4 次点击（原型用按钮模拟，真实实现为相机手势）+ 输入；粘贴 4 次点击 + 输入；手动输入 3 次点击 + 输入。
-- 首条只允许纯文字；附件按钮在请求接受前禁用。
-- 发送方不能继续发第二条；不提供取消请求（**2026-12-07 已确认**）。
-- 对方接受后不要求发送方再确认。
+- 点击预算（从 Chats 起）：扫码 3 次点击（New chat → Scan QR → Send request；原型用按钮模拟扫码，真实实现为相机手势）+ 输入；粘贴 3 次点击（New chat → Paste → Send request）+ 输入；手动输入 2 次点击（New chat → Send request）+ 输入。
+- New chat 页字段：`Keel address`、`First message`，`Paste` / `Scan QR` 次按钮，主按钮 `Send request`；地址或首条消息为空时按钮禁用，地址校验失败在当前页显示错误行。
+- 页面说明必须显性写出请求语义：“Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.”；首条只允许纯文字，附件按钮在请求接受前禁用。
+- 首条请求受 4 KiB 密文上限约束（约 3.7 KiB UTF-8 明文），超限就地提示并禁用发送；地址不做猜测或自动更正。
+- Send request 成功后直接打开该会话 CH-02（请求待接受）：显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”；输入区禁用，不额外弹窗；返回 Chats 后该行带 `Pending` 徽标，不提供取消请求（**2026-12-07 已确认**）。
+- 对方接受后不要求发送方再确认；请求消息进入会话，输入区与媒体入口恢复。
+- 地址分享严格口径：全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的 `Share your address` 只跳转到账号页现有 Copy / Show QR 入口，不复制地址到空态/New，不新增完整地址展示面，不在 New 页放新 Show QR 弹层；从空态进入账号页返回 Chats 空态，从 New chat 进入返回 New chat 并保留草稿。
 
 ### 4.3 陌生请求 → 接受 / 拒绝 / 举报
 
@@ -186,15 +191,14 @@ flowchart TD
   H -->|Block| BC{确认 Block?}
   BC -->|确认| BL[会话隐藏；加入黑名单]
   BC -->|取消| C
-  S[ST-00 Settings] --> SEC[ST-04 Security & Privacy]
-  SEC --> BLK[ST-05 Blocked accounts]
+  S[ST-00 Settings → Security 组] --> BLK[ST-05 Blocked accounts]
   BLK -->|Unblock| UB[移除；Toast 说明 24h 冷却]
 ```
 
 - 举报：打开会话（1）→ 长按消息（手势）→ Report（1）→ 选择分类（1）= **3 次点击 + 1 次长按**；附带明文为 4 次点击。
 - 分类即提交，不额外确认（**2026-12-07 已确认**）；举报为地址级，处置不做内容扫描。
 - 拉黑：打开会话（1）→ 顶部菜单（1）→ Block（1）→ 确认（1）= 4 次点击。
-- 解除：Settings（1）→ Security & Privacy（1）→ Blocked accounts（1）→ Unblock（1）= 4 次点击。
+- 解除：Settings（1）→ Security 组 Blocked accounts（1）→ Unblock（1）= 3 次点击。
 
 ### 4.5 删除账号
 
@@ -239,44 +243,38 @@ flowchart TD
 ```
 
 - 点击预算：Settings（1）→ Membership（1）→ Buy/Restore（1）= 3 次点击。
-- 非会员显示两档购买卡 `3 months · $90`、`12 months · $300`（默认选中年度，标 “Best value”）；已订阅显示到期时间（`Member until YYYY-MM-DD`），两档卡保留用于提前续买（`Add X months — $Y`，按所选天数顺延）；Restore 在线可用。离线时购买与 Restore 禁用并说明原因。
-- iOS：购买走 StoreKit 非续期商品；Android：按一次性商品走 Play Billing；Web/桌面不提供购买入口（2026-12-16 收窄），会员页只显示状态。Restore 仅在 App Store / Google Play 可用。
-- Android 按 Play Billing 演示，产品政策待确认（产品需求 10.9）。
+- 非会员显示两档订阅卡 `3 months · $105.99`、`12 months · $352.99`（默认选中年度，标 “Best value”）；已订阅显示到期时间（`Member until YYYY-MM-DD`），两档卡保留用于切换档位；提供恢复购买与管理订阅（打开系统订阅管理页，取消方式：App Store / 系统“设置 → Apple ID → 订阅”，Google Play →“付款和订阅 → 订阅”；取消后当前周期内权益保留至到期）。离线时购买与 Restore 禁用并说明原因。
+- iOS：购买走 StoreKit 自动续订订阅；Android：按 Play 订阅商品（基础方案）走 Play Billing；Web/桌面不提供购买入口（2026-12-16 收窄），会员页只显示状态。Restore 与 Manage subscription 仅在 App Store / Google Play 可用。
+- Android 按 Play Billing 演示，产品口径见产品需求 10.9（自动续订订阅，2026-12-16 定稿）。
 - 购买失败显示错误 + Retry purchase / Dismiss；Retry 走同一平台分流，不伪装成功。
 - 非会员徽标使用中性色；Brass 只用于 Plus 状态与到期日。
 - 购买中、购买失败、恢复失败、无可恢复项、网络错误都不得伪装成功。
 
 ### 4.7 头像与昵称
 
-> 2026-12-10 起，本期原型不出现上传、Change photo / Add photo、恢复默认；以下上传流程为上传批次回归时启用，本期只显示头像与昵称。
+> 2026-12-16 口径：预置头像池 144 个（96 表情 + 48 风景），默认头像由 canonical 地址派生；不做上传、相册、拍照或头像商店。完整规则见 [头像与昵称显示](../product/avatar-and-profile.md)。
 
 ```mermaid
 flowchart TD
   S[ST-00 Settings] --> A[ST-01 Account]
-  A -->|Change photo| P[Choose library / Take photo]
-  P --> V[Preview]
-  V -->|Use photo| U[Uploading]
-  U -->|成功| OK[头像更新（服务端）]
-  U -->|失败| ERR[错误；可重试]
-  A -->|Tap name → Save| N[保存；中继同步给联系人]
+  A -->|Tap name → Save| N[本地保存；随下一条消息携带]
+  A -->|Tap avatar → 网格选择 → Done| P[本地保存预置头像；随下一条消息携带]
 ```
 
-- Account 身份卡：头像 + 昵称并排；本期只显示头像与昵称，不提供修改入口；上传批次回归后再提供 Change photo / Add photo；昵称点按进入编辑，Save 后立即生效，不常驻输入框。
+- Account 身份卡：头像 + 昵称并排；头像是预置头像或地址派生的默认头像，点按打开预置头像选择器（Emoji / Scenery 两栏、4 列网格、Shuffle、Done）；昵称点按进入编辑，Save 后本地即时生效，不常驻输入框。
 - 地址独立成块：完整地址（canonical `kl1…`，界面大写）+ Copy / Show QR 小按钮；导出与 Danger zone 分组展示，危险区只保留一句后果说明。
-- 默认头像用昵称首字素 + 地址确定性 8 色；无昵称用通用人形剪影；未设置不阻塞任何功能。
-- 修改头像 4 次点击 + 预览确认（上传批次：Settings → Account → Change photo → 选项 → Use photo）；上传中/失败/离线不可保存。
-- 昵称与头像由中继明文存储（**2026-12-07 已确认**）：WS/HTTPS 传输加密，不做 E2E 与逐次签名；已接受联系人与消息请求方可见，联系人打开会话时拉取；账号页文案为 “Name and photo are shared with your contacts.”。
-- 头像由服务端存储（Cloudflare R2）：JPEG / PNG / WebP、≤2 MB、客户端上传前缩到 512×512；服务端可读，可下架违规内容。离线时昵称可编辑、联网后同步，头像上传禁用（上传批次）。
-- 头像走自有服务端，不引用外部图片 URL；原型只显示确定性色块/剪影，不模拟上传结果。
+- 默认头像 = `SHA-256(canonical 小写地址)` 前 8 字节大端 u64 `% 144`；所有查看者与重装后一致，改昵称不影响头像；不使用剪影或首字母色块。
+- 昵称自由输入：trim 后 1–24 个 Unicode 标量，禁止控制符与行/段分隔符；无昵称（老数据）统一回退短地址（前 12 + `…` + 后 5），不使用「你 / You」。
+- 昵称与头像随每条消息的加密信封携带，服务端不存储、无单独资料事件；双方互发消息后互相可见，联系人收到下一条消息时更新；离线可改，下次联网发送时携带。
+- 预置头像非 UGC，零审核零举报；不做资料完成度提示或「头像已更新」通知。
 
 ### 4.8 审核演示模式
 
 ```mermaid
 flowchart TD
-  B[演示包启动] --> D[顶部 / Settings 显示 DEMO]
+  B[演示包启动] --> D[顶部显示 DEMO 标识]
   D --> CH[CH-00 示例会话]
-  S[ST-00 Settings] --> A[ST-08 About]
-  A --> DM[ST-09 Demo mode]
+  DBG[内部调试入口（不进 Settings / About）] --> DM[ST-09 Demo mode]
   DM -->|Restart demo| O[OB-01]
   DM -->|Reset demo data| CH
   DM -->|说明| NOTE[示例身份、仅本地、可重置]
@@ -309,17 +307,17 @@ flowchart TD
 - 会员门槛：非会员时＋与麦克风可见但禁用（降透明度 + 小锁标记），点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级仍统一走 Settings → Membership，按 App Store / Google Play 分流。接收方不受限制。
 - 图片：单张 ≤10 MB（按明文计量）；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；超限或不支持格式给明确提示，不进入预览。选择 → 预览（Cancel / Send）→ 发送中（进度 / Cancel）→ 已发送或失败重试；发送后保持比例缩略图，点击全屏查看。接收方先加载占位，失败可 Retry。
 - 语音：采用**按住录音**，松手发送、上滑取消；显示时长，最长 1:00，到限自动发送；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。发送后气泡显示时长、播放/暂停、进度；接收方加载态与播放失败态可 Retry。（2026-12-07 已确认）
+- 语音输出通道（2026-12-16 调研定稿，详见 [`voice-output-routing.md`](voice-output-routing.md) 与 `ui.md` §2.10）：手机默认听筒；播放中气泡尾部出现扬声器/听筒切换按钮（图标示当前生效通道，`aria-pressed`）；离开耳朵保持听筒不自动外放（用户选扬声器后离开恢复扬声器）；未播放的收到语音右上角显示 Signal 色未播放点，首次点按清除（正式实现本地持久化，原型会话内演示）；原型 Media states 增加 `Headphones`（外部耳机）、`Near ear`（贴耳遮罩/熄屏）、`Silent mode`（外放静音提示）三个模拟开关，配合 Voice bubbles 演示 earpiece/speaker/headphones/静音/贴耳自动切回听筒与播完复位。
 - 麦克风被拒：显示平台设置路径（iOS：Settings → Keel → Microphone；Android：Settings → Apps → Keel → Permissions → Microphone；Web：浏览器站点设置），提供 Open Settings / Not now；未授权前不进入录音态。
 - 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节。
 - `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结并已进契约**（4 命令 + 2 事件）；core 与服务端未实现，原型只演示 UI 状态，标 “Contract v3”；`CONTRACT_VERSION` 现为 5（2026-12-16；S0a 冻结于 4），不伪装已实现。
 - 阶段一不做视频、文件、实时音视频；视频与文件归阶段二。
 
-### 4.10 系统权限（相机 / 相册 / 麦克风 / 通知）
+### 4.10 App permissions（相机 / 相册 / 麦克风 / 通知；用户已确认更名并归入 General）
 
 ```mermaid
 flowchart TD
-  S[ST-00 Settings] --> SEC[ST-04 Security & Privacy]
-  SEC --> P[ST-10 Permissions：四态只读]
+  S[ST-00 Settings → General] --> P[ST-10 App permissions：四态只读]
   A[拍照 / 选图 / 录音 / 开启通知] --> Q{权限状态}
   Q -->|未决定| SYS[系统权限弹窗]
   SYS -->|允许| GO[继续原操作]
@@ -331,12 +329,12 @@ flowchart TD
   OS -->|仍然拒绝| BLOCK
 ```
 
-- 页面：Settings（1）→ Security & Privacy（1）→ Permissions（1）= 3 次点击；页面只读状态，不放 App 内开关。
+- 页面：Settings（1）→ General → App permissions（1）= 2 次点击；页面只读状态，不放 App 内开关；页面标题与根页行名一致为 App permissions（原 System permissions，2026-12-16 用户确认更名并归入 General）。
 - 四态：未决定、已允许、已拒绝、受限（iOS）/ 不再询问（Android）；状态用胶囊展示，Allowed 用 Signal，其余用中性色。
 - 首次申请只走系统弹窗；除通知在首次发/收消息后的一句 inline 说明（非模态、不拦路）外，App 不先画自绘权限说明，也不提前回答系统框。原型用带 “System prompt · demo” 的对话框模拟 OS 弹窗。
 - 被拒后在操作入口显示说明与系统路径；Open Settings 只能打开本应用设置页，不能深链单个开关、不能程序化改开关。
 - 记住待继续动作：返回前台自动重检，已允许则继续选图/拍照/开启通知；语音回到输入区提示“按住录音”，不自动开始。
-- 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。系统未请求时，Settings 通知组只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；两种情况都不显示 App 推送开关，作为手动兜底；允许后才显示 Push / Preview / Sound。被拒或受限后不重复弹系统框。
+- 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。系统未请求时，Settings → General → Notifications 只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；允许后只显示只读行 “Notifications / On” 与系统控制说明。**当前无推送能力，不渲染应用级 Push / Preview / Sound 开关（不做假开关）**；被拒或受限后不重复弹系统框。
 - 不做网络权限开关：iOS 无该权限，Android INTERNET 安装时授予。
 - 会员门槛先于权限：非会员点媒体入口只提示 “Members only”，不进入系统权限流程。
 
@@ -346,26 +344,29 @@ flowchart TD
 flowchart TD
   A[解锁 / 首启完成] --> B{Chats 列表}
   B -->|有会话行| R[ready：按最近活动倒序]
-  B -->|无会话行且无请求| E[empty：New chat]
-  B -->|无会话行但有请求| ER[请求入口 + 空态]
+  B -->|无会话行且无请求| E[empty：New chat + Share your address]
+  B -->|无会话行但有请求| ER[请求入口 + 空态（New chat + Share your address）]
   B -->|拉取中| L[loading：骨架]
   B -->|NETWORK / INTERNAL| X[error：Retry + 错误编号]
   R -->|点会话| C[CH-02]
   R -->|点 Message requests| Q[CH-01]
+  R -->|页头 New chat| N[CH-03]
   E -->|New chat| N[CH-03]
+  E -->|Share your address| AC[ST-01 Account 既有 Copy / Show QR]
   R -.->|push-wake| K[checking：保留列表 + 一行提示]
 ```
 
-- 入口：首启完成后进入；解锁后回到锁定前的页面；底部 Chats tab；再次点击 Chats tab 回到本页。
+- 入口：首启完成后进入；解锁后回到锁定前的页面；底部 Chats tab；再次点击 Chats tab 回到本页。页头右侧为 Lock now 与 New chat 主操作，无返回箭头。
+- 空态：`No conversations yet` + 机制说明 + 主操作 `New chat`（进入 CH-03 子页）+ 次操作 `Share your address`（进入账号页既有 Copy / Show QR 入口，返回 CH-00 空态）；空态不显示完整地址或二维码。
 - 排序：已接受会话与发送方待接受会话按最近活动（最后消息或请求发送时间）倒序；收到或发出新消息后置顶。未接受的陌生请求不进入本列表。
-- 行构成：头像（服务端图片或默认头像；无昵称用通用人形剪影）、昵称（无昵称用短地址）、时间、未读数；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”，无未读只显示时间（2026-12-10 确认）。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。
+- 行构成：头像（预置头像或地址派生默认头像）、昵称（无昵称用短地址）、时间、未读数；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”，无未读只显示时间（2026-12-10 确认）。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。
 - 未读：只出现在行内数字与 Chats tab 数字；打开会话清零；应用图标不显示数字角标。数字封顶 99+（**2026-12-08 已确认**）。
 - 消息请求入口：固定在列表上方，仅当待处理请求数 > 0 时显示；显示数量并进入 CH-01；过滤折叠的请求仍计入入口数量（**2026-12-08 已确认**）。
 - 待接受请求：发送方行显示 `Pending`，不提供取消；requested 且最后一条消息 expired 时徽标改为 `Request expired`（同级样式、无新图标）；首条只允许文字；附件入口在会话内禁用。
 - 交互：行只点击进入；不做滑动、长按、行内更多菜单；不做下拉刷新（2026-12-10 Q7 例外：下拉仅重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架；本轮原型未实现该手势）、搜索、悬浮按钮；错误只提供 Retry。
 - 错误：`NETWORK` 可重试；`INTERNAL` 显示错误编号/引用；离线时 Retry 禁用，保留缓存。原型以 `NETWORK` 展示错误卡，`INTERNAL` 共用同一布局并显示编号。
 - 数据来源：`conversations_list` 提供未读数、最后活动时间与 pending 状态（列表不再需要内容摘要）；`requests_list` 提供请求计数（或由 `conversations_list` 一并返回，待契约确认）；`conversation_mark_read` 清零未读；`profile_get` 取昵称与头像。契约待决：`ConversationSummary` 的最后消息摘要字段与 `MessageRequest.preview` 是否保留，只记录、不改冻结契约。
-- 7 天过期：未处理请求 7 天后由请求列表移除，入口计数减少；发送方会话行在最后一条消息 expired 时显示 `Request expired`（不再显示 `Pending`）；发送方可经 New 重新发起新请求（受全局限流，CH-01/协议负责，CH-00 不展示首条内容），不可 Retry 原消息。
+- 7 天过期：未处理请求 7 天后由请求列表移除，入口计数减少；发送方会话行在最后一条消息 expired 时显示 `Request expired`（不再显示 `Pending`）；发送方可经 New chat 重新发起新请求（受全局限流，CH-01/协议负责，CH-00 不展示首条内容），不可 Retry 原消息。
 - 桌面端：同一列表单列，左侧栏导航；不改变行操作与层级。
 
 ### 4.12 出站消息状态（聊天页）
@@ -376,7 +377,7 @@ flowchart TD
 | 已发送 | Sent / 已发送 | 常规 | — |
 | 已送达 | Delivered / 已送达 | 常规 | — |
 | 未送达 | Not delivered / 未送达 | 错误色状态文字 | Retry |
-| 已过期 | Expired / 已过期 | 克制灰色，无图标、无强调 | 无 Retry；不可重发原消息（可经 New 新发请求） |
+| 已过期 | Expired / 已过期 | 克制灰色，无图标、无强调 | 无 Retry；不可重发原消息（可经 New chat 新发请求） |
 
 - 五态只出现在聊天页出站消息行；会话列表只显示请求状态（`Pending` / `Request expired`），不显示消息投递状态。
 - 原型侧栏 “Message statuses” 会把五态注入 alice 会话。原型为英文稿，只呈现 en 文案；正式文案随系统语言 en / zh-Hans（见 i18n 词条，如 `chat.sending` / `chat.expired`）。
@@ -389,10 +390,12 @@ flowchart TD
 | 首启完成（导入） | 冷启动 | 约 5 次交互 | 不含输入与系统弹窗 |
 | 打开会话 | Chats | 1 点击 | 行只承担进入 |
 | 打开消息请求 | Chats | 1 点击 | 入口仅在有请求时显示 |
-| 从空态新建 | Chats | 1 点击 | 跳到 New tab |
-| 扫码添加并发首条 | Chats | 4 点击 + 输入 | 原型用按钮模拟扫码 |
-| 粘贴添加并发首条 | Chats | 4 点击 + 输入 | |
-| 手动输入并发首条 | Chats | 3 点击 + 输入 | |
+| 打开 New chat | Chats | 1 点击 | 页头 New chat 主操作或空态 New chat；进入全屏子页 |
+| 从空态分享地址 | Chats 空态 | 1 点击 | Share your address → 账号页既有 Copy / Show QR；返回 Chats 空态 |
+| 从 New chat 分享地址 | Chats → New chat | 2 点击 | New chat 底部 Share your address → 账号页既有 Copy / Show QR；返回 New chat 保留草稿 |
+| 扫码添加并发首条 | Chats | 3 点击 + 1 手势 + 输入 | New chat → Scan QR → 输入首条消息 → Send request；原型用按钮模拟扫码 |
+| 粘贴添加并发首条 | Chats | 3 点击 + 输入 | New chat → Paste → 输入首条消息 → Send request |
+| 手动输入并发首条 | Chats | 2 点击 + 输入 | New chat → 输入地址与首条消息 → Send request |
 | 接受请求 | Chats | 2–3 点击 | 仅接受 / 接受并回复 |
 | 拒绝请求 | Chats | 3 点击 | 含确认 |
 | 举报请求 | Chats | 3 点击 | 分类即提交 |
@@ -400,11 +403,11 @@ flowchart TD
 | 发送图片 | 会话 | 3 点击 + 系统选择 | 附件 → 相册/拍照 → 预览 Send；系统选择器不计点击 |
 | 发送语音 | 会话 | 1 次按住手势 | 按住麦克风、松手发送；上滑取消 |
 | 非会员点媒体入口 | 会话 | 1 点击 | 入口可见但禁用；只提示 “Members only”，不进入升级页/选择器/录音 |
-| 打开系统权限页 | Settings | 3 点击 | Settings → Security & Privacy → Permissions；去系统设置再 +1 |
+| 打开 App permissions | Settings | 2 点击 | Settings → General → App permissions（用户已确认）；去系统设置再 +1 |
 | 拉黑 | 会话 | 4 点击 | |
 | 解除拉黑 | Chats | 4 点击 | 设置路径 |
 | 删除账号 | Chats | 6 点击 + 密码 | 默认只清本地；在线可选删服务端（+1） |
-| 修改头像（暂缓，随上传批次） | Settings | 4 点击 + 预览 | Settings → Account → Change photo → 选项 → Use photo |
+| 更换头像 | Settings | 4 点击 | Settings → Account → 头像 → 网格选择 → Done |
 | 升级会员 | Settings | 3 点击 | 购买中/失败；App Store / Play 分支，Web/桌面无入口 |
 | 恢复购买 | Chats | 3 点击 | App Store / Google Play |
 
@@ -414,15 +417,19 @@ flowchart TD
 2. 页面不发起任何网络请求，不读取真实剪贴板，不生成真实密钥；所有地址、消息、助记词均为假数据。
 3. 默认进入演示流程；顶部固定显示 **PROTOTYPE — 非生产**，并带 **DEMO** 标识。
 4. 桌面端左侧栏是原型控制器；移动端点击顶部 **PROTO** 打开控制器。
-5. 控制器可切换：首启、Chats（Ready/Empty/Loading/Error）、请求已过期、消息五态（发送中/已发送/已送达/未送达/已过期）、消息请求、举报、删除账号、会员、平台（iOS/Android/Web）、硬锁、软锁、离线；媒体分组可切换选择器、图片发送中/失败、接收图片/失败、语音录音/失败、麦克风拒绝；权限分组可切换权限页与四态（未决定/允许/拒绝/受限）；并可模拟“请求已接受”与“退出登录失败”，验证输入区与附件恢复、登出错误提示。
+5. 控制器可切换：首启、Chats（Ready/Empty/Loading/Error）、请求已过期、消息五态（发送中/已发送/已送达/未送达/已过期）、消息请求、举报、删除账号、会员、平台（iOS/Android/Web）、硬锁、软锁、离线；媒体分组可切换选择器、图片发送中/失败、接收图片/失败、语音录音/失败、麦克风拒绝，以及语音输出模拟（Headphones 外部耳机 / Near ear 贴耳 / Silent mode 外放静音）；权限分组可切换权限页与四态（未决定/允许/拒绝/受限）；并可模拟“请求已接受”与“退出登录失败”，验证输入区与附件恢复、登出错误提示。
 6. **Reset demo** 恢复初始假数据并回到首启，用于重复验证。
 7. 移动端手机框 390×844；桌面端同页显示左侧栏，不改变页面层级。
 8. Chats 的顶部 Message requests 入口只在有待处理请求时出现；行内数字与 Chats tab 数字表示未读/待处理量，打开会话后该行清零；`push-wake` 在已有列表时显示 “Checking for messages…” 一行并保留缓存，不展示推送内容。
-9. 底部 tab 与会话输入区已按 [交互设计](ui.md) §1.1.1 / §2.13 调整：24px 图标 + 11–12px 标签、未读徽标 99+；输入区改为自动增高 textarea（1–6 行），Enter 发送、Shift+Enter 换行；文字明文上限 **15 KiB（15,360 字节）**，13,824 字节起显示计数，超过则禁用发送（填充后密文 ≤16 KiB）。会话页（CH-02）隐藏底部 tab、输入区贴底，返回列表恢复 tab；只改样式与输入行为，不改页面流转。
+9. 底部 tab 与会话输入区：高保真原型按 2026-12-16 用户确认口径为 **2 个 tab（Chats / Settings）**，24px 图标 + 11–12px 标签、未读徽标 99+；会话页（CH-02）与 New chat 全屏子页隐藏底部 tab，返回恢复 tab；输入区为自动增高 textarea（1–6 行），Enter 发送、Shift+Enter 换行；文字明文上限 **15 KiB（15,360 字节）**，13,824 字节起显示计数，超过则禁用发送（填充后密文 ≤16 KiB）。
+
+10. 2026-12-16 布局改版原型验证点（主 PM / 用户确认用）：Chats 根页页头无返回，含 Lock now + New chat 主操作；New chat 全屏子页有真实返回、隐藏 tab、地址 + First message + Paste/Scan + Send request，成功后进入请求待接受会话并显示等待说明，返回 Chats 见 Pending 行；Chats 空态 New chat + Share your address；空态与 New chat 的 Share your address 均只跳账号页既有 Copy / Show QR，各自返回对应来源页（New chat 返回保留草稿），空态/New 本身不展示完整地址或二维码；Settings 4 组（账号卡顶部；Membership / General / Security / Help & legal；会员行 Free 或 Member until / Ends in N days，无价格；Notifications 只显示系统权限状态、无 Push/Preview/Sound 假开关；About 仅 Version / Licenses / What Keel is；App permissions 行名与页面标题一致）。原型为高保真设计基准，用户已确认、主 PM review 通过并进入 0.3.10 实施；实现完成后按 ui.md §13.1 15 项清单做设计验收，偏差列清单回报。
+
+11. 原型与共享 UI 采用同一套原生触感基线（[交互设计](ui.md) §4.6，清单见 `docs/design/web-interaction-audit-2026-12-16.md`）：viewport 禁缩放；全局禁选中/callout/tap highlight、输入区与地址/导出 key 例外；hover 仅桌面指针生效、`:active` 变暗反馈、`:focus-visible` 焦点环；`overscroll-behavior` 阻止整页回弹；文字输入 16px、textarea 无缩放柄、桌面 hover/focus 不在触屏残留；上下文菜单/拖拽在输入区外阻止。
 
 ## 7. 产品确认记录
 
-2026-12-07 的产品决策仍有效；CH-00 的 5 项口径已于 2026-12-08 由产品拍板，全部采用原型默认。
+2026-12-07 的产品决策仍有效；CH-00 的 5 项口径已于 2026-12-08 由产品拍板，全部采用原型默认。2026-12-16 整体 IA 改版方案经用户拍板：2-tab（Chats / Settings）+ New chat 页头主操作/全屏子页 + 根页/子页页头与返回规范；地址分享严格口径；Settings 四组（Membership / General / Security / Help & legal）、App permissions 更名归组、Terms/Privacy 移到 Help & legal、会员行只显示 Free / Member until / Ends in N days（不显示价格，价格只在会员页）；Notifications 按当前无推送能力如实只显示系统权限状态、不做假开关；保留既有视觉体系与非目标。高保真原型已获用户确认、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10）；实现完成后按 ui.md §13.1 15 项清单做设计验收。
 
 | 编号 | 事项 | 结论 |
 |---|---|---|
@@ -431,7 +438,7 @@ flowchart TD
 | P3 | 举报二次确认 | 分类即提交；举报为地址级，可附明文，处置以地址封禁为主 |
 | P4 | 删除账号 | 默认只清本地；联网可选删服务端，签名先于本地擦除；离线只清本地 |
 | P5 | 首条请求取消 | 不提供 |
-| P8 | 昵称与头像 | 统一进服务端 account，明文存储、联系人可见；不做 E2E 与逐次签名；头像存 R2 |
+| P8 | 昵称与头像 | 昵称自由输入随消息信封携带；144 个预置头像，默认由地址派生；服务端不存 profile、零审核；无昵称回退短地址（见 [avatar-and-profile](../product/avatar-and-profile.md)） |
 | P9 | 演示模式 | 仅演示包 |
 | P10 | 本地过滤范围 | 只过滤消息请求 |
 | P13 | 媒体契约 | v3 已冻结并已进契约：4 命令 + 2 事件；core/服务端未实现 |
@@ -452,7 +459,7 @@ flowchart TD
 
 - **助记词允许复制（2026-12-08 用户确认）**：OB-03 词表下方新增次按钮 **Copy**，位于词表与“I wrote it down”之间；点击把 12 词按顺序以单个空格拼成一行写入剪贴板，并弹非阻断 toast：「Copied. Don't paste it into chats, email, or notes — other apps can read the clipboard.」。不遮罩、不打断流程、不改变抄写确认；导入页保持粘贴。平台允许时 60 秒后尝试清空剪贴板（尽力而为，不作为验收阻断项；原型不做定时）。理由：禁止复制无法真正阻止（桌面 Ctrl+A/C、移动端长按选中均可绕开），反而把用户推向截图（相册云同步、留存更久）；App 内存短暂持有私钥不被视为威胁模型重点，因此不额外新增截图限制；Android 预览期现有 FLAG_SECURE 保留（2026-12-08 补充确认）——复制已是主动备份通道，系统截图会进入相册、云同步与最近任务缩略图，风险更大。
 
-契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像统一进服务端 account，客户端经 `account_get` / `account_update` / `profile_get`（见 [v3 草案](../contract/v3-draft.md) D11/D12）。
+契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像走 `profile_get` / `profile_set` / `peer_profile_get`，本地存储并随消息信封携带（见 [avatar-and-profile](../product/avatar-and-profile.md)）。
 
 ## 8. 与现有文档的关系
 
@@ -466,10 +473,12 @@ flowchart TD
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（页面与流程） | 原型进行中 | 仅操作验证，不代表实现 |
-| `prototype/index.html` | 原型进行中 | 自包含假数据，可点击；CH-00 已按本基线更新 |
+| `prototype/index.html` | 高保真原型已确认（设计验收基准） | 自包含假数据，可点击；CH-00 已按本基线更新；2026-12-16 已更新 2-tab、New chat 全屏子页 + 页头真实返回、New chat / 空态 Share your address 地址跳转入口、请求语义、Settings 4 组（Notifications 无假开关）与 About/App permissions；用户已确认设计、主 PM review 通过，进入 0.3.10 实施；共享 UI 实现稿待设计验收 |
 | 页面清单与状态矩阵 | 原型进行中 | CH-00 已补 3.1 状态矩阵；待产品项见 7.1 |
 | CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready / empty / loading / checking / error 与 session / signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
 | 点击预算 | 原型进行中 | 以交互设计口径计 |
 | 媒体（图片/语音） | 已实现 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约 v3 与 core/服务端均已落地（S6） |
-| 系统权限（ST-10） | 已实现 | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关 |
+| App permissions（ST-10） | 已实现（当前入口 Settings → Security → 系统权限） | 相机/相册/麦克风/通知四态；系统弹窗、去设置、返回重检；无 App 权限开关；2026-12-16 用户确认更名并移入 General，随 0.3.10 布局批次由 Nova 单写者实现 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵；媒体 v3 已冻结，图案命令删除与昵称/头像 account 接口已定（D11/D12） |
+| 布局改版高保真原型与文档 | 已确认（用户确认 + 主 PM review 通过） | 2-tab、New chat 全屏子页、空态/New 地址跳转入口、请求语义、页头规范、Settings 4 组、Notifications 如实处置、既有非目标不变；见 ui.md §1.1、§6、§13.1、§13.2 |
+| 0.3.10 布局改版实现（共享 UI + 壳侧边界） | 实施中（Nova；待设计验收） | 用户已确认高保真设计并进入 0.3.10 实施（版本 bump 0.3.10）；共享 UI 由 Nova 单写者在语音路由共享 UI 之后串行实现；验收三项 = 语音路由、各类条款、最新布局设计；实现完成后由 iOS/Android PM 发设计验收，按 ui.md §13.1 15 项清单与原型逐条核对；壳侧边界见 ui.md §13.2 |

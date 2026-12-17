@@ -6,7 +6,16 @@
 >
 > 参考 [Session（getsession.org/download）](https://getsession.org/download) 的**操作方式**：tab 少、层级浅、常用动作直接暴露、无隐藏菜单、一屏一个主任务、能一步完成就不做两步。Keel 不复制其品牌色、图标、文案、版式文件或任何受版权保护的视觉资产。
 >
-> **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页已按非续期订阅口径落码（展示态，StoreKit / 商品价格接线待平台线）；扫码、会话内举报、通知设置组、导出等未实现项在 §13 单独标注，不按完成计。
+> **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页当前落码仍为旧的非续期展示态（StoreKit / 商品价格接线待平台线，文案按自动续订订阅口径在 IAP 批次同步）；扫码、会话内举报、通知设置组、导出等未实现项在 §13 单独标注，不按完成计。
+>
+> **2026-12-16 整体 IA 改版（用户已确认高保真设计，主 PM review 通过，进入 0.3.10 实施，版本 bump 0.3.10；待 Nova 实现稿设计验收）**：整体重排与主 PM 审核意见已纳入本文、[prototype.md](prototype.md) 与 [prototype/index.html](../../prototype/index.html)：
+>
+> - **根因写入规范**：New 本质是一次性动作（地址 + 首条消息后即进入会话），不应作为顶层 tab；导航收敛为 **2 个 top-level tab（Chats / Settings）**，New chat 改为 Chats 页头右上主操作并作为**全屏子页**（真实返回，返回/Android 系统返回均回 Chats），Chats 空态同时给主 CTA `New chat` 与次操作 `Share your address`；桌面侧栏同理（Chats / Settings + 顶部 New chat 主按钮）。**统一页头规范**：根页仅标题 + 必要操作、无返回；子页返回 + 标题 + 菜单/必要操作。验收清单加入「根页/子页返回一致性」（§13.1）。
+> - **地址分享严格口径**：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New 页放新 Show QR 弹层。
+> - **请求语义与词表**：New chat 页说明首条消息为 Message request（仅文字、对方接受后才能继续发送或添加媒体），按钮 `Send request`，待接受会话页给出等待说明；词表统一 `Chats` / `New chat` / `Send request` / `Message requests`。
+> - **Settings（用户已确认）**：账号卡顶部不变；4 组 `Membership` / `General`（Notifications、Storage & data、App permissions）/ `Security`（Lock & password、Blocked accounts）/ `Help & legal`（Support、Report abuse、Community guidelines、Terms、Privacy、About Keel；版本 / Licenses / What Keel is 留 About）；会员行只显示 `Free` 或 `Member until …` / `Ends in N days`，不再显示价格（价格只在会员页）；`Notifications` 按当前无推送能力如实处置，只展示系统权限状态行，**不做假开关**。
+> - **保留既有视觉体系与非目标**：无 FAB、搜索、群聊、已读；改版不塞新功能。
+> - **落地约束**：设计文档与高保真原型已获用户确认、主 PM review 通过并进入 **0.3.10** 实施（版本 bump **0.3.10**）；共享 UI 由 **Nova 单写者**在语音路由共享 UI 之后**串行**实现，两平台 PM 同步壳侧边界；本批验收三项 = **语音路由、各类条款、最新布局设计**（法务正文本身 Android 0.3.9 已 PASS 不重验；条款入口可达性随新 Settings 分组同批复核）。实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 §13.1 15 项清单与原型逐条核对，偏差列清单回报）。壳侧边界（Android 系统返回 / 隐藏 tab / 键盘贴底，iOS tab 与返回依赖）见 §13.2。当前共享 UI 仍为 3-tab + 五组基线（见 §13），实现稿待验收。
 
 ---
 
@@ -14,13 +23,14 @@
 
 | 维度 | 基线 |
 |---|---|
-| 移动端导航 | 底部 3 个 tab：Chats / New / Settings；不做第 4 个 tab、不做汉堡菜单、不做二级抽屉 |
-| 桌面端导航 | 左侧栏 3 个目的地，内容区单列；不用底部 tab，不改变层级与操作方式 |
+| 移动端导航 | 底部 2 个 tab：Chats / Settings（2026-12-16 用户确认）；New chat 为 Chats 页头右上主操作 + 全屏子页；不做第 3 个 tab、不做汉堡菜单、不做二级抽屉 |
+| 桌面端导航 | 左侧栏 2 个目的地（Chats / Settings）+ 顶部 New chat 主操作，内容区单列；不用底部 tab，不改变层级与操作方式 |
+| 页头规则 | 根页（Chats / Settings）无返回箭头；子页（New chat、会话、消息请求、Settings 子页）统一返回 + 标题；原型与共享 UI 一致 |
 | 层级深度 | 任意任务不超过 3 层：tab 根 → 列表 → 详情/子页 |
 | 关键动作 | 举报消息 ≤3 次点击；拉黑 4 次点击；删除账号 6 次点击 + 密码 |
 | 行内操作 | 列表行只点击进入；消息长按出上下文菜单；不做滑动操作 |
 | 弹层 | 短上下文用底部弹层；内容型/多步用整页；确认用对话框；禁止层层嵌套 |
-| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 5 个分组：会员、通用、安全、帮助与举报、关于；语言跟随系统，不设语言项 |
+| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 4 个分组（2026-12-16 用户确认）：Membership、General、Security、Help & legal；会员行只显示 Free 或 Member until / Ends in N days，价格只在会员页；Notifications 如实只展示系统权限状态、无假开关；语言跟随系统，不设语言项 |
 | 首启 | 4 步；条款与创建/导入合并为第 1 步；条款、助记词、密码不可跳过；Done 显示地址（KL 前缀）与必填昵称，头像不问；生物识别进 App 后在设置开启 |
 | 非目标 | 不做隐藏手势、不做需要学习的手势、不做多层菜单、不做每屏多个主按钮 |
 
@@ -28,41 +38,48 @@
 
 ## 1. 导航模型
 
-### 1.1 移动端：3 个 tab 的取舍
+### 1.1 移动端：2 个 tab 的取舍（2026-12-16 用户确认）
 
-**推荐：3 个 tab —— Chats / New / Settings。**
+**推荐：2 个 tab —— Chats / Settings；New chat 作为 Chats 根页页头右上主操作。**
 
 | tab | 职责 | 为什么必须在顶层 |
 |---|---|---|
-| Chats | 消息请求入口 + 已接受会话列表 | 使用频率最高，必须是应用默认落点 |
-| New | 输入/粘贴地址、扫码、最近联系人 | “添加联系人并发出第一条消息”是核心任务；放在 + 按钮或菜单里会降低可发现性 |
-| Settings | 账号卡、会员、通用、安全、帮助与举报、关于 | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
+| Chats | 消息请求入口 + 已接受会话列表；页头提供 Lock now 与 New chat 主操作 | 使用频率最高，必须是应用默认落点；新建会话是 Chats 的从属动作，不是独立目的地 |
+| Settings | 账号卡、Membership、General、Security、Help & legal | 安全与合规入口必须稳定可达，不能藏在头像或菜单里 |
 
-- **2 个 tab 的备选**（Chats / Settings，把“新建”做成 Chats 顶部的 + 按钮）：少一个 tab，但 + 按钮的含义不如 “New” 明确，且扫码/粘贴/最近联系人需要一个新的落点；首次使用者更难发现。不推荐。
-- **4 个 tab 的备选**（再加 Contacts）：首期没有通讯录上传；昵称与头像随消息携带、联系人可见（2026-12-07 已确认）；联系人只是“已接受会话的地址列表”，单独开一个 tab 收益低，且会让底部栏拥挤。不推荐。
+- **根因（写入规范，2026-12-16 用户确认）**：New 本质是一次性动作（输入地址与首条消息后即进入会话），不是可反复停留的顶层目的地；把它做成 tab 会让根页/子页返回语义打架（作为根页不应有返回，但新建流程又需要返回 Chats），也占用底部栏、在键盘弹出时与输入区冲突。这是共享 UI `NewChatScreen` 出现“假返回”的结构根因，本次从导航结构上消除，而不是只加隐藏条件。
+- **改版结果**：改为 Chats 页头主操作后，New chat 是 Chats 栈内的**全屏子页**，页头有真实返回箭头，返回与 Android 系统返回都回 Chats；同时“新建会话”在 Chats 首屏仍 1 次点击可达。旧 3-tab 基线（Chats / New / Settings）仅作为当前共享 UI 已落地现状说明（见 §13），不再作为新实现口径；新导航随 0.3.10 布局改版由共享 UI 单写者 Nova 在语音路由共享 UI 之后串行实现。
 - 底部 tab 是**根**，每个 tab 保留自己的导航栈；再次点击当前 tab 回到该 tab 根页（1 次点击）。
-- **会话页隐藏 tab（2026-12-13 拍板）**：移动端进入会话页 CH-02 后隐藏底部 3 个 tab，输入框/键盘区域直接贴底；Chats 列表、New、Settings 及其子页仍显示 tab，返回时恢复进入前的选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
-- 不做汉堡菜单、不做侧滑抽屉、不做 “More” tab、不做悬浮按钮。
+- **根页/子页页头与返回一致性（P0，2026-12-16 生效）**：
+  - 根页（Chats、Settings）页头只有标题与必要操作，**不渲染返回箭头**。Chats 页头右侧依次为 Lock now（图标按钮，次级）与 New chat（文字 + 加号，主操作，44×44 热区）；Settings 根页仅标题。
+  - 子页统一为「返回箭头 + 标题（+ 需时的右侧操作）」：会话页 CH-02、消息请求 CH-01、New chat（从 Chats 页头或空态压栈）、Settings 各子页都显示真实返回箭头；返回回上一级。
+  - New chat 不再声明为“根页”。当前共享 UI `NewChatScreen` 在旧 3-tab 下无条件渲染的 ← 属于假返回；0.3.10 布局改版落地后，New chat 作为 Chats 栈内子页保留同位置 ← 作为**真实返回**（指向 Chats），并同步隐藏底部 tab、支持 Android 系统返回。
+  - 原型与共享 UI 必须使用同一套页头结构、图标位置与文案词表（Chats / New chat / Send request / Message requests）；验收清单见 §13.1。
+- **会话页与 New chat 隐藏 tab（2026-12-16 更新）**：移动端进入会话页 CH-02 或 New chat 全屏子页后隐藏底部 2 个 tab，输入区/底部动作贴近键盘或屏幕底缘；Chats、Settings 根页与 Settings 子页仍显示 tab，返回时恢复进入前的选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
+- 不做汉堡菜单、不做侧滑抽屉、不做 “More” tab、不做第 3 个 tab、不做悬浮按钮。
 - 未读只在 Chats tab 与列表行上用点/数字表示；应用图标不显示数字角标。打开会话即清零该行未读。
 - Chats tab 数字默认包含未读会话与待处理消息请求，不含发送方 Pending（**2026-12-08 已确认**，见 [原型文档](prototype.md) 7.1）；行内数字只表示该会话未读。
 - 消息请求入口固定在会话列表上方，默认仅在待处理请求数 > 0 时显示（**2026-12-08 已确认**）；未接受请求不进入主列表。
 - 会话列表只点击进入；不做滑动、长按、行内更多、搜索或悬浮按钮。不做下拉刷新；唯一例外是 2026-12-10 Q7：列表下拉只重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架。
+- **Chats 空态（2026-12-16 用户确认）**：显示 “No conversations yet” + 一句机制说明（New chat 以消息请求开始；也可分享自己的地址让别人找到你）+ 主操作 **New chat**（进入 New chat 子页）+ 次操作 **Share your address**（跳转到账号页既有的 Copy / Show QR 入口，返回回到 Chats 空态）。空态不展示完整地址或二维码，不新增地址展示面；严格口径：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动），Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不在 New 页放新 Show QR 弹层（见 §2.12、§7）。
 
-#### 1.1.1 底部 tab 视觉规格（2026-12-13）
+#### 1.1.1 底部 tab 与页头操作视觉规格（2026-12-13；2026-12-16 改 2 tab）
 
-- **结构**：24px 内联图标在上、11–12px 标签在下，图标与文字间距 2–4dp；整项在 tab 栏内垂直居中，标签单行、不截断。
-- **图标语义**：Chats = 对话气泡，New = 加号/新建，Settings = 齿轮；三者同一线性风格、同一描边粗细（1.75–2px），不混用实心与线性图标。
+- **结构**：24px 内联图标在上、11–12px 标签在下，图标与文字间距 2–4dp；整项在 tab 栏内垂直居中，标签单行、不截断；底部只有 Chats 与 Settings 两项，均分宽度。
+- **图标语义**：Chats = 对话气泡，Settings = 齿轮；同一线性风格、同一描边粗细（1.75–2px），不混用实心与线性图标。New chat 不再是 tab 图标，改为页头加号 + 文案。
 - **颜色**：未选中为 muted；选中用 signal（深色底上的主要强调色）或 ice（需要更高对比时二选一，不叠加两种强调）；不新增第四种强调色。图标与标签同色。
 - **底与边界**：tab 栏透明或与页面同底，**不给每个 tab 加卡片底、圆角按钮框、边框或阴影**；若设计确需保留底，只允许整行 ≤8% 提亮的浅底，不加边框与阴影。
 - **触控**：每项触控高度 ≥48dp、宽度均分；命中区域覆盖图标 + 标签整块，不局限于字形本身。
 - **未读徽标**：数字徽标压 Chats 图标右上角，99+ 封顶；signal 底 + navy 字，最小 15dp 高；无未读时不渲染徽标。`aria-label` 本地化：en `Chats, N unread`；zh-Hans `聊天，N 条未读`。徽标容器 `aria-hidden`，数字只由 aria-label 读出，不重复播报。
-- **桌面 ≥900px**：左侧 220px 固定栏，图标 + 文字横排、行高 ≥44px；选中行用浅底（不描边、不加圆角卡片）；顶部品牌区与底部地址块保留；图标保持 24px，不因宽度放大。
-- **行为不变**：3 个 tab 各自独立导航栈；再次点击当前 tab 回该 tab 根页；根页返回即退出；键盘方向键在 tab 间移动、Home/End 跳首尾、Enter/Space 激活。会话页隐藏底部 tab（见 §1.1），桌面左侧栏不受影响。
+- **Chats 页头主操作 New chat**：位于页头右侧 Lock now 图标之后（最右）；32px 高（::after 扩至 44×44 热区）圆角按钮，signal 描边 + signal 文字 + 10–14% signal 浅底，左侧 14px 加号 + `New chat` 文案（不换行、不截断）；`aria-label="New chat"`（zh-Hans「新建聊天」）。与空态主 CTA 是同一动作的两个入口：页头常驻、空态主按钮为实心 primary，二者不形成两个不同动作。
+- **图标按钮**：所有图标按钮（返回、Lock now、会话菜单等）视觉 32×32、热区 ≥44×44，带本地化 `aria-label`；根页不得出现返回图标。
+- **桌面 ≥900px**：左侧 220px 固定栏，图标 + 文字横排、行高 ≥44px；选中行用浅底（不描边、不加圆角卡片）；顶部品牌区与 New chat 主操作、底部地址块保留；图标保持 24px，不因宽度放大。
+- **行为不变**：每个 tab 独立导航栈；再次点击当前 tab 回该 tab 根页；根页返回即退出（Android 再按一次退出提示，iOS 不拦截）；键盘方向键在 tab 间移动、Home/End 跳首尾、Enter/Space 激活。会话页与 New chat 隐藏底部 tab（见 §1.1），桌面左侧栏不受影响。
 
 ### 1.2 桌面端：左侧栏
 
-- 左侧栏固定 3 个目的地：Chats / New / Settings；顶部品牌区，底部当前地址（Lock now 在 Settings → 账号卡）。
-- 内容区单列；打开会话、设置子页时，内容区替换，不弹二级窗口、不做双栏详情。
+- 左侧栏固定 2 个目的地：Chats / Settings；顶部品牌区，其下为 **New chat** 主操作按钮，底部当前地址。
+- 内容区单列；打开 New chat、会话、设置子页时内容区替换，不弹二级窗口、不做双栏详情；New chat 与各子页在内容区页头显示真实返回箭头。
 - 不因窗口变宽而增加新的导航层级；不做顶部菜单栏里的重复入口。
 - 键盘：Tab 顺序跟随视觉顺序；Enter 激活；Esc 关闭弹层/对话框；不要求自定义快捷键。系统标准快捷键（如 Cmd+, 打开设置）可选，不作为唯一入口。
 
@@ -72,30 +89,35 @@
 |---|---|
 | 打开会话 | 进入 Chats tab 的详情层并隐藏底部 tab；返回回到 Chats 列表并恢复 tab |
 | 打开消息请求 | 进入 Chats tab 的请求列表；返回回到 Chats 列表 |
-| 从 New 发起会话 | 点击 Send 后切到 Chats tab 并打开该会话；返回回到 Chats 列表；New 重置 |
+| 打开 New chat | 从 Chats 页头 New chat 主操作或空态 CTA 进入全屏子页；页头返回 / Android 系统返回回到 Chats；离开后清空未发送的地址与首条消息；不显示底部 tab |
+| 从 New chat 发送请求 | 点击 Send request 后发送首条消息并打开 CH-02（请求待接受，输入区禁用，提示等待接受）；返回回到 Chats 列表，该会话带 `Pending` 徽标；New chat 重置 |
+| 从 Chats 空态或 New chat Share your address | 进入账号页既有的地址 Copy / Show QR 入口（不新增展示面，不展示地址/二维码）；从 Chats 空态进入返回 Chats 空态（不回 Settings 根页）；从 New chat 进入返回 New chat 并保留未发送的地址与首条消息草稿 |
 | 接受消息请求 | 请求卡片消失，会话进入 Chats；接受后可直接进入会话 |
 | 设置子页 | 返回上一级；设置最深为三级（根 → 账号 → 删除账号；根 → 锁定与密码 → 修改密码） |
 | 弹层/对话框 | 返回/Esc 先关闭最上层弹层；关闭后才触发页面返回 |
-| 根 tab | 移动端系统返回退出应用（Android）或交还系统（iOS）；不拦截根页返回 |
+| 根 tab | 移动端系统返回退出应用（Android）或交还系统（iOS）；不拦截根页返回；Chats / Settings 根页顶部均无返回箭头 |
+| 子页统一 | 子页顶部统一显示返回箭头 + 标题（+ 需时的右侧操作），返回回上一级；New chat / 会话页 CH-02 未接受请求等子页返回不留下部分状态 |
 | 锁定页 | 返回无效；只能解锁；不自毁密码路径无提示 |
 | 删除账号/不可逆操作 | 操作完成后进入 onboarding；中途返回不执行删除 |
 
-- iOS 支持系统边缘返回手势；不自定义返回手势，不与系统手势冲突。
+- iOS 不自定义返回手势，不与系统手势冲突；当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 为空实现，左缘滑动返回未生效——记为「iOS 既有交互限制（后续版本评估）」，页头返回与系统返回一致，不视为本轮拦截或回归。
 - Android 硬件返回遵循同一顺序：弹层 → 页面 → 根 tab → 退出。
 - 桌面端 Esc 只关闭弹层/对话框；页面返回用左上角返回按钮或浏览器式返回（若外壳提供）。
-- 深度链接：已接受地址直接打开会话；未接受地址打开 New 并预填地址；不提供隐藏路由。
+- 深度链接：已接受地址直接打开会话；未接受地址打开 New chat 并预填地址；不提供隐藏路由。
 
 ### 1.4 从任意页面回到主任务的步数
 
 | 起点 | 目标 | 步数 |
 |---|---|---|
-| 任意 tab 根页 | Chats | 1 次点击（tab） |
+| Settings 根页 | Chats | 1 次点击（tab） |
 | 会话页 | Chats 列表 | 1 次返回 |
 | 会话页 | Settings | 1 次返回 + 1 次点击（tab）= 2 |
 | Settings 子页 | Chats | 1 次返回 + 1 次点击（tab）= 2 |
 | 举报表单（弹层） | 原会话 | 1 次关闭 |
 | 删除账号页 | Settings | 2 次返回 |
-| 任意页面 | 新建会话 | ≤2（切 New，或 Chats 空态按钮） |
+| Chats 根页 / 空态 | 新建会话（New chat） | 1 次点击（页头主操作或空态 CTA） |
+| Settings 根页 / 子页 | 新建会话（New chat） | 2 次（Chats tab → New chat） / 3 次（返回 → Chats tab → New chat） |
+| Chats 空态 | 分享自己的地址 | 1 次点击（进入账号页 Copy / Show QR） |
 
 **硬性约束：**任何任务的页面层级不超过 3 层（tab 根 → 列表 → 详情/子页）；不出现“设置 → 安全 → 黑名单 → 详情 → 操作”这类四级路径。弹层不计层，但不得嵌套。
 
@@ -109,19 +131,22 @@
 - 默认从**已解锁、停在 Chats** 开始；从其他页面开始会注明。
 - 每条序列给“到达任务入口”和“完成任务”两个数字，避免把“打开表单”和“提交”混在一起。
 
-### 2.1 添加联系人并发出第一条消息
+### 2.1 添加联系人并发第一条消息
 
 | 路径 | 操作序列 | 点击/手势 |
 |---|---|---|
-| 扫码 | New（1）→ Scan（1）→ 扫描二维码（手势）→ Start chat（1）→ 输入文字 → Send（1） | 4 次点击 + 1 次手势 + 输入 |
-| 粘贴 | New（1）→ Paste（1）→ Start chat（1）→ 输入文字 → Send（1） | 4 次点击 + 输入 |
-| 手动输入 | New（1）→ 输入地址 → Start chat（1）→ 输入文字 → Send（1） | 3 次点击 + 输入 |
+| 扫码 | Chats → New chat（1）→ Scan QR（1）→ 扫描二维码（手势）→ 输入首条消息 → Send request（1） | 3 次点击 + 1 次手势 + 输入 |
+| 粘贴 | Chats → New chat（1）→ Paste（1）→ 输入首条消息 → Send request（1） | 3 次点击 + 输入 |
+| 手动输入 | Chats → New chat（1）→ 输入地址与首条消息 → Send request（1） | 2 次点击 + 输入 |
 
-- 地址输入实时校验；校验不通过时 Start chat 禁用，不进入下一步。
-- 不接受“自动读取剪贴板”：必须由用户点 Paste 或长按粘贴，避免隐私侵犯。
-- 第一条消息发出后，发送方界面显示 “Request sent — waiting for acceptance”；此时不能继续发送，输入区禁用并说明原因；不额外弹窗。
-- Chats 空态的 “New chat” 按钮只是跳到 New 的快捷方式，不是第二套流程。
-- 首条消息只允许纯文字；附件按钮在请求被接受前不可用。
+- 入口统一为 Chats 页头 `New chat` 主操作或 Chats 空态 `New chat` 主按钮，进入全屏子页 **CH-03 New chat**；页头返回箭头返回 Chats，不显示底部 tab，离开后清空未发送内容；“Share your address”为另一入口，见 §2.11。
+- 页面字段：`Keel address` 与 `First message`；`Paste` / `Scan QR` 为次按钮；页面说明写清请求语义：“Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.”（zh-Hans 同步）；主按钮为 `Send request`，地址或首条消息为空时禁用。
+- 地址在提交时做精确查询并实时校验，不做猜测或自动更正；不接受“自动读取剪贴板”：必须由用户点 Paste 或长按粘贴。
+- 首条消息只允许纯文字；首条请求受密文 4 KiB 上限约束（约 3.7 KiB UTF-8 明文，严于会话 15 KiB 上限），超限时在字段下提示并禁用发送；附件按钮在请求被接受前不可用。
+- Send request 成功即发送首条消息并打开该会话 CH-02（请求待接受）：页面显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”，输入区禁用并说明原因，不额外弹窗；发送方会话在 Chats 列表显示 `Pending` 徽标，首条请求不提供取消（**2026-12-07 已确认**）。
+- 对方接受后请求转为正常会话，输入区与附件/语音恢复；不要求发送方再确认。
+- Chats 空态的 `New chat` 只是进入同一 New chat 子页的快捷方式，不是第二套流程。
+- New chat 页底部提供 `Share your address` 入口，只跳转到账号页既有 Copy / Show QR；New chat 页不直接展示完整地址、二维码或地址弹层，不新增地址展示面（全应用只有账号页展示完整地址；首启 Done 为既有例外不改）。返回 New chat 时保留已填的地址与首条消息草稿。
 
 ### 2.2 处理一条陌生消息请求（接受 / 拒绝 / 拉黑）
 
@@ -165,7 +190,7 @@
 |---|---|---|
 | 拉黑 | 打开会话（1）→ 顶部菜单（1）→ Block（1）→ 确认 “Block”（1） | 4 |
 | 解除拉黑（会话内） | 打开会话（1）→ 顶部菜单（1）→ Unblock（1） | 3 |
-| 解除拉黑（设置） | Settings（1）→ 安全 → 已拉黑账号（1）→ Unblock（1） | 4 |
+| 解除拉黑（设置） | Settings（1）→ Blocked accounts（1）→ Unblock（1） | 3 |
 
 - 拉黑入口只在会话顶部菜单；菜单项先打开确认框，确认后才提交，不放在会话行长按、不做滑动、不在三个地方重复。
 - 确认框保留四点：会话从列表隐藏、停止推送、对方无法再发消息、可在设置解除；按钮为 “Block” / “Cancel”。
@@ -195,14 +220,14 @@
 | 购买（iOS） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ StoreKit | 3 |
 | 购买（Android） | Settings（1）→ Membership（1）→ Buy 3 / 12 months（1）→ Play Billing | 3 |
 | 购买（Web/桌面） | 不提供购买入口；会员页只显示状态（2026-12-16 收窄） | — |
-| 提前续买（会员未到期，App Store / Google Play） | 同上；成功后到期日顺延所选天数 | 3 |
+| 管理订阅（App Store / Google Play 订阅态） | Settings（1）→ Membership（1）→ Manage subscription（1）→ 系统订阅管理页 | 3 |
 | 恢复购买（App Store / Google Play） | Settings（1）→ Membership（1）→ Restore purchases（1） | 3 |
 
-- 商品为**非续期订阅（non-renewing subscription）**：两档一次性购买，不自动续订、不自动扣款——3 个月 $90（90 天）、12 个月 $300（365 天）；默认选中 12 个月并标 “Best value”。
-- iOS 走 StoreKit 非续期商品；Android 按一次性商品走 Play Billing；Web/桌面不提供购买入口；Restore purchases 仅在 App Store / Google Play 可用；entitlement 以服务端为准。
-- **取消 Manage / 管理订阅**：应用内不再提供 Manage，也不引导用户去系统订阅页；到期不会自动扣款，用户自行决定是否再买。
+- 商品为**自动续订订阅（auto-renewable subscription）**：季度 90 天 $105.99、年度 365 天 $352.99（默认选中 12 个月并标 “Best value”）；到期按周期自动续订并扣款，可随时在商店订阅管理中取消。
+- iOS 走 StoreKit 自动续订订阅；Android 按 Play 订阅商品（基础方案）走 Play Billing；Web/桌面不提供购买入口；Restore purchases 仅在 App Store / Google Play 可用；entitlement 以服务端为准。
+- **管理订阅 / 取消方式**：会员页提供 Manage subscription，打开系统订阅管理页（iOS 跳 App Store 订阅管理页，Android 跳 Google Play 订阅中心）；商店侧取消路径——iOS：App Store / 系统“设置 → Apple ID → 订阅”；Android：Google Play“付款和订阅 → 订阅”。取消后当前已付费周期内权益保留至到期，下一周期不再扣款；不提供应用内自助退款。
 - 所有平台都不显示站外或网页购买链接，不引导用户到 App 外购买数字内容。
-- 会员未到期时再买按所选天数累加到到期日；购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
+- 购买中、购买失败、恢复中、恢复成功、无可恢复项、离线状态见 6.3；不得伪装成功。
 
 ### 2.7 语言（跟随系统）
 
@@ -216,7 +241,7 @@
 
 | 场景 | 操作序列 | 点击 |
 |---|---|---|
-| 设置内 | Settings（1）→ About（1）→ Terms / Privacy / Community guidelines（1） | 3 |
+| 设置内 | Settings（1）→ Help & legal 组内 Terms of Service / Privacy Policy / Community guidelines & reporting（1） | 2 |
 | 首启 | 页内直接点链接（1）→ 返回（1）→ 勾选接受（1）→ 点 Create/Import（1） | 3–4 |
 | 会员页 | Settings（1）→ Membership（1）→ Terms / Privacy 链接（1） | 3 |
 
@@ -234,7 +259,7 @@
 | 手动锁定 | Chats（1）→ 标题栏锁形图标（1） | 1 |
 | 退出登录 | Settings（1）→ Log out（1）→ Log out（1） | 3 |
 | 修改密码 | Settings（1）→ Lock & password（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
-| 开关推送 | Settings（1）→ Notifications（1）→ 开关（1） | 3 |
+| 查看通知权限 | Settings（1）→ Notifications（1）→ 系统权限状态行（离线/拒绝时 Open Settings）（1） | 3；无应用级推送开关（当前无推送能力） |
 | 打开账号页 | Settings（1）→ 账号卡（1） | 2 |
 | 修改昵称 | Settings（1）→ 账号卡（1）→ 昵称（1）→ Save（1） | 4 + 输入 |
 | 修改头像 | Settings（1）→ 账号卡（1）→ 头像（1）→ 网格选择（1）→ Done（1） | 4 |
@@ -293,14 +318,20 @@
 | 录音 | 按住麦克风 | Signal 色圆点、时长、Release to send / Slide up to cancel | 松手发送、上滑取消 | 同时输入文字 |
 | 到限 | 录满 1:00 | 自动停止并发送，Toast 说明 | 等待发送 | 继续录 |
 | 发送中 | 松手后 | 气泡显示发送中 | 等待 | 重复发送 |
-| 已发送 | 发送完成 | 时长、播放/暂停、进度 | 播放、暂停、举报 | — |
+| 已发送 | 发送完成 | 时长、播放/暂停、进度；未播放点（仅接收语音） | 播放、暂停、举报 | — |
 | 接收加载 | 点按播放且尚未下载 | “Loading voice…” | 等待 | 重复点按 |
+| 播放（默认听筒） | 手机无外设点按播放 | 听筒出声；气泡显示 ❚❚/进度/时长 + 扬声器切换按钮；收到未播放语音点清除 | 暂停、切扬声器、播完后重播 | 默认外放、锁屏/后台续播 |
+| 播放（扬声器） | 用户在播放中点亮扬声器按钮 | 按钮 `aria-pressed=true`（Signal 色）、气泡状态行无额外提示；不打断进度 | 切回听筒、暂停 | 跨语音记忆外放、静音时假播放 |
+| 贴耳/离开 | 听筒播放中接近传感器 near/far | near：熄屏屏蔽触摸、听筒继续；far：亮屏恢复控件，默认仍听筒（用户已选扬声器则恢复扬声器） | 继续播放 | 默认听筒时自动切扬声器 |
+| 外部音频 | 连接有线/蓝牙/车载 | 系统路由播放；切换按钮隐藏，状态行 “Playing through headphones / Bluetooth” | 系统路由变化 | 抢路由/显示切换按钮 |
+| 锁屏/后台/来电 | 锁 App、切后台、来电或音频焦点被占 | 锁屏/后台立即停止并复位（回聊天不自动续播）；来电暂停保留进度不自动恢复；无锁屏媒体控件 | 返回后手动播放 | 后台播放、锁屏控件、自动恢复 |
 | 播放失败 | 下载/解码失败 | “Voice unavailable” + Retry | 重试 | 伪装可播放 |
 
 - 录音交互采用**按住录音**：松手发送，上滑取消；与 Session 的简洁原则一致，也避免“开始/结束”两个状态按钮。（2026-12-07 已确认）
 - 显示录音时长；最长 1:00，到限自动发送。短于 1 秒视为误触，取消并提示。
 - 发送后气泡显示时长、播放/暂停与进度；同一时间只播放一条。
 - 接收方不自动下载语音；点按播放时才显示加载，失败提供 Retry，不伪装成功（2026-12-11 点播口径）。
+- **播放输出路由与隐私交互（2026-12-16 已放行，主 PM 转达；Steven 线已按主流 App 调研 + UX 技能自主决策）**：完整口径、竞品对照与决策依据见 [`voice-output-routing.md`](voice-output-routing.md)。排期待 0.3.7 验证收完、主 PM 另行通知解冻与开工；在此之前保持 docs/design 与 prototype 现状，不动 `packages/ui/**` 与构建文件。要点：手机无外设**默认听筒**；播放中气泡出现扬声器/听筒切换按钮（`aria-pressed`，单条有效，结束/切歌/后台复位）；贴耳熄屏屏蔽触摸继续听筒，离开耳朵保持听筒不自动外放（用户已选扬声器时贴耳临时听筒、离开恢复扬声器）；蓝牙/有线耳机由系统路由并隐藏切换按钮；锁屏/硬锁/后台立即停播释放音频焦点且无锁屏控件，来电暂停保留进度不自动续播；外放尊重系统静音/媒体音量 0 并尽力提示（iOS 检测边界见设计文档），听筒不受 iOS 静音开关影响；收到的未播放语音显示 Signal 色 9px 未播放点，首次点按清除，正式实现以**本地 played 标记持久化**（仅本地、不上传、不跨设备同步；原型只在会话内演示）。v1 妥协项：不做全局默认外放偏好、不做跨设备已播放同步、不做后台/锁屏续播与媒体控件。原型已同步演示（Media states 增加 Headphones / Near ear / Silent mode 模拟开关）。
 
 **麦克风权限被拒**
 
@@ -321,13 +352,14 @@
 |---|---|---|
 | 打开会话 | Chats → 会话行 | 1 |
 | 打开消息请求 | Chats → Message requests | 1 |
-| 从空态新建 | Chats → New chat（跳到 New tab） | 1 |
+| 从空态新建 | Chats → New chat（进入 New chat 子页） | 1 |
+| 从空态分享地址 | Chats 空态 → Share your address（进入账号页 Copy / Show QR 入口） | 1 |
 | 重试加载 | Chats 错误态 → Retry | 1 |
 
 **行与排序**
 
 - 已接受会话与发送方待接受会话按最近活动倒序；收到或发出新消息后置顶。未接受的陌生请求不进入主列表。
-- 行：头像（服务端图片或默认头像）、昵称（无昵称用短地址）、可选 `Pending` / `Request expired` 徽标、时间、未读数字。
+- 行：头像（预置头像或地址派生默认头像）、昵称（无昵称用短地址）、可选 `Pending` / `Request expired` 徽标、时间、未读数字。
 - 不显示任何消息内容、片段或投递/已读状态；有未读时第二行固定为 “New message / 新消息”，无未读时只显示时间。列表只显示**请求状态**：`Pending`（待接受）或 `Request expired / 请求已过期`；消息投递状态只在聊天页显示。
 - 待接受请求行显示 `Pending`，不提供取消；首条只允许文字，附件在会话内禁用。requested 且最后一条消息 expired 时，徽标改为 `Request expired`，样式与 `Pending` 同级、不新增图标。
 - 未读：行内数字 + Chats tab 数字；打开会话清零；应用图标不显示角标；数字封顶 99+（**2026-12-08 已确认**）。
@@ -341,8 +373,8 @@
 |---|---|---|---|---|
 | 加载 | 首次进入 / Retry | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定 | 打开行、重复拉取 |
 | 检查中 | push-wake 且已有缓存 | 保留列表 + “Checking for messages…” 一行 | 读缓存、打开会话 | 展示推送内容/发件人/类型/条数 |
-| 空 | 无会话行且无请求 | “No conversations yet” + New chat | 新建、切 tab | 显示假会话 |
-| 空但有请求 | 无会话行、请求数 > 0 | 请求入口 + 空态 | Review、New chat | 请求进入主列表 |
+| 空 | 无会话行且无请求 | “No conversations yet” + 机制说明 + 主操作 New chat + 次操作 Share your address | 新建、分享地址（跳账号页既有 Copy / Show QR）、切 tab | 显示假会话、在空态展示地址或二维码 |
+| 空但有请求 | 无会话行、请求数 > 0 | 请求入口 + 同样空态（主操作 New chat + 次操作 Share your address） | Review、New chat、分享地址、切 tab | 请求进入主列表、在空态展示地址或二维码 |
 | 错误 | NETWORK / INTERNAL | 错误卡 + Retry + 错误编号；离线禁用 Retry | Retry、切 tab | 伪装成功、清零未读 |
 | 离线 | 无网络 | 顶部 Offline 条；保留缓存列表 | 读缓存、打开会话、设置、锁定 | 发送、举报、删服务端 |
 | 请求已过期 | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired / 请求已过期”；同级样式、无新图标 | 打开会话、设置、锁定 | 显示投递状态、取消请求 |
@@ -356,8 +388,8 @@
 | 会话列表行 / 会话页标题 | 预置头像（随消息携带）> 派生默认 | 昵称；无昵称显示短地址 | 行高不因短地址变化；列表不显示消息内容（见 2.11）；会话页副标题保留短地址 |
 | 会话内消息气泡 | 不显示 | — | 一对一习惯；不采用微信群聊的逐条头像 |
 | 消息请求卡 | 同上 | 昵称；无昵称显示短地址 | 短地址始终第二行 |
-| New 直接查询结果 | 不显示 | 只显示地址 + Add | 未建立关系不可读资料 |
-| New 最近联系人 | 本地已存或派生默认 | 已存昵称或短地址 | 只用本地值，不批量拉取 |
+| New chat 地址查询 | 不显示 | 只显示地址状态；未建立关系不可读资料 | 不猜测地址、不批量拉取 |
+| New chat 最近联系人 | 本地已存或派生默认 | 已存昵称或短地址 | 只用本地值，不批量拉取 |
 | 黑名单行 | 本地已存或派生默认 | 已存昵称或短地址 | 只显示本地值，不联网 |
 | 账号卡 / 账号页 | 自己的预置头像或派生默认 | 自己的昵称；老数据为空时回退短地址（新用户首启必填，正常不会为空；不用「你 / You」） | 加载用骨架 |
 
@@ -379,7 +411,7 @@
 - **键盘判据**：仅移动端（`(pointer: coarse)` 且存在 `visualViewport`）判定键盘开合，判据为 `document.documentElement.clientHeight − visualViewport.height ≥ 120px`；**不得用 `innerHeight`**——iOS 软键盘会同时缩小 `innerHeight` 与 visual viewport，二者差值恒为 0，键盘会被误当成浏览器 chrome。桌面端不做该判定，保持 `100dvh` 回退（桌面 visual viewport 变化可能来自浏览器 chrome，不当作键盘）。
 - **外壳跟随**：移动端外壳固定为 `position: fixed`，高度取 `visualViewport.height`（`--keel-vv-height`）、顶偏移取 `visualViewport.offsetTop`（`--keel-vv-top`），页面 pan 时整体跟随；无 `visualViewport` 或页面隐藏（尺寸为 0）时清除覆盖变量、回退 `100dvh`，不残留键盘样式。
 - **safe-area 单点**：常规页面布局的安全区内边距只由外壳 `.keel-app` 承担（上/右/下/左；底部取 `max(env(safe-area-inset-bottom), --keel-safe-bottom)`）。WKWebView 中 `env(safe-area-inset-bottom)` 解析为 0，故由 iOS 壳读取窗口真实底部 inset 并以整数像素注入 `--keel-safe-bottom`（启动与旋转后延时补写）。tab 栏自身**不叠加** safe-area，底部固定设计值 6px、左右 0；键盘打开时外壳底部 padding 为 0（外壳已止于键盘上缘，home indicator inset 会变成第二道空隙），tab 栏底仍保持 6px 设计值。脱离外壳流的全屏浮层与固定 toast（图片查看器提示、引导 toast）按自身定位单独取安全区，不属于本单点规则。
-- **会话页**：进入 CH-02 隐藏底部 tab（见 §1.1），输入区直接贴键盘或屏幕底缘；Chats / New / Settings 及其子页仍显示 tab。键盘打开时 New 页 CTA 需能完整滚动到 tab 栏之上，不被遮挡。
+- **会话页与 New chat**：进入 CH-02 或 New chat 全屏子页隐藏底部 2 个 tab（见 §1.1），输入区/动作区直接贴键盘或屏幕底缘；Chats、Settings 根页与 Settings 子页仍显示 tab。键盘打开时 New chat 的 Send request 按钮需能完整滚动到键盘之上，不被遮挡。
 - **iOS 键盘辅助条**：iOS 外壳窗口配置 `disableInputAccessoryView: true`，去掉 WKWebView 自带的「上一项 / 下一项 / Done」条；收起键盘靠点按背景（消息区等非交互区域）触发失焦，点按钮/输入框不收起。该配置仅 iOS 生效，Android/桌面不受影响（Android 点背景收起同样是标准行为）；中文/日文输入法的候选条不受影响。
 
 ---
@@ -463,7 +495,7 @@
 | 非会员 | 阅读、发送文字、接收媒体 | 发送媒体、进入系统选择器/录音；iOS 入口点击打开付费墙，其他平台只提示 “Members only” |
 | 举报提交中 | 等待、返回（不重复提交） | 重复点击提交 |
 | 未送达（发送方） | 查看状态、手动 Retry、进入设置 | 自动重发、伪装已送达 |
-| 已过期（发送方） | 查看状态、进入设置、经 New 新发请求 | 手动 Retry 原消息、伪装已送达 |
+| 已过期（发送方） | 查看状态、进入设置、经 New chat 新发请求 | 手动 Retry 原消息、伪装已送达 |
 | 账号删除进行中 | 查看进度 | 取消服务端删除（本地已擦除） |
 
 - Home 不做服务连通性探测：不因服务不可达新增全局失败条，失败只在具体动作与消息层呈现（会话列表错误态、未送达 + Retry）。`networkGate` 的失败条只用于闸门启用本身报错（如本地状态读取失败），不是网络探测。（2026-12-11 用户拍板）
@@ -478,7 +510,7 @@
 | 已发送 | Sent / 已发送 | 常规 | — |
 | 已送达 | Delivered / 已送达 | 常规 | — |
 | 未送达 | Not delivered / 未送达 | 状态文字用错误色 | 手动 Retry |
-| 已过期 | Expired / 已过期 | 克制灰色，无图标、无强调 | 无 Retry；不可重发原消息（可经 New 重新发起新请求） |
+| 已过期 | Expired / 已过期 | 克制灰色，无图标、无强调 | 无 Retry；不可重发原消息（可经 New chat 重新发起新请求） |
 
 - 五态只出现在聊天页的出站消息行；会话列表只显示请求状态（`Pending` / `Request expired`），不显示投递状态。
 - 已过期不新增图标、不弹窗；未送达保留 Retry。
@@ -490,12 +522,23 @@
 - 发送方自己发送消息时始终滚到底；进入会话首屏定位到底部。
 - 图片/语音下载完成导致气泡高度变化时，仅在原本贴底的情况下跟随滚到底。
 
+### 4.6 原生触感基线：非 Web 交互（2026-12-16）
+
+全 App 不得残留浏览器/WebView 默认交互；逐项清单与验证点见 `docs/design/web-interaction-audit-2026-12-16.md`，实现以共享 UI 顶部的原生 reset 为基线：
+
+- **不可选/无 callout**：全局 `user-select:none`、`-webkit-touch-callout:none`、`-webkit-tap-highlight-color:transparent`、`img,a{-webkit-user-drag:none}`；`input/textarea/[contenteditable]` 例外保留系统选词、光标与粘贴菜单；地址（`.settings-address-value`、`.qr-address`）、链接兜底（`.settings-url`）与导出 key（`.export-key`）保留可手工选中核对——导出 key 口径为 **Copy 优先、手选兜底**（`manualCopyHint` 仍提示请用 Copy，手动选择仅在复制失败时兜底，2026-12-16 主 PM 裁定）。共享 UI 的 `contextmenu` 白名单（`isSelectableText`）放行输入区与上述可选中例外，`dragstart` 仅放行输入区（`editable`）；原型 `contextmenu` 与 `dragstart` 共用同一张白名单表（放行输入区与例外）。消息气泡保持不可选，长按走 Copy/Report 菜单。
+- **上下文与拖拽**：document 级 `contextmenu` / `dragstart` 在可编辑区外一律阻止（不拦截消息/录音自身 handler）；App 内不出现可长按的 `<a href>`，文档链接由按钮经壳层打开。
+- **点击反馈**：按压反馈用 `:active` 的 `brightness(.92)`（禁用态无反馈）替代 tap highlight；`:hover` 一律包在 `@media (hover:hover) and (pointer:fine)`，触屏不粘 hover；焦点环只给 `:focus-visible`（键盘/外接键盘）。
+- **缩放与滚动**：viewport 禁用户缩放；控件 `touch-action:manipulation` 去双击缩放延迟；`html,body` `overscroll-behavior:none` + 内部滚动容器 `contain`，不出现整页回弹/下拉刷新/滚动链；`text-size-adjust:100%`；`textarea` 全局 `resize:none`；滚动条沿用 WebView 叠加式，不常驻。
+- **输入**：可输入文本的控件字号统一 16px（防 iOS 聚焦放大）；密码/助记词/地址关闭自动纠错、自动大写、拼写检查与自动填充；自由文本（聊天、首条消息）保留系统联想但关闭拼写红波浪线，`enterKeyHint="send"` 与既有 Enter 发送逻辑一致；`-webkit-autofill` 兜底为卡片底色，不出现黄底。
+- **原型同步**：`prototype/index.html` 维持同一基线（含 viewport 锁缩放、全局 reset、hover 媒体查询、输入属性、上下文/拖拽阻止），作为后续评审的视觉对照。
+
 ## 5. 弹层选择标准
 
 | 形态 | 何时使用 | 例子 | 禁止 |
 |---|---|---|---|
 | 底部弹层（移动端）/ 小对话框（桌面端） | 短上下文、单屏可完成、可取消 | 消息长按菜单、举报表单、头像选择器、二维码/分享、会员限制说明 | 不在弹层里再开弹层；不放多步表单 |
-| 整页 | 内容型、多步、需要返回栈 | 首启、会话、New、设置子页、黑名单、会员付费墙、删除账号、修改密码、条款/隐私 | 不用整页做一次性确认 |
+| 整页 | 内容型、多步、需要返回栈 | 首启、会话、New chat、设置子页、黑名单、会员付费墙、删除账号、修改密码、条款/隐私 | 不用整页做一次性确认 |
 | 对话框 | 只做确认，不收集表单 | 拉黑、拒绝并拉黑、删除账号最终确认、未保存草稿丢弃 | 不在对话框里放输入框/分类选择 |
 
 **规则：**
@@ -510,11 +553,13 @@
 
 ## 6. 设置的信息架构
 
-设置根页 = **顶部账号卡 + 5 个分组**：会员、通用（Notifications、存储与数据）、安全（锁定与密码 / 已拉黑账号 / 系统权限）、帮助与举报、关于。账号卡不属于分组，固定在顶部，保证资料与锁定稳定可达；会员等级以昵称旁小徽标展示，会员操作统一从 Membership 行进入；地址、Copy/Show QR、导出与删除只在账号二级页。
+设置根页 = **顶部账号卡 + 4 个分组（2026-12-16 用户确认）**：Membership、General（Notifications、Storage & data、App permissions）、Security（Lock & password、Blocked accounts）、Help & legal（Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel）。账号卡不属于分组，固定在顶部，保证资料与锁定稳定可达；会员等级以昵称旁小徽标展示，会员操作统一从 Membership 行进入；地址、Copy/Show QR、导出与删除只在账号二级页。
+
+> **用户确认口径（2026-12-16）**：4 个分组、将 `System permissions` 改名为 `App permissions` 并归入 General、把 Terms of Service / Privacy Policy 从 About 移到 Help & legal、以及会员行非会员只显示 `Free`（不显示 `From $105.99`，价格只在会员页）已按用户拍板写为本版正式设计口径。共享 UI 当前仍为五组实现；高保真原型待主 PM 转用户确认后，由 Nova 单写者在语音路由共享 UI 之后串行实现并入 0.3.10。
 
 ### 6.1 顶部账号卡
 
-账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；设置根页只在 Membership 行显示到期日；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
+账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；设置根页只在 Membership 行显示会员状态（非会员 `Free`，会员 `Member until …` / `Ends in N days`），不显示价格；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
 
 | 区域 | 行为 | 默认/说明 |
 |---|---|---|
@@ -569,20 +614,19 @@
 
 > 头像不提供上传、相册、拍照与恢复默认；未设置时始终显示派生默认，不存在“无头像”空态。
 
-### 6.2 五个分组
+### 6.2 四个分组（2026-12-16 用户确认）
 
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
-| 会员 | Membership | 1 | 行内会员态显示 “Member until YYYY-MM-DD”（到期前 7 天内改为 “Ends in N days”），非会员显示 “From $90”；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；到期日可用 Brass，整行不加暖色底；Free 用中性色；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
-| 通用 | Notifications、存储与数据 | 2 | 通知页只显示一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；应用级 Push / Preview / Sound 开关在推送落地后再加入本组。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。语言跟随系统，不在此组 |
-| 安全 | 锁定与密码 / 已拉黑账号 / 系统权限 | 3 | 根页三行，每行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组：Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）、生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）、Change password（三级整页，见下）、Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0）；系统权限行无行值，页面只保留 Media / Notifications 状态行 |
-| 帮助与举报 | Support、Report abuse、Community guidelines & reporting | 3 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；说明 E2E 与举报需主动附明文 |
-| 关于 | About Keel | 1 | 行名与页面标题一致，右侧显示版本号；关于页含只读版本（版本 (build) 格式）与 Terms of Service、Privacy Policy、Licenses、What Keel is 四篇文档；演示模式不进入最终设计，设置内无 Demo 分组或行 |
+| Membership | Membership | 1 | 非会员行值显示 `Free`（中性色，不显示价格）；有效会员显示 `Member until YYYY-MM-DD`（到期前 7 天内改为 `Ends in N days`）；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；会员关键值可用 Brass，整行不加暖色底；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
+| General | Notifications、Storage & data、App permissions | 3 | **Notifications 按当前无推送能力如实处置**：根页行值只反映系统通知权限状态（未请求 / 已允许 / 已拒绝 / 系统关闭；未决定显示 “Not asked”，允许显示 “On”），通知页只有一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；**不渲染应用级 Push / Preview / Sound 假开关**（当前无推送能力，不造假功能），待推送能力落地后另立批次再加。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。`App permissions` 行无行值，页面只读展示系统状态与 Open Settings（Media / Notifications 两组，见 6.4），行名与页面标题一致；原 `System permissions` 更名并移入本组。语言跟随系统，不在此组 |
+| Security | Lock & password、Blocked accounts | 2 | 两行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组，顺序为：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）→ Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）→ Change password（三级整页，见下）→ Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0） |
+| Help & legal | Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel | 6 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；Terms of Service / Privacy Policy 直接在本组打开（从 About 移出，会员页仍保留 Terms/Privacy 链接）；About Keel 行右侧显示版本号，关于页保留只读版本（版本 (build) 格式）、Licenses、What Keel is 三篇/项，不再放 Terms/Privacy；说明 E2E 与举报需主动附明文；演示模式不进入最终设计，设置内无 Demo 分组或行。**条款入口可达性作为 0.3.10 同批复核项**：Settings 重排后 Terms / Privacy / Community guidelines / About 入口必须与新分组一致（首启第 1 步仍可直达 Terms/Privacy/Community guidelines）；法务正文本身 Android 0.3.9 已 PASS，不重验 |
 
-**硬性约束：**
+**硬性约束（2026-12-16 用户确认）：**
 
-- 分组顺序固定为：会员 → 通用 → 安全 → 帮助与举报 → 关于；不新增第 6 组，不把语言放进设置。
-- 根页每组不超过 6 项；不做折叠面板、不做设置搜索；二级页（如锁定与密码）可用分组标题。
+- 分组顺序固定为：Membership → General → Security → Help & legal；不新增第 5 组，不把语言放进设置。
+- 根页每组不超过 6 项（Help & legal 恰为 6 项）；不做折叠面板、不做设置搜索；二级页（如 Lock & password）可用分组标题。
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作；需要密码的确认统一走弹层。
 - 条件项（Restore/购买、Duress、系统权限行内容）按平台/构建/状态显示或隐藏，但同一状态下不重复出现；未实现的能力不占位。
 - 危险操作放在组末或账号卡末，不用独立“红区”。
@@ -606,7 +650,7 @@
 
 **Auto-lock 与软锁（锁定页）**
 
-- `Lock` 组首行 **Auto-lock**，值显示当前档位（`15 minutes` / `1 hour` / `4 hours`），默认 `1 hour`；点开为选择弹层，三档各带一句说明，选中项打勾。不提供 “Never / 关闭”。
+- `Lock` 组顺序（2026-12-16 真机 0.3.1 验收对齐）：生物识别开关 → **Auto-lock** → Change password → Duress password；生物识别行在前，Auto-lock 紧随其后。Auto-lock 值显示当前档位（`15 minutes` / `1 hour` / `4 hours`），默认 `1 hour`；点开为选择弹层，三档各带一句说明，选中项打勾。不提供 “Never / 关闭”。
 - 硬锁：退到后台满所选时长后回到前台，必须用密码解锁；后台计时口径是「退到后台到回到前台」，系统弹窗、控制中心、通知中心都算后台。改档从下次退到后台起生效。
 - 软锁：固定 **2 分钟**，**不开放配置**；仅在三条同时成立时存在——①保险库启用生物识别；②设备生物识别为强（Android Class 2 不计）；③未启用胁迫口令。软锁只是遮罩，用生物识别恢复，不要求密码。
 - 软锁说明只出现在锁定页生物识别开关下方，且仅当生物识别已开启：正常时 “Face ID brings you back after 2 minutes in the background. After the auto-lock time, your password is required.”；胁迫口令开启时改为 “Duress password is on. Face ID quick return is off; your password is required after the auto-lock time.”；生物识别关闭或设备不支持时不显示。
@@ -626,34 +670,34 @@
 ### 6.3 会员页与状态
 
 - 会员入口：Settings → Membership 一行；账号卡只在昵称旁显示 Free/Plus 小徽标，不显示到期日，不作为独立入口。
-- 会员页（Free）：两档购买卡——`3 months · $90`、`12 months · $300`（默认选中并标 “Best value”），每档注明天数与 “one-time”；按钮随选中档位为 `Buy X months — $Y`；下方 Restore purchases、一次性购买说明 “One-time purchase, no auto-renewal. Buying again before it ends adds time.”、Terms of Service · Privacy Policy 链接。页头徽标旁显示 `$90 / 3 months · $300 / year`。
-- 会员页（Plus）：页头显示 `Member until YYYY-MM-DD`（到期前 7 天内改为 `Ends in N days` 并在页顶加一句提示）；两档卡保留用于**提前续买**，按钮为 `Add X months — $Y`，成功后到期日顺延所选天数（已过期则从当天起算）；Restore purchases 保留；不出现 Manage。
-- 价格与商品：非续期订阅，以商店返回价格为准，客户端不写死；原型占位 $90 / $300。取消 Manage 与系统订阅页入口，不引导站外购买（iOS）。设置根页 Free 值暂用产品文案 `From $90`（宿主接入商店商品后改为取显示价）。
-- 会话内付费墙：只售默认年度一档，按钮带价格（`Buy 12 months — $X`），文案写明一次性购买、不自动续订；保留 Restore purchases 与 Terms/Privacy 链接（宿主接线后显示）。
+- 会员页（Free）：两档订阅卡——`3 months · $105.99`、`12 months · $352.99`（默认选中并标 “Best value”），每档注明周期；按钮随选中档位为 `Subscribe — $Y`；下方 Restore purchases、自动续订说明 “Auto-renews each period unless cancelled in your App Store or Google Play settings.”、管理订阅/取消说明、Terms of Service · Privacy Policy 链接。页头徽标旁显示 `$105.99 / 3 months · $352.99 / year`。
+- 会员页（Plus）：页头显示 `Member until YYYY-MM-DD`（到期前 7 天内改为 `Ends in N days` 并在页顶加一句提示）；两档卡保留用于**切换/续订档位**（由商店处理，不做时长累加）；Restore purchases 保留；提供 Manage subscription（打开系统订阅管理页，取消后当前周期内仍有效）。
+- 价格与商品：自动续订订阅，以商店返回价格为准，客户端不写死；原型占位 $105.99 / $352.99。不引导站外购买（iOS）。设置根页非会员行只显示 `Free`，不显示价格（2026-12-16 用户确认）；价格只在会员页展示。
+- 会话内付费墙：只售默认年度一档，按钮带价格（`Subscribe — $X`），文案写明到期自动续订、可在商店订阅管理取消；保留 Restore purchases、Manage subscription 与 Terms/Privacy 链接（宿主接线后显示）。
 - 会员页颜色：等级、到期日、价格等会员关键值用 Brass；常规强调才用 Signal；Free 徽标用中性色，不用暖色暗示付费状态。
 - 购买失败在页内显示错误与独立 Retry purchase / Dismiss；Retry 用当前选中档位，不伪装成功。
 - 离线时 Buy 与 Restore purchases 禁用并显示 “Offline — purchases and Restore need a connection.”。
 - 到期降级：到期后回到 Free，媒体发送入口按非会员处理；只在 App 内体现（入口限制与会员页），不推送、不弹系统通知。
-- iOS：Buy 打开 StoreKit 一次性购买；Restore purchases 走 StoreKit 恢复；不显示站外购买链接。Android：按一次性商品走 Play Billing。Web/桌面：不提供购买入口，会员页只显示会员状态与说明。
+- iOS：Subscribe 打开 StoreKit 自动续订订阅购买；Restore purchases 走 StoreKit 恢复；Manage subscription 打开系统订阅管理页；不显示站外购买链接。Android：按订阅商品（基础方案）走 Play Billing，Manage 打开 Play 订阅中心。Web/桌面：不提供购买入口，会员页只显示会员状态与说明。
 - 点击预算：Settings（1）→ Membership（1）→ Buy / Restore purchases（1）= 3。
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| Free | 无有效 entitlement | Free + 两档卡 + `Buy X months — $Y` + Restore | 购买、Restore | Manage（不提供） |
-| Plus | entitlement 有效 | Plus + `Member until …`；两档卡用于提前续买 | 提前续买、Restore | 重复购买已过期商品、伪装成功 |
-| 购买确认 | 点 Buy | 商店一次性购买弹层（X months for $Y，不自动续订） | Continue、Cancel | 直接成功 |
+| Free | 无有效 entitlement | Free + 两档卡 + `Subscribe — $Y` + Restore | 订阅、Restore | 伪装成功 |
+| Plus | entitlement 有效 | Plus + `Member until …`；两档卡用于切换档位；Manage subscription | 切换档位、Restore、管理订阅（取消） | 伪装成功 |
+| 购买确认 | 点 Subscribe | 商店订阅购买弹层（X months for $Y，到期自动续订，可随时取消） | Continue、Cancel | 直接成功 |
 | 购买中 | 点 Continue | 按钮禁用 + Purchasing… | 等待 | 重复购买 |
 | 购买失败 | 商店/网络失败 | 错误 + Retry purchase | 重试 | 伪装成功 |
 | 恢复中 | 点 Restore purchases | Restoring… | 等待 | 重复提交 |
 | 恢复成功 | 找到有效 entitlement | Plus + 到期日 | 提前续买 | — |
 | 无可恢复项 | 未找到购买 | 明确说明 | 返回 | 伪装成功 |
-| 到期前 7 天 | entitlement 有效且 ≤7 天 | 会员页顶部与设置根页会员行显示 `Ends in N days` | 提前续买 | — |
+| 到期前 7 天 | entitlement 有效且 ≤7 天 | 会员页顶部与设置根页会员行显示 `Ends in N days` | 续订、管理订阅 | — |
 | 已到期 | 超过到期日 | 回到 Free；已收媒体可读，媒体发送入口按非会员处理 | 续买、Restore | 发送媒体 |
 | 离线 | 无网络 | 保留当前等级；购买/恢复禁用并说明原因 | 查看权益、Terms/Privacy | Buy、Restore |
 
-### 6.4 系统权限（相机 / 相册 / 麦克风 / 通知 / 无线数据）
+### 6.4 App permissions（系统权限：相机 / 相册 / 麦克风 / 通知 / 无线数据）
 
-入口：Settings → Security → System permissions。页面只展示系统状态与“去设置”入口，**不出现 App 内权限开关**；App 内开关只用于应用级行为（如推送预览、声音）。页面收敛为 Media / Notifications 两组状态行（权限名 + 状态徽标），不写副标题、顶部解释段与页尾说明；只渲染当前已实现的权限行，空组整组隐藏。Face ID 由锁定页管理、iOS 无线数据由网络不可达弹层引导，均不在本页。
+入口：Settings → General → App permissions（2026-12-16 用户确认，原 System permissions 更名并移入 General）。页面标题与根页行名一致为 `App permissions`，只展示系统状态与“去设置”入口，**不出现 App 内权限开关**；当前无推送能力，Notifications 页同样不出现应用级开关。页面收敛为 Media / Notifications 两组状态行（权限名 + 状态徽标），不写副标题、顶部解释段与页尾说明；只渲染当前已实现的权限行，空组整组隐藏。Face ID 由锁定页管理、iOS 无线数据由网络不可达弹层引导，均不在本页。
 
 - 相机行随 E3 扫码一并上线：E3 使用户真正申请相机权限后，本页必须渲染相机行（状态徽标 + Open Settings），不出现「相机可用但设置页无相机行」的中间期。
 
@@ -672,10 +716,10 @@
 - “Open Settings”只能打开系统本应用设置页（iOS Settings → Keel；Android 应用详情/权限；Web 站点设置），**不能深链到单个开关，也不能程序化改开关**。
 - 返回前台后自动重检权限；状态恢复为已允许时，继续用户原来的待办动作（如选图、拍照、开启通知）。语音是按住手势，重检后回到输入区并提示“按住录音”，不自动开始录音。
 - 不提供“网络权限”开关：iOS 没有该权限；Android INTERNET 安装时授予。
-- 无线数据（仅 iOS）：只做展示与跳转，恒 `unknown`、`canRequest=false`；不尝试请求、不画应用内开关。用户拒绝后后续请求以 `NETWORK` 失败，文案给手动路径，与 [权限中心提案](../tech/permission-center-proposal.md) 一致。
+- 无线数据（仅 iOS）：只做展示与跳转，恒 `unknown`、`canRequest=false`；不尝试请求、不画应用内开关。用户拒绝后后续请求以 `NETWORK` 失败，文案给手动路径，与 [权限中心提案](../tech/permission-center-proposal.md) 一致。首次系统无线数据授权弹窗未作答期间自动探针失败不弹中性「无法连接网络」弹框；用户作答并回到前台后静默重检，不重复弹系统框。
 - 通知：首次成功发出消息（文字 / 图片 / 语音）或首次收到/接受消息之后，在会话内就地显示一句 inline 说明（消息到达时提醒；推送内容不含发送者、内容与会话 ID），点 Turn on 后再弹系统框；不在首启、不在首次进入 Settings 时弹。未请求时通知组只显示一行 “Not asked”，点按直接弹系统框；被拒或受限时显示 “System notifications off” 与 Open Settings；两种情况都隐藏 App 推送开关，作为手动兜底；允许后才显示应用级 Push notifications / Preview / Sound 开关。被拒或受限后不重复弹系统框，只留系统状态与去设置。
 - 视觉：权限页用状态胶囊（Allowed 用 Signal；Denied / Restricted 用中性色）+ “System-controlled” 标识，行内不放 switch；系统设置路径用等宽字体独立展示，避免与 App 内开关混淆。
-- 点击预算：Settings（1）→ System permissions（1）= 2；从权限页去系统设置再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
+- 点击预算：Settings（1）→ App permissions（1）= 2；从权限页去系统设置再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
 
 ---
 
@@ -695,8 +739,8 @@
 - 第 1 步不预选 Create 或 Import；点 Create 或 Import 直接进入第 2 步，没有 Continue。
 - 第 1 步把条款勾选与年龄说明放在底部，两张身份选项卡在上；未勾选时点卡弹同意框，确认后自动勾选并继续，取消则就地提示。
 - Done 页显示地址（KL 前缀）与昵称输入；另有一行「头像可以之后在设置里更换」的极简说明，不做引导；不显示二维码、YOUR IDENTITY 徽标或其他身份操作。
-- Done 页提供 Back 返回第 3 步本地密码页，保留已输入的两个密码字段（仅用于纠正输入错误；2026-12-16 用户确认）。
-- Done 页昵称必填（2026-12-16 用户拍板）：1–24 字符，前后空白裁掉，纯空白与控制符无效；昵称有效前 Start 不可用。提示分三处而不弹层：标签写 `Your name (required)`；字段下常驻 `Contacts will see this name.`；空态在 Start 按钮上方显示 `Enter a name to start.`。超长时字段下改为 `Use 24 characters or fewer.` 并用 signal 色。输入框带 `aria-required="true"`。Start 时经 `profile_set` 写入（本地 SQLite、不触网、best-effort，失败不阻断）。
+- Done 页提供 Back 返回第 3 步本地密码页，保留已输入的两个密码字段（仅用于纠正输入错误；2026-12-16 用户确认）：若修正密码后 Continue，经 `vault_change_password` 以已提交密码为旧密码、新输入为新密码应用；失败留在第 3 步并提示，不静默丢弃。
+- Done 页昵称必填（2026-12-16 用户拍板）：1–24 字符，前后空白裁掉，纯空白与控制符无效；昵称有效前 Start 不可用。提示分三处而不弹层：标签写 `Your name (required)`；字段下常驻 `Contacts will see this name.`；空态在 Start 按钮上方显示 `Enter a name to start.`。超长时字段下改为 `Use 24 characters or fewer.` 并用 signal 色；含控制/不可见字符时改为 `Remove invisible characters.`（zh「请去掉不可见字符。」）并用 signal 色与 `aria-invalid`。输入框带 `aria-required="true"`。Start 时经 `profile_set` 写入（本地 SQLite、不触网、best-effort，失败不阻断）。
 - 头像不在首启询问：默认由地址从 144 个预置素材中确定性派生，用户可在 Settings 更换；不新增首启步骤。
 - 老数据没有昵称时（正常新用户走不到），所有名称显示位置回退短地址（`shortAddr`：前 12 字符 + `…` + 后 5 字符）；不再使用「你 / You」或「匿名用户」。
 - Done 页与账号页一致：地址以界面大写展示（canonical `kl1…`，连续等宽不分组）；二维码只在 Settings → 账号页查看；账号页 Copy、二维码与协议字段均为同一 `kl1…` 地址（canonical 小写，界面大写）；品牌前缀与协议前缀重合。
@@ -713,7 +757,7 @@
 - 抄写确认：一个 “I wrote it down” 按钮，不要求用户输入全部词；点击后进入校验。
 - 校验：随机抽取 3 个位置，要求从 4 个选项中选出正确词（或输入）；错误时指出位置并允许重试，不显示正确答案；不设倒计时。
 - 校验通过后不可返回修改助记词；允许返回重新查看（需再次确认），但不提供“跳过校验”。
-- 导入：粘贴/输入自动按空白分词，兼容 12/15/18/21/24 词；不做 OCR 拍照导入；错误词高亮，不自动纠错。
+- 导入：粘贴/输入自动按空白分词，兼容 12/15/18/21/24 词；不做 OCR 拍照导入；错误词通过错误行列出位置（如「有词不在恢复短语词表中（第 3、7 个词），请检查拼写。」），不自动纠错。
 - 导入页（2026-12-16 定稿）：lede 只写 “Paste or type your recovery phrase.”，词数要求放在字段下常驻 helper：空为 “12, 15, 18, 21 or 24 words”；非法计数显示 “13 words · 12, 15, 18, 21 or 24”；合法显示 “12 words ✓” 并用 signal 色；textarea 高度容纳 24 词。空提交报 “Enter your recovery phrase.”，词数不符报 “You entered 13 words. Use 12, 15, 18, 21 or 24.”（1 词用单数），输入时清除旧错误。错误行 `role="alert"`，字段带 `aria-invalid`/`aria-describedby`，报错后焦点回字段。导入页保持系统粘贴，不另设 Paste 按钮。
 - 导入页隐私：字段下注明短语只保存在本机；离开导入分支（回第 1 步或改选创建）清空内存中的短语，经第 3 步 Back 回来仍保留已输入内容。
 - 助记词、密码、私钥不进入日志；预览期保留现有 FLAG_SECURE（不额外新增截图限制；复制已提供主动备份通道，系统截图会进入相册/云同步/最近任务缩略图；2026-12-08 用户确认）。iOS 等价保护在阶段 2/3 补齐。
@@ -769,14 +813,14 @@
 | 举报证据 | 默认只带 id/密文/时间/分类/地址；用户主动勾选才附明文；处置作用于地址 | — | 未开始 |
 | 举报回执 | 显示编号与受理时间；不承诺结果 | — | 未开始 |
 | 拉黑 | 会话顶部菜单 → Block → 确认 | 4 | 未开始 |
-| 解除拉黑 | Settings → 安全 → 已拉黑账号 → Unblock | 4 | 未开始 |
-| 条款/隐私/社区准则 | Settings → About → 条目；首启第 1 步 | 3 | 未开始 |
+| 解除拉黑 | Settings → Blocked accounts → Unblock | 3 | 未开始 |
+| 条款/隐私/社区准则 | Settings → Help & legal 组内条目；首启第 1 步 | 2 | 未开始 |
 | 删除账号 | Settings → 账号卡 → 账号页 → Delete account → 密码/勾选/确认；默认只清本地，在线可选删服务端 | 6 + 密码（+1） | 未开始 |
 | 恢复购买/续买 | Settings → Membership → Restore / Buy | 3 | 未开始 |
-| Support / Abuse 邮箱 | Settings → Help & Report | 2 | 待运营 |
+| Support / Abuse 邮箱 | Settings → Help & legal | 2 | 待运营 |
 | CSAM 零容忍 | 社区准则正文 + 举报分类 + Help 页说明（首屏不展开） | — | 未开始 |
 | 审核演示模式 | 演示包顶部 “Demo” 标识；重启/重置走内部调试入口，不进设置 | — | 未开始 |
-| 产品边界说明 | 首启条款 + Settings → About | 3 | 未开始 |
+| 产品边界说明 | 首启条款 + Settings → Help & legal → About Keel → What Keel is | 3 | 未开始 |
 | 年龄分级/年龄自述 | 17+；不做首启年龄自述 | — | 已确认 |
 
 - 举报入口三个位置是合规要求，不是重复设计；共用同一表单与同一提交接口。
@@ -790,10 +834,10 @@
 
 - 每个手势动作都有非手势等价入口：消息菜单支持桌面右键、键盘 Context Menu、屏幕阅读器自定义动作；扫码之外始终可手动输入地址。
 - 键盘：Tab 顺序跟随视觉顺序；Enter 激活；Esc 关闭弹层；不设键盘陷阱；焦点在弹层打开时进入弹层，关闭后回到触发元素。
-- 屏幕阅读器：图标按钮有标签；消息朗读发送方/时间/状态/是否加密/附件类型；锁定页不朗读内容；举报表单的分类、勾选、回执可朗读。
-- 动态字号放大到 200% 时，操作顺序与点击路径不变；不因文案变长增加步骤。
+- 屏幕阅读器：图标按钮有标签（返回、Lock now、会话菜单等）；Chats 页头的 `New chat` 主操作带可见文字与 `aria-label`；New chat 页头返回箭头有 `aria-label="Back"`；消息朗读发送方/时间/状态/是否加密/附件类型；锁定页不朗读内容；举报表单的分类、勾选、回执可朗读。
+- 动态字号放大到 200% 时，操作顺序与点击路径不变；不因文案变长增加步骤（设计目标；当前 iOS 系统字号 Dynamic Type/accessibility-large 实测像素不变，固定 px + `text-size-adjust:100%` 属既有实现，记为已知可访问性债务，见 §13.1.1 裁定）。
 - 语言：跟随 OS locale，由 shell 通过 `core_init.locale` 传入；en 回退，zh-Hans 随系统；OS 变化下次启动/应用重建生效，不做应用内即时切换。
-- 英文与简体中文按 130% 文案膨胀验证；按钮/标签/设置行不得因翻译改变操作位置。
+- 英文与简体中文按 130% 文案膨胀验证：**文案膨胀/布局 130% 以溢出不截断、操作位置不位移为准**；**系统字胀缩放（Dynamic Type/accessibility-large）未覆盖**——固定 px + `text-size-adjust:100%` 为既有实现，记为「iOS 已知可访问性债务，不在本批修」；按钮/标签/设置行不得因翻译改变操作位置。
 - 不只靠颜色传达状态；错误、离线、锁定、未读都有文字或形状。
 - RTL 预留：使用逻辑方向，手势与返回方向按系统镜像；首期不实现 RTL 语言。
 
@@ -802,7 +846,7 @@
 ## 11. 审核演示与商店截图（交互清单）
 
 - 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/提前续买、图片与语音（含非会员 Members only 门槛、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
-- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含请求入口、未读与 Pending）、会话、图片预览/图片气泡/语音条、Permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Help & Report、About。
+- 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含页头 New chat、请求入口、未读与 Pending）、New chat（地址 + First message + Send request）、会话、图片预览/图片气泡/语音条、App permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标 + 4 组正式口径）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Settings（Help & legal 组）、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
 - 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
 - 状态：演示模式未开始；截图未开始。
@@ -824,13 +868,17 @@
 - 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口先做本地判定、可见但禁用，不进入选择器或录音；iOS 点击直接打开付费墙，Android/桌面只提示 “Members only”；接收媒体不受限制。
 - 相机/相册/麦克风/通知权限由系统持有：App 只读状态、发起一次系统请求、在被拒后打开本应用设置页；不深链单个开关、不程序化改开关、不做网络权限开关。返回前台重检并继续待办动作。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
-- 会员绑定地址；商品为非续期订阅（一次性购买，不自动续订）：3 个月 $90 / 12 个月 $300，未到期再买按天数累加。iOS Buy 走 StoreKit、Android 按一次性商品走 Play Billing；Web/桌面不提供购买入口；Restore 仅在 App Store / Google Play 可用；不提供 Manage；entitlement 以服务端为准；不在任何平台引导站外购买。
+- 会员绑定地址；商品为自动续订订阅：3 个月 $105.99 / 12 个月 $352.99，到期自动续订，可随时在商店订阅管理中取消，取消后当前周期内权益保留至到期。iOS 走 StoreKit、Android 走 Play Billing 订阅商品；Web/桌面不提供购买入口；Restore 与 Manage subscription 仅在 App Store / Google Play 可用；entitlement 以服务端为准；不在任何平台引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
 - 导出只含助记词与主私钥，不单独导出通信私钥；导出需再次验证密码。
 - 事件 payload 与错误文案不得包含密钥、助记词、token、完整地址。
 - 未读只在 Chats tab 与行内数字；应用图标不显示数字角标；推送仍为通用唤醒，不含内容、发件人或会话 ID。
 - 未接受请求不进入主会话列表；只有接受后才出现在 Chats；首条请求不可取消。
 - 会话列表不显示任何消息内容、片段或投递/已读状态（`Pending` 请求徽标保留）：有未读显示 “New message / 新消息”，无未读只显示时间。请求页在接受前展示首条消息内容（preview 优先、缺失回退 “New message request / 新消息请求”，2026-12-11），过滤折叠态不展示内容。未读计数与时间来自本地缓存，不写磁盘明文；锁定状态下不显示列表内容。
+- **导航与词表一致性（2026-12-16 用户确认）**：移动端 bottom tab 只有 Chats / Settings；`New chat` 是 Chats 页头主操作与全屏子页标题（不再使用 `New` / `New contact` / `Start chat` 词表）；首条消息按钮为 `Send request`，请求入口为 `Message requests`，等待态说明使用 “Request sent — waiting for acceptance.” 并说明对方接受后才能继续发送或添加媒体。
+- **地址展示面约束（用户级严格口径）**：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动）；Chats 空态与 New chat 的地址入口（`Share your address`）只跳转到账号页既有 Copy / Show QR 入口，不在空态或 New chat 页展示完整地址或二维码，不新增完整地址展示面，不在 New 页放新 Show QR 弹层。
+- **页头/返回一致性**：Chats、Settings 根页无返回箭头；New chat、CH-02 会话、CH-01 消息请求与所有 Settings 子页都有真实返回箭头；原型与共享 UI 使用同一套页头结构（详见 §1.1、§13.1）。
+- **Settings 四组（2026-12-16 用户确认）**：Membership / General / Security / Help & legal；账号卡顶部不变；会员行只显示 `Free` 或 `Member until …` / `Ends in N days`，价格只在会员页展示；Notifications 按当前无推送能力如实处置，只展示系统权限状态、不做假开关；Terms/Privacy/Community guidelines/About Keel 入口与新分组一致，About 保留 Version/Licenses/What Keel is。
 - 昵称与头像的显示位置、默认头像与携带口径见 [`product/avatar-and-profile.md`](../product/avatar-and-profile.md)；账号卡与头像选择器以本文 6.1.1 为准。
 
 ---
@@ -840,36 +888,116 @@
 | 项目 | 状态 | 备注 |
 |---|---|---|
 | 本文档（交互基线） | 已完成（文档） | 仅基线，不代表实现 |
-| 3-tab / 桌面左侧栏 / 返回规则 | 未开始 | 断点与外壳行为待实现 |
+| 3-tab / 桌面左侧栏 / 返回规则 | 已实现（当前共享 UI 基线） | 当前共享 UI 为底部 3-tab（Chats / New / Settings）；新方案（2-tab + New chat 子页 + 返回规范）已获用户确认口径，**尚未实现**，由 Nova 单写者在语音路由共享 UI 之后串行实现并入 0.3.10；桌面端不在当前范围 |
+| 整体 IA / 布局改版（2026-12-16 用户确认） | 设计/原型已确认，进入 0.3.10 实施 | 用户已确认高保真设计、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10）；由 Nova 单写者串行实现；实现完成后由 iOS/Android PM 发设计验收（按 §13.1 15 项清单 + 原型）；验收三项：语音路由、各类条款、最新布局设计 |
+| 2-tab 导航与页头统一 | 实现中（Nova，0.3.10，待设计验收） | Chats / Settings 两 tab；New chat 页头主操作 + 全屏子页真实返回；页头规范与根页/子页返回一致性见 §13.1 / §13.2 |
+| Chats 空态 Share your address | 实现中（Nova，0.3.10，待设计验收） | 仅跳账号页既有 Copy / Show QR 入口，不新增地址展示面；返回回 Chats 空态 |
+| New chat 子页（语义显性化） | 实现中（Nova，0.3.10，待设计验收） | 地址 + First message + Send request + 请求等待说明；页头/返回/词表统一；New chat 地址入口只跳账号页 |
 | CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready/empty/loading/checking/error 与 session/signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
-| 添加联系人 + 首条消息 | 部分 | 手动输入与 Paste 已实现；扫码缺失；空态文案提到二维码，注意承诺落差 |
-| 消息请求接受/拒绝/举报 | 部分 | accept、reject-and-block 确认、本地过滤折叠、preview 已实现；Report 未接线（UI-A 进行中） |
-| 会话内举报 ≤3 次点击 | 进行中 | UI-A：ReportSheet 已存在但未接线；无长按消息菜单（Reply/Copy/Report） |
+| 添加联系人 + 首条消息 | 已实现（共享 UI 当前文案为 Start chat） | 手动输入、Paste 与扫码入口（E3）已实现；NewChatScreen 收集地址 + First message 并发送首条请求；2026-12-16 用户确认更名 Send request、统一页头与请求说明，随 0.3.10 布局批次落地 |
+| 消息请求接受/拒绝/举报 | 已实现 | accept、reject-and-block 确认、本地过滤折叠、preview 与 Report 已接线 |
+| 会话内举报 ≤3 次点击 | 已实现 | 会话头菜单与长按消息可进 ReportSheet（分类即提交、默认不附明文） |
 | 媒体入口与会员门槛 | 已实现 | ＋/麦克风；非会员入口可见但禁用，点击只提示 “Members only”；接收方不受限 |
-| 系统权限页 | 已实现 | Security → 系统权限；只读状态 + Open Settings；页面收敛为 Media / Notifications 状态行；无 App 权限开关；返回前台重检 |
-| 通知系统权限 | 已实现（S4） | 通用组 Notifications 单行页：未请求 / 已允许 / 已拒绝 / 不可用四态 + 一句说明，点按请求系统权限或打开系统设置；应用级 Push / Preview / Sound 开关待推送落地 |
+| App permissions 页（原 System permissions） | 已实现（当前入口 Security → 系统权限） | 只读状态 + Open Settings；页面收敛为 Media / Notifications 状态行；无 App 权限开关；返回前台重检；2026-12-16 用户确认更名 App permissions 并移入 General，随 0.3.10 布局批次落地 |
+| 通知系统权限 | 已实现（S4） | General 组 Notifications 单行页：未请求 / 已允许 / 已拒绝 / 不可用四态 + 一句说明，点按请求系统权限或打开系统设置；**当前无推送能力，不渲染应用级 Push / Preview / Sound 假开关**，待推送落地另批补充 |
 | 图片消息（阶段一） | 已实现 | ≤10 MB（按明文）；JPEG/PNG/WebP；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
-| 拉黑/解除/黑名单 | 部分 | 请求阶段拒绝即拉黑、BlockedAccounts 解除已实现；会话顶部菜单与 Block 入口缺失 |
-| 删除账号流程 | 进行中 | UI-B；`account_delete` 契约已落地（`account_delete_status` 已于 2026-12-12 移除），UI 删除页未完成 |
-| 恢复购买/提前续买 | 部分 | 会员页两档卡、去 Manage、到期日/提前续买、根行新值已落码（展示态，`canPurchase=false`）；StoreKit / Play Billing 商品与扣款、到期日累加、付费墙条款链接待平台线接 |
-| 条款/隐私/社区准则页面 | 已实现 | 首启文档查看器；关于页含 Terms / Privacy / Licenses / What Keel is 四篇文档弹层；社区准则与举报合并为一篇 |
-| 设置五组 + 账号卡 | 已实现（S1–S4） | 账号卡 + 五组：会员、通用（存储与数据）、安全三行（锁定与密码 / 已拉黑账号 / 系统权限）、帮助与举报、关于；通知行待推送落地后加入通用组 |
+| 拉黑/解除/黑名单 | 已实现 | 请求阶段拒绝即拉黑、BlockedAccounts 解除、会话头菜单 Block 入口均已接线 |
+| 删除账号流程 | 已实现 | `AccountDeletionPage` 已接线 `account_delete`（默认只清本地、可选删服务端、离线仅清本地） |
+| 恢复购买 / 管理订阅 | 仅展示态 | 自动续订订阅两档卡、恢复购买与管理订阅已落 UI（`canPurchase=false`）；StoreKit / Play Billing 商品、扣款、恢复与管理订阅跳转待 IAP 工作流接；文案按自动续订口径随 IAP 批次同步 |
+| 条款/隐私/社区准则页面 | 已实现（入口随 0.3.10 布局批次调整） | 首启文档查看器与关于页四篇文档弹层；正文已替换为官网正式文本（2026-12-17 同步），Licenses 有正文；2026-12-16 用户确认把 Terms/Privacy 移到 Settings → Help & legal，About 保留 Version / Licenses / What Keel is；正文本身 Android 0.3.9 已 PASS 不重验，新分组下的条款入口可达性作为 0.3.10 同批复核项；Community guidelines & reporting 以官网正式文本为准，中/英单段可读即通过，记为 NOTE（2026-12-17 主 PM 裁定；§2.8「整页内容（可滚动）」与 §6.2「合并为一篇文档弹层」旧措辞不一致仅备注记录，不改正文或代码） |
+| 设置五组 + 账号卡 | 已实现（S1–S4，当前共享 UI） | 当前共享 UI 为账号卡 + 五组：会员、通用（存储与数据）、安全三行（锁定与密码 / 已拉黑账号 / 系统权限）、帮助与举报、关于；通知行待推送落地后加入通用组。2026-12-16 用户确认的 4 组（Membership / General / Security / Help & legal）、会员行 `Free` / `Member until`（无价格）与 App permissions 更名尚未实现，随 0.3.10 布局批次落地 |
 | Change password | 已实现 | 三级整页：当前密码 + 新密码 + 确认；常驻 8 码点提示、错误行 `role="alert"`、Cancel 等价返回；成功回锁定与密码页显示 Password changed.；离线可改 |
-| 首启四步 | 已实现（待改） | 条款与创建/导入合并为第 1 步；助记词/密码/Done（地址 + 必填昵称）；无默认选中、无 Continue；生物识别在设置内开启；Done 昵称校验按 2026-12-16 口径补齐 |
-| 资料页（头像/昵称） | 已实现（回退待改） | 资料合并进账号页；昵称 1–24 字符；老数据空昵称按 2026-12-16 口径回退短地址（现实现仍显示「你」）；预置头像选择器（96 表情 + 48 风景）；随消息携带 |
+| 首启四步 | 已实现（2026-12-16 定稿） | 条款与创建/导入合并为第 1 步；助记词/密码/Done（地址 + 必填昵称，1–24 字符三态提示，Start 有效前不可用）；导入页系统键盘 textarea + 词数 helper/隐私说明/错误定位；无默认选中、无 Continue；生物识别在设置内开启；Done Back 保留字段并可经 `vault_change_password` 纠正密码；头像不问 |
+| 资料页（头像/昵称） | 已实现 | 资料合并进账号页；昵称 1–24 字符；老数据空昵称按 2026-12-16 口径回退短地址（`peerTitle`），不再显示「你 / You」；预置头像选择器（96 表情 + 48 风景）；随消息携带 |
 | 头像显示与默认头像 | 已实现 | 预置池 144 个；默认头像由地址派生；列表、会话、请求页共用同一回退规则 |
-| Done（地址 + 昵称） | 待改 | 现实现昵称可空且默认 alice；按 2026-12-16 口径改为默认空、必填校验、无效时 Start 不可用；头像不问 |
+| Done（地址 + 昵称） | 已实现 | 昵称默认空、必填（trim 后 1–24 字符，控制/不可见字符无效），空态/超长/非法三态提示，Start 有效前不可用；`profile_set` best-effort 写入后进入 App；头像不问、默认派生；Back 回密码页保留字段，修正密码经 `vault_change_password` 生效 |
 | 助记词抄写/校验 | 已实现 | 3 个随机位置校验；可复制并警告 |
 | 锁定页（hard / soft） | 已实现 | 密码硬锁、生物识别软锁与失败回落已接线 |
 | Auto-lock 时长设置 | 已落地并验证（双壳） | 设计已定（2026-12-16）：15 分钟 / 1 小时默认 / 4 小时，不可关闭；契约已改 `autoLockMinutes`（v6）、设置存储与共享设置页已完成；iOS 壳全量单测 152 passed、`--target aarch64-apple-ios` check exit 0 且 0 warning；Android 壳全量单测 134 passed、`--target aarch64-linux-android` check exit 0 且无 warning；共同不变量：擦除先写原子后清缓存、`apply_resume` 裸读不持 guard、init 打开失败保默认 60 分钟；软锁固定 2 分钟不开放 |
 | Storage（存储与数据） | 已实现 | 设置 → 通用 → 存储与数据；缓存统计与清理已实现；页面标题与根页行名一致 |
 | 签名登录入口 | 已实现 | CH-00 的 session/signedOut 态调用 `session_status` / `session_login`；UI 不接触 token 与签名 |
 | 无障碍交互审计 | 未开始 | 键盘、屏幕阅读器、动态字号 |
-| 英文/简体中文文案 | 部分 | en / zh-Hans 文案已齐全；130% 膨胀与无障碍审计未做 |
-| 审核演示模式 | 未开始 | 可见 Demo 标识，可重置 |
+| 原生触感基线（Web 交互 reset） | 已实现，待 0.3.7 真机验证 | 2026-12-16 全量排查见 `docs/design/web-interaction-audit-2026-12-16.md`，基线见 §4.6：全局禁选中/callout/tap highlight + 输入/地址/导出 key 例外；contextmenu/dragstart 兜底；hover 媒体查询 + `:active` 反馈 + `:focus-visible`；overscroll/text-size-adjust/resize none；输入 16px/自动纠错/拼写/自动填充/键盘属性；共享 UI 单测 780/780、typecheck exit 0；真机验证项（捏合缩放、聚焦不放大、长按菜单、过拉）随 0.3.7 |
+| 英文/简体中文文案 | 部分 | en / zh-Hans 文案已齐全；130% 文案膨胀/布局验收以溢出不截断、操作位置不位移为准；系统字胀缩放（Dynamic Type/accessibility-large）未覆盖（固定 px + `text-size-adjust:100%` 为既有实现，记为 iOS 已知可访问性债务，不在本批修）；无障碍审计未做 |
+| 审核演示模式 | 已实现（仅演示包） | `KEEL_DEMO=1` 演示包可见与可重置；正式包隐藏 |
 | 商店截图 | 未开始 | 依赖 UI 完成 |
 | RTL / 浅色主题 | 未开始（backlog） | 首期不做 |
+
+### 13.1 验收清单：页头与返回一致性（2026-12-16 新增，PM 要求）
+
+共享 UI 批次与真机验收时逐条核对（原型与实现逐页对照）：
+
+| # | 检查项 | 期望 |
+|---|---|---|
+| 1 | Chats 根页页头 | 标题 + Lock now + New chat 主操作；**无返回箭头** |
+| 2 | Settings 根页页头 | 仅标题；**无返回箭头**；账号卡不是页头返回 |
+| 3 | New chat 子页页头 | 返回箭头 + 标题 `New chat`；点击返回与 Android 系统返回都回 Chats；不显示底部 tab；离开后输入清空 |
+| 4 | 会话页 CH-02 页头 | 返回箭头 + 头像/昵称/短地址 + 会话菜单；返回回 Chats；不显示底部 tab |
+| 5 | 消息请求 CH-01 页头 | 返回箭头 + `Message requests`；返回回 Chats |
+| 6 | Settings 子页页头 | 返回箭头 + 与根页行名一致的标题；返回回上一级；Account 由 Chats 空态进入时返回 Chats 空态，由 New chat 进入时返回 New chat 并保留草稿 |
+| 7 | 无假返回 / 无缺失返回 | 任意根页不得出现返回控件；任意子页不得缺少返回控件；iOS 边缘返回手势不被拦截（注：当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；以页头返回与系统返回一致为准） |
+| 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口与标题：`New chat`；主按钮：`Send request`；请求入口：`Message requests`；不再出现 `New` tab、`New contact`、`Start chat` 旧词表 |
+| 9 | 地址展示面（严格口径） | 全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New chat 页放新 Show QR 弹层；空态与 New chat 本身不展示完整地址或二维码 |
+| 10 | 请求语义 | New chat 页说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
+| 11 | Settings 分组（用户已确认） | 账号卡在顶部；4 组顺序 Membership → General → Security → Help & legal；会员行仅 `Free` 或 `Member until …` / `Ends in N days`，不显示价格，价格只在会员页；Help & legal 含 Support/Report abuse/Community guidelines/Terms/Privacy/About Keel；About 保留 Version/Licenses/What Keel is |
+| 12 | 条款入口可达性（0.3.10 同批复核项） | Settings → Help & legal 组内直接可达 Terms of Service / Privacy Policy / Community guidelines & reporting / About Keel；About 保留 Version / Licenses / What Keel is；首启第 1 步链接仍可达 Terms/Privacy/Community guidelines；法务正文 Android 0.3.9 已 PASS 不重验 |
+| 13 | Notifications 如实处置 | Settings → General → Notifications 只展示系统权限状态行（未请求/已允许/已拒绝/不可用）+ 一句说明；不渲染应用级 Push / Preview / Sound 假开关（当前无推送能力） |
+| 14 | 既有非目标不变 | 无 FAB、无搜索、无群聊、无已读；改版不新增功能（无新展示面、无新弹层、无新 tab） |
+| 15 | 根因覆盖 | New 不再作为 tab；New chat 为 Chats 栈内全屏子页，页头真实返回；根页/子页页头规则在原型与共享 UI 逐页一致（根因写入 §1.1 规范） |
+
+### 13.2 0.3.10 布局改版实现与壳侧边界清单（2026-12-16）
+
+**落地约束**
+
+- **设计与实施状态**：本文与 `prototype/index.html` 为高保真设计交付，已获用户确认、主 PM review 通过，并进入 **0.3.10** 实施（版本 bump 0.3.10）；实现完成后按 §13.1 15 项清单与原型做设计验收，偏差列清单回报。
+- **单写者与排期**：共享 UI 由 **Nova 单写者**在语音路由共享 UI 之后**串行**实现，并入 **0.3.10**（避免与语音路由共享 UI 写者冲突）；不改共享构建清单、不改契约；两平台 PM 按主 PM 同步执行壳侧边界核对。
+- **本批验收三项**：语音路由、各类条款、最新布局设计。其中法务正文本身 Android 0.3.9 已 PASS 不重验；条款入口可达性（Help & legal 新分组、About 保留 Version/Licenses/What Keel is、首启链接）随布局同批复核。
+
+**共享 UI 实现清单（Nova）**
+
+1. `AppTabs`：移动端 2 tab（Chats / Settings）；Chats 根页页头标题 + Lock now + New chat 主操作（44×44 热区）；根页无返回；Settings 根页仅标题。
+2. New chat：作为 Chats 栈内全屏子页（隐藏底部 tab；页头返回箭头 + 标题 `New chat`；返回与系统返回回 Chats）；表单地址 + First message + Paste / Scan QR + Send request + 请求说明 + 等待说明；地址/首条消息为空禁用发送；New chat 底部 `Share your address` 仅跳账号页既有 Copy / Show QR（返回保留草稿）。
+3. Chats 空态：`No conversations yet` + 机制说明 + `New chat`（主）+ `Share your address`（次，跳账号页既有入口，返回 Chats 空态）。
+4. 词表：`Chats` / `Settings` / `New chat` / `Send request` / `Message requests`（en 与 zh-Hans 同步；130% 文案膨胀/布局以溢出不截断、操作位置不位移为准；系统字胀缩放未覆盖，不改变操作位置）。
+5. Settings：账号卡 + 4 组（Membership / General / Security / Help & legal）；会员行 `Free` 或 `Member until …` / `Ends in N days`（无价格）；Notifications 只显示系统权限状态、无假开关；App permissions 行名与页面标题一致；About 保留 Version / Licenses / What Keel is；Terms/Privacy/Community guidelines 在 Help & legal 组内。
+6. 会话页 CH-02 隐藏 tab；输入区贴底；错误/离线/待接受状态不回归。
+
+**壳侧边界（需在平台实现清单逐项核对）**
+
+- **Android**：系统返回按「弹层 → 子页 → 根 tab → 退出」；Settings / Chats 根 tab 再按一次退出提示；New chat / 会话页 / 消息请求 / Settings 子页系统返回走真实返回；New chat 与 CH-02 隐藏 tab 后返回恢复 Chats tab；键盘弹出时输入区/`Send request` 贴键盘上缘并可滚动到可见，不被遮挡；New chat 与 Account 跳转按返回栈回退（Account 返回 New chat 保留草稿）。
+- **iOS**：底部 tab 与返回依赖现有 `platform.subscribeBackButton` / WebView 返回事件；根页不拦截返回，子页（含 New chat）以页头返回与系统返回一致为准；当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；不以自定义手势替代；New chat / CH-02 隐藏 tab 后，输入区与 `Send request` 的安全区依赖壳注入 `--keel-safe-bottom` 与 `visualViewport`，键盘贴底不遮 CTA；需在 iOS 壳回归项逐条确认。
+- **桌面**：左侧栏 2 目的地（Chats / Settings）+ 顶部 New chat 主按钮；内容区打开子页显示返回；不加新快捷键/新层级。
+- **共享 UI 与壳均不改**：不新增 FAB、搜索、群聊、已读、地址展示面或推送假开关；不改 IPC 契约与共享构建清单。
+
+#### 13.1.1 iPhone Duo 验收备查：首启 Back 期望样式、最新 UI 修改点与旧包记录（2026-12-16）
+
+**首启 Back 期望样式（0.3.10 验收基线）**
+
+- **位置与形态**：首启没有顶部 app bar，也不显示左上角返回箭头；Back 是动作区里主按钮（`Continue` / `Start`）下方的**纯文字 ghost 按钮**（无边框、无底色、居中、muted 小字 12px、触控高度 ≥44px），主按钮与 Back 之间留 8px 间距。
+- **出现步骤**：步骤 1（条款 + Create/Import）**无 Back**（无上一步）；步骤 2（导入 / 助记词 / 确认）、步骤 3（本地密码）、步骤 4（Done）均有 Back。助记词页 Copy 为次按钮、`I wrote it down` 为主按钮、Back 在主按钮下方；导入页 `Continue` 为主按钮、Back 在下方。
+- **行为**：Back 与系统返回等价，逐级回退且保留该步骤应有内容；助记词校验通过后回到查看助记词需再次确认，不提供跳过；**Done 页 Back 返回本地密码页并保留两个密码字段**，若用户修正密码后再次 Continue，经 `vault_change_password` 以已提交密码为旧密码、新输入为新密码应用，失败留在密码页提示（2026-12-16 用户确认）。密码步骤离开时清空未提交输入。
+- **文案与禁用**：英文 `Back`，简体中文「返回」；导入/提交进行中（busy/validating）Back 置灰禁用。
+
+**0.3.10 最新 UI 修改点（iPhone Duo 复验对照）**
+
+1. 导航：移动端 2 tab（Chats / Settings）；Chats 根页页头 = 标题 + Lock now + New chat 主操作，无返回；Settings 根页仅标题、无返回。
+2. 会话页与 New chat：全屏子页隐藏底部 tab；New chat 页头真实返回回 Chats；首条消息请求语义（地址 + First message + `Send request` + 等待说明 + Chats `Pending` 行）。
+3. 空态与地址入口：Chats 空态 `New chat` + `Share your address`；New chat 底部 `Share your address`；二者只跳账号页既有 Copy / Show QR（返回对应来源；New chat 返回保留草稿），空态/New 本身不展示完整地址或二维码。
+4. Settings 4 组（Membership / General / Security / Help & legal）、账号卡顶部、会员行仅 `Free` 或 `Member until …` / `Ends in N days`（无价格，价格只在会员页）、Notifications 只显示系统权限状态（无假开关）、App permissions 行名与页面标题一致、Terms/Privacy 在 Help & legal 而 About 保留 Version / Licenses / What Keel is。
+5. 词表：`Chats` / `Settings` / `New chat` / `Send request` / `Message requests`；既有非目标不变（无 FAB、搜索、群聊、已读、新功能）。
+6. 首启：Done 必填昵称、导入页词数 helper/隐私说明、Done Back 等最新首启口径与上面的 Back 期望样式。
+
+**iPhone Duo 旧包记录（2026-12-16）**
+
+- 用户反馈：iPhone Duo 模拟器当前安装的是 0.3.7 / 0.3.8 时期旧包，首启页 Back 等界面不是最新修改。主 PM 已确认：最新布局改版（2 tab、New chat 全屏子页、Settings 四组）与首启最新修改属于 **0.3.10**，代码实施中，尚未出 0.3.10 构建；旧包与最新设计不一致属构建版本差异，不作为 0.3.10 UI 回归缺陷。
+- **0.3.10 出包与验收顺序**：按用户「多改动积攒一批只出一次包」，在语音路由 + 布局改造 + iOS 壳全部评审冻结后，由 alice 出唯一一次 **0.3.10 iOS 模拟器 staging-debug 包**；iOS PM 派 Mira 在 **iPhone Duo（展开模式）**先核对安装的是 0.3.10 最新构建（版本号 0.3.10 与构建号），再按 §13.1 15 项与本条最新 UI 修改点统一验收。旧包在验收记录中注明版本，不与 0.3.10 结果混记。
+
+**0.3.10 iOS 验收观察裁定（2026-12-17，主 PM 裁定，不改代码）**
+
+- **左缘滑动返回未生效**：当前 iOS 壳 WebView SPA 无原生导航栈、`subscribeBackButton` 空实现属既有平台机制；页头返回与系统返回一致，不视为本轮拦截或回归，记为「iOS 既有交互限制（后续版本评估）」。
+- **130% 文案膨胀/布局与系统字胀缩放区分**：文案膨胀/布局 130% 以**溢出不截断、操作位置不位移**为准；系统字号 Dynamic Type/accessibility-large 实测像素不变（固定 px + `text-size-adjust:100%` 为既有实现），**系统字胀缩放未覆盖**，记为「iOS 已知可访问性债务，不在本批修」。
+- **Community Guidelines 单段**：以官网正式文本为准，中/英单段可读即通过，记为 NOTE；文档形态旧措辞不一致（§2.8「整页内容（可滚动）」与 §6.2「合并为一篇文档弹层」）仅在备注记录，不改正文或代码。
 
 > 状态口径（2026-12-12 审计，2026-12-16 按设置 S1–S6、资料与头像批次验收结果更新对应行）：**已实现** = 功能可用且已接 core；**部分** = 主路径可用但有明确缺口；**进行中** = 有在途批次。扫码、Report、会话菜单、通知组、导出不得按完成计。
 
@@ -877,12 +1005,12 @@
 
 ## 14. 建议落地顺序（仅排期参考）
 
-1. 应用壳与导航（3 tab / 桌面左侧栏 / 返回规则 / 锁定页）。
+1. 应用壳与导航（当前共享 UI 为 3 tab；0.3.10 布局批次改为 2 tab Chats / Settings + New chat 全屏子页 / 桌面左侧栏 / 根页与子页页头返回规则 / 锁定页）。
 2. 首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）。
 3. Chats、消息请求、会话页、消息长按菜单、输入与发送（文字、图片、语音，含会员门槛与权限拒绝）。
-4. New（地址输入/粘贴/扫码）与首条消息。
-5. Settings 五组 + 账号卡（账号页与预置头像、改密码、锁档位、黑名单、系统权限、存储与数据、导出、删除账号、会员）。
-6. 举报、拉黑、恢复购买/提前续买、帮助与举报。
+4. New chat（地址输入/粘贴/扫码 + First message + Send request + 请求等待说明）与空态 / New chat 的 Share your address 地址跳转入口。
+5. Settings（用户确认四组 + 账号卡；账号页与预置头像、改密码、锁档位、黑名单、App permissions、存储与数据、导出、删除账号、会员）。
+6. 举报、拉黑、恢复购买/提前续买、Help & legal（条款入口可达性同 0.3.10 复核）。
 7. 演示模式、截图、无障碍与中英文回归。
 
-每一步完成后单独验收；在代码与真机验收前，本文所有条目保持“未开始/待实现/待产品确认”，不得提前写成已完成。
+**当前排期口径（2026-12-16 用户确认高保真设计后更新）**：用户已确认高保真设计、主 PM review 通过并进入 **0.3.10** 实施（版本 bump 0.3.10）；共享 UI 由 **Nova 单写者**在语音路由共享 UI 之后**串行**实现，两平台 PM 同步壳侧边界；本批验收三项 = 语音路由、各类条款、最新布局设计（法务正文 Android 0.3.9 已 PASS 不重验，条款入口可达性随布局复核）。实现完成后由 iOS/Android PM 发设计验收，按 §13.1 15 项清单与原型逐条核对，偏差列清单回报。每一步完成后单独验收；在代码与真机验收前，本文所有条目保持“未开始/待实现/待验收”，不得提前写成已完成。
