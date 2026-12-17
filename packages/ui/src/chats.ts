@@ -30,7 +30,7 @@ export function shortAddress(address: string): string {
  * counts as absent.
  */
 export function peerTitle(nickname: string | undefined, address: string): string {
-  const name = nickname?.trim();
+  const name = typeof nickname === "string" ? nickname.trim() : "";
   return name ? name : shortAddress(address);
 }
 
@@ -71,10 +71,20 @@ export function totalUnread(
   conversations: readonly ConversationSummary[],
   requestCount: number,
 ): number {
-  return (
-    requestCount +
-    conversations.reduce((total, conversation) => total + conversation.unread, 0)
+  return conversations.reduce(
+    (total, conversation) => total + conversationUnread(conversation.unread),
+    conversationUnread(requestCount),
   );
+}
+
+/**
+ * Badge/read count with a degraded summary in mind: a missing, non-finite or
+ * negative value counts as zero rather than poisoning the row or tab total.
+ */
+export function conversationUnread(unread: unknown): number {
+  return typeof unread === "number" && Number.isFinite(unread) && unread > 0
+    ? Math.trunc(unread)
+    : 0;
 }
 
 /**
@@ -107,6 +117,10 @@ export function conversationSubtitle(
 export function isRequestExpired(
   conversation: Pick<ConversationSummary, "relation" | "lastMessageStatus">,
 ): boolean {
+  // A degraded summary (last message tombstoned, so status is missing/None)
+  // stays non-expired: only the kernel's explicit expired status shows the
+  // expired badge; the row falls back to its pending state without inventing
+  // unread counts or events.
   return (
     conversation.relation === "requested" &&
     conversation.lastMessageStatus === "expired"
@@ -233,7 +247,7 @@ export function formatConversationTime(
   atMs: number | undefined,
   locale: string,
 ): string {
-  if (atMs === undefined || !Number.isFinite(atMs) || atMs <= 0) {
+  if (typeof atMs !== "number" || !Number.isFinite(atMs) || atMs <= 0) {
     return "";
   }
   const now = new Date(nowMs);
@@ -336,10 +350,26 @@ export function mergeMessages(
  * history, dropping rows the list already holds. Rows keep their loaded
  * values; the older page only contributes ids that are new.
  */
-export function mergeOlderMessages(current: Message[], page: Message[]): Message[] {
-  const known = new Set(current.map((message) => message.id));
-  const older = page.filter((message) => !known.has(message.id));
-  return older.length > 0 ? [...older, ...current] : current;
+export function mergeOlderMessages(
+  current: Message[],
+  page: Message[],
+  options: Pick<MergeMessagesOptions, "expiredIds"> = {},
+): Message[] {
+  const expiredIds = options.expiredIds;
+  const hasExpired =
+    expiredIds !== undefined &&
+    current.some((message) => expiredIds.has(message.id));
+  const kept = hasExpired
+    ? current.filter((message) => !expiredIds.has(message.id))
+    : current;
+  const known = new Set(kept.map((message) => message.id));
+  const older = page.filter(
+    (message) => !known.has(message.id) && !expiredIds?.has(message.id),
+  );
+  if (older.length > 0) {
+    return [...older, ...kept];
+  }
+  return kept !== current ? kept : current;
 }
 
 /** Clock time for a message bubble; empty when the timestamp is unusable. */

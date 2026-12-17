@@ -235,6 +235,37 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
         typeof payload.messageId === "string" &&
         typeof payload.status === "string"
       );
+    case "messages-expired": {
+      // Contract payload is identifiers only; never accept address/peer fields
+      // or any other contract-external key.
+      const keys = Object.keys(payload);
+      if (keys.some((key) => key === "addresses" || key === "peer")) {
+        return false;
+      }
+      if (keys.some((key) => key !== "messageIds" && key !== "mediaIds")) {
+        return false;
+      }
+      const messageIds = payload.messageIds;
+      const mediaIds = payload.mediaIds;
+      if (!Array.isArray(messageIds) || messageIds.length === 0) {
+        return false;
+      }
+      if (
+        !messageIds.every(
+          (id): id is string =>
+            typeof id === "string" && id.trim().length > 0,
+        )
+      ) {
+        return false;
+      }
+      return (
+        Array.isArray(mediaIds) &&
+        mediaIds.every(
+          (id): id is string =>
+            typeof id === "string" && id.trim().length > 0,
+        )
+      );
+    }
     case "push-wake":
     case "soft-locked":
     case "media-upload-progress":

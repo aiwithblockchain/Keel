@@ -10,6 +10,7 @@ import {
   chatNoticeState,
   composerLocked,
   conversationSubtitle,
+  conversationUnread,
   displayAddress,
   formatConversationTime,
   formatMessageTime,
@@ -492,5 +493,71 @@ test("mergeMessages keeps rows when the page carries no localSeq", () => {
   assert.deepEqual(
     merged.map((entry) => entry.id),
     ["old", "kept", "optimistic", "unsequenced"],
+  );
+});
+
+test("degraded summaries tolerate missing status, timestamp and unread", () => {
+  const degraded = row("kl1degraded", undefined, {
+    relation: "requested",
+    unread: 0,
+  });
+  delete degraded.lastMessageStatus;
+  // Requested row whose last message was tombstoned: no expired badge is
+  // invented from a missing status, and rendering helpers stay safe.
+  assert.equal(isRequestExpired(degraded), false);
+  assert.equal(formatConversationTime(1_700_000_000_000, degraded.lastMessageAt, "en"), "");
+  assert.equal(peerTitle(degraded.peerNickname, degraded.address), shortAddress(degraded.address));
+  assert.equal(conversationUnread(degraded.unread), 0);
+  assert.deepEqual(
+    sortConversations([degraded]).map((entry) => entry.address),
+    [degraded.address],
+  );
+  assert.equal(totalUnread([degraded], 0), 0);
+
+  // Missing / non-numeric counts never poison the row or the tab total.
+  assert.equal(conversationUnread(undefined), 0);
+  assert.equal(conversationUnread(null), 0);
+  assert.equal(conversationUnread(Number.NaN), 0);
+  assert.equal(conversationUnread(-3), 0);
+  assert.equal(conversationUnread(4), 4);
+  assert.equal(
+    totalUnread([{ ...degraded, unread: undefined as unknown as number }], 2),
+    2,
+  );
+});
+
+test("mergeOlderMessages drops expired ids from older pages and current rows", () => {
+  const msg = (id: string, localSeq: number): Message => ({
+    id,
+    address: "kl1peer",
+    direction: "in",
+    status: "delivered",
+    sentAt: localSeq,
+    localSeq,
+    text: id,
+  });
+  const current = [msg("kept", 3), msg("gone", 2)];
+  const page = [msg("older", 1), msg("gone-old", 0)];
+  const merged = mergeOlderMessages(current, page, {
+    expiredIds: new Set(["gone", "gone-old"]),
+  });
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["older", "kept"],
+  );
+  // No extra rows and no filtered rows keeps the exact current reference.
+  assert.equal(mergeOlderMessages(current, [], { expiredIds: new Set() }), current);
+  assert.equal(
+    mergeOlderMessages(current, [msg("kept", 3)], { expiredIds: new Set() }),
+    current,
+  );
+  // A filtered current with no additions still returns the filtered array.
+  const filtered = mergeOlderMessages(current, [], {
+    expiredIds: new Set(["gone"]),
+  });
+  assert.notEqual(filtered, current);
+  assert.deepEqual(
+    filtered.map((entry) => entry.id),
+    ["kept"],
   );
 });

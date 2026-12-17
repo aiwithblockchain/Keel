@@ -59,6 +59,7 @@ import { useMedia } from "./MediaProvider.tsx";
 import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { messageExpiry, type MessageExpiryEvent } from "./messageExpiry.ts";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
 import {
   formatMembershipDate,
@@ -169,6 +170,8 @@ interface ActiveVoiceHandle {
 }
 
 interface ActiveVoiceOwner extends ActiveVoiceHandle {
+  /** Chat that owns this playback; lets expiry fallbacks avoid other pages. */
+  address: string;
   session: VoiceRouteSession;
   resetSession: () => void;
 }
@@ -316,6 +319,10 @@ export function ChatScreen({
   vaultInteractiveRef.current = vaultInteractive;
   const previousVaultInteractive = useRef(vaultInteractive);
   const lockEpochRef = useRef(0);
+  // Message/media ids tombstoned by `messages-expired` this session: late
+  // reads, older pages and in-flight downloads must never bring them back.
+  const expiredMessageIdsRef = useRef(new Set<string>());
+  const expiredMediaIdsRef = useRef(new Set<string>());
 
   const media = useMedia();
   const [mediaFlow, setMediaFlow] = useState<MediaFlow>({ phase: "idle" });
@@ -507,6 +514,7 @@ export function ChatScreen({
     }
     activeVoiceOwner = {
       ...handle,
+      address: addressRef.current,
       session,
       resetSession: () => session.switchMessage(),
     };
@@ -1164,6 +1172,7 @@ export function ChatScreen({
     // thumbnail loads still run, so visible media never waits out the window.
     if (
       !media ||
+      expiredMediaIdsRef.current.has(mediaId) ||
       startedDownloads.current.has(mediaId) ||
       (pressSuppressed() && !auto)
     ) {
@@ -1187,7 +1196,7 @@ export function ChatScreen({
   }
 
   function runDownload(mediaId: string) {
-    if (!media) {
+    if (!media || expiredMediaIdsRef.current.has(mediaId)) {
       return;
     }
     const mode = downloadModes.current.get(mediaId) ?? "ack";
@@ -1199,7 +1208,7 @@ export function ChatScreen({
         : downloadAndAck(media, mediaId, onProgress);
     activeDownloads.current += 1;
     void transfer((fraction, stage) => {
-      if (!mounted.current) {
+      if (!mounted.current || expiredMediaIdsRef.current.has(mediaId)) {
         return;
       }
       setDownloads((current) =>
@@ -1212,7 +1221,7 @@ export function ChatScreen({
       );
     })
       .then((result) => {
-        if (!mounted.current) {
+        if (!mounted.current || expiredMediaIdsRef.current.has(mediaId)) {
           return;
         }
         setDownloads((current) => ({
@@ -1228,6 +1237,9 @@ export function ChatScreen({
         }));
       })
       .catch((failure) => {
+        if (expiredMediaIdsRef.current.has(mediaId)) {
+          return;
+        }
         // A sender-side failure is final (no Retry), so keep it latched; the
         // receiver may retry, which needs a fresh attempt.
         if (mode !== "view") {
@@ -1243,7 +1255,10 @@ export function ChatScreen({
       })
       .finally(() => {
         activeDownloads.current -= 1;
-        const next = downloadQueue.current.shift();
+        let next = downloadQueue.current.shift();
+        while (next && expiredMediaIdsRef.current.has(next)) {
+          next = downloadQueue.current.shift();
+        }
         if (next) {
           runDownload(next);
         }
@@ -1621,7 +1636,10 @@ export function ChatScreen({
   }
 
   /** Restores focus to the thumbnail (or its row) after the viewer closes. */
-  function restoreViewerFocus(entryKey: string | undefined) {
+  function restoreViewerFocus(
+    entryKey: string | undefined,
+    options: { removed?: boolean } = {},
+  ) {
     const row = entryKey
       ? document.getElementById(messageDomId(entryKey))
       : null;
@@ -1631,6 +1649,24 @@ export function ChatScreen({
     requestAnimationFrame(() => {
       if (thumbnail?.isConnected) {
         thumbnail.focus();
+        return;
+      }
+      if (!options.removed) {
+        return;
+      }
+      // The expiry removed the trigger row before the frame ran. Move focus to
+      // a stable chat control only if nothing else took it meanwhile.
+      const active = document.activeElement;
+      if (active && active !== document.body) {
+        return;
+      }
+      const input = draftRef.current;
+      const fallback =
+        input && input.isConnected && !input.disabled
+          ? input
+          : headerButtonRef.current;
+      if (fallback?.isConnected) {
+        fallback.focus();
       }
     });
   }
@@ -2132,10 +2168,16 @@ export function ChatScreen({
         ) {
           return null;
         }
+        const expiredIds = expiredMessageIdsRef.current;
+        const pageMessages =
+          expiredIds.size > 0
+            ? page.messages.filter((message) => !expiredIds.has(message.id))
+            : page.messages;
         const next = initial
-          ? page.messages
-          : mergeMessages(messagesRef.current, page.messages, {
+          ? pageMessages
+          : mergeMessages(messagesRef.current, pageMessages, {
               hasMore: page.hasMore,
+              expiredIds,
             });
         applyMessages(next);
         setErrorCode("");
@@ -2153,7 +2195,7 @@ export function ChatScreen({
         }
         // Order matters: persist/display first, then ack, then mark read. A
         // backgrounded chat must not clear unread for messages nobody saw.
-        ackInbound(page.messages);
+        ackInbound(pageMessages);
         if (
           vaultInteractiveRef.current &&
           lockEpochRef.current === lockEpoch &&
@@ -2204,6 +2246,10 @@ export function ChatScreen({
   };
 
   const loadInitial = useCallback(async () => {
+    // A same-instance unlock recovery starts clean; an earlier failure notice
+    // or busy flag from before the lock must not survive into the retry.
+    setLoadingEarlier(false);
+    setEarlierError("");
     setPhase("loading");
     const list = await refreshMessages(true);
     if (mounted.current && list) {
@@ -2246,7 +2292,9 @@ export function ChatScreen({
     ) {
       return false;
     }
-    const next = mergeOlderMessages(messagesRef.current, page.messages);
+    const next = mergeOlderMessages(messagesRef.current, page.messages, {
+      expiredIds: expiredMessageIdsRef.current,
+    });
     // Only a page that actually added rows changes the scroll height; a
     // duplicate-only or empty page must not leave a stale anchor behind.
     if (next !== messagesRef.current) {
@@ -2493,6 +2541,202 @@ export function ChatScreen({
       }
     };
   }, [address, applyMessages, core, refreshMessages, refreshPeerProfile]);
+
+  // `messages-expired` is a local tombstone notice, not a new-message signal:
+  // remove bubbles and media at once, drop late reads, and only refetch this
+  // thread's list when one of its loaded message ids was named.
+  useEffect(() => {
+    const snapshot = messageExpiry.getSnapshot();
+    for (const id of snapshot.messageIds) {
+      expiredMessageIdsRef.current.add(id);
+    }
+    for (const id of snapshot.mediaIds) {
+      expiredMediaIdsRef.current.add(id);
+    }
+
+    const onExpired = (event: MessageExpiryEvent) => {
+      if (!mounted.current || !vaultInteractiveRef.current) {
+        return;
+      }
+      const eventMessages = new Set(event.messageIds);
+      const before = messagesRef.current;
+      for (const id of event.messageIds) {
+        expiredMessageIdsRef.current.add(id);
+      }
+      const matched = before.filter((message) => eventMessages.has(message.id));
+      const localHit = matched.length > 0;
+      for (const message of matched) {
+        for (const attachment of message.attachments ?? []) {
+          expiredMediaIdsRef.current.add(attachment.mediaId);
+          if (attachment.previewMediaId) {
+            expiredMediaIdsRef.current.add(attachment.previewMediaId);
+          }
+        }
+      }
+      for (const id of event.mediaIds) {
+        expiredMediaIdsRef.current.add(id);
+      }
+      const expiredMessages = expiredMessageIdsRef.current;
+      const expiredMedia = expiredMediaIdsRef.current;
+
+      const remaining = before.filter(
+        (message) => !expiredMessages.has(message.id),
+      );
+      if (remaining.length !== before.length) {
+        applyMessages(remaining);
+      }
+      setFocusedMessageId((current) =>
+        current && expiredMessages.has(current) ? null : current,
+      );
+
+      const owner = activeVoiceOwner;
+      if (
+        owner &&
+        (expiredMessages.has(owner.messageId) ||
+          (owner.address === addressRef.current &&
+            !remaining.some((message) => message.id === owner.messageId)))
+      ) {
+        if (owner.session === voiceSessionRef.current) {
+          stopActiveVoice();
+        } else {
+          stopActiveVoiceEverywhere();
+        }
+      }
+
+      const viewerCurrent = viewerRef.current;
+      if (viewerCurrent) {
+        const hit = viewerCurrent.entries.find((entry) => {
+          if (expiredMessages.has(entry.key)) {
+            return true;
+          }
+          if (expiredMedia.has(entry.mediaId)) {
+            return true;
+          }
+          const source = before.find((message) => message.id === entry.key);
+          return (source?.attachments ?? []).some(
+            (attachment) =>
+              (attachment.mediaId === entry.mediaId ||
+                attachment.previewMediaId === entry.mediaId) &&
+              (expiredMedia.has(attachment.mediaId) ||
+                (attachment.previewMediaId !== undefined &&
+                  expiredMedia.has(attachment.previewMediaId))),
+          );
+        });
+        if (hit) {
+          const entry = viewerCurrent.entries[viewerCurrent.index];
+          viewerClosedAt.current = Date.now();
+          viewerRef.current = null;
+          setViewer(null);
+          restoreViewerFocus(entry?.key, { removed: true });
+        }
+      }
+
+      for (const mediaId of expiredMedia) {
+        startedDownloads.current.delete(mediaId);
+        downloadModes.current.delete(mediaId);
+      }
+      if (downloadQueue.current.some((id) => expiredMedia.has(id))) {
+        downloadQueue.current = downloadQueue.current.filter(
+          (id) => !expiredMedia.has(id),
+        );
+      }
+      setDownloads((current) => {
+        const keys = Object.keys(current);
+        if (!keys.some((id) => expiredMedia.has(id))) {
+          return current;
+        }
+        const next = { ...current };
+        for (const id of keys) {
+          if (expiredMedia.has(id)) {
+            delete next[id];
+          }
+        }
+        return next;
+      });
+      for (const messageId of expiredMessages) {
+        localMedia.current.delete(messageId);
+      }
+      setStaleSeeds((current) => {
+        if (![...current].some((id) => expiredMessages.has(id))) {
+          return current;
+        }
+        const next = new Set(current);
+        for (const id of expiredMessages) {
+          next.delete(id);
+        }
+        return next;
+      });
+
+      if (localHit) {
+        void refreshMessages();
+      }
+    };
+    return messageExpiry.subscribe(onExpired);
+  }, [address, applyMessages, refreshMessages]);
+
+  // Fallback after any list change (including refreshes): a voice owner or a
+  // viewer page whose message media is no longer present is closed with focus
+  // returned, even if the expiry event itself was missed.
+  useEffect(() => {
+    if (!vaultInteractiveRef.current) {
+      return;
+    }
+    const ids = new Set(messages.map((message) => message.id));
+    const owner = activeVoiceOwner;
+    if (
+      owner &&
+      owner.address === addressRef.current &&
+      !ids.has(owner.messageId)
+    ) {
+      if (owner.session === voiceSessionRef.current) {
+        stopActiveVoice();
+      } else {
+        stopActiveVoiceEverywhere();
+      }
+    }
+    const activeViewer = viewerRef.current;
+    if (!activeViewer) {
+      return;
+    }
+    const mediaIds = new Set<string>();
+    for (const message of messages) {
+      for (const attachment of message.attachments ?? []) {
+        mediaIds.add(attachment.mediaId);
+        if (attachment.previewMediaId) {
+          mediaIds.add(attachment.previewMediaId);
+        }
+      }
+    }
+    const expiredMessages = expiredMessageIdsRef.current;
+    const expiredMedia = expiredMediaIdsRef.current;
+    const stale = activeViewer.entries.some((entry) => {
+      if (!ids.has(entry.key) || expiredMessages.has(entry.key)) {
+        return true;
+      }
+      if (expiredMedia.has(entry.mediaId) || !mediaIds.has(entry.mediaId)) {
+        return true;
+      }
+      const source = messages.find((message) => message.id === entry.key);
+      return (source?.attachments ?? []).some(
+        (attachment) =>
+          (attachment.mediaId === entry.mediaId ||
+            attachment.previewMediaId === entry.mediaId) &&
+          (expiredMedia.has(attachment.mediaId) ||
+            (attachment.previewMediaId !== undefined &&
+              expiredMedia.has(attachment.previewMediaId))),
+      );
+    });
+    if (!stale) {
+      return;
+    }
+    const entry = activeViewer.entries[activeViewer.index];
+    viewerClosedAt.current = Date.now();
+    viewerRef.current = null;
+    setViewer(null);
+    restoreViewerFocus(entry?.key, { removed: true });
+    // The callbacks close over stable refs/setters; messages/list changes drive it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [address, messages]);
 
   const requestExpired = outgoingRequestExpired(relation, messages);
   const notice = chatNoticeState(relation, requestExpired);

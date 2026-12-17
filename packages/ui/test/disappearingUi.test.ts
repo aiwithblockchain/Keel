@@ -51,7 +51,7 @@ test("refreshMessages is fail-closed before, during and after a lock", () => {
   const postAwait = body.slice(body.indexOf("const page = await core.messageList("));
   const discardAt = postAwait.indexOf("lockEpochRef.current !== lockEpoch");
   const applyAt = postAwait.indexOf("applyMessages(next)");
-  const ackAt = postAwait.indexOf("ackInbound(page.messages)");
+  const ackAt = postAwait.indexOf("ackInbound(pageMessages)");
   assert.ok(discardAt > 0 && applyAt > discardAt && ackAt > applyAt);
   assert.match(postAwait, /!mounted\.current \|\|[\s\S]*?!vaultInteractiveRef\.current \|\|[\s\S]*?lockEpochRef\.current !== lockEpoch/);
   // markRead checks gate, epoch, app state and document visibility.
@@ -93,14 +93,21 @@ test("lock events bump the epoch and unlocking refreshes once", () => {
   assert.doesNotMatch(unlockBody, /refreshMessages/);
 });
 
-test("ChatScreen passes the page hasMore into mergeMessages", () => {
+test("ChatScreen passes the page hasMore and expired ids into mergeMessages", () => {
   assert.match(
     chat,
-    /mergeMessages\(messagesRef\.current, page\.messages, \{\s*hasMore: page\.hasMore,\s*\}\)/,
+    /const pageMessages =\s*expiredIds\.size > 0\s*\? page\.messages\.filter\(\(message\) => !expiredIds\.has\(message\.id\)\)\s*: page\.messages;/,
   );
-  // Older-page cursor logic is untouched.
+  assert.match(
+    chat,
+    /mergeMessages\(messagesRef\.current, pageMessages, \{\s*hasMore: page\.hasMore,\s*expiredIds,\s*\}\)/,
+  );
+  // Older-page cursor logic is untouched and older pages filter expired ids too.
   assert.match(chat, /const beforeSeq = messagesRef\.current\[0\]\?\.localSeq;/);
-  assert.match(chat, /mergeOlderMessages\(messagesRef\.current, page\.messages\)/);
+  assert.match(
+    chat,
+    /mergeOlderMessages\(messagesRef\.current, page\.messages, \{\s*expiredIds: expiredMessageIdsRef\.current,\s*\}\)/,
+  );
 });
 
 test("fetchEarlierPage refuses to read or apply while locked and across a lock", () => {

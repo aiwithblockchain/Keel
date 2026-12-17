@@ -8,6 +8,7 @@ import type {
 
 import {
   conversationSubtitle,
+  conversationUnread,
   displayAddress,
   formatConversationTime,
   isRequestExpired,
@@ -32,6 +33,7 @@ import {
   rateLimitUntil,
   singleFlight,
 } from "./sessionAutoLogin.ts";
+import { messageExpiry } from "./messageExpiry.ts";
 import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
 import { updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -532,6 +534,11 @@ export function ChatsScreen({
       core.subscribeUiEvent("relation-updated", () => {
         void refreshList();
       }),
+      // Expiry only re-reads the authoritative list; it never raises unread,
+      // plays a sound or sends a message-event signal.
+      messageExpiry.subscribe(() => {
+        void refreshList();
+      }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
           // Only the terminal close that preceded this logout makes it "signed
@@ -804,7 +811,7 @@ export function ChatsScreen({
               );
               const expired = isRequestExpired(conversation);
               const pending = conversation.relation === "requested";
-              const unread = conversation.unread;
+              const unread = conversationUnread(conversation.unread);
               // Encrypted chat: the list never renders message content, only a
               // fixed label on unread rows; delivery status stays in the chat.
               const subtitle = conversationSubtitle(unread, t.chats.newMessage);

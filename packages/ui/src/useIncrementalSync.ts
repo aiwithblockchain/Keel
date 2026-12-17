@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { PlatformAdapter } from "@keel/contracts";
 
+import { messageExpiry, recordMessagesExpired } from "./messageExpiry.ts";
 import { nextCursor, requiresRefresh, syncCursor } from "./syncState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -72,9 +73,15 @@ export function useIncrementalSync(
       core.subscribeUiEvent("request-updated", () => void run()),
       core.subscribeUiEvent("receipt-updated", () => void run()),
       core.subscribeUiEvent("relation-updated", () => void run()),
+      // Expiry is not an incremental change: it updates the local expiry store
+      // and never advances the cursor, triggers a pull, or raises the tick.
+      core.subscribeUiEvent("messages-expired", (payload) => {
+        recordMessagesExpired(payload);
+      }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
           syncCursor.clear();
+          messageExpiry.reset();
           return;
         }
         void run();
