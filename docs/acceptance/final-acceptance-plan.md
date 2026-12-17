@@ -470,3 +470,12 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 | 可补测（0.3.11 真机验收补做） | 未读语音红点 `voicePlayed` 持久化（Android 数据集缺对方发来的未读语音样本）；按住录音（授予 `RECORD_AUDIO` 后）；导入页 Back 样式；Done Back 改密重提 | 0.3.11 验收时补数据/授权/执行 |
 | 硬件不可测（保留待真机专项） | 接近感应、蓝牙/有线耳机路由、来电/音频打断 | 不阻塞本版；记入待真机验证清单，后续真机专项验收 |
 | 观察项（不阻塞） | Samsung `Settings.System volume_music` 旧值残留、release 后 dumpsys 残留 earpiece、结束瞬态 `started` | F1 修复（audibility 监听）后在 0.3.11 真机复测一并复核 |
+
+---
+
+## 0.3.11 待验范围（2026-12-17 排定）
+
+- **0.3.10 真机 3 条 FAIL 修复**（已修复、bob 评审 PASS）：F1 Android 壳侧 audibility 动态监听（会话期 500ms 轮询 + ContentObserver，补 8 例单测）；F2 共享 UI 助记词确认页返回逐级回退到查看助记词并保留内容；F3 共享 UI 拉黑账号页地址改短地址掩码。
+- **并入的小收尾**：会话头「⋯」菜单键盘导航与 aria-label 去重债（含 Mira 设备 AX 复核）；About 页 build 号缺口。
+- **Steven UI 优化线**：Chats / New chat 按 Steven 方案落地后一起出包；出包前统一门禁，一次出 0.3.11 唯一最终双端包（含 iOS 真机 staging-debug arm64 包，供 Otis 在用户 iPhone + 蓝牙耳机上补验蓝牙路由项）。
+- **验收补充**：Android 真机复测 F1 + 上表可补测项与观察项复核；iOS 模拟器回归三项 + 新增改动；iOS 真机蓝牙项按 iOS 组方案执行（真实来电需用户配合，无硬件项记 NOT COVERED）。
