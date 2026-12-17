@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
@@ -15,9 +15,9 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
     BioInvalidatedPayload, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
-    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
-    RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
-    SoftLockedPayload, WS_STATUS_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT,
+    MessagesExpiredPayload, RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT,
+    SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT, SoftLockedPayload, WS_STATUS_EVENT,
 };
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
@@ -48,8 +48,8 @@ use keel_contracts::vault::{
 #[cfg(not(test))]
 use keel_contracts::vault::BiometricAvailability;
 use keel_platform::{
-    BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction, PlatformError,
-    PlatformErrorCode, SOFT_LOCK_AFTER_MS, evaluate_lock,
+    BioBlob, BioStatus, BiometricVault, LockAction, PlatformError, PlatformErrorCode,
+    SOFT_LOCK_AFTER_MS, evaluate_lock,
 };
 use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup};
 use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
@@ -132,6 +132,13 @@ const DEFAULT_HARD_LOCK_SETTING_MS: u64 = DEFAULT_AUTO_LOCK_MINUTES as u64 * 60_
 /// How long the native cover stays up after a lock decision so the WebView can
 /// paint its lock screen. Without it the previous page flashes on resume.
 const LOCK_UI_SETTLE_MS: u64 = 300;
+/// Unified shell → WebView AppState signals. Payload is always null; no
+/// timestamp or boolean may be attached. `keel:app-active` is emitted only
+/// after the foreground lock decision and its `app-locked`/`soft-locked`
+/// event have been emitted.
+pub(crate) const APP_ACTIVE_EVENT: &str = "keel:app-active";
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) const APP_BACKGROUND_EVENT: &str = "keel:app-background";
 /// Per-process cap on automatic retries; manual cleanup is not limited.
 /// Required by `docs/tech/cache-cleanup-design.md` §6.2 ("单个平台每进程
 /// 最多重试 3 次，避免抖动").
@@ -381,29 +388,11 @@ pub(crate) const PREVIEW_EXPORT: u8 = 1 << 1;
 /// Deterministic receive-cache name: repeated views of one object overwrite
 /// the same file instead of accumulating copies. The kernel validates media
 /// ids as ASCII alphanumeric/`-`/`_`; anything else is replaced defensively.
+/// Shares the extension mapping and sanitizer with the expiry cleanup so the
+/// two can never drift.
 fn received_file_name(media_id: &str, mime: &str) -> String {
-    let safe: String = media_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("received-{safe}.{}", mime_extension(mime))
-}
-
-fn mime_extension(mime: &str) -> &'static str {
-    match mime {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "audio/mp4" => "m4a",
-        "audio/aac" => "aac",
-        _ => "bin",
-    }
+    let safe = crate::media::safe_media_component(media_id);
+    format!("received-{safe}.{}", crate::media::mime_extension(mime))
 }
 
 /// Mirrors the Android shell: argument errors must win over a missing data
@@ -542,16 +531,58 @@ impl EventSink for TauriEventSink {
     }
 }
 
-/// Turns the five kernel messaging events into Tauri events. `emit` is a
-/// wake-up signal only and must never block the messaging loop; the WebView
-/// refetches state on receipt.
+/// Turns kernel messaging events into Tauri events. `emit` is a wake-up
+/// signal only and must never block the messaging loop; the WebView refetches
+/// state on receipt. `messages-expired` is emitted first (so the WebView drops
+/// references), then received copies are unlinked on a background thread.
 pub struct TauriMessagingSink {
     app: OnceLock<tauri::AppHandle>,
+    data_dir: Option<PathBuf>,
+    received_locks: Arc<crate::media::ReceivedLocks>,
 }
 
 impl TauriMessagingSink {
+    fn new(data_dir: Option<PathBuf>, received_locks: Arc<crate::media::ReceivedLocks>) -> Self {
+        Self {
+            app: OnceLock::new(),
+            data_dir,
+            received_locks,
+        }
+    }
+
     fn set_app(&self, app: tauri::AppHandle) {
         let _ = self.app.set(app);
+    }
+
+    fn schedule_received_cleanup(&self, media_ids: Vec<String>) {
+        if media_ids.is_empty() {
+            return;
+        }
+        let Some(data_dir) = self.data_dir.clone() else {
+            return;
+        };
+        let locks = Arc::clone(&self.received_locks);
+        let _ = std::thread::Builder::new()
+            .name("received-expiry-cleanup".to_owned())
+            .spawn(move || {
+                let _removed =
+                    crate::media::cleanup_received_media_ids(&data_dir, &locks, &media_ids);
+            });
+    }
+
+    fn deliver_expired<E>(
+        &self,
+        event_name: &str,
+        payload: MessagesExpiredPayload,
+        emit: E,
+    ) -> tauri::Result<()>
+    where
+        E: FnOnce(&str, MessagesExpiredPayload) -> tauri::Result<()>,
+    {
+        let media_ids = payload.media_ids.clone();
+        let result = emit(event_name, payload);
+        self.schedule_received_cleanup(media_ids);
+        result
     }
 }
 
@@ -573,6 +604,11 @@ impl MessagingEventSink for TauriMessagingSink {
             }
             MessagingEvent::MediaDownloadProgress(payload) => {
                 app.emit(MEDIA_DOWNLOAD_PROGRESS_EVENT, payload)
+            }
+            MessagingEvent::MessagesExpired(payload) => {
+                self.deliver_expired(MESSAGES_EXPIRED_EVENT, payload, |name, payload| {
+                    app.emit(name, payload)
+                })
             }
             // `MessagingEvent` is non-exhaustive; unknown variants carry no
             // contract event and are dropped rather than guessed.
@@ -608,6 +644,9 @@ struct CoreInner {
     debug_offset_ms: AtomicI64,
     /// Lock-state event sink (the only emitter of `app-locked`/`soft-locked`).
     events: Arc<dyn EventSink>,
+    /// Tauri handle retained for shell-initiated AppState replay on page load
+    /// and `core_init` completion.
+    app: OnceLock<tauri::AppHandle>,
     /// Resolved once at setup. A failure here makes every command fail closed
     /// with `INTERNAL` instead of panicking.
     data_dir: Result<PathBuf, PlatformError>,
@@ -648,6 +687,8 @@ struct CoreInner {
     ws: Mutex<Option<MessagingWs>>,
     /// Kernel messaging events → Tauri events.
     messaging_events: Arc<TauriMessagingSink>,
+    /// Per-media lock shared by adopt and expiry received cleanup.
+    received_locks: Arc<crate::media::ReceivedLocks>,
     /// Timestamp of the first background event in the current interval.
     background_at_ms: Mutex<Option<u64>>,
     /// Whether a soft lock is currently announced. Suppresses duplicates.
@@ -669,10 +710,21 @@ struct CoreInner {
     /// `app-locked` events (for example a write failure after a normal lock),
     /// and is cleared once the vault is observed unlocked.
     app_locked_reported: AtomicBool,
+    /// Authoritative native AppState (false = background). Starts fail-closed
+    /// background and flips active only after the foreground lock decision and
+    /// its lock event have completed, so `app_state_get` can replay the truth
+    /// to a WebView whose listeners attached after the native notification.
+    app_active: AtomicBool,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
     /// production gate stays closed until biometric enrollment (B1) lands.
     #[cfg(test)]
     soft_lock_gate_override: AtomicBool,
+    /// Test-only failure injection for [`lock_with_reason`](Self::lock_with_reason).
+    #[cfg(test)]
+    lock_failure_override: AtomicBool,
+    /// Test-only trace of foreground screen-guard hold settlement.
+    #[cfg(test)]
+    cover_actions: Mutex<Vec<&'static str>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -706,9 +758,12 @@ impl CoreState {
         let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
             app: OnceLock::new(),
         });
-        let messaging_events = Arc::new(TauriMessagingSink {
-            app: OnceLock::new(),
-        });
+        let received_locks = Arc::new(crate::media::ReceivedLocks::new());
+        let sink_data_dir = data_dir.as_ref().ok().cloned();
+        let messaging_events = Arc::new(TauriMessagingSink::new(
+            sink_data_dir,
+            Arc::clone(&received_locks),
+        ));
         Self {
             inner: Arc::new(CoreInner {
                 // `IosPlatform` exposes `Default` as its constructor.
@@ -717,6 +772,7 @@ impl CoreState {
                 #[cfg(debug_assertions)]
                 debug_offset_ms: AtomicI64::new(0),
                 events,
+                app: OnceLock::new(),
                 data_dir,
                 gate,
                 session: OnceLock::new(),
@@ -730,6 +786,7 @@ impl CoreState {
                 cleanup_attempts: AtomicU8::new(0),
                 ws: Mutex::new(None),
                 messaging_events,
+                received_locks,
                 background_at_ms: Mutex::new(None),
                 soft_locked: AtomicBool::new(false),
                 hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
@@ -737,13 +794,19 @@ impl CoreState {
                 lock_ops: Mutex::new(()),
                 bio_ops: Arc::new(BioOpsGate::new()),
                 app_locked_reported: AtomicBool::new(false),
+                app_active: AtomicBool::new(false),
                 #[cfg(test)]
                 soft_lock_gate_override: AtomicBool::new(false),
+                #[cfg(test)]
+                lock_failure_override: AtomicBool::new(false),
+                #[cfg(test)]
+                cover_actions: Mutex::new(Vec::new()),
             }),
         }
     }
 
     pub fn attach_app(&self, app: tauri::AppHandle) {
+        let _ = self.inner.app.set(app.clone());
         self.inner.events.set_app(app.clone());
         self.inner.messaging_events.set_app(app);
     }
@@ -847,7 +910,7 @@ impl CoreState {
             let expected = self.inner.capture_storage_epoch()?;
             let service = self.inner.messaging()?;
             let mut response = service.media_download(request).await?;
-            self.adopt_downloaded(&mut response, expected)?;
+            self.adopt_downloaded(&mut response, expected, &service)?;
             Ok(response)
         }
         .await;
@@ -855,44 +918,77 @@ impl CoreState {
     }
 
     /// Moves a decrypted download out of the kernel's handle map into the
-    /// shell subtree, two-phase (design §5.3④): the plaintext is first copied
-    /// to a staging name inside `received/`, then adopted by a rename under the
-    /// fence read side after the epoch captured before the download still
-    /// matches. A moved epoch discards the staged copy and fails closed.
-    /// `media_ack` rejects without a local ciphertext and otherwise drops only
-    /// the kernel's decrypted view, so the ciphertext stays and a later view
-    /// re-materializes locally (the server copy is gone after the ack). Those
-    /// files fall to the shell's lock/exit cleanup like every other draft.
+    /// shell subtree (design §5.3④/§6.4). The whole adopt holds the per-media
+    /// received lock shared with expiry unlink, takes the fence read side and
+    /// re-checks the epoch captured before the download, then calls the
+    /// kernel's read-only `confirm_media_alive_for_shell` under that outer
+    /// guard. A tombstoned/expired media abandons without writing (removing
+    /// any old target): unlink-first makes confirm fail, adopt-first lets the
+    /// queued unlink remove the materialized file. Only after confirm succeeds
+    /// is the staged copy written and renamed into `received/`.
     fn adopt_downloaded(
         &self,
         response: &mut MediaDownloadResponse,
         expected_epoch: u64,
+        service: &MessagingService,
     ) -> Result<(), CommandError> {
+        self.adopt_downloaded_with(response, expected_epoch, |media_id, epoch| {
+            service.confirm_media_alive_for_shell(media_id, epoch)
+        })
+    }
+
+    fn adopt_downloaded_with<F>(
+        &self,
+        response: &mut MediaDownloadResponse,
+        expected_epoch: u64,
+        confirm: F,
+    ) -> Result<(), CommandError>
+    where
+        F: FnOnce(&str, u64) -> Result<(), CommandError>,
+    {
         let MediaPayload::Handle { handle } = &response.payload else {
             return Ok(());
         };
         let source = PathBuf::from(handle);
+        let media_id = response.media_id.clone();
+        let received_lock = self.inner.received_locks.lock_for(&media_id);
+        let _received = received_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = crate::media::received_dir(&self.media_data_dir()?);
-        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
-        let name = received_file_name(&response.media_id, &response.meta.mime);
+        let name = received_file_name(&media_id, &response.meta.mime);
         let target = dir.join(&name);
         // Staging keeps the final name invisible until the epoch check passed.
         // It is a top-level file, so every received cleanup (clear, lock,
         // erase) removes it like any other regenerable copy.
         let staged = dir.join(format!(".stage-{name}"));
-        if std::fs::copy(&source, &staged).is_err() {
-            return Err(error::internal());
-        }
         let guard = match self.inner.gate.read() {
             Ok(guard) => guard,
             Err(_) => {
                 let _ = std::fs::remove_file(&staged);
+                let _ = std::fs::remove_file(&target);
                 return Err(error::internal());
             }
         };
         if guard.check_epoch(expected_epoch).is_err() {
             let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(&target);
             log_warn("media adopt discarded: storage epoch moved during download");
+            return Err(error::internal());
+        }
+        if let Err(error) = confirm(&media_id, expected_epoch) {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(&target);
+            return Err(error);
+        }
+        if std::fs::create_dir_all(&dir).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(&target);
+            return Err(error::internal());
+        }
+        if std::fs::copy(&source, &staged).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_file(&target);
             return Err(error::internal());
         }
         // A cache clear racing this command must not remove the file while it
@@ -916,6 +1012,10 @@ impl CoreState {
             }
             Ok(())
         })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::remove_file(&staged);
+        }
         crate::media::cache::mark_received_idle(&target);
         drop(guard);
         result?;
@@ -963,13 +1063,6 @@ impl CoreState {
             .map_err(|_| error::internal())
     }
 
-    /// Samples the lifecycle clock; `None` means the platform clock is
-    /// unavailable and resume timing must fail closed.
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub fn sample_clock(&self) -> Option<u64> {
-        self.inner.sample_clock()
-    }
-
     /// Shifts the sampling clock only; never touches vault, preview or flags.
     #[cfg(debug_assertions)]
     pub fn advance_debug_clock(&self, ms: i64) {
@@ -982,19 +1075,61 @@ impl CoreState {
         self.inner.platform.status()
     }
 
-    /// Builds the lifecycle fan-in driven by Tauri's suspend/resume events.
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub fn lifecycle_bridge(&self) -> Arc<dyn LifecycleSink> {
-        Arc::new(LifecycleBridge {
-            inner: Arc::downgrade(&self.inner),
-        })
+    /// Current authoritative AppState label for the shell-internal replay
+    /// query (`app_state_get`). Starts fail-closed `background`.
+    pub(crate) fn current_app_state(&self) -> &'static str {
+        self.inner.app_state_name()
     }
 
-    /// Blocking lock used when the lifecycle clock is unavailable, so an
-    /// unmeasurable interval fails closed instead of leaving the vault open.
+    /// Replays the current authoritative AppState to the WebView as exactly
+    /// one of the two allowed events (null payload). Used on page load,
+    /// `core_init` completion and JS subscription-ready query so a cold start
+    /// whose native `didBecomeActive` fired before listeners attached still
+    /// converges.
+    pub(crate) fn replay_current_app_state(&self) {
+        if let Some(app) = self.inner.app.get() {
+            self.inner.replay_current_app_state_to(app);
+        }
+    }
+
+    pub(crate) fn replay_current_app_state_to(&self, app: &tauri::AppHandle) {
+        self.inner.replay_current_app_state_to(app);
+    }
+
+    /// Syncs the shell's authoritative state from UIKit once observers are
+    /// installed, closing the launch race where `didBecomeActive` fired before
+    /// the main-queue install block ran. No lock decision is due on launch
+    /// (there is no background interval yet).
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-    pub fn lock_now(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
-        self.inner.lock_with_reason(reason)
+    pub(crate) fn sync_native_initial_state(&self, active: bool) {
+        self.inner.set_app_active(active);
+    }
+
+    /// Native `UIApplicationWillResignActiveNotification` handler. Fails
+    /// closed to background before emitting `keel:app-background`, then runs
+    /// the background lifecycle bridge / fail-closed lock.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn handle_native_will_resign_active(&self, app: tauri::AppHandle) {
+        self.inner
+            .handle_native_will_resign_active_with(|| {
+                let _ = app.emit(APP_BACKGROUND_EVENT, ());
+            });
+    }
+
+    /// Native `UIApplicationDidBecomeActiveNotification` handler. Claims the
+    /// background timestamp on the notification thread, arms the cover hold,
+    /// then completes the lock decision, flips the authoritative AppState
+    /// active and emits `keel:app-active` only after the decision's lock event
+    /// (`app-locked`/`soft-locked`) has been emitted. An unavailable lifecycle
+    /// clock fails closed with a background lock before reporting active; a
+    /// failed lock decision suppresses `keel:app-active` and keeps the state
+    /// fail-closed background.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn handle_native_became_active(&self, app: tauri::AppHandle) {
+        let inner = Arc::clone(&self.inner);
+        inner.handle_native_became_active_with(move || {
+            let _ = app.emit(APP_ACTIVE_EVENT, ());
+        });
     }
 
     /// Opens the P0 network gate. The shared UI calls it once Home is on
@@ -1019,9 +1154,14 @@ impl CoreState {
         app_version: String,
     ) -> Result<CoreInitResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.init(&locale, &app_version))
+        let response = tauri::async_runtime::spawn_blocking(move || inner.init(&locale, &app_version))
             .await
-            .map_err(|_| error::internal())?
+            .map_err(|_| error::internal())??;
+        // JS init is ready: force-replay the authoritative AppState so a cold
+        // start that missed the native signal converges without waiting for
+        // the next background/foreground cycle.
+        self.replay_current_app_state();
+        Ok(response)
     }
 
     pub fn preview_mnemonic(&self) -> Result<MnemonicPreviewResponse, CommandError> {
@@ -1790,6 +1930,18 @@ impl CoreInner {
         }
     }
 
+    /// Test-only failure injection for lock decisions.
+    #[cfg(test)]
+    fn set_lock_failure_for_test(&self, fail: bool) {
+        self.lock_failure_override.store(fail, Ordering::SeqCst);
+    }
+
+    /// Test-only view of how the foreground cover was settled.
+    #[cfg(test)]
+    fn cover_actions(&self) -> Vec<&'static str> {
+        lock(&self.cover_actions).clone()
+    }
+
     /// Test-only gate override, matching the seam production will use.
     #[cfg(test)]
     fn set_soft_lock_gate_for_test(&self, enabled: bool) {
@@ -2048,6 +2200,10 @@ impl CoreInner {
     /// transition exactly once. `reason` is preserved so timeout, manual and
     /// background locks stay distinguishable in the UI.
     fn lock_with_reason(&self, reason: VaultLockReason) -> Result<VaultStatus, CommandError> {
+        #[cfg(test)]
+        if self.lock_failure_override.load(Ordering::SeqCst) {
+            return Err(error::internal());
+        }
         let (status, was_unlocked) = {
             let _ops = lock(&self.lock_ops);
             let (status, was_unlocked) = self.session()?.lock_with_transition()?;
@@ -2093,6 +2249,123 @@ impl CoreInner {
         )
     }
 
+    fn app_state_name(&self) -> &'static str {
+        if self.app_active.load(Ordering::SeqCst) {
+            "active"
+        } else {
+            "background"
+        }
+    }
+
+    fn set_app_active(&self, active: bool) {
+        self.app_active.store(active, Ordering::SeqCst);
+    }
+
+    fn replay_current_app_state_with<F>(&self, emit: F)
+    where
+        F: FnOnce(&'static str),
+    {
+        let event = if self.app_active.load(Ordering::SeqCst) {
+            APP_ACTIVE_EVENT
+        } else {
+            APP_BACKGROUND_EVENT
+        };
+        emit(event);
+    }
+
+    fn replay_current_app_state_to(&self, app: &tauri::AppHandle) {
+        self.replay_current_app_state_with(|event| {
+            let _ = app.emit(event, ());
+        });
+    }
+
+    /// Background transition shared by the native notification path and tests.
+    /// Marks the authoritative state background BEFORE emitting the signal so
+    /// a subscription query racing the event still observes fail-closed
+    /// background, then runs the lifecycle bridge or fail-closed lock.
+    fn handle_native_will_resign_active_with<F>(&self, emit_background: F)
+    where
+        F: FnOnce(),
+    {
+        self.set_app_active(false);
+        emit_background();
+        match self.sample_clock() {
+            Some(clock) => {
+                crate::log::log_line("app.lifecycle state=background source=didResignActive");
+                self.on_backgrounded_lifecycle(clock);
+            }
+            // Without the sleep-aware clock the timeout cannot be evaluated;
+            // fail closed instead of mixing clocks.
+            None => {
+                crate::log::log_line("keel-ios: lifecycle clock unavailable; locking");
+                let _ = self.lock_with_reason(VaultLockReason::Background);
+            }
+        }
+    }
+
+    /// Native foreground path, callable with an injected active emitter in
+    /// tests. Claims the background timestamp on the notification thread and
+    /// arms the screen hold before deferring the lock decision. The state
+    /// flips active and `keel:app-active` emits only after the lock decision
+    /// succeeded (and its lock event was emitted); a failed decision leaves
+    /// state fail-closed background and emits no active signal.
+    fn handle_native_became_active_with<F>(self: &Arc<Self>, emit_active: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        crate::log::log_line("app.lifecycle state=foreground source=didBecomeActive");
+        let Some(clock) = self.sample_clock() else {
+            crate::log::log_line("keel-ios: lifecycle clock unavailable; locking");
+            let hold_id = crate::screen_guard::hold();
+            match self.lock_with_reason(VaultLockReason::Background) {
+                Ok(_) => {
+                    self.set_app_active(true);
+                    emit_active();
+                    self.settle_foreground_hold(Some(hold_id), true);
+                }
+                Err(error) => {
+                    log_warn(&format!(
+                        "foreground fail-closed lock failed ({:?}); app-active suppressed",
+                        error.code
+                    ));
+                    self.settle_foreground_hold(Some(hold_id), false);
+                }
+            }
+            return;
+        };
+        let action = foreground_action(self.on_foregrounded(clock));
+        // One threshold snapshot serves both the cover decision and the
+        // deferred `apply_resume`: a settings update landing in between must
+        // not make the cover and the applied action disagree.
+        let resume = action
+            .lock_elapsed
+            .map(|elapsed| (elapsed, self.hard_lock_ms.load(Ordering::SeqCst)));
+        let hold_id = resume
+            .filter(|(elapsed, hard_lock_ms)| {
+                self.pending_lock_action(*elapsed, *hard_lock_ms) != LockAction::None
+            })
+            .map(|_| crate::screen_guard::hold());
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.complete_foreground(action, resume, hold_id, || {
+                inner.set_app_active(true);
+                emit_active();
+            });
+        });
+    }
+
+    fn on_backgrounded_lifecycle(&self, monotonic_ms: u64) {
+        // iOS suspends sockets while backgrounded; stop the supervisor now so
+        // the resume path owns reconnection.
+        self.stop_messaging_ws();
+        // Backgrounding is a stop we asked for, not a camera failure, so the
+        // camera stops silently: `start_failed` means the session could not
+        // come up, not that the app went away. The UI marks its own suspended
+        // state and restarts the preview once on the next foreground.
+        crate::scanner::stop_silently(crate::scanner::StopSource::Background);
+        self.on_backgrounded(monotonic_ms);
+    }
+
     /// Hard lock after the maximum interval; soft lock after the shorter one
     /// when the biometric gate is open. The shared policy owns the thresholds.
     /// Returns the action it applied so the lifecycle bridge can release the
@@ -2102,25 +2375,30 @@ impl CoreInner {
         // One threshold snapshot per foreground event: a settings update
         // landing mid-decision must not make it judge with two thresholds.
         let hard_lock_ms = self.hard_lock_ms.load(Ordering::SeqCst);
-        self.apply_resume_with_interval(elapsed_ms, hard_lock_ms)
+        match self.apply_resume_decision(elapsed_ms, hard_lock_ms) {
+            Ok(action) => action,
+            Err(error) => {
+                log_warn(&format!(
+                    "resume hard lock failed ({:?}); vault may still be unlocked",
+                    error.code
+                ));
+                LockAction::HardLock
+            }
+        }
     }
 
-    /// `apply_resume` with the caller's threshold
-    /// snapshot. The lifecycle bridge arms the cover from a decision that has
-    /// already read the interval; it must hand that same value here, or a
-    /// settings update landing in between would make the cover and the
-    /// applied action disagree.
-    fn apply_resume_with_interval(&self, elapsed_ms: u64, hard_lock_ms: u64) -> LockAction {
+    /// `apply_resume` with the caller's threshold snapshot, returning the
+    /// decision outcome. A hard-lock failure is surfaced to the caller so the
+    /// native foreground path can suppress `keel:app-active`.
+    fn apply_resume_decision(
+        &self,
+        elapsed_ms: u64,
+        hard_lock_ms: u64,
+    ) -> Result<LockAction, CommandError> {
         let action = self.pending_lock_action(elapsed_ms, hard_lock_ms);
         match action {
             LockAction::HardLock => {
-                if let Err(error) = self.lock_with_reason(VaultLockReason::Timeout) {
-                    // Never swallow a failed lock silently; log the code only.
-                    log_warn(&format!(
-                        "resume hard lock failed ({:?}); vault may still be unlocked",
-                        error.code
-                    ));
-                }
+                self.lock_with_reason(VaultLockReason::Timeout)?;
             }
             LockAction::SoftLock => {
                 // The atomic swap keeps concurrent or repeated resumes from
@@ -2131,7 +2409,68 @@ impl CoreInner {
             }
             LockAction::None => {}
         }
-        action
+        Ok(action)
+    }
+
+    /// Shared foreground completion: apply the lock decision (and its events)
+    /// first, then run the caller's post-decision hook (`keel:app-active` for
+    /// the native path), then release the cover, restart messaging and run the
+    /// due cleanup. Running the hook after `apply_resume_decision` guarantees
+    /// the WebView sees `app-locked`/`soft-locked` before it sees active; a
+    /// failed lock decision suppresses the hook and everything active-gated.
+    fn complete_foreground<F>(
+        self: &Arc<Self>,
+        action: ForegroundAction,
+        resume: Option<(u64, u64)>,
+        hold_id: Option<u64>,
+        after_decision: F,
+    ) where
+        F: FnOnce(),
+    {
+        let mut decision_ok = true;
+        if let Some((elapsed, hard_lock_ms)) = resume {
+            if let Err(error) = self.apply_resume_decision(elapsed, hard_lock_ms) {
+                // Never swallow a failed lock silently; log the code only.
+                log_warn(&format!(
+                    "resume hard lock failed ({:?}); vault may still be unlocked",
+                    error.code
+                ));
+                decision_ok = false;
+            }
+        }
+        if decision_ok {
+            after_decision();
+        }
+        self.settle_foreground_hold(hold_id, decision_ok);
+        if decision_ok && action.resume_messaging {
+            // A hard lock already stopped the supervisor and closed the gate;
+            // only an unlocked vault reconnects.
+            self.resume_messaging_if_unlocked();
+        }
+        if decision_ok {
+            // Periodic cache cleanup keeps its main path on resume; the
+            // startup pass already ran once for this process.
+            self.cleanup_if_due(SystemClock::new().now_ms());
+        }
+    }
+
+    /// Releases the foreground cover after a successful decision so the
+    /// WebView can paint the lock screen first. A failed decision keeps the
+    /// hold pinned: the cover must stay up instead of falling back to the
+    /// previous page.
+    fn settle_foreground_hold(&self, hold_id: Option<u64>, decision_ok: bool) {
+        let Some(hold_id) = hold_id else {
+            return;
+        };
+        if decision_ok {
+            #[cfg(test)]
+            lock(&self.cover_actions).push("release");
+            crate::screen_guard::release(hold_id, LOCK_UI_SETTLE_MS);
+        } else {
+            #[cfg(test)]
+            lock(&self.cover_actions).push("keep");
+            crate::screen_guard::keep(hold_id);
+        }
     }
 
     fn on_backgrounded(&self, now_ms: u64) {
@@ -2337,6 +2676,17 @@ impl CoreInner {
                 return Err(error::internal());
             }
         };
+        let settings = match self.settings_store() {
+            Ok(store) => store,
+            Err(error) => {
+                log_warn(&format!(
+                    "messaging service unavailable ({:?}); messaging stays closed",
+                    error.code
+                ));
+                *slot = None;
+                return Err(error);
+            }
+        };
         // The lazy origin only labels the caller's next step; `open_ready`
         // itself never opens the gate or starts the supervisor.
         let service = match MessagingService::open_ready(
@@ -2348,6 +2698,7 @@ impl CoreInner {
             Arc::new(SystemClock::new()),
             Arc::clone(&self.gate),
             ReadyOrigin::CommitOrImport,
+            settings,
         ) {
             Ok(service) => Arc::new(service.with_event_sink(sink)),
             Err(error) => {
@@ -2379,9 +2730,9 @@ impl CoreInner {
             .is_some_and(|existing| !supervisor_finished(existing))
         {
             // Idempotent by design: every foreground signal funnels here
-            // (`willEnterForeground` and `didBecomeActive` alike), and a
-            // running supervisor must never be replaced — that would drop a
-            // live connection and reset its backoff.
+            // (native `didBecomeActive` and unlock paths alike), and a running
+            // supervisor must never be replaced — that would drop a live
+            // connection and reset its backoff.
             return;
         }
         let (shutdown, receiver) = watch::channel(false);
@@ -3217,10 +3568,9 @@ pub fn resume_action(
 }
 
 /// What one foreground event triggers. The background interval is optional:
-/// the event pair can be split (Tauri's `Resumed` covers only
-/// `willEnterForeground`, and `lifecycle_watch` supplies the inactive-cover
-/// return, while the system may drop one side entirely), so messaging is
-/// resumed either way and only the lock/session path needs the timestamp.
+/// the system may drop one side of the background/foreground pair, so
+/// messaging is resumed either way and only the lock/session path needs the
+/// timestamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ForegroundAction {
     lock_elapsed: Option<u64>,
@@ -3234,93 +3584,25 @@ fn foreground_action(lock_elapsed: Option<u64>) -> ForegroundAction {
     }
 }
 
-/// iOS has no screen-lock lifecycle event; Tauri reports suspend/resume from
-/// `applicationWillResignActive`/`applicationWillEnterForeground`, which cover
-/// the background interval. `ScreenLocked` is still handled here in case a
-/// platform source appears.
-struct LifecycleBridge {
-    inner: Weak<CoreInner>,
+/// Shell-internal replay query for the WebView. Not part of the contract
+/// command catalog; returns only `"active"` or `"background"` (no payload
+/// enrichment). An early DidBecomeActive before JS listeners attached is
+/// recovered by this authoritative snapshot.
+#[tauri::command]
+pub fn app_state_get(app: tauri::AppHandle, state: tauri::State<'_, CoreState>) -> String {
+    // JS subscription-ready trigger: replay the authoritative state through
+    // the two existing events, then return the same snapshot as a fallback
+    // for callers whose event delivery raced the query.
+    state.replay_current_app_state_to(&app);
+    state.current_app_state().to_owned()
 }
 
-impl LifecycleSink for LifecycleBridge {
-    fn on_lifecycle_event(&self, event: LifecycleEvent) {
-        let Some(inner) = self.inner.upgrade() else {
-            return;
-        };
-        match event {
-            LifecycleEvent::Backgrounded { monotonic_ms } => {
-                // iOS suspends sockets while backgrounded; stop the supervisor
-                // now so the resume path owns reconnection.
-                inner.stop_messaging_ws();
-                // Backgrounding is a stop we asked for, not a camera failure, so
-                // the camera stops silently: `start_failed` means the session
-                // could not come up, not that the app went away. The UI marks
-                // its own suspended state and restarts the preview once on the
-                // next foreground.
-                crate::scanner::stop_silently(crate::scanner::StopSource::Background);
-                inner.on_backgrounded(monotonic_ms);
-            }
-            LifecycleEvent::ScreenLocked { monotonic_ms } => {
-                // The lock path takes the overlay down with the lock screen, so
-                // it stops the camera silently: a failure card here would be
-                // shown to nobody and could survive the unlock.
-                inner.stop_messaging_ws();
-                crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
-                inner.on_backgrounded(monotonic_ms);
-            }
-            LifecycleEvent::Foregrounded { monotonic_ms } => {
-                // Claim the timestamp on the event thread so the next
-                // background event cannot overwrite it before it is measured.
-                let action = foreground_action(inner.on_foregrounded(monotonic_ms));
-                // One threshold snapshot serves both the cover decision and the
-                // deferred `apply_resume`: a settings update landing in between
-                // must not make the cover and the applied action disagree.
-                let resume = action
-                    .lock_elapsed
-                    .map(|elapsed| (elapsed, inner.hard_lock_ms.load(Ordering::SeqCst)));
-                // Arm the cover hold before the WebView paints: only a due
-                // lock needs it. The hold shows the cover itself, so the
-                // relative order of the two foreground observers does not
-                // matter. The timestamp-less event (the second source) arms
-                // nothing and cannot cut a pending hold short.
-                let hold_id = resume
-                    .filter(|(elapsed, hard_lock_ms)| {
-                        inner.pending_lock_action(*elapsed, *hard_lock_ms) != LockAction::None
-                    })
-                    .map(|_| crate::screen_guard::hold());
-                let inner = inner.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Some((elapsed, hard_lock_ms)) = resume {
-                        inner.apply_resume_with_interval(elapsed, hard_lock_ms);
-                    }
-                    if let Some(hold_id) = hold_id {
-                        // Keep the cover until the WebView has painted the
-                        // lock screen, otherwise the previous page flashes.
-                        crate::screen_guard::release(hold_id, LOCK_UI_SETTLE_MS);
-                    }
-                    // A timestamp-less foreground still has to re-assert
-                    // messaging: the supervisor may have been stopped by a
-                    // split event pair, and leaving it down is worse than a
-                    // redundant start (which is a no-op while one runs).
-                    if action.resume_messaging {
-                        // A hard lock already stopped the supervisor and
-                        // closed the gate; only an unlocked vault reconnects.
-                        inner.resume_messaging_if_unlocked();
-                    }
-                    // Periodic cache cleanup keeps its main path on resume;
-                    // the startup pass already ran once for this process.
-                    inner.cleanup_if_due(SystemClock::new().now_ms());
-                });
-            }
-            _ => {}
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Weak;
 
     use keel_contracts::error::ErrorCode;
     use keel_contracts::settings::{AUTO_LOCK_MINUTES_OPTIONS, CacheCleanupInterval, SettingsPatch};
@@ -3331,7 +3613,7 @@ mod tests {
     use keel_session::messaging::tokens::MemoryTokenStore;
     use keel_session::messaging::transport::{HttpTransport, MockHttp};
 
-    use crate::clock::TestClock;
+    use crate::clock::{Clock, TestClock};
 
     #[test]
     fn a_failed_logout_keeps_the_messaging_supervisor_running() {
@@ -3713,12 +3995,18 @@ mod tests {
         let clock = Arc::new(TestClock::new(0));
         let events = Arc::new(RecordingSink::default());
         let gate = Arc::new(StorageGate::new(data_dir.clone()));
+        let received_locks = Arc::new(crate::media::ReceivedLocks::new());
+        let messaging_events = Arc::new(TauriMessagingSink::new(
+            Some(data_dir.clone()),
+            Arc::clone(&received_locks),
+        ));
         let inner = CoreInner {
             platform: Arc::new(IosPlatform::default()),
             clock: clock.clone(),
             #[cfg(debug_assertions)]
             debug_offset_ms: AtomicI64::new(0),
             events: events.clone(),
+            app: OnceLock::new(),
             data_dir: Ok(data_dir),
             gate,
             session: OnceLock::new(),
@@ -3731,9 +4019,8 @@ mod tests {
             erase_failed: AtomicBool::new(false),
             cleanup_attempts: AtomicU8::new(0),
             ws: Mutex::new(None),
-            messaging_events: Arc::new(TauriMessagingSink {
-                app: OnceLock::new(),
-            }),
+            messaging_events,
+            received_locks,
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
@@ -3741,7 +4028,10 @@ mod tests {
             lock_ops: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
+            app_active: AtomicBool::new(false),
             soft_lock_gate_override: AtomicBool::new(false),
+            lock_failure_override: AtomicBool::new(false),
+            cover_actions: Mutex::new(Vec::new()),
         };
         (inner, clock, events)
     }
@@ -3758,6 +4048,9 @@ mod tests {
         app_locked: Mutex<Vec<VaultLockReason>>,
         soft_locked: AtomicUsize,
         bio_invalidated: Mutex<Vec<BioInvalidatedCode>>,
+        order: Mutex<Vec<&'static str>>,
+        state_probe: Mutex<Option<Weak<CoreInner>>>,
+        observed_state_at_lock: Mutex<Vec<&'static str>>,
     }
 
     impl RecordingSink {
@@ -3772,15 +4065,45 @@ mod tests {
         fn bio_invalidated(&self) -> Vec<BioInvalidatedCode> {
             lock(&self.bio_invalidated).clone()
         }
+
+        fn order(&self) -> Vec<&'static str> {
+            lock(&self.order).clone()
+        }
+
+        fn record_active(&self) {
+            lock(&self.order).push("app-active");
+        }
+
+        fn set_state_probe(&self, inner: &Arc<CoreInner>) {
+            *lock(&self.state_probe) = Some(Arc::downgrade(inner));
+        }
+
+        fn record_state_at_lock(&self) {
+            let state = lock(&self.state_probe)
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .map(|inner| inner.app_state_name());
+            if let Some(state) = state {
+                lock(&self.observed_state_at_lock).push(state);
+            }
+        }
+
+        fn observed_states_at_lock(&self) -> Vec<&'static str> {
+            lock(&self.observed_state_at_lock).clone()
+        }
     }
 
     impl EventSink for RecordingSink {
         fn emit_app_locked(&self, payload: AppLockedPayload) {
+            self.record_state_at_lock();
             lock(&self.app_locked).push(payload.reason);
+            lock(&self.order).push("app-locked");
         }
 
         fn emit_soft_locked(&self, _payload: SoftLockedPayload) {
+            self.record_state_at_lock();
             self.soft_locked.fetch_add(1, Ordering::SeqCst);
+            lock(&self.order).push("soft-locked");
         }
 
         fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload) {
@@ -3824,6 +4147,7 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 Arc::clone(&inner.gate),
                 ReadyOrigin::CommitOrImport,
+                inner.settings_store().expect("settings store"),
             )
             .expect("service"),
         );
@@ -4253,8 +4577,7 @@ mod tests {
                 resume_messaging: true
             }
         );
-        // A split event pair (Tauri only reports willEnterForeground, or the
-        // system dropped one side) must not leave the supervisor stopped.
+        // A dropped background side must not leave the supervisor stopped.
         assert_eq!(
             foreground_action(None),
             ForegroundAction {
@@ -4829,6 +5152,7 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&inner.gate),
             ReadyOrigin::CommitOrImport,
+            inner.settings_store().expect("settings store"),
         )
         .expect("messaging service");
         let cached = Arc::new(service);
@@ -4888,6 +5212,7 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&inner.gate),
             ReadyOrigin::CommitOrImport,
+            inner.settings_store().expect("settings store"),
         )
         .expect("messaging service");
         let cached = Arc::new(service);
@@ -5941,4 +6266,457 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Internal);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn foreground_hard_lock_event_precedes_app_active() {
+        let (dir, inner, _clock, events) = imported_core("native-active-hard-order");
+        let inner = Arc::new(inner);
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        inner.complete_foreground(
+            ForegroundAction {
+                lock_elapsed: Some(hard),
+                resume_messaging: false,
+            },
+            Some((hard, hard)),
+            Some(7),
+            || events.record_active(),
+        );
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        assert_eq!(inner.cover_actions(), vec!["release"]);
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_soft_lock_event_precedes_app_active() {
+        let (dir, inner, _clock, events) = imported_core("native-active-soft-order");
+        let inner = Arc::new(inner);
+        inner.set_soft_lock_gate_for_test(true);
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        assert!(SOFT_LOCK_AFTER_MS < hard);
+        inner.complete_foreground(
+            ForegroundAction {
+                lock_elapsed: Some(SOFT_LOCK_AFTER_MS),
+                resume_messaging: false,
+            },
+            Some((SOFT_LOCK_AFTER_MS, hard)),
+            None,
+            || events.record_active(),
+        );
+        assert_eq!(events.order(), vec!["soft-locked", "app-active"]);
+        assert!(events.app_locked().is_empty());
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn download_response(media_id: &str, mime: &str, source: PathBuf) -> MediaDownloadResponse {
+        MediaDownloadResponse {
+            task_id: "task-1".to_owned(),
+            media_id: media_id.to_owned(),
+            meta: keel_contracts::media::MediaMeta {
+                kind: keel_contracts::media::MediaKind::Image,
+                mime: mime.to_owned(),
+                plaintext_size: 3,
+                duration_ms: None,
+                width: None,
+                height: None,
+            },
+            payload: MediaPayload::Handle {
+                handle: source.to_string_lossy().into_owned(),
+            },
+            ciphertext_size: 3,
+            ciphertext_sha256: String::new(),
+            plaintext_sha256: None,
+            expires_at: 0,
+        }
+    }
+
+    #[test]
+    fn adopt_confirm_failure_abandons_without_writing_for_each_error() {
+        for code in [
+            ErrorCode::NotFound,
+            ErrorCode::VaultLocked,
+            ErrorCode::Internal,
+        ] {
+            let dir = temp_dir(&format!("adopt-confirm-fail-{code:?}"));
+            std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+            let database_dir = dir.clone();
+            let gate = Arc::new(StorageGate::new(database_dir));
+            let state = CoreState::new(Ok(dir.clone()), gate);
+            let received = crate::media::received_dir(&dir);
+            // Fresh directory: failure must not create `received/`.
+            let source = write_file(&dir.join("kernel-temp/plain-1"), &[1, 2, 3]);
+            let mut response = download_response("media-1", "image/jpeg", source.clone());
+            let expected = state.inner.capture_storage_epoch().unwrap();
+            let error = state
+                .adopt_downloaded_with(&mut response, expected, |media_id, epoch| {
+                    assert_eq!(media_id, "media-1");
+                    assert_eq!(epoch, expected);
+                    Err(CommandError::new(code))
+                })
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(!received.exists(), "failure must not create received dir");
+            assert!(matches!(response.payload, MediaPayload::Handle { .. }));
+
+            // Existing target and stale stage are removed too.
+            let target = received.join("received-media-1.jpg");
+            let staged = received.join(".stage-received-media-1.jpg");
+            write_file(&target, &[9, 9]);
+            write_file(&staged, &[8, 8]);
+            let mut response = download_response("media-1", "image/jpeg", source.clone());
+            let error = state
+                .adopt_downloaded_with(&mut response, expected, |_, _| Err(CommandError::new(code)))
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(!target.exists());
+            assert!(!staged.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn adopt_after_unlink_waits_for_lock_and_is_rejected_without_target() {
+        let dir = temp_dir("adopt-unlink-first");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let received = crate::media::received_dir(&dir);
+        let stale = received.join("received-media-1.jpg");
+        write_file(&stale, &[1]);
+        let state = test_state(dir.clone());
+        let locks = Arc::clone(&state.inner.received_locks);
+        let source = write_file(&dir.join("kernel-temp/plain-1"), &[1, 2, 3]);
+        let expected = state.inner.capture_storage_epoch().unwrap();
+        let lock = locks.lock_for("media-1");
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let cleanup_dir = dir.clone();
+        let cleanup = std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap();
+            let removed = crate::media::cache::cleanup_received_media(&cleanup_dir, "media-1");
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            removed
+        });
+        locked_rx.recv().unwrap();
+        let adopt_state = state.clone();
+        let expected_epoch = expected;
+        let adopt_source = source.clone();
+        let adopt_dir = dir.clone();
+        let adopt = std::thread::spawn(move || {
+            let mut response = download_response("media-1", "image/jpeg", adopt_source);
+            let received = crate::media::received_dir(&adopt_dir);
+            let result = adopt_state.adopt_downloaded_with(
+                &mut response,
+                expected_epoch,
+                |media_id, epoch| {
+                    assert_eq!(media_id, "media-1");
+                    assert_eq!(epoch, expected_epoch);
+                    // The unlink finished while this adopt was blocked on the
+                    // shared per-media lock; the confirm sees the target gone.
+                    if received.join("received-media-1.jpg").exists() {
+                        Ok(())
+                    } else {
+                        Err(CommandError::new(ErrorCode::NotFound))
+                    }
+                },
+            );
+            (result.map(|_| ()).map_err(|error| error.code), response)
+        });
+        // The adopt thread must remain blocked on the per-media lock until
+        // the cleanup side finishes; releasing lets the confirm observe the
+        // unlink and abandon without writing.
+        std::thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).unwrap();
+        assert_eq!(cleanup.join().unwrap(), 1);
+        let (result, response) = adopt.join().unwrap();
+        assert_eq!(result, Err(ErrorCode::NotFound));
+        assert!(!received.join("received-media-1.jpg").exists());
+        assert!(!received.join(".stage-received-media-1.jpg").exists());
+        assert!(matches!(response.payload, MediaPayload::Handle { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_first_then_queued_unlink_removes_materialized_file() {
+        let dir = temp_dir("adopt-then-unlink");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        let source = write_file(&dir.join("kernel-temp/plain-1"), &[4, 5, 6]);
+        let expected = state.inner.capture_storage_epoch().unwrap();
+        let adopt_state = state.clone();
+        let mut response = download_response("media-1", "image/jpeg", source);
+        let (confirm_tx, confirm_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let adopt = std::thread::spawn(move || {
+            adopt_state
+                .adopt_downloaded_with(&mut response, expected, |_, _| {
+                    confirm_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .map_err(|error| error.code)?;
+            Ok::<MediaDownloadResponse, ErrorCode>(response)
+        });
+        confirm_rx.recv().unwrap();
+        // Confirm is running under the per-media lock; the cleanup thread
+        // must block until adopt writes and releases.
+        let cleanup_dir = dir.clone();
+        let locks = Arc::clone(&state.inner.received_locks);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let cleanup = std::thread::spawn(move || {
+            let removed = crate::media::cleanup_received_media_ids(
+                &cleanup_dir,
+                &locks,
+                &["media-1".to_owned()],
+            );
+            done_tx.send(removed).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "unlink must wait on the shared per-media lock"
+        );
+        release_tx.send(()).unwrap();
+        let response = adopt.join().unwrap().expect("adopt succeeds");
+        assert_eq!(done_rx.recv().unwrap(), 1);
+        cleanup.join().unwrap();
+        let target = crate::media::received_dir(&dir).join("received-media-1.jpg");
+        assert!(!target.exists(), "queued unlink removed the adopted file");
+        match &response.payload {
+            MediaPayload::Handle { handle } => assert_eq!(PathBuf::from(handle.as_str()), target),
+            MediaPayload::Bytes { .. } => panic!("adopt should return a handle"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn messages_expired_emits_ui_event_before_background_unlink() {
+        let dir = temp_dir("messages-expired-order");
+        let received = crate::media::received_dir(&dir);
+        let expired = received.join("received-media-1.jpg");
+        let kept = received.join("received-media-2.jpg");
+        write_file(&expired, &[1]);
+        write_file(&kept, &[2]);
+        let locks = Arc::new(crate::media::ReceivedLocks::new());
+        let sink = TauriMessagingSink::new(Some(dir.clone()), Arc::clone(&locks));
+        let seen = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let seen_in_emit = Arc::clone(&seen);
+        let expired_in_emit = expired.clone();
+        sink.deliver_expired(
+            MESSAGES_EXPIRED_EVENT,
+            MessagesExpiredPayload {
+                message_ids: vec!["m-1".to_owned()],
+                media_ids: vec!["media-1".to_owned()],
+            },
+            |event_name, payload| {
+                assert_eq!(event_name, "messages-expired");
+                assert_eq!(event_name, MESSAGES_EXPIRED_EVENT);
+                assert_eq!(payload.message_ids, vec!["m-1".to_owned()]);
+                assert_eq!(payload.media_ids, vec!["media-1".to_owned()]);
+                assert!(
+                    expired_in_emit.exists(),
+                    "UI callback runs before the background unlink"
+                );
+                lock(&seen_in_emit).push("ui");
+                Ok(())
+            },
+        )
+        .unwrap();
+        // The background thread must remove only the expired media id.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while expired.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!expired.exists(), "background unlink removed the file");
+        assert!(kept.exists(), "unrelated media file stays");
+        assert_eq!(lock(&seen).as_slice(), &["ui"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct MissingClock;
+
+    impl Clock for MissingClock {
+        fn sample(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn shell_internal_replay_query_labels_initial_background_and_synced_state() {
+        let dir = temp_dir("app-state-query");
+        let state = test_state(dir.clone());
+        assert_eq!(state.current_app_state(), "background");
+        state.sync_native_initial_state(true);
+        assert_eq!(state.current_app_state(), "active");
+        state.sync_native_initial_state(false);
+        assert_eq!(state.current_app_state(), "background");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_replay_emits_only_the_current_authoritative_event() {
+        let dir = temp_dir("app-state-replay");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_emit = Arc::clone(&seen);
+        inner.replay_current_app_state_with(move |event| {
+            lock(&seen_in_emit).push(event);
+        });
+        assert_eq!(lock(&seen).as_slice(), &["keel:app-background"]);
+        inner.set_app_active(true);
+        let seen_active = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_emit = Arc::clone(&seen_active);
+        inner.replay_current_app_state_with(move |event| {
+            lock(&seen_in_emit).push(event);
+        });
+        assert_eq!(lock(&seen_active).as_slice(), &["keel:app-active"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_background_marks_query_state_before_emitting_background() {
+        let dir = temp_dir("native-background-order");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        inner.set_app_active(true);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed_in_emit = Arc::clone(&observed);
+        let inner_in_emit = Arc::clone(&inner);
+        inner.handle_native_will_resign_active_with(move || {
+            lock(&observed_in_emit).push(inner_in_emit.app_state_name());
+        });
+        assert_eq!(inner.app_state_name(), "background");
+        assert_eq!(lock(&observed).as_slice(), &["background"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_became_active_path_keeps_query_background_until_lock_then_activates() {
+        let (dir, inner, clock, events) = imported_core("native-active-query-order");
+        let inner = Arc::new(inner);
+        events.set_state_probe(&inner);
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        assert_eq!(inner.app_state_name(), "background");
+
+        inner.on_backgrounded(0);
+        clock.advance(hard);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let events_for_emit = Arc::clone(&events);
+        let inner_for_emit = Arc::clone(&inner);
+        inner.handle_native_became_active_with(move || {
+            assert_eq!(inner_for_emit.app_state_name(), "active");
+            events_for_emit.record_active();
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("native active callback ran");
+
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert_eq!(
+            events.observed_states_at_lock(),
+            vec!["background"],
+            "a replay query racing the lock decision must stay fail-closed background"
+        );
+        assert_eq!(inner.app_state_name(), "active");
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cold_start_native_active_query_replays_active_without_background_interval() {
+        let (dir, inner, _clock, events) = imported_core("native-cold-active");
+        let inner = Arc::new(inner);
+        assert_eq!(inner.app_state_name(), "background");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let events_for_emit = Arc::clone(&events);
+        inner.handle_native_became_active_with(move || {
+            events_for_emit.record_active();
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("native active callback ran");
+        assert_eq!(events.order(), vec!["app-active"]);
+        assert!(events.app_locked().is_empty());
+        assert_eq!(inner.app_state_name(), "active");
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_became_active_clock_unavailable_locks_before_active() {
+        let (dir, inner, _clock, events) = imported_core("native-active-clock-none");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        let inner = Arc::new(inner);
+        events.set_state_probe(&inner);
+        let inner_for_emit = Arc::clone(&inner);
+        let events_for_emit = Arc::clone(&events);
+        inner.handle_native_became_active_with(move || {
+            assert_eq!(inner_for_emit.app_state_name(), "active");
+            events_for_emit.record_active();
+        });
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert_eq!(events.observed_states_at_lock(), vec!["background"]);
+        assert_eq!(inner.app_state_name(), "active");
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_became_active_clock_unavailable_lock_failure_suppresses_active() {
+        let (dir, inner, _clock, events) = imported_core("native-active-clock-none-fail");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        inner.set_lock_failure_for_test(true);
+        let inner = Arc::new(inner);
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_in_callback = Arc::clone(&emitted);
+        inner.handle_native_became_active_with(move || {
+            emitted_in_callback.store(true, Ordering::SeqCst);
+        });
+        assert!(!emitted.load(Ordering::SeqCst));
+        assert_eq!(inner.app_state_name(), "background");
+        assert!(events.app_locked().is_empty());
+        assert_eq!(inner.cover_actions(), vec!["keep"]);
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_lock_failure_does_not_emit_app_active_or_flip_state() {
+        let (dir, inner, _clock, events) = imported_core("native-hard-lock-fail");
+        let inner = Arc::new(inner);
+        inner.set_lock_failure_for_test(true);
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        let active_emitted = Arc::new(AtomicBool::new(false));
+        let active_flag = Arc::clone(&active_emitted);
+        inner.complete_foreground(
+            ForegroundAction {
+                lock_elapsed: Some(hard),
+                resume_messaging: false,
+            },
+            Some((hard, hard)),
+            Some(7),
+            move || {
+                active_flag.store(true, Ordering::SeqCst);
+            },
+        );
+        assert!(
+            !active_emitted.load(Ordering::SeqCst),
+            "a failed hard-lock decision must suppress keel:app-active"
+        );
+        assert_eq!(inner.app_state_name(), "background");
+        assert!(events.order().is_empty());
+        assert!(events.app_locked().is_empty());
+        assert_eq!(
+            inner.cover_actions(),
+            vec!["keep"],
+            "a failed hard-lock decision must keep the screen-guard hold"
+        );
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

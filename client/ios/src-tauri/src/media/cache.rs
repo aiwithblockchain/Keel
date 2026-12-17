@@ -219,6 +219,66 @@ pub fn scan_draft_orphans(data_dir: &Path) -> DraftOrphans {
     }
 }
 
+fn valid_received_media_id(media_id: &str) -> bool {
+    !media_id.is_empty()
+        && !media_id.contains("..")
+        && !media_id.contains('/')
+        && !media_id.contains('\\')
+        && !media_id.chars().any(|c| c == '\0' || c.is_control())
+}
+
+/// Exact-name deletion for one expired media id under `received/`. The shell
+/// has no MIME at expiry time, so it enumerates direct children and removes
+/// only regular files named `received-{safe(media_id)}.<ext>` where `<ext>` is
+/// in the shared `mime_extension` whitelist and the stem matches exactly.
+/// Symlinks and non-regular files are never followed or removed; invalid ids,
+/// missing directories and failed unlinks are silent no-ops. Returns the
+/// number of files removed.
+pub fn cleanup_received_media(data_dir: &Path, media_id: &str) -> u32 {
+    if !valid_received_media_id(media_id) {
+        return 0;
+    }
+    let dir = match validated_shell_dir(data_dir, RECEIVED_DIR) {
+        Ok(Some(path)) => path,
+        Ok(None) | Err(()) => return 0,
+    };
+    let stem = format!("received-{}", super::safe_media_component(media_id));
+    let expected: HashSet<String> = super::received_extension_whitelist()
+        .into_iter()
+        .map(|extension| format!("{stem}.{extension}"))
+        .collect();
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return 0,
+    };
+    let mut removed = 0u32;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.contains("..")
+            || name.contains('/')
+            || name.contains('\\')
+            || name.chars().any(|c| c == '\0' || c.is_control())
+        {
+            continue;
+        }
+        if !expected.contains(&name) {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
+}
+
 pub fn clear_received(data_dir: &Path) -> ClearOutcome {
     let dir = match validated_shell_dir(data_dir, RECEIVED_DIR) {
         Ok(Some(path)) => path,
@@ -550,6 +610,93 @@ mod tests {
         let orphans = scan_draft_orphans(root.path());
         assert_eq!(orphans.files, 0);
         assert!(!orphans.precise);
+        assert!(victim.exists());
+    }
+
+    #[test]
+    fn cleanup_received_media_removes_only_exact_stem_and_whitelisted_extensions() {
+        let root = TestDir::new("received-media");
+        for name in [
+            "received-media-1.jpg",
+            "received-media-1.png",
+            "received-media-1.webp",
+            "received-media-1.m4a",
+            "received-media-1.aac",
+            "received-media-1.bin",
+        ] {
+            received(&root, name, &[1, 2, 3]);
+        }
+        let keep = [
+            "received-media-2.jpg",     // different id
+            "received-media-1.jpg.bak", // extra suffix
+            "received-media-1.tar.jpg", // extra stem segment
+            "received-media-1.mp4",     // extension outside whitelist
+            "received-media-10.jpg",    // prefix collision: id + extra digit
+        ];
+        for name in keep {
+            received(&root, name, &[4; 2]);
+        }
+        assert_eq!(cleanup_received_media(root.path(), "media-1"), 6);
+        for name in keep {
+            assert!(
+                root.path()
+                    .join("secure/media-tmp/shell/received")
+                    .join(name)
+                    .exists(),
+                "{name} must not be touched"
+            );
+        }
+        // Idempotent and missing entries are silent no-ops.
+        assert_eq!(cleanup_received_media(root.path(), "media-1"), 0);
+        assert_eq!(cleanup_received_media(root.path(), "missing"), 0);
+        // abc vs abc2 exact stem collision.
+        received(&root, "received-abc.jpg", &[1]);
+        received(&root, "received-abc2.jpg", &[1]);
+        assert_eq!(cleanup_received_media(root.path(), "abc"), 1);
+        assert!(root
+            .path()
+            .join("secure/media-tmp/shell/received/received-abc2.jpg")
+            .exists());
+        // Invalid ids remove nothing.
+        for id in ["", "..", "../media-1", "a/b", "a\\b", "a\0b", "a\nb"] {
+            assert_eq!(cleanup_received_media(root.path(), id), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_received_media_ignores_symlinks_and_directories() {
+        let root = TestDir::new("received-media-symlink");
+        let outside = TestDir::new("received-media-outside");
+        let victim = outside.write("victim.jpg", &[7; 11]);
+        received(&root, "received-media-1.jpg", &[1]);
+        let received_dir = root.path().join("secure/media-tmp/shell/received");
+        std::os::unix::fs::symlink(&victim, received_dir.join("received-media-1.png"))
+            .expect("symlink");
+        fs::create_dir(received_dir.join("received-media-1.webp")).expect("dir");
+        assert_eq!(cleanup_received_media(root.path(), "media-1"), 1);
+        assert!(victim.exists(), "symlink target untouched");
+        assert!(!received_dir.join("received-media-1.jpg").exists());
+        assert!(received_dir
+            .join("received-media-1.png")
+            .symlink_metadata()
+            .is_ok());
+        assert!(received_dir.join("received-media-1.webp").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_received_media_respects_received_root_symlink_fail_closed() {
+        let root = TestDir::new("received-media-root-link");
+        let outside = TestDir::new("received-media-root-outside");
+        let victim = outside.write("received-media-1.jpg", &[7]);
+        fs::create_dir_all(root.path().join("secure/media-tmp/shell")).expect("shell");
+        std::os::unix::fs::symlink(
+            outside.path(),
+            root.path().join("secure/media-tmp/shell/received"),
+        )
+        .expect("symlink");
+        assert_eq!(cleanup_received_media(root.path(), "media-1"), 0);
         assert!(victim.exists());
     }
 }

@@ -11,8 +11,9 @@
 //! Results leave this module as flat tuples for the Tauri bridge (the shell
 //! crate keeps no serde surface of its own), matching the Android shell.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use keel_contracts::error::CommandError;
 use keel_session::StorageGate;
@@ -36,6 +37,97 @@ use ios as imp;
 use stub as imp;
 
 pub(crate) const VOICE_MIME_M4A: &str = "audio/mp4";
+
+/// Single source for the received display-cache extension mapping: the
+/// filename writer and the expiry cleanup whitelist both derive from this
+/// table so a future MIME cannot be written without also being deletable.
+pub(crate) const RECEIVED_MIME_EXTENSIONS: &[(&str, &str)] = &[
+    ("image/jpeg", "jpg"),
+    ("image/png", "png"),
+    ("image/webp", "webp"),
+    ("audio/mp4", "m4a"),
+    ("audio/aac", "aac"),
+];
+pub(crate) const RECEIVED_FALLBACK_EXTENSION: &str = "bin";
+
+pub(crate) fn mime_extension(mime: &str) -> &'static str {
+    RECEIVED_MIME_EXTENSIONS
+        .iter()
+        .find_map(|(known, extension)| (*known == mime).then_some(*extension))
+        .unwrap_or(RECEIVED_FALLBACK_EXTENSION)
+}
+
+pub(crate) fn received_extension_whitelist() -> Vec<&'static str> {
+    let mut extensions: Vec<&'static str> = RECEIVED_MIME_EXTENSIONS
+        .iter()
+        .map(|(_, extension)| *extension)
+        .collect();
+    extensions.push(RECEIVED_FALLBACK_EXTENSION);
+    extensions.sort_unstable();
+    extensions.dedup();
+    extensions
+}
+
+/// Same filename component sanitization used by `received_file_name` and the
+/// exact-name expiry cleanup: anything outside ASCII alphanumeric/`-`/`_`
+/// becomes `_`.
+pub(crate) fn safe_media_component(media_id: &str) -> String {
+    media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Per-service, per-media lock shared by shell adopt and expiry received
+/// cleanup. Weak entries let unused locks collapse once nobody holds them.
+#[derive(Default)]
+pub(crate) struct ReceivedLocks {
+    locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+}
+
+impl ReceivedLocks {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn lock_for(&self, media_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(lock) = locks.get(media_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(media_id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
+/// Deletes the received copies for each media id after a `messages-expired`
+/// event, taking the same per-media lock as shell adopt so the two orderings
+/// either reject adopt (unlink first) or remove the adopted file (adopt
+/// first). Runs off the event-emission path; never panics or logs paths.
+pub(crate) fn cleanup_received_media_ids(
+    data_dir: &Path,
+    locks: &ReceivedLocks,
+    media_ids: &[String],
+) -> u32 {
+    let mut removed = 0u32;
+    for media_id in media_ids {
+        let lock = locks.lock_for(media_id);
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        removed = removed.saturating_add(cache::cleanup_received_media(data_dir, media_id));
+    }
+    removed
+}
 
 /// Shared media root, relative to the app data dir (the kernel's db lives in
 /// `secure/`, so its temp dir is `secure/media-tmp/kernel`).
@@ -492,6 +584,68 @@ mod tests {
         assert!(!drafts_dir(&root).join("draft").exists());
         assert!(!received_dir(&root).join("view").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn received_extension_whitelist_is_single_sourced_from_mime_extension() {
+        use std::collections::HashSet;
+        let expected: HashSet<&str> = ["aac", "bin", "jpg", "m4a", "png", "webp"]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            received_extension_whitelist()
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            expected
+        );
+        let through_mapping: HashSet<&str> = [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "audio/mp4",
+            "audio/aac",
+            "application/pdf",
+        ]
+        .into_iter()
+        .map(mime_extension)
+        .collect();
+        assert_eq!(through_mapping, expected);
+        assert_eq!(mime_extension("audio/aac"), "aac");
+        assert_eq!(mime_extension("unknown/type"), "bin");
+    }
+
+    #[test]
+    fn received_locks_are_shared_per_media_and_reclaimed_after_use() {
+        let locks = ReceivedLocks::new();
+        let first = locks.lock_for("media-1");
+        assert_eq!(Arc::strong_count(&first), 1, "weak map must not hold a strong ref");
+        let weak = Arc::downgrade(&first);
+        let same = locks.lock_for("media-1");
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(Arc::strong_count(&first), 2);
+        let other = locks.lock_for("media-2");
+        assert!(!Arc::ptr_eq(&first, &other));
+        drop(same);
+        drop(first);
+        assert!(weak.upgrade().is_none(), "dropped lock must not stay pinned");
+        assert!(
+            locks.locks.lock().unwrap().contains_key("media-1"),
+            "stale weak entry remains until the next lookup prunes it"
+        );
+        // Looking up another media prunes the dead entry; looking up media-1
+        // again allocates a fresh lock rather than reviving the old one.
+        drop(other);
+        let _fresh_other = locks.lock_for("media-3");
+        assert!(!locks.locks.lock().unwrap().contains_key("media-1"));
+        assert!(!locks.locks.lock().unwrap().contains_key("media-2"));
+        let recreated = locks.lock_for("media-1");
+        assert!(weak.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&recreated), 1);
+        let again = locks.lock_for("media-1");
+        assert!(Arc::ptr_eq(&recreated, &again));
+        assert_eq!(Arc::strong_count(&recreated), 2);
+        drop(again);
+        assert_eq!(Arc::strong_count(&recreated), 1);
     }
 
     #[test]

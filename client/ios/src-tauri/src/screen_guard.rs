@@ -46,6 +46,13 @@ pub fn release(hold_id: u64, delay_ms: u64) {
     imp::release(hold_id, delay_ms);
 }
 
+/// Pins the hold with `hold_id` so neither `release` nor the hold fallback
+/// can remove the cover. Used when the foreground lock decision fails: the
+/// app must stay covered rather than fall back to the previous page.
+pub fn keep(hold_id: u64) {
+    imp::keep(hold_id);
+}
+
 /// Only the iOS implementation reads the probe; the host build keeps the
 /// function so the module shape stays identical.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -64,6 +71,13 @@ fn previewing() -> bool {
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub fn cover_visible(shielded: bool, holding: bool, captured: bool, previewing: bool) -> bool {
     shielded || holding || (captured && previewing)
+}
+
+/// A release or fallback may clear the hold only when it still owns the
+/// current cycle and that cycle has not been kept after a failed decision.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn may_release_hold(current_hold: u64, hold_id: u64, kept_hold: u64) -> bool {
+    current_hold == hold_id && kept_hold != hold_id
 }
 
 #[cfg(target_os = "ios")]
@@ -86,7 +100,7 @@ mod imp {
         UIScreenCapturedDidChangeNotification, UIView, UIViewAutoresizing, UIWindow,
     };
 
-    use super::{cover_visible, previewing};
+    use super::{cover_visible, may_release_hold, previewing};
     use crate::log::log_line;
 
     thread_local! {
@@ -108,6 +122,9 @@ mod imp {
     /// owns it. Atomic: the shell arms the hold from the lifecycle thread,
     /// which may not be the main thread.
     static HOLD_GEN: AtomicU64 = AtomicU64::new(0);
+    /// The hold pinned by a failed lock decision, if any. Pinned holds
+    /// outlive both `release` and the hold fallback.
+    static KEPT_HOLD: AtomicU64 = AtomicU64::new(0);
     /// Monotonic source for hold ids; never 0.
     static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
 
@@ -147,6 +164,7 @@ mod imp {
     pub fn hold() -> u64 {
         let hold_id = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
         HOLD_GEN.store(hold_id, Ordering::SeqCst);
+        KEPT_HOLD.store(0, Ordering::SeqCst);
         schedule_hold_fallback(hold_id);
         // Show the cover here rather than relying on the become-active
         // observer: the two foreground sources are separate observers and
@@ -173,6 +191,12 @@ mod imp {
         });
     }
 
+    pub fn keep(hold_id: u64) {
+        if hold_id != 0 && HOLD_GEN.load(Ordering::SeqCst) == hold_id {
+            KEPT_HOLD.store(hold_id, Ordering::SeqCst);
+        }
+    }
+
     fn queue_release(hold_id: u64) {
         let block = RcBlock::new(move || release_on_main(hold_id));
         // SAFETY: same as `install`; the block only touches the hold id and
@@ -191,8 +215,13 @@ mod imp {
     }
 
     fn release_on_main(hold_id: u64) {
-        if HOLD_GEN.load(Ordering::SeqCst) != hold_id {
-            // Superseded by a newer cycle or already released.
+        if !may_release_hold(
+            HOLD_GEN.load(Ordering::SeqCst),
+            hold_id,
+            KEPT_HOLD.load(Ordering::SeqCst),
+        ) {
+            // Superseded, already released, or pinned after a failed lock
+            // decision.
             return;
         }
         HOLD_GEN.store(0, Ordering::SeqCst);
@@ -248,6 +277,7 @@ mod imp {
                 // A new background interval supersedes any pending hold; the
                 // next foreground arms its own if a lock is due.
                 HOLD_GEN.store(0, Ordering::SeqCst);
+                KEPT_HOLD.store(0, Ordering::SeqCst);
             }
             // The shell's foreground handler arms the hold (and owns the
             // release); this observer only drops the shield.
@@ -358,11 +388,13 @@ mod imp {
     }
 
     pub fn release(_hold_id: u64, _delay_ms: u64) {}
+
+    pub fn keep(_hold_id: u64) {}
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cover_visible;
+    use super::{cover_visible, may_release_hold};
 
     #[test]
     fn the_cover_follows_the_shield_and_capture_rules() {
@@ -379,6 +411,19 @@ mod tests {
         assert!(
             cover_visible(false, false, true, true),
             "a captured recovery phrase must be blocked"
+        );
+    }
+
+    #[test]
+    fn a_kept_hold_survives_release_and_fallback() {
+        assert!(may_release_hold(7, 7, 0), "a normal hold releases once");
+        assert!(
+            !may_release_hold(7, 7, 7),
+            "a kept hold must survive release and the bounded fallback"
+        );
+        assert!(
+            !may_release_hold(8, 7, 0),
+            "a stale release must not clear a newer hold"
         );
     }
 

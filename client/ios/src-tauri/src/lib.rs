@@ -73,9 +73,10 @@ pub fn run() {
             let preview_state = state.clone();
             let maintenance = state.clone();
             app.manage(state);
-            // Tauri's `Resumed` only covers `willEnterForeground`; dispatch
-            // `applicationDidBecomeActive` too, so a return from an inactive
-            // cover still reaches the lifecycle bridge. Installed before the
+            // `lifecycle_watch` owns the authoritative iOS AppState and
+            // foreground/background lifecycle bridge, observing both
+            // `UIApplicationWillResignActiveNotification` and
+            // `UIApplicationDidBecomeActiveNotification`. Installed before the
             // screen guard so a due hold is armed inside the same
             // notification; the hold shows the cover itself, so the order is
             // a preference and not a correctness requirement.
@@ -102,8 +103,12 @@ pub fn run() {
         // (rotation/resize).
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
-                if let Some(window) = webview.app_handle().get_webview_window(webview.label()) {
+                let app = webview.app_handle().clone();
+                if let Some(window) = app.get_webview_window(webview.label()) {
                     safe_area::apply(&window);
+                }
+                if let Some(state) = app.try_state::<crate::core::CoreState>() {
+                    state.replay_current_app_state_to(&app);
                 }
             }
         })
@@ -126,6 +131,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        core::app_state_get,
         commands::address_validate,
         commands::network_enable,
         commands::network_probe,
@@ -213,6 +219,7 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        core::app_state_get,
         commands::address_validate,
         commands::network_enable,
         commands::network_probe,
@@ -301,75 +308,26 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
-            // Tauri emits iOS suspend/resume window events from the UIApplication
-            // delegate (`applicationWillResignActive` / `applicationWillEnterForeground`).
+            // AppState/lifecycle are owned by `lifecycle_watch`; this seam
+            // only runs exit cleanup (`RunEvent::Exit`).
             #[cfg(target_os = "ios")]
             handle_run_event(_app, _event);
         });
 }
 
-/// Tauri iOS lifecycle seam. Mirror of the Android shell's handler: sampler
-/// failure locks with the background reason instead of mixing clocks.
+/// Tauri iOS run-event seam. AppState and foreground/background lifecycle are
+/// owned by `lifecycle_watch` (native willResignActive/didBecomeActive), so
+/// Tauri's `Suspended`/`Resumed` window events are not a second source and do
+/// not feed the lifecycle bridge. Only exit cleanup remains here.
 #[cfg(target_os = "ios")]
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
-    use keel_contracts::vault::VaultLockReason;
-    use tauri::{Manager, RunEvent, WindowEvent};
+    use tauri::Manager;
 
-    if let RunEvent::Exit = &event {
+    if let tauri::RunEvent::Exit = &event {
         // Bounded fence wait (~1 s): a busy fence skips the sweep instead of
         // stalling termination; the next startup sweep removes the leftovers
         // (design §5.4). The shell media and the kernel view cache are cleared
         // inside that one write segment.
         app.state::<crate::core::CoreState>().exit_cleanup();
-        return;
-    }
-
-    let backgrounded = match event {
-        RunEvent::WindowEvent {
-            event: WindowEvent::Suspended,
-            ..
-        } => Some(true),
-        RunEvent::WindowEvent {
-            event: WindowEvent::Resumed,
-            ..
-        } => Some(false),
-        _ => None,
-    };
-    let Some(backgrounded) = backgrounded else {
-        return;
-    };
-    let state = app.state::<crate::core::CoreState>();
-    if backgrounded {
-        // No background audio mode: a running recording ends with the
-        // background, and a partial draft must not survive. Voice playback
-        // releases its session and proximity sensing before anything else.
-        crate::voice_route::suspend_for_background();
-        let _ = crate::media::record_cancel();
-    }
-    match state.sample_clock() {
-        Some(clock) => {
-            // Source marker: `lifecycle_watch` logs its own on didBecomeActive.
-            crate::log::log_line(if backgrounded {
-                "app.lifecycle state=background source=willResignActive"
-            } else {
-                "app.lifecycle state=foreground source=willEnterForeground"
-            });
-            let lifecycle = if backgrounded {
-                keel_platform::LifecycleEvent::Backgrounded {
-                    monotonic_ms: clock,
-                }
-            } else {
-                keel_platform::LifecycleEvent::Foregrounded {
-                    monotonic_ms: clock,
-                }
-            };
-            state.lifecycle_bridge().on_lifecycle_event(lifecycle);
-        }
-        // Without the sleep-aware clock the timeout cannot be evaluated; fail
-        // closed instead of mixing clocks.
-        None => {
-            crate::log::log_line("keel-ios: lifecycle clock unavailable; locking");
-            let _ = state.lock_now(VaultLockReason::Background);
-        }
     }
 }

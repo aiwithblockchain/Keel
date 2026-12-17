@@ -133,6 +133,27 @@ async function requestPermissionState(
   }
 }
 
+const APP_ACTIVE_EVENT = "keel:app-active";
+const APP_BACKGROUND_EVENT = "keel:app-background";
+// Shell-internal replay query; not a contract command and not an event.
+const APP_STATE_QUERY = "app_state_get";
+
+/** The Tauri calls the AppState subscription needs; injectable for tests. */
+export interface AppStateEvents {
+  listen<T>(
+    event: string,
+    handler: (event: { payload: T }) => void,
+  ): Promise<UnlistenFn>;
+  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+}
+
+const defaultAppStateEvents: AppStateEvents = {
+  listen: <T>(event: string, handler: (event: { payload: T }) => void) =>
+    listen<T>(event, (received) => handler({ payload: received.payload })),
+  invoke: <T>(command: string, args?: Record<string, unknown>) =>
+    invoke<T>(command, args),
+};
+
 /**
  * iOS shell platform adapter.
  *
@@ -140,67 +161,130 @@ async function requestPermissionState(
  * permission and the permission center read the same native source (the shell
  * commands); deep links are still not wired.
  */
-export function createIosPlatform(): PlatformAdapter {
+export function createIosPlatform(
+  appStateEvents: AppStateEvents = defaultAppStateEvents,
+): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
-  let attached = false;
-  let appActiveAttached = false;
-  // Bumped on every attach/detach so a listener promise that resolves after a
-  // detach (or a newer attach) unlistens itself instead of replacing the
-  // current release function.
-  let appActiveGeneration = 0;
+  // Fail closed until the native lifecycle watch reports an authoritative
+  // signal: initial state is background, and `document.visibilityState` is
+  // not an AppState authority (inactive covers keep it visible).
+  let appState: AppState = "background";
+  let appStateAttached = false;
+  // Bumped on every attach/detach so listener promises that resolve after a
+  // detach (or a newer attach) unlisten themselves instead of replacing the
+  // current release functions.
+  let appStateGeneration = 0;
   let releaseAppActive: UnlistenFn | null = null;
+  let releaseAppBackground: UnlistenFn | null = null;
+  // Incremented on every authoritative event. A replay query captures this
+  // before invoking and ignores its response if an event landed meanwhile
+  // (the event is at least as fresh; transitions always emit an event).
+  let appStateEventRevision = 0;
 
-  const appState = (): AppState =>
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-      ? "background"
-      : "active";
-
-  const onVisibilityChange = () => {
-    const state = appState();
-    for (const listener of appStateListeners) {
+  const notifyAppState = (state: AppState) => {
+    appState = state;
+    for (const listener of [...appStateListeners]) {
       listener(state);
     }
   };
 
-  const attachAppActive = () => {
-    if (appActiveAttached) {
-      return;
-    }
-    appActiveAttached = true;
-    const generation = ++appActiveGeneration;
-    // The shell emits `keel:app-active` on every didBecomeActive. An
-    // inactive-cover return (Control Center, notification shade) keeps
-    // `visibilityState` visible, so this event is the only foreground signal
-    // on that path. A real background round-trip fires both signals; shared
-    // UI handlers are idempotent, so no dedupe is needed here.
-    void listen("keel:app-active", () => {
-      for (const listener of appStateListeners) {
-        listener("active");
-      }
-    })
-      .then((unlisten) => {
-        if (appActiveAttached && generation === appActiveGeneration) {
-          releaseAppActive = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => {
-        // Nothing was attached: allow the next subscribe to try again.
-        if (generation === appActiveGeneration) {
-          appActiveAttached = false;
-        }
-      });
+  const clearAppStateListeners = () => {
+    const active = releaseAppActive;
+    releaseAppActive = null;
+    active?.();
+    const background = releaseAppBackground;
+    releaseAppBackground = null;
+    background?.();
   };
 
-  const detachAppActive = () => {
-    appActiveGeneration += 1;
-    if (!appActiveAttached) {
+  const attachAppState = () => {
+    if (appStateAttached) {
       return;
     }
-    appActiveAttached = false;
-    releaseAppActive?.();
-    releaseAppActive = null;
+    appStateAttached = true;
+    const generation = ++appStateGeneration;
+    let readyListeners = 0;
+
+    const replayCurrentState = () => {
+      const revision = appStateEventRevision;
+      void appStateEvents
+        .invoke<string>(APP_STATE_QUERY)
+        .then((queried) => {
+          if (!appStateAttached || generation !== appStateGeneration) {
+            return;
+          }
+          // An event that arrived while the query was in flight is newer (or
+          // its later transition will emit another event); never let a stale
+          // response overwrite it.
+          if (appStateEventRevision !== revision) {
+            return;
+          }
+          if (queried !== "active" && queried !== "background") {
+            return;
+          }
+          if (queried !== appState) {
+            notifyAppState(queried);
+          }
+        })
+        .catch(() => {
+          // Stay fail-closed background; later events or the next attach's
+          // query recover the authoritative state.
+        });
+    };
+
+    const attachOne = (
+      event: string,
+      state: AppState,
+      setRelease: (unlisten: UnlistenFn) => void,
+    ) => {
+      void appStateEvents
+        .listen(event, () => {
+          // Only the shell's two authoritative transition signals push
+          // AppState changes; the replay query below only reconciles cold
+          // start and ignores a response superseded by one of these events.
+          if (!appStateAttached || generation !== appStateGeneration) {
+            return;
+          }
+          appStateEventRevision += 1;
+          notifyAppState(state);
+        })
+        .then((unlisten) => {
+          if (appStateAttached && generation === appStateGeneration) {
+            setRelease(unlisten);
+            readyListeners += 1;
+            // Register both listeners before querying so a transition during
+            // or after the snapshot cannot be missed by the event path.
+            if (readyListeners === 2) {
+              replayCurrentState();
+            }
+          } else {
+            unlisten();
+          }
+        })
+        .catch(() => {
+          // A failed attach leaves state fail-closed and permits a retry on
+          // the next subscribe; invalidate the sibling listener through the
+          // generation and release anything already attached.
+          if (!appStateAttached || generation !== appStateGeneration) {
+            return;
+          }
+          appStateAttached = false;
+          appStateGeneration += 1;
+          clearAppStateListeners();
+        });
+    };
+    attachOne(APP_ACTIVE_EVENT, "active", (unlisten) => {
+      releaseAppActive = unlisten;
+    });
+    attachOne(APP_BACKGROUND_EVENT, "background", (unlisten) => {
+      releaseAppBackground = unlisten;
+    });
+  };
+
+  const detachAppState = () => {
+    appStateGeneration += 1;
+    appStateAttached = false;
+    clearAppStateListeners();
   };
 
   // Vite's define replaces __KEEL_DEMO__ with a literal in builds; node
@@ -252,23 +336,20 @@ export function createIosPlatform(): PlatformAdapter {
       }
     },
     getAppState() {
-      return appState();
+      return appState;
     },
     subscribeAppState(listener) {
       appStateListeners.add(listener);
-      if (!attached && typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", onVisibilityChange);
-        attached = true;
-      }
-      attachAppActive();
+      attachAppState();
+      let subscribed = true;
       return () => {
+        if (!subscribed) {
+          return;
+        }
+        subscribed = false;
         appStateListeners.delete(listener);
         if (appStateListeners.size === 0) {
-          if (attached) {
-            document.removeEventListener("visibilitychange", onVisibilityChange);
-            attached = false;
-          }
-          detachAppActive();
+          detachAppState();
         }
       };
     },
