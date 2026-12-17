@@ -864,6 +864,31 @@ test("membership styles keep brass for values and Signal for doc links", () => {
   assert.doesNotMatch(page, /membershipManageUrl|onManage/);
 });
 
+test("the membership footer renders the one-time note and doc links", () => {
+  const page = readFileSync(
+    new URL("../src/MembershipPage.tsx", import.meta.url),
+    "utf8",
+  );
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  // The one-time note and doc links live in the footer (landed before 0.3.1).
+  const footerAt = page.indexOf('<div className="membership-footer">');
+  assert.ok(footerAt > 0, "membership footer exists");
+  const footer = page.slice(footerAt);
+  assert.match(footer, /t\.oneTimeNote/);
+  assert.match(footer, /\{onOpenDoc \? \(/);
+  assert.match(footer, /onOpenDoc\("terms"\)/);
+  assert.match(footer, /onOpenDoc\("privacy"\)/);
+  assert.match(footer, /t\.termsLink/);
+  assert.match(footer, /t\.privacyLink/);
+  assert.match(
+    settings,
+    /<MembershipPage[\s\S]*?onOpenDoc=\{openDoc\}/,
+  );
+});
+
 test("S5 About renders version (build) and the page opens in-app docs", () => {
   const settings = readFileSync(
     new URL("../src/SettingsScreen.tsx", import.meta.url),

@@ -8,11 +8,14 @@ import {
   createBackRouter,
   initialTabsState,
   openChatPage,
+  openNewChatPage,
+  pageHidesTabs,
   popPage,
   pushPage,
   resetStack,
   returnedToChatsRoot,
   selectTab,
+  TAB_IDS,
 } from "../src/backRouter.ts";
 
 const chatPage = {
@@ -31,8 +34,8 @@ test("the active page is the top of the active tab's stack", () => {
   const requests = pushPage(chat, "chats", { kind: "requests" });
   assert.equal(activePage(requests)?.kind, "requests");
   // Another tab's stack never wins.
-  const onNew = selectTab(requests, "new");
-  assert.equal(activePage(onNew), null);
+  const onOther = selectTab(requests, "settings");
+  assert.equal(activePage(onOther), null);
 });
 
 test("closing the last Chats page onto the root is a list-refresh transition", () => {
@@ -52,8 +55,8 @@ test("closing the last Chats page onto the root is a list-refresh transition", (
   assert.equal(returnedToChatsRoot(two, popPage(popPage(two, "chats"), "chats")), true);
 
   // Only the Chats stack drives this transition.
-  const otherTab = pushPage(root, "new", chatPage);
-  assert.equal(returnedToChatsRoot(otherTab, resetStack(otherTab, "new")), false);
+  const otherTab = pushPage(root, "settings", chatPage);
+  assert.equal(returnedToChatsRoot(otherTab, resetStack(otherTab, "settings")), false);
 });
 
 test("the most recently mounted handler sees the press first", () => {
@@ -181,14 +184,14 @@ test("dispatch runs the fallback at most once per press", () => {
 test("opening a chat activates Chats without resetting stack or tab", () => {
   let state = pushPage(initialTabsState(), "chats", chatPage);
   // Another tab's root, same address: only active changes.
-  state = selectTab(state, "new");
+  state = selectTab(state, "settings");
   const opened = openChatPage(state, "kl1peer", { relation: "accepted" });
   assert.equal(opened.active, "chats");
   // The existing chat stayed where it was; same top page is a no-op.
   assert.equal(opened.stacks.chats.length, 1);
   assert.deepEqual(opened, activateTab(state, "chats"));
 
-  // Settings and New receive a different address normally.
+  // Settings receives a different address normally.
   const fromSettings = openChatPage(
     selectTab(initialTabsState(), "settings"),
     "kl1other",
@@ -296,4 +299,33 @@ test("openChatPage never borrows the re-tap root reset", () => {
   const body = source.slice(start, source.indexOf("\n}", start));
   assert.match(body, /activateTab\(state, "chats"\)/);
   assert.doesNotMatch(body, /selectTab/);
+});
+
+
+test("there are only two top-level destinations, Chats and Settings", () => {
+  assert.deepEqual(TAB_IDS, ["chats", "settings"]);
+  const state = initialTabsState();
+  assert.deepEqual(Object.keys(state.stacks).sort(), ["chats", "settings"]);
+});
+
+test("New chat is a Chats stack subpage that hides the mobile tab bar", () => {
+  let state = openNewChatPage(initialTabsState());
+  assert.equal(state.active, "chats");
+  assert.equal(state.stacks.chats.length, 1);
+  assert.deepEqual(state.stacks.chats[0], { kind: "new" });
+  assert.equal(pageHidesTabs(state), true);
+
+  // Opening New chat drops older Chats pages so back always returns to list.
+  let fromChat = openChatPage(initialTabsState(), "kl1peer");
+  fromChat = openNewChatPage(fromChat);
+  assert.deepEqual(fromChat.stacks.chats, [{ kind: "new" }]);
+
+  // A second open keeps the page (and its draft) instead of stacking twice.
+  assert.equal(openNewChatPage(fromChat), fromChat);
+  assert.equal(pageHidesTabs(popPage(fromChat, "chats")), false);
+
+  // Opening from another tab activates Chats.
+  const fromSettings = openNewChatPage(selectTab(initialTabsState(), "settings"));
+  assert.equal(fromSettings.active, "chats");
+  assert.deepEqual(fromSettings.stacks.chats, [{ kind: "new" }]);
 });

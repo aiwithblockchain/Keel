@@ -50,8 +50,7 @@ export type SettingsSectionId =
   | "general"
   | "security"
   | "membership"
-  | "help"
-  | "about";
+  | "help";
 
 export interface SettingsSection {
   id: SettingsSectionId;
@@ -60,10 +59,11 @@ export interface SettingsSection {
 }
 
 /**
- * Settings root registry (design §6.2, 2026-12-15 IA). The order is fixed —
- * membership, general, security, help, about — with no collapse and no search.
- * Rows whose feature does not exist yet stay out of the registry entirely
- * (「未实现不占位」) and are added by the stage that lands them.
+ * Settings root registry (design §6.2, 2026-12-16 four groups). The order is
+ * fixed — Membership → General → Security → Help & legal — with no collapse
+ * and no search. Rows whose feature does not exist yet stay out of the
+ * registry entirely (「未实现不占位」) and are added by the stage that lands
+ * them.
  */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
@@ -96,6 +96,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         label: (t) => t.settings.storage.title,
         page: "storage",
       },
+      {
+        kind: "page",
+        id: "permissions",
+        label: (t) => t.settings.permissions,
+        page: "permissions",
+      },
     ],
   },
   {
@@ -114,12 +120,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         label: (t) => t.settings.blockedAccounts,
         page: "blocked",
         value: "blocked",
-      },
-      {
-        kind: "page",
-        id: "permissions",
-        label: (t) => t.settings.permissions,
-        page: "permissions",
       },
     ],
   },
@@ -147,12 +147,18 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         label: (t) => t.settings.rows.communityReporting,
         doc: "communityReporting",
       },
-    ],
-  },
-  {
-    id: "about",
-    title: (t) => t.settings.groups.about,
-    entries: [
+      {
+        kind: "document",
+        id: "terms",
+        label: (t) => t.settings.rows.terms,
+        doc: "terms",
+      },
+      {
+        kind: "document",
+        id: "privacy",
+        label: (t) => t.settings.rows.privacy,
+        doc: "privacy",
+      },
       {
         kind: "page",
         id: "about",

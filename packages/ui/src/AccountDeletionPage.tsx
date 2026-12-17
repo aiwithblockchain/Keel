@@ -10,6 +10,7 @@ import {
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
+import { clearVoicePlayed } from "./voicePlayed.ts";
 
 type Phase = "form" | "progress" | "done";
 
@@ -100,6 +101,7 @@ export function AccountDeletionPage({
     setPhase("progress");
     try {
       await core.accountDelete({ password, deleteServer: server });
+      clearVoicePlayed();
       setPhase("done");
       onDone();
     } catch (failure) {

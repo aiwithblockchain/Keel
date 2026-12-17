@@ -466,6 +466,7 @@ export function ScanOverlay({
                 type="button"
                 aria-label={torchOn ? t.scan.torchOff : t.scan.torchOn}
                 title={torchOn ? t.scan.torchOff : t.scan.torchOn}
+                aria-pressed={torchOn}
                 onClick={() => void toggleTorch()}
               >
                 <svg

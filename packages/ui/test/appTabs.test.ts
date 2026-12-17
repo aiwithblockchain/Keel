@@ -7,6 +7,8 @@ import {
   atTabRoot,
   initialTabsState,
   openChatPage,
+  openNewChatPage,
+  pageHidesTabs,
   popPage,
   pushPage,
   resetStack,
@@ -30,22 +32,22 @@ const chat = { kind: "chat" as const, address: "kl1peer", relation: "accepted" a
 
 test("every tab keeps its own stack", () => {
   let state = initialTabsState();
-  assert.deepEqual(TAB_IDS, ["chats", "new", "settings"]);
+  assert.deepEqual(TAB_IDS, ["chats", "settings"]);
   assert.equal(state.active, "chats");
 
   state = pushPage(state, "chats", { kind: "requests" });
-  state = pushPage(state, "new", chat);
-  state = selectTab(state, "new");
-  assert.deepEqual(topPage(state, "new"), chat);
+  state = pushPage(state, "settings", chat);
+  state = selectTab(state, "settings");
+  assert.deepEqual(topPage(state, "settings"), chat);
   assert.equal(topPage(state, "chats")?.kind, "requests");
 
-  state = popPage(state, "new");
-  assert.equal(topPage(state, "new"), null);
+  state = popPage(state, "settings");
+  assert.equal(topPage(state, "settings"), null);
   // Popping an empty stack is a no-op.
-  assert.deepEqual(popPage(state, "new"), state);
+  assert.deepEqual(popPage(state, "settings"), state);
 
   // Switching tabs keeps the other tab's stack.
-  const switched = selectTab(state, "settings");
+  const switched = selectTab(state, "chats");
   assert.equal(switched.stacks.chats.length, 1);
 });
 
@@ -81,16 +83,20 @@ test("each tab draws a 24px inline icon and keeps its semantics", () => {
   assert.match(appTabs, /<svg viewBox="0 0 24 24"/);
   assert.match(appTabs, /<span className="tab-icon" aria-hidden="true">/);
   assert.match(appTabs, /<TabIcon tab=\{tab\} \/>/);
-  // Bubble, plus and gear glyphs; still no icon library.
+  // Only the Chats bubble and Settings gear remain; no icon library.
   assert.match(appTabs, /M21 11\.5a8\.4/);
-  assert.match(appTabs, /M12 5v14/);
   assert.match(appTabs, /M19\.4 15a1\.65/);
   assert.ok(!appTabs.includes("lucide"));
   assert.ok(!appTabs.includes("heroicons"));
+  // New is an action, not a third tab glyph.
+  const iconStart = appTabs.indexOf("function TabIcon");
+  const iconEnd = appTabs.indexOf("export function AppTabs", iconStart);
+  assert.ok(iconStart >= 0 && iconEnd > iconStart);
+  assert.ok(!appTabs.slice(iconStart, iconEnd).includes('tab === "new"'));
   // The badge hangs off the icon, not the row.
   assert.match(
     appTabs,
-    /className="tab-icon" aria-hidden="true">[\s\S]{0,160}tab-badge/,
+    /className="tab-icon" aria-hidden="true">[\s\S]{0,260}tab-badge/,
   );
   // The spoken label stays on the button; the badge stays visual only.
   assert.match(
@@ -108,6 +114,9 @@ test("the mobile bar stacks icon over label without a card block", () => {
   const selected = css.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
   assert.ok(selected);
   assert.ok(!selected![0].includes("background"));
+  assert.match(selected![0], /color:\s*var\(--signal\)/);
+  // Two equal-width mobile tabs sit in one row.
+  assert.match(css, /\.tablist \{[^}]*flex: 1;[^}]*flex-direction: row/);
   // Desktop switches to a row and keeps a shallow selected tint.
   const desktop = css.slice(css.indexOf("@media (min-width: 900px)"));
   assert.match(desktop, /\.tab \{[^}]*flex-direction: row/);
@@ -146,17 +155,19 @@ test("a chat opened in a tab lives in that tab's stack", () => {
   assert.match(appTabs, /onBack=\{\(\) => pop\("chats"\)\}/);
 });
 
-test("sending from New lands in Chats with the chat open and New reset", () => {
+test("New chat is a Chats stack page and sending opens CH-02", () => {
+  assert.match(appTabs, /if \(page\.kind === "new"\) \{/);
   assert.match(
     appTabs,
-    /setNewKey\(\(key\) => key \+ 1\);\s*openChat\(address, \{\s*relation,\s*resetChatsStack: true,?\s*\}\);/,
+    /openChat\(address, \{\s*relation,\s*resetChatsStack: true,?\s*\}\);/,
   );
-  // New never keeps a chat page of its own (design §1.3).
   assert.ok(!appTabs.includes('push("new"'));
-
-  // The same transition on the pure model: active becomes chats, the chat is
-  // the only page on the chats stack, New stays at its root.
-  let state = selectTab(initialTabsState(), "new");
+  assert.ok(!appTabs.includes("setNewKey"));
+  // The same transition on the pure model: New lives on the Chats stack,
+  // sending replaces the stack with the chat, back returns to the list.
+  let state = openNewChatPage(initialTabsState());
+  assert.equal(state.active, "chats");
+  assert.deepEqual(state.stacks.chats, [{ kind: "new" }]);
   state = openChatPage(
     resetStack(selectTab(state, "chats"), "chats"),
     "kl1peer",
@@ -164,28 +175,30 @@ test("sending from New lands in Chats with the chat open and New reset", () => {
   );
   assert.equal(state.active, "chats");
   assert.equal(state.stacks.chats.length, 1);
-  assert.deepEqual(state.stacks.new, []);
+  assert.equal(state.stacks.chats[0]?.kind, "chat");
   state = popPage(state, "chats");
   assert.equal(topPage(state, "chats"), null);
   assert.equal(atTabRoot(state), true);
 });
 
-test("sending from New drops an older chat from the Chats stack", () => {
+test("sending from New drops older Chats pages so back reaches the list", () => {
   const oldChat = {
     kind: "chat" as const,
     address: "kl1old",
     relation: "accepted" as const,
   };
   let state = pushPage(initialTabsState(), "chats", oldChat);
-  // The user left that chat open and switched to New.
-  state = selectTab(state, "new");
+  state = openNewChatPage(state);
+  assert.deepEqual(state.stacks.chats, [{ kind: "new" }]);
 
-  state = pushPage(
+  state = openChatPage(
     resetStack(selectTab(state, "chats"), "chats"),
-    "chats",
-    chat,
+    "kl1peer",
+    { relation: "requested" },
   );
-  assert.deepEqual(state.stacks.chats, [chat]);
+  assert.deepEqual(state.stacks.chats, [
+    { kind: "chat", address: "kl1peer", relation: "requested" },
+  ]);
 
   // Back returns to the Chats list, not to the older chat.
   state = popPage(state, "chats");
@@ -202,22 +215,76 @@ test("the system back key prompts to exit only at the active tab root", () => {
   );
   assert.match(appTabs, /if \(!atTabRoot\(current\)\)/);
   assert.match(appTabs, /t\.tabs\.exitHint/);
-  // New's root declines while its own chat page is on top (the page's newer
-  // handler, and LIFO dispatch, get the press).
-  assert.match(appTabs, /function newRootBack\(\)/);
-  assert.match(appTabs, /tabsRef\.current\.stacks\.new\.length > 0/);
-  assert.match(appTabs, /onBack=\{newRootBack\}/);
-  // Roots delegate: Settings and New decline at their roots so their own
-  // handlers can prompt (or fall through to the native exit on the 2nd press).
+  // New chat is a stacked page: the New page's own handler consumes back and
+  // returns to Chats; it no longer has a root-level prompt.
+  assert.ok(!appTabs.includes("function newRootBack"));
+  assert.ok(!appTabs.includes("stacks.new"));
+  assert.match(appTabs, /if \(current\.active !== "chats"\)/);
+  // Settings delegates its root press to the shell's double-press prompt.
   assert.match(settings, /return onBackAtRoot\(\);/);
   assert.match(newChat, /onBackRef\.current\(\) !== false/);
+  assert.match(newChat, /onClick=\{\(\) => onBack\(\)\}/);
 });
 
-test("the chats header no longer carries New, Lock now or Settings", () => {
+test("root tabs carry no back arrow; every subpage has a real back", () => {
+  // New chat is now a full-screen subpage: Back arrow + title.
+  const newHeadStart = newChat.indexOf('<div className="chats-head">');
+  const newHeadEnd = newChat.indexOf("</div>", newHeadStart);
+  assert.ok(newHeadStart >= 0 && newHeadEnd > newHeadStart);
+  const newHead = newChat.slice(newHeadStart, newHeadEnd);
+  assert.match(newHead, /aria-label=\{t\.back\}/);
+  assert.match(newHead, /←/);
+  assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
+  assert.match(newHead, /onClick=\{\(\) => onBack\(\)\}/);
+  assert.match(newChat, /platform\.subscribeBackButton/);
+  assert.match(newChat, /onBackRef\.current\(\) !== false/);
+
+  // Chats root: title + Lock now + New chat primary action, no back arrow.
+  const chatsHeadStart = chats.indexOf('<div className="chats-head">');
+  const chatsHeadEnd = chats.indexOf("</div>", chatsHeadStart);
+  assert.ok(chatsHeadStart >= 0 && chatsHeadEnd > chatsHeadStart);
+  const chatsHead = chats.slice(chatsHeadStart, chatsHeadEnd);
+  assert.match(chatsHead, /<h1>\{t\.chats\.title\}<\/h1>/);
+  assert.match(chatsHead, /className="icon-btn chats-lock"/);
+  assert.match(chatsHead, /className="header-cta"/);
+  assert.match(chatsHead, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(chatsHead, /\{t\.chats\.newChat\}/);
+  assert.ok(!chatsHead.includes("←"));
+  assert.ok(!chatsHead.includes("t.back"));
+
+  // Settings: the back arrow is guarded by page !== "root".
+  const settingsHeadStart = settings.indexOf('<div className="settings-head">');
+  const settingsHeadEnd = settings.indexOf(
+    '<div className="content settings">',
+    settingsHeadStart,
+  );
+  assert.ok(settingsHeadStart >= 0 && settingsHeadEnd > settingsHeadStart);
+  const settingsHead = settings.slice(settingsHeadStart, settingsHeadEnd);
+  assert.match(
+    settingsHead,
+    /\{page !== "root" \? \(\s*<button[\s\S]*?←[\s\S]*?\) : null\}/,
+  );
+
+  // Subpages keep their back arrow.
+  for (const page of [
+    source("../src/ChatScreen.tsx"),
+    source("../src/ExportSecretPage.tsx"),
+    source("../src/RequestsScreen.tsx"),
+  ]) {
+    assert.match(page, /aria-label=\{t\.back\}[\s\S]{0,160}←/);
+  }
+});
+
+test("the chats header carries Lock now and the New chat primary action", () => {
   assert.ok(!chats.includes("t.home.lockNow"));
   assert.ok(!chats.includes("onLocked"));
   assert.ok(!chats.includes("onOpenSettings"));
-  assert.match(chats, /<div className="chats-head">\s*<h1>\{t\.chats\.title\}<\/h1>/);
+  assert.match(chats, /aria-label=\{t\.settings\.account\.lockNow\}/);
+  assert.match(chats, /className="header-cta"/);
+  assert.match(chats, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(chats, /onClick=\{\(\) => onNewChat\?\.\(\)\}/);
+  assert.match(chats, /<span>\{t\.chats\.newChat\}<\/span>/);
+  assert.match(appTabs, /onNewChat=\{\(\) => openNewChat\(\)\}/);
 });
 
 test("the chats tab badge sums unread conversations and requests", () => {
@@ -284,22 +351,39 @@ test("reading an open chat refreshes the list and the badge", () => {
   assert.doesNotMatch(updaters, /setReadTick/);
 });
 
-test("a conversation page hides the mobile tab bar until the list returns", () => {
-  // §1.1 (2026-12-13): mobile chat pages fill the screen; Chats/New/Settings
-  // roots and their subpages — including the requests page — keep the bar.
-  assert.match(appTabs, /const chatOpen = activePage\(tabs\)\?\.kind === "chat"/);
-  assert.match(appTabs, /\{!desktop && !chatOpen \? tabbar : null\}/);
+test("conversation and New chat pages hide the mobile tab bar", () => {
+  // §1.1 (2026-12-16): mobile Chat and New chat fill the screen; Chats,
+  // Settings and their other subpages keep the bar.
+  assert.match(appTabs, /const fullScreen = pageHidesTabs\(tabs\)/);
+  assert.match(appTabs, /\{!desktop && !fullScreen \? tabbar : null\}/);
   assert.match(appTabs, /\{desktop \? tabbar : null\}/);
+  assert.equal(pageHidesTabs(initialTabsState()), false);
+  assert.equal(pageHidesTabs(pushPage(initialTabsState(), "chats", chat)), true);
+  assert.equal(
+    pageHidesTabs(openNewChatPage(initialTabsState())),
+    true,
+  );
+  assert.equal(
+    pageHidesTabs(pushPage(initialTabsState(), "chats", { kind: "requests" })),
+    false,
+  );
 });
 
-test("desktop renders the sidebar before the content in DOM order", () => {
+test("desktop renders the 220px sidebar before the content in DOM order", () => {
+  const css = source("../src/styles.css");
+  const desktop = css.slice(css.indexOf("@media (min-width: 900px)"));
   assert.match(appTabs, /DESKTOP_TABS_QUERY = "\(min-width: 900px\)"/);
   assert.match(appTabs, /matchMedia\(DESKTOP_TABS_QUERY\)/);
   assert.match(appTabs, /\{desktop \? tabbar : null\}/);
-  assert.match(appTabs, /\{!desktop && !chatOpen \? tabbar : null\}/);
-  // The address sits at the bottom of the sidebar (§1.2).
+  assert.match(appTabs, /\{!desktop && !fullScreen \? tabbar : null\}/);
+  // Top brand, New chat primary action, two destinations, bottom address.
+  assert.match(appTabs, /className="tabbar-new"/);
+  assert.match(appTabs, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(appTabs, /onClick=\{openNewChat\}/);
   assert.match(appTabs, /tabbar-address mono/);
   assert.match(appTabs, /displayAddress\(address\)/);
+  assert.match(desktop, /\.tabbar \{[^}]*width: 220px/);
+  assert.match(desktop, /\.tabbar-new \{[^}]*min-height: 44px/);
 });
 
 test("lock now sits on the Chats header and reports success upward", () => {
@@ -320,20 +404,48 @@ test("the unused applySettingsBack helper is gone", () => {
   assert.ok(!source("../src/settingsBack.ts").includes("applySettingsBack"));
 });
 
-test("tab labels exist in both locales", () => {
+test("tab labels and the new-chat vocabulary exist in both locales", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
     for (const value of [
       t.tabs.label,
       t.tabs.chats,
-      t.tabs.new,
       t.tabs.settings,
       t.tabs.chatsUnread(3),
       t.tabs.exitHint,
+      t.chats.newChat,
+      t.chats.shareAddress,
+      t.newChat.title,
+      t.newChat.sendRequest,
+      t.newChat.requestNote,
+      t.newChat.shareAddress,
+      t.chats.requests,
       t.settings.account.lockNow,
       t.settings.account.lockFailed,
     ]) {
-      assert.ok(value.length > 0, `${locale} tab string is empty`);
+      assert.ok(value.length > 0, `${locale} string is empty`);
     }
+    // Old vocabulary is gone from both catalogs.
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.tabs, "new"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.chats, "new"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.newChat, "start"));
   }
+  const en = STRINGS.en;
+  assert.equal(en.tabs.chats, "Chats");
+  assert.equal(en.tabs.settings, "Settings");
+  assert.equal(en.chats.newChat, "New chat");
+  assert.equal(en.newChat.title, "New chat");
+  assert.equal(en.newChat.sendRequest, "Send request");
+  assert.equal(en.chats.requests, "Message requests");
+  assert.equal(
+    en.newChat.requestNote,
+    "Your first message is sent as a message request (text only). They can accept before you can send more or add photos and voice.",
+  );
+  assert.equal(
+    en.chat.pendingNotice,
+    "Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.",
+  );
+  const i18n = source("../src/i18n.ts");
+  assert.ok(!i18n.includes("Start chat"));
+  assert.ok(!i18n.includes("New contact"));
 });

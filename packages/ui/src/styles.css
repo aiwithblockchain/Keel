@@ -29,6 +29,63 @@
   box-sizing: border-box;
 }
 
+/* Native-app touch surface: outside text inputs nothing is selectable, long
+   presses never open WebKit's magnifier or Copy/Look Up menu, and taps do not
+   flash a grey highlight. The page scrolls as before; touch-action stays off
+   html/body and is only tightened per control. */
+html,
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+*,
+*::before,
+*::after {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+img,
+a {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+/* Editing keeps text selection and the system edit menu (caret, paste). */
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* Addresses, URLs and export keys stay selectable by hand: when copying
+   fails the hints ask the user to select the text manually. */
+.settings-address-value,
+.settings-url,
+.qr-address,
+.export-key {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* Controls answer on touch-down without the double-tap zoom delay. */
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
 html,
 body,
 #root,
@@ -62,6 +119,27 @@ button:disabled {
   opacity: 0.45;
 }
 
+/* Touch has no grey tap highlight now; pressed controls darken slightly. */
+button:not(:disabled):active,
+[role="button"]:active,
+.avatar-cell:active {
+  filter: brightness(0.92);
+}
+
+/* Keyboard focus draws a ring; touch and mouse clicks leave no focus box. */
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 input,
 textarea {
   font: inherit;
@@ -72,6 +150,23 @@ textarea {
   padding: 12px 14px;
   width: 100%;
   outline: none;
+}
+
+/* 16px stops iOS from zooming the viewport when a field takes focus. */
+input:not([type="checkbox"]):not([type="radio"]),
+textarea,
+select {
+  font-size: 16px;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px var(--card) inset;
+  -webkit-text-fill-color: var(--ice);
+  caret-color: var(--ice);
+  transition: background-color 99999s ease-out;
 }
 
 /* Native toggles keep their intrinsic size; the text-input frame above must not stretch them. */
@@ -97,7 +192,7 @@ textarea:focus {
 }
 
 textarea {
-  resize: vertical;
+  resize: none;
   min-height: 96px;
 }
 
@@ -241,6 +336,7 @@ html.keel-keyboard-open .content.new-chat {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 16px 24px;
 }
 
@@ -253,6 +349,11 @@ html.keel-keyboard-open .content.new-chat {
   font-size: 11px;
   color: var(--muted);
   line-height: 1.5;
+}
+
+.hint.ok,
+.hint.bad {
+  color: var(--signal);
 }
 
 .mono {
@@ -280,9 +381,6 @@ html.keel-keyboard-open .content.new-chat {
   margin: 0;
   font-size: 13px;
   line-height: 1.6;
-  /* The address is meant to be selected and checked by hand. */
-  user-select: text;
-  -webkit-user-select: text;
   word-break: break-all;
 }
 
@@ -345,6 +443,30 @@ html.keel-keyboard-open .content.new-chat {
 .ob-content {
   display: flex;
   flex-direction: column;
+}
+
+/* Onboarding footer action area: primary action above the Back ghost button
+   (design: prototype .ob-actions). */
+.ob-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 16px
+    calc(
+      10px + max(
+        var(--keel-env-bottom),
+        var(--keel-safe-bottom, 0px)
+      )
+    );
+  background: var(--navy);
+  border-top: 1px solid var(--line);
+}
+
+.ob-actions .ghost {
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 16px;
 }
 
 .ob-spacer {
@@ -621,10 +743,6 @@ html.keel-keyboard-open .content.new-chat {
   margin-top: 6px;
 }
 
-.done-hint {
-  margin: -8px 2px 14px;
-}
-
 .lock-screen {
   flex: 1;
   display: flex;
@@ -719,6 +837,7 @@ html.keel-keyboard-open .content.new-chat {
   max-height: calc(100vh - 48px);
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .dialog h2 {
@@ -750,6 +869,7 @@ html.keel-keyboard-open .content.new-chat {
   width: 100%;
   max-height: 82%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--navy);
   border-top: 1px solid var(--line-strong);
   border-radius: 20px 20px 0 0;
@@ -902,7 +1022,9 @@ html.keel-keyboard-open .content.new-chat {
   gap: 14px;
 }
 
-/* Page bar: fixed above the scrolling content (prototype .appbar). */
+/* Page bar: fixed above the scrolling content (prototype .appbar). Every
+   root/subpage header uses the same structure; only subpages carry Back. */
+.chats-head,
 .settings-head {
   flex: 0 0 auto;
   display: flex;
@@ -913,14 +1035,56 @@ html.keel-keyboard-open .content.new-chat {
   background: var(--navy);
 }
 
+.chats-head h1,
 .settings-head h1 {
+  flex: 1;
+  min-width: 0;
   font-size: 18px;
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Chats header primary action (§1.1.1): 32px visual, 44×44 hit area. */
+.header-cta {
+  position: relative;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--signal);
+  background: var(--signal-dim);
+  color: var(--signal);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.header-cta::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.header-cta svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
 }
 
 .icon-btn {
+  position: relative;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -934,9 +1098,17 @@ html.keel-keyboard-open .content.new-chat {
   line-height: 1;
 }
 
-.icon-btn:hover {
-  border-color: var(--muted);
-  background: var(--card-2);
+.icon-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover {
+    border-color: var(--muted);
+    background: var(--card-2);
+  }
 }
 
 /* A settings group is a card; its title sits outside (design: prototype
@@ -975,6 +1147,21 @@ html.keel-keyboard-open .content.new-chat {
 .auto-lock-option {
   background: transparent;
   text-align: left;
+}
+
+.auto-lock-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.auto-lock-option-description {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
 .auto-lock-option.selected {
@@ -1498,8 +1685,10 @@ html.keel-keyboard-open .content.new-chat {
   border-color: rgba(244, 163, 163, 0.45);
 }
 
-.storage-clear:hover:not(:disabled) {
-  border-color: #f4a3a3;
+@media (hover: hover) and (pointer: fine) {
+  .storage-clear:hover:not(:disabled) {
+    border-color: #f4a3a3;
+  }
 }
 
 .permissions {
@@ -1535,201 +1724,14 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--signal);
 }
 
-/* In-app BIP-39 keyboard (import screen). No input renders here: the system
-   keyboard must never open for the recovery phrase. */
-.mn-input {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.mn-label {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-/* Fixed height: the keyboard and the Continue button keep the same vertical
-   position at 0/12/24 words; longer phrases scroll inside this box. */
-.mn-words-wrap {
-  position: relative;
-}
-
-.mn-words {
-  height: 140px;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 8px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-content: flex-start;
-  background: var(--card);
-}
-
-.mn-words::-webkit-scrollbar {
-  width: 4px;
-}
-
-.mn-words::-webkit-scrollbar-thumb {
-  background: var(--line-strong);
-  border-radius: 2px;
-}
-
-.mn-scroll-hint {
-  position: absolute;
-  right: 6px;
-  bottom: 4px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--card-2);
-  color: var(--muted);
-  font-size: 11px;
-  pointer-events: none;
-}
-
-/* Fixed one-line slot shared by the invalid-word and paste-failure hints: the
-   keyboard must not move when a hint appears, and an over-long hint is
-   ellipsized rather than wrapping. Empty state renders a non-breaking space. */
-.mn-error {
-  height: 26.5px;
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--signal);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.mn-word {
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 3px 7px;
-  font-size: 12px;
-  background: var(--card-2);
-}
-
-.mn-word.invalid {
-  border-color: #e88;
-  color: #f4a3a3;
-}
-
-.mn-word.current {
-  border-color: var(--signal);
-  color: var(--signal);
-}
-
-.mn-caret {
-  opacity: 0.6;
-  margin-left: 1px;
-}
-
-.mn-empty {
-  color: var(--muted-2);
-  font-size: 12px;
-}
-
-.mn-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.mn-meta-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.mn-count {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.mn-paste,
-.mn-clear {
-  font-size: 12px;
-  padding: 4px 10px;
-}
-
-.mn-candidates {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 6px;
-  height: 72px;
-  overflow-y: auto;
-}
-
-.mn-candidate {
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--card-2);
-  padding: 5px 10px;
-  font-size: 12px;
-}
-
-.mn-keyboard {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 5px;
-  margin-top: 2px;
-}
-
-.mn-key {
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--card);
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  text-align: center;
-}
-
-.mn-key:active {
-  background: var(--card-2);
-}
-
-.mn-key.wide {
-  font-size: 12px;
-}
-
-.mn-keybar {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
 /* CH-00 conversation list. Rows are read-only except click-to-open; unread is
    shown as a number badge, never color alone. */
 .chats {
   gap: 12px;
 }
 
-.chats-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.chats-head h1 {
-  flex: 1;
-  font-size: 22px;
-  line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+.chats {
+  gap: 12px;
 }
 
 .chats-lock {
@@ -1805,7 +1807,17 @@ html.keel-keyboard-open .content.new-chat {
   }
 }
 
-.chats-empty,
+.chats-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+
 .chats-error {
   display: flex;
   flex-direction: column;
@@ -1819,8 +1831,22 @@ html.keel-keyboard-open .content.new-chat {
   font-weight: 650;
 }
 
-.chats-empty .primary {
-  margin-top: 6px;
+.chats-empty strong {
+  color: var(--ice);
+}
+
+.empty-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 260px;
+  margin-top: 4px;
+}
+
+.empty-cta {
+  width: 100%;
+  padding: 11px 20px;
 }
 
 .chats-error-ref {
@@ -2122,6 +2148,7 @@ html.keel-keyboard-open .content.new-chat {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
@@ -2246,6 +2273,7 @@ html.keel-keyboard-open .composer {
   resize: none;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
 /* Text-limit hint above the composer; never blocks typing. */
@@ -2316,6 +2344,12 @@ html.keel-keyboard-open .composer {
 .composer-icon.mic.active {
   background: var(--brass);
   color: var(--navy);
+}
+
+/* Keep the browser's pan/zoom gestures from claiming the recording hold;
+   the global reset above already disables selection and callouts. */
+.composer-icon.mic {
+  touch-action: none;
 }
 
 .media-permission {
@@ -2515,6 +2549,41 @@ html.keel-keyboard-open .composer {
   border: none;
   padding: 0;
   cursor: pointer;
+}
+
+/* The play/replay control needs a 44px hit target; the glyph stays centred
+   in it. The downloading bubble is a button of its own and keeps its layout. */
+button.msg-voice-play {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Busy states (download, buffering, playing) stay at full contrast; the
+   spinner is the feedback, not a dimmed control. */
+.msg-voice:disabled,
+button.msg-voice-play:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.msg-voice-spin {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--signal);
+  animation: keel-banner-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-voice-spin {
+    animation: none;
+  }
 }
 
 .msg-voice-bar {
@@ -2741,6 +2810,16 @@ html.keel-keyboard-open .composer {
   gap: 12px;
 }
 
+.new-chat-lede {
+  margin: 0 0 12px;
+}
+
+.new-chat-share {
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 16px;
+}
+
 /* Paste and Scan QR stack as full-width secondaries (scan-spec §一). */
 .new-chat-actions {
   display: flex;
@@ -2864,7 +2943,19 @@ html.keel-keyboard-open .composer {
   padding: 5px 0 calc(5px + var(--keel-nav-safe-bottom, 0px));
 }
 
+.tablist {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+}
+
 .tabbar-brand {
+  display: none;
+}
+
+.tabbar-new {
   display: none;
 }
 
@@ -2886,16 +2977,15 @@ html.keel-keyboard-open .composer {
   font-size: 11px;
 }
 
-.tab:hover {
-  color: var(--ice);
+@media (hover: hover) and (pointer: fine) {
+  .tab:hover {
+    color: var(--ice);
+  }
 }
 
-/* The selected tab is told by icon and label colour, not a card block. */
+/* The selected tab is told by icon and label colour — both Signal — not a
+   card block (§1.1.1). */
 .tab[aria-selected="true"] {
-  color: var(--ice);
-}
-
-.tab[aria-selected="true"] .tab-icon {
   color: var(--signal);
 }
 
@@ -2962,6 +3052,7 @@ html.keel-keyboard-open .composer {
   }
 
   .tabbar {
+    flex: 0 0 220px;
     width: 220px;
     flex-direction: column;
     justify-content: flex-start;
@@ -2973,9 +3064,42 @@ html.keel-keyboard-open .composer {
 
   .tabbar-brand {
     display: block;
-    padding: 4px 8px 14px;
+    padding: 4px 8px 6px;
     font-weight: 600;
     letter-spacing: 0.02em;
+  }
+
+  .tabbar-new {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--signal);
+    color: var(--navy);
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+
+  .tabbar-new svg {
+    width: 14px;
+    height: 14px;
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+  }
+
+  .tablist {
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
   }
 
   .tab {
@@ -2983,7 +3107,9 @@ html.keel-keyboard-open .composer {
     flex-direction: row;
     justify-content: flex-start;
     gap: 10px;
+    min-height: 44px;
     padding: 10px 12px;
+    border-radius: 0;
   }
 
   /* The sidebar keeps a shallow selected-row tint next to the icon colour. */
@@ -3160,7 +3286,7 @@ html.keel-keyboard-open .composer {
   border: 1px solid var(--line-strong);
   background: var(--card-2);
   color: var(--ice);
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .profile-input:focus {
@@ -3425,6 +3551,7 @@ html.keel-keyboard-open .composer {
 .export-body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 16px 16px;
 }
 
@@ -3472,7 +3599,6 @@ html.keel-keyboard-open .composer {
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;
-  user-select: text;
 }
 
 .export-actions {
@@ -3514,8 +3640,11 @@ html.keel-keyboard-open .composer {
 
 /* Both shells put the camera in a native view under this WebView, so nothing
    opaque may paint while scanning — this contract is shared, not iOS-only.
+   The root element's background propagates to the canvas, so clearing only
+   `body` still leaves the shell's launch colour painted over the preview.
    The page and tab bar stay mounted (visibility, not display) so the New form
    keeps its address and first message. */
+html.scanning,
 html.scanning body {
   background: transparent;
 }
@@ -3791,4 +3920,83 @@ html.scanning .tabbar {
     width: 20px;
     height: 20px;
   }
+}
+
+/* Voice message routing and unplayed indicator
+   (docs/design/voice-output-routing.md §10/§11.1). */
+
+.voice-unread {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 0 2px var(--navy);
+  pointer-events: none;
+}
+
+.msg-voice-wrap {
+  position: relative;
+}
+
+.voice-route {
+  position: relative;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.voice-route::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.voice-route[aria-pressed="true"] {
+  color: var(--signal);
+  border-color: var(--signal);
+  background: var(--signal-dim);
+}
+
+.voice-route svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.voice-route:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ear-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: var(--navy);
+  pointer-events: none;
+}
+
+.voice-status {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
 }

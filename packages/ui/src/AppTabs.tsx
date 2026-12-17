@@ -9,6 +9,8 @@ import {
   atTabRoot,
   initialTabsState,
   openChatPage,
+  openNewChatPage,
+  pageHidesTabs,
   popPage,
   pushPage,
   resetStack,
@@ -72,22 +74,18 @@ function useDesktopTabs(): boolean {
 }
 
 /**
- * Navigation shell (§1.1/1.2/1.3): three tabs, each with its own stack.
- * Every tab root and every stacked page stays mounted so drafts, scroll
- * offsets and history survive tab switches; inactive panels are hidden and
- * inactive tabs get a platform adapter that ignores the system back key.
+ * Navigation shell (§1.1/1.2/1.3/13.1): two tabs (Chats / Settings), each
+ * with its own stack. New chat is a full-screen subpage inside the Chats
+ * stack; every root and stacked page stays mounted so drafts, scroll offsets
+ * and history survive tab switches; inactive panels are hidden and inactive
+ * tabs get a platform adapter that ignores the system back key.
  */
-/** Inline 24px tab glyphs; no icon dependency (§1.2 polish). */
+/** Inline 24px tab glyphs; no icon dependency (§1.1.1). */
 function TabIcon({ tab }: { tab: TabId }) {
   return (
     <svg viewBox="0 0 24 24" focusable="false">
       {tab === "chats" ? (
         <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L4 20l1-4.1a8.3 8.3 0 0 1-.9-3.8A8.4 8.4 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5z" />
-      ) : tab === "new" ? (
-        <>
-          <path d="M12 5v14" />
-          <path d="M5 12h14" />
-        </>
       ) : (
         <>
           <circle cx="12" cy="12" r="3.2" />
@@ -150,10 +148,17 @@ export function AppTabs({
   } | null>(null);
   const { address } = useSessionView();
   const [exitHint, setExitHint] = useState(false);
-  // Remount keys reset roots the design says reset (New after a send,
-  // Settings on re-tap); the stacks themselves live in `tabs`.
-  const [newKey, setNewKey] = useState(0);
+  // Remount keys reset a tab root on re-tap (Settings); the stacks themselves
+  // live in `tabs`.
   const [settingsKey, setSettingsKey] = useState(0);
+  // Share your address from Chats empty / New chat opens the existing account
+  // page under the Settings tab; back returns to the originating Chats page
+  // (the New chat draft stays mounted while the tab is hidden).
+  const [accountEntry, setAccountEntry] = useState<{
+    token: number;
+    from: "chats" | "new";
+  } | null>(null);
+  const accountToken = useRef(0);
   const [lockBusy, setLockBusy] = useState(false);
   const [lockFailed, setLockFailed] = useState(false);
   const lockFailedRef = useRef(false);
@@ -196,9 +201,9 @@ export function AppTabs({
     }
   }
 
-  // §1.1: a conversation page fills the screen; the mobile tab bar returns
-  // with the list. Requests and every other page keep it.
-  const chatOpen = activePage(tabs)?.kind === "chat";
+  // §1.1: a conversation or New chat page fills the screen; the mobile tab
+  // bar returns with the list or root.
+  const fullScreen = pageHidesTabs(tabs);
 
   const tabsRef = useRef(tabs);
   useEffect(() => {
@@ -229,7 +234,6 @@ export function AppTabs({
   const inactivePlatforms = useMemo(
     () => ({
       chats: withoutBack(platform),
-      new: withoutBack(platform),
       settings: withoutBack(platform),
     }),
     [platform],
@@ -271,14 +275,6 @@ export function AppTabs({
     return tabsRef.current.active === tab ? promptExit() : false;
   }
 
-  /** New's root declines while its own chat page is on top. */
-  function newRootBack(): boolean {
-    if (tabsRef.current.stacks.new.length > 0) {
-      return false;
-    }
-    return promptExitFor("new");
-  }
-
   useEffect(() => {
     return platform.subscribeBackButton(() => {
       // A failed lock blocks every exit path, including system back.
@@ -291,7 +287,7 @@ export function AppTabs({
         return false;
       }
       if (current.active !== "chats") {
-        // New and Settings roots own the press (see promptExitFor).
+        // Settings root owns the press (see promptExitFor).
         return false;
       }
       return promptExit();
@@ -334,26 +330,38 @@ export function AppTabs({
   }
 
   function pop(tab: TabId) {
-    setTabs((current) => {
-      const next = popPage(current, tab);
-      // Returning from a chat sent from New leaves a fresh form.
-      if (tab === "new" && next.stacks.new.length === 0) {
-        setNewKey((key) => key + 1);
-      }
-      return next;
-    });
+    setTabs((current) => popPage(current, tab));
+  }
+
+  function openNewChat() {
+    setTabs((current) => openNewChatPage(current));
+  }
+
+  function openShareAddress() {
+    const from = activePage(tabsRef.current)?.kind === "new" ? "new" : "chats";
+    accountToken.current += 1;
+    setAccountEntry({ token: accountToken.current, from });
+    setTabs((current) => activateTab(current, "settings"));
+  }
+
+  function returnFromShare() {
+    setAccountEntry(null);
+    setTabs((current) => activateTab(current, "chats"));
   }
 
   function openTab(tab: TabId) {
+    if (tab !== "settings" || accountEntry !== null) {
+      setAccountEntry(null);
+    }
+    if (tab === "chats" && accountEntry !== null) {
+      // Abandoning a shared-address account page leaves Settings at its root.
+      setSettingsKey((key) => key + 1);
+    }
     setTabs((current) => {
       const next = selectTab(current, tab);
-      if (current.active === tab) {
+      if (current.active === tab && tab === "settings") {
         // Re-tapping the active tab returns it to its root.
-        if (tab === "new") {
-          setNewKey((key) => key + 1);
-        } else if (tab === "settings") {
-          setSettingsKey((key) => key + 1);
-        }
+        setSettingsKey((key) => key + 1);
       }
       return next;
     });
@@ -384,14 +392,32 @@ export function AppTabs({
     switch (tab) {
       case "chats":
         return t.tabs.chats;
-      case "new":
-        return t.tabs.new;
       case "settings":
         return t.tabs.settings;
     }
   };
 
   function pageFor(tab: TabId, page: TabPage) {
+    if (page.kind === "new") {
+      return (
+        <NewChatScreen
+          core={core}
+          t={t}
+          onBack={() => pop("chats")}
+          onShareAddress={() => openShareAddress()}
+          onScanRequest={onScanRequest}
+          scannedAddress={scannedAddress}
+          onScannedConsumed={onScannedConsumed}
+          addressFocusRequest={addressFocusRequest}
+          onOpenConversation={(address, relation) => {
+            // §1.3: sending from New lands in Chats with the new chat open,
+            // as the only page above the Chats list; any older page is dropped
+            // so back returns to the list and New unmounts (draft cleared).
+            openChat(address, { relation, resetChatsStack: true });
+          }}
+        />
+      );
+    }
     if (page.kind === "requests") {
       return (
         <RequestsScreen
@@ -457,30 +483,12 @@ export function AppTabs({
                 openChat(address, { relation });
               }}
               onOpenRequests={() => push("chats", { kind: "requests" })}
-              onNewChat={() => openTab("new")}
+              onNewChat={() => openNewChat()}
+              onShareAddress={() => openShareAddress()}
               onCountsChange={setChatsUnread}
               readTick={readTick}
               toast={listToast}
               blockedAddress={blockedPeer}
-            />
-          ) : null}
-          {tab === "new" ? (
-            <NewChatScreen
-              key={`new-${newKey}`}
-              core={core}
-              t={t}
-              onBack={newRootBack}
-              onScanRequest={onScanRequest}
-              scannedAddress={scannedAddress}
-              onScannedConsumed={onScannedConsumed}
-              addressFocusRequest={addressFocusRequest}
-              onOpenConversation={(address, relation) => {
-                // §1.3: sending from New lands in Chats with the new chat
-                // open, as the only page above the Chats list; any older chat
-                // is dropped so back returns to the list. New resets too.
-                setNewKey((key) => key + 1);
-                openChat(address, { relation, resetChatsStack: true });
-              }}
             />
           ) : null}
           {tab === "settings" ? (
@@ -496,6 +504,8 @@ export function AppTabs({
               onLocked={onLocked}
               appVersion={appVersion}
               appBuild={appBuild}
+              accountEntry={accountEntry}
+              onAccountShareBack={returnFromShare}
             />
           ) : null}
         </div>
@@ -513,51 +523,61 @@ export function AppTabs({
   }
 
   const tabbar = (
-    <nav
-      className="tabbar"
-      role="tablist"
-      aria-label={t.tabs.label}
-      inert={lockFailed}
-    >
+    <div className="tabbar" inert={lockFailed}>
       <div className="tabbar-brand" aria-hidden="true">
         {t.brand}
         {__KEEL_DEMO__ === true ? (
           <span className="demo-badge">{t.demo.badge}</span>
         ) : null}
       </div>
-      {TAB_IDS.map((tab) => (
+      {desktop ? (
         <button
-          key={tab}
-          id={`tab-${tab}`}
-          className="tab"
-          role="tab"
+          className="tabbar-new"
           type="button"
-          aria-selected={tabs.active === tab}
-          aria-controls={`panel-${tab}`}
-          aria-label={
-            tab === "chats" && chatsUnread > 0
-              ? t.tabs.chatsUnread(chatsUnread)
-              : label(tab)
-          }
-          tabIndex={tabs.active === tab ? 0 : -1}
-          onClick={() => openTab(tab)}
-          onKeyDown={onTabKeyDown}
+          aria-label={t.chats.newChat}
+          onClick={openNewChat}
         >
-          <span className="tab-icon" aria-hidden="true">
-            <TabIcon tab={tab} />
-            {tab === "chats" && chatsUnread > 0 ? (
-              <span className="badge signal tab-badge" aria-hidden="true">
-                {chatsUnread > 99 ? "99+" : String(chatsUnread)}
-              </span>
-            ) : null}
-          </span>
-          <span className="tab-label">{label(tab)}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>{t.chats.newChat}</span>
         </button>
-      ))}
+      ) : null}
+      <div className="tablist" role="tablist" aria-label={t.tabs.label}>
+        {TAB_IDS.map((tab) => (
+          <button
+            key={tab}
+            id={`tab-${tab}`}
+            className="tab"
+            role="tab"
+            type="button"
+            aria-selected={tabs.active === tab}
+            aria-controls={`panel-${tab}`}
+            aria-label={
+              tab === "chats" && chatsUnread > 0
+                ? t.tabs.chatsUnread(chatsUnread)
+                : label(tab)
+            }
+            tabIndex={tabs.active === tab ? 0 : -1}
+            onClick={() => openTab(tab)}
+            onKeyDown={onTabKeyDown}
+          >
+            <span className="tab-icon" aria-hidden="true">
+              <TabIcon tab={tab} />
+              {tab === "chats" && chatsUnread > 0 ? (
+                <span className="badge signal tab-badge" aria-hidden="true">
+                  {chatsUnread > 99 ? "99+" : String(chatsUnread)}
+                </span>
+              ) : null}
+            </span>
+            <span className="tab-label">{label(tab)}</span>
+          </button>
+        ))}
+      </div>
       {address ? (
         <div className="tabbar-address mono">{displayAddress(address)}</div>
       ) : null}
-    </nav>
+    </div>
   );
 
   return (
@@ -583,7 +603,7 @@ export function AppTabs({
           </div>
         ))}
       </div>
-      {!desktop && !chatOpen ? tabbar : null}
+      {!desktop && !fullScreen ? tabbar : null}
 
       {lockFailed ? (
         <div

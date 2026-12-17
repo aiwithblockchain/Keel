@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -104,6 +106,13 @@ import type { OutboxItem } from "./sendQueue.ts";
 import { submitTextToQueue } from "./sendQueue.ts";
 import { networkProbeFor } from "./connection.ts";
 import type { VaultCoreClient } from "./types.ts";
+import { isVoicePlayed, markVoicePlayed } from "./voicePlayed.ts";
+import {
+  createVoiceRouteSession,
+  type VoiceRouteHintKey,
+  type VoiceRouteSession,
+  type VoiceRouteSnapshot,
+} from "./voiceRouteSession.ts";
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
 const MESSAGE_PAGE_SIZE = 50;
@@ -139,6 +148,68 @@ interface RecordingState {
   startedAt: number;
   cancelArmed: boolean;
   elapsedMs: number;
+}
+
+interface ActiveVoiceHandle {
+  messageId: string;
+  /** Stop immediately: pause, rewind and clear the visible progress. */
+  stop: () => void;
+  /** Interruption: pause in place and keep elapsed progress. */
+  pauseKeep: () => void;
+}
+
+interface ActiveVoiceOwner extends ActiveVoiceHandle {
+  session: VoiceRouteSession;
+  resetSession: () => void;
+}
+
+/** Only one voice message plays at a time across mounted chat pages. */
+let activeVoiceOwner: ActiveVoiceOwner | null = null;
+
+function stopActiveVoiceEverywhere(exceptMessageId?: string): boolean {
+  const owner = activeVoiceOwner;
+  if (!owner || (exceptMessageId && owner.messageId === exceptMessageId)) {
+    return false;
+  }
+  activeVoiceOwner = null;
+  owner.stop();
+  owner.resetSession();
+  return true;
+}
+
+interface VoiceUiValue {
+  session: VoiceRouteSession;
+  snapshot: VoiceRouteSnapshot;
+  showHint: (key: VoiceRouteHintKey) => void;
+  stopOthers: (messageId: string) => void;
+  setActive: (handle: ActiveVoiceHandle) => void;
+  clearActive: (messageId: string) => boolean;
+}
+
+const VoiceUiContext = createContext<VoiceUiValue | null>(null);
+
+function useVoiceUi(): VoiceUiValue {
+  const value = useContext(VoiceUiContext);
+  if (!value) {
+    throw new Error("VoiceUiContext is missing");
+  }
+  return value;
+}
+
+type VoiceChatKey =
+  | VoiceRouteHintKey
+  | NonNullable<VoiceRouteSnapshot["externalLineKey"]>
+  | VoiceRouteSnapshot["toggleLabelKey"];
+
+/** Session/voiceRouting keys carry the `chat.` namespace; Strings nests
+ *  them under `t.chat`. Strip it and fail safely on an unknown key. */
+function voiceChatText(t: Strings, key: VoiceChatKey | null | undefined): string {
+  if (!key || !key.startsWith("chat.")) {
+    return "";
+  }
+  const field = key.slice("chat.".length) as keyof Strings["chat"];
+  const value = t.chat[field];
+  return typeof value === "string" ? value : "";
 }
 
 /**
@@ -308,6 +379,102 @@ export function ChatScreen({
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const openedMenuAt = useRef(0);
+
+  // Voice routing: one controller per open chat; active playback itself is
+  // global (only one message plays at a time across chat layers).
+  const [voiceSnapshot, setVoiceSnapshot] = useState<VoiceRouteSnapshot | null>(
+    null,
+  );
+  const [voiceHintKey, setVoiceHintKey] = useState<VoiceRouteHintKey | null>(
+    null,
+  );
+  const [playedVoiceIds, setPlayedVoiceIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const voiceSessionRef = useRef<VoiceRouteSession | null>(null);
+  const voiceHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showVoiceHintRef = useRef<(key: VoiceRouteHintKey) => void>(() => {});
+  showVoiceHintRef.current = (key) => {
+    if (voiceHintTimer.current !== null) {
+      clearTimeout(voiceHintTimer.current);
+    }
+    setVoiceHintKey(key);
+    voiceHintTimer.current = setTimeout(() => {
+      voiceHintTimer.current = null;
+      setVoiceHintKey(null);
+    }, 2000);
+  };
+  const stopActiveVoiceRef = useRef<() => void>(() => {});
+  const voiceDisposedRef = useRef(false);
+  function buildVoiceSession(): VoiceRouteSession {
+    return createVoiceRouteSession(platform, {
+      onStateChange: (snapshot) => {
+        if (mounted.current) {
+          setVoiceSnapshot(snapshot);
+        }
+      },
+      onHint: (key) => showVoiceHintRef.current(key),
+      onPauseRequested: () => {
+        const owner = activeVoiceOwner;
+        if (owner && owner.session === voiceSessionRef.current) {
+          owner.pauseKeep();
+        }
+      },
+      onSuspended: () => stopActiveVoiceRef.current(),
+    });
+  }
+  const [voiceSession, setVoiceSession] = useState<VoiceRouteSession>(() =>
+    buildVoiceSession(),
+  );
+  voiceSessionRef.current = voiceSession;
+  const voiceSnap = voiceSnapshot ?? voiceSession.getSnapshot();
+
+  function stopActiveVoice() {
+    const owner = activeVoiceOwner;
+    const ownedHere = owner?.session === voiceSessionRef.current;
+    const stopped = stopActiveVoiceEverywhere();
+    if (!stopped || !ownedHere) {
+      voiceSessionRef.current?.switchMessage();
+    }
+    setVoiceHintKey(null);
+  }
+  stopActiveVoiceRef.current = stopActiveVoice;
+
+  function stopOtherVoices(messageId: string) {
+    stopActiveVoiceEverywhere(messageId);
+  }
+
+  function registerActiveVoice(handle: ActiveVoiceHandle) {
+    const session = voiceSessionRef.current;
+    if (!session) {
+      return;
+    }
+    activeVoiceOwner = {
+      ...handle,
+      session,
+      resetSession: () => session.switchMessage(),
+    };
+  }
+
+  function clearActiveVoice(messageId: string): boolean {
+    if (activeVoiceOwner && activeVoiceOwner.messageId === messageId) {
+      activeVoiceOwner = null;
+      return true;
+    }
+    return false;
+  }
+
+  function markVoicePlayedFor(messageId: string) {
+    markVoicePlayed(messageId);
+    setPlayedVoiceIds((current) => {
+      if (current.has(messageId)) {
+        return current;
+      }
+      const next = new Set(current);
+      next.add(messageId);
+      return next;
+    });
+  }
 
   // The queue exists from the first render: Send/enqueue paths must never
   // fall back to an optional call that silently drops a message. Without a
@@ -555,6 +722,8 @@ export function ChatScreen({
       // The page unmounted, or the finger lifted, while the gate resolved.
       return;
     }
+    // Recording takes over the audio session: stop any voice message first.
+    stopActiveVoice();
     const session = sessionRef.current;
     // The start stays pending while the microphone prompt is up; a repeat
     // press in that window must not reach the recorder again.
@@ -1326,6 +1495,50 @@ export function ChatScreen({
     };
   }, []);
 
+  // Voice controller lifecycle: start on mount, stop + release on unmount.
+  // StrictMode replays effects on the same instance, so a session disposed by
+  // the simulated unmount is replaced with a fresh one before starting.
+  useEffect(() => {
+    stopActiveVoiceEverywhere();
+    let session = voiceSessionRef.current ?? buildVoiceSession();
+    if (voiceDisposedRef.current) {
+      session = buildVoiceSession();
+      voiceDisposedRef.current = false;
+      voiceSessionRef.current = session;
+      setVoiceSession(session);
+    }
+    void session.start();
+    return () => {
+      if (activeVoiceOwner?.session === session) {
+        stopActiveVoiceEverywhere();
+      }
+      session.dispose();
+      voiceDisposedRef.current = true;
+      if (voiceHintTimer.current !== null) {
+        clearTimeout(voiceHintTimer.current);
+        voiceHintTimer.current = null;
+      }
+    };
+    // The callbacks close over stable refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Opening the contact page replaces the thread; leave no voice playing.
+  useEffect(() => {
+    if (contactOpen) {
+      stopActiveVoiceRef.current();
+    }
+  }, [contactOpen]);
+
+  // Hidden tabs switch their platform adapter; stop playback when this chat
+  // leaves the foreground tab.
+  const initialPlatformRef = useRef(platform);
+  useEffect(() => {
+    if (platform !== initialPlatformRef.current) {
+      stopActiveVoiceRef.current();
+    }
+  }, [platform]);
+
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
@@ -1772,6 +1985,9 @@ export function ChatScreen({
         void refreshPeerProfile();
       } else {
         appActive.current = false;
+        // Background/lock immediately stop playback; returning foreground
+        // never resumes automatically.
+        stopActiveVoiceRef.current();
       }
     });
   }, [platform, refreshMessages, refreshPeerProfile]);
@@ -1807,6 +2023,14 @@ export function ChatScreen({
             }
           })
           .catch(() => undefined);
+      }),
+      // Locks normally unmount the tab shell (cleanup stops playback); these
+      // keep a still-mounted page silent if a lock event arrives first.
+      core.subscribeUiEvent("app-locked", () => {
+        stopActiveVoiceRef.current();
+      }),
+      core.subscribeUiEvent("soft-locked", () => {
+        stopActiveVoiceRef.current();
       }),
     ];
     return () => {
@@ -1922,10 +2146,27 @@ export function ChatScreen({
     );
   }
 
+  const voiceUi: VoiceUiValue = {
+    session: voiceSession,
+    snapshot: voiceSnap,
+    showHint: (key) => showVoiceHintRef.current(key),
+    stopOthers: stopOtherVoices,
+    setActive: registerActiveVoice,
+    clearActive: clearActiveVoice,
+  };
+
   return (
-    <div className="page">
-      <div className="chat">
-        <div className="chat-head">
+    <VoiceUiContext.Provider value={voiceUi}>
+      <div
+        className="page"
+        onClick={() => {
+          if (voiceHintKey) {
+            setVoiceHintKey(null);
+          }
+        }}
+      >
+        <div className="chat">
+          <div className="chat-head">
           <button
             className="icon-btn"
             type="button"
@@ -2148,11 +2389,27 @@ export function ChatScreen({
               const seed = staleSeeds.has(message.id)
                 ? undefined
                 : localMedia.current.get(message.id);
+              const isVoiceAttachment = attachment?.kind === "voice";
+              const voicePlayed =
+                !isVoiceAttachment || mine
+                  ? true
+                  : playedVoiceIds.has(message.id) ||
+                    isVoicePlayed(message.id);
+              const voiceDownload =
+                isVoiceAttachment && attachment
+                  ? downloads[attachment.mediaId]
+                  : undefined;
+              const showVoiceUnread =
+                isVoiceAttachment &&
+                !mine &&
+                !voicePlayed &&
+                voiceDownload?.phase !== "failed";
+              const voiceBlocked = recording !== null || recordStarting;
               return (
                 <div
                   className={`msg ${mine ? "me" : "them"}${
-                    focusedMessageId === message.id ? " msg-target" : ""
-                  }`}
+                    isVoiceAttachment ? " msg-voice-wrap" : ""
+                  }${focusedMessageId === message.id ? " msg-target" : ""}`}
                   // Same-address layers can duplicate this DOM id; the
                   // notification batch scopes it once only one layer exists.
                   id={messageDomId(message.id)}
@@ -2180,6 +2437,9 @@ export function ChatScreen({
                     openMessageMenu(message, event.currentTarget);
                   }}
                 >
+                  {showVoiceUnread ? (
+                    <span className="voice-unread" aria-hidden="true" />
+                  ) : null}
                   <div className="body">
                     {attachment ? (
                       attachment.kind === "image" ? (
@@ -2224,6 +2484,11 @@ export function ChatScreen({
                         >
                           <IncomingVoice
                             attachment={attachment}
+                            messageId={message.id}
+                            isOwn={mine}
+                            played={voicePlayed}
+                            blocked={voiceBlocked}
+                            onPlayed={() => markVoicePlayedFor(message.id)}
                             state={viewWithLocalCopy(
                               downloads[attachment.mediaId],
                               seed,
@@ -2243,6 +2508,11 @@ export function ChatScreen({
                       ) : (
                         <IncomingVoice
                           attachment={attachment}
+                          messageId={message.id}
+                          isOwn={mine}
+                          played={voicePlayed}
+                          blocked={voiceBlocked}
+                          onPlayed={() => markVoicePlayedFor(message.id)}
                           state={downloads[attachment.mediaId]}
                           t={t}
                           onDownload={() => startDownload(attachment.mediaId)}
@@ -2500,6 +2770,10 @@ export function ChatScreen({
             ref={draftRef}
             className="composer-input"
             rows={1}
+            enterKeyHint="send"
+            autoComplete="off"
+            autoCapitalize="sentences"
+            spellCheck={false}
             value={draft}
             placeholder={
               notice === "pending"
@@ -2887,12 +3161,21 @@ export function ChatScreen({
             );
           })()
         : null}
-      {blockToast ? (
-        <div className="ob-toast" role="status" aria-live="polite">
-          {blockToast}
-        </div>
-      ) : null}
-    </div>
+        {voiceHintKey ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {voiceChatText(t, voiceHintKey)}
+          </div>
+        ) : null}
+        {blockToast ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {blockToast}
+          </div>
+        ) : null}
+        {voiceSnap.shieldVisible ? (
+          <div className="ear-shield" aria-hidden="true" />
+        ) : null}
+      </div>
+    </VoiceUiContext.Provider>
   );
 }
 
@@ -2908,6 +3191,32 @@ function MicIcon() {
       <path
         d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2Z"
         fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+function EarpieceIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path
+        d="M7 4h3l2 5-2 1a11 11 0 0 0 4 4l1-2 5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 4 6a2 2 0 0 1 2-2Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+function SpeakerIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path d="M4 9v6h4l5 4V5L8 9H4Z" fill="currentColor" />
+      <path
+        d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
       />
     </svg>
   );
@@ -3042,6 +3351,11 @@ function IncomingImage({
 /** Incoming voice: tap downloads; playback starts when the bytes land. */
 function IncomingVoice({
   attachment,
+  messageId,
+  isOwn,
+  played,
+  blocked,
+  onPlayed,
   state,
   t,
   onDownload,
@@ -3049,6 +3363,11 @@ function IncomingVoice({
   onLoadError,
 }: {
   attachment: MessageAttachment;
+  messageId: string;
+  isOwn: boolean;
+  played: boolean;
+  blocked: boolean;
+  onPlayed: () => void;
   state: MediaDownloadState | undefined;
   t: Strings;
   onDownload: () => void;
@@ -3058,47 +3377,34 @@ function IncomingVoice({
   onLoadError?: () => void;
 }) {
   const wantPlay = useRef(false);
+  // Set synchronously in the tap handler so the busy surface is on screen
+  // before the parent's download state lands (animation first).
+  const [pending, setPending] = useState(false);
   const durationMs = attachment.durationMs ?? 0;
-  if (!state || state.phase === "downloading") {
-    const percent =
-      state?.phase === "downloading" && state.progress !== null
-        ? `${Math.round(state.progress * 100)}%`
-        : null;
-    const stageLabel =
-      state?.phase === "downloading"
-        ? state.stage === "downloading"
-          ? t.chat.mediaDownloading
-          : state.stage === "decrypting"
-            ? t.chat.mediaDecrypting
-            : state.stage === "writing"
-              ? t.chat.mediaWriting
-              : null
-        : null;
+  useEffect(() => {
+    // A tap that the parent refuses (startDownload early return) must not
+    // leave the bubble spinning forever.
+    if (pending && state?.phase !== "downloading") {
+      setPending(false);
+    }
+  }, [pending, state?.phase]);
+  if (state?.phase === "ready") {
     return (
-      <button
-        className="msg-voice"
-        type="button"
-        onClick={() => {
-          wantPlay.current = true;
-          onDownload();
-        }}
-        aria-busy="true"
-      >
-        <span className="msg-voice-play" aria-hidden="true">
-          ▶
-        </span>
-        <span className="msg-voice-time mono">
-          {formatVoiceDuration(durationMs)}
-        </span>
-        <span className="hint">
-          {percent
-            ? t.chat.downloadProgress(percent)
-            : (stageLabel ?? t.chat.voiceMessage)}
-        </span>
-      </button>
+      <VoicePlayer
+        url={state.url}
+        durationMs={state.durationMs ?? durationMs}
+        messageId={messageId}
+        isOwn={isOwn}
+        played={played}
+        blocked={blocked}
+        onPlayed={onPlayed}
+        t={t}
+        autoPlay={wantPlay.current}
+        onLoadError={onLoadError}
+      />
     );
   }
-  if (state.phase === "failed") {
+  if (state?.phase === "failed") {
     const unavailable = !onRetry || isMediaGone(state.code);
     return (
       <div className="msg-voice">
@@ -3109,45 +3415,274 @@ function IncomingVoice({
           {unavailable ? t.chat.mediaUnavailable : t.chat.voiceLoadFailed}
         </span>
         {unavailable ? null : (
-          <button className="ghost" type="button" onClick={onRetry}>
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              if (!isOwn && !played) {
+                onPlayed();
+              }
+              setPending(true);
+              onRetry();
+            }}
+          >
             {t.retry}
           </button>
         )}
       </div>
     );
   }
+  const downloading = pending || state?.phase === "downloading";
+  const active = state?.phase === "downloading" ? state : null;
+  const percent =
+    active && active.progress !== null
+      ? `${Math.round(active.progress * 100)}%`
+      : null;
+  const stageLabel =
+    active?.stage === "downloading"
+      ? t.chat.mediaDownloading
+      : active?.stage === "decrypting"
+        ? t.chat.mediaDecrypting
+        : active?.stage === "writing"
+          ? t.chat.mediaWriting
+          : null;
+  const hint = percent
+    ? t.chat.downloadProgress(percent)
+    : (stageLabel ??
+      (downloading ? t.chat.mediaDownloading : t.chat.voiceMessage));
   return (
-    <VoicePlayer
-      url={state.url}
-      durationMs={state.durationMs ?? durationMs}
-      t={t}
-      autoPlay={wantPlay.current}
-      onLoadError={onLoadError}
-    />
+    <button
+      className="msg-voice"
+      type="button"
+      onClick={() => {
+        if (downloading || blocked) {
+          return;
+        }
+        if (!isOwn && !played) {
+          onPlayed();
+        }
+        wantPlay.current = true;
+        setPending(true);
+        onDownload();
+      }}
+      disabled={downloading || blocked}
+      aria-busy={downloading ? true : undefined}
+    >
+      {downloading ? (
+        <span className="msg-voice-spin" aria-hidden="true" />
+      ) : (
+        <span className="msg-voice-play" aria-hidden="true">
+          ▶
+        </span>
+      )}
+      <span className="msg-voice-time mono">
+        {formatVoiceDuration(durationMs)}
+      </span>
+      <span className="hint">{hint}</span>
+    </button>
   );
 }
 
-/** Plays one local voice file with progress, pause and replay. */
+/** Plays one local voice file: a tap buffers then plays, a tap while playing
+ *  pauses (next tap resumes), and an ended clip shows a replay glyph that
+ *  starts over from zero. Routing follows VoiceRouteSession. */
 function VoicePlayer({
   url,
   durationMs,
+  messageId,
+  isOwn,
+  played,
+  blocked,
+  onPlayed,
   t,
   autoPlay = false,
   onLoadError,
 }: {
   url: string;
   durationMs: number;
+  messageId: string;
+  isOwn: boolean;
+  played: boolean;
+  blocked: boolean;
+  onPlayed: () => void;
   t: Strings;
   autoPlay?: boolean;
   onLoadError?: () => void;
 }) {
+  const voice = useVoiceUi();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const attempted = useRef(false);
-  const [playing, setPlaying] = useState(false);
+  const reportedError = useRef(false);
+  const failureReported = useRef(false);
+  const markedPlayed = useRef(false);
+  const mountedRef = useRef(true);
+  const blockedRef = useRef(blocked);
+  blockedRef.current = blocked;
+  // UI first: the buffering surface appears on tap, before `play()` settles.
+  const [status, setStatus] = useState<
+    "idle" | "starting" | "playing" | "paused" | "ended" | "failed"
+  >(autoPlay && !blocked ? "starting" : "idle");
   const [elapsed, setElapsed] = useState(0);
-  const [failed, setFailed] = useState(false);
   const total = durationMs > 0 ? durationMs : 1;
   const fraction = Math.min(1, elapsed / total);
+  const playing = status === "playing";
+  const starting = status === "starting";
+  // Synchronous guard for repeated taps while a play() promise is pending,
+  // plus a generation token so an older play() rejection cannot clear a newer
+  // attempt's guard.
+  const playPending = useRef(false);
+  const playAttempt = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+      const wasActive = voice.clearActive(messageId);
+      if (wasActive) {
+        voice.session.switchMessage();
+      }
+    };
+    // The session and coordinator functions are stable for this mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // One reporter for both an audio error and a rejected play(), so the
+  // stale-copy fallback runs at most once. Bumping the attempt generation
+  // first also drops any in-flight beginAttempt result before it can
+  // overwrite the failed state; the re-entry flag makes an onError plus a
+  // play() rejection report a single failure.
+  function reportFailure() {
+    if (failureReported.current) {
+      return;
+    }
+    failureReported.current = true;
+    playAttempt.current += 1;
+    playPending.current = false;
+    voice.clearActive(messageId);
+    setStatus("failed");
+    voice.session.fail();
+    if (!reportedError.current) {
+      reportedError.current = true;
+      onLoadError?.();
+    }
+  }
+
+  // pause() while play() is still pending rejects that play() with
+  // AbortError; it interrupts a start, it is not a load failure.
+  function isInterruptedPlay(error: unknown) {
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      (error as { name?: unknown }).name === "AbortError"
+    );
+  }
+
+  function markPlayedOnce() {
+    if (isOwn || played || markedPlayed.current) {
+      return;
+    }
+    markedPlayed.current = true;
+    onPlayed();
+  }
+
+  function registerActiveVoice() {
+    voice.setActive({
+      messageId,
+      stop: () => {
+        playAttempt.current += 1;
+        playPending.current = false;
+        attempted.current = false;
+        const audio = audioRef.current;
+        if (audio) {
+          audio.pause();
+          audio.currentTime = 0;
+        }
+        if (mountedRef.current) {
+          setElapsed(0);
+          setStatus("idle");
+        }
+      },
+      pauseKeep: () => {
+        playAttempt.current += 1;
+        playPending.current = false;
+        audioRef.current?.pause();
+        if (mountedRef.current) {
+          setStatus((current) =>
+            current === "playing" || current === "starting"
+              ? "paused"
+              : current,
+          );
+        }
+      },
+    });
+  }
+
+  function startPlayback(audio: HTMLAudioElement, resume = false) {
+    if (blockedRef.current) {
+      return;
+    }
+    const attempt = ++playAttempt.current;
+    playPending.current = true;
+    failureReported.current = false;
+    setStatus("starting");
+    markPlayedOnce();
+    voice.stopOthers(messageId);
+    registerActiveVoice();
+    void (async () => {
+      const result = await voice.session.beginAttempt({ resume });
+      if (playAttempt.current !== attempt) {
+        return;
+      }
+      if (!result.ok) {
+        playPending.current = false;
+        if (resume) {
+          // A refused resume stays paused so progress and the manual route
+          // survive until the user tries again.
+          setStatus("paused");
+        } else {
+          setStatus("idle");
+          voice.clearActive(messageId);
+        }
+        // Cold-start speaker-device mute is shown by the inline muted status
+        // line only; a resumed attempt or a route failure still toasts once.
+        if (
+          result.hintKey &&
+          (result.hintKey !== "chat.voiceMutedHint" || resume)
+        ) {
+          voice.showHint(result.hintKey);
+        }
+        return;
+      }
+      audio.play().then(
+        () => {
+          if (playAttempt.current === attempt) {
+            playPending.current = false;
+            voice.session.markPlaying();
+          }
+        },
+        (error: unknown) => {
+          if (playAttempt.current !== attempt) {
+            return;
+          }
+          playPending.current = false;
+          if (isInterruptedPlay(error)) {
+            // An interruption leaves no onPause if the start itself was cut;
+            // return to idle so the next tap can start again.
+            voice.session.pause();
+            voice.clearActive(messageId);
+            setStatus((current) => (current === "starting" ? "idle" : current));
+            return;
+          }
+          reportFailure();
+        },
+      );
+    })();
+  }
 
   useEffect(() => {
     if (!autoPlay) {
@@ -3157,69 +3692,165 @@ function VoicePlayer({
     if (!audio) {
       return;
     }
+    if (blockedRef.current) {
+      setStatus("idle");
+      return;
+    }
     attempted.current = true;
-    void audio.play().catch(() => setFailed(true));
+    startPlayback(audio);
   }, [autoPlay]);
 
   function toggle() {
+    if (starting || blockedRef.current) {
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) {
       return;
     }
-    attempted.current = true;
-    setFailed(false);
-    if (playing) {
+    if (status === "playing") {
+      // Playing is always pausable, even if play() has not settled yet.
+      playAttempt.current += 1;
+      playPending.current = false;
       audio.pause();
+      voice.session.pause();
+      setStatus("paused");
       return;
     }
-    if (audio.ended || elapsed >= total) {
+    if (playPending.current) {
+      return;
+    }
+    attempted.current = true;
+    const resume = status === "paused";
+    if (status === "ended" || audio.ended || elapsed >= total) {
       audio.currentTime = 0;
       setElapsed(0);
     }
-    void audio.play().catch(() => setFailed(true));
+    if (status === "failed") {
+      audio.currentTime = 0;
+      setElapsed(0);
+    }
+    startPlayback(audio, resume);
   }
 
+  async function toggleRoute() {
+    if (blockedRef.current) {
+      return;
+    }
+    const result = await voice.session.toggleRoute();
+    if (result.hintKey) {
+      voice.showHint(result.hintKey);
+    }
+  }
+
+  const activeLocal = starting || playing;
+  const externalVisible =
+    activeLocal &&
+    voice.snapshot.external !== "none" &&
+    voice.snapshot.externalLineVisible;
+  const mutedVisible =
+    voice.snapshot.mutedHintKey !== null &&
+    voice.snapshot.external === "none" &&
+    (activeLocal || (status === "idle" && attempted.current));
+  let statusText: string | null = null;
+  if (status === "failed") {
+    statusText = t.chat.voicePlaybackFailed;
+  } else if (starting) {
+    statusText = t.chat.buffering;
+  } else if (externalVisible && voice.snapshot.externalLineKey) {
+    statusText = voiceChatText(t, voice.snapshot.externalLineKey);
+  } else if (mutedVisible && voice.snapshot.mutedHintKey) {
+    statusText = voiceChatText(t, voice.snapshot.mutedHintKey);
+  }
+  const toggleVisible = activeLocal && !blocked && voice.snapshot.toggleVisible;
+  const routeLabel = voiceChatText(t, voice.snapshot.toggleLabelKey);
+  const speakerActive = voice.snapshot.togglePressed;
+  const unplayed =
+    !isOwn && !played && (status === "idle" || status === "ended");
+  const playAriaLabel = playing
+    ? t.chat.pause
+    : starting
+      ? t.chat.buffering
+      : unplayed
+        ? t.chat.voiceUnplayedAria
+        : t.chat.play;
+
   return (
-    <div className={`msg-voice${playing ? " playing" : ""}`}>
-      <audio
-        ref={audioRef}
-        src={url}
-        preload="metadata"
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false);
-          setElapsed(0);
-        }}
-        onError={() => {
-          setPlaying(false);
-          // A bad source also errors on preload; only a real attempt counts.
-          if (attempted.current) {
-            setFailed(true);
-            onLoadError?.();
+    <>
+      <div className={`msg-voice${playing ? " playing" : ""}`}>
+        <audio
+          ref={audioRef}
+          src={url}
+          preload="metadata"
+          onPlay={() => {
+            playPending.current = false;
+            setStatus("playing");
+          }}
+          onPause={() => {
+            setStatus((current) =>
+              current === "playing" || current === "starting"
+                ? "paused"
+                : current,
+            );
+          }}
+          onEnded={() => {
+            setStatus("ended");
+            setElapsed(0);
+            voice.session.end();
+            voice.clearActive(messageId);
+          }}
+          onError={() => {
+            // A bad source also errors on preload; only a real attempt counts.
+            if (attempted.current) {
+              reportFailure();
+            }
+          }}
+          onTimeUpdate={(event) =>
+            setElapsed(event.currentTarget.currentTime * 1000)
           }
-        }}
-        onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime * 1000)}
-      />
-      <button
-        className="msg-voice-play"
-        type="button"
-        aria-label={playing ? t.chat.pause : t.chat.play}
-        onClick={toggle}
-      >
-        {playing ? "❚❚" : "▶"}
-      </button>
-      <span className="msg-voice-bar" aria-hidden="true">
-        <span style={{ width: `${Math.round(fraction * 100)}%` }} />
-      </span>
-      <span className="msg-voice-time mono">
-        {playing || elapsed > 0
-          ? formatVoiceDuration(elapsed)
-          : formatVoiceDuration(durationMs)}
-      </span>
-      {failed ? (
-        <span className="hint">{t.chat.voicePlaybackFailed}</span>
+        />
+        <button
+          className="msg-voice-play"
+          type="button"
+          aria-label={playAriaLabel}
+          disabled={starting || blocked}
+          onClick={toggle}
+        >
+          {status === "starting" ? (
+            <span className="msg-voice-spin" aria-hidden="true" />
+          ) : status === "playing" ? (
+            "❚❚"
+          ) : status === "ended" ? (
+            "↻"
+          ) : (
+            "▶"
+          )}
+        </button>
+        <span className="msg-voice-bar" aria-hidden="true">
+          <span style={{ width: `${Math.round(fraction * 100)}%` }} />
+        </span>
+        <span className="msg-voice-time mono">
+          {playing || elapsed > 0
+            ? formatVoiceDuration(elapsed)
+            : formatVoiceDuration(durationMs)}
+        </span>
+        {toggleVisible ? (
+          <button
+            className="voice-route"
+            type="button"
+            aria-pressed={speakerActive}
+            aria-label={routeLabel}
+            title={routeLabel}
+            disabled={blocked}
+            onClick={() => void toggleRoute()}
+          >
+            {speakerActive ? <SpeakerIcon /> : <EarpieceIcon />}
+          </button>
+        ) : null}
+      </div>
+      {statusText ? (
+        <span className="voice-status">{statusText}</span>
       ) : null}
-    </div>
+    </>
   );
 }

@@ -15,9 +15,10 @@ import { scanEntryAvailable } from "./scan.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
- * CH-03 new chat. The address is checked with an exact `directory_lookup` (no
- * suggestions); the first message then goes out with `message_send` and the
- * new conversation opens in the `requested` state, where CH-02 locks further
+ * CH-03 new chat, a full-screen subpage inside the Chats stack (§1.3). The
+ * address is checked with an exact `directory_lookup` (no suggestions); the
+ * first message then goes out as a message request with `message_send` and
+ * the conversation opens in the `requested` state, where CH-02 locks further
  * sends until the peer accepts. Client ids are reused across retries of the
  * same address + text so a resend cannot duplicate the request.
  */
@@ -25,6 +26,7 @@ export function NewChatScreen({
   core,
   t,
   onBack,
+  onShareAddress,
   onOpenConversation,
   onScanRequest,
   scannedAddress = null,
@@ -33,8 +35,10 @@ export function NewChatScreen({
 }: {
   core: VaultCoreClient;
   t: Strings;
-  /** Returns false to decline the press (the tab shell then prompts to exit). */
+  /** Full-screen subpage back: returns to the Chats list and clears the draft. */
   onBack: () => boolean | void;
+  /** Opens the existing account page Copy / Show QR entry, draft preserved. */
+  onShareAddress?: () => void;
   onOpenConversation: (address: string, relation: Relation) => void;
   /** Asks the app root to open the scan overlay above the tab bar. */
   onScanRequest?: () => void;
@@ -252,20 +256,19 @@ export function NewChatScreen({
 
   return (
     <div className="page">
+      <div className="chats-head">
+        <button
+          className="icon-btn"
+          type="button"
+          aria-label={t.back}
+          onClick={() => onBack()}
+        >
+          ←
+        </button>
+        <h1>{t.newChat.title}</h1>
+      </div>
       <div className="content new-chat">
-        <div className="chats-head">
-          <button
-            className="icon-btn"
-            type="button"
-            aria-label={t.back}
-            onClick={onBack}
-          >
-            ←
-          </button>
-          <h1>{t.newChat.title}</h1>
-        </div>
-
-        <p className="hint">{t.newChat.lede}</p>
+        <p className="ob-lede new-chat-lede">{t.newChat.lede}</p>
 
         <div className="field">
           <label htmlFor="keel-new-address">{t.newChat.addressLabel}</label>
@@ -277,6 +280,8 @@ export function NewChatScreen({
             spellCheck={false}
             autoCapitalize="none"
             autoCorrect="off"
+            autoComplete="off"
+            inputMode="text"
             onChange={(event) => setAddress(event.target.value)}
           />
         </div>
@@ -315,6 +320,10 @@ export function NewChatScreen({
             id="keel-first-message"
             value={text}
             placeholder={t.newChat.messagePlaceholder}
+            enterKeyHint="send"
+            autoComplete="off"
+            autoCapitalize="sentences"
+            spellCheck={false}
             onChange={(event) => setText(event.target.value)}
             onCompositionStart={() => {
               composingRef.current = true;
@@ -342,6 +351,8 @@ export function NewChatScreen({
             }}
           />
         </div>
+
+        <p className="hint new-chat-note">{t.newChat.requestNote}</p>
 
         {error ? (
           <p className="lock-error" role="alert">
@@ -371,9 +382,16 @@ export function NewChatScreen({
             ? t.newChat.checking
             : busy === "sending"
               ? t.newChat.sending
-              : t.newChat.start}
+              : t.newChat.sendRequest}
         </button>
         <p className="hint">{t.newChat.hint}</p>
+        <button
+          className="ghost new-chat-share"
+          type="button"
+          onClick={() => onShareAddress?.()}
+        >
+          {t.newChat.shareAddress}
+        </button>
       </div>
     </div>
   );

@@ -340,7 +340,7 @@ test("the tab bar stays after the panels, so it anchors to the shell bottom", ()
   assert.match(styles, /\.app-tabs \{[^}]*flex-direction: column/);
   assert.match(styles, /\.tab-panels \{[^}]*flex: 1/);
   const panelsAt = appTabs.indexOf('className="tab-panels"');
-  const barAt = appTabs.indexOf("{!desktop && !chatOpen ? tabbar : null}");
+  const barAt = appTabs.indexOf("{!desktop && !fullScreen ? tabbar : null}");
   assert.ok(panelsAt >= 0, "the mobile shell renders the panels");
   assert.ok(barAt > panelsAt, "the mobile tab bar follows the panels in flow");
 });

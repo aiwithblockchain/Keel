@@ -39,6 +39,18 @@ export interface NetworkPermissionDeps {
    * Never surfaces as user-visible "permission" wording.
    */
   readRestricted?(): Promise<boolean | null>;
+  /**
+   * iOS-only first-use signal: true while the OS has not answered the initial
+   * wireless-data prompt for Keel. A failed probe during that window cannot
+   * conclude the network is blocked; the automatic path records the judgment
+   * without opening the dialog or spending its once-per-process prompt. It is
+   * re-read once after that judgment: if the answer arrived while the probe
+   * was in flight, one silent `active` recheck runs after the attempt releases
+   * its in-flight slot. Any error or a missing provider counts as false. On
+   * Wi-Fi-only iPads this signal can stay true permanently (environment
+   * observation; no shell change): Retry and the foreground recheck still work.
+   */
+  wirelessPromptPending?(): Promise<boolean>;
   /** Called on every transition into `ready` (drives one bootstrap). */
   onReady?(): void;
   /** Test seam; defaults to `setTimeout`. */
@@ -176,6 +188,17 @@ export function createNetworkPermission(
     }
   }
 
+  async function readWirelessPromptPending(): Promise<boolean> {
+    if (!deps.wirelessPromptPending) {
+      return false;
+    }
+    try {
+      return await deps.wirelessPromptPending();
+    } catch {
+      return false;
+    }
+  }
+
   function run(trigger: Trigger): Promise<void> {
     if (inFlight) {
       return inFlight;
@@ -186,10 +209,13 @@ export function createNetworkPermission(
     // Unlock never prompts before the probe settles; only an explicit failed
     // judgment opens the dialog.
     publish("probing", false);
-    const attempt = (async () => {
-      const [restricted, reachable] = await Promise.all([
+    let recheckAfterFlight = false;
+    let attempt: Promise<void> = Promise.resolve();
+    attempt = (async () => {
+      const [restricted, reachable, promptPending] = await Promise.all([
         readRestricted(),
         deps.probe().catch(() => null),
+        readWirelessPromptPending(),
       ]);
       if (gen !== generation) {
         return;
@@ -207,6 +233,19 @@ export function createNetworkPermission(
       const failed: "restricted" | "blocked" =
         restricted === true ? "restricted" : "blocked";
       judgment = failed;
+      if (auto && promptPending) {
+        // The first-use wireless-data prompt may still be waiting for an
+        // answer: a failed probe is not a conclusion. Stay silent and keep
+        // the once-per-process automatic dialog unspent.
+        publish(failed, false);
+        // Re-read once: if the user answered while the probe was in flight,
+        // schedule one silent recheck after this attempt releases inFlight.
+        const stillPending = await readWirelessPromptPending();
+        if (gen === generation && !stillPending) {
+          recheckAfterFlight = true;
+        }
+        return;
+      }
       if (trigger === "active" || !openOnFailure) {
         // Silent recheck: refresh the judgment, never reopen the dialog.
         publish(failed, false);
@@ -216,11 +255,21 @@ export function createNetworkPermission(
         autoPrompted = true;
       }
       publish("prompting", true);
-    })().finally(() => {
-      if (inFlight === attempt) {
-        inFlight = null;
-      }
-    });
+    })()
+      .finally(() => {
+        if (inFlight === attempt) {
+          inFlight = null;
+        }
+      })
+      .then(async () => {
+        // Runs after finally released inFlight. Same-generation and reentry-
+        // safe: reset() invalidates the generation, and run("active") joins an
+        // already in-flight attempt instead of stacking another probe.
+        if (recheckAfterFlight && gen === generation) {
+          recheckAfterFlight = false;
+          await run("active");
+        }
+      });
     inFlight = attempt;
     return attempt;
   }

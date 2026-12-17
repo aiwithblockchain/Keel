@@ -177,13 +177,19 @@ export function LockScreen({
   // from taking focus and closing the keyboard under the finger. The iOS shell
   // (build 43dff04f, 2026-12-13) was measured to drop the click that follows
   // such a cancelled pointerdown, so the unlock fires from pointerup; click
-  // stays as the keyboard/VoiceOver fallback.
+  // stays as the keyboard/VoiceOver fallback. The button's rect is captured at
+  // pointerdown: if the keyboard still closes during the first tap and shifts
+  // the page, a stationary finger's pointerup must still match the press rect
+  // (SEC-04).
   function onUnlockPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
     if (busy) {
       return;
     }
     event.preventDefault();
-    unlockGesture.current = startUnlockGesture(event.pointerId);
+    unlockGesture.current = startUnlockGesture(
+      event.pointerId,
+      event.currentTarget.getBoundingClientRect(),
+    );
   }
 
   function onUnlockPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -199,7 +205,6 @@ export function LockScreen({
       !shouldUnlockOnPointerUp(
         gesture,
         event.pointerId,
-        event.currentTarget.getBoundingClientRect(),
         event.clientX,
         event.clientY,
       )
@@ -315,7 +320,6 @@ export function LockScreen({
               onPointerDown={onUnlockPointerDown}
               onPointerUp={onUnlockPointerUp}
               onPointerCancel={clearUnlockGesture}
-              onPointerLeave={clearUnlockGesture}
               onClick={onUnlockClick}
             >
               {busy ? copy.unlocking : copy.unlock}

@@ -4,14 +4,16 @@ import type { CommandError, TermsStatus } from "@keel/contracts";
 import { TERMS_VERSION } from "@keel/contracts";
 
 import { displayAddress } from "./chats.ts";
+import { validateNickname } from "./avatar.ts";
+import { isAllowedWordCount, invalidWordPositions } from "./bip39.ts";
 import type { Strings } from "./i18n.ts";
-import { MnemonicKeyboard } from "./MnemonicKeyboard.tsx";
 import {
   cancelsPreviewOnBack,
   cancelsPreviewOnUnmount,
   clearsOnBackground,
   defersPreviewResult,
 } from "./onboardingLifecycle.ts";
+import { applyPasswordFix } from "./onboardingFinalize.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
@@ -76,12 +78,19 @@ export function Onboarding({
   core,
   t,
   onComplete,
+  onVaultCreated,
   acceptTerms,
   termsStatus,
 }: {
   core: VaultCoreClient;
   t: Strings;
   onComplete: (address: string) => void;
+  /**
+   * Called once when the first commit/import succeeds and the flow enters the
+   * Done step; the host uses it to keep a foreground status reconcile from
+   * unmounting Onboarding before Start saves the nickname.
+   */
+  onVaultCreated?: () => void;
   /**
    * Records the acceptance before any create/import step. The seam is the
    * kernel command itself (`terms_accept`), injected by the app root. Absent
@@ -115,9 +124,13 @@ export function Onboarding({
   const [mnemonicSeen, setMnemonicSeen] = useState(false);
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [importText, setImportText] = useState("");
+  const importInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
-  const [nickname, setNickname] = useState("alice");
+  const [nickname, setNickname] = useState("");
+  const committedPasswordRef = useRef("");
+  const finishingRef = useRef(false);
+  const [finishing, setFinishing] = useState(false);
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -295,7 +308,14 @@ export function Onboarding({
   useEffect(() => {
     const stop = platform.subscribeBackButton(() => {
       // validatingRef covers the render lag before the disabled state lands.
-      if (busy || enterBusy || validating || validatingRef.current) {
+      if (
+        busy ||
+        enterBusy ||
+        validating ||
+        validatingRef.current ||
+        finishing ||
+        finishingRef.current
+      ) {
         return true;
       }
       if (gateOpen) {
@@ -306,14 +326,14 @@ export function Onboarding({
         setDoc(null);
         return true;
       }
-      if (step === 2 || step === 3) {
+      if (step === 2 || step === 3 || step === 4) {
         goBack();
         return true;
       }
       return false;
     });
     return stop;
-  }, [platform, gateOpen, doc, step, busy, enterBusy, validating]);
+  }, [platform, gateOpen, doc, step, busy, enterBusy, validating, finishing]);
 
   const pickedItems = useMemo(
     () =>
@@ -323,6 +343,18 @@ export function Onboarding({
     [items, picked],
   );
   const confirmComplete = items.length === 3 && pickedItems.length === 3;
+  const nicknameCheck = validateNickname(nickname);
+  const nicknameTooLong = nicknameCheck.reason === "tooLong";
+  const nicknameForbidden = nicknameCheck.reason === "forbidden";
+  const nicknameBad = nicknameTooLong || nicknameForbidden;
+  const importCount = splitWords(importText).length;
+  const importCountOk = isAllowedWordCount(importCount);
+  const importHelper =
+    importCount === 0
+      ? copy.importStep.wordsHelperEmpty
+      : importCountOk
+        ? copy.importStep.wordsHelperValid(importCount)
+        : copy.importStep.wordsHelperInvalid(importCount);
 
   async function enterMode(next: Mode) {
     if (enterBusy) {
@@ -333,6 +365,7 @@ export function Onboarding({
     setMode(next);
     setMnemonicSeen(false);
     setPicked({});
+    setImportText("");
     if (next === "create") {
       const startGeneration = generation.current;
       setEnterBusy(true);
@@ -372,7 +405,6 @@ export function Onboarding({
         setEnterBusy(false);
       }
     } else {
-      setImportText("");
       setStep(2);
     }
   }
@@ -463,10 +495,14 @@ export function Onboarding({
     validationToken.current += 1;
     validatingRef.current = false;
     setValidating(false);
-    if (cancelsPreviewOnBack(step, mode)) {
+    if (cancelsPreviewOnBack(step, mode, mnemonicSeen)) {
       void core.vaultCancelPreview().catch(() => undefined);
     }
     if (step === 2) {
+      if (mode === "create" && mnemonicSeen) {
+        setMnemonicSeen(false);
+        return;
+      }
       setStep(1);
       setMode(null);
       setWords([]);
@@ -477,9 +513,20 @@ export function Onboarding({
       return;
     }
     if (step === 3) {
+      // Once the vault exists, Back from Done must never walk back into
+      // create/import again: step 3 goes forward to Done instead.
+      if (address) {
+        setStep(4);
+        return;
+      }
       setStep(2);
       setPassword("");
       setPassword2("");
+      return;
+    }
+    // Done → password: keep both fields so an input slip can be checked.
+    if (step === 4) {
+      setStep(3);
     }
   }
 
@@ -506,12 +553,27 @@ export function Onboarding({
     setStep(3);
   }
 
+  function focusImportField(): void {
+    importInputRef.current?.focus();
+    requestAnimationFrame(() => importInputRef.current?.focus());
+  }
+
   async function continueFromImport() {
     if (validating || validatingRef.current) {
       return;
     }
     const parsed = splitWords(importText);
     setError("");
+    if (parsed.length === 0) {
+      setError(copy.importStep.emptyError);
+      focusImportField();
+      return;
+    }
+    if (!isAllowedWordCount(parsed.length)) {
+      setError(copy.importStep.countError(parsed.length));
+      focusImportField();
+      return;
+    }
     validatingRef.current = true;
     setValidating(true);
     const token = ++validationToken.current;
@@ -525,13 +587,23 @@ export function Onboarding({
         return;
       }
       if (reason === "ok") {
+        // Success hands off to the password step: drop the keyboard first.
+        importInputRef.current?.blur();
         setStep(3);
       } else if (reason === "wordCount") {
-        setError(copy.importStep.invalid);
+        setError(copy.importStep.countError(parsed.length));
+        focusImportField();
       } else if (reason === "wordList") {
-        setError(copy.importStep.wordList);
+        const positions = invalidWordPositions(splitWords(importText));
+        setError(
+          positions.length > 0
+            ? copy.importStep.wordListPositions(positions)
+            : copy.importStep.wordList,
+        );
+        focusImportField();
       } else {
         setError(copy.importStep.checksum);
+        focusImportField();
       }
     } catch (failure) {
       if (
@@ -543,6 +615,7 @@ export function Onboarding({
             ? copy.importStep.invalidPhrase
             : copy.password.failed,
         );
+        focusImportField();
       }
     } finally {
       if (token === validationToken.current) {
@@ -562,6 +635,40 @@ export function Onboarding({
       return;
     }
     if (busy) {
+      return;
+    }
+    if (address) {
+      // Done's Back lets a mistyped password be fixed: unchanged returns at
+      // once; a new password is applied through the kernel (fail closed on
+      // failure or a missing adapter), never re-committed.
+      if (password === committedPasswordRef.current) {
+        setError("");
+        setStep(4);
+        return;
+      }
+      const changeGeneration = generation.current;
+      setError("");
+      setBusy(true);
+      try {
+        const result = await applyPasswordFix(
+          core,
+          committedPasswordRef.current,
+          password,
+        );
+        if (changeGeneration !== generation.current) {
+          return;
+        }
+        if (result === "failed") {
+          setError(copy.password.failed);
+          return;
+        }
+        if (result === "changed") {
+          committedPasswordRef.current = password;
+        }
+        setStep(4);
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     const submitGeneration = generation.current;
@@ -589,12 +696,11 @@ export function Onboarding({
         return;
       }
       setAddress(response.address);
+      onVaultCreated?.();
+      committedPasswordRef.current = password;
       setWords([]);
       setItems([]);
       setPicked({});
-      setImportText("");
-      setPassword("");
-      setPassword2("");
       setStep(4);
     } catch (failure) {
       if (submitGeneration === generation.current) {
@@ -612,7 +718,33 @@ export function Onboarding({
     }
   }
 
-  const contentClass = step === 1 ? "content ob-content" : "content";
+  function nicknameHelperText(): string {
+    if (nicknameTooLong) {
+      return copy.done.nameTooLong;
+    }
+    if (nicknameForbidden) {
+      return t.profile.nicknameInvalid;
+    }
+    return copy.done.nameHint;
+  }
+
+  async function finishOnboarding() {
+    if (!nicknameCheck.ok || finishingRef.current) {
+      return;
+    }
+    finishingRef.current = true;
+    setFinishing(true);
+    const trimmed = nickname.trim();
+    try {
+      await core.profileSet({ nickname: trimmed });
+    } catch {
+      // Best effort: a failure must never block entering the app; the
+      // nickname can still be set later in Settings.
+    }
+    onComplete(address);
+  }
+
+  const contentClass = "content ob-content";
 
   return (
     <div className="page">
@@ -728,31 +860,51 @@ export function Onboarding({
           <>
             <h1 className="ob-title">{copy.importStep.title}</h1>
             <p className="ob-lede">{copy.importStep.lede}</p>
-            <MnemonicKeyboard
-              t={t}
-              label={copy.importStep.label}
-              initialText={importText}
-              onChange={setImportText}
-            />
-            {error ? <p className="keel-error-hint">{error}</p> : null}
-            <div className="divider" />
-            <button
-              className="primary"
-              type="button"
-              disabled={validating}
-              onClick={continueFromImport}
-            >
-              {t.continue}
-            </button>
-            <div className="space-8" />
-            <button
-              className={`ghost${busy || validating ? " disabled" : ""}`}
-              type="button"
-              disabled={busy || validating}
-              onClick={goBack}
-            >
-              {t.back}
-            </button>
+            <div className="field">
+              <label htmlFor="keel-import-words">
+                {copy.importStep.label}
+              </label>
+              <textarea
+                id="keel-import-words"
+                ref={importInputRef}
+                value={importText}
+                placeholder={copy.importStep.placeholder}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                autoComplete="off"
+                inputMode="text"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={
+                  error
+                    ? "keel-import-helper keel-import-error"
+                    : "keel-import-helper"
+                }
+                style={{ minHeight: 160 }}
+                onChange={(event) => {
+                  setImportText(event.target.value);
+                  if (error) {
+                    setError("");
+                  }
+                }}
+              />
+              <span
+                className={`hint${importCountOk ? " ok" : ""}`}
+                id="keel-import-helper"
+              >
+                {importHelper}
+              </span>
+            </div>
+            <p className="hint">{copy.importStep.privacyNote}</p>
+            {error ? (
+              <p
+                className="keel-error-hint"
+                id="keel-import-error"
+                role="alert"
+              >
+                {error}
+              </p>
+            ) : null}
           </>
         ) : null}
 
@@ -768,33 +920,6 @@ export function Onboarding({
                 </div>
               ))}
             </div>
-            <button
-              className="secondary"
-              type="button"
-              onClick={() => void copyWords()}
-            >
-              {copy.mnemonic.copy}
-            </button>
-            <div className="space-8" />
-            <button
-              className="primary"
-              type="button"
-              onClick={() => {
-                setMnemonicSeen(true);
-                setError("");
-              }}
-            >
-              {copy.mnemonic.written}
-            </button>
-            <div className="space-8" />
-            <button
-              className={`ghost${busy || validating ? " disabled" : ""}`}
-              type="button"
-              disabled={busy || validating}
-              onClick={goBack}
-            >
-              {t.back}
-            </button>
           </>
         ) : null}
 
@@ -822,24 +947,6 @@ export function Onboarding({
               </div>
             ))}
             {error ? <p className="keel-error-hint">{error}</p> : null}
-            <div className="divider" />
-            <button
-              className={`primary${confirmComplete ? "" : " disabled"}`}
-              type="button"
-              disabled={!confirmComplete}
-              onClick={continueFromConfirm}
-            >
-              {t.continue}
-            </button>
-            <div className="space-8" />
-            <button
-              className={`ghost${busy || validating ? " disabled" : ""}`}
-              type="button"
-              disabled={busy || validating}
-              onClick={goBack}
-            >
-              {t.back}
-            </button>
           </>
         ) : null}
 
@@ -874,24 +981,6 @@ export function Onboarding({
               />
             </div>
             {error ? <p className="keel-error-hint">{error}</p> : null}
-            <div className="divider" />
-            <button
-              className={`primary${busy ? " disabled" : ""}`}
-              type="button"
-              disabled={busy}
-              onClick={() => void submitPassword()}
-            >
-              {t.continue}
-            </button>
-            <div className="space-8" />
-            <button
-              className={`ghost${busy || validating ? " disabled" : ""}`}
-              type="button"
-              disabled={busy || validating}
-              onClick={goBack}
-            >
-              {t.back}
-            </button>
           </>
         ) : null}
 
@@ -905,26 +994,164 @@ export function Onboarding({
                 value={nickname}
                 placeholder={copy.done.namePlaceholder}
                 autoComplete="nickname"
+                autoCorrect="off"
+                autoCapitalize="words"
+                spellCheck={false}
+                aria-required="true"
+                aria-describedby={
+                  nicknameCheck.reason === "empty"
+                    ? "keel-nickname-helper keel-start-hint"
+                    : "keel-nickname-helper"
+                }
+                aria-invalid={nicknameBad ? true : undefined}
                 onChange={(event) => setNickname(event.target.value)}
               />
+              <span
+                className={`hint${nicknameBad ? " bad" : ""}`}
+                id="keel-nickname-helper"
+              >
+                {nicknameHelperText()}
+              </span>
             </div>
-            <p className="hint done-hint">{copy.done.nameHint}</p>
             <div className="identity-card">
               <div className="tiny">{copy.done.addressLabel}</div>
               <div className="identity-addr mono">
                 {displayAddress(address)}
               </div>
             </div>
-            <button
-              className="primary"
-              type="button"
-              onClick={() => onComplete(address)}
-            >
-              {copy.done.start}
-            </button>
+            <p className="hint">{copy.done.avatarNote}</p>
           </>
         ) : null}
       </div>
+
+      {step === 2 && mode === "import" ? (
+        <div className="ob-actions">
+          <button
+            className="primary"
+            type="button"
+            disabled={validating}
+            onClick={continueFromImport}
+          >
+            {t.continue}
+          </button>
+          <button
+            className={`ghost${busy || validating ? " disabled" : ""}`}
+            type="button"
+            disabled={busy || validating}
+            onClick={goBack}
+          >
+            {t.back}
+          </button>
+        </div>
+      ) : null}
+
+      {step === 2 && mode === "create" && !mnemonicSeen ? (
+        <div className="ob-actions">
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => void copyWords()}
+          >
+            {copy.mnemonic.copy}
+          </button>
+          <button
+            className="primary"
+            type="button"
+            onClick={() => {
+              setMnemonicSeen(true);
+              setError("");
+            }}
+          >
+            {copy.mnemonic.written}
+          </button>
+          <button
+            className={`ghost${busy || validating ? " disabled" : ""}`}
+            type="button"
+            disabled={busy || validating}
+            onClick={goBack}
+          >
+            {t.back}
+          </button>
+        </div>
+      ) : null}
+
+      {step === 2 && mode === "create" && mnemonicSeen ? (
+        <div className="ob-actions">
+          <button
+            className={`primary${confirmComplete ? "" : " disabled"}`}
+            type="button"
+            disabled={!confirmComplete}
+            onClick={continueFromConfirm}
+          >
+            {t.continue}
+          </button>
+          <button
+            className={`ghost${busy || validating ? " disabled" : ""}`}
+            type="button"
+            disabled={busy || validating}
+            onClick={goBack}
+          >
+            {t.back}
+          </button>
+        </div>
+      ) : null}
+
+      {step === 3 ? (
+        <div className="ob-actions">
+          <button
+            className={`primary${busy ? " disabled" : ""}`}
+            type="button"
+            disabled={busy}
+            onClick={() => void submitPassword()}
+          >
+            {t.continue}
+          </button>
+          <button
+            className={`ghost${busy || validating ? " disabled" : ""}`}
+            type="button"
+            disabled={busy || validating}
+            onClick={goBack}
+          >
+            {t.back}
+          </button>
+        </div>
+      ) : null}
+
+      {step === 4 ? (
+        <div className="ob-actions">
+          {nicknameCheck.reason === "empty" ? (
+            <p
+              className="hint"
+              id="keel-start-hint"
+              style={{ fontSize: 12, textAlign: "center", margin: "0 0 2px" }}
+            >
+              {copy.done.nameEmptyHint}
+            </p>
+          ) : null}
+          <button
+            className={`primary${nicknameCheck.ok && !finishing ? "" : " disabled"}`}
+            type="button"
+            disabled={!nicknameCheck.ok || finishing}
+            aria-disabled={!nicknameCheck.ok || finishing ? true : undefined}
+            onClick={() => void finishOnboarding()}
+          >
+            {copy.done.start}
+          </button>
+          <button
+            className={`ghost${finishing ? " disabled" : ""}`}
+            type="button"
+            disabled={finishing}
+            aria-disabled={finishing ? true : undefined}
+            onClick={() => {
+              if (!finishing && !finishingRef.current) {
+                goBack();
+              }
+            }}
+          >
+            {t.back}
+          </button>
+        </div>
+      ) : null}
 
       {toast ? (
         <div
@@ -975,7 +1202,9 @@ export function Onboarding({
                 {t.close}
               </button>
             </div>
-            <p>{copy.docs[doc].body}</p>
+            {copy.docs[doc].body.split("\n\n").map((para, i) => (
+              <p key={i}>{para}</p>
+            ))}
           </div>
         </div>
       ) : null}

@@ -59,6 +59,7 @@ import {
 import type { VaultCoreClient } from "./types.ts";
 import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
+import { clearVoicePlayed } from "./voicePlayed.ts";
 import { useVisualViewportLayout } from "./viewport.ts";
 import "./styles.css";
 
@@ -172,6 +173,37 @@ export function KeelApp({
   // shell also removes WebKit's input accessory view.
   useEffect(() => dismissKeyboardOnBackgroundTap(), []);
 
+  // Web views show a page-level context menu and drag ghost on long press.
+  // Keep both only inside editable fields, where the system edit menu and
+  // caret belong to the user. No stopPropagation: screens with their own
+  // context menus (chat messages) still receive the event.
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest('input,textarea,[contenteditable="true"]') !== null;
+    const isSelectableText = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest(
+        ".settings-address-value,.settings-url,.qr-address,.export-key",
+      ) !== null;
+    const onContextMenu = (event: MouseEvent) => {
+      if (!isEditable(event.target) && !isSelectableText(event.target)) {
+        event.preventDefault();
+      }
+    };
+    const onDragStart = (event: DragEvent) => {
+      if (!isEditable(event.target)) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("contextmenu", onContextMenu);
+    document.addEventListener("dragstart", onDragStart);
+    return () => {
+      document.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("dragstart", onDragStart);
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof document !== "undefined") {
       document.documentElement.lang = resolvedLocale;
@@ -235,6 +267,22 @@ export function KeelApp({
             return state.status === "granted" ? false : null;
           } catch {
             return null;
+          }
+        },
+        wirelessPromptPending: async () => {
+          if (platform.kind !== "ios") {
+            return false;
+          }
+          try {
+            // iOS first-use wireless-data prompt: cellularData reads unknown
+            // until the user answers. Wi-Fi-only iPads also stay unknown
+            // permanently (environment observation; no shell change): the
+            // automatic dialog stays suppressed there, while Retry and the
+            // foreground recheck still work.
+            const state = await platform.getPermission("cellularData");
+            return state.supported && state.status === "unknown";
+          } catch {
+            return false;
           }
         },
         onReady: notifyNetworkReady,
@@ -318,6 +366,17 @@ export function KeelApp({
     }
   }, []);
 
+  // The vault exists but Onboarding is still on its Done step (Start has not
+  // saved the nickname yet). While set, a foreground status reconcile must
+  // not dispatch "unlocked" and unmount Onboarding into Chats; "locked" and
+  // "uninitialized" still dispatch normally.
+  //
+  // Known boundary: this is in-process only. If the process is killed, the
+  // WebView cold-reloads, or Done waits until auto-lock and the user unlocks
+  // again, the existing auto-login enters Chats (empty nickname falls back to
+  // the short address); no persistent onboarding marker is added this round.
+  const onboardingCreatedRef = useRef(false);
+
   // Merge every status-read trigger into one in-flight read (plus at most one
   // rerun for a signal that arrives while it is running).
   const reconcileRef = useRef<{
@@ -340,7 +399,16 @@ export function KeelApp({
         try {
           const status = await core.vaultStatus();
           applyVaultStatus(status);
-          dispatch({ type: "status", state: status.state });
+          // Done step after commit/import: suppress only an "unlocked"
+          // readback so Onboarding stays mounted until Start saves the
+          // nickname. A "locked" status must still dispatch to the LockScreen
+          // (the app-locked event can be lost while the WebView is suspended),
+          // and "uninitialized" must still dispatch after an erase.
+          const stayOnDone =
+            onboardingCreatedRef.current && status.state === "unlocked";
+          if (!stayOnDone) {
+            dispatch({ type: "status", state: status.state });
+          }
         } catch {
           // Keep the last known state; the next resume retries.
         }
@@ -387,6 +455,7 @@ export function KeelApp({
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
           abortOutbox("logout");
+          clearVoicePlayed();
         }
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
@@ -970,6 +1039,7 @@ export function KeelApp({
    * rather than nulled — a null record would render no gate at all.
    */
   function resetAfterErase() {
+    onboardingCreatedRef.current = false;
     syncCursor.clear();
     discardOutbox();
     setTermsDeleteOpen(false);
@@ -1213,6 +1283,7 @@ export function KeelApp({
             dispatch({ type: "harden", fallback: "background" })
           }
           onUnlocked={() => {
+            onboardingCreatedRef.current = false;
             // Resume only on the same account; a different vault (wipe or
             // account restart) drops the queue instead of carrying bubbles.
             void core
@@ -1224,6 +1295,7 @@ export function KeelApp({
           onResetToOnboarding={() => {
             // A duress wipe erased the vault: nothing may carry into the
             // next one (same reset as `resetAfterErase`).
+            onboardingCreatedRef.current = false;
             discardOutbox();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
@@ -1237,12 +1309,16 @@ export function KeelApp({
           core={core}
           t={t}
           termsStatus={termsRecord}
+          onVaultCreated={() => {
+            onboardingCreatedRef.current = true;
+          }}
           acceptTerms={async (request) => {
             const record = await core.termsAccept(request);
             setTermsRecord(record);
             return record;
           }}
           onComplete={() => {
+            onboardingCreatedRef.current = false;
             // A brand-new vault never inherits an in-process outbox.
             discardOutbox();
             dispatch({ type: "explicit-unlock" });

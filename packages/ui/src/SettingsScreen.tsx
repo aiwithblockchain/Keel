@@ -80,6 +80,8 @@ export function SettingsScreen({
   onLocked,
   appVersion = "0.0.0",
   appBuild,
+  accountEntry = null,
+  onAccountShareBack,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -99,6 +101,12 @@ export function SettingsScreen({
   appVersion?: string;
   /** Optional build number rendered as `version (build)` next to it. */
   appBuild?: string;
+  /**
+   * Share your address from Chats empty / New chat: opens the existing
+   * account page (Copy / Show QR) and returns to that Chats page on back.
+   */
+  accountEntry?: { token: number; from: "chats" | "new" } | null;
+  onAccountShareBack?: () => void;
 }) {
   const versionLabel = appBuild ? `${appVersion} (${appBuild})` : appVersion;
   const [page, setPage] = useState<SettingsPage>("root");
@@ -177,6 +185,18 @@ export function SettingsScreen({
     pageRef.current = page;
   }, [page]);
 
+  const accountFromShareRef = useRef(false);
+  useEffect(() => {
+    if (!accountEntry) {
+      return;
+    }
+    accountFromShareRef.current = true;
+    setAskingPassword(false);
+    setPassword("");
+    setError("");
+    setPage("account");
+  }, [accountEntry]);
+
   useEffect(() => {
     if (page !== "account") {
       setAccountDeleting(false);
@@ -242,7 +262,7 @@ export function SettingsScreen({
         : membershipT.memberUntil(
             formatMembershipDate(membershipSnapshot.status.until),
           )
-      : membershipT.fromPrice;
+      : t.settings.account.free;
   const permissionReading = useRef(false);
 
   // Own profile (§5): read on page open (and on the root, where the account
@@ -436,6 +456,10 @@ export function SettingsScreen({
           return true;
         }
         if (action.page === "root") {
+          if (pageRef.current === "account" && accountFromShareRef.current) {
+            leaveAccount();
+            return true;
+          }
           setPage("root");
           setAskingPassword(false);
           setPassword("");
@@ -446,7 +470,7 @@ export function SettingsScreen({
         return true;
       },
     );
-  }, [platform, onBack, onBackAtRoot]);
+  }, [platform, onBack, onBackAtRoot, onAccountShareBack]);
 
   useEffect(() => {
     setCurrent(status);
@@ -597,6 +621,19 @@ export function SettingsScreen({
     resetForm();
     setNotice("");
     setPage("security");
+  }
+
+  // Account opened from Chats empty / New chat returns to that page instead
+  // of the Settings root; the ordinary account page returns to the root.
+  function leaveAccount() {
+    if (accountFromShareRef.current) {
+      accountFromShareRef.current = false;
+      setAccountDeleting(false);
+      setPage("root");
+      onAccountShareBack?.();
+      return;
+    }
+    setPage("root");
   }
 
   // Entering Lock & password starts clean: no notice or error from a page the
@@ -884,7 +921,7 @@ export function SettingsScreen({
       case "membership":
         return membershipT.pageTitle;
       case "about":
-        return t.settings.groups.about;
+        return t.settings.rows.about;
       case "demo":
         return t.demo.title;
     }
@@ -895,7 +932,7 @@ export function SettingsScreen({
   const demoOn = __KEEL_DEMO__ === true && platform.demoMode === true;
   const sections = demoOn
     ? SETTINGS_SECTIONS.map((section) =>
-        section.id === "about"
+        section.id === "help"
           ? { ...section, entries: [...section.entries, demoSettingsEntry()] }
           : section,
       )
@@ -1030,9 +1067,9 @@ export function SettingsScreen({
               onClick={() => {
                 if (page === "account") {
                   // The account page closes its dialogs, the delete page or
-                  // the picker first; otherwise the root is one level up.
+                  // the picker first; otherwise return to its origin.
                   if (!accountBackRef.current?.()) {
-                    setPage("root");
+                    leaveAccount();
                   }
                 } else if (page === "security") {
                   setPage("root");
@@ -1081,8 +1118,9 @@ export function SettingsScreen({
       <div className="content settings">
         {page === "root" ? (
           <>
-            {/* §6.1: account card, then the five fixed groups, nothing else.
-                Address, Copy/QR, export and delete live on the account page. */}
+            {/* §6.1/§6.2: account card, then the four fixed groups, nothing
+                else. Address, Copy/QR, export and delete live on the account
+                page. */}
             <section
               className="settings-account"
               aria-label={t.account.title}
@@ -1213,17 +1251,14 @@ export function SettingsScreen({
             </div>
             <h2 className="settings-group-head">{t.settings.aboutPage.legal}</h2>
             <div className="settings-card">
-              {(["terms", "privacy", "licenses"] as const).map((key) => (
-                <button
-                  className="settings-row"
-                  type="button"
-                  key={key}
-                  onClick={() => openDoc(key)}
-                >
-                  <span>{t.settings.rows[key]}</span>
-                  <span className="settings-chevron">›</span>
-                </button>
-              ))}
+              <button
+                className="settings-row"
+                type="button"
+                onClick={() => openDoc("licenses")}
+              >
+                <span>{t.settings.rows.licenses}</span>
+                <span className="settings-chevron">›</span>
+              </button>
             </div>
             <h2 className="settings-group-head">
               {t.settings.aboutPage.product}
@@ -1347,12 +1382,7 @@ export function SettingsScreen({
 
         {page === "notifications" ? (
           <>
-            {notificationKind === null ? null : notificationKind ===
-              "unavailable" ? (
-              <p className="hint">
-                {t.settings.notificationsPage.unavailable}
-              </p>
-            ) : (
+            {notificationKind === null ? null : (
               <>
                 <div className="settings-card">
                   {notificationKind === "on" ? (
@@ -1360,6 +1390,13 @@ export function SettingsScreen({
                       <span>{t.settings.notificationsPage.title}</span>
                       <span className="settings-value">
                         {t.settings.notificationsPage.on}
+                      </span>
+                    </div>
+                  ) : notificationKind === "unavailable" ? (
+                    <div className="settings-row">
+                      <span>{t.settings.notificationsPage.title}</span>
+                      <span className="settings-value">
+                        {t.settings.notificationsPage.unavailableStatus}
                       </span>
                     </div>
                   ) : notificationKind === "request" ? (
@@ -1393,9 +1430,15 @@ export function SettingsScreen({
                     </button>
                   )}
                 </div>
-                {notificationKind !== "on" ? (
+                {notificationKind === "unavailable" ? (
+                  <p className="hint">
+                    {t.settings.notificationsPage.unavailable}
+                  </p>
+                ) : notificationKind === "on" ? (
+                  <p className="hint">{t.settings.notificationsPage.onHint}</p>
+                ) : (
                   <p className="hint">{t.settings.notificationsPage.hint}</p>
-                ) : null}
+                )}
               </>
             )}
             {permissionError ? (
@@ -1585,7 +1628,9 @@ export function SettingsScreen({
                 {t.close}
               </button>
             </div>
-            <p>{docContent(doc).body}</p>
+            {docContent(doc).body.split("\n\n").map((para, i) => (
+              <p key={i}>{para}</p>
+            ))}
           </div>
         </div>
       ) : null}
@@ -1800,7 +1845,14 @@ export function SettingsScreen({
                   disabled={autoLockBusy}
                   onClick={() => void selectAutoLock(option)}
                 >
-                  <span>{t.settings.autoLockValue(option)}</span>
+                  <span className="auto-lock-option-text">
+                    <span className="auto-lock-option-value">
+                      {t.settings.autoLockValue(option)}
+                    </span>
+                    <span className="auto-lock-option-description">
+                      {t.settings.autoLock.describe(option)}
+                    </span>
+                  </span>
                   {autoLock === option ? (
                     <span className="auto-lock-check" aria-hidden="true">
                       ✓

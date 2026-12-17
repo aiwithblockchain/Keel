@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { BlockedAddress, CommandError } from "@keel/contracts";
 
-import { displayAddress, shortAddress } from "./chats.ts";
+import { peerTitle, shortAddress } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -280,7 +280,7 @@ export function BlockedAccounts({
               (__KEEL_DEMO__ === true && isDemoAddress(row.address)
                 ? demoAvatarId(row.address)
                 : -1);
-            const name = profile?.nickname ?? shortAddress(row.address);
+            const name = peerTitle(profile?.nickname ?? undefined, row.address);
             return (
               <div className="req-card" key={row.address}>
                 <div className="req-top">
@@ -299,7 +299,7 @@ export function BlockedAccounts({
                       ) : null}
                     </div>
                     <div className="req-addr mono">
-                      {displayAddress(row.address)}
+                      {shortAddress(row.address)}
                     </div>
                   </div>
                   <button

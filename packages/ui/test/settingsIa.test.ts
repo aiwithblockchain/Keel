@@ -24,8 +24,8 @@ const chats = source("../src/ChatsScreen.tsx");
 
 const ids = SETTINGS_SECTIONS.map((section) => section.id);
 
-test("the root keeps five blocks in the fixed order with their rows", () => {
-  assert.deepEqual(ids, ["membership", "general", "security", "help", "about"]);
+test("the root keeps four blocks in the fixed order with their rows", () => {
+  assert.deepEqual(ids, ["membership", "general", "security", "help"]);
 
   const rowIds = (id: (typeof ids)[number]) =>
     SETTINGS_SECTIONS.find((section) => section.id === id)!.entries.map(
@@ -33,21 +33,23 @@ test("the root keeps five blocks in the fixed order with their rows", () => {
     );
 
   assert.deepEqual(rowIds("membership"), ["membership"]);
-  assert.deepEqual(rowIds("general"), ["notifications", "storage"]);
-  assert.deepEqual(rowIds("security"), [
-    "security",
-    "blocked",
+  assert.deepEqual(rowIds("general"), [
+    "notifications",
+    "storage",
     "permissions",
   ]);
+  assert.deepEqual(rowIds("security"), ["security", "blocked"]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
     "communityReporting",
+    "terms",
+    "privacy",
+    "about",
   ]);
-  assert.deepEqual(rowIds("about"), ["about"]);
 
-  // No sixth group, no collapse, no search.
-  assert.equal(SETTINGS_SECTIONS.length, 5);
+  // No fifth group, no collapse, no search.
+  assert.equal(SETTINGS_SECTIONS.length, 4);
   assert.ok(!settings.includes("collapse"));
   assert.ok(!settings.includes("search"));
   // Each group head is a real heading, not a styled div.
@@ -92,10 +94,9 @@ test("the root renders the account card and never the address block", () => {
   assert.match(account, /t\.account\.addressGroup/);
 });
 
-test("the About group collapses to one row that opens the About page", () => {
-  const about = SETTINGS_SECTIONS.find((section) => section.id === "about")!;
-  assert.equal(about.entries.length, 1);
-  const row = about.entries[0];
+test("About is one row at the end of Help & legal that opens the About page", () => {
+  const help = SETTINGS_SECTIONS.find((section) => section.id === "help")!;
+  const row = help.entries[help.entries.length - 1];
   assert.equal(row.kind, "page");
   if (row.kind === "page") {
     assert.equal(row.id, "about");
@@ -125,6 +126,9 @@ test("the About group collapses to one row that opens the About page", () => {
   assert.match(STRINGS.en.settings.rows.productBoundary, /What Keel is/);
   assert.equal(STRINGS.en.settings.rows.terms, "Terms of Service");
   assert.equal(STRINGS.en.settings.rows.privacy, "Privacy Policy");
+  // Help group title replaces the old About group label.
+  assert.equal(STRINGS.en.settings.groups.help, "Help & legal");
+  assert.equal(STRINGS["zh-Hans"].settings.groups.help, "帮助与法律");
 });
 
 test("Lock now leaves Settings for the Chats header", () => {
@@ -160,14 +164,15 @@ test("Lock now leaves Settings for the Chats header", () => {
   assert.ok(!overlay.includes("close"));
 });
 
-test("the membership row shows plan length, never a per-phase action", () => {
-  // One-time purchases have no Manage/Upgrade verb: the label is fixed and
-  // the value carries either the remaining time or the starting price.
+test("the membership row shows plan status, never a price", () => {
+  // Membership root row value is only Free or the plan end wording; price
+  // appears only on the membership page. Brass marks only active membership.
   assert.doesNotMatch(settings, /t\.settings\.rows\.manage/);
   assert.doesNotMatch(settings, /t\.settings\.rows\.upgrade/);
   assert.match(settings, /membershipT\.memberUntil\(/);
   assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
-  assert.match(settings, /membershipT\.fromPrice/);
+  assert.match(settings, /t\.settings\.account\.free/);
+  assert.doesNotMatch(settings, /membershipT\.fromPrice/);
   assert.match(
     settings,
     /entry\.value === "membership" && membershipActive \? " brass" : ""/,
@@ -183,15 +188,27 @@ test("the membership row shows plan length, never a per-phase action", () => {
   }
 });
 
-test("the About page lists its four rows in order", () => {
-  assert.match(settings, /\["terms", "privacy", "licenses"\] as const/);
+test("the About page keeps version, licenses and product, not terms/privacy", () => {
+  assert.match(settings, /openDoc\("licenses"\)/);
   const start = settings.indexOf('{page === "about" ? (');
   const end = settings.indexOf('page === "account"', start);
   assert.ok(start > 0 && end > start);
   const about = settings.slice(start, end);
-  assert.ok(about.indexOf("terms") < about.indexOf("privacy"));
-  assert.ok(about.indexOf("privacy") < about.indexOf("licenses"));
+  assert.ok(!about.includes('"terms"'));
+  assert.ok(!about.includes('"privacy"'));
   assert.ok(about.indexOf("licenses") < about.indexOf("productBoundary"));
+  // Terms and Privacy are direct rows in Help & legal now.
+  const help = SETTINGS_SECTIONS.find((section) => section.id === "help")!;
+  const terms = help.entries.find((entry) => entry.id === "terms")!;
+  const privacy = help.entries.find((entry) => entry.id === "privacy")!;
+  assert.equal(terms.kind, "document");
+  assert.equal(privacy.kind, "document");
+  if (terms.kind === "document" && privacy.kind === "document") {
+    assert.equal(terms.doc, "terms");
+    assert.equal(privacy.doc, "privacy");
+  }
+  // Membership page keeps its own Terms/Privacy links.
+  assert.match(settings, /<MembershipPage[\s\S]*?onOpenDoc=\{openDoc\}/);
 });
 
 test("external rows name where the link goes", () => {
@@ -245,8 +262,10 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
   assert.ok(!account.includes("copyAddressText(displayAddress"));
   assert.ok(!settings.includes("displayAddress("));
 
-  // Nickname edits inline, empty falls back to You, and the counter is n/24.
-  assert.match(account, /t\.settings\.account\.you/);
+  // Nickname edits inline, empty falls back to the shared peer title (trimmed
+  // nickname or short address), and the counter is n/24.
+  assert.match(account, /peerTitle\(nickname \?\? undefined, address\)/);
+  assert.doesNotMatch(account, /t\.settings\.account\.you/);
   assert.match(account, /t\.profile\.nicknameCount\(count\)/);
   assert.match(account, /t\.account\.changeNickname/);
   assert.match(account, /t\.account\.changeAvatar/);
@@ -273,21 +292,19 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
   assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
 });
 
-test("the security group splits into three direct pages", () => {
+test("the security group splits into two direct pages", () => {
   const security = SETTINGS_SECTIONS.find(
     (section) => section.id === "security",
   )!;
-  const [lock, blocked, permissions] = security.entries;
+  assert.equal(security.entries.length, 2);
+  const [lock, blocked] = security.entries;
   assert.equal(lock.kind, "page");
   assert.equal(blocked.kind, "page");
-  assert.equal(permissions.kind, "page");
-  if (lock.kind === "page" && blocked.kind === "page" && permissions.kind === "page") {
+  if (lock.kind === "page" && blocked.kind === "page") {
     assert.equal(lock.page, "security");
     assert.equal(lock.value, undefined);
     assert.equal(blocked.page, "blocked");
     assert.equal(blocked.value, "blocked");
-    assert.equal(permissions.page, "permissions");
-    assert.equal(permissions.value, undefined);
   }
   assert.match(settings, /t\.settings\.lockPassword/);
   // The root counts blocked accounts and leaves the value blank on failure.
@@ -303,13 +320,20 @@ test("notifications is one state row on General and in its own page", () => {
   const general = SETTINGS_SECTIONS.find(
     (section) => section.id === "general",
   )!;
-  const [notifications, storage] = general.entries;
+  const [notifications, storage, permissions] = general.entries;
   assert.equal(notifications.kind, "page");
   assert.equal(storage.kind, "page");
-  if (notifications.kind === "page" && storage.kind === "page") {
+  assert.equal(permissions.kind, "page");
+  if (
+    notifications.kind === "page" &&
+    storage.kind === "page" &&
+    permissions.kind === "page"
+  ) {
     assert.equal(notifications.page, "notifications");
     assert.equal(notifications.value, "notifications");
     assert.equal(storage.page, "storage");
+    assert.equal(permissions.page, "permissions");
+    assert.equal(permissions.value, undefined);
   }
   // The root row resolves On / Not asked / System off from one read.
   assert.match(settings, /t\.settings\.notificationsPage\.on/);
@@ -319,6 +343,11 @@ test("notifications is one state row on General and in its own page", () => {
   assert.match(settings, /platform\.requestNotificationPermission\(\)/);
   assert.match(settings, /openSystemSettings\("notifications"\)/);
   assert.match(settings, /t\.settings\.notificationsPage\.hint/);
+  assert.match(settings, /t\.settings\.notificationsPage\.onHint/);
+  assert.match(
+    settings,
+    /notificationKind === "on" \? \(\s*<p className="hint">\{t\.settings\.notificationsPage\.onHint\}<\/p>\s*\) : \(\s*<p className="hint">\{t\.settings\.notificationsPage\.hint\}<\/p>\s*\)/,
+  );
   // No push/preview/sound switches or preview copy before S6.
   assert.ok(!settings.includes("pushSetEnabled"));
   assert.ok(!settings.includes("Notification preview"));
@@ -354,9 +383,32 @@ test("notifications is one state row on General and in its own page", () => {
   );
   assert.equal(notificationRootValue("open", t), undefined);
   assert.equal(notificationRootValue("unavailable", t), undefined);
-  // The unavailable page is a single hint line.
-  assert.match(settings, /t\.settings\.notificationsPage\.unavailable/);
+  // The unavailable page still renders one system-status row plus the sentence.
+  assert.match(
+    settings,
+    /notificationKind === "unavailable" \? \(\s*<div className="settings-row">\s*<span>\{t\.settings\.notificationsPage\.title\}<\/span>\s*<span className="settings-value">\s*\{t\.settings\.notificationsPage\.unavailableStatus\}\s*<\/span>\s*<\/div>\s*\)/,
+  );
+  assert.match(
+    settings,
+    /notificationKind === "unavailable" \? \(\s*<p className="hint">\s*\{t\.settings\.notificationsPage\.unavailable\}\s*<\/p>\s*\)/,
+  );
   assert.match(settings, /notificationKind === "systemOff"/);
+  assert.equal(
+    STRINGS.en.settings.notificationsPage.unavailableStatus,
+    "Unavailable",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.notificationsPage.unavailableStatus,
+    "不可用",
+  );
+  assert.equal(
+    STRINGS.en.settings.notificationsPage.onHint,
+    "System-controlled; Keel can’t turn it off from here.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.notificationsPage.onHint,
+    "由系统控制，Keel 无法在此关闭。",
+  );
 });
 
 test("Lock & password keeps one group and no explanatory copy", () => {
@@ -434,7 +486,7 @@ test("the duress row opens a confirmation dialog, not a third page", () => {
   assert.match(settings, /resetForm\(\);\s*setNotice\(""\);/);
 });
 
-test("system permissions drops the lede, badge and subtitles", () => {
+test("App permissions drops the lede, badge and subtitles", () => {
   assert.ok(!settings.includes("permissionsLede"));
   assert.ok(!settings.includes("systemControlled"));
   assert.ok(!settings.includes("perm-note"));
@@ -445,6 +497,19 @@ test("system permissions drops the lede, badge and subtitles", () => {
   assert.match(settings, /t\.settings\.permissionOpenSettings/);
   // Denied/restricted rows are buttons; the badge only carries status.
   assert.match(settings, /className=\{`perm-status/);
+  // Row label and page title share the App permissions wording in both locales.
+  assert.equal(STRINGS.en.settings.permissions, "App permissions");
+  assert.equal(STRINGS["zh-Hans"].settings.permissions, "应用权限");
+  assert.match(settings, /case "permissions":\s*return t\.settings\.permissions;/);
+  const general = SETTINGS_SECTIONS.find(
+    (section) => section.id === "general",
+  )!;
+  const row = general.entries.find((entry) => entry.id === "permissions")!;
+  assert.equal(row.label(STRINGS.en), STRINGS.en.settings.permissions);
+  assert.equal(
+    row.label(STRINGS["zh-Hans"]),
+    STRINGS["zh-Hans"].settings.permissions,
+  );
 });
 
 test("biometry names follow the platform", () => {
@@ -457,7 +522,7 @@ test("biometry names follow the platform", () => {
   }
 });
 
-test("the five groups and their labels exist in both locales", () => {
+test("the four groups and their labels exist in both locales", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
     for (const section of SETTINGS_SECTIONS) {
@@ -482,6 +547,9 @@ test("the five groups and their labels exist in both locales", () => {
       t.settings.autoLock.title,
       t.settings.autoLock.hint,
       t.settings.autoLock.changed,
+      t.settings.autoLock.describe(15),
+      t.settings.autoLock.describe(60),
+      t.settings.autoLock.describe(240),
       t.settings.autoLockValue(15),
       t.settings.autoLockValue(60),
       t.settings.autoLockValue(240),
@@ -499,7 +567,9 @@ test("the five groups and their labels exist in both locales", () => {
       t.settings.notificationsPage.notAsked,
       t.settings.notificationsPage.systemOff,
       t.settings.notificationsPage.unavailable,
+      t.settings.notificationsPage.unavailableStatus,
       t.settings.notificationsPage.hint,
+      t.settings.notificationsPage.onHint,
       t.settings.biometricConfirmTitle(t.settings.biometry, true),
       t.settings.biometricConfirmTitle(t.settings.biometry, false),
       t.settings.biometricTurnOn,
@@ -644,6 +714,31 @@ test("auto-lock is a three-option dialog saved through settings", () => {
   // It cannot be turned off: no switch, and no "off" option.
   assert.ok(!settings.includes("autoLockEnabled"));
   assert.ok(!/auto-lock-option[^"]*off/.test(settings));
+  // Each option shows the value plus its one-line description; the row stays
+  // one button with aria-pressed and the check mark.
+  assert.match(settings, /t\.settings\.autoLock\.describe\(option\)/);
+  assert.match(settings, /className="auto-lock-option-text"/);
+  assert.match(settings, /className="auto-lock-option-description"/);
+  assert.match(settings, /aria-pressed=\{autoLock === option\}/);
+  assert.match(settings, /className="auto-lock-check"/);
+  assert.match(settings, /<p>\{t\.settings\.autoLock\.hint\}<\/p>/);
+  const en = STRINGS.en;
+  const zh = STRINGS["zh-Hans"];
+  assert.equal(
+    en.settings.autoLock.describe(15),
+    "Locks sooner. Best on shared devices.",
+  );
+  assert.equal(en.settings.autoLock.describe(60), "Default.");
+  assert.equal(
+    en.settings.autoLock.describe(240),
+    "Fewer password unlocks. Best on devices only you use.",
+  );
+  assert.equal(zh.settings.autoLock.describe(15), "更快锁定，适合共用设备。");
+  assert.equal(zh.settings.autoLock.describe(60), "默认。");
+  assert.equal(
+    zh.settings.autoLock.describe(240),
+    "减少输入密码次数，适合仅自己使用的设备。",
+  );
   // Saving shows the next-background notice; back closes the dialog first.
   assert.match(settings, /setNotice\(t\.settings\.autoLock\.changed\)/);
   assert.match(

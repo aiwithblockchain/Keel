@@ -145,6 +145,8 @@ export function ContactPage({
             // UTF-16 cap only; the scalar limit is validateNote's.
             maxLength={128}
             autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="sentences"
             placeholder={t.profile.notePlaceholder}
             disabled={saving}
             onChange={(event) => setDraft(event.target.value)}

@@ -166,8 +166,8 @@ test("the overlay draws no background and stays under the lock layer", () => {
   assert.match(overlay, /className="scan-screen"/);
   assert.match(overlay, /aria-hidden="true"/, "the frame is decorative");
   assert.doesNotMatch(overlay, /<img|canvas|data:image/, "frames never reach JS");
-  // The torch is a labelled toggle, never a switch role.
-  assert.doesNotMatch(overlay, /aria-pressed=\{/);
+  // The torch is a labelled toggle exposing its on/off state.
+  assert.match(overlay, /aria-pressed=\{torchOn\}/);
   assert.match(
     overlay,
     /aria-label=\{torchOn \? t\.scan\.torchOff : t\.scan\.torchOn\}/,

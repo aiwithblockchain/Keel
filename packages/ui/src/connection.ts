@@ -35,6 +35,13 @@ export interface ConnectionView {
   /** A gesture-triggered probe is in flight (`probeNow`). */
   probing?: boolean;
   /**
+   * The relay was proven reachable by a probe (`probe-ok`) and the view is
+   * waiting for the ws `connected`. Set only by `probe-ok`; carried through
+   * `connecting` / `disconnected` / `offline` until `connected` or `stop()`
+   * clears it. A cold-start `connecting` never has it.
+   */
+  recovering?: boolean;
+  /**
    * The connection state is authoritative since `start()`: a live `ws-status`
    * event has arrived, or the 4 s cold-start window has passed. A seeded
    * offline snapshot alone does not settle it, so a stale seed cannot flash
@@ -50,9 +57,12 @@ export interface ConnectionView {
 export const INITIAL_CONNECTION_VIEW: ConnectionView = { state: "initial" };
 
 /**
- * The banner stays hidden this long after the session expects a live stream:
- * a cold start routinely connects within two seconds, and a banner flashing
- * on every launch would be noise. Only silence past this window is a problem.
+ * The view stays `initial` — and the banner stays hidden — for this long after
+ * the session expects a live stream. Settling the view at the window's end
+ * does not show the banner by itself: a cold-start `connecting` has no
+ * `recovering`, so it renders no banner. Only a confirmed failure (offline,
+ * repeated reconnect failures past the retry threshold, or a `recovering`
+ * view still waiting for `connected`) earns one.
  */
 export const CONNECTING_DEBOUNCE_MS = 4000;
 
@@ -90,6 +100,9 @@ export function reduceConnection(
   view: ConnectionView,
   event: ConnectionEvent,
 ): ConnectionView {
+  // Only a view already proved reachable keeps its "waiting for ws" flag
+  // across the kernel's intermediate states; `connected` and `stop()` clear it.
+  const recovering = view.recovering === true ? { recovering: true } : {};
   switch (event.type) {
     case "ws": {
       const payload = event.payload;
@@ -99,6 +112,7 @@ export function reduceConnection(
       if (payload.state === "disconnected") {
         return {
           state: "disconnected",
+          ...recovering,
           ...(payload.attempt !== undefined ? { attempt: payload.attempt } : {}),
           ...(payload.retryInMs !== undefined
             ? { retryInMs: payload.retryInMs }
@@ -107,6 +121,7 @@ export function reduceConnection(
       }
       return {
         state: "offline",
+        ...recovering,
         ...(payload.closeCode !== undefined &&
         payload.closeCode !== WS_CLOSE_NORMAL
           ? { closeCode: payload.closeCode }
@@ -114,14 +129,18 @@ export function reduceConnection(
       };
     }
     case "expected":
+      // Cold start or a foreground grace window settling: never `recovering`.
       return view.state === "initial" ? { state: "connecting" } : view;
     case "probe-ok":
-      // A probe proves the relay is reachable, not that the stream is up. A
-      // terminal stop outranks it: a late success must not reopen the pull.
+      // A probe proves the relay is reachable, not that the stream is up: the
+      // banner stays up (recovering) until `connected`. A terminal stop
+      // outranks it: a late success must not reopen the pull.
       if (view.closeCode !== undefined) {
         return view;
       }
-      return view.state === "connected" ? view : { state: "connecting" };
+      return view.state === "connected"
+        ? view
+        : { state: "connecting", recovering: true };
     case "probe-failed":
     case "network-failure":
       // A failed request or probe proves the relay is unreachable, but it
@@ -132,6 +151,7 @@ export function reduceConnection(
         ? view
         : {
             state: "offline",
+            ...recovering,
             ...(view.closeCode !== undefined
               ? { closeCode: view.closeCode }
               : {}),
@@ -151,15 +171,23 @@ export const RETRY_BANNER_ATTEMPT_THRESHOLD = 3;
 export function connectionBanner(view: ConnectionView): ConnectionBanner {
   switch (view.state) {
     // A single drop is usually a kernel-driven retry that succeeds; only a
-    // repeated failure earns the banner.
+    // repeated failure earns the banner. A recovering view keeps it until the
+    // stream actually connects.
     case "disconnected":
       // A missing attempt still means the stream is down: without a count we
       // would rather prompt than stay silent.
       return (
+        view.recovering === true ||
         view.attempt === undefined ||
         view.attempt >= RETRY_BANNER_ATTEMPT_THRESHOLD
       );
+    // A cold-start (or foreground-grace) `connecting` is not a confirmed
+    // failure: the first login can take longer than the 4 s settle window, and
+    // a banner flashing there is noise. A recovering `connecting` is different:
+    // a probe already proved the relay reachable, and the banner stays until
+    // the ws `connected` or a terminal close code.
     case "connecting":
+      return view.recovering === true;
     case "offline":
       return true;
     default:
@@ -366,6 +394,7 @@ export function createConnectionMonitor(
       next.attempt === view.attempt &&
       next.retryInMs === view.retryInMs &&
       next.probing === view.probing &&
+      next.recovering === view.recovering &&
       next.settled === view.settled &&
       next.closeCode === view.closeCode
     ) {
@@ -393,7 +422,9 @@ export function createConnectionMonitor(
         return;
       }
       // Past the settle window — cold start or a foreground grace return —
-      // silence itself is the signal: the banner is allowed to speak.
+      // silence settles the view: the kernel's own status is now authoritative
+      // (a cold-start `connecting` has no `recovering` and shows no banner;
+      // only a confirmed failure or a recovering view does).
       settled = true;
       foregroundGrace = false;
       apply({ type: "expected" });

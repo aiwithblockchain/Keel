@@ -42,11 +42,12 @@ export function createBackRouter(fallback: (canGoBack: boolean) => void) {
   };
 }
 
-/** The three top-level destinations (§1.1); each keeps its own stack. */
-export type TabId = "chats" | "new" | "settings";
+/** The two top-level destinations (§1.1); each keeps its own stack. */
+export type TabId = "chats" | "settings";
 
 export type TabPage =
   | { kind: "requests" }
+  | { kind: "new" }
   | {
       kind: "chat";
       address: string;
@@ -61,12 +62,12 @@ export interface TabsState {
   stacks: Record<TabId, TabPage[]>;
 }
 
-export const TAB_IDS: readonly TabId[] = ["chats", "new", "settings"];
+export const TAB_IDS: readonly TabId[] = ["chats", "settings"];
 
 export function initialTabsState(active: TabId = "chats"): TabsState {
   return {
     active,
-    stacks: { chats: [], new: [], settings: [] },
+    stacks: { chats: [], settings: [] },
   };
 }
 
@@ -134,6 +135,27 @@ export function openChatPage(
     ...(options.focus ? { focus: options.focus } : {}),
   };
   return pushPage(activated, "chats", page);
+}
+
+/**
+ * Opens the New chat full-screen subpage inside the Chats stack (§1.1/1.3).
+ * It is an action, not a top-level destination: anything older in the stack is
+ * dropped so back always returns to the Chats list; a New page already on top
+ * is kept (no duplicate layer) so its draft survives.
+ */
+export function openNewChatPage(state: TabsState): TabsState {
+  const activated = activateTab(state, "chats");
+  const stack = activated.stacks.chats;
+  if (stack[stack.length - 1]?.kind === "new") {
+    return activated;
+  }
+  return pushPage(resetStack(activated, "chats"), "chats", { kind: "new" });
+}
+
+/** Chat and New chat fill the screen and hide the mobile tab bar (§1.1). */
+export function pageHidesTabs(state: TabsState): boolean {
+  const kind = activePage(state)?.kind;
+  return kind === "chat" || kind === "new";
 }
 
 export function pushPage(

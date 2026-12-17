@@ -46,19 +46,22 @@ test("unmount cancels the create preview, hidden or visible", () => {
   }
 });
 
-test("back cancels only from the mnemonic step of a create flow", () => {
-  const cases: Array<[number, OnboardingMode | null, boolean]> = [
-    [1, "create", false],
-    [2, "create", true],
-    [2, "import", false],
-    [2, null, false],
-    [3, "create", false],
+test("back cancels only from the mnemonic view of a create flow", () => {
+  const cases: Array<[number, OnboardingMode | null, boolean, boolean]> = [
+    [1, "create", false, false],
+    [2, "create", false, true],
+    [2, "create", true, false],
+    [2, "import", false, false],
+    [2, "import", true, false],
+    [2, null, false, false],
+    [3, "create", false, false],
+    [3, "create", true, false],
   ];
-  for (const [step, mode, expected] of cases) {
+  for (const [step, mode, mnemonicSeen, expected] of cases) {
     assert.equal(
-      cancelsPreviewOnBack(step, mode),
+      cancelsPreviewOnBack(step, mode, mnemonicSeen),
       expected,
-      `step ${step} ${String(mode)}`,
+      `step ${step} ${String(mode)} seen=${mnemonicSeen}`,
     );
   }
 });

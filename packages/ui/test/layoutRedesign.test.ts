@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  TAB_IDS,
+  initialTabsState,
+  openNewChatPage,
+  pageHidesTabs,
+  popPage,
+  selectTab,
+  topPage,
+} from "../src/backRouter.ts";
+import { STRINGS } from "../src/i18n.ts";
+import { SETTINGS_SECTIONS } from "../src/settingsSections.ts";
+
+function source(path: string): string {
+  return readFileSync(new URL(path, import.meta.url), "utf8");
+}
+
+const appTabs = source("../src/AppTabs.tsx");
+const chats = source("../src/ChatsScreen.tsx");
+const newChat = source("../src/NewChatScreen.tsx");
+const requests = source("../src/RequestsScreen.tsx");
+const chatScreen = source("../src/ChatScreen.tsx");
+const settings = source("../src/SettingsScreen.tsx");
+const account = source("../src/AccountPage.tsx");
+const styles = source("../src/styles.css");
+const i18n = source("../src/i18n.ts");
+
+const desktopCss = styles.slice(styles.indexOf("@media (min-width: 900px)"));
+
+test("mobile keeps exactly two equal destinations and hides the bar on subpages", () => {
+  assert.deepEqual(TAB_IDS, ["chats", "settings"]);
+  assert.match(appTabs, /TAB_IDS\.map\(\(tab\) => \(/);
+  assert.ok(!appTabs.includes('id="tab-new"'));
+  assert.ok(!appTabs.includes("t.tabs.new"));
+  assert.match(styles, /\.tablist \{[^}]*flex: 1;[^}]*flex-direction: row/);
+  assert.match(styles, /\.tab \{[^}]*flex: 1;/);
+  assert.match(styles, /\.tab-icon svg \{[^}]*width: 24px;[^}]*height: 24px/);
+  assert.match(styles, /\.tab-label \{[^}]*font-size: 11\.5px/);
+  const selected = styles.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
+  assert.ok(selected);
+  assert.match(selected![0], /color: var\(--signal\)/);
+  assert.ok(!selected![0].includes("background"));
+  assert.match(appTabs, /\{!desktop && !fullScreen \? tabbar : null\}/);
+  assert.match(appTabs, /const fullScreen = pageHidesTabs\(tabs\)/);
+});
+
+test("desktop sidebar is 220px with New chat on top and address at the bottom", () => {
+  const tabbarAt = appTabs.indexOf("{desktop ? tabbar : null}");
+  const panelsAt = appTabs.indexOf('className="tab-panels"');
+  const mobileBarAt = appTabs.indexOf(
+    "{!desktop && !fullScreen ? tabbar : null}",
+  );
+  assert.ok(tabbarAt >= 0 && panelsAt > tabbarAt);
+  assert.ok(mobileBarAt > panelsAt);
+  assert.match(desktopCss, /\.tabbar \{[^}]*width: 220px/);
+  assert.match(desktopCss, /\.tabbar-new \{[^}]*min-height: 44px/);
+  assert.match(desktopCss, /\.tabbar-new \{[^}]*background: var\(--signal\)/);
+  assert.match(desktopCss, /\.tabbar-new \{[^}]*color: var\(--navy\)/);
+  assert.match(desktopCss, /\.tabbar-address \{[^}]*margin-top: auto/);
+  assert.match(desktopCss, /\.tab \{[^}]*min-height: 44px/);
+  assert.match(desktopCss, /\.tab \{[^}]*flex-direction: row/);
+  assert.match(
+    desktopCss,
+    /\.tab\[aria-selected="true"\] \{[^}]*background: var\(--card-2\)/,
+  );
+  assert.match(appTabs, /className="tabbar-new"/);
+  assert.match(appTabs, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(appTabs, /onClick=\{openNewChat\}/);
+  assert.match(appTabs, /tabbar-address mono/);
+});
+
+test("root headers carry no back arrow; Chats has title + lock + New chat", () => {
+  const chatsHeadStart = chats.indexOf('<div className="chats-head">');
+  const chatsHeadEnd = chats.indexOf("</div>", chatsHeadStart);
+  const chatsHead = chats.slice(chatsHeadStart, chatsHeadEnd);
+  assert.match(chatsHead, /<h1>\{t\.chats\.title\}<\/h1>/);
+  assert.match(chatsHead, /className="icon-btn chats-lock"/);
+  assert.match(chatsHead, /aria-label=\{t\.settings\.account\.lockNow\}/);
+  assert.match(chatsHead, /className="header-cta"/);
+  assert.match(chatsHead, /aria-label=\{t\.chats\.newChat\}/);
+  assert.match(chatsHead, /<span>\{t\.chats\.newChat\}<\/span>/);
+  assert.ok(!chatsHead.includes("←"));
+  assert.ok(!chatsHead.includes("t.back"));
+
+  const settingsHeadStart = settings.indexOf('<div className="settings-head">');
+  const settingsHeadEnd = settings.indexOf(
+    '<div className="content settings">',
+    settingsHeadStart,
+  );
+  const settingsHead = settings.slice(settingsHeadStart, settingsHeadEnd);
+  assert.match(settingsHead, /\{page !== "root" \? \([\s\S]*?←[\s\S]*?\) : null\}/);
+  assert.match(settingsHead, /<h1>/);
+  assert.match(
+    settingsHead,
+    /page === "account"[\s\S]*?title\(\)/,
+  );
+  // No demo-only extra controls or persistent back on root.
+  assert.match(styles, /\.chats-head,\s*\.settings-head \{[^}]*display: flex/);
+
+  // Subpages keep a real back arrow and title.
+  const newHeadStart = newChat.indexOf('<div className="chats-head">');
+  const newHeadEnd = newChat.indexOf("</div>", newHeadStart);
+  const newHead = newChat.slice(newHeadStart, newHeadEnd);
+  assert.match(newHead, /aria-label=\{t\.back\}/);
+  assert.match(newHead, /←/);
+  assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
+  const requestsHeadStart = requests.indexOf('<div className="chats-head">');
+  const requestsHeadEnd = requests.indexOf("</div>", requestsHeadStart);
+  const requestsHead = requests.slice(requestsHeadStart, requestsHeadEnd);
+  assert.match(requestsHead, /aria-label=\{t\.back\}/);
+  assert.match(requestsHead, /←/);
+  assert.match(requestsHead, /<h1>\{t\.requests\.title\}<\/h1>/);
+});
+
+test("header actions keep a 44px hit area and stable 130% text scaling", () => {
+  const cta = styles.match(/\.header-cta \{[^}]*\}/);
+  assert.ok(cta);
+  assert.match(cta![0], /height: 32px/);
+  assert.match(cta![0], /border: 1px solid var\(--signal\)/);
+  assert.match(cta![0], /background: var\(--signal-dim\)/);
+  assert.match(cta![0], /color: var\(--signal\)/);
+  assert.match(cta![0], /white-space: nowrap/);
+  assert.match(cta![0], /flex: 0 0 auto/);
+  assert.match(styles, /\.header-cta::after \{[^}]*inset: -6px/);
+  assert.match(styles, /\.icon-btn \{[^}]*width: 32px;[^}]*height: 32px/);
+  assert.match(styles, /\.icon-btn::after \{[^}]*inset: -6px/);
+  const titleRule = styles.match(/\.chats-head h1,\s*\.settings-head h1 \{[^}]*\}/);
+  assert.ok(titleRule);
+  assert.match(titleRule![0], /flex: 1/);
+  assert.match(titleRule![0], /min-width: 0/);
+  assert.match(titleRule![0], /white-space: nowrap/);
+});
+
+test("Chats empty state offers New chat and Share your address, never address/QR", () => {
+  const emptyAt = chats.indexOf("phase === \"empty\" ? (");
+  const emptyBlockStart = chats.indexOf("<div className=\"chats-empty\">", emptyAt);
+  const emptyBlockEnd = chats.indexOf("phase === \"ready\" ? (", emptyBlockStart);
+  assert.ok(emptyAt > 0 && emptyBlockStart > emptyAt && emptyBlockEnd > emptyBlockStart);
+  const empty = chats.slice(emptyBlockStart, emptyBlockEnd);
+  assert.match(empty, /<strong>\{t\.chats\.emptyTitle\}<\/strong>/);
+  assert.match(empty, /<p className="hint">\{t\.chats\.emptyBody\}<\/p>/);
+  assert.match(empty, /<div className="empty-actions">/);
+  assert.match(empty, /className="primary empty-cta"/);
+  assert.match(empty, /onClick=\{\(\) => onNewChat\?\.\(\)\}/);
+  assert.match(empty, /\{t\.chats\.newChat\}/);
+  assert.match(empty, /className="secondary empty-cta"/);
+  assert.match(empty, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
+  assert.match(empty, /\{t\.chats\.shareAddress\}/);
+  assert.ok(!empty.includes("displayAddress"));
+  assert.ok(!empty.includes("qrTitle"));
+  assert.ok(!empty.includes("addressGroup"));
+  assert.ok(!empty.includes("copyAddressText"));
+  // Pending requests keep their banner alongside the empty conversation state.
+  assert.match(chats, /\{showRequests \? \([\s\S]*?className="request-banner"/);
+  assert.match(
+    chats,
+    /requestCount > 0 && \(phase === "ready" \|\| phase === "empty"\)/,
+  );
+  assert.ok(
+    chats.indexOf("request-banner") <
+      chats.indexOf("<strong>{t.chats.emptyTitle}</strong>"),
+  );
+  assert.ok(!chats.includes("fakeConversation"));
+  // New chat screen has no address display or QR surface either.
+  assert.ok(!newChat.includes("displayAddress("));
+  assert.ok(!newChat.includes("t.account.qrTitle"));
+  assert.ok(!newChat.includes("t.account.addressGroup"));
+  assert.ok(!newChat.includes("copyAddressText("));
+  assert.match(newChat, /className="ghost new-chat-share"/);
+  assert.match(newChat, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
+});
+
+test("New chat is a full-screen subpage with request note and Send request CTA", () => {
+  assert.match(newChat, /id="keel-new-address"/);
+  assert.match(newChat, /id="keel-first-message"/);
+  assert.match(newChat, /t\.newChat\.paste/);
+  assert.match(newChat, /t\.newChat\.scan/);
+  assert.match(newChat, /className="hint new-chat-note">\{t\.newChat\.requestNote\}/);
+  assert.match(newChat, /const ready =[\s\S]*?address\.trim\(\)\.length > 0[\s\S]*?text\.trim\(\)\.length > 0/);
+  assert.match(newChat, /disabled=\{busy !== null \|\| !ready\}/);
+  assert.match(newChat, /: t\.newChat\.sendRequest\}/);
+  assert.match(newChat, /onOpenConversation\(to, "requested"\)/);
+  // The pending chat explains the waiting state and locks the composer.
+  assert.match(chatScreen, /t\.chat\.pendingNotice/);
+  assert.match(chatScreen, /const locked = composerLocked\(relation, requestExpired\)/);
+  assert.match(chatScreen, /disabled=\{locked\}/);
+  assert.match(chatScreen, /media && !locked \? \(/);
+  // No attachments entry on the New page.
+  assert.ok(!newChat.includes("Attach"));
+  assert.ok(!newChat.includes("<input type=\"file\""));
+});
+
+test("Share your address reaches the existing account page and back returns to origin", () => {
+  assert.match(appTabs, /accountEntry/);
+  assert.match(appTabs, /accountToken\.current \+= 1/);
+  assert.match(
+    appTabs,
+    /activePage\(tabsRef\.current\)\?\.kind === "new" \? "new" : "chats"/,
+  );
+  assert.match(appTabs, /setAccountEntry\(\{ token: accountToken\.current, from \}\)/);
+  assert.match(appTabs, /activateTab\(current, "settings"\)/);
+  assert.match(appTabs, /function returnFromShare\(\)/);
+  assert.match(appTabs, /setAccountEntry\(null\)/);
+  assert.match(appTabs, /activateTab\(current, "chats"\)/);
+  assert.match(appTabs, /onShareAddress=\{\(\) => openShareAddress\(\)\}/);
+  assert.match(appTabs, /onAccountShareBack=\{returnFromShare\}/);
+  assert.match(appTabs, /accountEntry=\{accountEntry\}/);
+  assert.match(appTabs, /onBack=\{\(\) => openTab\("chats"\)\}/);
+
+  // Settings opens AccountPage in place and returns to the originating tab.
+  assert.match(settings, /if \(!accountEntry\) \{\s*return;/);
+  assert.match(settings, /accountFromShareRef\.current = true/);
+  assert.match(settings, /setPage\("account"\)/);
+  assert.match(settings, /function leaveAccount\(\)/);
+  assert.match(settings, /if \(accountFromShareRef\.current\) \{[\s\S]*?setPage\("root"\);\s*onAccountShareBack\?\.\(\);/);
+  assert.match(
+    settings,
+    /pageRef\.current === "account" && accountFromShareRef\.current/,
+  );
+  assert.match(settings, /<AccountPage[\s\S]*?onExport=/);
+  // The existing account page owns Copy / Show QR; no new surface is added.
+  assert.match(account, /t\.account\.addressGroup/);
+  assert.match(account, /t\.account\.qrTitle/);
+  assert.ok(!newChat.includes("addressGroup"));
+  // The New page stays mounted while the tab is hidden, preserving its draft.
+  let state = openNewChatPage(initialTabsState());
+  state = selectTab(state, "settings");
+  assert.equal(topPage(state, "chats")?.kind, "new");
+  assert.equal(pageHidesTabs(state), false);
+  const back = selectTab(state, "chats");
+  assert.deepEqual(back.stacks.chats, [{ kind: "new" }]);
+  // Returning to Chats after New restores the Chats tab and its bar.
+  const popped = popPage(openNewChatPage(initialTabsState()), "chats");
+  assert.equal(popped.active, "chats");
+  assert.equal(pageHidesTabs(popped), false);
+  // Leaving New (popping the page) unmounts it, clearing unsent input state.
+  assert.match(appTabs, /onBack=\{\(\) => pop\("chats"\)\}/);
+  assert.match(newChat, /const \[address, setAddress\] = useState\(""\)/);
+  assert.match(newChat, /const \[text, setText\] = useState\(""\)/);
+});
+
+test("Settings groups stay in fixed order with Help & legal direct entries", () => {
+  assert.deepEqual(
+    SETTINGS_SECTIONS.map((section) => section.id),
+    ["membership", "general", "security", "help"],
+  );
+  const rowIds = (id: string) =>
+    SETTINGS_SECTIONS.find((section) => section.id === id)!.entries.map(
+      (entry) => entry.id,
+    );
+  assert.deepEqual(rowIds("membership"), ["membership"]);
+  assert.deepEqual(rowIds("general"), [
+    "notifications",
+    "storage",
+    "permissions",
+  ]);
+  assert.deepEqual(rowIds("security"), ["security", "blocked"]);
+  assert.deepEqual(rowIds("help"), [
+    "support",
+    "reportAbuse",
+    "communityReporting",
+    "terms",
+    "privacy",
+    "about",
+  ]);
+  // Help entries open documents directly, including Terms and Privacy.
+  const help = SETTINGS_SECTIONS.find((section) => section.id === "help")!;
+  for (const [id, doc] of [
+    ["communityReporting", "communityReporting"],
+    ["terms", "terms"],
+    ["privacy", "privacy"],
+  ] as const) {
+    const entry = help.entries.find((item) => item.id === id)!;
+    assert.equal(entry.kind, "document");
+    if (entry.kind === "document") {
+      assert.equal(entry.doc, doc);
+    }
+  }
+  // About page only holds Version, Licenses and What Keel is.
+  const aboutAt = settings.indexOf('{page === "about" ? (');
+  const aboutEnd = settings.indexOf('page === "account"', aboutAt);
+  const about = settings.slice(aboutAt, aboutEnd);
+  assert.match(about, /t\.settings\.aboutPage\.version/);
+  assert.match(about, /openDoc\("licenses"\)/);
+  assert.match(about, /openDoc\("productBoundary"\)/);
+  assert.ok(!about.includes('"terms"'));
+  assert.ok(!about.includes('"privacy"'));
+  assert.match(settings, /case "about":\s*return t\.settings\.rows\.about;/);
+  // Group headings rendered from registry; no extra group or controls.
+  assert.match(settings, /SETTINGS_SECTIONS/);
+  assert.ok(!settings.includes("collapse"));
+  assert.ok(!settings.includes("search"));
+  assert.ok(!settings.includes("language"));
+});
+
+test("Settings root values and truthful notification page stay narrow", () => {
+  assert.match(settings, /membershipT\.memberUntil\(/);
+  assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
+  assert.match(settings, /: t\.settings\.account\.free;/);
+  assert.ok(!settings.includes("membershipT.fromPrice"));
+  assert.match(
+    settings,
+    /entry\.value === "membership" && membershipActive \? " brass" : ""/,
+  );
+  // Notifications root row shows only system status; page has one row + hint.
+  assert.match(settings, /notificationKind === "on" \? \(/);
+  assert.match(settings, /t\.settings\.notificationsPage\.onHint/);
+  assert.match(settings, /t\.settings\.notificationsPage\.hint/);
+  assert.match(settings, /platform\.requestNotificationPermission\(\)/);
+  assert.match(settings, /openSystemSettings\("notifications"\)/);
+  assert.ok(!settings.includes("pushSetEnabled"));
+  assert.ok(!settings.includes("previewHint"));
+  assert.ok(!settings.includes("notificationSound"));
+  // App permissions label matches page title and lives in General.
+  assert.equal(STRINGS.en.settings.permissions, "App permissions");
+  assert.equal(STRINGS["zh-Hans"].settings.permissions, "应用权限");
+  assert.match(settings, /case "permissions":\s*return t\.settings\.permissions;/);
+  const general = SETTINGS_SECTIONS.find((section) => section.id === "general")!;
+  const permissionRow = general.entries.find((entry) => entry.id === "permissions")!;
+  assert.equal(permissionRow.label(STRINGS.en), STRINGS.en.settings.permissions);
+});
+
+test("back handling follows dialog → subpage → root tab → exit order", () => {
+  // App-level order: failed lock blocks everything, stacked pages consume via
+  // their own onBack, non-chats root delegates to Settings, else exit prompt.
+  const backHandler = appTabs.slice(
+    appTabs.indexOf("platform.subscribeBackButton(() => {"),
+    appTabs.indexOf("function push(tab: TabId"),
+  );
+  const lockAt = backHandler.indexOf("if (lockFailedRef.current)");
+  const rootAt = backHandler.indexOf("if (!atTabRoot(current))");
+  const activeAt = backHandler.indexOf('if (current.active !== "chats")');
+  const exitAt = backHandler.indexOf("return promptExit();");
+  assert.ok(lockAt >= 0 && rootAt > lockAt && activeAt > rootAt && exitAt > activeAt);
+  // New chat subpage consumes back to Chats, then prompt at Chats root.
+  assert.match(newChat, /onBackRef\.current\(\) !== false/);
+  assert.match(appTabs, /function promptExitFor\(tab: TabId\)/);
+  assert.match(settings, /return onBackAtRoot\(\);/);
+  // No fake back arrow on roots; iOS gesture is not intercepted.
+  assert.ok(!appTabs.includes("popstate"));
+  assert.ok(!appTabs.includes("history.pushState"));
+  assert.ok(!appTabs.includes("touchstart"));
+});
+
+test("layout vocabulary is localized and old tab vocabulary is gone", () => {
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const t = STRINGS[locale];
+    assert.ok(t.tabs.chats.length > 0);
+    assert.ok(t.tabs.settings.length > 0);
+    assert.ok(t.chats.newChat.length > 0);
+    assert.ok(t.chats.shareAddress.length > 0);
+    assert.ok(t.newChat.title.length > 0);
+    assert.ok(t.newChat.sendRequest.length > 0);
+    assert.ok(t.newChat.requestNote.length > 0);
+    assert.ok(t.newChat.shareAddress.length > 0);
+    assert.ok(t.chats.requests.length > 0);
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.tabs, "new"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.chats, "new"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(t.newChat, "start"));
+  }
+  const en = STRINGS.en;
+  const zh = STRINGS["zh-Hans"];
+  assert.equal(en.tabs.chats, "Chats");
+  assert.equal(en.tabs.settings, "Settings");
+  assert.equal(en.chats.newChat, "New chat");
+  assert.equal(en.newChat.sendRequest, "Send request");
+  assert.equal(en.chats.requests, "Message requests");
+  assert.equal(zh.tabs.chats, "聊天");
+  assert.equal(zh.tabs.settings, "设置");
+  assert.equal(zh.newChat.sendRequest, "发送请求");
+  assert.equal(zh.chats.requests, "消息请求");
+  assert.ok(!i18n.includes("Start chat"));
+  assert.ok(!i18n.includes("New contact"));
+  assert.match(en.chat.pendingNotice, /waiting for acceptance/);
+  assert.match(zh.chat.pendingNotice, /等待对方接受/);
+  assert.equal(en.newChat.sendRequest, "Send request");
+  assert.equal(zh.newChat.sendRequest, "发送请求");
+});

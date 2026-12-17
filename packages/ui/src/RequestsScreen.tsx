@@ -287,19 +287,18 @@ export function RequestsScreen({
 
   return (
     <div className="page">
+      <div className="chats-head">
+        <button
+          className="icon-btn"
+          type="button"
+          aria-label={t.back}
+          onClick={onBack}
+        >
+          ←
+        </button>
+        <h1>{t.requests.title}</h1>
+      </div>
       <div className="content requests">
-        <div className="chats-head">
-          <button
-            className="icon-btn"
-            type="button"
-            aria-label={t.back}
-            onClick={onBack}
-          >
-            ←
-          </button>
-          <h1>{t.requests.title}</h1>
-        </div>
-
         {phase === "loading" ? (
           <div className="chats-loading" aria-busy="true">
             {[0, 1].map((index) => (

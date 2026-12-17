@@ -87,7 +87,7 @@ function setup(extra: Partial<ConnectionMonitorDeps> = {}) {
   };
 }
 
-test("the banner waits for the debounce window before connecting", () => {
+test("the banner stays hidden while the cold start is still connecting", () => {
   const { clock, monitor } = setup();
   monitor.start();
   assert.equal(monitor.getView().state, "initial");
@@ -98,8 +98,164 @@ test("the banner waits for the debounce window before connecting", () => {
 
   clock.advance(1);
   assert.equal(monitor.getView().state, "connecting");
-  assert.equal(connectionBanner(monitor.getView()), true);
+  // `connecting` is not a confirmed failure: a slow first login past the
+  // window must not flash the banner.
+  assert.equal(connectionBanner(monitor.getView()), false);
   monitor.stop();
+});
+
+test("a slow cold start shows the banner only after the kernel confirms failures", () => {
+  const { clock, monitor, ws } = setup();
+  monitor.start();
+  // 4 s of silence settles to connecting, which renders no banner.
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, undefined);
+  assert.equal(connectionBanner(monitor.getView()), false);
+
+  // The kernel confirms a drop: below the threshold the banner stays hidden.
+  ws({ state: "disconnected", attempt: 1, retryInMs: 5000 });
+  assert.equal(connectionBanner(monitor.getView()), false);
+
+  // Repeated failures past the threshold earn the banner.
+  ws({ state: "disconnected", attempt: 3, retryInMs: 5000 });
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  // A live stream clears it again.
+  ws({ state: "connected" });
+  assert.equal(connectionBanner(monitor.getView()), false);
+  monitor.stop();
+});
+
+test("a reachable probe keeps the banner and pull until the stream connects", async () => {
+  let probeCalls = 0;
+  const { monitor, ws } = setup({
+    probe: async () => {
+      probeCalls += 1;
+      return true;
+    },
+  });
+  monitor.start();
+  // A recoverable offline (a normal close maps to no terminal code).
+  ws({ state: "stopped", closeCode: 1000 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  await monitor.probeNow();
+  assert.equal(probeCalls, 1);
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, true);
+  assert.equal(
+    connectionBanner(monitor.getView()),
+    true,
+    "the banner stays until the stream connects",
+  );
+  assert.equal(
+    pullRetryEnabled(monitor.getView()),
+    true,
+    "the pull stays available while recovering",
+  );
+
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().state, "connected");
+  assert.equal(monitor.getView().recovering, undefined);
+  assert.equal(
+    connectionBanner(monitor.getView()),
+    false,
+    "the live stream clears the banner",
+  );
+  assert.equal(pullRetryEnabled(monitor.getView()), false);
+  monitor.stop();
+});
+
+test("a recovering view keeps the banner across quiet disconnects and stops pulling only on a terminal code", async () => {
+  const { monitor, ws } = setup({ probe: async () => true });
+  monitor.start();
+  ws({ state: "stopped", closeCode: 1000 });
+  await monitor.probeNow();
+  assert.equal(monitor.getView().recovering, true);
+
+  for (const attempt of [0, 1, 3]) {
+    ws({ state: "disconnected", attempt, retryInMs: 5000 });
+    assert.equal(monitor.getView().state, "disconnected");
+    assert.equal(
+      monitor.getView().recovering,
+      true,
+      `attempt ${attempt} keeps recovering`,
+    );
+    assert.equal(
+      connectionBanner(monitor.getView()),
+      true,
+      `attempt ${attempt} keeps the banner`,
+    );
+    assert.equal(pullRetryEnabled(monitor.getView()), true);
+  }
+
+  ws({ state: "stopped", closeCode: 4403 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().recovering, true);
+  assert.equal(monitor.getView().closeCode, 4403);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  assert.equal(
+    pullRetryEnabled(monitor.getView()),
+    false,
+    "a terminal code blocks the pull",
+  );
+  monitor.stop();
+});
+
+test("a failed probe from either connecting view lands on the visible offline banner", async () => {
+  let reachable = false;
+  const { clock, monitor } = setup({
+    probe: async () => reachable,
+  });
+  monitor.start();
+  // Cold-start connecting (no recovering) + failed probe → offline banner.
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, undefined);
+  await monitor.probeNow();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().recovering, undefined);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  assert.equal(pullRetryEnabled(monitor.getView()), true);
+
+  // Recovering connecting + failed probe → offline keeps recovering + banner.
+  reachable = true;
+  await monitor.probeNow();
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, true);
+  reachable = false;
+  await monitor.probeNow();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().recovering, true);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  assert.equal(pullRetryEnabled(monitor.getView()), true);
+  monitor.stop();
+});
+
+test("recovering survives a failed probe and a network failure but not connected", () => {
+  assert.deepEqual(
+    reduceConnection(
+      { state: "connecting", recovering: true },
+      { type: "probe-failed" },
+    ),
+    { state: "offline", recovering: true },
+  );
+  assert.deepEqual(
+    reduceConnection(
+      { state: "disconnected", attempt: 1, recovering: true },
+      { type: "network-failure" },
+    ),
+    { state: "offline", recovering: true },
+  );
+  assert.deepEqual(
+    reduceConnection(
+      { state: "disconnected", recovering: true },
+      { type: "ws", payload: { state: "connected" } },
+    ),
+    { state: "connected" },
+  );
 });
 
 test("a seeded disconnected state stays quiet when the stream connects inside the window", async () => {
@@ -822,14 +978,14 @@ test("a reachable probe keeps a terminal stop terminal", () => {
   assert.equal(probeOk.state, "offline");
   assert.equal(probeOk.closeCode, 4409);
   assert.equal(pullRetryEnabled(probeOk), false);
-  // Without a close code a reachable probe still moves to connecting.
+  // Without a close code a reachable probe moves to recovering connecting.
   assert.deepEqual(
     reduceConnection({ state: "offline" }, { type: "probe-ok" }),
-    { state: "connecting" },
+    { state: "connecting", recovering: true },
   );
   assert.deepEqual(
     reduceConnection({ state: "disconnected", attempt: 3 }, { type: "probe-ok" }),
-    { state: "connecting" },
+    { state: "connecting", recovering: true },
   );
   // A connected stream stays connected.
   assert.deepEqual(
@@ -1054,7 +1210,15 @@ test("the banner waits for repeated kernel retries", () => {
   assert.equal(connectionBanner({ state: "disconnected", attempt: 2 }), false);
   assert.equal(connectionBanner({ state: "disconnected", attempt: 3 }), true);
   assert.equal(connectionBanner({ state: "disconnected", attempt: 9 }), true);
-  assert.equal(connectionBanner({ state: "connecting" }), true);
+  // A cold-start `connecting` is not a confirmed failure and shows no banner;
+  // a recovering one keeps the banner until the ws connects.
+  assert.equal(connectionBanner({ state: "connecting" }), false);
+  assert.equal(connectionBanner({ state: "connecting", recovering: true }), true);
+  // A recovering drop shows the banner even on attempt 0.
+  assert.equal(
+    connectionBanner({ state: "disconnected", attempt: 0, recovering: true }),
+    true,
+  );
   assert.equal(connectionBanner({ state: "offline" }), true);
   assert.equal(connectionBanner({ state: "initial" }), false);
   assert.equal(connectionBanner({ state: "connected" }), false);
@@ -1092,6 +1256,10 @@ test("a probe marks the banner as probing and joins one request", async () => {
   await second;
   assert.equal(probeCalls, 1);
   assert.equal(monitor.getView().probing, undefined, "settling drops the flag");
+  // The reachable probe moves the view to recovering — the banner stays until
+  // the ws connects (2026-12-15 ruling).
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, true);
   assert.equal(connectionBanner(monitor.getView()), true);
   assert.equal(publishes, 3, "probing, the settle and the flag clear publish");
   off();
@@ -1111,6 +1279,7 @@ test("a reachable probe moves a live-down view to connecting and resumes the out
 
   await monitor.probeNow();
   assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, true);
   assert.equal(probeOnline, 1, "the outbox resumes on a reachable probe");
   assert.equal(monitor.getView().probing, undefined);
   monitor.stop();
@@ -1277,6 +1446,7 @@ test("a probe that lands after stop leaves the new generation untouched", async 
   await fresh;
   assert.equal(monitor.getView().probing, undefined);
   assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().recovering, true);
   assert.equal(connectionBanner(monitor.getView()), true);
   monitor.stop();
 });
@@ -1288,11 +1458,26 @@ test("the page pull retries only recoverable states", () => {
   // kernel's own reconnect owns that case.
   assert.equal(pullRetryEnabled({ state: "offline", closeCode: 4409 }), false);
   assert.equal(pullRetryEnabled({ state: "offline", closeCode: 4401 }), false);
-  // Retrying states qualify; a quiet first drop and healthy states do not.
-  assert.equal(pullRetryEnabled({ state: "connecting" }), true);
+  // Retrying states qualify; a cold-start `connecting` and a quiet first drop
+  // show no banner, and healthy states do not either. A recovering view keeps
+  // the pull until a terminal close code or a live connection.
+  assert.equal(pullRetryEnabled({ state: "connecting" }), false);
+  assert.equal(pullRetryEnabled({ state: "connecting", recovering: true }), true);
+  assert.equal(
+    pullRetryEnabled({
+      state: "connecting",
+      recovering: true,
+      closeCode: 4403,
+    }),
+    false,
+  );
   assert.equal(pullRetryEnabled({ state: "disconnected" }), true);
   assert.equal(pullRetryEnabled({ state: "disconnected", attempt: 3 }), true);
   assert.equal(pullRetryEnabled({ state: "disconnected", attempt: 1 }), false);
+  assert.equal(
+    pullRetryEnabled({ state: "disconnected", attempt: 1, recovering: true }),
+    true,
+  );
   assert.equal(pullRetryEnabled({ state: "connected" }), false);
   assert.equal(pullRetryEnabled({ state: "initial" }), false);
 });

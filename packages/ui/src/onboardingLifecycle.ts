@@ -35,10 +35,14 @@ export function cancelsPreviewOnUnmount(mode: OnboardingMode | null): boolean {
   return mode === "create";
 }
 
-/** Going back from the mnemonic step cancels the preview. */
+/**
+ * Going back from the mnemonic view cancels the preview. Backing out of the
+ * confirmation page returns to the view with the preview still live.
+ */
 export function cancelsPreviewOnBack(
   step: number,
   mode: OnboardingMode | null,
+  mnemonicSeen: boolean,
 ): boolean {
-  return step === 2 && mode === "create";
+  return step === 2 && mode === "create" && !mnemonicSeen;
 }

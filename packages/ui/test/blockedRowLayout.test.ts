@@ -61,8 +61,9 @@ test("the blocked row shows the preset avatar and a name fallback", () => {
   // Demo rows skip the kernel and use the store's stable pick.
   assert.match(blocked, /isDemoAddress\(row\.address\)/);
   assert.match(blocked, /demoAvatarId\(row\.address\)/);
-  // The name line falls back to the short address.
-  assert.match(blocked, /profile\?\.nickname \?\? shortAddress\(row\.address\)/);
+  // The name line uses the shared peer title (trimmed nickname or short
+  // address).
+  assert.match(blocked, /peerTitle\(profile\?\.nickname \?\? undefined, row\.address\)/);
   const avatar = cssRule(".blocked-avatar");
   assert.match(avatar, /width: 40px;/);
   assert.match(avatar, /height: 40px;/);
@@ -78,4 +79,22 @@ test("the name line truncates instead of widening the row", () => {
 test("the blocked row keeps the address and Unblock as row siblings", () => {
   assert.match(blocked, /className="req-addr mono"/);
   assert.match(blocked, /className="secondary blocked-unblock"/);
+});
+
+test("the blocked row shows only a short address, never the full address", () => {
+  assert.doesNotMatch(blocked, /\bdisplayAddress\b/);
+  assert.match(
+    blocked,
+    /import \{ peerTitle, shortAddress \} from "\.\/chats\.ts";/,
+  );
+  const line = blocked.match(
+    /<div className="req-addr mono">([\s\S]*?)<\/div>/,
+  );
+  assert.ok(line, "the req-addr row exists");
+  assert.match(line[1], /\{shortAddress\(row\.address\)\}/);
+  assert.doesNotMatch(line[1], /displayAddress|slice|copy/i);
+  assert.match(
+    blocked,
+    /\$\{t\.blocked\.unblock\} \$\{shortAddress\(row\.address\)\}/,
+  );
 });

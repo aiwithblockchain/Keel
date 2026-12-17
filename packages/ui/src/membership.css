@@ -108,14 +108,16 @@
   background: var(--brass-dim);
 }
 
-.plan-card:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--card-2);
-}
+@media (hover: hover) and (pointer: fine) {
+  .plan-card:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--card-2);
+  }
 
-.plan-card.selected:hover:not(:disabled) {
-  border-color: var(--brass);
-  background: var(--brass-dim);
+  .plan-card.selected:hover:not(:disabled) {
+    border-color: var(--brass);
+    background: var(--brass-dim);
+  }
 }
 
 .plan-card strong {

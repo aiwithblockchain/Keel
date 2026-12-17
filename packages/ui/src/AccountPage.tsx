@@ -10,7 +10,7 @@ import {
 } from "./avatar.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
-import { displayAddress } from "./chats.ts";
+import { displayAddress, peerTitle } from "./chats.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { copyAddressText } from "./settingsAddress.ts";
@@ -364,6 +364,9 @@ export function AccountPage({
                       // validateNickname's and the counter's.
                       maxLength={NICKNAME_MAX_SCALARS * 3}
                       autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="words"
+                      spellCheck={false}
                       aria-label={t.profile.nicknamePlaceholder}
                       placeholder={t.profile.nicknamePlaceholder}
                       disabled={savingNickname}
@@ -403,7 +406,7 @@ export function AccountPage({
                       aria-label={t.account.changeNickname}
                       onClick={startEditing}
                     >
-                      {nickname ?? t.settings.account.you}
+                      {peerTitle(nickname ?? undefined, address)}
                     </button>
                     <div className="account-identity-links">
                       <button

@@ -75,6 +75,257 @@ test("a failed first check opens the neutral dialog once, restricted or not", as
   }
 });
 
+test("a pending first-use wireless prompt suppresses the auto dialog without spending it", async () => {
+  for (const [restricted, expected] of [
+    [false, "blocked"],
+    [true, "restricted"],
+  ] as const) {
+    let pending = true;
+    const machine = createNetworkPermission({
+      probe: async () => false,
+      readRestricted: async () => restricted,
+      wirelessPromptPending: async () => pending,
+    });
+    await machine.start();
+    // A failed probe while the OS first-use prompt is unanswered is not a
+    // conclusion: no dialog, and the judgment is recorded internally.
+    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
+    // The once-per-process automatic prompt was not spent: a later real
+    // failure with the prompt answered may still open it once.
+    pending = false;
+    await machine.start();
+    assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+    machine.dismiss();
+    await machine.start();
+    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
+  }
+});
+
+test("a prompt answered while the probe is in flight triggers one silent recheck", async () => {
+  for (const [recheckReachable, restricted, expected] of [
+    [true, false, "ready"],
+    [false, true, "restricted"],
+  ] as const) {
+    const gate = deferredProbe();
+    let pending = true;
+    let probes = 0;
+    let ready = 0;
+    const machine = createNetworkPermission({
+      probe: () => {
+        probes += 1;
+        if (probes === 1) {
+          return gate.probe();
+        }
+        return Promise.resolve(recheckReachable);
+      },
+      readRestricted: async () => restricted,
+      wirelessPromptPending: async () => pending,
+      onReady: () => {
+        ready += 1;
+      },
+    });
+    const started = machine.start();
+    // The first parallel read saw pending=true; the user answers before the
+    // in-flight probe fails and the failed result is applied.
+    pending = false;
+    gate.resolve(false);
+    await started;
+    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
+    assert.equal(probes, 2, "one silent active recheck ran");
+    assert.equal(ready, expected === "ready" ? 1 : 0);
+    if (expected !== "ready") {
+      // The automatic prompt was not spent by the suppressed failure or the
+      // silent recheck: a later real auto failure may still open it once.
+      await machine.start();
+      assert.deepEqual(machine.getView(), {
+        state: "prompting",
+        dialogOpen: true,
+      });
+    }
+  }
+});
+
+test("a still-pending wireless prompt does not schedule a silent recheck", async () => {
+  let probes = 0;
+  let pendingReads = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    readRestricted: async () => false,
+    wirelessPromptPending: async () => {
+      pendingReads += 1;
+      return true;
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(probes, 1, "no active recheck probe ran");
+  assert.equal(pendingReads, 2, "initial read plus one post-failure reread");
+});
+
+test("a lock during the post-failure reread prevents the silent recheck", async () => {
+  let probes = 0;
+  let pendingReads = 0;
+  const rereadResolvers: Array<(value: boolean) => void> = [];
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    readRestricted: async () => false,
+    wirelessPromptPending: () => {
+      pendingReads += 1;
+      if (pendingReads === 1) {
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>((resolve) => {
+        rereadResolvers.push(resolve);
+      });
+    },
+  });
+  const started = machine.start();
+  for (let i = 0; i < 20 && rereadResolvers.length === 0; i += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(rereadResolvers.length, 1, "the reread is in flight");
+  assert.equal(probes, 1);
+  // Lock invalidates the generation while the reread is pending.
+  machine.reset();
+  rereadResolvers[0](false);
+  await started;
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(probes, 1, "no silent recheck after the generation changed");
+  assert.equal(pendingReads, 2);
+});
+
+test("a throwing post-failure reread counts as false and rechecks silently", async () => {
+  let probes = 0;
+  let pendingReads = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    readRestricted: async () => true,
+    wirelessPromptPending: async () => {
+      pendingReads += 1;
+      if (pendingReads === 1) {
+        return true;
+      }
+      throw new Error("permission read failed");
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), {
+    state: "restricted",
+    dialogOpen: false,
+  });
+  assert.equal(probes, 2);
+  assert.equal(pendingReads, 3);
+});
+
+test("a false or absent wirelessPromptPending keeps the existing auto dialog", async () => {
+  for (const provider of [undefined, async () => false]) {
+    const machine = createNetworkPermission({
+      probe: async () => false,
+      wirelessPromptPending: provider,
+    });
+    await machine.start();
+    assert.deepEqual(machine.getView(), {
+      state: "prompting",
+      dialogOpen: true,
+    });
+  }
+});
+
+test("Retry still opens the dialog while the wireless prompt is pending", async () => {
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    readRestricted: async () => false,
+    wirelessPromptPending: async () => true,
+  });
+  await machine.retry();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+});
+
+test("a reachable probe ignores a pending wireless prompt", async () => {
+  let ready = 0;
+  let pendingReads = 0;
+  const machine = createNetworkPermission({
+    probe: async () => true,
+    wirelessPromptPending: async () => {
+      pendingReads += 1;
+      return true;
+    },
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(ready, 1);
+  // The signal is read in parallel with the probe, not after its failure.
+  assert.equal(pendingReads, 1);
+});
+
+test("a throwing wirelessPromptPending is treated as false", async () => {
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    wirelessPromptPending: async () => {
+      throw new Error("permission read failed");
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+});
+
+test("the foreground recheck after the wireless prompt settles updates silently", async () => {
+  const waits: number[] = [];
+  let pending = true;
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    readRestricted: async () => true,
+    wirelessPromptPending: async () => pending,
+    wait: async (ms) => {
+      waits.push(ms);
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), {
+    state: "restricted",
+    dialogOpen: false,
+  });
+  pending = false;
+  await machine.onAppActive();
+  assert.deepEqual(waits, [APP_ACTIVE_DEBOUNCE_MS]);
+  assert.deepEqual(machine.getView(), {
+    state: "restricted",
+    dialogOpen: false,
+  });
+
+  let reachable = false;
+  let pending2 = true;
+  let ready = 0;
+  const machine2 = createNetworkPermission({
+    probe: async () => reachable,
+    readRestricted: async () => false,
+    wirelessPromptPending: async () => pending2,
+    wait: async () => undefined,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await machine2.start();
+  assert.deepEqual(machine2.getView(), { state: "blocked", dialogOpen: false });
+  pending2 = false;
+  reachable = true;
+  await machine2.onAppActive();
+  assert.deepEqual(machine2.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(ready, 1);
+});
+
 test("Retry closes the dialog on success and reruns the bootstrap", async () => {
   let reachable = false;
   let ready = 0;
@@ -213,6 +464,12 @@ test("the neutral dialog is mounted once and copies both locales", () => {
   assert.match(keel, /void networkPermission\.start\(\)/);
   assert.match(keel, /void networkPermission\.onAppActive\(\)/);
   assert.match(keel, /networkPermission\.reset\(\)/);
+  // iOS reads the first-use wireless prompt signal from cellularData's
+  // unknown state; other platforms report false and never call getPermission.
+  assert.match(
+    keel,
+    /wirelessPromptPending: async \(\) => \{\s*if \(platform\.kind !== "ios"\) \{\s*return false;\s*\}[\s\S]*?platform\.getPermission\("cellularData"\);\s*return state\.supported && state\.status === "unknown";/,
+  );
   // Settings go through the existing platform bridge; no new target needed.
   assert.match(dialog, /openAppSettings\("network"\)/);
   assert.doesNotMatch(dialog, /as AppSettingsTarget/);

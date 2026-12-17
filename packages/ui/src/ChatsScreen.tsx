@@ -63,6 +63,7 @@ export function ChatsScreen({
   locale,
   onOpenConversation,
   onNewChat,
+  onShareAddress,
   onOpenRequests,
   onCountsChange,
   readTick,
@@ -77,6 +78,7 @@ export function ChatsScreen({
   locale: string;
   onOpenConversation?: (address: string, relation: Relation) => void;
   onNewChat?: () => void;
+  onShareAddress?: () => void;
   onOpenRequests?: () => void;
   /** Total unread conversations plus pending requests, for the tab badge. */
   onCountsChange?: (total: number) => void;
@@ -642,34 +644,44 @@ export function ChatsScreen({
 
   return (
     <div className="page">
-      <div className="content chats">
-        <div className="chats-head">
-          <h1>{t.chats.title}</h1>
-          {__KEEL_DEMO__ === true ? (
-            <span className="demo-badge">{t.demo.badge}</span>
-          ) : null}
-          <button
-            className="icon-btn chats-lock"
-            type="button"
-            aria-label={t.settings.account.lockNow}
-            disabled={lockBusy}
-            onClick={onLockNow}
+      <div className="chats-head">
+        <h1>{t.chats.title}</h1>
+        {__KEEL_DEMO__ === true ? (
+          <span className="demo-badge">{t.demo.badge}</span>
+        ) : null}
+        <button
+          className="icon-btn chats-lock"
+          type="button"
+          aria-label={t.settings.account.lockNow}
+          disabled={lockBusy}
+          onClick={onLockNow}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
           >
-            <svg
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              focusable="false"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-            >
-              <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
-              <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
-            </svg>
-          </button>
-        </div>
-
+            <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
+            <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+          </svg>
+        </button>
+        <button
+          className="header-cta"
+          type="button"
+          aria-label={t.chats.newChat}
+          onClick={() => onNewChat?.()}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>{t.chats.newChat}</span>
+        </button>
+      </div>
+      <div className="content chats">
         {phase === "session" || phase === "loading" ? (
           <div className="chats-loading" aria-busy="true">
             {[0, 1, 2, 3].map((index) => (
@@ -758,13 +770,22 @@ export function ChatsScreen({
           <div className="chats-empty">
             <strong>{t.chats.emptyTitle}</strong>
             <p className="hint">{t.chats.emptyBody}</p>
-            <button
-              className="primary"
-              type="button"
-              onClick={() => onNewChat?.()}
-            >
-              {t.chats.newChat}
-            </button>
+            <div className="empty-actions">
+              <button
+                className="primary empty-cta"
+                type="button"
+                onClick={() => onNewChat?.()}
+              >
+                {t.chats.newChat}
+              </button>
+              <button
+                className="secondary empty-cta"
+                type="button"
+                onClick={() => onShareAddress?.()}
+              >
+                {t.chats.shareAddress}
+              </button>
+            </div>
           </div>
         ) : null}
 
