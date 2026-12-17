@@ -277,7 +277,9 @@ pub(crate) fn form_factor_from_idiom(idiom: isize) -> FormFactor {
 
 /// Maps the AVAudioSession output port types to the contract's external route
 /// kind. Wired wins over Bluetooth, Bluetooth over Car, unknown/built-in ports
-/// map to `none`.
+/// map to `none`. iOS can report Bluetooth A2DP outputs as `HeadphonesBT`
+/// (and HFP routes as `HeadsetBT`) on newer OS versions in addition to the
+/// public `BluetoothA2DP`/`BluetoothHFP`/`BluetoothLE` port type names.
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub(crate) fn classify_external_port_types(ports: &[&str]) -> ExternalAudioRoute {
     let mut wired = false;
@@ -288,7 +290,11 @@ pub(crate) fn classify_external_port_types(ports: &[&str]) -> ExternalAudioRoute
             "Headphones" | "HeadsetMic" | "LineOut" | "USBAudio" | "HDMI" | "DisplayPort" => {
                 wired = true
             }
-            "BluetoothA2DP" | "BluetoothHFP" | "BluetoothLE" => bluetooth = true,
+            "BluetoothA2DP"
+            | "BluetoothHFP"
+            | "BluetoothLE"
+            | "HeadphonesBT"
+            | "HeadsetBT" => bluetooth = true,
             "CarAudio" => car = true,
             _ => {}
         }
@@ -1665,6 +1671,14 @@ mod tests {
             ExternalAudioRoute::Bluetooth
         );
         assert_eq!(
+            classify_external_port_types(&["HeadphonesBT"]),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
+            classify_external_port_types(&["HeadsetBT"]),
+            ExternalAudioRoute::Bluetooth
+        );
+        assert_eq!(
             classify_external_port_types(&["CarAudio"]),
             ExternalAudioRoute::Car
         );
@@ -1677,7 +1691,12 @@ mod tests {
             ExternalAudioRoute::None
         );
         assert_eq!(
-            classify_external_port_types(&["AirPlay", "Unknown"]),
+            classify_external_port_types(&[
+                "Speaker",
+                "Receiver",
+                "AirPlay",
+                "Unknown"
+            ]),
             ExternalAudioRoute::None
         );
         assert_eq!(
@@ -2108,31 +2127,34 @@ mod tests {
 
     #[test]
     fn bluetooth_external_route_is_reported_for_both_local_choices() {
-        let external = classify_external_port_types(&["BluetoothA2DP"]);
-        assert_eq!(external, ExternalAudioRoute::Bluetooth);
-        for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
-            let route = route_applied_for_request(requested, external);
-            assert_eq!(route, VoiceRoute::External);
-            let events = route_applied_events(
-                ExternalAudioRoute::None,
-                AppliedRoute {
-                    route,
-                    external,
-                    audible: true,
-                },
-            );
-            assert_eq!(
-                events,
-                vec![
-                    VoiceRouteEvent::ExternalRoute {
-                        external: ExternalAudioRoute::Bluetooth,
+        for port in ["BluetoothA2DP", "HeadphonesBT", "HeadsetBT"] {
+            let external = classify_external_port_types(&[port]);
+            assert_eq!(external, ExternalAudioRoute::Bluetooth, "port={port}");
+            for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
+                let route = route_applied_for_request(requested, external);
+                assert_eq!(route, VoiceRoute::External, "port={port}");
+                let events = route_applied_events(
+                    ExternalAudioRoute::None,
+                    AppliedRoute {
+                        route,
+                        external,
+                        audible: true,
                     },
-                    VoiceRouteEvent::RouteApplied {
-                        route: VoiceRoute::External,
-                        external: ExternalAudioRoute::Bluetooth,
-                    },
-                ]
-            );
+                );
+                assert_eq!(
+                    events,
+                    vec![
+                        VoiceRouteEvent::ExternalRoute {
+                            external: ExternalAudioRoute::Bluetooth,
+                        },
+                        VoiceRouteEvent::RouteApplied {
+                            route: VoiceRoute::External,
+                            external: ExternalAudioRoute::Bluetooth,
+                        },
+                    ],
+                    "port={port}"
+                );
+            }
         }
         assert_eq!(
             route_after_external_change(ExternalAudioRoute::Bluetooth, FormFactor::Handset),
