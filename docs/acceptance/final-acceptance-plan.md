@@ -494,3 +494,82 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 - **执行规则**：同一设备同一时刻一个执行者（flock 锁）；现有定向验收与全面验收合并为同一轮、同设备串行覆盖，不重复装包可接续；批次 5 需用户在场项（卸载重装全新引导、相机权限三态、生物识别、口令与助记词、破坏性操作确认）由平台 PM 提前列明步骤并等用户配合；完整自动化（Android 验收套件全量 + iOS XCUITest 全量）在设备验收中执行。
 - **判定**：按 §7 缺陷分级与 §8 证据规范；双端均按域汇总 PASS/FAIL；临时验收脚本不提交、禁止 git push。
 - **开口项**：§11 的 7 个开口项不在本轮自动纳入签收，仍待用户后续逐一裁定；不影响本轮全面验收执行。
+
+---
+
+## 0.3.12 待验范围与分工（2026-12-17 排定；验收暂缓，待门禁与 0.3.12 三包就绪）
+
+用户 2026-12-17 指示：整理 0.3.12 需要验收的内容（含之前遗留的验收内容）并分工下发到 iOS PM / Android PM；**先不开始验收，只等出包前门禁通过且最新 0.3.12 安装包准备好后再开始工作**。0.3.11 已构建的三包（Android sha `cdca6b7a…af3ef`、iOS 模拟器 e68484c4…、iOS 真机 85dea10a…）作废不再验收，统一以 0.3.12 三包为准。
+
+### A. 0.3.12 新修复（阻断缺陷回归，最高优先）
+
+| 编号 | 内容 | 判定要点 | 设备/负责 |
+|---|---|---|---|
+| IOS-AUDIO-01 | iOS 壳层 `AVAudioSession` 与 WKWebView `com.apple.WebKit.GPU` MediaPlayback 会话互抢导致语音播放 0.5–1s 自动暂停（Nova 修，Rhea/bob 评审） | 真机点播语音完整播放不自动暂停；UI 播放态/进度保留；扬声器/听筒/蓝牙路由按钮与状态行正确；失败关闭不乱切路由 | iOS 真机 Otis（iPhone 17 Pro `00008150-001C59A12EA3C01C`），iOS 模拟器 Mira 回归既有语音路由 |
+| IOS-BT-01 | iOS 真机蓝牙耳机补验（原 0.3.11 被阻断未完成） | A2DP 耳机识别、切路由、断连回退、通话/媒体切换、接近感应并存、锁屏/后台停止、无蓝牙回归；真实来电可由用户另一台手机拨测（不满足记 NOT COVERED） | iOS 真机 Otis；用户真机已连 Beats Solo Buds，用户在场点弹窗/确认听感 |
+| VER-0312 | 0.3.12 包身份 | Android 0.3.12/3012、APK sha256；iOS 模拟器/真机 0.3.12(build)、sha256；About 页显示 `0.3.12 (build)`；均 staging-debug、仅 arm64（Android arm64-v8a） | Android Theo / iOS Mira + Otis |
+
+### B. 0.3.11 已排定但未执行的定向验收（全部顺延到 0.3.12 包）
+
+| 平台 | 内容 | 负责人 |
+|---|---|---|
+| Android 真机 | F1 复测（扬声器播放中媒体音量动态调 0 → audibility 事件）；F2 助记词确认页 Back 保留已选词/导入页 Back 样式；F3 拉黑账号页短地址掩码；观察项复核（Samsung `volume_music` 旧值、release 后 dumpsys earpiece 残留、瞬态 started） | Theo（`R3CRB0JSJPZ`） |
+| Android 真机 | 0.3.10 可补测项：未读语音红点 `voicePlayed` 持久化（用清晰有声长语音素材，最好有对方发来的未读语音样本）、按住录音（授予 `RECORD_AUDIO`）、导入页 Back 样式、Done Back 改密重提 | Theo |
+| iOS 模拟器 | 菜单债：会话头「⋯」菜单触发器 Button、菜单项 MenuItem、aria-label 去重、↑/↓/Home/End 键盘导航、打开焦点落首个启用项 View contact；About `0.3.12 (build)`；F2/F3 回归 | Mira（iPhone Duo `DAF492F4-741F-4430-BB69-127414CB2256`） |
+| 双端 | Steven UI 线回归：Chats 列表（纵向 flex+12px 间距、16px 轨道、去首行顶线、名称 13/600、预览 12、未读 ice、空态 14、badge 9/600、未读 18/10/700、tab 标签 11px、头像 40px、Settings 卡片语言、请求条计数全青绿描边、Pending 青绿、Brass 仅会员）；New chat 两步向导（Step 1 Find address → Step 2 Send message、底部 Share your address 块、Continue 前移 lookup、Step 2 canonical 地址、Change/返回 step-aware 保留草稿、Share 校验中禁用、Step 2 仅短地址、错误在 Send request 上方、无障碍/动态禁用提示槽）；i18n en/zh-Hans 新增 13 个 newChat key | Android Theo / iOS Mira（模拟器用带 lastMessageAt/未读样本数据） |
+
+### C. 0.3.11 全面验收（原 bcf7093 排定，未完成部分顺延到 0.3.12 包）
+
+- 按本文 §3 各功能域（引导与账号、锁与安全、会话与消息、媒体、通讯录/举报/拉黑、设置页、导入导出、网络与错误提示、共享 UI/契约回归）+ §4 扫码清单 + §6 批次执行；§1.3 明确不做的项不重验。
+- Android 真机：`run.sh doctor|install|all` 全量（01–18 及新增场景）、扫码项 SCAN-A-02..16/A-20/A-24/A-28（真实二维码、EXP-05/06）、§3 各域。
+- iOS 模拟器：§3 模拟器可验域 + §4.4 模拟器扫码项 + XCUITest 全量套件（批次 6 本轮执行）。
+- iOS 真机：§3 真机必验项 + §4.2/§4.3 扫码真机项 + 0.3.10 可补测项。
+- 批次 5 需用户在场项（用户已表示愿意配合；具体窗口由主 PM 协调）：
+  - 卸载重装 + 全新引导 ONB-01..04（含飞行模式确认引导期零网络）；执行前备份测试数据，完成后按用户确认恢复/保留。
+  - 相机权限三态 SCAN-A-02..06（允许/拒绝重试卡/拒绝且不再询问 → Open Settings 返回刷新；拒绝态连点 Scan 5 次验证门闩）。
+  - 生物识别 SEC-05（iOS FaceID/TouchID；Android 指纹）：开启、软锁/锁屏生物识别解锁、关闭后仅密码、失败回退密码。
+  - 口令输入与助记词核对（首启/解锁/改密；口令只经 UI 或 `KEEL_TEST_PASSWORD` env 注入，不落盘不进日志/证据；助记词不落盘、先复制再粘贴；助记词/密码界面禁截图，`FLAG_SECURE` 保留）。
+  - 破坏性操作确认（清库/重置、卸载重装、删除账号本地/在线）：用户确认后执行，执行前备份。
+
+### D. 0.3.10 / 0.3.11 遗留项
+
+| 类别 | 项 | 处理 |
+|---|---|---|
+| 可补测（Android 真机，0.3.12 补做） | 未读语音红点 `voicePlayed` 持久化；按住录音（`RECORD_AUDIO`）；导入页 Back 样式；Done Back 改密重提 | 清单同上 B 节；长语音素材可用未跟踪 `client/android/scripts/acceptance/final0311/fixtures/long-voice-sample-zh.m4a`（53.57s）并另测清晰短语音 |
+| 可补测（iOS 真机） | 0.3.10 真机可补测项与语音路由回归 | Otis 并入 C 节真机项 |
+| 跨端语音素材 | 用户要求 Android 发一条长时间清晰有声语音给 iOS 组测试（此前因账号 4409 互踢与停止令未发） | 0.3.12 验收开始后：先程序化登记各端测试身份并确认不重复（Android 身份 `kl1qyp…kg3qd0`，此前被某 iOS 端同账号登录顶掉 4409；不得手抄完整地址、只记 masked+bech32m 校验）；Android 用原身份重登后向 iOS 真机既有会话（`KL1QYP…HTLQ6Z`，Otis 已确认无需请求；若本地列表无该会话则按主 PM 批准的临时文件程序化传地址）发送 ≥30–60s 合成清晰语音；iOS 真机重开接收并验证播放/未读红点/长语音稳定性 |
+| 观察项（不阻塞） | Samsung `Settings.System volume_music` 旧值残留、release 后 dumpsys 残留 earpiece、结束瞬态 `started` | 随 Android F1 复测一并复核 |
+| 非阻塞观察（照旧记录） | iOS 左缘滑动返回无原生导航栈、Dynamic Type 130% 字胀、Community 单段 NOTE | 不阻塞本版放行，记录复核 |
+| 硬件不可测（Android 真机） | 接近感应、蓝牙/有线耳机、来电/音频打断（Android 侧） | 保留待真机硬件专项；本轮如条件具备可顺带复核，不满足记 NOT COVERED，不阻塞 |
+
+### E. 验收准备与防互踢（开始验收前先做）
+
+- 统一登记各端测试身份（Android 真机、iPhone Duo 模拟器、iOS 真机）的 masked 前后缀 + bech32m 校验结果，确认互不相同；若模拟器/真机使用公共测试助记词导致同地址，验收前改用独立测试助记词或错峰登录，避免 4409 互踢。
+- 测试素材：清晰有声短语音 + ≥30–60s 长语音（合成/TTS；媒体素材只用合成内容、不放真实敏感信息），长语音同时供 iOS 阻塞回归与 Android→iOS 跨端验证。
+- 历史证据保留供对照：Android 0.3.10 证据 `/tmp/keel-final-acceptance/20261216-224605/R3CRB0JSJPZ-0310/summary.json`；iOS 真机缺陷证据 `/tmp/keel-final-acceptance/20261216-1833/ios/00008150-001C59A12EA3C01C/`；iOS 模拟器 0.3.11 部分证据 `/tmp/keel-final-acceptance/20261217-1030/ios/DAF492F4-741F-4430-BB69-127414CB2256`。
+
+### F. 分工与启动门禁
+
+| 角色 | 分工 |
+|---|---|
+| 主 PM | Nova 修复评审后 bump 0.3.12（7 个版本文件）；统一下发门禁；核验三包身份/sha；发验收启动指令；汇总最终结论；提交（不 push） |
+| 命令执行 | 统一门禁与 Android 0.3.12 staging-debug APK 构建（alice）；门禁全绿后才允许出包 |
+| iOS PM | 0.3.12 iOS 模拟器 staging-debug + iOS 真机 arm64 staging-debug 构建与 sha/version 核验；组织 Mira（模拟器）与 Otis（真机）按 B/C/D 执行；汇总 iOS 报告 |
+| Android PM | 0.3.12 Android staging-debug APK 构建与 sha/version 核验；组织 Theo（R3CRB0JSJPZ）按 B/C/D 执行；汇总 Android 报告 |
+| Cloudflare PM | 本轮无服务端部署变更时不单派全量 SRV；验收中发现服务端问题再派 staging 烟测/修复 |
+| 评审 | Nova 修复由 Rhea（OS 音频）+ bob 评审；验收中规格歧义由相应评审裁定 |
+
+**启动门禁（全部满足后平台 PM 才可开始验收工作）**：
+1. Nova 的 iOS 音频会话修复已提交 main 且 Rhea/bob 评审 PASS（或带结论的允许项）。
+2. 主 PM 已将版本 bump 到 0.3.12 并完成提交。
+3. 统一门禁（UI 测试/typecheck、iOS/Android npm test 与 typecheck、Rust host 测试、target check、Gradle compile+unit、check-android、契约检查）全部通过。
+4. 0.3.12 三包均已构建并核验 versionName/sha256/ABI/staging 基址：Android staging-debug APK、iOS 模拟器 `Keel.app`、iOS 真机 arm64 `Keel.ipa`；平台 PM 已把包路径/sha/version 回报主 PM。
+5. 主 PM 发出「验收启动」指令。
+
+在此之前：iOS PM / Android PM 及全部验收子会话只阅读本清单、保持空闲，**不得开始验收、不得取设备锁、不得安装/启动/操作设备、不得出中间包、不得 push**。
+
+### G. 不在 0.3.12 验收范围
+
+- §1.3 明确不做项（桌面客户端、会员/IAP 购买流程、群聊、运营后台、隐私/法务提审材料、相册选图/图片解码扫码、桌面扫码/全局深链等）。
+- §11 的 7 个开口项（范围/带债放行/到场轮次/设备矩阵/无 GMS 文档/商店包/签收）不自动纳入，仍待用户后续裁定。
+- 推送 FCM/APNs、StoreKit/IAP、商店提审与发布演练等另行排期。
