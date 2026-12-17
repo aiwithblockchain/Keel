@@ -11,9 +11,22 @@ pub const fn is_valid_auto_lock_minutes(value: u32) -> bool {
     matches!(value, 15 | 60 | 240)
 }
 
-/// Disappearing-message policy whitelist: Off (`None`), 24 hours, or 7 days.
+/// Special expiry setting value for "clear local messages at next sign-in".
+pub const MESSAGE_EXPIRY_NEXT_LOGIN: u64 = 0;
+
+/// Three-day expiry setting value, in seconds.
+pub const MESSAGE_EXPIRY_3D_SECS: u64 = 259_200;
+
+/// Disappearing-message policy whitelist: Off (`None`), next sign-in (`0`),
+/// 1 day, 3 days, or 7 days.
 pub const fn is_valid_message_expiry_secs(value: Option<u64>) -> bool {
-    matches!(value, None | Some(86_400 | 604_800))
+    matches!(value, None | Some(0 | 86_400 | 259_200 | 604_800))
+}
+
+/// Outbound inner `exp` whitelist: 1 day, 3 days, or 7 days. The
+/// next-sign-in sentinel (`0`) is local-only and never goes into an inner.
+pub const fn is_transmissible_message_expiry_secs(secs: u64) -> bool {
+    matches!(secs, 86_400 | 259_200 | 604_800)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,20 +146,42 @@ mod tests {
     }
 
     #[test]
-    fn message_expiry_whitelist_is_off_or_24h_or_7d() {
-        for valid in [None, Some(86_400), Some(604_800)] {
+    fn message_expiry_whitelist_covers_next_login_and_1_3_7_days() {
+        assert_eq!(MESSAGE_EXPIRY_NEXT_LOGIN, 0);
+        assert_eq!(MESSAGE_EXPIRY_3D_SECS, 259_200);
+        for valid in [
+            None,
+            Some(MESSAGE_EXPIRY_NEXT_LOGIN),
+            Some(86_400),
+            Some(MESSAGE_EXPIRY_3D_SECS),
+            Some(604_800),
+        ] {
             assert!(is_valid_message_expiry_secs(valid), "{valid:?}");
         }
         for invalid in [
-            Some(0),
             Some(1),
             Some(3_600),
             Some(60_480),
             Some(86_401),
+            Some(259_199),
+            Some(259_201),
             Some(604_801),
             Some(u64::MAX),
         ] {
             assert!(!is_valid_message_expiry_secs(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn transmissible_message_expiry_excludes_next_login_sentinel() {
+        assert!(!is_transmissible_message_expiry_secs(
+            MESSAGE_EXPIRY_NEXT_LOGIN
+        ));
+        for invalid in [0, 1, 3_600, 86_399, 86_401, 259_199, 259_201, 604_801] {
+            assert!(!is_transmissible_message_expiry_secs(invalid), "{invalid}");
+        }
+        for valid in [86_400, MESSAGE_EXPIRY_3D_SECS, 604_800] {
+            assert!(is_transmissible_message_expiry_secs(valid), "{valid}");
         }
     }
 

@@ -232,7 +232,8 @@ QR:         大写形式（字母数字模式），解析时大小写均可
       "w": uint, "h": uint, // 图片/视频尺寸
       "dur": uint,          // 语音/视频时长毫秒
       "chunk": uint,        // 分块大小（字节）
-      "chunks": uint        // 分块数
+      "chunks": uint,       // 分块数
+      "fn": tstr?           // 可选显示文件名（C-17，仅主变体 v=0；≤255B basename，去控制符）
     }
   ]
 }
@@ -240,7 +241,8 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 
 - 附件密钥、header、对象 key、MIME、尺寸全部在内层；外层只看到 `kind=media` 和 R2 对象大小。
 - `atts` 顺序与 UI 附件顺序一致；`obj` 即 IPC 的 `mediaId`，服务端不解析数组内容。
-- **`exp` 协议（2026-12-17 B1-0 冻结）**：仅 `t=1/2/3`（文本/图像/语音）可携带；`t=6` 控制帧与未知内层类型即使出现也忽略。编码用 canonical CBOR（RFC 8949 §4.2.1 键排序、最短整数），Off/旧消息缺省**不写该键**；出站只写白名单 `86400|604800`（白名单 helper `is_valid_message_expiry_secs` 在 `keel-contracts` Rust 与 TS 共用）。入站只接受 CBOR 无符号整数：`1..=604800` 保留，`>604800` 截断为 `604800`；`0`、负值、非整数、溢出/无法表示及坏值忽略该字段（按无 `exp` 处理，不拒绝整帧、不落占位）。`exp` 不进入 IPC DTO、事件或日志；AAD 只覆盖外层头部字段，不因 `exp` 变化；服务端不读取 `exp`，7 天 TTL 不变。固定向量见 `docs/contract/vectors/suite1-envelope.json`（旧 2 条逐字节不变，新增 `suite1-text-exp`/`suite1-media-exp`）。
+- **`exp` 协议（2026-12-17 B1-0 冻结，v9 扩出站白名单）**：仅 `t=1/2/3`（文本/图像/语音）可携带；`t=6` 控制帧与未知内层类型即使出现也忽略。编码用 canonical CBOR（RFC 8949 §4.2.1 键排序、最短整数），Off/旧消息缺省**不写该键**；出站只写白名单 `86400|259200|604800`（出站 helper `is_transmissible_message_expiry_secs`；`0` 永不写内层）。入站只接受 CBOR 无符号整数：`1..=604800` 保留，`>604800` 截断为 `604800`；`0`、负值、非整数、溢出/无法表示及坏值忽略该字段（按无 `exp` 处理，不拒绝整帧、不落占位）。`exp` 不进入 IPC DTO、事件或日志；AAD 只覆盖外层头部字段，不因 `exp` 变化；服务端不读取 `exp`，7 天 TTL 不变。固定向量见 `docs/contract/vectors/suite1-envelope.json`（旧 4 条逐字节不变；v9 新增 `suite1-media-filename`，内层 `atts[].fn`）。
+- **媒体附件文件名 `atts[].fn`（C-17，2026-12-17 v9）**：内层 `atts[]` 每项可选 `fn`（UTF-8 字符串，仅主变体 `v=0`；预览对象不适用）。发送校验：取 basename（去路径分隔符/目录）、去控制字符、UTF-8 长度 ≤255B；非法/超长/空则省略键不写（不拒绝发送）。接收校验：类型非 text、超长、含控制符或非法 UTF-8 则忽略该键，不拒绝整帧、不落占位；旧 v8 解析器容忍未知键、忽略 `fn` 不拒帧。DTO `MessageAttachment.filename?` 可选（无则省略；`message_list` 从解密内层填回），不落 DB 新列、无 DB 迁移；Debug 输出脱敏；服务端/上传头/事件/日志零改动。
 - 内层 `t` 才是 image/voice/video/file；服务端不需要知道。
 - 内层 payload 先加 2 字节长度前缀，再填充到 256 字节的倍数；填充字节随机；最后整体加密。服务器只能看到粗粒度长度分桶。
 
@@ -267,7 +269,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 8），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 9），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -672,14 +674,16 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.6.5 阅后即焚 / 定时清理
 
-- **设置与校验（D1）**：`Settings.messageExpirySecs` 严格白名单 `null`（Off）/ `86400`（24h）/ `604800`（7d）；`settings_update` 非法值返回 `INVALID_INPUT` 且不改文件/内存；持久化文件中的非法旧值加载时归一为 `null` 并重写；`is_valid_message_expiry_secs` 由 `keel-contracts` Rust/TS 共用。
-- **发送快照（D3）**：`message_send` 在 `(peer, clientId)` 幂等去重后、组装内层前读取当时设置作为快照，写入内层 `exp` 与消息行 `exp_secs`；`message_retry` 沿用首次 `exp` 与 `sent_at` 不重读设置；之后修改设置不影响已存在消息。发送方本地从 `sent_at` 起算；接收方仅按消息内 `exp` 计时且未读不计时。
+- **设置与校验（D1，v9 扩档）**：`Settings.messageExpirySecs` 严格白名单 `null`（关闭，不清理）/ `0`（下次登录，仅本机 sentinel）/ `86400`（1 天）/ `259200`（3 天）/ `604800`（7 天）；`settings_update` 非法值返回 `INVALID_INPUT` 且不改文件/内存；持久化文件中的非法旧值加载时归一为 `null` 并重写；`is_valid_message_expiry_secs` 由 `keel-contracts` Rust/TS 共用。出站内层 `exp` 另用 `is_transmissible_message_expiry_secs`（仅 `86400|259200|604800`，`0` 永不写内层也不进行 `exp_secs`/`expire_at`）。UI 5 项顺序：关闭（不清理）/ 下次登录 / 1 天 / 3 天 / 7 天。
+- **「下次登录」（0，v9 冻结）**：纯本机全局策略，不写内层 `exp`、不向对方传策略（发送时按 `is_transmissible_*` 过滤为无 `exp`）。触发点为每次 App 冷启动（及退出登录/会话失效后重新登录成功解锁）的首次解锁，在开放聊天/同步命令前清空本机**所有会话**的全部存活消息（文本/媒体/占位/发送中/失败/任意方向）及关联媒体；保留**会话列表**与联系人/昵称/备注/关系/拉黑/设置/请求关系等元数据；只清本机本地数据，不删服务端、不影响对方设备；冷启动解锁后本次登录期间新收/新发消息不在本次清理范围，留到下一次冷启动清理。同进程硬锁/软锁解锁、前后台切换不算登录边界。1 天（86400）/3 天（259200）/7 天（604800）沿用 B1 语义与出站/入站规则（入站范围仍 `1..=604800`，旧 v8 端收到 `exp=259200` 按 3 天处理）。
+- **v9 兼容矩阵**：新 v9 设置 `0`/`259200` 在本机生效；旧 v8 端加载 `0`/`259200` 归一 `null`（关闭）并 rewrite，`settings_update(0)` 旧端回 `INVALID_INPUT`；降级只会关闭清理、不会误清，丢设置需重设；旧 v8 客户端不能打开 v9 DB（B1 既有约束）。
+- **发送快照（D3）**：`message_send` 在 `(peer, clientId)` 幂等去重后、组装内层前读取当时设置作为快照，经 `is_transmissible_message_expiry_secs` 过滤后写入内层 `exp` 与消息行 `exp_secs`/`expire_at`（设置 `0` 或 `null` 时二者为 NULL）；`message_retry` 沿用首次 `exp` 与 `sent_at` 不重读设置，设置 `0` 下 retry 保持无 `exp`；之后修改设置不影响已存在消息。发送方本地从 `sent_at` 起算；接收方仅按消息内 `exp` 计时且未读不计时。
 - **锚点与数据**：schema v9 为 `messages` 增加 `exp_secs/read_at/expire_at/deleted_at/exp_checked INTEGER NOT NULL DEFAULT 0` 与 `expire_at` 索引。入站消息 `exp_checked=1`（无 `exp` 也置 1）、`read_at/expire_at=NULL`；发送方 `expire_at = sent_at + exp*1000`、`read_at=NULL`、`exp_checked=1`。接收方首次 `conversation_mark_read` 时锚定 `read_at=now`、`expire_at=now+exp_secs*1000`，重复 mark_read 不重锚。
 - **惰性补解析**：升级前旧行 `exp_checked=0`，仅允许 `conversation_mark_read` 或启动 worker 显式补解析批处理；`message_list` 绝不写库/不补解析。每次尝试后一律置 `exp_checked=1`（无 `exp`/解密失败/解析失败同样置 1，不再重试；事务失败整体回滚保留 0）；升级前已读行升级后首次 mark_read 按现在锚定。
 - **时钟规则（D9）**：统一注入 `Clock::now_ms()` 墙钟与饱和算术；不做回拨校正。钟面向前跳使 `now >= expire_at` 时读取过滤立即隐藏、下一次清理扫描立即墓碑删除；回拨则延后到钟面重新到达 `expire_at`；服务端 7 天 TTL 独立兜底。
 - **墓碑与清理**：到期清理采用软删除墓碑——保留行以保住 `id`/`local_seq`/`server_seq`，清空 `envelope/local_blob/nonce`，删除关联 `media_objects`、密文文件、kernel temp/media_handles 与壳侧 received 文件；列表/摘要/同步/成员资格按“仅存活行影响摘要、历史成员资格不被删除改变”处理。重放、重复 `clientId`、回执/mark_*/关系操作命中墓碑或已到期未清理行幂等 no-op/`NOT_FOUND`，不复活、不重新显示；`message_retry` 对墓碑行返回 `NOT_FOUND`。
 - **触发与并发**：启动/解锁（`open_ready` 获取写租约后阶段 A 墓碑、释放租约后阶段 B guarded 文件清理）、首次 mark_read 锚点、周期 worker（30 秒 tick，有界批次）与锁屏/登出/擦除清理；统一锁序 **StorageGate（外层 `gate.read()` 或写租约）→ `media_ops` → DB 连接互斥**，释放顺序先 `media_ops` 后外层 read guard；锁钩子 `media_ops.try_lock()` 意外争用 fail-closed 且不阻塞锁屏，仍需完成取消/epoch、关库与 best-effort 清理。事务失败/关闭/epoch 变化/取消不发事件、不删新代际文件。
-- **清理事件（D5 方案 A，冻结）**：新增 IPC 事件 `messages-expired`，payload 仅 `{ messageIds: string[], mediaIds: string[] }`（camelCase；`messageIds` 去重、非空、不截断；`mediaIds` 去重、可为空；禁止地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳）。仅清理批次事务提交成功且实际墓碑 ≥1 行后发；每提交批 ≤1 条，无删除不发；单批 `mediaIds` 超上限（建议 ≤600）拆多条而不截断；发射在提交后、事务外且不持锁，通道不可用则丢弃不阻塞；启动同步批事件早于订阅时由启动刷新/壳启动全清兜底。UI 按 `messageIds` 移除气泡并按本地映射重拉列表、按 `mediaIds` 停播/关 viewer；不得当作新消息信号。
+- **清理事件（D5 方案 A，冻结）**：新增 IPC 事件 `messages-expired`，payload 仅 `{ messageIds: string[], mediaIds: string[] }`（camelCase；`messageIds` 去重、非空、不截断；`mediaIds` 去重、可为空；禁止地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳）。仅清理批次事务提交成功且实际墓碑 ≥1 行后发；每个已提交批按其 tombstone 逻辑生成 1 个事件，若该批 `mediaIds` 超 600 上限则按 600 拆为多条事件（每条 payload 仍仅 `messageIds`/`mediaIds`，单条事件内 `messageIds` 不重复；无墓碑/未提交批不发）；发射在提交后、事务外且不持锁，通道不可用则丢弃不阻塞；启动同步批事件早于订阅时由启动刷新/壳启动全清兜底。UI 按 `messageIds` 移除气泡并按本地映射重拉列表、按 `mediaIds` 停播/关 viewer；不得当作新消息信号。
 - **首读锁态门控**：内核无软锁概念，`conversation_mark_read` 仅校验 vault 已解锁（`chat_address()?` 锁定返回 `VaultLocked`）与存储栅栏；共享 UI 以 `vaultUi` 权威状态 + App active + 页面可见门控，`refreshMessages` await 前后各复查一次，锁态变化即丢弃在途 mark_read；iOS/Android 壳提供真实前台/inactive 信号。
 - **首期范围**：双方不服务端同步删除；UI 只写“本机将在 X 后删除”，不承诺对方已销毁；服务端仍按 7 天 TTL 清理、不读取 `exp`，客户端 `exp` 只影响本地。
 
@@ -792,9 +796,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 8`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8）；60 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条）、14 个 UI 事件（2026-12-17 新增 `messages-expired`）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 9`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9）；60 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条）、14 个 UI 事件（2026-12-17 新增 `messages-expired`）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 8），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 9），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 14 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。

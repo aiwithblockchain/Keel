@@ -26,6 +26,7 @@ use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::messages::{InboundFailure, TerminalReason};
+use super::profile::effective_avatar;
 use super::rows;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
 use crate::StorageGate;
@@ -3122,6 +3123,7 @@ async fn media_upload_then_send_and_list_round_trip() {
                 plaintext_size: 3,
                 media_id: "media-1".into(),
                 preview_media_id: None,
+                filename: None,
                 duration_ms: None,
                 width: Some(1),
                 height: Some(1),
@@ -3186,6 +3188,7 @@ async fn media_send_rejects_duplicate_attachments_locally() {
         plaintext_size: 3,
         media_id: "media-1".into(),
         preview_media_id: None,
+        filename: None,
         duration_ms: None,
         width: Some(1),
         height: Some(1),
@@ -4102,6 +4105,7 @@ async fn media_upload_rejects_format_size_and_unknown_media() {
                 plaintext_size: 3,
                 media_id: "missing".into(),
                 preview_media_id: None,
+                filename: None,
                 duration_ms: None,
                 width: None,
                 height: None,
@@ -5134,6 +5138,7 @@ async fn media_send_carries_nickname_and_avatar() {
                 plaintext_size: 3,
                 media_id: "media-1".into(),
                 preview_media_id: None,
+                filename: None,
                 duration_ms: None,
                 width: Some(1),
                 height: Some(1),
@@ -5426,6 +5431,31 @@ async fn request_list_reports_peer_nickname_from_peer_profiles() {
     let listed = harness.service.request_list().await.expect("requests");
     assert_eq!(listed.requests.len(), 1);
     assert_eq!(listed.requests[0].peer_nickname.as_deref(), Some("Rita"));
+    assert_eq!(
+        listed.requests[0].peer_avatar_id, 8,
+        "request_list fills the effective avatar id from the peer profile snapshot"
+    );
+}
+
+#[tokio::test]
+async fn request_list_derives_peer_avatar_without_a_profile() {
+    let harness = harness("request-avatar-derived", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let request_id = http::base64url_encode(&[0x45u8; 16]);
+    harness.mock.push(
+        200,
+        json!({"requests": [{"peer": peer_address, "receivedAt": 10u64, "id": request_id}]})
+            .to_string()
+            .into_bytes(),
+    );
+    let listed = harness.service.request_list().await.expect("requests");
+    assert_eq!(listed.requests.len(), 1);
+    assert_eq!(
+        listed.requests[0].peer_avatar_id,
+        effective_avatar(None, &peer_address).0,
+        "request_list falls back to the derived avatar id"
+    );
 }
 
 fn seed_peer_profile_row(
@@ -5866,6 +5896,7 @@ async fn outbound_media_rebinds_main_and_preview_and_expiry_cleans_all_artifacts
                 plaintext_size: 3,
                 media_id: "media-main".into(),
                 preview_media_id: Some("media-preview".into()),
+                filename: None,
                 duration_ms: None,
                 width: Some(1),
                 height: Some(1),
@@ -6027,6 +6058,7 @@ async fn invalid_outbound_media_ownership_rolls_back_the_send() {
                 plaintext_size: 3,
                 media_id: "media-main".into(),
                 preview_media_id: Some("media-preview".into()),
+                filename: None,
                 duration_ms: None,
                 width: Some(1),
                 height: Some(1),

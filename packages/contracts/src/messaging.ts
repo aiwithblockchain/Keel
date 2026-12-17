@@ -38,6 +38,8 @@ export interface MessageAttachment {
   mediaId: string;
   /** Preview object's mediaId (image only). Reserved; this client does not produce it. */
   previewMediaId?: string;
+  /** Optional display filename from the decrypted inner `atts[].fn`. */
+  filename?: string;
   durationMs?: number;
   width?: number;
   height?: number;
@@ -248,6 +250,8 @@ export interface MessageRequest {
   preview?: string | null;
   /** Nickname carried by that inbound message, if any (kernel-checked). */
   peerNickname?: string;
+  /** Effective peer avatar, filled locally by core from the peer profile snapshot and derived default; never part of the server wire. */
+  peerAvatarId: number;
 }
 
 export interface RequestListResponse {

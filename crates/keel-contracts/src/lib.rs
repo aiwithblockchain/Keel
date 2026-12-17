@@ -27,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 8);
+        assert_eq!(super::CONTRACT_VERSION, 9);
     }
 
     #[test]

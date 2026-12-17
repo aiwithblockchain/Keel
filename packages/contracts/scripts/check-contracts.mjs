@@ -75,7 +75,7 @@ for (const [label, rustValue, tsValue] of checks) {
 }
 
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
-const expectedVersion = 8;
+const expectedVersion = 9;
 const expectedCounts = [
   ["commands", rust.commands.length, Object.keys(COMMANDS).length, 60],
   ["events", rust.events.length, Object.keys(UI_EVENTS).length, 14],

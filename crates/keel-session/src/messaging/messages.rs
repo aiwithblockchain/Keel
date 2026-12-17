@@ -11,7 +11,7 @@ use keel_contracts::messaging::{
     MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
     MessageStatus, Relation,
 };
-use keel_contracts::settings::is_valid_message_expiry_secs;
+use keel_contracts::settings::is_transmissible_message_expiry_secs;
 use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -234,6 +234,7 @@ fn attachments_from_media(media: &keel_core::envelope::MediaInner) -> Vec<Messag
             plaintext_size: attachment_plaintext_size(attachment),
             media_id: attachment.media_id.clone(),
             preview_media_id: None,
+            filename: None,
             duration_ms: attachment.duration_ms.map(u64::from),
             width: attachment.width,
             height: attachment.height,
@@ -345,7 +346,7 @@ impl MessagingService {
             .settings_store()
             .settings_get()
             .message_expiry_secs
-            .filter(|value| is_valid_message_expiry_secs(Some(*value)));
+            .filter(|value| is_transmissible_message_expiry_secs(*value));
         // Read the sender profile once at send time (design §1: sent-time value,
         // not enqueue-time). The same fields go on both text and media inners.
         let profile = self.outgoing_profile_fields()?;

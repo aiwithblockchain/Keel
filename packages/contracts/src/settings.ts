@@ -5,11 +5,26 @@ export const AUTO_LOCK_MINUTES_OPTIONS = [15, 60, 240] as const;
 
 export const DEFAULT_AUTO_LOCK_MINUTES: AutoLockMinutes = 60;
 
-/** Disappearing-message policy whitelist: Off (null), 24 hours, or 7 days. */
+/** Special expiry setting value for "clear local messages at next sign-in". */
+export const MESSAGE_EXPIRY_NEXT_LOGIN = 0;
+
+/** Three-day expiry setting value, in seconds. */
+export const MESSAGE_EXPIRY_3D_SECS = 259_200;
+
+/**
+ * Disappearing-message policy whitelist: Off (null), next sign-in (0),
+ * 1 day, 3 days, or 7 days.
+ */
 export function isValidMessageExpirySecs(
   value: number | null,
-): value is 86_400 | 604_800 | null {
-  return value === null || value === 86_400 || value === 604_800;
+): value is 0 | 86_400 | 259_200 | 604_800 | null {
+  return (
+    value === null ||
+    value === MESSAGE_EXPIRY_NEXT_LOGIN ||
+    value === 86_400 ||
+    value === MESSAGE_EXPIRY_3D_SECS ||
+    value === 604_800
+  );
 }
 
 export const CACHE_CLEANUP_INTERVALS = ["daily", "weekly", "monthly"] as const;

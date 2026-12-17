@@ -494,7 +494,7 @@ mod tests {
         let error = update(&store, auto).expect_err("reject auto-lock minutes");
         assert_eq!(error.code, ErrorCode::InvalidInput);
 
-        for invalid in [0u64, 1, 3_600, 86_401, u64::MAX] {
+        for invalid in [1u64, 3_600, 86_401, u64::MAX] {
             let mut expiry = patch();
             expiry.message_expiry_secs = Some(Some(invalid));
             let error = update(&store, expiry).expect_err("reject expiry");
@@ -521,7 +521,7 @@ mod tests {
         let raw = fs::read_to_string(dir.file()).expect("rewritten");
         assert!(raw.contains("\"messageExpirySecs\": null"));
 
-        for valid in [86_400u64, 604_800] {
+        for valid in [0u64, 86_400, 259_200, 604_800] {
             fs::write(
                 dir.file(),
                 format!(
@@ -530,7 +530,34 @@ mod tests {
             )
             .expect("valid expiry");
             let store = SettingsStore::open(dir.file(), 60).expect("open");
+            assert_eq!(
+                store.settings_get().message_expiry_secs,
+                Some(valid),
+                "persisted {valid} must be preserved, not normalized to null"
+            );
+        }
+    }
+
+    #[test]
+    fn next_login_and_three_day_expiry_are_accepted_and_preserved() {
+        let dir = TestDir::new("next-login-and-3d");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
+        for valid in [0u64, 259_200] {
+            let mut set = patch();
+            set.message_expiry_secs = Some(Some(valid));
+            let updated = update(&store, set).expect("accept expiry");
+            assert_eq!(
+                updated.message_expiry_secs,
+                Some(valid),
+                "message_expiry_secs={valid} must be kept as-is"
+            );
             assert_eq!(store.settings_get().message_expiry_secs, Some(valid));
+            let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
+            assert_eq!(
+                reopened.settings_get().message_expiry_secs,
+                Some(valid),
+                "persisted {valid} must survive reopen without normalization"
+            );
         }
     }
 

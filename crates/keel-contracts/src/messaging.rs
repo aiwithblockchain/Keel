@@ -262,6 +262,9 @@ pub struct MessageAttachment {
     /// upload. Reserved for compatibility; this client never sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_media_id: Option<String>,
+    /// Optional display filename from the decrypted inner `atts[].fn`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,6 +285,7 @@ impl fmt::Debug for MessageAttachment {
                 "preview_media_id",
                 &self.preview_media_id.as_ref().map(|_| "<set>"),
             )
+            .field("filename", &self.filename.as_ref().map(|_| "<redacted>"))
             .field("duration_ms", &self.duration_ms)
             .field("width", &self.width)
             .field("height", &self.height)
@@ -548,6 +552,10 @@ pub struct MessageRequest {
     /// Nickname carried by that inbound message, if any (kernel-checked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_nickname: Option<String>,
+    /// Effective peer avatar, filled locally by core from the peer profile
+    /// snapshot and derived default; never part of the server wire.
+    #[serde(default)]
+    pub peer_avatar_id: u32,
 }
 
 impl fmt::Debug for MessageRequest {
@@ -561,6 +569,7 @@ impl fmt::Debug for MessageRequest {
                 "peer_nickname",
                 &self.peer_nickname.as_ref().map(|_| "<redacted>"),
             )
+            .field("peer_avatar_id", &self.peer_avatar_id)
             .finish()
     }
 }
@@ -917,6 +926,7 @@ mod tests {
                 plaintext_size: 12,
                 media_id: "media-1".to_string(),
                 preview_media_id: Some("media-2".to_string()),
+                filename: None,
                 duration_ms: None,
                 width: Some(640),
                 height: Some(480),
@@ -1104,6 +1114,7 @@ mod tests {
                     received_at: 1,
                     preview: Some(secret.into()),
                     peer_nickname: Some(secret.into()),
+                    peer_avatar_id: 7,
                 }
             ),
             format!(
@@ -1175,19 +1186,74 @@ mod tests {
             received_at: 1,
             preview: None,
             peer_nickname: None,
+            peer_avatar_id: 0,
         };
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
-            json!({ "id": "m1", "peer": "p", "receivedAt": 1 })
+            json!({ "id": "m1", "peer": "p", "receivedAt": 1, "peerAvatarId": 0 })
         );
         let with_preview = MessageRequest {
             preview: Some("hi".into()),
+            peer_avatar_id: 7,
             ..plain
         };
         assert_eq!(
             serde_json::to_value(&with_preview).unwrap(),
-            json!({ "id": "m1", "peer": "p", "receivedAt": 1, "preview": "hi" })
+            json!({
+                "id": "m1",
+                "peer": "p",
+                "receivedAt": 1,
+                "preview": "hi",
+                "peerAvatarId": 7
+            })
         );
+    }
+
+    #[test]
+    fn message_request_avatar_defaults_for_server_wire_and_redacts_debug() {
+        let parsed: MessageRequest =
+            serde_json::from_value(json!({ "id": "m1", "peer": "kl1peer", "receivedAt": 1 }))
+                .expect("server wire without peerAvatarId");
+        assert_eq!(parsed.peer_avatar_id, 0);
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("kl1peer"));
+        assert!(debug.contains("peer_avatar_id"));
+        let filled = MessageRequest {
+            peer_avatar_id: 42,
+            ..parsed
+        };
+        assert_eq!(
+            serde_json::to_value(&filled).unwrap()["peerAvatarId"],
+            json!(42)
+        );
+    }
+
+    #[test]
+    fn message_attachment_filename_is_optional_and_redacted() {
+        let with_name = MessageAttachment {
+            attachment_id: "att-1".into(),
+            kind: MediaKind::Image,
+            mime: "image/jpeg".into(),
+            plaintext_size: 3,
+            media_id: "media-1".into(),
+            preview_media_id: None,
+            filename: Some("holiday photo.jpg".into()),
+            duration_ms: None,
+            width: Some(64),
+            height: Some(48),
+        };
+        let value = serde_json::to_value(&with_name).expect("serialize");
+        assert_eq!(value["filename"], json!("holiday photo.jpg"));
+        let debug = format!("{with_name:?}");
+        assert!(!debug.contains("holiday photo.jpg"));
+        assert!(debug.contains("<redacted>"));
+
+        let without = MessageAttachment {
+            filename: None,
+            ..with_name
+        };
+        let value = serde_json::to_value(&without).expect("serialize");
+        assert!(value.get("filename").is_none());
     }
 
     #[test]

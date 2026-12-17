@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::MessagingService;
 use super::http;
+use super::profile::effective_avatar;
 use super::rows;
 use super::transport::HttpMethod;
 
@@ -40,7 +41,10 @@ impl MessagingService {
             request.preview = self.latest_inbound_text(&peer);
             // Same source as the conversation list: the last-seen peer profile
             // written by inbound messages (design §6).
-            request.peer_nickname = self.peer_profile_snapshot(&peer)?.nickname;
+            let snapshot = self.peer_profile_snapshot(&peer)?;
+            let (peer_avatar_id, _) = effective_avatar(snapshot.avatar_id, &peer);
+            request.peer_nickname = snapshot.nickname;
+            request.peer_avatar_id = peer_avatar_id;
         }
         Ok(response)
     }

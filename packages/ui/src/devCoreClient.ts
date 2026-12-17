@@ -181,12 +181,14 @@ function devRequests(): MessageRequest[] {
       peer: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
       receivedAt: now - 20 * 60_000,
       preview: "Hey — is this the right address?",
+      peerAvatarId: derivedAvatarId("kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n"),
     },
     {
       id: "dev-req-spam",
       peer: "kl1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
       receivedAt: now - 32 * 60_000,
       preview: "WIN a $500 gift card now — claim today",
+      peerAvatarId: derivedAvatarId("kl1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6"),
     },
   ];
 }

@@ -17,7 +17,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ciborium::value::Value;
 use hkdf::Hkdf;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
-use keel_contracts::settings::is_valid_message_expiry_secs;
+use keel_contracts::settings::is_transmissible_message_expiry_secs;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -544,7 +544,7 @@ fn push_exp(pairs: &mut Vec<(&'static str, Value)>, kind: u64, exp_secs: Option<
     if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
         return;
     }
-    if let Some(exp_secs) = exp_secs.filter(|value| is_valid_message_expiry_secs(Some(*value))) {
+    if let Some(exp_secs) = exp_secs.filter(|value| is_transmissible_message_expiry_secs(*value)) {
         pairs.push(("exp", Value::from(exp_secs)));
     }
 }

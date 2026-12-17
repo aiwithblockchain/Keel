@@ -185,6 +185,7 @@ export function demoRequests(previews: {
     peer,
     receivedAt: now - (index + 1) * 120_000,
     preview: peer === DEMO_PEERS.carol ? previews.carol : previews.dave,
+    peerAvatarId: demoAvatarId(peer),
   }));
 }
 
