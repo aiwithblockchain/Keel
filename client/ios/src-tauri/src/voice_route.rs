@@ -120,6 +120,7 @@ struct RouteState {
     last_audible: Option<bool>,
     proximity_active: bool,
     last_proximity: Option<bool>,
+    session_category: Option<SessionCategory>,
 }
 
 impl RouteState {
@@ -132,6 +133,7 @@ impl RouteState {
             last_audible: None,
             proximity_active: false,
             last_proximity: None,
+            session_category: None,
         }
     }
 }
@@ -216,6 +218,7 @@ fn rollback_route_state(state: &mut RouteState) {
     state.applying = false;
     state.manual_route = None;
     state.last_audible = None;
+    state.session_category = None;
 }
 
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
@@ -350,6 +353,115 @@ pub(crate) fn should_emit_suspended(was_active: bool) -> bool {
     was_active
 }
 
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionCategory {
+    Playback,
+    PlayAndRecord,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionApplyPlan {
+    /// No audio is playing yet: a mixable Playback activation is allowed to
+    /// probe for an external output before choosing the final category.
+    ProbePlayback,
+    /// Explicitly keep the Playback category (speaker request or an already
+    /// active Playback external route). This never probes.
+    PlaybackOnly,
+    /// Keep the already-active Playback category without reconfiguring it.
+    KeepPlayback,
+    /// Go directly to PlayAndRecord: used while a session is already active so
+    /// an earpiece/proximity/disconnect path never activates Playback and
+    /// leaks audio to the built-in speaker.
+    PlayAndRecordOnly,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn session_apply_plan(
+    requested: VoiceRouteChoice,
+    active: bool,
+    known_external: ExternalAudioRoute,
+    current_category: Option<SessionCategory>,
+) -> SessionApplyPlan {
+    if !active {
+        return SessionApplyPlan::ProbePlayback;
+    }
+    match requested {
+        VoiceRouteChoice::Speaker => SessionApplyPlan::PlaybackOnly,
+        VoiceRouteChoice::Earpiece => {
+            if known_external != ExternalAudioRoute::None
+                && current_category == Some(SessionCategory::Playback)
+            {
+                SessionApplyPlan::KeepPlayback
+            } else {
+                SessionApplyPlan::PlayAndRecordOnly
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn category_after_probe(
+    requested: VoiceRouteChoice,
+    external: ExternalAudioRoute,
+) -> SessionCategory {
+    match requested {
+        VoiceRouteChoice::Speaker => SessionCategory::Playback,
+        VoiceRouteChoice::Earpiece if external != ExternalAudioRoute::None => {
+            SessionCategory::Playback
+        }
+        VoiceRouteChoice::Earpiece => SessionCategory::PlayAndRecord,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionFinalize {
+    Keep,
+    SwitchToPlayAndRecord,
+}
+
+/// Ensures the committed route matches the real session category: an
+/// earpiece request that ends with no external route must not be reported as
+/// earpiece while the session is still on the Playback (speaker) category.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn session_finalize_for_sample(
+    requested: VoiceRouteChoice,
+    category: SessionCategory,
+    sampled_external: ExternalAudioRoute,
+) -> SessionFinalize {
+    if matches!(requested, VoiceRouteChoice::Earpiece)
+        && sampled_external == ExternalAudioRoute::None
+        && category == SessionCategory::Playback
+    {
+        SessionFinalize::SwitchToPlayAndRecord
+    } else {
+        SessionFinalize::Keep
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InterruptionDecision {
+    Emit,
+}
+
+/// Every AVAudioSession interruption notification must reach the UI. A real
+/// call, Siri or another app's audio can have the default reason with no
+/// other-audio/secondary-audio hint set at callback time, so hints and reasons
+/// must never be used to swallow an interruption. Same-app WebKit preemption
+/// is prevented by the mixable route session instead.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn interruption_decision(
+    _phase: InterruptionPhase,
+    _reason: Option<isize>,
+    _other_audio_playing: bool,
+    _secondary_audio_hint: bool,
+) -> InterruptionDecision {
+    InterruptionDecision::Emit
+}
+
 pub(crate) fn attach(app: AppHandle) {
     let first = APP.set(app.clone()).is_ok();
     if first {
@@ -461,9 +573,9 @@ mod imp {
     use objc2_avf_audio::{
         AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
         AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification,
-        AVAudioSessionInterruptionTypeKey, AVAudioSessionModeDefault,
-        AVAudioSessionPortOverride, AVAudioSessionRouteChangeNotification,
-        AVAudioSessionSetActiveOptions,
+        AVAudioSessionInterruptionReasonKey, AVAudioSessionInterruptionTypeKey,
+        AVAudioSessionModeDefault, AVAudioSessionPortOverride,
+        AVAudioSessionRouteChangeNotification, AVAudioSessionSetActiveOptions,
     };
     use objc2_foundation::{
         NSArray, NSError, NSNotification, NSNotificationCenter, NSNotificationName,
@@ -549,9 +661,7 @@ mod imp {
             }
             // SAFETY: the notification is live for the duration of the block.
             let notification = unsafe { notification.as_ref() };
-            if let Some(phase) = interruption_phase(notification) {
-                emit(VoiceRouteEvent::Interruption { phase });
-            }
+            handle_interruption_on_main(notification);
         });
         let interruption_token = unsafe {
             center.addObserverForName_object_queue_usingBlock(
@@ -615,23 +725,51 @@ mod imp {
         with_state(|state| {
             state.external = external;
             state.last_audible = None;
+            state.session_category = None;
         });
     }
 
-    fn interruption_phase(notification: &NSNotification) -> Option<InterruptionPhase> {
+    fn interruption_details(
+        notification: &NSNotification,
+    ) -> Option<(InterruptionPhase, Option<isize>)> {
         let user_info = notification.userInfo()?;
-        // SAFETY: the key is an immutable AVFAudio static; absent keys return
+        // SAFETY: the keys are immutable AVFAudio statics; absent keys return
         // null and are ignored fail-closed.
-        let key = unsafe { AVAudioSessionInterruptionTypeKey }?;
-        let raw: *mut AnyObject = unsafe { msg_send![&*user_info, objectForKey: key] };
+        let type_key = unsafe { AVAudioSessionInterruptionTypeKey }?;
+        let raw: *mut AnyObject = unsafe { msg_send![&*user_info, objectForKey: type_key] };
         if raw.is_null() {
             return None;
         }
         let value: isize = unsafe { msg_send![raw, integerValue] };
-        match value {
-            1 => Some(InterruptionPhase::Began),
-            0 => Some(InterruptionPhase::Ended),
-            _ => None,
+        let phase = match value {
+            1 => InterruptionPhase::Began,
+            0 => InterruptionPhase::Ended,
+            _ => return None,
+        };
+        let reason = unsafe { AVAudioSessionInterruptionReasonKey }.and_then(|key| {
+            let raw: *mut AnyObject = unsafe { msg_send![&*user_info, objectForKey: key] };
+            if raw.is_null() {
+                None
+            } else {
+                Some(unsafe { msg_send![raw, integerValue] })
+            }
+        });
+        Some((phase, reason))
+    }
+
+    fn handle_interruption_on_main(notification: &NSNotification) {
+        let Some((phase, reason)) = interruption_details(notification) else {
+            return;
+        };
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        // SAFETY: the shared session is queried on the main thread from the
+        // notification block, where its audio state reads are valid.
+        let other_audio_playing = unsafe { session.isOtherAudioPlaying() };
+        let secondary_audio_hint = unsafe { session.secondaryAudioShouldBeSilencedHint() };
+        if interruption_decision(phase, reason, other_audio_playing, secondary_audio_hint)
+            == InterruptionDecision::Emit
+        {
+            emit(VoiceRouteEvent::Interruption { phase });
         }
     }
 
@@ -713,36 +851,108 @@ mod imp {
         }
     }
 
-    fn apply_session_choice_on_main(
-        requested: VoiceRouteChoice,
+    fn configure_category_on_main(
+        session: &AVAudioSession,
+        category: &NSString,
+        mode: &NSString,
+        options: AVAudioSessionCategoryOptions,
     ) -> Result<(), VoiceRouteFailureReason> {
-        let session = unsafe { AVAudioSession::sharedInstance() };
-        let category = unsafe {
-            match requested {
-                VoiceRouteChoice::Earpiece => AVAudioSessionCategoryPlayAndRecord,
-                VoiceRouteChoice::Speaker => AVAudioSessionCategoryPlayback,
-            }
-        }
-        .ok_or(VoiceRouteFailureReason::Unavailable)?;
-        let mode =
-            unsafe { AVAudioSessionModeDefault }.ok_or(VoiceRouteFailureReason::Unavailable)?;
-        // PlayAndRecord does not route A2DP unless explicitly allowed. Only
-        // A2DP is enabled here; AllowBluetooth (HFP) stays off so we never
-        // preempt an HFP call route.
-        let options = match requested {
-            VoiceRouteChoice::Earpiece => AVAudioSessionCategoryOptions::AllowBluetoothA2DP,
-            VoiceRouteChoice::Speaker => AVAudioSessionCategoryOptions::empty(),
-        };
         unsafe { session.setCategory_mode_options_error(category, mode, options) }
-            .map_err(|_| VoiceRouteFailureReason::Session)?;
-        if matches!(requested, VoiceRouteChoice::Earpiece) {
-            override_output_port_none(&session)?;
-        }
+            .map_err(|_| VoiceRouteFailureReason::Session)
+    }
+
+    fn activate_session_on_main(session: &AVAudioSession) -> Result<(), VoiceRouteFailureReason> {
         unsafe {
             session.setActive_withOptions_error(true, AVAudioSessionSetActiveOptions::empty())
         }
-        .map_err(|_| VoiceRouteFailureReason::Session)?;
-        Ok(())
+        .map_err(|_| VoiceRouteFailureReason::Session)
+    }
+
+    fn apply_playback_session_on_main(
+        session: &AVAudioSession,
+        playback: &NSString,
+        mode: &NSString,
+    ) -> Result<(), VoiceRouteFailureReason> {
+        // MixWithOthers keeps this route-holding session alive while the
+        // same-app WKWebView GPU process starts its MediaPlayback session;
+        // without it WebKit preempts us and our interruption event pauses the
+        // UI before any sound is heard.
+        configure_category_on_main(
+            session,
+            playback,
+            mode,
+            AVAudioSessionCategoryOptions::MixWithOthers,
+        )?;
+        activate_session_on_main(session)
+    }
+
+    fn apply_earpiece_session_on_main(
+        session: &AVAudioSession,
+        play_and_record: &NSString,
+        mode: &NSString,
+    ) -> Result<(), VoiceRouteFailureReason> {
+        // PlayAndRecord does not route A2DP unless explicitly allowed. Only
+        // A2DP is enabled here; AllowBluetooth (HFP) stays off so we never
+        // preempt an HFP call route.
+        configure_category_on_main(
+            session,
+            play_and_record,
+            mode,
+            AVAudioSessionCategoryOptions::MixWithOthers
+                | AVAudioSessionCategoryOptions::AllowBluetoothA2DP,
+        )?;
+        activate_session_on_main(session)?;
+        override_output_port_none(session)
+    }
+
+    fn switch_to_earpiece_session_on_main() -> Result<(), VoiceRouteFailureReason> {
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        let mode =
+            unsafe { AVAudioSessionModeDefault }.ok_or(VoiceRouteFailureReason::Unavailable)?;
+        let play_and_record = unsafe { AVAudioSessionCategoryPlayAndRecord }
+            .ok_or(VoiceRouteFailureReason::Unavailable)?;
+        apply_earpiece_session_on_main(&session, play_and_record, mode)
+    }
+
+    fn apply_session_choice_on_main(
+        requested: VoiceRouteChoice,
+        plan: SessionApplyPlan,
+    ) -> Result<SessionCategory, VoiceRouteFailureReason> {
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        let mode =
+            unsafe { AVAudioSessionModeDefault }.ok_or(VoiceRouteFailureReason::Unavailable)?;
+        let playback =
+            unsafe { AVAudioSessionCategoryPlayback }.ok_or(VoiceRouteFailureReason::Unavailable)?;
+        let play_and_record = unsafe { AVAudioSessionCategoryPlayAndRecord }
+            .ok_or(VoiceRouteFailureReason::Unavailable)?;
+        match plan {
+            SessionApplyPlan::ProbePlayback => {
+                // Safe only before audio is playing: Playback implicitly allows
+                // Bluetooth A2DP and lets us detect an external output before
+                // committing the earpiece default.
+                apply_playback_session_on_main(&session, playback, mode)?;
+                let external = current_external_route_on_main();
+                match category_after_probe(requested, external) {
+                    SessionCategory::Playback => Ok(SessionCategory::Playback),
+                    SessionCategory::PlayAndRecord => {
+                        apply_earpiece_session_on_main(&session, play_and_record, mode)?;
+                        Ok(SessionCategory::PlayAndRecord)
+                    }
+                }
+            }
+            SessionApplyPlan::PlaybackOnly => {
+                apply_playback_session_on_main(&session, playback, mode)?;
+                Ok(SessionCategory::Playback)
+            }
+            SessionApplyPlan::KeepPlayback => {
+                activate_session_on_main(&session)?;
+                Ok(SessionCategory::Playback)
+            }
+            SessionApplyPlan::PlayAndRecordOnly => {
+                apply_earpiece_session_on_main(&session, play_and_record, mode)?;
+                Ok(SessionCategory::PlayAndRecord)
+            }
+        }
     }
 
     fn deactivate_session_on_main() {
@@ -833,27 +1043,53 @@ mod imp {
         if !attempt_still_live(entry_generation, &cancelled) {
             return false;
         }
+        let (active, known_external, current_category) = with_state(|state| {
+            (state.active, state.external, state.session_category)
+        });
+        let plan = session_apply_plan(requested, active, known_external, current_category);
         with_state(|state| state.applying = true);
-        let (external, audible) = match apply_session_choice_on_main(requested) {
-            Ok(()) => {
-                if !attempt_still_live(entry_generation, &cancelled) {
-                    rollback_route_session_on_main();
-                    return false;
+        let (external, audible, session_category) =
+            match apply_session_choice_on_main(requested, plan) {
+                Ok(mut category) => {
+                    if !attempt_still_live(entry_generation, &cancelled) {
+                        rollback_route_session_on_main();
+                        return false;
+                    }
+                    let mut external = current_external_route_on_main();
+                    if session_finalize_for_sample(requested, category, external)
+                        == SessionFinalize::SwitchToPlayAndRecord
+                    {
+                        if let Err(reason) = switch_to_earpiece_session_on_main() {
+                            return fail_set_route_on_main(
+                                requested,
+                                reason,
+                                true,
+                                entry_generation,
+                                &cancelled,
+                            );
+                        }
+                        category = SessionCategory::PlayAndRecord;
+                        external = current_external_route_on_main();
+                    }
+                    let audible = sample_audibility_on_main();
+                    if external != ExternalAudioRoute::None {
+                        // An external device takes priority over the earpiece
+                        // proximity shield; keep it off even if the UI's
+                        // proximity-enable call raced with this route attempt.
+                        stop_proximity_on_main();
+                    }
+                    (external, audible, category)
                 }
-                let external = current_external_route_on_main();
-                let audible = sample_audibility_on_main();
-                (external, audible)
-            }
-            Err(reason) => {
-                return fail_set_route_on_main(
-                    requested,
-                    reason,
-                    true,
-                    entry_generation,
-                    &cancelled,
-                );
-            }
-        };
+                Err(reason) => {
+                    return fail_set_route_on_main(
+                        requested,
+                        reason,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                    );
+                }
+            };
         if !attempt_still_live(entry_generation, &cancelled) {
             rollback_route_session_on_main();
             return false;
@@ -871,6 +1107,7 @@ mod imp {
             state.manual_route = Some(requested);
             state.external = applied.external;
             state.last_audible = None;
+            state.session_category = Some(session_category);
         });
         for event in events {
             emit(event);
@@ -954,6 +1191,9 @@ mod imp {
             state.external = external;
             (state.active, state.manual_route)
         });
+        if external != ExternalAudioRoute::None {
+            stop_proximity_on_main();
+        }
         emit(VoiceRouteEvent::ExternalRoute { external });
         let form_factor = current_device_form_factor_on_main();
         let effective = route_after_external_change(external, form_factor);
@@ -964,9 +1204,16 @@ mod imp {
                 VoiceRoute::External => None,
             };
             if let Some(choice) = choice {
-                with_state(|state| state.applying = true);
-                let _ = apply_session_choice_on_main(choice);
-                with_state(|state| state.applying = false);
+                let current_category = with_state(|state| {
+                    state.applying = true;
+                    state.session_category
+                });
+                let plan = session_apply_plan(choice, true, external, current_category);
+                let result = apply_session_choice_on_main(choice, plan);
+                with_state(|state| {
+                    state.applying = false;
+                    state.session_category = result.ok();
+                });
             }
         }
         emit(VoiceRouteEvent::RouteApplied {
@@ -1018,6 +1265,12 @@ mod imp {
         }
         let form_factor = current_device_form_factor_on_main();
         if !matches!(form_factor, FormFactor::Handset) {
+            stop_proximity_on_main();
+            return;
+        }
+        if with_state(|state| state.external != ExternalAudioRoute::None)
+            || current_external_route_on_main() != ExternalAudioRoute::None
+        {
             stop_proximity_on_main();
             return;
         }
@@ -1597,12 +1850,14 @@ mod tests {
         state.manual_route = Some(VoiceRouteChoice::Speaker);
         state.external = ExternalAudioRoute::Bluetooth;
         state.last_audible = Some(false);
+        state.session_category = Some(SessionCategory::Playback);
         rollback_route_state(&mut state);
         assert!(!state.active);
         assert!(!state.applying);
         assert_eq!(state.manual_route, None);
         assert_eq!(state.last_audible, None);
         assert_eq!(state.external, ExternalAudioRoute::Bluetooth);
+        assert_eq!(state.session_category, None);
     }
 
     #[test]
@@ -1691,6 +1946,201 @@ mod tests {
                 route: VoiceRoute::Earpiece,
                 external: ExternalAudioRoute::None,
             }]
+        );
+    }
+
+    #[test]
+    fn every_interruption_is_forwarded_including_default_reason_without_hints() {
+        // A real call/other-app interruption can arrive with the default
+        // reason and no other-audio/secondary hint set yet. Never suppress it.
+        for phase in [InterruptionPhase::Began, InterruptionPhase::Ended] {
+            for reason in [None, Some(0), Some(1), Some(2), Some(4)] {
+                for (other_audio, secondary_hint) in [
+                    (false, false),
+                    (true, false),
+                    (false, true),
+                    (true, true),
+                ] {
+                    assert_eq!(
+                        interruption_decision(
+                            phase,
+                            reason,
+                            other_audio,
+                            secondary_hint
+                        ),
+                        InterruptionDecision::Emit,
+                        "phase={phase:?} reason={reason:?} other={other_audio} secondary={secondary_hint}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn playback_probe_is_only_for_initial_start_and_earpiece_never_probes_while_active() {
+        // Initial start (no audio playing yet): probe Playback for either
+        // local choice so Bluetooth A2DP can be detected.
+        for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
+            assert_eq!(
+                session_apply_plan(
+                    requested,
+                    false,
+                    ExternalAudioRoute::None,
+                    None
+                ),
+                SessionApplyPlan::ProbePlayback
+            );
+        }
+        assert_eq!(
+            category_after_probe(VoiceRouteChoice::Earpiece, ExternalAudioRoute::None),
+            SessionCategory::PlayAndRecord
+        );
+        assert_eq!(
+            category_after_probe(
+                VoiceRouteChoice::Earpiece,
+                ExternalAudioRoute::Bluetooth
+            ),
+            SessionCategory::Playback
+        );
+        assert_eq!(
+            category_after_probe(VoiceRouteChoice::Speaker, ExternalAudioRoute::None),
+            SessionCategory::Playback
+        );
+
+        // While a session is active, an earpiece request (toggle, proximity
+        // reapply, or external disconnect fallback) goes straight to
+        // PlayAndRecord; it never activates Playback to probe.
+        for current_category in [
+            None,
+            Some(SessionCategory::Playback),
+            Some(SessionCategory::PlayAndRecord),
+        ] {
+            assert_eq!(
+                session_apply_plan(
+                    VoiceRouteChoice::Earpiece,
+                    true,
+                    ExternalAudioRoute::None,
+                    current_category
+                ),
+                SessionApplyPlan::PlayAndRecordOnly
+            );
+        }
+        // Active earpiece while an external Playback route was already
+        // established keeps that Playback session instead of reconfiguring or
+        // probing; other external states also stay off the probe path.
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Earpiece,
+                true,
+                ExternalAudioRoute::Bluetooth,
+                Some(SessionCategory::Playback)
+            ),
+            SessionApplyPlan::KeepPlayback
+        );
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Earpiece,
+                true,
+                ExternalAudioRoute::Bluetooth,
+                Some(SessionCategory::PlayAndRecord)
+            ),
+            SessionApplyPlan::PlayAndRecordOnly
+        );
+        // Speaker is an explicit speaker request and never probes while active.
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Speaker,
+                true,
+                ExternalAudioRoute::Bluetooth,
+                Some(SessionCategory::Playback)
+            ),
+            SessionApplyPlan::PlaybackOnly
+        );
+        assert_eq!(
+            session_apply_plan(
+                VoiceRouteChoice::Speaker,
+                true,
+                ExternalAudioRoute::None,
+                Some(SessionCategory::PlayAndRecord)
+            ),
+            SessionApplyPlan::PlaybackOnly
+        );
+    }
+
+    #[test]
+    fn earpiece_apply_switches_to_play_and_record_when_final_sample_has_no_external() {
+        // If the Playback probe/keep path later samples no external device,
+        // the session must be switched to PlayAndRecord before committing an
+        // earpiece route so the report never disagrees with the real category.
+        assert_eq!(
+            session_finalize_for_sample(
+                VoiceRouteChoice::Earpiece,
+                SessionCategory::Playback,
+                ExternalAudioRoute::None
+            ),
+            SessionFinalize::SwitchToPlayAndRecord
+        );
+        assert_eq!(
+            session_finalize_for_sample(
+                VoiceRouteChoice::Earpiece,
+                SessionCategory::Playback,
+                ExternalAudioRoute::Bluetooth
+            ),
+            SessionFinalize::Keep
+        );
+        assert_eq!(
+            session_finalize_for_sample(
+                VoiceRouteChoice::Earpiece,
+                SessionCategory::PlayAndRecord,
+                ExternalAudioRoute::None
+            ),
+            SessionFinalize::Keep
+        );
+        assert_eq!(
+            session_finalize_for_sample(
+                VoiceRouteChoice::Speaker,
+                SessionCategory::Playback,
+                ExternalAudioRoute::None
+            ),
+            SessionFinalize::Keep
+        );
+    }
+
+    #[test]
+    fn bluetooth_external_route_is_reported_for_both_local_choices() {
+        let external = classify_external_port_types(&["BluetoothA2DP"]);
+        assert_eq!(external, ExternalAudioRoute::Bluetooth);
+        for requested in [VoiceRouteChoice::Earpiece, VoiceRouteChoice::Speaker] {
+            let route = route_applied_for_request(requested, external);
+            assert_eq!(route, VoiceRoute::External);
+            let events = route_applied_events(
+                ExternalAudioRoute::None,
+                AppliedRoute {
+                    route,
+                    external,
+                    audible: true,
+                },
+            );
+            assert_eq!(
+                events,
+                vec![
+                    VoiceRouteEvent::ExternalRoute {
+                        external: ExternalAudioRoute::Bluetooth,
+                    },
+                    VoiceRouteEvent::RouteApplied {
+                        route: VoiceRoute::External,
+                        external: ExternalAudioRoute::Bluetooth,
+                    },
+                ]
+            );
+        }
+        assert_eq!(
+            route_after_external_change(ExternalAudioRoute::Bluetooth, FormFactor::Handset),
+            VoiceRoute::External
+        );
+        assert_eq!(
+            route_after_external_change(ExternalAudioRoute::None, FormFactor::Handset),
+            VoiceRoute::Earpiece
         );
     }
 
