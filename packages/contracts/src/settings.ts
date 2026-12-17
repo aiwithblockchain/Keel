@@ -5,6 +5,13 @@ export const AUTO_LOCK_MINUTES_OPTIONS = [15, 60, 240] as const;
 
 export const DEFAULT_AUTO_LOCK_MINUTES: AutoLockMinutes = 60;
 
+/** Disappearing-message policy whitelist: Off (null), 24 hours, or 7 days. */
+export function isValidMessageExpirySecs(
+  value: number | null,
+): value is 86_400 | 604_800 | null {
+  return value === null || value === 86_400 || value === 604_800;
+}
+
 export const CACHE_CLEANUP_INTERVALS = ["daily", "weekly", "monthly"] as const;
 
 export type CacheCleanupInterval = (typeof CACHE_CLEANUP_INTERVALS)[number];

@@ -1,12 +1,13 @@
 # 消息 MVP 契约（S0a + S0b 冻结）
 
-> 状态：**S0a + S0b 冻结（2026-12-09）**。`CONTRACT_VERSION = 4`。
+> 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 8`。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
-> 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；版本仍为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，版本不变。
+> 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；当时版本为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，当时版本不变。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
-> 2026-12-11 媒体消息增补（S6，`CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
+> 2026-12-11 媒体消息增补（S6，当时 `CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
-> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。均在同一 `CONTRACT_VERSION = 4` 内。
+> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 8`（初版冻结为 4）。
+> 2026-12-17 B1-0 协议/契约增补（`CONTRACT_VERSION` 7→8）：内层可选 `exp`（仅文本/图像/语音，出站白名单 86400/604800，入站边界见 §8 与技术要求 2.3.3/2.6.5）、固定向量新增 `suite1-text-exp`/`suite1-media-exp`（既有 2 条逐字节不变）、新增 IPC 事件 `messages-expired`（§11，事件 13→14）。命令数 60、错误码 23、WS 关闭码 10 与服务端契约均不变。
 
 ## 1. HTTP API（MVP 子集）
 
@@ -221,7 +222,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14
 
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（60）同批更新。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
-- **资料加性字段（2026-12-14）**：`ConversationSummary` 增必填 `peerAvatarId`（生效值）、`peerAvatarSource`（来源，`"set"|"derived"`），以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 增可选 `peerNickname?`。无新事件，`CONTRACT_VERSION` 仍为 4；`AVATAR_POOL_SIZE = 144` 由 `contract_dump` 与 `check-contracts` 双端比对。
+- **资料加性字段（2026-12-14）**：`ConversationSummary` 增必填 `peerAvatarId`（生效值）、`peerAvatarSource`（来源，`"set"|"derived"`），以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 增可选 `peerNickname?`。无新事件，当时 `CONTRACT_VERSION` 仍为 4；`AVATAR_POOL_SIZE = 144` 由 `contract_dump` 与 `check-contracts` 双端比对。
 - `message_list` 的 `beforeSeq` 是**本地会话内单调消息序号**（本地排序游标）；`serverSeq` 仅作 inbound 游标（`sync_pull`/`resume`），不用于双向历史排序。`messages` 按本地序号升序返回（旧→新）；`beforeSeq` 以该序号向前翻页，每页内部仍为升序。每条 `Message` 带可选 `localSeq`（列表结果中总有值，供 UI 构造下一页游标）；该字段只在 IPC 侧，服务端 wire 与 `CONTRACT_VERSION` 不变。
 - `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话（已接受但本地无消息的对端也返回，排在末尾）；入站未接受的请求只经 `request_list` 返回。会话列表中出现的 `requested` 均含我方 outbound。
 - **过期 outbound 保留会话行**：`expired` 的我方消息仍维持会话行，`lastMessageStatus` 展示 `expired`（首条请求 7 天过期的可见载体）；`message_list` 保留本地过期历史，已接受的会话内可显示「已过期」。
@@ -313,7 +314,9 @@ interface MessageAttachment {
 - 消息 ack 与媒体 ack 分离：消息行持久化后按既有规则 `message_ack`；每个媒体对象在下载并持久化明文后单独 `media_ack`。未下载的媒体随 7 天 TTL 过期，不可恢复。
 - `ConversationSummary.lastMessageStatus` 对媒体消息同样取最新一条的状态；caption 可参与 `lastPreview` 的本地摘要（与文字同一隐私规则），但会话列表 UI 仍不渲染内容；请求页 `MessageRequest.preview` 不变（媒体不能成为首条请求）。
 
-**未知内层类型（S6.5，2026-12-12）**：core 只对入站行产生 `{kind:"unknown", innerKind:N}`，N 为内层 `t` 原值（u64，JSON number）；未知行不解密内容、不触发下载，ack/过期语义与文字一致；`message_send` 输入拒绝该值；升级后同一行按新解析逻辑重新展示，无需重新下载。`CONTRACT_VERSION` 仍为 4（新增值属前向兼容）。`innerKind` 精确范围到 2^53−1（JSON number），超出时仅显示值可能丢精度，不影响识别为 unknown。
+**未知内层类型（S6.5，2026-12-12）**：core 只对入站行产生 `{kind:"unknown", innerKind:N}`，N 为内层 `t` 原值（u64，JSON number）；未知行不解密内容、不触发下载，ack/过期语义与文字一致；`message_send` 输入拒绝该值；升级后同一行按新解析逻辑重新展示，无需重新下载。当时 `CONTRACT_VERSION` 仍为 4（新增值属前向兼容）。`innerKind` 精确范围到 2^53−1（JSON number），超出时仅显示值可能丢精度，不影响识别为 unknown。
+
+**消失消息内层字段 `exp`（2026-12-17，B1-0 冻结）**：内层顶层可选 `exp` 为 CBOR 无符号整数秒数（相对值），仅 `t=1/2/3`（文本/图像/语音）可携带；`t=6` 控制帧与未知内层类型即使出现也忽略。编码沿用 canonical CBOR（RFC 8949 §4.2.1 键排序、最短整数）；Off/缺省**不写该键**，旧消息与无 `exp` 消息字节不变。出站只写白名单 `86400|604800`；入站接受 `1..=604800`，`>604800` 截断为 `604800`，`0`、负数、非整数、溢出/无法表示及坏值忽略该字段（按无 `exp` 处理，不拒绝整帧、不落占位）。`exp` 不进入 IPC DTO、事件或日志；两端设置与快照、首读锚点、墓碑清理见技术要求 2.3.3/2.6.5。AAD 只覆盖外层头部，不因 `exp` 变化；服务端只存/转发外层密文，不读取 `exp`，7 天 TTL 不变。
 
 #### 6.2.3 `POST /v1/messages` 的媒体外层
 
@@ -345,7 +348,7 @@ interface MessageAttachment {
 
 ## 8. 信封固定向量（S0a）
 
-文件：`docs/contract/vectors/suite1-envelope.json`（TS 与 Rust 测试**读取同一份**）。当前含 2 条：`suite1-text-hello`（kind=1）与 `suite1-control-ack`（kind=3，内层 `{t:6,ack:[id]}`）。
+文件：`docs/contract/vectors/suite1-envelope.json`（由 Rust `keel-core` 测试读取校验；TS/共享 UI 当前不读取该信封向量文件）。当前含 4 条：`suite1-text-hello`（kind=1）与 `suite1-control-ack`（kind=3，内层 `{t:6,ack:[id]}`）保持原有字节不变；新增 `suite1-text-exp`（kind=1，内层 `{b:"hello",t:1,exp:86400}`）与 `suite1-media-exp`（kind=2，内层 `{b:"cap",t:2,exp:604800,atts:[...]}`）。
 
 固定字节布局（向量文件 `kdf` 字段也记录）：
 
@@ -354,7 +357,8 @@ interface MessageAttachment {
 - `AAD` = 头部字段（无 `ct`/`sig`）的规范 CBOR map，键按编码字节排序（RFC 8949 §4.2.1）；字段 `v,id,to,ts,eph,from,kind,nonce,suite`。
 - 明文 = `u16 BE 内层长度 || 内层 payload || 0x00 填充至 256 字节倍数`；nonce 24B；`ct` 含 AEAD tag。
 - 向量中的地址是固定测试字符串（视为不透明 UTF-8，**该层不校验地址格式**，不是合法 bech32m；合法地址校验由上层完成），私钥/临时密钥/`id`/`ts`/`nonce` 均为固定输入；期望值覆盖 `S1/S2/salt/key/aad/padded/ct`。
-- 内层 payload 的 `exp`（若出现）是相对秒数，语义见技术要求 2.6.5（首次阅读起算、未读不计时）；服务端不读取。
+- 内层 payload 的可选 `exp` 是相对秒数，取值范围与容错见技术要求 2.3.3/2.6.5（首次阅读起算、未读不计时）；服务端不读取。`suite1-text-exp` 复用 `suite1-text-hello` 的全部固定输入（同头/同密钥/同 `id`/`ts`/`nonce`），因此 `aad_hex`/`key_hex` 与旧向量一致，仅 `padded_plaintext_hex`/`ct_hex` 随内层 `exp` 变化；`suite1-media-exp` 固定附件字段并验证媒体内层 canonical 键排序。
+- 实现侧 `crates/keel-core/src/envelope.rs`：`text_inner_with_profile`/`media_inner_with_profile` 缺省不写 `exp`（旧字节不变）；`text_inner_with_exp`/`media_inner_with_exp` 仅在白名单值且 `t=1/2/3` 时写入；`parse_inner_with_meta` 返回 `ParsedInner { payload, profile, exp }`，入站边界按上述规则解析；`parse_inner` 返回形状不变。
 - S2 实现必须逐条通过这些向量；任何字段布局变更必须同时改向量文件与本文件并升契约版本。
 
 ## 9. WS 帧协议（S0b 冻结）
@@ -481,7 +485,7 @@ relations_sync { cursor?: string } → { updated: number, next?: string }
 
 **实时性**：`accept` 事件当前只发给被请求方本人，发起方不实时得知「已接受」，仍依赖本端点（下次启动/回前台）或出站首条的 `delivered` 回执。带 peer 的 relation 实时帧不在本轮（协议与隐私口径另议）。
 
-## 11. IPC 事件增量（S0b 冻结，6 → 11；2026-12-12 增补 1 条，合计 12；2026-12-14 增补 1 条，合计 13）
+## 11. IPC 事件增量（S0b 冻结，6 → 11；2026-12-12 增补 1 条，合计 12；2026-12-14 增补 1 条，合计 13；2026-12-17 增补 1 条，合计 14）
 
 新增 5 个事件，命名 lower-hyphen；TS 在 `packages/contracts/src/events.ts`，Rust 在 `crates/keel-contracts/src/events.rs`：
 
@@ -494,9 +498,11 @@ relations_sync { cursor?: string } → { updated: number, next?: string }
 | `session-updated` | `{ loggedIn, accessExpiresAt? }` | 登录态或访问令牌过期时间变化（登出、4409、token 过期）；`session_status` |
 | `connection-error` | `{ closeCode, at }` | 实时连接因 4400 停止（会话与本地数据保留、不自动重连）；刷新 `session_status` 展示可重试提示 |
 | `ws-status` | `{ state: "connected" \| "disconnected" \| "stopped", attempt?, retryInMs?, closeCode? }` | 连接指示：`connected` = `auth_ok` 成功；`disconnected` = 进入退避前（`attempt` 为已失败次数，`retryInMs` 为本次等待）；`stopped` = 本轮 supervisor 终止（`closeCode` 为本轮关闭码）；刷新 `session_status`/连接指示 |
+| `messages-expired` | `{ messageIds: string[], mediaIds: string[] }` | 本地到期清理提交后发送：按 `messageIds` 从内存移除对应气泡并按本地 `messageId→会话` 映射重拉涉及会话的 `message_list`/`conversation_list`；`mediaIds` 命中在播语音或查看中的媒体时立即停播/关闭 viewer/清下载状态；不作为新消息信号 |
 
-- 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，`CONTRACT_VERSION` 不变，事件总数 11 → 12。
-- 2026-12-14 增补 `ws-status`：纯加法，`CONTRACT_VERSION` 仍为 4，事件总数 12 → 13；新增 `WsStatusPayload`/`WsConnectionState`（`crates/keel-contracts/src/events.rs`、`packages/contracts/src/events.ts`），`SessionStatus.connection` 为可选快照字段（additive）。锁屏/登出导致的主动停止按 `stopped{closeCode:1000}` 上报，UI 可抑制展示；`disconnected` 不含关闭码，`stopped` 不含重连字段。
+- 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，当时 `CONTRACT_VERSION` 不变，事件总数 11 → 12。
+- 2026-12-14 增补 `ws-status`：纯加法，当时 `CONTRACT_VERSION` 仍为 4，事件总数 12 → 13；新增 `WsStatusPayload`/`WsConnectionState`（`crates/keel-contracts/src/events.rs`、`packages/contracts/src/events.ts`），`SessionStatus.connection` 为可选快照字段（additive）。锁屏/登出导致的主动停止按 `stopped{closeCode:1000}` 上报，UI 可抑制展示；`disconnected` 不含关闭码，`stopped` 不含重连字段。
+- 2026-12-17 增补 `messages-expired`（B1-0 冻结）：`CONTRACT_VERSION` 7→8，事件总数 13→14；Rust 常量 `MESSAGES_EXPIRED_EVENT = "messages-expired"` 位于 `UI_EVENTS` 末位，payload 类型 `MessagesExpiredPayload` 与 TS 侧 `messagesExpired`/`MessagesExpiredPayload`/`UiEventPayloads["messages-expired"]` 同名同形态。payload 仅含 `messageIds`（去重、非空、不截断）与 `mediaIds`（去重、可为空数组），camelCase；不含地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳。仅本地清理事务提交成功且实际墓碑 ≥1 行后发；每提交批 ≤1 条，无删除不发；单批 `mediaIds` 超上限时拆多条而不截断；发射在提交后、事务外，通道不可用则丢弃不阻塞。命令 60、错误码 23、WS 关闭码 10 与服务端契约不变。
 - 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
 - `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
 - 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。

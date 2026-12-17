@@ -17,6 +17,7 @@ export const UI_EVENTS = {
   sessionUpdated: "session-updated",
   connectionError: "connection-error",
   wsStatus: "ws-status",
+  messagesExpired: "messages-expired",
 } as const;
 
 export type UiEventName = (typeof UI_EVENTS)[keyof typeof UI_EVENTS];
@@ -63,6 +64,15 @@ export interface MessageReceivedPayload {
   messageId: string;
   serverSeq: number;
   unreadCount?: number;
+}
+
+/**
+ * Messages were tombstoned locally after expiry; carries identifiers only,
+ * never addresses, plaintext, keys, paths or timestamps.
+ */
+export interface MessagesExpiredPayload {
+  messageIds: string[];
+  mediaIds: string[];
 }
 
 /** Pending request count changed; UI refetches `request_list`. */
@@ -120,4 +130,5 @@ export interface UiEventPayloads {
   "session-updated": SessionUpdatedPayload;
   "connection-error": ConnectionErrorPayload;
   "ws-status": WsStatusPayload;
+  "messages-expired": MessagesExpiredPayload;
 }

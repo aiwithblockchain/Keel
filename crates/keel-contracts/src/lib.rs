@@ -27,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 7;
+pub const CONTRACT_VERSION: u32 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -37,12 +37,12 @@ mod tests {
     use crate::events::{
         APP_LOCKED_EVENT, AppLockedPayload, BIO_INVALIDATED_EVENT, BioInvalidatedCode,
         BioInvalidatedPayload, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
-        MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload,
-        MediaUploadProgressPayload, MessageReceivedPayload, PUSH_WAKE_EVENT, PushWakePayload,
-        RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT,
-        ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload,
-        SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT, SessionUpdatedPayload, SoftLockedPayload,
-        UI_EVENTS, WS_STATUS_EVENT,
+        MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT,
+        MediaDownloadProgressPayload, MediaUploadProgressPayload, MessageReceivedPayload,
+        MessagesExpiredPayload, PUSH_WAKE_EVENT, PushWakePayload, RECEIPT_UPDATED_EVENT,
+        RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload,
+        RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
+        SessionUpdatedPayload, SoftLockedPayload, UI_EVENTS, WS_STATUS_EVENT,
     };
     use crate::media::{MediaTaskPhase, MediaTaskStage};
     use crate::messaging::DeliveryStatus;
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 7);
+        assert_eq!(super::CONTRACT_VERSION, 8);
     }
 
     #[test]
@@ -127,8 +127,8 @@ mod tests {
         assert_eq!(clear.message_expiry_secs, Some(None));
 
         let set: SettingsPatch =
-            serde_json::from_value(json!({"messageExpirySecs": 3600})).unwrap();
-        assert_eq!(set.message_expiry_secs, Some(Some(3600)));
+            serde_json::from_value(json!({"messageExpirySecs": 86_400})).unwrap();
+        assert_eq!(set.message_expiry_secs, Some(Some(86_400)));
     }
 
     #[test]
@@ -146,7 +146,9 @@ mod tests {
         assert_eq!(SESSION_UPDATED_EVENT, "session-updated");
         assert_eq!(CONNECTION_ERROR_EVENT, "connection-error");
         assert_eq!(WS_STATUS_EVENT, "ws-status");
-        assert_eq!(UI_EVENTS.len(), 13);
+        assert_eq!(MESSAGES_EXPIRED_EVENT, "messages-expired");
+        assert_eq!(UI_EVENTS.len(), 14);
+        assert_eq!(UI_EVENTS[13], MESSAGES_EXPIRED_EVENT);
 
         let mut sorted = UI_EVENTS.to_vec();
         sorted.sort_unstable();
@@ -287,6 +289,24 @@ mod tests {
             .unwrap(),
             json!({ "loggedIn": true, "accessExpiresAt": 1_765_324_800_000i64 })
         );
+        let expired = serde_json::to_value(MessagesExpiredPayload {
+            message_ids: vec!["m-1".into(), "m-2".into()],
+            media_ids: vec!["media-1".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            expired,
+            json!({ "messageIds": ["m-1", "m-2"], "mediaIds": ["media-1"] })
+        );
+        let keys: Vec<_> = expired
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut keys = keys;
+        keys.sort_unstable();
+        assert_eq!(keys, ["mediaIds", "messageIds"]);
     }
 
     #[test]

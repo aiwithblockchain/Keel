@@ -782,9 +782,9 @@ impl MessagingService {
             // Wrap the decoded plaintext (text body / media caption and content
             // keys) so it is zeroized on drop like every other decrypted buffer;
             // `InnerPayload` itself is unchanged and still matches as before.
-            Ok(keel_core::envelope::ParsedInner { payload, profile }) => {
-                (Zeroizing::new(payload), profile)
-            }
+            Ok(keel_core::envelope::ParsedInner {
+                payload, profile, ..
+            }) => (Zeroizing::new(payload), profile),
             Err(_) => {
                 // A broken inner on a media frame is media metadata gone bad;
                 // on a text frame it is a malformed payload.

@@ -20,8 +20,9 @@ pub const RELATION_UPDATED_EVENT: &str = "relation-updated";
 pub const SESSION_UPDATED_EVENT: &str = "session-updated";
 pub const CONNECTION_ERROR_EVENT: &str = "connection-error";
 pub const WS_STATUS_EVENT: &str = "ws-status";
+pub const MESSAGES_EXPIRED_EVENT: &str = "messages-expired";
 
-pub const UI_EVENTS: [&str; 13] = [
+pub const UI_EVENTS: [&str; 14] = [
     PUSH_WAKE_EVENT,
     BIO_INVALIDATED_EVENT,
     APP_LOCKED_EVENT,
@@ -35,6 +36,7 @@ pub const UI_EVENTS: [&str; 13] = [
     SESSION_UPDATED_EVENT,
     CONNECTION_ERROR_EVENT,
     WS_STATUS_EVENT,
+    MESSAGES_EXPIRED_EVENT,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +148,15 @@ pub struct MessageReceivedPayload {
     pub server_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread_count: Option<u32>,
+}
+
+/// Messages were tombstoned locally after expiry; carries identifiers only,
+/// never addresses, plaintext, keys, paths or timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesExpiredPayload {
+    pub message_ids: Vec<String>,
+    pub media_ids: Vec<String>,
 }
 
 /// Pending request count changed; UI refetches `request_list`.

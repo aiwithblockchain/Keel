@@ -11,6 +11,11 @@ pub const fn is_valid_auto_lock_minutes(value: u32) -> bool {
     matches!(value, 15 | 60 | 240)
 }
 
+/// Disappearing-message policy whitelist: Off (`None`), 24 hours, or 7 days.
+pub const fn is_valid_message_expiry_secs(value: Option<u64>) -> bool {
+    matches!(value, None | Some(86_400 | 604_800))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -61,6 +66,8 @@ pub struct SettingsPatch {
     /// [`is_valid_auto_lock_minutes`] returns false with `INVALID_INPUT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_lock_minutes: Option<u32>,
+    /// Accepted as-is by serde; the core must reject values for which
+    /// [`is_valid_message_expiry_secs`] returns false with `INVALID_INPUT`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -123,6 +130,24 @@ mod tests {
             CacheCleanupInterval::parse("Daily"),
             Err(InvalidCacheCleanupInterval)
         );
+    }
+
+    #[test]
+    fn message_expiry_whitelist_is_off_or_24h_or_7d() {
+        for valid in [None, Some(86_400), Some(604_800)] {
+            assert!(is_valid_message_expiry_secs(valid), "{valid:?}");
+        }
+        for invalid in [
+            Some(0),
+            Some(1),
+            Some(3_600),
+            Some(60_480),
+            Some(86_401),
+            Some(604_801),
+            Some(u64::MAX),
+        ] {
+            assert!(!is_valid_message_expiry_secs(invalid), "{invalid:?}");
+        }
     }
 
     #[test]

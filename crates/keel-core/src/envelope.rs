@@ -17,6 +17,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ciborium::value::Value;
 use hkdf::Hkdf;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
+use keel_contracts::settings::is_valid_message_expiry_secs;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -339,6 +340,10 @@ pub const INNER_IMAGE: u64 = 2;
 pub const INNER_VOICE: u64 = 3;
 pub const INNER_CONTROL: u64 = 6;
 
+/// Largest inbound `exp` (seconds) accepted from an inner payload; larger
+/// unsigned values are clamped to this bound.
+pub const MAX_INNER_EXP_SECS: u64 = 604_800;
+
 /// One attachment inside an encrypted media payload (`atts` entry).
 #[derive(Clone, PartialEq, Eq)]
 pub struct InnerAttachment {
@@ -481,12 +486,15 @@ impl fmt::Debug for ProfileFields {
 }
 
 /// Result of decoding an inner payload together with the optional sender
-/// profile it carried. The payload is unchanged from [`parse_inner`]; the
-/// profile is only populated for text/media frames.
+/// profile and disappearing-message expiry it carried. The payload is
+/// unchanged from [`parse_inner`]; `profile` and `exp` are only populated for
+/// text/media frames.
 #[derive(Clone, PartialEq, Eq, Debug, Zeroize)]
 pub struct ParsedInner {
     pub payload: InnerPayload,
     pub profile: Option<ProfileFields>,
+    /// Inner `exp` in relative seconds after inbound bounds are applied.
+    pub exp: Option<u64>,
 }
 
 /// Canonical inner payload for a text message: `{b:"...", t:1}`.
@@ -497,11 +505,23 @@ pub fn text_inner(text: &str) -> Vec<u8> {
 /// Text inner carrying the sender profile: `{b, t:1, n?, a?}`. Empty fields
 /// are omitted so a profile-less send is byte-identical to [`text_inner`].
 pub fn text_inner_with_profile(text: &str, profile: Option<&ProfileFields>) -> Vec<u8> {
+    text_inner_with_exp(text, profile, None)
+}
+
+/// Text inner carrying the sender profile and optional expiry: `{b, t:1, n?,
+/// a?, exp?}`. Only whitelist expiry values are emitted; `None` or any other
+/// value omits the `exp` key, keeping Off bytes identical to [`text_inner`].
+pub fn text_inner_with_exp(
+    text: &str,
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+) -> Vec<u8> {
     let mut pairs = vec![
         ("b", Value::Text(text.to_owned())),
         ("t", Value::from(INNER_TEXT)),
     ];
     push_profile(&mut pairs, profile);
+    push_exp(&mut pairs, INNER_TEXT, exp_secs);
     cbor::canonical_map(pairs)
 }
 
@@ -516,6 +536,16 @@ fn push_profile(pairs: &mut Vec<(&'static str, Value)>, profile: Option<&Profile
     }
     if let Some(avatar_id) = profile.avatar_id {
         pairs.push(("a", Value::from(u64::from(avatar_id))));
+    }
+}
+
+/// Appends `exp` only for text/media payloads and only for whitelist values.
+fn push_exp(pairs: &mut Vec<(&'static str, Value)>, kind: u64, exp_secs: Option<u64>) {
+    if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
+        return;
+    }
+    if let Some(exp_secs) = exp_secs.filter(|value| is_valid_message_expiry_secs(Some(*value))) {
+        pairs.push(("exp", Value::from(exp_secs)));
     }
 }
 
@@ -549,11 +579,24 @@ pub fn media_inner_with_profile(
     attachments: &[InnerAttachment],
     profile: Option<&ProfileFields>,
 ) -> Zeroizing<Vec<u8>> {
+    media_inner_with_exp(kind, caption, attachments, profile, None)
+}
+
+/// Media inner carrying the sender profile and optional expiry. Only text,
+/// image and voice payloads emit `exp`, and only whitelist values are written.
+pub fn media_inner_with_exp(
+    kind: u64,
+    caption: Option<&str>,
+    attachments: &[InnerAttachment],
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+) -> Zeroizing<Vec<u8>> {
     let mut pairs = vec![("t", Value::from(kind))];
     if let Some(caption) = caption.filter(|caption| !caption.is_empty()) {
         pairs.push(("b", Value::Text(caption.to_owned())));
     }
     push_profile(&mut pairs, profile);
+    push_exp(&mut pairs, kind, exp_secs);
     let atts = attachments
         .iter()
         .map(|attachment| {
@@ -598,10 +641,12 @@ pub fn parse_inner(bytes: &[u8]) -> Result<InnerPayload, EnvelopeError> {
 }
 
 /// Parses an inner payload and extracts the optional sender profile (`n`/`a`)
-/// in a single decode. Unknown keys are still tolerated; a malformed `n`
-/// (not text) or `a` (not an integer, or out of `u32` range) is ignored field
-/// by field rather than rejecting the frame. Profile fields only exist on
-/// text/media frames; control and unknown frames yield `profile: None`.
+/// and expiry (`exp`) in a single decode. Unknown keys are still tolerated; a
+/// malformed `n` (not text), `a` (not an integer, or out of `u32` range), or
+/// `exp` (not an unsigned integer, or zero) is ignored field by field rather
+/// than rejecting the frame. Inbound `exp` is clamped to
+/// [`MAX_INNER_EXP_SECS`]. Profile and expiry fields only exist on text/media
+/// frames; control and unknown frames yield `profile: None, exp: None`.
 pub fn parse_inner_with_meta(bytes: &[u8]) -> Result<ParsedInner, EnvelopeError> {
     // The decoded CBOR carries content keys, headers and text; zeroize it on
     // every exit path, including parse errors.
@@ -622,7 +667,26 @@ pub fn parse_inner_with_meta(bytes: &[u8]) -> Result<ParsedInner, EnvelopeError>
 
     let payload = parse_payload(entries, kind)?;
     let profile = profile_fields(entries, kind);
-    Ok(ParsedInner { payload, profile })
+    let exp = inner_exp_fields(entries, kind);
+    Ok(ParsedInner {
+        payload,
+        profile,
+        exp,
+    })
+}
+
+/// Extracts `exp` from a decoded inner map. Only text/media frames carry it;
+/// zero, non-integer, negative and overflow values are ignored, and values
+/// above [`MAX_INNER_EXP_SECS`] are clamped.
+fn inner_exp_fields(entries: &[(Value, Value)], kind: u64) -> Option<u64> {
+    if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
+        return None;
+    }
+    let raw = field(entries, "exp").and_then(as_u64)?;
+    if raw == 0 {
+        return None;
+    }
+    Some(raw.min(MAX_INNER_EXP_SECS))
 }
 
 /// Extracts `n`/`a` from a decoded inner map. Only text/media frames carry a
@@ -1091,6 +1155,73 @@ mod tests {
     }
 
     #[test]
+    fn fixed_exp_vectors_use_canonical_builders_and_keep_aad() {
+        let raw = std::fs::read_to_string(VECTORS).expect("suite1 vectors");
+        let document: serde_json::Value = serde_json::from_str(&raw).expect("vectors json");
+        let vectors = document["vectors"].as_array().expect("vectors");
+        let by_name = |name: &str| {
+            vectors
+                .iter()
+                .find(|vector| vector["name"] == name)
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+
+        let hello = by_name("suite1-text-hello");
+        let text_exp = by_name("suite1-text-exp");
+        assert_eq!(
+            text_exp["expected"]["aad_hex"], hello["expected"]["aad_hex"],
+            "exp must not change AAD"
+        );
+        assert_eq!(
+            text_exp["expected"]["key_hex"], hello["expected"]["key_hex"],
+            "exp must not change the derived key"
+        );
+        assert_ne!(text_exp["expected"]["ct_hex"], hello["expected"]["ct_hex"]);
+        let text_inner_bytes = hex_field(&text_exp["inputs"], "inner_payload_hex");
+        assert_eq!(
+            text_inner_with_exp("hello", None, Some(86_400)),
+            text_inner_bytes
+        );
+        let parsed = parse_inner_with_meta(&text_inner_bytes).expect("text exp inner");
+        assert_eq!(parsed.payload, InnerPayload::Text("hello".into()));
+        assert_eq!(parsed.exp, Some(86_400));
+
+        let media_exp = by_name("suite1-media-exp");
+        let attachment = InnerAttachment {
+            attachment_id: "att-1".into(),
+            variant: 0,
+            media_id: "media-1".into(),
+            content_key: [0x11; 32],
+            header: vec![0x22; crate::media_stream::HEADER_BYTES],
+            ciphertext_size: 1024,
+            plaintext_sha256: None,
+            mime: "image/jpeg".into(),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
+            chunks: 1,
+        };
+        let built = media_inner_with_exp(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            None,
+            Some(604_800),
+        );
+        let media_inner_bytes = hex_field(&media_exp["inputs"], "inner_payload_hex");
+        assert_eq!(hex::encode(&*built), hex::encode(&media_inner_bytes));
+        let parsed = parse_inner_with_meta(&media_inner_bytes).expect("media exp inner");
+        assert_eq!(parsed.exp, Some(604_800));
+        let InnerPayload::Media(inner) = parsed.payload else {
+            panic!("expected media");
+        };
+        assert_eq!(inner.kind, INNER_IMAGE);
+        assert_eq!(inner.caption.as_deref(), Some("cap"));
+        assert_eq!(inner.attachments, vec![attachment]);
+    }
+
+    #[test]
     fn inner_payloads_match_the_contract_shapes() {
         // Hex strings are the inner payloads from the frozen suite-1 vectors.
         assert_eq!(hex::encode(text_inner("hello")), "a261626568656c6c6f617401");
@@ -1278,6 +1409,146 @@ mod tests {
     }
 
     #[test]
+    fn exp_inner_fields_round_trip_and_outbound_is_whitelisted() {
+        let profile = sample_profile();
+        let text = text_inner_with_exp("hello", Some(&profile), Some(86_400));
+        let parsed = parse_inner_with_meta(&text).expect("text exp");
+        assert_eq!(parsed.payload, InnerPayload::Text("hello".into()));
+        assert_eq!(parsed.profile, Some(profile.clone()));
+        assert_eq!(parsed.exp, Some(86_400));
+        assert_eq!(
+            parse_inner(&text).expect("payload"),
+            InnerPayload::Text("hello".into())
+        );
+
+        // Absent/off and non-whitelist outbound values add no key and are
+        // byte-identical to the legacy form.
+        let bare_text = text_inner("hello");
+        for exp in [
+            None,
+            Some(0),
+            Some(1),
+            Some(3_600),
+            Some(604_801),
+            Some(u64::MAX),
+        ] {
+            assert_eq!(
+                text_inner_with_exp("hello", None, exp),
+                bare_text,
+                "text exp {exp:?}"
+            );
+        }
+
+        let attachment = sample_attachment();
+        let bare_media = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&attachment));
+        for exp in [None, Some(0), Some(3_600), Some(604_801), Some(u64::MAX)] {
+            assert_eq!(
+                *media_inner_with_exp(
+                    INNER_IMAGE,
+                    Some("cap"),
+                    std::slice::from_ref(&attachment),
+                    None,
+                    exp,
+                ),
+                *bare_media,
+                "media exp {exp:?}"
+            );
+        }
+        let media = media_inner_with_exp(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            Some(&profile),
+            Some(604_800),
+        );
+        let parsed = parse_inner_with_meta(&media).expect("media exp");
+        assert_eq!(parsed.exp, Some(604_800));
+        assert!(matches!(parsed.payload, InnerPayload::Media(_)));
+        assert_eq!(parsed.profile, Some(profile.clone()));
+
+        // With profile and expiry, canonical key order is fixed by encoded
+        // key bytes: single-char keys, then "exp", then "atts".
+        let decoded = cbor::decode(&media).expect("decode media");
+        let Value::Map(entries) = decoded else {
+            panic!("media inner is a map");
+        };
+        let keys: Vec<_> = entries
+            .iter()
+            .map(|(key, _)| match key {
+                Value::Text(text) => text.as_str(),
+                _ => panic!("text key"),
+            })
+            .collect();
+        assert_eq!(keys, ["a", "b", "n", "t", "exp", "atts"]);
+    }
+
+    #[test]
+    fn inbound_exp_is_bounded_and_malformed_values_are_ignored() {
+        let with = |kind: u64, value: Option<Value>| {
+            let mut pairs = vec![("t", Value::from(kind)), ("b", Value::Text("hi".into()))];
+            if let Some(value) = value {
+                pairs.push(("exp", value));
+            }
+            cbor::canonical_map(pairs)
+        };
+        for (raw, expected) in [
+            (1u64, Some(1)),
+            (86_400, Some(86_400)),
+            (604_800, Some(604_800)),
+            (604_801, Some(604_800)),
+            (u64::MAX, Some(604_800)),
+        ] {
+            let parsed =
+                parse_inner_with_meta(&with(INNER_TEXT, Some(Value::from(raw)))).expect("text");
+            assert_eq!(parsed.exp, expected, "raw={raw}");
+            assert_eq!(parsed.payload, InnerPayload::Text("hi".into()));
+        }
+        for bad in [
+            Value::from(0u64),
+            Value::from(-1i64),
+            Value::Text("86400".into()),
+            Value::Float(86_400.0),
+            Value::Bytes(vec![1]),
+            Value::Bool(true),
+        ] {
+            let parsed = parse_inner_with_meta(&with(INNER_TEXT, Some(bad.clone())))
+                .expect("bad exp must not reject the frame");
+            assert_eq!(parsed.exp, None, "value={bad:?}");
+            assert_eq!(parsed.payload, InnerPayload::Text("hi".into()));
+        }
+
+        let control = cbor::canonical_map(vec![
+            ("t", Value::from(INNER_CONTROL)),
+            (
+                "ack",
+                Value::Array(vec![Value::Bytes(vec![1; MESSAGE_ID_BYTES])]),
+            ),
+            ("exp", Value::from(86_400u64)),
+        ]);
+        let parsed = parse_inner_with_meta(&control).expect("control");
+        assert!(matches!(parsed.payload, InnerPayload::Ack(_)));
+        assert_eq!(parsed.exp, None);
+
+        let unknown = cbor::canonical_map(vec![
+            ("t", Value::from(99u64)),
+            ("exp", Value::from(86_400u64)),
+        ]);
+        let parsed = parse_inner_with_meta(&unknown).expect("unsupported");
+        assert_eq!(parsed.payload, InnerPayload::Unsupported(99));
+        assert_eq!(parsed.exp, None);
+
+        let media = cbor::canonical_map(vec![
+            ("t", Value::from(INNER_IMAGE)),
+            ("atts", Value::Array(vec![])),
+            ("exp", Value::from(604_801u64)),
+        ]);
+        assert_eq!(
+            parse_inner_with_meta(&media).expect("media").exp,
+            Some(604_800)
+        );
+    }
+
+    #[test]
     fn unknown_inner_keys_are_still_tolerated_with_profile() {
         let bytes = cbor::canonical_map(vec![
             ("b", Value::Text("hi".into())),
@@ -1318,6 +1589,7 @@ mod tests {
         let parsed = ParsedInner {
             payload: InnerPayload::Text("body".into()),
             profile: Some(profile),
+            exp: None,
         };
         let debug = format!("{parsed:?}");
         assert!(!debug.contains("Alice"));
