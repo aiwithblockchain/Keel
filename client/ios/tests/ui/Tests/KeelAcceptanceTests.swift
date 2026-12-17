@@ -22,7 +22,7 @@ import XCTest
 ///                  password the Chats root is back.
 /// 4. delete      → "What to delete" form, confirm dialog "Delete this account?",
 ///                  then onboarding "Create new identity".
-/// 5. about       → heading "Version" plus "0.3.13 (build)" with a numeric build.
+/// 5. about       → heading "Version" plus "<version> (numeric build)".
 final class KeelAcceptanceTests: XCTestCase {
     private enum Landing {
         case locked
@@ -51,10 +51,14 @@ final class KeelAcceptanceTests: XCTestCase {
         app.buttons["Lock now"]
     }
 
-    /// Empty-state call to action only (ChatsScreen.tsx:671-678); absent once
-    /// any conversation exists.
-    private var emptyStateNewChat: XCUIElement {
-        app.buttons["New chat"]
+    /// Chats header `+ New chat` CTA (ChatsScreen.tsx:672-682). The empty state
+    /// also renders a "New chat" button with the same label and action, so
+    /// resolve the first (header) match explicitly instead of an ambiguous
+    /// exact-label button lookup.
+    private var headerNewChatButton: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@", "New chat")
+        ).firstMatch
     }
 
     private var onboardingCreateButton: XCUIElement {
@@ -351,10 +355,10 @@ final class KeelAcceptanceTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            emptyStateNewChat.waitForExistence(timeout: 10),
-            "empty-state New chat button missing\n\(app.debugDescription)"
+            headerNewChatButton.waitForExistence(timeout: 10),
+            "Chats header New chat button missing\n\(app.debugDescription)"
         )
-        emptyStateNewChat.tap()
+        headerNewChatButton.tap()
         let addressField = app.textFields.firstMatch
         XCTAssertTrue(
             addressField.waitForExistence(timeout: 10),
@@ -614,16 +618,16 @@ final class KeelAcceptanceTests: XCTestCase {
         )
         // About renders `<marketing version> (<CFBundleVersion>)`; staging or
         // debug builds can carry either the checked-in `1` or a timestamp, so
-        // require the 0.3.13 prefix and a numeric build without pinning it.
+        // require a three-part marketing version and a numeric build without
+        // pinning either to one release bump.
         XCTAssertTrue(
             app.staticTexts.matching(
                 NSPredicate(
-                    format: "label CONTAINS %@ AND label MATCHES %@",
-                    "0.3.13 (",
-                    ".*0\\.3\\.11 \\([0-9]+\\)$"
+                    format: "label MATCHES %@",
+                    "^[0-9]+\\.[0-9]+\\.[0-9]+ \\([0-9]+\\)$"
                 )
             ).firstMatch.waitForExistence(timeout: 10),
-            "About page does not show version 0.3.13 (build)\n\(app.debugDescription)"
+            "About page does not show <version> (<numeric build>)\n\(app.debugDescription)"
         )
     }
 }
