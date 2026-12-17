@@ -4726,9 +4726,6 @@ html.scanning .tabbar {
   color: var(--muted);
 }
 
-.dock-note.dock-note-sub {
-  margin-top: 4px;
-}
 
 .dock-identity {
   display: flex;

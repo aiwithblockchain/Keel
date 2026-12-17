@@ -86,7 +86,9 @@ test("screen wiring: multi-pick, caption and bubble caption", () => {
   assert.match(chats, /newDraftAfterEnqueue\(!firstFailed, caption\)/);
   assert.match(chats, /t\.media\.pick\.allFailed/);
   assert.match(chats, /t\.media\.pick\.partial\(plan\.total, plan\.failed\)/);
-  assert.match(chats, /t\.media\.pick\.max/);
+  // The Attach sheet carries only the privacy note; the pick-max copy stays
+  // for the Choose photos panel and must not be rendered there again.
+  assert.doesNotMatch(chats, /t\.media\.pick\.max/);
   assert.match(chats, /sizeBytes: 0,\s*\n\s*\.\.\.\(caption \? \{ text: caption \} : \{\}\)/);
   const bubble = read("OutboxBubble.tsx");
   assert.match(

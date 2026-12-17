@@ -3102,9 +3102,6 @@ export function ChatScreen({
                 </button>
               </div>
               <p className="dock-note">{t.chat.attachPrivacyNote}</p>
-              <p className="dock-note dock-note-sub">
-                {t.media.pick.max}
-              </p>
             </div>
           </div>
         ) : null}

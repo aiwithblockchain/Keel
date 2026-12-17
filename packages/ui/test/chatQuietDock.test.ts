@@ -254,8 +254,12 @@ test("Attach photo sheet replaces the old popover and keeps permission/membershi
   assert.match(attach, /t\.chat\.attachCamera/);
   assert.match(attach, /permissionHint\(\s*attachPermissions\.photos,\s*t\.chat\.attachLibraryHint/);
   assert.match(attach, /permissionHint\(\s*attachPermissions\.camera,\s*t\.chat\.attachCameraHint/);
-  assert.match(attach, /t\.chat\.attachPrivacyNote/);
-  assert.match(attach, /t\.media\.pick\.max/);
+  assert.match(
+    attach,
+    /<p className="dock-note">\{t\.chat\.attachPrivacyNote\}<\/p>/,
+  );
+  assert.doesNotMatch(attach, /t\.media\.pick\.max/);
+  assert.doesNotMatch(attach, /dock-note-sub/);
   assert.match(attach, /<PhotoIcon \/>/);
   assert.match(attach, /<CameraIcon \/>/);
   assert.match(attach, /chooseSource\("library"\)/);
