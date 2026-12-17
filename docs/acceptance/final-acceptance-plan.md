@@ -587,7 +587,7 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 - 版本号/About 显示；XCUITest 测试脚本修复（testAboutVersion、testSendTextMessage）。
 
 **保留的验收项（只这些）**：
-1. **iOS 真机 Otis**：语音播放完整不自动暂停（>5s 长语音/短语音、入站/出站）；默认听筒、扬声器切换（override，不再卡死）、蓝牙 A2DP 识别/状态行「通过蓝牙播放」/切路由/断连回退不漏音/接近感应/锁屏后台停止/来电或闹钟打断；Android→iOS 长语音接收；About `最终版本 (build)`；F2/F3 轻量回归。
+1. **iOS 真机 Otis**：语音播放完整不自动暂停（>5s 长语音/短语音、入站/出站）；默认听筒、扬声器切换（override，不再卡死）、蓝牙 A2DP 识别/状态行「通过蓝牙播放」/切路由/断连回退不漏音/接近感应/锁屏后台停止/来电或闹钟打断；About `最终版本 (build)`；F2/F3 轻量回归。
 2. **iOS 模拟器 Mira**：About 显示；会话头菜单 AX/键盘/首焦 View contact/aria 去重；Chats 列表与 New chat 两步向导/Share 校验禁用/短地址/错误位置/Settings 卡片语言/i18n；F2/F3 回归；语音路由模拟器回归；仅跑与改动相关的 XCUITest 用例（testAboutVersion、testSendTextMessage），不跑全量 XCUITest 各类。
 3. **Android 真机 Theo**：语音播放 >5s/短语音不再自动暂停（焦点修复后）；F1 audibility 复测与观察项复核；F2/F3 复测；Steven UI 回归（Chats/New chat 两步/徽标配色/请求条计数/Settings 卡片语言/i18n）；按下文 spike/修复方案验证方向 1（外部打断时序/proximity/audibility/锁屏后台）；About 版本；仅必要冒烟（解锁、发收消息）。
 4. **版本/包身份**：最终包（Android/ iOS 模拟器/ iOS 真机）versionName/CFBundleVersion、sha256、ABI、staging 基址核验。
@@ -596,6 +596,7 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 - Android `run.sh` 全量 01–18、扫码 SCAN-A 全部项、导入导出/胁迫清除/设置全页/完整引导 ONB-01..04（已完成的保留结果）、批次 5 相机权限/指纹/口令助记词/破坏性操作全轮。
 - iOS 全量 XCUITest 其余类（Flow/Settings/Import/Duress/FaceID/删除账号等）、§3 全量域、§4 扫码全量、批次 5 全流程。
 - 服务端全量 SRV、商店/IAP/推送等。
-- 0.3.10 遗留可补测中与本轮无关的手工项若尚未完成，不再阻塞本轮（记录遗留，后续专项）；语音相关（未读语音红点、长语音播放）如时间允许可顺带验证。
+- **消息发送/跨端收发测试（2026-12-17 用户明确取消）**：消息发送、跨端长/短语音收发、请求夹具、未读/队列核对与本次修改无关，全部移出本轮验收范围（不是留到 0.3.14）；不得派发，临时地址文件删除。
+- 0.3.10 遗留可补测中与本轮无关的手工项若尚未完成，不再阻塞本轮（记录遗留，后续专项）。
 
 **执行中要求**：平台 PM 立即通知 Mira/Otis/Theo 停止上述无关项，只做保留清单；已完成证据保留；设备锁按现有节奏释放或转入保留项；不 push、不提交临时脚本。
