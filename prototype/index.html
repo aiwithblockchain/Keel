@@ -123,8 +123,10 @@
   .hint.ok{color:var(--signal)}
   .hint.bad{color:var(--signal)}
   .membership-lede{font-size:14px;color:rgba(233,244,242,.84);line-height:1.5;margin:8px 0 0}
-  .offline{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card-2);border-bottom:1px solid var(--line);font-size:11px;color:var(--ice)}
-  .offline i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
+  .membership-links{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;margin-top:10px}
+  .membership-links .link{display:inline-flex;align-items:center;min-height:44px;padding:0 4px}
+  .offline{display:flex;align-items:center;gap:8px;padding:12px 14px;background:rgba(248,113,113,.12);border-bottom:1px solid rgba(248,113,113,.5);font-size:12px;font-weight:600;line-height:1.35;color:var(--danger)}
+  .offline svg{width:18px;height:18px;flex:0 0 auto}
   .ob-top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
   .ob-brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
   .ob-brand strong{font-size:15px;font-weight:650}
@@ -146,18 +148,19 @@
   .choice strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
   .choice span{color:var(--muted);font-size:13px;line-height:1.45}
   .plan-wrap{display:flex;flex-direction:column;gap:10px}
-  .plan-card{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .plan-card{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:44px;text-align:left;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .plan-card > span:first-child{min-width:0}
   .plan-card.selected{border-color:var(--brass);background:var(--brass-dim)}
   .plan-card strong{display:block;font-size:15px;margin-bottom:2px;color:var(--ice)}
-  .plan-sub{color:var(--muted);font-size:13px}
+  .plan-sub{display:block;color:var(--muted);font-size:12px;line-height:1.35}
   .plan-price{font-size:18px;font-weight:700;color:var(--brass);white-space:nowrap}
   .plan-tag{display:inline-block;font-size:11px;font-weight:600;color:var(--brass);border:1px solid var(--brass);border-radius:999px;padding:0 8px;margin-left:8px;vertical-align:2px}
   .primary{
-    display:flex;align-items:center;justify-content:center;gap:8px;width:100%;
+    display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;
     padding:13px 16px;border-radius:12px;background:var(--signal);color:var(--navy);font-weight:700;font-size:14px;
   }
   .primary.disabled{background:var(--card-2);color:var(--muted)}
-  .secondary{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:12px 16px;border-radius:12px;border:1px solid var(--line-strong);color:var(--ice);font-size:13px}
+  .secondary{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;padding:12px 16px;border-radius:12px;border:1px solid var(--line-strong);color:var(--ice);font-size:13px}
   .ghost{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:12px 16px;min-height:44px}
   .danger{border-color:var(--line-strong);color:var(--ice)}
   .brass{color:var(--brass)}
@@ -251,9 +254,12 @@
   .chats-list{display:flex;flex-direction:column}
   .req-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:14px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
   .req-card .top{display:flex;align-items:center;gap:10px}
-  .req-card .quote{font-size:13px;color:var(--ice);background:var(--card-2);border-radius:10px;padding:10px 12px}
-  .req-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .req-card .quote{font-size:13px;line-height:1.45;color:var(--ice);background:var(--card-2);border-radius:10px;padding:10px 12px;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+  .req-card .quote.filtered{color:var(--muted)}
+  .req-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
   .btn-sm{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:9px 10px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px}
+  .btn-sm:disabled{opacity:.4;pointer-events:none}
+  .skeleton.req-skeleton{height:176px;border-radius:14px}
   .btn-sm.primary-sm{border-color:var(--signal);color:var(--signal);background:var(--signal-dim)}
   .chat-page{height:100%}
   .chat-head{padding:10px 16px}
@@ -500,8 +506,12 @@
   .kv{display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:6px 0;color:var(--muted)}
   .kv b{color:var(--ice);font-weight:600}
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-  .doc p{margin-bottom:10px;color:var(--muted);font-size:12px;line-height:1.6}
-  .doc h3{margin:14px 0 6px;font-size:13px}
+  .doc{max-width:68ch;margin:0 auto}
+  .doc-meta{margin:0 0 16px;font-size:12px;color:var(--muted);line-height:1.5}
+  .doc p{margin:0 0 12px;color:rgba(233,244,242,.82);font-size:14px;line-height:1.7}
+  .doc h3{margin:20px 0 8px;font-size:15px;font-weight:650;line-height:1.35;color:var(--ice)}
+  .doc ul{margin:0 0 12px;padding-left:18px;color:rgba(233,244,242,.82);font-size:14px;line-height:1.7}
+  .doc li{margin-bottom:4px}
   .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
   .scrim{position:fixed;inset:0;background:rgba(11,18,32,.62);z-index:15;display:none}
   @media (max-width:860px){
@@ -557,6 +567,7 @@
       <button class="ctrl" data-action="ctrl-accept"><span>Simulate: request accepted</span><span class="k">✓</span></button>
       <button class="ctrl" data-action="ctrl-purchase-fail"><span>Simulate: purchase failed</span><span class="k">×</span></button>
       <button class="ctrl" data-action="ctrl-restore-none"><span>Simulate: nothing to restore</span><span class="k">∅</span></button>
+      <button class="ctrl" data-action="ctrl-membership-checking" id="membership-checking-toggle"><span>Simulate: checking membership</span><span class="k">…</span></button>
       <button class="ctrl" data-action="ctrl-logout-fail"><span>Simulate: logout failure</span><span class="k">×</span></button>
       <button class="ctrl" data-action="ctrl-report-block-fail" id="report-block-fail-toggle"><span>Simulate: report block failure</span><span class="k">×</span></button>
     </div>
@@ -571,6 +582,16 @@
         <button class="ctrl" data-action="ctrl-request-expired"><span>Request expired</span></button>
         <button class="ctrl" data-action="ctrl-message-statuses"><span>Message statuses</span></button>
         <button class="ctrl" data-action="ctrl-chat-blocked"><span>Blocked chat</span></button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-title">Requests states</div>
+      <div class="ctrl-grid">
+        <button class="ctrl" data-action="ctrl-requests-ready"><span>Ready</span></button>
+        <button class="ctrl" data-action="ctrl-requests-empty"><span>Empty</span></button>
+        <button class="ctrl" data-action="ctrl-requests-loading"><span>Loading</span></button>
+        <button class="ctrl" data-action="ctrl-requests-error"><span>Error</span></button>
       </div>
     </div>
 
@@ -719,6 +740,7 @@
       online: true,
       chatsState: "ready",
       chatsChecking: false,
+      requestsState: "ready",
       conversations: [
         {
           id: "c-alice", addr: ADDR.alice, name: "alice", relation: "accepted", pending: false,
@@ -792,9 +814,10 @@
       permissionPrompt: null,
       permissionPending: null,
       permissionBlocked: null,
-      membership: { active: true, until: "2027-12-07", tier: "plus", source: "demo" },
+      membership: { active: true, until: "2027-12-07", tier: "plus", plan: "annual", source: "demo" },
       plan: "annual",
       platform: "ios",
+      membershipChecking: false,
       purchase: null,
       purchaseError: "",
       restoreError: "",
@@ -1215,10 +1238,10 @@
         "view      " + S.view + "\n" +
         "lock      " + (S.lock || "—") + "\n" +
         "chats     " + S.chatsState + (S.chatsChecking ? " · checking" : "") + "\n" +
-        "requests  " + S.requests.length + "\n" +
+        "requests  " + S.requestsState + (S.requests.length ? " · " + S.requests.length : "") + "\n" +
         "attention " + attentionCount() + "\n" +
         "online    " + (S.online ? "yes" : "no") + "\n" +
-        "member    " + (S.membership.active ? "yes" : "no") + "\n" +
+        "member    " + (S.membershipChecking ? "checking" : S.membership.active ? "yes" : "no") + "\n" +
         "media     " + (S.voice ? "recording" : S.imageDraft ? "preview" : "—") + "\n" +
         "voice     " + (S.voicePlaying ? effectiveVoiceRoute() + (S.silentMode ? " · silent" : "") : "—") + "\n" +
         "platform  " + platformLabel() + "\n" +
@@ -1228,6 +1251,8 @@
     if(off) off.querySelector("span").textContent = S.online ? "Go offline" : "Go online";
     const mem = $("#member-toggle");
     if(mem) mem.querySelector("span").textContent = S.membership.active ? "Set non-member" : "Set member";
+    const mcheck = $("#membership-checking-toggle");
+    if(mcheck) mcheck.querySelector("span").textContent = S.membershipChecking ? "Simulate: checking off" : "Simulate: checking membership";
     const plat = $("#platform-toggle");
     if(plat) plat.querySelector("span").textContent = "Platform: " + platformLabel();
     const vh = $("#voice-headphones-toggle");
@@ -1499,7 +1524,7 @@
 
   function offlineBar(){
     if(S.online) return "";
-    return '<div class="offline"><i></i><span>Offline — read-only. Sending and reporting are disabled. You can still delete this device.</span></div>';
+    return '<div class="offline" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/></svg><span>Can\'t connect. Pull to reconnect</span></div>';
   }
 
   function chatsHTML(){
@@ -1520,10 +1545,10 @@
       body = '<div class="chats-pad"><div class="error-card" role="alert">' +
         '<strong>Couldn’t load conversations</strong>' +
         '<p class="hint">' + (offline
-          ? "Offline — conversations can’t load. Reconnect, then retry."
+          ? "Can't connect. Check your connection, then retry."
           : "Network error. Nothing was marked as read.") + '</p>' +
         '<div class="err-ref mono">Error ref · NETWORK</div>' +
-        '<button class="secondary" data-action="chats-retry"' + (offline ? " disabled" : "") + '>Retry</button>' +
+        '<button class="secondary" data-action="chats-retry">Retry</button>' +
         '</div></div>';
     } else if(state === "empty" || S.conversations.length === 0){
       body = '<div class="empty"><strong>No conversations yet</strong>' +
@@ -1576,20 +1601,33 @@
   }
 
   function requestsHTML(){
-    let list = "";
-    if(!S.requests.length){
-      list = '<div class="empty"><strong>No message requests</strong><p>New requests will appear here.</p></div>';
+    const state = S.requestsState || "ready";
+    const off = S.online ? "" : ' disabled aria-disabled="true"';
+    let body = "";
+    if(state === "loading"){
+      body = '<div aria-busy="true">' +
+        '<div class="skeleton req-skeleton"></div><div class="skeleton req-skeleton"></div>' +
+        '<p class="hint" role="status">Loading message requests…</p></div>';
+    } else if(state === "error"){
+      body = '<div class="error-card" role="alert">' +
+        '<strong>Couldn’t load message requests</strong>' +
+        '<p class="hint">' + (S.online ? "Network error. Nothing was changed." : "Can't connect. Check your connection, then retry.") + '</p>' +
+        '<div class="err-ref mono">Error ref · NETWORK</div>' +
+        '<button class="secondary" data-action="requests-retry">Retry</button>' +
+        '</div>';
+    } else if(state === "empty" || !S.requests.length){
+      body = '<div class="empty"><strong>No message requests</strong><p>New requests will appear here.</p></div>';
     } else {
-      list = S.requests.map(function(r){
+      body = S.requests.map(function(r){
         if(r.filtered){
           return '<div class="req-card"><div class="top">' + avatarHTML(r.name, r.addr) +
             '<div class="grow"><div class="name">' + esc(displayNameFor(r.name, r.addr)) + '</div><div class="tiny mono">' + shortAddr(r.addr) + '</div></div>' +
             '<span class="badge">Filtered</span></div>' +
-            '<div class="quote">Possible spam or harassment. Content hidden by the local filter.</div>' +
+            '<div class="quote filtered">Possible spam or harassment. Content hidden by the local filter.</div>' +
             '<div class="req-actions">' +
               '<button class="btn-sm" data-action="request-show" data-id="' + r.id + '">Show</button>' +
-              '<button class="btn-sm" data-action="request-report" data-id="' + r.id + '">Report</button>' +
-              '<button class="btn-sm primary-sm" data-action="request-reject-open" data-id="' + r.id + '">Block</button>' +
+              '<button class="btn-sm" data-action="request-report" data-id="' + r.id + '"' + off + '>Report</button>' +
+              '<button class="btn-sm primary-sm" data-action="request-reject-open" data-id="' + r.id + '"' + off + '>Block</button>' +
             '</div></div>';
         }
         return '<div class="req-card"><div class="top">' + avatarHTML(r.name, r.addr) +
@@ -1597,14 +1635,14 @@
           '<span class="tiny">' + esc(r.time) + '</span></div>' +
           '<div class="quote">' + esc(r.text || "New message request") + '</div>' +
           '<div class="req-actions">' +
-            '<button class="btn-sm primary-sm" data-action="request-accept" data-id="' + r.id + '">Accept</button>' +
-            '<button class="btn-sm" data-action="request-reject-open" data-id="' + r.id + '">Reject</button>' +
-            '<button class="btn-sm" data-action="request-report" data-id="' + r.id + '">Report</button>' +
+            '<button class="btn-sm primary-sm" data-action="request-accept" data-id="' + r.id + '"' + off + '>Accept</button>' +
+            '<button class="btn-sm" data-action="request-report" data-id="' + r.id + '"' + off + '>Report</button>' +
+            '<button class="btn-sm" data-action="request-reject-open" data-id="' + r.id + '"' + off + '>Reject</button>' +
           '</div></div>';
       }).join("");
     }
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Message requests</h1></div>' +
-      offlineBar() + '<div class="content">' + list + '</div></div>';
+      offlineBar() + '<div class="content">' + body + '</div></div>';
   }
 
   function imageBubble(m, mine, extra){
@@ -1832,19 +1870,22 @@
   }
 
   function settingsHTML(){
+    const checking = S.membershipChecking;
     return '<div class="page"><div class="appbar"><h1>Settings</h1></div>' +
       '<div class="content">' +
         '<button class="account-card identity-row" data-action="settings-account">' +
           avatarHTML(S.nickname, ADDR.alice, "avatar-lg", S.avatarId) +
           '<span class="grow"><span class="identity-line"><span class="identity-name">' + esc(displayNameFor(S.nickname, ADDR.alice)) + '</span>' +
-            '<span class="badge' + (S.membership.active ? " brass" : "") + '">' + (S.membership.active ? "PLUS" : "FREE") + '</span></span></span>' +
+            (checking
+              ? '<span class="badge">CHECKING</span>'
+              : '<span class="badge' + (S.membership.active ? " brass" : "") + '">' + (S.membership.active ? "PLUS" : "FREE") + '</span>') + '</span></span>' +
           '<span class="tiny" aria-hidden="true">›</span>' +
         '</button>' +
 
         group("Membership", [
-          row("Membership", S.membership.active ? membershipStatusText() : "Free",
+          row("Membership", checking ? "Checking…" : S.membership.active ? membershipStatusText() : "Free",
             "settings-membership", "", false,
-            S.membership.active ? "brass" : "")
+            !checking && S.membership.active ? "brass" : "")
         ]) +
 
         group("General", [
@@ -2110,8 +2151,8 @@
   }
 
   const MEMBER_PLANS = {
-    quarterly: { label: "3 months", sub: "90 days", price: 90, days: 90 },
-    annual: { label: "12 months", sub: "365 days", price: 300, days: 365, best: true }
+    quarterly: { label: "3 months", sub: "Auto-renews every 3 months", price: "$105.99", days: 90 },
+    annual: { label: "12 months", sub: "Auto-renews every 12 months", price: "$352.99", days: 365, best: true }
   };
   function memberPlan(){
     return MEMBER_PLANS[S.plan] || MEMBER_PLANS.annual;
@@ -2135,54 +2176,75 @@
 
   function membershipHTML(){
     const active = S.membership.active;
+    const checking = S.membershipChecking;
     const processing = S.purchase === "processing";
     const failed = S.purchase === "failed";
     const offline = !S.online;
     const plan = memberPlan();
+    const purchasable = S.platform === "ios" || S.platform === "android";
     const daysLeft = active ? daysUntilISO(S.membership.until) : 0;
     const endingSoon = active && daysLeft > 0 && daysLeft <= 7;
-    const cta = processing ? "Purchasing…" : (active ? "Add " : "Buy ") + plan.label + " — $" + plan.price;
+    const currentPlan = active ? (S.membership.plan || "annual") : null;
+    const cta = processing
+      ? "Purchasing…"
+      : active
+        ? (currentPlan === S.plan ? "Renew " + plan.label + " — " + plan.price : "Switch to " + plan.label + " — " + plan.price)
+        : "Subscribe — " + plan.price;
     const planCard = function(id){
       const p = MEMBER_PLANS[id];
       const selected = S.plan === id;
+      const current = active && currentPlan === id;
       return '<button class="plan-card' + (selected ? " selected" : "") + '" role="radio" aria-checked="' + (selected ? "true" : "false") + '" data-action="plan-pick" data-plan="' + id + '">' +
-        '<span><strong>' + p.label + (p.best ? '<span class="plan-tag">Best value</span>' : '') + '</strong><span class="plan-sub">' + p.sub + ', one-time</span></span>' +
-        '<span class="plan-price">$' + p.price + '</span></button>';
+        '<span><strong>' + p.label + (p.best ? '<span class="plan-tag">Best value</span>' : '') + (current ? '<span class="plan-tag">Current plan</span>' : '') + '</strong><span class="plan-sub">' + p.sub + '</span></span>' +
+        '<span class="plan-price">' + p.price + '</span></button>';
     };
+    const statusCard = '<div class="card ' + (active && !checking ? "brass-border" : "") + '" style="margin-bottom:14px">' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+        (checking
+          ? '<span class="badge">CHECKING</span>'
+          : '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>') +
+        (checking
+          ? ''
+          : active
+            ? '<span class="tiny brass">' + esc(membershipStatusText()) + '</span>'
+            : '<span class="tiny brass" style="font-weight:600">$105.99 / 3 months · $352.99 / year</span>') +
+      '</div>' +
+      '<h2 style="font-size:22px;margin:10px 0 0" class="brass">Plus membership</h2>' +
+      '<p class="membership-lede">Send photos and voice messages. Receiving is always free. Membership follows this address.</p>' +
+      (checking ? '<p class="hint" role="status" style="margin:10px 0 0">Checking membership status… Purchases and Restore are unavailable until this finishes.</p>' : '') +
+    '</div>';
+    const body = checking ? "" : (
+      (endingSoon
+        ? '<div class="notice" style="margin:0 0 12px">Your membership ends in ' + daysLeft + ' day' + (daysLeft === 1 ? "" : "s") + '. Renew or manage your plan below.</div>'
+        : "") +
+      (failed && S.purchaseError
+        ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) +
+          '<div class="stack-sm" style="margin-top:10px">' +
+            (purchasable ? '<button class="primary" data-action="upgrade"' + (offline ? " disabled" : "") + '>Retry purchase</button>' : '') +
+            '<button class="ghost" data-action="purchase-dismiss">Dismiss</button>' +
+          '</div>' +
+          '</div>'
+        : (S.purchaseError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) + '</div>' : "")) +
+      (S.restoreError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.restoreError) + '</div>' : "") +
+      (purchasable
+        ? (offline ? '<p class="hint" role="status" style="margin:0 0 12px">Offline — purchases and Restore need a connection.</p>' : "") +
+          (failed ? "" :
+            '<div class="plan-wrap" role="radiogroup" aria-label="Membership plan">' +
+              planCard("quarterly") + planCard("annual") +
+            '</div>' +
+            '<div class="stack-sm" style="margin-top:14px">' +
+              '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + cta + '</button>' +
+            '</div>') +
+          '<div class="stack-sm" style="margin-top:8px">' +
+            '<button class="secondary" data-action="restore"' + (S.restoreBusy || offline || processing ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
+            (active ? '<button class="secondary" data-action="manage-subscription"' + (processing ? " disabled" : "") + '>Manage subscription</button>' : '') +
+          '</div>' +
+          '<p class="hint" style="margin-top:14px">Auto-renews each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.</p>'
+        : '<p class="hint" style="margin:0 0 12px">Membership is managed in the iOS or Android app. This device shows the current status only.</p>')
+    );
     return '<div class="page"><div class="appbar"><button class="icon-btn" data-action="back" aria-label="Back">←</button><h1>Membership</h1></div>' +
-      '<div class="content">' +
-        '<div class="card ' + (active ? "brass-border" : "") + '" style="margin-bottom:14px">' +
-          '<div style="display:flex;align-items:center;gap:8px">' +
-            '<span class="badge' + (active ? " brass" : "") + '">' + (active ? "PLUS" : "FREE") + '</span>' +
-            (active ? '<span class="tiny brass">' + esc(membershipStatusText()) + '</span>' : '<span class="tiny brass" style="font-weight:600">$105.99 / 3 months · $352.99 / year</span>') +
-          '</div>' +
-          '<h2 style="font-size:22px;margin:10px 0 0" class="brass">Plus membership</h2>' +
-          '<p class="membership-lede">Send photos and voice messages. Receiving is always free. Membership follows this address.</p>' +
-        '</div>' +
-        (endingSoon
-          ? '<div class="notice" style="margin:0 0 12px">Your membership ends in ' + daysLeft + ' day' + (daysLeft === 1 ? "" : "s") + '. Add time before it ends to keep sending.</div>'
-          : "") +
-        (failed && S.purchaseError
-          ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) +
-            '<div class="stack-sm" style="margin-top:10px">' +
-              '<button class="primary" data-action="upgrade"' + (offline ? " disabled" : "") + '>Retry purchase</button>' +
-              '<button class="ghost" data-action="purchase-dismiss">Dismiss</button>' +
-            '</div></div>'
-          : (S.purchaseError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.purchaseError) + '</div>' : "")) +
-        (S.restoreError ? '<div class="notice" style="margin:0 0 12px">' + esc(S.restoreError) + '</div>' : "") +
-        (offline ? '<p class="hint" style="margin:0 0 12px">Offline — purchases and Restore need a connection.</p>' : "") +
-        (failed ? "" :
-          '<div class="plan-wrap" role="radiogroup" aria-label="Membership length">' +
-            planCard("quarterly") + planCard("annual") +
-          '</div>' +
-          '<div class="stack-sm" style="margin-top:14px">' +
-            '<button class="primary" data-action="upgrade"' + (processing || offline ? " disabled" : "") + '>' + cta + '</button>' +
-          '</div>') +
-        '<div class="stack-sm" style="margin-top:8px">' +
-          '<button class="secondary" data-action="restore"' + (S.restoreBusy || offline ? " disabled" : "") + '>' + (S.restoreBusy ? "Restoring…" : "Restore purchases") + '</button>' +
-        '</div>' +
-        '<p class="hint" style="margin-top:14px">One-time purchase, no auto-renewal. Buying again before it ends adds time.</p>' +
-        '<p class="hint" style="margin-top:6px"><button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button> · <button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button></p>' +
+      '<div class="content">' + statusCard + body +
+        '<p class="membership-links"><button class="link" data-action="open-doc" data-doc="terms">Terms of Service</button><span aria-hidden="true">·</span><button class="link" data-action="open-doc" data-doc="privacy">Privacy Policy</button></p>' +
       '</div></div>';
   }
 
@@ -2286,11 +2348,18 @@
         server ? "Delete everywhere" : "Delete from this device", "delete-confirm", "Cancel"));
     } else if(S.modal === "purchase"){
       const plan = memberPlan();
-      const title = S.platform === "ios" ? "App Store purchase" : S.platform === "android" ? "Google Play purchase" : "Web checkout";
-      const offer = plan.label + " for $" + plan.price;
-      const body = S.platform === "ios" ? "StoreKit would present a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result." : S.platform === "android" ? "Play Billing would present a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result." : "The web checkout would open a one-time purchase: " + offer + ". No auto-renewal. This prototype only simulates the result.";
-      const cta = S.platform === "ios" ? "Continue in StoreKit" : S.platform === "android" ? "Continue in Google Play" : "Continue to checkout";
+      const title = S.platform === "ios" ? "App Store subscription" : "Google Play subscription";
+      const offer = plan.label + " for " + plan.price;
+      const body = S.platform === "ios"
+        ? "StoreKit would present an auto-renewable subscription: " + offer + ". It renews automatically each period unless cancelled in your App Store settings. This prototype only simulates the result."
+        : "Play Billing would present an auto-renewable subscription: " + offer + ". It renews automatically each period unless cancelled in your Google Play settings. This prototype only simulates the result.";
+      const cta = S.platform === "ios" ? "Continue in StoreKit" : "Continue in Google Play";
       showDialog('<div class="dialog"><h2>' + title + '</h2><p>' + body + '</p><button class="primary" data-action="purchase-confirm">' + cta + '</button><button class="ghost" data-action="close-overlay">Cancel</button></div>');
+    } else if(S.modal === "manage-subscription"){
+      const store = S.platform === "android" ? "Google Play" : "App Store";
+      const current = S.membership.active ? MEMBER_PLANS[S.membership.plan || "annual"] : null;
+      const detail = "Keel Plus" + (current ? " · " + current.label + " · " + current.price : "");
+      showDialog('<div class="dialog"><h2>' + store + ' subscriptions</h2><p>' + detail + '. Renews automatically unless cancelled. Plan changes and cancellation are handled by ' + store + '; access continues until the end of the current paid period.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "qr"){
       showDialog('<div class="dialog"><h2>Your address</h2><p class="mono" style="word-break:break-all">' + esc(ADDR.alice) + '</p>' + qrHTML() + '<p class="hint" style="text-align:center">QR encodes the full kl1 address. Demo data.</p><button class="secondary" data-action="close-overlay">Close</button></div>');
     } else if(S.modal === "bio-confirm"){
@@ -2647,15 +2716,80 @@
       '<button class="secondary" data-action="close-overlay">' + esc(cancelLabel) + '</button></div></div>';
   }
 
+  // Layout sample only: the legal body and license notices in the app come
+  // from the official text in packages/ui/src/i18n.ts and the public site.
+  // These entries illustrate structure and must not replace that text.
   function docEntries(){
     return {
-      terms: ["Terms of Service", "Placeholder for review. Final text is pending legal review. It will cover acceptable use, zero tolerance for CSAM, reporting, blocking, account deletion, membership, and the product boundary: Keel is an identity wallet and does not provide payments, transfers, gas sponsorship, token issuance or any on-chain transaction."],
-      privacy: ["Privacy Policy", "Placeholder for review. It will describe local metadata, the nickname and profile avatar stored on the relay, push tokens, report evidence, retention, GDPR/CCPA rights and contact channels. Final text is pending legal review and the operator configuration."],
-      community: ["Community Guidelines", "Placeholder for review. No spam, harassment, CSAM or illegal content. E2E limits server-side review; address-level reports and blocking are the primary tools."],
-      licenses: ["Licenses", "Prototype placeholder. Third-party licenses will be listed in the production build."],
-      boundary: ["What Keel is", "Keel is an identity wallet. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."],
-      how: ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."],
-      communityReporting: ["Community guidelines & reporting", "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours."]
+      terms: {
+        title: "Terms of Service",
+        meta: "Effective date: December 16, 2026",
+        blocks: [
+          ["Using Keel", "Keel is an end-to-end encrypted messenger provided by OmniWin Technologies LLC. You must be 17 or older to use it. You are responsible for safeguarding your password and your 12-word recovery phrase; if you lose them, we cannot restore your account or decrypt your messages."],
+          ["Your account", "Keel does not require an email address, phone number, or real name. Your address and public keys are stored on the relay. You can delete your account in the app: by default this clears data on this device, and you may also choose to delete your server-side account."],
+          ["Membership and billing", "Plus membership is an auto-renewing subscription purchased through the Apple App Store or Google Play: 3 months for $105.99 or 12 months for $352.99. It renews automatically each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period. Prices are shown by the store before purchase."],
+          ["Acceptable use and reporting", "Do not use Keel for spam, harassment, CSAM, or illegal content. End-to-end encryption limits server-side review; reports act on the sender’s address and may be assessed by automated thresholds. Blocking hides a conversation and prevents new requests until the cooldown ends."],
+          ["Product boundary", "Keel is an identity and messaging app. It does not provide payments, transfers, gas sponsorship, token issuance, or any on-chain transaction. Membership billing is not a crypto payment."],
+          ["Changes", "We may update these terms; the effective date above will change when we do. Continued use after an update means you accept the revised terms."]
+        ]
+      },
+      privacy: {
+        title: "Privacy Policy",
+        meta: "Effective date: December 16, 2026",
+        blocks: [
+          ["What Keel protects", "Messages and media are encrypted on your device and decrypted only on the recipient’s device. Your private keys and recovery phrase are generated and stored on your device and are never sent to us. The server relays and temporarily stores ciphertext only."],
+          ["What we process", "Identity and keys: your address and public keys. Nicknames travel inside encrypted message envelopes and become visible to a recipient once received. We also process ciphertext metadata (sender, recipient, timestamps, delivery state, size), a device identifier and last-seen time, membership status, purchase results from Apple or Google, reports, support messages, and standard request data processed by Cloudflare."],
+          ["Retention", "Undelivered message ciphertext is kept for at most 7 days. Delivered ciphertext is deleted once the recipient’s device confirms receipt. Encrypted media is kept for at most 7 days if not acknowledged, with a minimal record kept up to 14 days. IP-based rate-limit counters expire within 48 hours. Report records are kept for 180 days except where CSAM reporting requires longer retention."],
+          ["Your choices", "You can delete your account in the app. By default this clears data on this device; you can also choose to delete your server-side data. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information."],
+          ["Contact", "Privacy questions: omniwin@dessage.org."]
+        ]
+      },
+      community: {
+        title: "Community Guidelines",
+        blocks: [
+          ["Community guidelines", "No spam, harassment, CSAM, or illegal content. End-to-end encryption limits server-side review, so address-level reports and blocking are the primary tools."],
+          ["How reporting works", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops new requests; after unblocking, a new request is possible after 24 hours."]
+        ]
+      },
+      licenses: {
+        title: "Licenses",
+        blocks: [
+          ["Open-source components", [
+            "React — MIT License",
+            "Tauri — MIT License or Apache License 2.0",
+            "qr — MIT License",
+            "Tokio — MIT License",
+            "Serde and serde_json — MIT License or Apache License 2.0",
+            "Argon2 — MIT License or Apache License 2.0",
+            "BIP39 — MIT License or Apache License 2.0",
+            "ChaCha20-Poly1305 — MIT License or Apache License 2.0",
+            "HKDF and SHA-2 — MIT License or Apache License 2.0",
+            "Rusqlite — MIT License",
+            "Reqwest — MIT License or Apache License 2.0",
+            "Zeroize — Apache License 2.0 or MIT License"
+          ]],
+          ["", "Full license texts and copyright notices are included with the release build."]
+        ]
+      },
+      boundary: {
+        title: "What Keel is",
+        blocks: [
+          ["", "Keel is an identity and messaging app. It generates and stores your identity and communication keys locally. It does not provide payments, collection, transfers, gas sponsorship, token issuance, exchange, fiat on/off-ramp, lending, staking, custody or transaction signing. Membership billing is not a crypto payment."]
+        ]
+      },
+      how: {
+        title: "How reporting works",
+        blocks: [
+          ["Reporting", "Open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address. The server cannot read your messages; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. You receive a report ID; the app does not promise an outcome. Blocking hides the conversation and stops push. After unblocking, a new request is possible after 24 hours."]
+        ]
+      },
+      communityReporting: {
+        title: "Community guidelines & reporting",
+        blocks: [
+          ["Community guidelines", "No spam, harassment, CSAM, or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools."],
+          ["How reporting works", "To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender’s address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours."]
+        ]
+      }
     };
   }
   function docItem(key){
@@ -2664,11 +2798,18 @@
   }
   function docPageHTML(){
     const item = docItem(S.docKey);
+    const body = (item.blocks || []).map(function(b){
+      const content = Array.isArray(b[1])
+        ? '<ul>' + b[1].map(function(li){ return '<li>' + esc(li) + '</li>'; }).join("") + '</ul>'
+        : '<p>' + esc(b[1]) + '</p>';
+      return (b[0] ? '<h3>' + esc(b[0]) + '</h3>' : '') + content;
+    }).join("");
     return '<div class="page"><div class="appbar">' +
       '<button class="icon-btn" data-action="doc-back" aria-label="Back">←</button>' +
-      '<h1>' + esc(item[0]) + '</h1></div>' +
-      '<div class="content"><p style="line-height:1.65">' + esc(item[1]) + '</p>' +
-      '<p class="hint">Prototype / 未开始. Not legal advice.</p></div></div>';
+      '<h1>' + esc(item.title) + '</h1></div>' +
+      '<div class="content"><div class="doc">' +
+      (item.meta ? '<p class="doc-meta">' + esc(item.meta) + '</p>' : '') +
+      body + '</div></div></div>';
   }
 
   function reportTargetLabel(){
@@ -3432,8 +3573,10 @@
       }
       case "ctrl-offline": S.online = !S.online; toast(S.online ? "Online (demo)" : "Offline (demo)"); render(); break;
       case "ctrl-member":
+        S.membershipChecking = false;
         S.membership.active = !S.membership.active;
         S.membership.tier = S.membership.active ? "plus" : "free";
+        S.membership.plan = S.membership.active ? (S.membership.plan || "annual") : S.membership.plan;
         S.purchase = null;
         S.purchaseError = "";
         toast(S.membership.active ? "Member (demo)" : "Non-member (demo)");
@@ -3466,6 +3609,7 @@
         closeSidebar();
         break;
       case "ctrl-restore-none":
+        S.membershipChecking = false;
         S.restoreError = "No purchases to restore.";
         S.membership = { active: false, until: "2026-01-01", tier: "free", source: "demo" };
         S.view = "membership";
@@ -3500,6 +3644,15 @@
         render(); closeSidebar(); break;
       case "ctrl-delete": S.view = "delete"; render(); closeSidebar(); break;
       case "ctrl-membership": S.view = "membership"; render(); closeSidebar(); break;
+      case "ctrl-membership-checking":
+        S.membershipChecking = !S.membershipChecking;
+        S.view = "membership";
+        render(); closeSidebar(); break;
+      case "ctrl-requests-ready": S.requestsState = "ready"; S.view = "requests"; render(); closeSidebar(); break;
+      case "ctrl-requests-empty": S.requestsState = "empty"; S.view = "requests"; render(); closeSidebar(); break;
+      case "ctrl-requests-loading": S.requestsState = "loading"; S.view = "requests"; render(); closeSidebar(); break;
+      case "ctrl-requests-error": S.requestsState = "error"; S.view = "requests"; render(); closeSidebar(); break;
+      case "requests-retry": S.requestsState = "ready"; render(); break;
 
       case "event-push":
         S.lastEvent = "push-wake";
@@ -4102,7 +4255,8 @@
         render();
         setTimeout(function(){
           S.restoreBusy = false;
-          S.membership = { active: true, until: "2027-12-07", tier: "plus", source: "restore (demo)" };
+          S.membershipChecking = false;
+          S.membership = { active: true, until: "2027-12-07", tier: "plus", plan: S.membership.plan || "annual", source: "restore (demo)" };
           toast("Purchases restored (demo)");
           render();
         }, 800);
@@ -4113,15 +4267,18 @@
         render();
         break;
       case "upgrade":
+        if(S.platform !== "ios" && S.platform !== "android") return;
         if(!S.online){ S.purchaseError = "Offline — purchase unavailable. Nothing was charged."; render(); return; }
         S.purchase = null;
         S.purchaseError = "";
         S.modal = "purchase";
         render();
         break;
+      case "manage-subscription": S.modal = "manage-subscription"; render(); break;
       case "purchase-confirm": {
         if(!S.online){ S.modal = null; S.purchaseError = "Offline — purchase unavailable. Nothing was charged."; render(); return; }
         const platform = S.platform;
+        const planKey = S.plan;
         const plan = memberPlan();
         S.modal = null;
         S.purchase = "processing";
@@ -4130,9 +4287,9 @@
         setTimeout(function(){
           if(S.purchase !== "processing") return;
           S.purchase = null;
-          const base = S.membership.active && daysUntilISO(S.membership.until) > 0 ? S.membership.until : todayISO();
-          S.membership = { active: true, until: addDaysISO(base, plan.days), tier: "plus", source: "purchase (" + platform + ", demo)" };
-          toast("Membership active (demo)");
+          S.membershipChecking = false;
+          S.membership = { active: true, until: addDaysISO(todayISO(), plan.days), tier: "plus", plan: planKey, source: "subscription (" + platform + ", demo)" };
+          toast("Subscription active (demo)");
           render();
         }, 900);
         break;
