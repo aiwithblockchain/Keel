@@ -26,11 +26,16 @@ pub fn run() {
         eprintln!("keel: rustls platform verifier init failed: {detail}");
     }
     let builder = tauri::Builder::default()
-        .on_page_load(|_webview, payload| {
+        .on_page_load(|webview, payload| {
             // The Activity swallows back while a recreate/restore reloads the
             // WebView; release it once the page is up.
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 platform::release_back_guard();
+                // A fresh page missed earlier AppState signals; replay the
+                // authoritative state through the same internal events.
+                if let Some(state) = webview.app_handle().try_state::<core::CoreState>() {
+                    state.replay_app_state();
+                }
             }
         })
         .setup(|app| {
@@ -40,6 +45,8 @@ pub fn run() {
             // the same epoch and latch (design v7 §5.1).
             let gate = core::CoreState::new_storage_gate(&platform);
             let state = core::CoreState::new(platform.clone(), gate);
+            #[cfg(target_os = "android")]
+            platform::android::bridge::set_lifecycle_state(state.clone());
             state.attach_app(app.handle().clone());
             scanner::attach(app.handle().clone());
             voice_route::attach(app.handle().clone());

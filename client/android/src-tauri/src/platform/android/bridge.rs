@@ -667,3 +667,38 @@ pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeComplete(
     };
     let _ = sender.send(reply);
 }
+
+/// The `CoreState` lifecycle callbacks talk to. Stored separately from Tauri's
+/// managed state so a Kotlin callback that races app setup cannot panic; a
+/// missing entry simply drops the signal (page-load replay still sends the
+/// current authoritative state).
+static LIFECYCLE_STATE: OnceLock<crate::core::CoreState> = OnceLock::new();
+
+pub(crate) fn set_lifecycle_state(state: crate::core::CoreState) {
+    let _ = LIFECYCLE_STATE.set(state);
+}
+
+// Called by Kotlin on the main thread from the live Activity's
+// onResume/onPause/onStop/detach callbacks. No locks or awaits are held across
+// this JNI boundary: the callee samples the clock, emits, and spawns any lock
+// decision on the blocking pool.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeLifecycleEvent(
+    mut env: jni::JNIEnv<'_>,
+    _this: JObject<'_>,
+    kind: JString<'_>,
+) {
+    let kind = match env.get_string(&kind) {
+        Ok(text) => String::from(text),
+        Err(_) => {
+            // Never return to the JVM with a pending exception; malformed
+            // input fails closed to background.
+            let _ = env.exception_clear();
+            "background".to_owned()
+        }
+    };
+    let Some(state) = LIFECYCLE_STATE.get() else {
+        return;
+    };
+    state.on_native_app_lifecycle(&kind);
+}

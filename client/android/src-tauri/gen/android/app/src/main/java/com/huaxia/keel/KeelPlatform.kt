@@ -379,6 +379,9 @@ object KeelPlatform {
                         return
                     }
                     activityForeground = true
+                    // Authoritative AppState resume: native samples the clock
+                    // and completes the lock decision before any active signal.
+                    notifyNativeLifecycle("resume")
                     KeelVoiceRoute.onAppForegrounded()
                     // A conditional clipboard clear remembered while backgrounded
                     // retries as soon as the app resumes; the window-focus
@@ -402,6 +405,9 @@ object KeelPlatform {
                         return
                     }
                     activityForeground = false
+                    // Background is announced immediately, before any other
+                    // pause work; the native side records the timestamp.
+                    notifyNativeLifecycle("background")
                     KeelVoiceRoute.onAppBackgrounded()
                 }
 
@@ -412,6 +418,7 @@ object KeelPlatform {
                     // Backstop for a missed pause: releaseOnMain emits
                     // suspended only once per active session, so a normal
                     // pause→stop pair stays single-shot.
+                    notifyNativeLifecycle("background")
                     KeelVoiceRoute.onAppBackgrounded()
                 }
 
@@ -563,6 +570,7 @@ object KeelPlatform {
             if (activityRef?.get() === activity) {
                 activityRef = null
                 activityForeground = false
+                notifyNativeLifecycle("background")
                 webViewRef = null
                 documentStartScript = null
                 envBottomScript = null
@@ -1256,6 +1264,17 @@ object KeelPlatform {
     }
 
     external fun nativeComplete(callbackId: Long, code: Int, data: ByteArray?)
+
+    external fun nativeLifecycleEvent(kind: String)
+
+    private fun notifyNativeLifecycle(kind: String) {
+        try {
+            nativeLifecycleEvent(kind)
+        } catch (_: Throwable) {
+            // Native side not loaded yet or process tearing down; AppState
+            // stays fail-closed until the next authoritative signal.
+        }
+    }
 
     private fun start(
         callbackId: Long,

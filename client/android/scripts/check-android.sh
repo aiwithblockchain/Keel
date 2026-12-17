@@ -510,16 +510,18 @@ if not match:
     print("FAIL: PLATFORM_CLASS not found in bridge.rs", file=sys.stderr)
     sys.exit(1)
 expected = "Java_" + match.group(1).replace(".", "_") + "_nativeComplete"
+lifecycle_expected = "Java_" + match.group(1).replace(".", "_") + "_nativeLifecycleEvent"
+required = {expected, lifecycle_expected}
 
 stripped = strip_rust_comments(source)
 exports = re.findall(r"\bfn\s+(Java_com_[A-Za-z0-9_]+)\s*\(", stripped)
-missing = expected not in exports
+missing = sorted(required - set(exports))
 if missing:
     print(
-        f"FAIL: bridge.rs must export {expected} (derived from PLATFORM_CLASS)",
+        "FAIL: bridge.rs must export " + ", ".join(missing) + " (derived from PLATFORM_CLASS)",
         file=sys.stderr,
     )
-stale = sorted(set(exports) - {expected})
+stale = sorted(set(exports) - required)
 if stale:
     print(
         "FAIL: bridge.rs still exports stale JNI name(s): " + ", ".join(stale),
@@ -527,7 +529,7 @@ if stale:
     )
 if missing or stale:
     sys.exit(1)
-print(f"OK: JNI export matches PLATFORM_CLASS ({expected})")
+print(f"OK: JNI exports match PLATFORM_CLASS ({', '.join(sorted(required))})")
 PY
 then
   fail "JNI export checks failed"
@@ -769,8 +771,14 @@ grep -Fq '.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR)' "$ROOT/src-tauri/src/core
   || fail "core.rs shell media base must be derived from the shared consts"
 grep -Fq '.join(MEDIA_RECEIVED_DIR)' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs adopted downloads must land in shell/received"
-grep -Fq 'received-{safe}' "$ROOT/src-tauri/src/core.rs" \
+grep -Fq '"received-{}.{}"' "$ROOT/src-tauri/src/media/received.rs" \
+  || fail "media/received.rs must format deterministic received-<mediaId> names"
+grep -Fq 'received_file_name(' "$ROOT/src-tauri/src/core.rs" \
   || fail "core.rs adopted downloads must use deterministic received-<mediaId> names"
+grep -Fq 'fn received_extension_whitelist' "$ROOT/src-tauri/src/media/received.rs" \
+  || fail "media/received.rs must expose the single-source extension whitelist"
+grep -Fq 'fn safe_media_id' "$ROOT/src-tauri/src/media/received.rs" \
+  || fail "media/received.rs must own safe media id validation"
 ok "media temp dirs split (shell subtree only)"
 
 # P1b-1b 两阶段壳写入：`stage-` 文件只由 Rust adopt helper 创建/删除；Kotlin 只写

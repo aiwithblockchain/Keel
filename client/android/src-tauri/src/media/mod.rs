@@ -31,6 +31,7 @@ use crate::error;
 mod android;
 #[cfg(not(target_os = "android"))]
 mod stub;
+pub(crate) mod received;
 
 /// Field separator used by the Kotlin bridge strings.
 pub(crate) const SEP: char = '\u{1f}';

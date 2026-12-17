@@ -12,9 +12,9 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
-    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, RECEIPT_UPDATED_EVENT,
-    RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT, SOFT_LOCKED_EVENT,
-    WS_STATUS_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT,
+    RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT,
+    SOFT_LOCKED_EVENT, WS_STATUS_EVENT,
 };
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
@@ -71,7 +71,14 @@ use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
 use crate::error;
+use crate::media::received::received_file_name;
 use crate::platform::{AndroidPlatform, BIO_BLOB_REF};
+
+/// Unified shell → WebView AppState signals. Payload is always null; only
+/// `"active"` and `"background"` exist. `keel:app-active` follows the
+/// authoritative resume decision and any `app-locked`/`soft-locked` event.
+pub(crate) const APP_ACTIVE_EVENT: &str = "keel:app-active";
+pub(crate) const APP_BACKGROUND_EVENT: &str = "keel:app-background";
 
 /// Session soft lock after two minutes in the background (D12, fixed).
 /// Owned by the shared platform crate; re-exported for the shell's callers.
@@ -244,34 +251,6 @@ const LEGACY_FILES_MEDIA_DIR: &str = "media-tmp";
 /// on Android).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 const FILES_DIR: &str = "files";
-
-/// Deterministic receive-cache name: repeated views of one object overwrite
-/// the same file instead of accumulating copies. The kernel validates media
-/// ids as ASCII alphanumeric/`-`/`_`; anything else is replaced defensively.
-fn received_file_name(media_id: &str, mime: &str) -> String {
-    let safe: String = media_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("received-{safe}.{}", mime_extension(mime))
-}
-
-fn mime_extension(mime: &str) -> &'static str {
-    match mime {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "audio/mp4" => "m4a",
-        "audio/aac" => "aac",
-        _ => "bin",
-    }
-}
 
 /// App-private files are unreadable by other apps; 0600 also keeps them
 /// owner-only inside the sandbox, matching the kernel's temp files.
@@ -486,6 +465,8 @@ pub trait EventSink: Send + Sync {
     fn emit_app_locked(&self, payload: AppLockedPayload);
     fn emit_soft_locked(&self, payload: SoftLockedPayload);
     fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload);
+    fn emit_app_active(&self);
+    fn emit_app_background(&self);
     /// Production implementations store the app handle; tests ignore it.
     fn set_app(&self, _app: tauri::AppHandle) {}
 }
@@ -555,22 +536,67 @@ impl EventSink for TauriEventSink {
         }
     }
 
+    fn emit_app_active(&self) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(APP_ACTIVE_EVENT, ());
+        }
+    }
+
+    fn emit_app_background(&self) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(APP_BACKGROUND_EVENT, ());
+        }
+    }
+
     fn set_app(&self, app: tauri::AppHandle) {
         let _ = self.app.set(app);
     }
 }
 
-/// Turns the five kernel messaging events into Tauri events. `emit` is a
-/// wake-up signal only and must never block the messaging loop; the WebView
-/// refetches state on receipt.
+/// Turns kernel messaging events into Tauri events. `emit` is a wake-up
+/// signal only and must never block the messaging loop; the WebView refetches
+/// state on receipt.
 pub struct TauriMessagingSink {
     app: OnceLock<tauri::AppHandle>,
+    /// Weak back-reference so the sink can queue received-file cleanup without
+    /// an `Arc` cycle; cleared if the core is already gone.
+    core: OnceLock<Weak<CoreInner>>,
 }
 
 impl TauriMessagingSink {
     fn set_app(&self, app: tauri::AppHandle) {
         let _ = self.app.set(app);
     }
+
+    fn set_core(&self, core: Weak<CoreInner>) {
+        let _ = self.core.set(core);
+    }
+
+    fn enqueue_expired_media_cleanup(&self, media_ids: Vec<String>) {
+        if media_ids.is_empty() {
+            return;
+        }
+        let Some(core) = self.core.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some((dir, gate, epoch)) = core.received_cleanup_context() else {
+            return;
+        };
+        crate::media::received::enqueue_received_cleanup(dir, gate, epoch, media_ids);
+    }
+}
+
+/// Emits `messages-expired` to the WebView first (raw payload only) and only
+/// then hands the media ids to the shell cleanup hook. Factored out so the
+/// ordering is unit-testable without a Tauri runtime.
+fn deliver_messages_expired(
+    payload: keel_contracts::events::MessagesExpiredPayload,
+    emit: impl FnOnce(&'static str, keel_contracts::events::MessagesExpiredPayload),
+    enqueue: impl FnOnce(Vec<String>),
+) {
+    let media_ids = payload.media_ids.clone();
+    emit(MESSAGES_EXPIRED_EVENT, payload);
+    enqueue(media_ids);
 }
 
 impl MessagingEventSink for TauriMessagingSink {
@@ -578,24 +604,52 @@ impl MessagingEventSink for TauriMessagingSink {
         let Some(app) = self.app.get() else {
             return;
         };
-        let _ = match event {
-            MessagingEvent::MessageReceived(payload) => app.emit(MESSAGE_RECEIVED_EVENT, payload),
-            MessagingEvent::RequestUpdated(payload) => app.emit(REQUEST_UPDATED_EVENT, payload),
-            MessagingEvent::ReceiptUpdated(payload) => app.emit(RECEIPT_UPDATED_EVENT, payload),
-            MessagingEvent::RelationUpdated(payload) => app.emit(RELATION_UPDATED_EVENT, payload),
-            MessagingEvent::SessionUpdated(payload) => app.emit(SESSION_UPDATED_EVENT, payload),
-            MessagingEvent::ConnectionError(payload) => app.emit(CONNECTION_ERROR_EVENT, payload),
-            MessagingEvent::WsStatus(payload) => app.emit(WS_STATUS_EVENT, payload),
-            MessagingEvent::MediaUploadProgress(payload) => {
-                app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
+        match event {
+            MessagingEvent::MessagesExpired(payload) => {
+                // UI callback first: raw payload only, never treated as a new
+                // message or unread trigger. The shell display-copy cleanup is
+                // queued afterwards on the background worker.
+                deliver_messages_expired(
+                    payload,
+                    |event_name, payload| {
+                        let _ = app.emit(event_name, payload);
+                    },
+                    |media_ids| self.enqueue_expired_media_cleanup(media_ids),
+                );
             }
-            MessagingEvent::MediaDownloadProgress(payload) => {
-                app.emit(MEDIA_DOWNLOAD_PROGRESS_EVENT, payload)
+            other => {
+                let _ = match other {
+                    MessagingEvent::MessageReceived(payload) => {
+                        app.emit(MESSAGE_RECEIVED_EVENT, payload)
+                    }
+                    MessagingEvent::RequestUpdated(payload) => {
+                        app.emit(REQUEST_UPDATED_EVENT, payload)
+                    }
+                    MessagingEvent::ReceiptUpdated(payload) => {
+                        app.emit(RECEIPT_UPDATED_EVENT, payload)
+                    }
+                    MessagingEvent::RelationUpdated(payload) => {
+                        app.emit(RELATION_UPDATED_EVENT, payload)
+                    }
+                    MessagingEvent::SessionUpdated(payload) => {
+                        app.emit(SESSION_UPDATED_EVENT, payload)
+                    }
+                    MessagingEvent::ConnectionError(payload) => {
+                        app.emit(CONNECTION_ERROR_EVENT, payload)
+                    }
+                    MessagingEvent::WsStatus(payload) => app.emit(WS_STATUS_EVENT, payload),
+                    MessagingEvent::MediaUploadProgress(payload) => {
+                        app.emit(MEDIA_UPLOAD_PROGRESS_EVENT, payload)
+                    }
+                    MessagingEvent::MediaDownloadProgress(payload) => {
+                        app.emit(MEDIA_DOWNLOAD_PROGRESS_EVENT, payload)
+                    }
+                    // `MessagingEvent` is non-exhaustive; unknown variants carry
+                    // no contract event and are dropped rather than guessed.
+                    _ => Ok(()),
+                };
             }
-            // `MessagingEvent` is non-exhaustive; unknown variants carry no
-            // contract event and are dropped rather than guessed.
-            _ => Ok(()),
-        };
+        }
     }
 }
 
@@ -638,6 +692,32 @@ fn refresh_token_store() -> Arc<dyn RefreshTokenStore> {
 #[cfg(not(target_os = "android"))]
 fn refresh_token_store() -> Arc<dyn RefreshTokenStore> {
     Arc::new(MemoryTokenStore::new())
+}
+
+/// Authoritative AppState bookkeeping. Only Kotlin's live-Activity
+/// `onResume`/`onPause` callbacks change `native_foreground`; the resume
+/// generation is bumped on every transition so a pause landing while a lock
+/// decision is still running discards any pending active signal.
+#[derive(Debug, Default)]
+struct AppLifecycleState {
+    /// Set once Kotlin's live Activity lifecycle has reported at least once.
+    /// Until then only a forced page-load replay may emit; the Tauri
+    /// Suspended/Resumed channel cannot produce AppState signals.
+    native_observed: bool,
+    native_foreground: bool,
+    generation: u64,
+    /// Generation for which a native resume with a valid clock established
+    /// foreground authority; cleared by background or a failed clock/status.
+    /// Set only after every in-flight `apply_resume` decision has finished.
+    foreground_authorized: Option<u64>,
+    /// Native resume generation awaiting completion of all in-flight lock
+    /// decisions before authorization is granted. Tauri-channel decisions can
+    /// promote this only after rechecking `native_foreground` and generation.
+    pending_native_authorization: Option<u64>,
+    /// Resume lock decisions still running; active waits until all finish.
+    decisions_in_flight: usize,
+    /// Last signal emitted to the WebView, for dedupe.
+    last_emitted_active: Option<bool>,
 }
 
 struct CoreInner {
@@ -712,6 +792,7 @@ struct CoreInner {
     onboarding_secure: AtomicBool,
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
+    app_lifecycle: Mutex<AppLifecycleState>,
     /// Hard-lock threshold mirrored from the persisted settings (minutes →
     /// ms). Read once per resume decision so a settings change cannot split
     /// one evaluation between two thresholds.
@@ -809,15 +890,34 @@ impl CoreState {
             app: OnceLock::new(),
             gate: Arc::clone(&gate),
         });
-        Self {
+        let state = Self {
             inner: Arc::new(CoreInner::new(platform, clock, events, gate)),
-        }
+        };
+        state
+            .inner
+            .messaging_events
+            .set_core(Arc::downgrade(&state.inner));
+        state
     }
 
     pub fn attach_app(&self, app: tauri::AppHandle) {
         let _ = self.inner.app.set(app.clone());
         self.inner.events.set_app(app.clone());
         self.inner.messaging_events.set_app(app);
+    }
+
+    /// Replays the current authoritative AppState after a page load, so the
+    /// fresh WebView starts from the real state instead of waiting for the
+    /// next lifecycle transition. Payload is always null.
+    pub(crate) fn replay_app_state(&self) {
+        self.inner.refresh_app_state(true);
+    }
+
+    /// Kotlin's live-Activity lifecycle callback (JNI, main thread). Values
+    /// other than `"resume"` fail closed to background.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn on_native_app_lifecycle(&self, kind: &str) {
+        self.inner.on_native_app_lifecycle(kind);
     }
 
     /// Takes the biometric-key lifecycle gate without blocking an async worker.
@@ -1310,14 +1410,17 @@ impl CoreState {
             // race after staging can never resurrect plaintext into the shell
             // subtree afterwards.
             let gate = Arc::clone(&self.inner.gate);
-            let started_epoch = gate.epoch();
+            let started_epoch = crate::media::capture_storage_epoch(&gate)?;
             let response = service.media_download(request).await?;
             let dir = self.shell_media_dir()?.join(MEDIA_RECEIVED_DIR);
+            let confirm_service = Arc::clone(&service);
             // Moving the decrypted copy is blocking file IO (rename, or copy
             // across filesystems); keep it on the blocking pool so it cannot
             // stall other async commands.
             tauri::async_runtime::spawn_blocking(move || {
-                Self::adopt_downloaded(response, dir, &gate, started_epoch)
+                Self::adopt_downloaded(response, dir, &gate, started_epoch, |media_id, epoch| {
+                    confirm_service.confirm_media_alive_for_shell(media_id, epoch)
+                })
             })
             .await
             .map_err(|_| error::internal())?
@@ -1331,40 +1434,85 @@ impl CoreState {
     /// must display the shell-owned file; those files fall to the shell's
     /// lock/exit cleanup like every other draft.
     ///
-    /// Two phases (G2): the kernel staged the plaintext under this fence; the
-    /// adoption takes the read side, verifies the epoch the download began
-    /// under, and only then moves the file. While the read guard lives no
-    /// erase or lock hook can take the write side, so the rename cannot race
-    /// a deletion segment; an epoch mismatch abandons the adoption instead of
-    /// recreating the received directory an erase just removed.
-    fn adopt_downloaded(
+    /// Adoption is fenced and confirmed (B1-2): validate the id, take the
+    /// per-media lock shared with expiry cleanup, take the outer storage read
+    /// guard, and verify the epoch captured before the download still holds.
+    /// The kernel confirms the media object is still alive under that same
+    /// outer guard (its synchronous confirm takes the read side recursively
+    /// and releases everything before returning). Any failure abandons the
+    /// adoption: the received directory is never created, nothing is landed,
+    /// and the staging file plus any target file are removed.
+    fn adopt_downloaded<F>(
         mut response: MediaDownloadResponse,
         dir: PathBuf,
         gate: &Arc<StorageGate>,
-        started_epoch: u64,
-    ) -> Result<MediaDownloadResponse, CommandError> {
+        expected_epoch: u64,
+        confirm_alive: F,
+    ) -> Result<MediaDownloadResponse, CommandError>
+    where
+        F: FnOnce(&str, u64) -> Result<(), CommandError>,
+    {
         let MediaPayload::Handle { handle } = &response.payload else {
             return Ok(response);
         };
-        let guard = gate.read().map_err(|_| error::internal())?;
-        guard
-            .check_epoch(started_epoch)
-            .map_err(|_| error::internal())?;
         let source = PathBuf::from(handle);
-        std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
-        let target = dir.join(received_file_name(&response.media_id, &response.meta.mime));
-        // A `cache_clear` racing this adoption must not delete the target
-        // between its materialization and the viewer's read (design §5.3④):
-        // the RAII guard marks before the rename and unmarks on every exit
-        // path, including an early `?`.
-        let _active = crate::media::ReceivedActiveGuard::new(&target);
-        // Overwrite the previous view of this object (rename replaces it).
-        if std::fs::rename(&source, &target).is_err() {
-            std::fs::copy(&source, &target).map_err(|_| error::internal())?;
+        let Some(_safe_id) = crate::media::received::safe_media_id(&response.media_id) else {
             let _ = std::fs::remove_file(&source);
+            return Err(error::internal());
+        };
+        // Compute the target up front so every error path (including a closed
+        // gate or stale epoch) removes any existing target as well as staging.
+        let target = dir.join(received_file_name(
+            &response.media_id,
+            &response.meta.mime,
+        ));
+        let received_lock = crate::media::received::received_lock(&response.media_id);
+        let _received_guard = received_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = match gate.read() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let _ = std::fs::remove_file(&source);
+                let _ = std::fs::remove_file(&target);
+                return Err(error::internal());
+            }
+        };
+        if guard.check_epoch(expected_epoch).is_err() {
+            drop(guard);
+            let _ = std::fs::remove_file(&source);
+            let _ = std::fs::remove_file(&target);
+            return Err(error::internal());
         }
-        set_private_file(&target);
+        if let Err(error) = confirm_alive(&response.media_id, expected_epoch) {
+            drop(guard);
+            let _ = std::fs::remove_file(&source);
+            let _ = std::fs::remove_file(&target);
+            return Err(error);
+        }
+        let materialized = (|| -> Result<(), CommandError> {
+            std::fs::create_dir_all(&dir).map_err(|_| error::internal())?;
+            // A `cache_clear` racing this adoption must not delete the target
+            // between its materialization and the viewer's read (design
+            // §5.3④): the RAII guard marks before the rename and unmarks on
+            // every exit path, including an early `?`.
+            let _active = crate::media::ReceivedActiveGuard::new(&target);
+            // Overwrite the previous view of this object (rename replaces it).
+            if std::fs::rename(&source, &target).is_err() {
+                std::fs::copy(&source, &target).map_err(|_| error::internal())?;
+                let _ = std::fs::remove_file(&source);
+            }
+            set_private_file(&target);
+            Ok(())
+        })();
+        if materialized.is_err() {
+            drop(guard);
+            let _ = std::fs::remove_file(&source);
+            let _ = std::fs::remove_file(&target);
+            return Err(error::internal());
+        }
         drop(guard);
+        drop(_received_guard);
         response.payload = MediaPayload::Handle {
             handle: target.to_string_lossy().into_owned(),
         };
@@ -1859,6 +2007,7 @@ impl CoreInner {
             ws: Arc::new(Mutex::new(None)),
             messaging_events: Arc::new(TauriMessagingSink {
                 app: OnceLock::new(),
+                core: OnceLock::new(),
             }),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
@@ -1871,6 +2020,7 @@ impl CoreInner {
             onboarding_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
+            app_lifecycle: Mutex::new(AppLifecycleState::default()),
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_MS),
             erase_failed: AtomicBool::new(false),
             erase_ops: Mutex::new(()),
@@ -1975,6 +2125,10 @@ impl CoreInner {
                 self.emit_soft_locked();
             }
         }
+        // Replay the authoritative state after init regardless of dedupe:
+        // the page-load replay may have run before the WebView registered its
+        // listeners, and init must recover the correct state for the page.
+        self.refresh_app_state(true);
         Ok(response)
     }
 
@@ -2051,6 +2205,23 @@ impl CoreInner {
             Arc::new(TermsStore::open(dir.join(TERMS_FILE)).map_err(|_| error::internal())?);
         *guard = Some(Arc::clone(&store));
         Ok(store)
+    }
+
+    /// Directory, fence and epoch for shell received-copy cleanup triggered
+    /// by a kernel `messages-expired` event. Uses only the already captured
+    /// data directory (no JNI lookup from the messaging loop) and captures
+    /// the epoch through the storage read side.
+    fn received_cleanup_context(&self) -> Option<(PathBuf, Arc<StorageGate>, u64)> {
+        let dir = self
+            .data_dir
+            .as_ref()
+            .ok()?
+            .join(MEDIA_ROOT_DIR)
+            .join(MEDIA_SHELL_DIR)
+            .join(MEDIA_RECEIVED_DIR);
+        let gate = Arc::clone(&self.gate);
+        let epoch = crate::media::capture_storage_epoch(&gate).ok()?;
+        Some((dir, gate, epoch))
     }
 
     /// `getFilesDir()` on Android; host builds derive the framework's
@@ -2405,6 +2576,17 @@ impl CoreInner {
                 return Err(error::internal());
             }
         };
+        let settings = match self.settings_store() {
+            Ok(settings) => settings,
+            Err(error) => {
+                log_warn(&format!(
+                    "settings store unavailable ({:?}); messaging stays closed",
+                    error.code
+                ));
+                *slot = None;
+                return Err(error);
+            }
+        };
         let service = match MessagingService::open_ready(
             session,
             db_path,
@@ -2414,6 +2596,7 @@ impl CoreInner {
             Arc::new(SystemClock::new()),
             Arc::clone(&self.gate),
             origin,
+            settings,
         ) {
             Ok(service) => Arc::new(service.with_event_sink(sink)),
             Err(error) => {
@@ -2832,6 +3015,7 @@ impl CoreInner {
         // latch set): a new vault must not be minted on top of the residue.
         // A restart's startup sweep retries the deletions.
         self.erase_failed.store(!complete, Ordering::SeqCst);
+        self.refresh_app_state(false);
         if complete {
             Ok(())
         } else {
@@ -3094,6 +3278,7 @@ impl CoreInner {
         {
             log_warn("messaging build after commit failed; messaging stays closed");
         }
+        self.refresh_app_state(false);
         Ok(address)
     }
 
@@ -3108,6 +3293,7 @@ impl CoreInner {
         {
             log_warn("messaging build after import failed; messaging stays closed");
         }
+        self.refresh_app_state(false);
         Ok(address)
     }
 
@@ -3189,9 +3375,12 @@ impl CoreInner {
     /// closes, so a later `core_init` cannot replay it.
     fn disable_biometric(&self, password: &str) -> Result<VaultStatus, CommandError> {
         let status = self.session()?.disable_biometric(password)?;
-        let _ops = lock(&self.lock_ops);
-        self.soft_locked.store(false, Ordering::SeqCst);
-        self.set_locked_secure(matches!(status.state, VaultState::Locked));
+        {
+            let _ops = lock(&self.lock_ops);
+            self.soft_locked.store(false, Ordering::SeqCst);
+            self.set_locked_secure(matches!(status.state, VaultState::Locked));
+        }
+        self.refresh_app_state(false);
         Ok(status)
     }
 
@@ -3225,12 +3414,14 @@ impl CoreInner {
         match outcome {
             Ok(status) => {
                 self.after_unlock_ready(&status);
+                self.refresh_app_state(false);
                 Ok(status)
             }
             Err(error) => {
                 if was_unlocked && locked_secure {
                     self.emit_app_locked(UNLOCK_FAILURE_LOCK_REASON);
                 }
+                self.refresh_app_state(false);
                 Err(error)
             }
         }
@@ -3259,8 +3450,11 @@ impl CoreInner {
     }
 
     fn clear_soft_lock(&self) {
-        let _ops = lock(&self.lock_ops);
-        self.soft_locked.store(false, Ordering::SeqCst);
+        {
+            let _ops = lock(&self.lock_ops);
+            self.soft_locked.store(false, Ordering::SeqCst);
+        }
+        self.refresh_app_state(false);
     }
 
     fn emit_bio_invalidated(&self) {
@@ -3305,6 +3499,7 @@ impl CoreInner {
         match outcome {
             Ok(status) => {
                 self.after_unlock_ready(&status);
+                self.refresh_app_state(false);
                 Ok(status)
             }
             Err(error) => {
@@ -3326,6 +3521,7 @@ impl CoreInner {
                 } else if was_unlocked && locked_secure {
                     crate::scanner::log_event("vault.lock source=manual");
                 }
+                self.refresh_app_state(false);
                 Err(error)
             }
         }
@@ -3380,6 +3576,7 @@ impl CoreInner {
         // Locked or wiped: the supervisor must stop before the service's
         // database and session state are rebuilt on the next unlock.
         self.stop_messaging_ws();
+        self.refresh_app_state(false);
         Ok(status)
     }
 
@@ -3438,11 +3635,245 @@ impl CoreInner {
         }
     }
 
+    fn vault_status_readable(&self) -> bool {
+        self.session().and_then(|session| session.status()).is_ok()
+    }
+
+    /// Single place that decides whether the WebView should be told active or
+    /// background. Holds no storage/kernel locks across status; emission is
+    /// serialized under `app_lifecycle` so a pause and an older decision can
+    /// never post out of order. A missing status fails closed to background.
+    fn refresh_app_state(&self, force: bool) {
+        let snapshot = {
+            let state = lock(&self.app_lifecycle);
+            (
+                state.native_observed,
+                state.native_foreground,
+                state.generation,
+                state.foreground_authorized,
+                state.pending_native_authorization,
+                state.decisions_in_flight,
+            )
+        };
+        if !force && !snapshot.0 {
+            // No native lifecycle signal has arrived yet: keep the JS-side
+            // fail-closed background default; only page-load replay may speak.
+            return;
+        }
+        let want_active = snapshot.0
+            && snapshot.1
+            && snapshot.5 == 0
+            && snapshot.3 == Some(snapshot.2)
+            && self.vault_status_readable();
+        let mut state = lock(&self.app_lifecycle);
+        if state.native_observed != snapshot.0
+            || state.native_foreground != snapshot.1
+            || state.generation != snapshot.2
+            || state.foreground_authorized != snapshot.3
+            || state.pending_native_authorization != snapshot.4
+            || state.decisions_in_flight != snapshot.5
+        {
+            return;
+        }
+        if !force && state.last_emitted_active == Some(want_active) {
+            return;
+        }
+        state.last_emitted_active = Some(want_active);
+        if want_active {
+            self.events.emit_app_active();
+        } else {
+            self.events.emit_app_background();
+        }
+    }
+
+    /// Registers one resume lock decision before it is spawned. Callers that
+    /// need atomic registration with elapsed claiming use the claim helpers
+    /// below; this remains for call sites that already own the timestamp.
+    #[cfg(test)]
+    fn begin_resume_decision(&self) -> u64 {
+        let mut state = lock(&self.app_lifecycle);
+        state.decisions_in_flight = state.decisions_in_flight.saturating_add(1);
+        state.generation
+    }
+
+    /// Completes one tracked lock decision. Authorization is granted only in
+    /// this critical section, after `apply_resume` returned and all in-flight
+    /// decisions are finished, with native foreground and generation
+    /// rechecked. A pause during the decision cleared the pending request and
+    /// therefore can never be revived here. `_generation` is the decision's
+    /// start generation; promotion compares the pending native request with
+    /// the current generation so a Tauri decision that consumed the timestamp
+    /// can authorize a newer pending native resume once all lock work is done.
+    fn apply_resume_tracked(
+        &self,
+        elapsed_ms: u64,
+        _generation: u64,
+        native_channel: bool,
+    ) {
+        self.apply_resume(elapsed_ms);
+        let should_refresh = {
+            let mut state = lock(&self.app_lifecycle);
+            state.decisions_in_flight = state.decisions_in_flight.saturating_sub(1);
+            let mut promoted = false;
+            if state.decisions_in_flight == 0
+                && state.native_observed
+                && state.native_foreground
+                && state.pending_native_authorization == Some(state.generation)
+            {
+                state.foreground_authorized = Some(state.generation);
+                state.pending_native_authorization = None;
+                promoted = true;
+            }
+            // The native channel always reconciles its own foreground state;
+            // the Tauri channel only speaks when it just promoted a pending
+            // native authorization, never on its own authority.
+            native_channel || promoted
+        };
+        if should_refresh {
+            self.refresh_app_state(false);
+        }
+    }
+
+    /// Registers the Tauri-channel resume decision atomically with elapsed
+    /// claiming; separated from spawning so tests can drive completion.
+    fn register_tauri_resume(&self, now_ms: u64) -> Option<(u64, u64)> {
+        let mut state = lock(&self.app_lifecycle);
+        let elapsed = {
+            let start = lock(&self.background_at_ms).take();
+            start.map(|start| now_ms.saturating_sub(start))
+        };
+        let elapsed = elapsed?;
+        let generation = state.generation;
+        state.decisions_in_flight = state.decisions_in_flight.saturating_add(1);
+        // If native foreground was already authorized, keep re-authorizing
+        // it only after this decision completes (same generation/foreground
+        // rechecked in apply_resume_tracked).
+        if state.native_observed
+            && state.native_foreground
+            && state.foreground_authorized == Some(generation)
+        {
+            state.foreground_authorized = None;
+            state.pending_native_authorization = Some(generation);
+        }
+        Some((elapsed, generation))
+    }
+
+    /// Tauri `WindowEvent::Resumed` lock-decision path. Atomically claims the
+    /// background timestamp and registers its in-flight decision with native
+    /// resume; it never authorizes active by itself.
+    fn claim_tauri_resume(
+        self: &Arc<Self>,
+        now_ms: u64,
+    ) -> Option<(u64, u64)> {
+        let Some((elapsed, generation)) = self.register_tauri_resume(now_ms) else {
+            self.release_secure_if_idle();
+            return None;
+        };
+        let inner = Arc::clone(self);
+        let maintenance = Arc::clone(&inner);
+        tauri::async_runtime::spawn_blocking(move || maintenance.cleanup_if_due());
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.apply_resume_tracked(elapsed, generation, false);
+        });
+        Some((elapsed, generation))
+    }
+
+    fn on_native_app_lifecycle(self: &Arc<Self>, kind: &str) {
+        match kind {
+            "resume" => self.on_native_resume(),
+            "background" => self.on_native_background(),
+            // Unknown or malformed bridge input fails closed to background.
+            _ => self.on_native_background(),
+        }
+    }
+
+    fn on_native_background(&self) {
+        {
+            let mut state = lock(&self.app_lifecycle);
+            state.native_observed = true;
+            state.native_foreground = false;
+            state.foreground_authorized = None;
+            state.pending_native_authorization = None;
+            state.generation = state.generation.wrapping_add(1);
+            state.last_emitted_active = Some(false);
+            self.events.emit_app_background();
+        }
+        match self.sample_clock() {
+            Some(now) => self.on_backgrounded(now),
+            None => {
+                log_warn("lifecycle clock unavailable; locking");
+                let _ = self.lock_with_reason(VaultLockReason::Background);
+                self.refresh_app_state(false);
+            }
+        }
+    }
+
+    fn on_native_resume(self: &Arc<Self>) {
+        let generation = {
+            let mut state = lock(&self.app_lifecycle);
+            state.native_observed = true;
+            state.native_foreground = true;
+            state.foreground_authorized = None;
+            state.pending_native_authorization = None;
+            state.generation = state.generation.wrapping_add(1);
+            state.generation
+        };
+        // Without the lifecycle clock the resume cannot be evaluated; fail
+        // closed (lock and stay background, never announce active).
+        let Some(now) = self.sample_clock() else {
+            log_warn("lifecycle clock unavailable; locking");
+            {
+                let mut state = lock(&self.app_lifecycle);
+                if state.generation == generation {
+                    state.foreground_authorized = None;
+                    state.pending_native_authorization = None;
+                }
+            }
+            let _ = self.lock_with_reason(VaultLockReason::Background);
+            self.refresh_app_state(false);
+            return;
+        };
+        let elapsed = {
+            let mut state = lock(&self.app_lifecycle);
+            if !state.native_foreground || state.generation != generation {
+                return;
+            }
+            let elapsed = {
+                let start = lock(&self.background_at_ms).take();
+                start.map(|start| now.saturating_sub(start))
+            };
+            // Register the pending native authorization and (when an interval
+            // exists) the in-flight decision in one critical section, so no
+            // channel can observe decisions_in_flight == 0 in between.
+            state.pending_native_authorization = Some(generation);
+            if elapsed.is_some() {
+                state.decisions_in_flight = state.decisions_in_flight.saturating_add(1);
+            } else if state.decisions_in_flight == 0 {
+                state.foreground_authorized = Some(generation);
+                state.pending_native_authorization = None;
+            }
+            elapsed
+        };
+        let Some(elapsed) = elapsed else {
+            self.release_secure_if_idle();
+            self.refresh_app_state(false);
+            return;
+        };
+        self.refresh_app_state(false);
+        let inner = Arc::clone(self);
+        let maintenance = Arc::clone(&inner);
+        tauri::async_runtime::spawn_blocking(move || maintenance.cleanup_if_due());
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.apply_resume_tracked(elapsed, generation, true);
+        });
+    }
+
     /// Claims the pending background timestamp and returns the elapsed
     /// interval. This must run on the lifecycle event thread, before any
     /// deferred resume task: a fast foreground→background interleave would
     /// otherwise rewrite `background_at_ms` before it is measured, dropping
     /// the interval and failing open.
+    #[cfg(test)]
     fn take_background_elapsed(&self, now_ms: u64) -> Option<u64> {
         let start = lock(&self.background_at_ms).take()?;
         Some(now_ms.saturating_sub(start))
@@ -3453,6 +3884,7 @@ impl CoreInner {
     /// release the secure flag here only when no resume decision follows.
     /// With an interval, [`apply_resume`](Self::apply_resume) owns the release
     /// so the lock decision and its event happen first.
+    #[cfg(test)]
     fn on_foregrounded(&self, now_ms: u64) -> Option<u64> {
         let elapsed = self.take_background_elapsed(now_ms);
         if elapsed.is_none() {
@@ -3655,15 +4087,10 @@ impl LifecycleSink for LifecycleBridge {
                 inner.on_backgrounded(monotonic_ms);
             }
             LifecycleEvent::Foregrounded { monotonic_ms } => {
-                // Take the timestamp on the event thread so the next
-                // background event cannot overwrite it before it is measured.
-                let Some(elapsed) = inner.on_foregrounded(monotonic_ms) else {
-                    return;
-                };
-                let inner = inner.clone();
-                let maintenance = Arc::clone(&inner);
-                tauri::async_runtime::spawn_blocking(move || maintenance.cleanup_if_due());
-                tauri::async_runtime::spawn_blocking(move || inner.apply_resume(elapsed));
+                // Preserve the Tauri lock-decision channel only; atomically
+                // claims elapsed and registers the in-flight decision with
+                // native resume. It never authorizes AppState on its own.
+                let _ = inner.claim_tauri_resume(monotonic_ms);
             }
             // `ManualLock` currently has no producer: the UI's manual lock goes
             // through the `vault_lock` command, so only this fallback remains.
@@ -3768,6 +4195,569 @@ mod tests {
             received_file_name("../x y", "audio/mp4"),
             "received-___x_y.m4a"
         );
+    }
+
+    #[test]
+    fn messages_expired_emits_raw_payload_before_enqueue() {
+        let payload = keel_contracts::events::MessagesExpiredPayload {
+            message_ids: vec!["m1".into(), "m2".into()],
+            media_ids: vec!["abc".into(), "audio-1".into()],
+        };
+        let order = std::cell::RefCell::new(Vec::new());
+        let emitted = std::cell::RefCell::new(None);
+        deliver_messages_expired(
+            payload.clone(),
+            |event, value| {
+                order.borrow_mut().push("emit");
+                assert_eq!(event, MESSAGES_EXPIRED_EVENT);
+                assert_eq!(event, "messages-expired");
+                *emitted.borrow_mut() = Some(value);
+            },
+            |media_ids| {
+                order.borrow_mut().push("enqueue");
+                assert_eq!(media_ids, payload.media_ids);
+            },
+        );
+        assert_eq!(order.into_inner(), vec!["emit", "enqueue"]);
+        assert_eq!(emitted.into_inner(), Some(payload));
+    }
+
+    #[test]
+    fn open_ready_settings_failure_stays_closed_and_clears_slot() {
+        let (dir, inner, _clock, _events) = imported_core("open-ready-settings-fail");
+        *lock(&inner.messaging) = None;
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        let error = match inner.messaging_with_origin(ReadyOrigin::Unlock) {
+            Ok(_) => panic!("settings failure fails closed"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "the messaging slot must be cleared on settings failure"
+        );
+        inner.erase_failed.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_confirms_alive_and_materializes_received_copy() {
+        let root = temp_dir("adopt-ok");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"plain").expect("stage file");
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let received = root.join("received");
+        let confirmed = AtomicBool::new(false);
+
+        let response = CoreState::adopt_downloaded(
+            download_response("abc", "audio/aac", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |media_id, expected| {
+                assert_eq!(media_id, "abc");
+                let guard = gate.read().expect("nested read under outer guard");
+                guard.check_epoch(expected).expect("epoch still current");
+                confirmed.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .expect("adopt");
+        assert!(confirmed.load(Ordering::SeqCst));
+        let target = received.join("received-abc.aac");
+        let MediaPayload::Handle { handle } = &response.payload else {
+            panic!("expected handle");
+        };
+        assert_eq!(PathBuf::from(handle.as_str()), target);
+        assert!(target.exists());
+        assert!(!source.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_confirm_failure_abandons_and_removes_staging_and_target() {
+        let root = temp_dir("adopt-confirm-fail");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"plain").expect("stage file");
+        let received = root.join("received");
+        let error = CoreState::adopt_downloaded(
+            download_response("abc", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |_, _| Err(CommandError::new(ErrorCode::VaultLocked)),
+        )
+        .expect_err("confirm failure abandons adoption");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(!received.exists(), "must not create the received subtree");
+        assert!(!source.exists(), "staging file removed");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // A previously existing target must be removed on confirm failure too.
+        let root = temp_dir("adopt-confirm-fail-target");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"new").expect("stage file");
+        let received = root.join("received");
+        std::fs::create_dir_all(&received).unwrap();
+        let target = received.join("received-abc.jpg");
+        std::fs::write(&target, b"old").unwrap();
+        assert!(CoreState::adopt_downloaded(
+            download_response("abc", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |_, _| Err(CommandError::new(ErrorCode::Internal)),
+        )
+        .is_err());
+        assert!(!source.exists());
+        assert!(!target.exists(), "target file removed on confirm failure");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_rejects_unsafe_media_ids_without_touching_received() {
+        let root = temp_dir("adopt-unsafe");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let received = root.join("received");
+        let confirmed = AtomicBool::new(false);
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"plain").expect("stage file");
+        let error = CoreState::adopt_downloaded(
+            download_response("../escape", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |_, _| {
+                confirmed.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .expect_err("unsafe id rejected");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(!confirmed.load(Ordering::SeqCst));
+        assert!(!received.exists());
+        assert!(!source.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_and_expiry_cleanup_orders_share_the_per_media_lock() {
+        use crate::media::received::cleanup_received_media_ids;
+        // Unlink first, then adopt's kernel confirmation fails and it cleans up.
+        let root = temp_dir("adopt-unlink-first");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let received = root.join("received");
+        std::fs::create_dir_all(&received).unwrap();
+        let target = received.join("received-abc.jpg");
+        std::fs::write(&target, b"old").unwrap();
+        let removed = cleanup_received_media_ids(&received, &gate, epoch, &["abc".into()]);
+        assert_eq!(removed.removed, 1);
+        assert!(!target.exists());
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"plain").expect("stage");
+        assert!(CoreState::adopt_downloaded(
+            download_response("abc", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |_, _| Err(CommandError::new(ErrorCode::Internal)),
+        )
+        .is_err());
+        assert!(!target.exists());
+        assert!(!source.exists());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Adopt first, then expiry cleanup removes the landed file.
+        let root = temp_dir("adopt-adopt-first");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let epoch = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"plain").expect("stage");
+        let received = root.join("received");
+        CoreState::adopt_downloaded(
+            download_response("abc", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            epoch,
+            |_, _| Ok(()),
+        )
+        .expect("adopt");
+        let target = received.join("received-abc.jpg");
+        assert!(target.exists());
+        let removed = cleanup_received_media_ids(&received, &gate, epoch, &["abc".into()]);
+        assert_eq!(removed.removed, 1);
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct NoClock;
+    impl crate::clock::Clock for NoClock {
+        fn sample(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    /// Simulates an in-flight native resume authorization request with the
+    /// given number of registered lock decisions and no authorization yet.
+    fn stage_pending_native_resume(inner: &CoreInner, decisions: usize) -> u64 {
+        let mut state = lock(&inner.app_lifecycle);
+        state.native_observed = true;
+        state.native_foreground = true;
+        state.generation = state.generation.wrapping_add(1);
+        state.foreground_authorized = None;
+        state.pending_native_authorization = Some(state.generation);
+        state.decisions_in_flight = state.decisions_in_flight.saturating_add(decisions);
+        state.generation
+    }
+
+    #[test]
+    fn native_resume_initial_active_and_pause_background_immediately() {
+        let (dir, inner, _clock, events) = imported_core("native-app-state");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 0);
+        assert_eq!(events.order(), vec!["app-active"]);
+        inner.on_native_app_lifecycle("background");
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 1);
+        assert_eq!(events.order(), vec!["app-active", "app-background"]);
+        assert!(!lock(&inner.app_lifecycle).native_foreground);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_lock_event_precedes_app_active_and_pause_during_decision_drops_active() {
+        let (dir, inner, clock, events) = imported_core("native-hard-order");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("resume");
+        inner.on_native_app_lifecycle("background");
+        events.clear();
+        clock.advance(DEFAULT_HARD_LOCK_MS);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("background interval");
+        let generation = stage_pending_native_resume(&inner, 1);
+        assert_eq!(lock(&inner.app_lifecycle).foreground_authorized, None);
+        inner.refresh_app_state(false);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        inner.apply_resume_tracked(elapsed, generation, true);
+        let order = events.order();
+        let tail = &order[order.len() - 2..];
+        assert_eq!(tail, &["app-locked", "app-active"][..]);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+
+        // Pause while a decision is pending: the background signal wins and
+        // the decision completion cannot revive active.
+        inner.unlock(PASSWORD).expect("unlock");
+        events.clear();
+        inner.on_native_app_lifecycle("background");
+        clock.advance(DEFAULT_HARD_LOCK_MS);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("background interval");
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.refresh_app_state(false);
+        inner.on_native_app_lifecycle("background");
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.pending_native_authorization, None);
+            assert_eq!(state.foreground_authorized, None);
+        }
+        let before_completion = events.order();
+        assert_eq!(
+            before_completion.last(),
+            Some(&"app-background"),
+            "pause is announced immediately"
+        );
+        inner.apply_resume_tracked(elapsed, generation, true);
+        let after_completion = events.order();
+        assert_eq!(
+            after_completion.len(),
+            before_completion.len() + 1,
+            "only the lock event may follow the pause"
+        );
+        assert_eq!(after_completion.last(), Some(&"app-locked"));
+        assert!(!after_completion.contains(&"app-active"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn soft_lock_event_precedes_app_active() {
+        let (dir, inner, clock, events) = imported_core("native-soft-order");
+        let inner = Arc::new(inner);
+        inner.set_soft_lock_gate_for_test(true);
+        events.clear();
+        inner.on_native_app_lifecycle("background");
+        clock.advance(SOFT_LOCK_AFTER_MS);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("background interval");
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.refresh_app_state(false);
+        inner.apply_resume_tracked(elapsed, generation, true);
+        let order = events.order();
+        assert_eq!(order, vec!["app-background", "soft-locked", "app-active"]);
+        assert_eq!(events.soft_locked.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decision_in_flight_refresh_never_emits_active() {
+        let (dir, inner, _clock, events) = imported_core("native-inflight-refresh");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("background");
+        events.clear();
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.refresh_app_state(false);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 0);
+        // Even a forced replay must fail closed to background while the
+        // decision has not finished.
+        inner.refresh_app_state(true);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 1);
+        inner.apply_resume_tracked(1_000, generation, true);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        assert_eq!(events.order(), vec!["app-background", "app-active"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn elapsed_consumed_by_tauri_channel_still_waits_and_authorizes_native_resume() {
+        let (dir, inner, clock, events) = imported_core("native-cross-channel");
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("background");
+        events.clear();
+        clock.advance(DEFAULT_HARD_LOCK_MS);
+        let (elapsed, tauri_generation) = inner
+            .register_tauri_resume(clock.now_ms())
+            .expect("Tauri channel claims the interval");
+        assert_eq!(elapsed, DEFAULT_HARD_LOCK_MS);
+        // Native resume finds the timestamp already consumed by the Tauri
+        // decision; it registers pending authorization and waits.
+        inner.on_native_app_lifecycle("resume");
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.decisions_in_flight, 1);
+            assert_eq!(state.foreground_authorized, None);
+            assert_eq!(
+                state.pending_native_authorization,
+                Some(state.generation)
+            );
+        }
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        // The Tauri decision completes with lock events first, then rechecks
+        // native foreground/generation and authorizes the pending resume.
+        inner.apply_resume_tracked(elapsed, tauri_generation, false);
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Timeout]
+        );
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.foreground_authorized, Some(state.generation));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_in_flight_decisions_authorize_only_after_all_complete() {
+        let (dir, inner, _clock, events) = imported_core("native-multi-decision");
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("background");
+        events.clear();
+        let generation = stage_pending_native_resume(&inner, 2);
+        inner.refresh_app_state(false);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        inner.apply_resume_tracked(1_000, generation, false);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.decisions_in_flight, 1);
+            assert_eq!(state.foreground_authorized, None);
+        }
+        inner.refresh_app_state(false);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        inner.apply_resume_tracked(1_000, generation, true);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        assert_eq!(events.order(), vec!["app-active"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_state_fails_closed_on_missing_clock_or_status() {
+        // Missing clock: lock and never emit active.
+        let dir = temp_dir("native-no-clock");
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let events = Arc::new(RecordingSink::default());
+        let mut inner = CoreInner::new(
+            Arc::new(AndroidPlatform::new()),
+            Arc::new(NoClock),
+            events.clone(),
+            gate,
+        );
+        inner.data_dir = Ok(dir.clone());
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            lock(&events.app_locked).as_slice(),
+            &[VaultLockReason::Background]
+        );
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Missing status: fail closed to background.
+        let events = Arc::new(RecordingSink::default());
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let mut inner = CoreInner::new(
+            Arc::new(AndroidPlatform::new()),
+            Arc::new(TestClock::new(0)),
+            events.clone(),
+            gate,
+        );
+        inner.data_dir = Err(PlatformError::new(
+            keel_platform::PlatformErrorCode::Internal,
+        ));
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert!(events.app_background.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn app_state_unknown_kind_and_replay_are_fail_closed() {
+        let (dir, inner, _clock, events) = imported_core("native-replay");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.refresh_app_state(true);
+        assert_eq!(events.order(), vec!["app-background"]);
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        inner.refresh_app_state(true);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 2);
+        inner.on_native_app_lifecycle("unexpected");
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 2);
+        assert!(!lock(&inner.app_lifecycle).native_foreground);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn core_init_replays_authoritative_state_past_dedupe_and_inflight_fails_closed() {
+        let (dir, inner, _clock, events) = imported_core("init-app-replay");
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        events.clear();
+        inner.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            events.order(),
+            vec!["app-active"],
+            "init replays active even though the page-load replay already emitted it"
+        );
+
+        inner.on_native_app_lifecycle("background");
+        events.clear();
+        inner.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            events.order(),
+            vec!["app-background"],
+            "init replays background rather than deduping"
+        );
+
+        inner.set_soft_lock_gate_for_test(true);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.apply_resume_tracked(1_000, generation, true);
+        events.clear();
+        inner.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            events.order(),
+            vec!["soft-locked", "app-active"],
+            "lock replay precedes the replayed active state"
+        );
+
+        inner.set_soft_lock_gate_for_test(false);
+        inner.soft_locked.store(false, Ordering::SeqCst);
+        let generation = stage_pending_native_resume(&inner, 1);
+        events.clear();
+        inner.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            events.order(),
+            vec!["app-background"],
+            "an in-flight decision makes init replay fail closed to background"
+        );
+        inner.apply_resume_tracked(1_000, generation, true);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tauri_lifecycle_channel_keeps_lock_decision_but_never_emits_app_state() {
+        let (dir, inner, _clock, events) = imported_core("tauri-not-authority");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_backgrounded(0);
+        let elapsed = inner
+            .on_foregrounded(DEFAULT_HARD_LOCK_MS)
+            .expect("background interval");
+        let generation = inner.begin_resume_decision();
+        inner.apply_resume_tracked(elapsed, generation, false);
+        assert_eq!(events.order(), vec!["app-locked"]);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_state_refreshes_on_lock_unlock_and_soft_lock_clear_without_duplicates() {
+        let (dir, inner, _clock, events) = imported_core("native-refresh");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 0);
+        inner.unlock(PASSWORD).expect("unlock");
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        inner.soft_locked.store(true, Ordering::SeqCst);
+        inner.clear_soft_lock();
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4007,13 +4997,13 @@ mod tests {
         );
     }
 
-    fn download_response(handle: &str) -> MediaDownloadResponse {
+    fn download_response(media_id: &str, mime: &str, handle: &str) -> MediaDownloadResponse {
         MediaDownloadResponse {
             task_id: "task".into(),
-            media_id: "media-1".into(),
+            media_id: media_id.into(),
             meta: MediaMeta {
                 kind: MediaKind::Image,
-                mime: "image/jpeg".into(),
+                mime: mime.into(),
                 plaintext_size: 3,
                 duration_ms: None,
                 width: None,
@@ -4035,7 +5025,7 @@ mod tests {
         let gate = Arc::new(StorageGate::new(root.clone()));
         let source = root.join("kernel-handle.bin");
         std::fs::write(&source, b"plain").expect("stage file");
-        let started = gate.epoch();
+        let started = crate::media::capture_storage_epoch(&gate).expect("epoch");
         {
             let lease = gate.maintenance_lease().expect("lease");
             lease.bump_epoch();
@@ -4043,14 +5033,99 @@ mod tests {
         let received = root.join("received");
 
         let outcome = CoreState::adopt_downloaded(
-            download_response(source.to_str().expect("path")),
+            download_response("media-1", "image/jpeg", source.to_str().expect("path")),
             received.clone(),
             &gate,
             started,
+            |_, _| Ok(()),
         );
 
         assert!(outcome.is_err(), "an epoch mismatch abandons the adoption");
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::Internal);
         assert!(!received.exists(), "the subtree is never recreated");
+        assert!(!source.exists(), "the staging file is removed on failure");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // A previously existing target is also removed on epoch mismatch; the
+        // already-existing received directory stays.
+        let root = temp_dir("adopt-epoch-target");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"new").expect("stage file");
+        let started = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let received = root.join("received");
+        std::fs::create_dir_all(&received).unwrap();
+        let target = received.join("received-media-1.jpg");
+        std::fs::write(&target, b"old").unwrap();
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.bump_epoch();
+        }
+        let outcome = CoreState::adopt_downloaded(
+            download_response("media-1", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            started,
+            |_, _| Ok(()),
+        );
+        assert_eq!(outcome.expect_err("epoch mismatch").code, ErrorCode::Internal);
+        assert!(!source.exists(), "staging removed on epoch mismatch");
+        assert!(!target.exists(), "existing target removed on epoch mismatch");
+        assert!(received.exists(), "the existing received dir is not removed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopt_closed_gate_removes_source_and_existing_target_without_creating_received() {
+        // No prior received dir: gate.read failure must not create it.
+        let root = temp_dir("adopt-gate-closed");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"new").expect("stage file");
+        let started = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+        let received = root.join("received");
+        let outcome = CoreState::adopt_downloaded(
+            download_response("media-1", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            started,
+            |_, _| Ok(()),
+        );
+        assert_eq!(outcome.expect_err("closed gate").code, ErrorCode::Internal);
+        assert!(!source.exists(), "staging removed on closed gate");
+        assert!(!received.exists(), "closed gate creates no received dir");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Existing target: closed gate removes it while keeping the dir.
+        let root = temp_dir("adopt-gate-closed-target");
+        let gate = Arc::new(StorageGate::new(root.clone()));
+        let source = root.join("kernel-handle.bin");
+        std::fs::write(&source, b"new").expect("stage file");
+        let started = crate::media::capture_storage_epoch(&gate).expect("epoch");
+        let received = root.join("received");
+        std::fs::create_dir_all(&received).unwrap();
+        let target = received.join("received-media-1.jpg");
+        std::fs::write(&target, b"old").unwrap();
+        {
+            let lease = gate.maintenance_lease().expect("lease");
+            lease.set_erase_latched();
+        }
+        let outcome = CoreState::adopt_downloaded(
+            download_response("media-1", "image/jpeg", source.to_str().expect("path")),
+            received.clone(),
+            &gate,
+            started,
+            |_, _| Ok(()),
+        );
+        assert_eq!(outcome.expect_err("closed gate").code, ErrorCode::Internal);
+        assert!(!source.exists(), "staging removed on closed gate");
+        assert!(!target.exists(), "existing target removed on closed gate");
+        assert!(received.exists(), "existing received dir stays");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4303,18 +5378,47 @@ mod tests {
     struct RecordingSink {
         app_locked: Mutex<Vec<VaultLockReason>>,
         soft_locked: AtomicUsize,
+        app_active: AtomicUsize,
+        app_background: AtomicUsize,
+        order: Mutex<Vec<&'static str>>,
+    }
+
+    impl RecordingSink {
+        fn order(&self) -> Vec<&'static str> {
+            lock(&self.order).clone()
+        }
+
+        fn clear(&self) {
+            lock(&self.app_locked).clear();
+            self.soft_locked.store(0, Ordering::SeqCst);
+            self.app_active.store(0, Ordering::SeqCst);
+            self.app_background.store(0, Ordering::SeqCst);
+            lock(&self.order).clear();
+        }
     }
 
     impl EventSink for RecordingSink {
         fn emit_app_locked(&self, payload: AppLockedPayload) {
             lock(&self.app_locked).push(payload.reason);
+            lock(&self.order).push("app-locked");
         }
 
         fn emit_soft_locked(&self, _payload: SoftLockedPayload) {
             self.soft_locked.fetch_add(1, Ordering::SeqCst);
+            lock(&self.order).push("soft-locked");
         }
 
         fn emit_bio_invalidated(&self, _payload: BioInvalidatedPayload) {}
+
+        fn emit_app_active(&self) {
+            self.app_active.fetch_add(1, Ordering::SeqCst);
+            lock(&self.order).push("app-active");
+        }
+
+        fn emit_app_background(&self) {
+            self.app_background.fetch_add(1, Ordering::SeqCst);
+            lock(&self.order).push("app-background");
+        }
     }
 
     fn test_core(data_dir: PathBuf) -> CoreInner {
@@ -5870,6 +6974,7 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&inner.gate),
             ReadyOrigin::Unlock,
+            inner.settings_store().expect("settings"),
         )
         .expect("messaging service");
         Arc::new(service)
@@ -6689,6 +7794,7 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 Arc::clone(&inner.gate),
                 ReadyOrigin::Unlock,
+                inner.settings_store().expect("settings"),
             )
             .expect("service"),
         );

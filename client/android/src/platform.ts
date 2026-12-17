@@ -1,5 +1,6 @@
 import { exit, onBackButtonPress } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppState,
   NotificationPermission,
@@ -79,9 +80,165 @@ function toNotificationPermission(
  * prompts are bridged by the core later; until then this reports the WebView's
  * own state and treats navigation/deep links as not wired.
  */
-export function createAndroidPlatform(): PlatformAdapter {
+const APP_ACTIVE_EVENT = "keel:app-active";
+const APP_BACKGROUND_EVENT = "keel:app-background";
+
+/** The two Tauri calls the AppState subscription needs; injectable for tests. */
+export interface AppStateEvents {
+  listen<T>(
+    event: string,
+    handler: (event: { payload: T }) => void,
+  ): Promise<UnlistenFn>;
+}
+
+const defaultAppStateEvents: AppStateEvents = {
+  listen: <T>(event: string, handler: (event: { payload: T }) => void) =>
+    listen<T>(event, (received) => handler({ payload: received.payload })),
+};
+
+let latestAppStateReady: (() => Promise<void>) | null = null;
+
+/**
+ * Resolves once the current Android platform's AppState listeners have
+ * finished registering (or their registration failed and was reported).
+ * Never rejects; `core_init` awaits it before replaying authoritative state.
+ */
+export function whenAppStateReady(): Promise<void> {
+  return latestAppStateReady ? latestAppStateReady() : Promise.resolve();
+}
+
+export function createAndroidPlatform(
+  appStateEvents: AppStateEvents = defaultAppStateEvents,
+): PlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
-  let attached = false;
+  // Fail closed until the native lifecycle reports an authoritative signal:
+  // initial state is background, and `document.visibilityState` is not an
+  // AppState authority (Android WebView visibility can stay visible behind a
+  // system cover or while the Activity is paused).
+  let appState: AppState = "background";
+  let appStateAttached = false;
+  let appStateGeneration = 0;
+  let releaseAppActive: UnlistenFn | null = null;
+  let releaseAppBackground: UnlistenFn | null = null;
+  let appStateReady: Promise<void> = Promise.resolve();
+  let finalizeReady: (() => void) | null = null;
+
+  const notifyAppState = (state: AppState) => {
+    appState = state;
+    for (const listener of [...appStateListeners]) {
+      listener(state);
+    }
+  };
+
+  const clearAppStateListeners = () => {
+    const active = releaseAppActive;
+    releaseAppActive = null;
+    active?.();
+    const background = releaseAppBackground;
+    releaseAppBackground = null;
+    background?.();
+  };
+
+  const attachAppState = () => {
+    if (appStateAttached) {
+      return;
+    }
+    appStateAttached = true;
+    const generation = ++appStateGeneration;
+    let remaining = 2;
+    let resolveReady = () => {};
+    let finished = false;
+    const finish = () => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      if (finalizeReady === finish) {
+        finalizeReady = null;
+      }
+      resolveReady();
+    };
+    appStateReady = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    finalizeReady = finish;
+    const attachOne = (
+      event: string,
+      state: AppState,
+      setRelease: (unlisten: UnlistenFn) => void,
+    ) => {
+      let failed = false;
+      let registration: Promise<UnlistenFn>;
+      try {
+        registration = Promise.resolve(
+          appStateEvents.listen(event, () => {
+            if (!appStateAttached || generation !== appStateGeneration) {
+              return;
+            }
+            notifyAppState(state);
+          }),
+        );
+      } catch {
+        registration = Promise.reject(new Error("listen threw"));
+      }
+      void registration
+        .then((unlisten) => {
+          if (appStateAttached && generation === appStateGeneration) {
+            setRelease(unlisten);
+          } else {
+            unlisten();
+          }
+        })
+        .catch(() => {
+          if (!appStateAttached || generation !== appStateGeneration) {
+            return;
+          }
+          failed = true;
+          console.warn(`[keel] listen failed: ${event}`);
+          appStateAttached = false;
+          appStateGeneration += 1;
+          clearAppStateListeners();
+          finish();
+        })
+        .finally(() => {
+          if (failed) {
+            return;
+          }
+          remaining -= 1;
+          if (remaining <= 0) {
+            finish();
+          }
+        });
+    };
+    attachOne(APP_ACTIVE_EVENT, "active", (unlisten) => {
+      releaseAppActive = unlisten;
+    });
+    attachOne(APP_BACKGROUND_EVENT, "background", (unlisten) => {
+      releaseAppBackground = unlisten;
+    });
+  };
+
+  const detachAppState = () => {
+    appStateGeneration += 1;
+    appStateAttached = false;
+    clearAppStateListeners();
+    finalizeReady?.();
+  };
+
+  const whenReady = () => {
+    if (!appStateAttached) {
+      // Retry after a failed registration (or attach again after a detach);
+      // this keeps `whenUiEventsReady` from waiting on a dead registration.
+      attachAppState();
+    }
+    return appStateReady;
+  };
+  latestAppStateReady = whenReady;
+
+  // Start listening as soon as the platform exists, not on first subscriber:
+  // the native page-load/init replay can arrive before React subscribes, and
+  // a listener registered later would miss it.
+  attachAppState();
 
   // One native listener shared by every subscriber: registering one per
   // subscriber let a handler that declined exit the app after another one had
@@ -133,18 +290,6 @@ export function createAndroidPlatform(): PlatformAdapter {
       });
   }
 
-  const appState = (): AppState =>
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-      ? "background"
-      : "active";
-
-  const onVisibilityChange = () => {
-    const state = appState();
-    for (const listener of appStateListeners) {
-      listener(state);
-    }
-  };
-
   async function fetchPermission(
     kind: PermissionKind,
   ): Promise<PermissionStateShape> {
@@ -190,19 +335,20 @@ export function createAndroidPlatform(): PlatformAdapter {
       );
     },
     getAppState() {
-      return appState();
+      return appState;
     },
     subscribeAppState(listener) {
       appStateListeners.add(listener);
-      if (!attached && typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", onVisibilityChange);
-        attached = true;
-      }
+      attachAppState();
+      let subscribed = true;
       return () => {
+        if (!subscribed) {
+          return;
+        }
+        subscribed = false;
         appStateListeners.delete(listener);
-        if (attached && appStateListeners.size === 0) {
-          document.removeEventListener("visibilitychange", onVisibilityChange);
-          attached = false;
+        if (appStateListeners.size === 0) {
+          detachAppState();
         }
       };
     },

@@ -78,6 +78,7 @@ import type {
 import type { VaultCoreClient } from "@keel/ui";
 
 import { assertCoreMembers } from "./coreContract.ts";
+import { whenAppStateReady } from "./platform.ts";
 
 /**
  * The Rust core surface exposed by the Android shell.
@@ -233,6 +234,7 @@ export interface AndroidCoreClient extends VaultCoreClient {
 }
 
 export function createAndroidCoreClient(): AndroidCoreClient {
+  const uiEventListenTimeoutMs = 900;
   // Every `subscribeUiEvent` starts an async `listen`; `core_init` must wait
   // for these before the core replays lock events, or the replay is dropped.
   const pendingUiEventListens: Promise<unknown>[] = [];
@@ -275,8 +277,25 @@ export function createAndroidCoreClient(): AndroidCoreClient {
     subscribeUiEvent,
 
     async whenUiEventsReady(): Promise<void> {
-      const results = await Promise.allSettled(pendingUiEventListens);
-      const failed = results.filter(
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), uiEventListenTimeoutMs);
+      });
+      const settled = Promise.allSettled([
+        ...pendingUiEventListens,
+        whenAppStateReady(),
+      ]).then((results) => ({ kind: "settled" as const, results }));
+      const outcome = await Promise.race([settled, timeout]);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      if (outcome === "timeout") {
+        console.warn(
+          "[keel] UI event listeners did not finish registering before timeout",
+        );
+        return;
+      }
+      const failed = outcome.results.filter(
         (result) => result.status === "rejected",
       ).length;
       if (failed > 0) {
