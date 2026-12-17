@@ -152,8 +152,8 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 
 ### 订阅（3.1.3）
 
-- [ ] StoreKit 付费墙：非续期订阅，季度 $90（90 天）/ 年度 $300（365 天），展示周期与权益 — 待实现
-- [ ] 恢复购买 — 待实现（一次性购买、不自动续订，无订阅管理入口）
+- [ ] StoreKit / Play Billing 付费墙：自动续订订阅，季度 $105.99（90 天）/ 年度 $352.99（365 天），展示周期与权益、自动续订说明 — 待实现
+- [ ] 恢复购买与管理订阅（打开系统订阅管理页；取消方式：App Store / 系统设置 → Apple ID → 订阅，Google Play → 付款和订阅 → 订阅）— 待实现
 - [ ] Terms 与 Privacy 链接 — 待实现
 - [ ] 不引导用户到 App 外购买 iOS 数字内容 — 待实现
 - [ ] 退款/拒付把 entitlement `until` 置为过去 — 待实现
@@ -162,8 +162,7 @@ npx tauri ios build --target aarch64 --ci --export-method app-store-connect
 
 - [x] 年龄分级 17+ — 已确认（2026-12-07）
 - [x] 不做首启年龄自述 — 已确认（2026-12-07）
-- [ ] 昵称与头像统一进服务端 account、明文存储（联系人可见），头像存 R2 — 待实现（见技术要求 2.4.9）
-- [ ] 昵称/头像的 UGC 审核与冒充处置说明 — 待实现（产品方向已确认，见产品需求 10.13）
+- [x] 昵称与头像：本地 `profile` 单行 + 随消息加密信封携带给对端；预置头像池 144 个、不支持上传；服务端不存储、不审核（2026-12-16 定稿，见产品需求 `avatar-and-profile.md` 与技术要求 2.4.9）— 已实现
 
 ### Google Play
 

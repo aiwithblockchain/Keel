@@ -441,14 +441,8 @@ R2：加密媒体
 | POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
 | POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑 |
 | POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
-| GET | `/v1/account` | access token | 读取自己的账号：昵称、头像地址、签名 entitlement、设备摘要；落地后取代本期临时的 `/v1/membership` |
-| PATCH | `/v1/account` | access token | 更新昵称（明文） |
-| PUT | `/v1/account/avatar` | access token | 上传头像（明文图片，≤2 MB，JPEG / PNG / WebP） |
-| DELETE | `/v1/account/avatar` | access token | 恢复默认头像（删除 R2 对象） |
-| GET | `/v1/profile/{address}` | access token | 读取他人昵称与头像地址（仅联系人或消息请求方） |
-| GET | `/v1/avatar/{address}` | access token | 读取头像图片（按关系授权） |
 | POST | `/v1/report` | access token | 提交地址级举报证据：`target` 为 `{ messageId, sentAt?, envelope? }` 或 `{ peer }`（`sentAt` 可选、仅作 ±24h 交叉校验；`envelope` 由内核补充，服务端用 `envelope_sha256` 校验）；可选 `includePlaintext` + `plaintext`（base64url，仅文字、≤16 KiB）；请求体 ≤128 KiB；限流 10 次/分钟、50 次/天（`csam` 免日限） |
-| POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据（含 account 行与头像 R2 对象）；仅用户选择“同时删服务端”时调用；响应含 `alreadyAccepted` |
+| POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 删除服务端账号数据（目录、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体等）；仅用户选择“同时删服务端”时调用；响应含 `alreadyAccepted` |
 
 > G1–G4 的签名/令牌/删除/媒体 URL 定稿见 2.11。
 
@@ -466,18 +460,16 @@ R2：加密媒体
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
 - 状态：服务端接口待实现（轮廓为 `/v1/account/delete`）；客户端入口与服务端实现均未开始。
 
-#### 2.4.9 个人资料与账号（昵称 / 头像，2026-12-07 已确认；同日更新为头像上服务端）
+#### 2.4.9 个人资料与账号（昵称 / 头像；2026-12-16 定稿）
 
-- 服务端按地址维护统一账号：D1 `accounts(address PRIMARY KEY, display_name, avatar_key, updated_at)`；会员、设备/推送令牌、删除任务按同一地址关联，删除服务端账号时一并清理。
-- 昵称与头像均为**明文**存储，不做 E2E、不做逐次签名；传输安全由 WSS/HTTPS 提供。服务端与运维可读，这是已接受的产品取舍。
-- 读取：`GET /v1/account` 返回自己的昵称、头像地址与签名 entitlement（取代原 `/v1/membership`）；`GET /v1/profile/{address}` 返回联系人或消息请求方的昵称与头像地址。可见范围仅已接受联系人与消息请求双方。
-- 更新：`PATCH /v1/account` 更新昵称；`PUT /v1/account/avatar` 上传头像；`DELETE /v1/account/avatar` 恢复默认。鉴权沿用 access token。
-- 头像存储：R2 对象 `avatars/{address}/{sha256}.{ext}`，明文图片，`avatar_key` 写入 D1。`GET /v1/avatar/{address}` 校验查看者与该地址的关系后返回图片，`Cache-Control: private, max-age=300`；无头像返回 404，客户端回退昵称首字母。
-- 限制：昵称 1–32 字符，去首尾空白，拒绝控制字符；头像 JPEG / PNG / WebP，≤2 MB，客户端上传前缩到 512×512；服务端拒绝超限，按地址限流。
-- 审核：昵称与头像为 UGC，可举报、可拉黑；服务端可下架违规头像/昵称；CSAM 走 10.14 流程。头像不参与地址发现。
-- 删除：仅清本地时服务端资料保留；确认删除服务端账号时删除 `accounts` 行与 R2 头像对象。隐私政策与首启数据使用说明必须包含昵称和头像。
-- 客户端：WebView 不直接访问 Cloudflare；access token 只在 core 内存，refresh 只在系统钥匙串。资料读写经 core IPC `account_get` / `account_update` / `profile_get`（契约 v3 D12），头像 handle 由平台选择器提供、core 读取并上传。
-- 状态：接口与客户端未开始；契约提案见 [v3 草案 D12](../contract/v3-draft.md)。
+> 取代 2026-12-07/2026-12-10 的「服务端 account 明文存储、头像上传 R2」口径。现行依据：[产品需求 avatar-and-profile.md](../product/avatar-and-profile.md)。
+
+- **本地存储**：自己的昵称/头像存本地 vault SQLite `profile` 单行；`profile_get` 读取、`profile_set` 部分更新（缺省字段不动，显式 `null` 清除，校验由内核负责）。对方资料缓存存本地 `peer_profiles`（由收到的消息信封更新，`peer_profile_get` 读取）；联系人备注存 `contact_notes`，仅本机、不随消息携带。
+- **随消息携带**：昵称（1–24 个 Unicode 标量，trim 后非空）与头像 id 写入消息加密内层（`n` / `a`），服务端不可见、不存储、不审核；对方收到消息后才可见。无单独的资料同步接口。
+- **头像**：仅从 144 个预置素材（96 Fluent Emoji 3D + 48 CC0 风景）选择，不支持上传、相册/拍照、外部 URL、恢复默认以外的最小操作；默认头像由地址哈希确定性派生。预置素材非 UGC，零审核。
+- **删除 / 离线**：离线可改资料（本地写库），下次联网发送时自然携带；删除账号或本地擦除时 `profile` 行与 peer 缓存随 vault 清除。服务端无资料行、无 R2 头像对象（`accounts` 若存在仅作旧版兼容；新数据不写入）。
+- 客户端：WebView 不直接访问 Cloudflare；资料读写经 core IPC `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
+- 状态：已实现（资料与头像批 2026-12-14/16；共享 UI 账号页、预置头像选择器、随消息携带与本地缓存均已验收）。
 
 ### 2.5 会员与防骚扰
 
@@ -492,8 +484,9 @@ R2：加密媒体
   - 幂等与重试：`notificationUUID` 为 PK；`processed`/`orphaned` 重放直接 200；`failed` 允许重试；验签或 claims 非法 → 400 且不写任何通知表；D1 异常 → 500 交 Apple 重试。
   - 事件矩阵：带交易且属权威事件（`SUBSCRIBED`、`DID_RENEW`、`OFFER_REDEEMED`、`ONE_TIME_CHARGE`、`REFUND`、`REVOKE`、`EXPIRED`、`RENEWAL_EXTENDED`、`REFUND_REVERSED`）落账本并重算 `until`；`DID_FAIL_TO_RENEW`、`GRACE_PERIOD_EXPIRED`、`DID_CHANGE_RENEWAL_STATUS` 等只记录、不提前降级，等 `EXPIRED` 才落。`FAMILY_SHARED` 交易合法但不在权益范围：记 `processed` 并忽略。任何通知都不得删除消息或回收已发内容。
   - 乱序与撤销：陈旧判定只以**同类权威事件**（`SUBSCRIBED/DID_RENEW/OFFER_REDEEMED/ONE_TIME_CHARGE/REFUND/REVOKE/EXPIRED/RENEWAL_EXTENDED/REFUND_REVERSED`）的 `signed_date` 为基准，且入站带 `transaction_id` 时按交易维度比较；只记录事件（如 `DID_CHANGE_RENEWAL_STATUS`）不参与排序，避免把较早的 REFUND 重试误判 stale。更旧快照记 `processed`+`error=stale` 并跳过账本；`received` 行也计入基准以收窄并发窗口。账本撤销位默认只增不减（普通事件不清 `revocation_date`），只有 `REFUND_REVERSED` 显式把该交易 `revocation_date` 置空以恢复权益。`failed` 行 `error` 只存粗粒度错误码，不存 D1 原文。
-  - 归属与保留：交易 token 查不到地址或 `accounts` 已删除 → 记 `orphaned`，绝不重建会员；账号删除不取消 Apple 订阅。通知行不含地址，保留 180 天后由 cron 删除。
-- iOS StoreKit 与 Android Play Billing 统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，Play 用 Google Play Developer API 与实时开发者通知校验并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认 StoreKit 部分；2026-12-16 收窄：网页购买不做，原「网页购买用 webhook 校验签名」条款不再适用。）
+  - 归属与保留：交易 token 查不到地址或 `accounts` 已删除 → 记 `orphaned`，绝不重建会员；账号删除不取消 Apple 订阅，用户需自行在商店订阅管理中取消（取消方式见产品需求 10.9）。通知行不含地址，保留 180 天后由 cron 删除。
+  - 取消与续订：ASSN V2 `DID_CHANGE_RENEWAL_STATUS` 只记录不提前降级（用户取消后当前周期内仍保持会员），到期 `EXPIRED` 才降级；`DID_RENEW` 正常续期顺延 `until`。Google Play 侧按订阅商品（基础方案季度/年度）处理：`purchases.subscriptionsv2.get` 校验，RTDN `SUBSCRIPTION_RENEWED`/`SUBSCRIPTION_CANCELED`/`SUBSCRIPTION_EXPIRED`/`SUBSCRIPTION_REVOKED` 幂等写入，取消（`SUBSCRIPTION_CANCELED`）不提前降级、到期 `SUBSCRIPTION_EXPIRED` 降级，退款/撤销按 `SUBSCRIPTION_REVOKED` 置 `until` 为过去。
+- iOS StoreKit 与 Android Play Billing 统一写入 D1 `memberships`：StoreKit 用 App Store Server API / Server Notifications 校验收据与续订，Play 用 Google Play Developer API 与实时开发者通知校验并幂等写入 `until`。任一渠道退款/拒付都把 `until` 置为过去。（2026-12-07 已确认 StoreKit 部分；2026-12-16 收窄：网页购买不做，原「网页购买用 webhook 校验签名」条款不再适用；2026-12-16 定稿：两渠道均为自动续订订阅。）
 - 服务端签发 entitlement：
 
 ```text
@@ -604,11 +597,13 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 条款文本随包内置，不依赖远程加载；更新作为新版本发布（红线 1、2）。
 - 状态：页面与文本未开始；文本需法务复核。
 
-#### 2.5.8 StoreKit 客户端要求（待实现）
+#### 2.5.8 应用内订阅客户端要求（StoreKit / Play Billing，待实现）
 
-- 付费墙展示：价格（$300/年）、周期、权益、自动续订说明、Terms 与 Privacy 链接；价格从 StoreKit 商品信息读取，不写死。
-- 提供“恢复购买”和“管理订阅”（打开系统订阅管理）；购买成功后以服务端 entitlement 为准，客户端不自行解锁。
-- 收据校验走 App Store Server API / Server Notifications，客户端只上传交易标识；不在客户端做信任判断。
+- 商品：自动续订订阅两档——季度 90 天 $105.99、年度 365 天 $352.99（iOS 两个订阅商品同订阅组；Play 同一订阅两个基础方案）；产品 ID、订阅组、沙盒账号待配置。
+- 付费墙展示：两档价格与周期、权益、**自动续订说明**（到期自动续订并按当期价格扣款，可随时在商店订阅管理中取消）、Terms 与 Privacy 链接；价格从商店商品信息读取，不写死。
+- 提供“恢复购买”和“管理订阅”：管理订阅打开系统订阅管理页（iOS `AppStore.showManageSubscriptions` / 系统订阅页；Android Play 订阅中心），并明示商店侧取消路径——iOS：App Store / 系统“设置 → Apple ID → 订阅”；Android：Google Play“付款和订阅 → 订阅”。取消后当前周期内权益保留至到期，下一周期不再扣款；不提供应用内自助退款。
+- 购买成功后以服务端 entitlement 为准，客户端不自行解锁；服务端按 ASSN V2 / RTDN 事件更新 `until`，客户端在解锁、回前台与会员页刷新时重读。
+- 收据校验走 App Store Server API / Server Notifications 与 Google Play Developer API + RTDN，客户端只上传交易标识；不在客户端做信任判断。
 - 退款/拒付由服务端通知处理，`until` 置为过去；客户端下次刷新 entitlement 时降级，不回收已发送内容。
 - 不在任何平台引导用户到 App 外购买数字内容；会员只在 App Store 与 Google Play 购买，entitlement 与购买渠道无关（2026-12-16 收窄：网页购买不做）。
 - 状态：未开始；商品 ID、订阅组、沙盒账号待配置。
@@ -722,7 +717,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - payload 完全通用：无内容、无发件人、无类型、无条数、无会话 id；只有协议版本与通用唤醒/通用通知文案。
 - APNs：通用 `loc-key` 文案 + `content-available`；首期没有 Notification Service Extension 就不要 `mutable-content`。
 - FCM：`notification` + `data` 高优先级；不把内容放进 data。
-- Android 支持范围：仅支持具备 Google Play services（GMS）的设备；不接 HMS / ADM / UnifiedPush，无 GMS 设备不在支持范围。（2026-12-07 已确认）
+- Android 支持范围：仅支持具备 Google Play services（GMS）与 Google Play 商店的 Android 设备（Android 11+，minSdk 30）；不接 HMS / ADM / UnifiedPush，无 GMS 设备不在支持范围。Android 推送只走 FCM，Android 应用内购买只走 Google Play Billing，支付与推送统一依赖 GMS。（2026-12-16 最终口径）
 - 不设 badge（条数泄露）；不设按会话的 `apns-collapse-id`（会话标识泄露）；如要合并用固定通用值。
 - 用户关闭推送 → 客户端注销令牌；服务端只向 `push_enabled=1` 的设备推送。
 - 平台层提供 `PushStatus { enabled, permission, token_available }`；core 映射为契约 `PushState`。用户拒绝通知权限时，`push_set_enabled(true)` 返回 `NOTIFICATION_DENIED`，推送保持 disabled。
@@ -778,7 +773,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤、24h 冷却 | 待实现；运营后台待运营 |
 | D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述 | 待实现；年龄已确认 |
 | D16 | 账号删除 | App 内删除，密码确认；默认只清本地，联网可选删服务端 | 待实现 |
-| D17 | 昵称 / 头像 | 首期提供；昵称与头像由中继明文存储（头像 R2）、服务端可读；审核与存储细节待运营 | 已确认方向（2026-12-07）；头像已改为服务端 |
+| D17 | 昵称 / 头像 | 本地 `profile` 单行 + 随消息加密信封携带；预置头像池 144 个、不上传；服务端不存储、不审核（2026-12-16 定稿） | 已实现 |
 | D18 | CSAM / NCMEC / 执法请求 | 建立专项流程 | 待法务 + 待运营 |
 | D19 | Google Play 合规 | UGC、Data safety、内容分级、账号删除 | 待实现 + 待运营 |
 | D20 | 协议缺口 G1–G4（登录签名、refresh、账号删除、媒体下载 URL） | 按 2026-12-07 定稿写入 2.11 | 已确认 |
