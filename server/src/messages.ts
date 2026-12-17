@@ -17,7 +17,8 @@
  *
  * 关系与配额（冻结稿 §3/§2.4.4）：
  * - 被拉黑（任一方向）→ 403 通用文案；解除拉黑后的 24h 冷却只约束被拉黑方
- *   （blocked → blocker），解除方主动发消息不受限；
+ *   （blocked → blocker）在未建立已接受关系时「再次发起请求」；已接受会话内的
+ *   回复不受冷却限制；解除方主动发消息不受限；
  * - 未建立已接受关系 → 该条按「消息请求」处理：只允许 text、密文 ≤ 4 KiB、
  *   每对仅 1 条（SQL 级原子守卫），写入 `requests`（同一批完成，消息进请求队列）；
  *   同对已有待处理请求 → 429 `rate_limited`；
@@ -698,12 +699,13 @@ export async function handleSendMessage(
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
 
-  // 关系门禁（冻结稿 §2.4.4）：拉黑/冷却 → 403；未接受关系按「消息请求」处理。
+  // 关系门禁（冻结稿 §2.4.4）：拉黑（任一方向）→ 403；解除拉黑后的 24h 冷却只约束
+  // 被拉黑方在未接受关系下「再次发起请求」，已接受会话内的回复不受冷却限制。
   const gate = await evaluateSendGate(env, auth.address, header.to, now);
-  if (gate.blocked || gate.cooldown) {
+  const requestPath = !gate.accepted;
+  if (gate.blocked || (gate.cooldown && requestPath)) {
     throw forbidden();
   }
-  const requestPath = !gate.accepted;
   if (requestPath) {
     // 媒体只能在已接受会话发送（契约 §6.2.3）：已有 pending → 429，否则通用 403。
     if (mediaMessage) {

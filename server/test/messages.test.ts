@@ -790,6 +790,80 @@ describe("POST /v1/messages", () => {
     expect(unblocker.meta.changes).toBe(1);
   });
 
+  it("allows a previously blocked sender to reply in an accepted session during cooldown", async () => {
+    // RECIPIENT 拉黑 ADDRESS 后解除（ADDRESS 仍在 24h 冷却期），随后关系已 accepted：
+    // 已接受会话内 ADDRESS 的回复不受冷却限制，重复同一 id 仍幂等。
+    const session = await login();
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO blocks (blocker, blocked, blocked_at, unblocked_at, cooldown_until)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+      .bind(RECIPIENT, ADDRESS, now - 2_000, now - 1_000, now + 60_000)
+      .run();
+
+    const envelope = buildEnvelope({
+      id: crypto.getRandomValues(new Uint8Array(16)),
+    });
+    const first = await send(session.accessToken, envelope);
+    expect(first.status).toBe(202);
+    const firstBody = (await first.json()) as {
+      serverSeq: number;
+      receivedAt: number;
+    };
+
+    const replay = await send(session.accessToken, envelope);
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toMatchObject({
+      serverSeq: firstBody.serverSeq,
+      receivedAt: firstBody.receivedAt,
+    });
+
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM messages WHERE sender = ? AND recipient = ?",
+    )
+      .bind(ADDRESS, RECIPIENT)
+      .first<{ count: number }>();
+    expect(count?.count).toBe(1);
+  });
+
+  it("rejects a previously blocked sender's new request during cooldown", async () => {
+    // 无已接受关系（unblock 已重置关系）：冷却期内 ADDRESS → RECIPIENT 仍 403 且不落库。
+    const session = await login();
+    await env.DB.prepare("DELETE FROM requests").run();
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO blocks (blocker, blocked, blocked_at, unblocked_at, cooldown_until)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+      .bind(RECIPIENT, ADDRESS, now - 2_000, now - 1_000, now + 60_000)
+      .run();
+
+    const response = await send(session.accessToken, buildEnvelope());
+    expect(response.status).toBe(403);
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM messages",
+    ).first<{ count: number }>();
+    expect(count?.count).toBe(0);
+  });
+
+  it("still rejects an accepted-session message while an active block exists", async () => {
+    // 已接受关系不能绕过未解除的拉黑：blocked 始终 403。
+    const session = await login();
+    await env.DB.prepare(
+      "INSERT INTO blocks (blocker, blocked, blocked_at) VALUES (?, ?, ?)",
+    )
+      .bind(RECIPIENT, ADDRESS, Date.now())
+      .run();
+
+    const response = await send(session.accessToken, buildEnvelope());
+    expect(response.status).toBe(403);
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM messages",
+    ).first<{ count: number }>();
+    expect(count?.count).toBe(0);
+  });
+
   it("refuses the insert at SQL level when an active block exists", async () => {
     // 模拟「门禁读之后、插入之前被拉黑」：插入语句本身必须返回 0 行。
     await env.DB.prepare(
