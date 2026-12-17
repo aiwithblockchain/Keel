@@ -12,7 +12,7 @@ const chat = readFileSync(
 function headerMenuSlice(): string {
   const start = chat.indexOf("{headerMenu ? (");
   assert.ok(start >= 0, "the header menu is conditionally rendered");
-  const end = chat.indexOf("{expiryOpen ? (", start);
+  const end = chat.indexOf("{blockConfirm ? (", start);
   assert.ok(end > start, "the header menu block is bounded");
   return chat.slice(start, end);
 }
@@ -48,11 +48,12 @@ test("the header menu exposes its actions as menu items", () => {
     menu,
     /ref=\{headerMenuListRef\}[\s\S]{0,80}aria-label=/,
   );
-  // Identity + Dock rows: contact, copy, disappearing, report, block/unblock.
+  // Identity + Dock rows: contact, copy, report, block/unblock. Disappearing
+  // messages moved to Settings, so the conversation menu has no entry.
   assert.match(menu, /className="dock-identity"/);
   assert.match(menu, /t\.chat\.viewContact/);
   assert.match(menu, /t\.profile\.copyAddress/);
-  assert.match(menu, /t\.chat\.disappearingMessages/);
+  assert.doesNotMatch(menu, /disappearing/i);
   assert.match(
     menu,
     /role="menuitem"\s*\n\s*onClick=\{\(\) => \{[\s\S]{0,200}setReportTarget\(\{ peer: address \}\)/,
@@ -112,11 +113,7 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
     /ref=\{headerMenuListRef\}\s*\n\s*role="menu"/,
   );
   assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\);/);
-  assert.match(chat, /useMenuKeyboard\(expiryOpen, expiryMenuRef, closeExpiry\);/);
-  assert.match(
-    chat,
-    /useDialogFocus\(\s*expiryOpen,\s*expiryDialogRef,\s*closeExpiry,\s*'\[role="menuitemradio"\]:not\(\[disabled\]\)',\s*\)/,
-  );
+  assert.doesNotMatch(chat, /expiryOpen|expiryMenuRef|closeExpiry/);
   const attachStart = chat.indexOf(
     "{attachMenu && media && !locked && !membersOnly ? (",
   );
@@ -141,14 +138,8 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
   // The first enabled menuitem in DOM order is View contact, not close/container.
   const viewContactAt = menu.indexOf("t.chat.viewContact");
   const copyAt = menu.indexOf("t.profile.copyAddress");
-  const expiryAt = menu.indexOf("t.chat.disappearingMessages");
   const reportAt = menu.indexOf("t.chat.reportConversation");
-  assert.ok(
-    viewContactAt > 0 &&
-      copyAt > viewContactAt &&
-      expiryAt > copyAt &&
-      reportAt > expiryAt,
-  );
+  assert.ok(viewContactAt > 0 && copyAt > viewContactAt && reportAt > copyAt);
 });
 
 test("chat dialogs take their accessible name from the heading once", () => {
@@ -191,16 +182,7 @@ test("chat dialogs take their accessible name from the heading once", () => {
     /<h2 id="block-confirm-title">\{t\.blocked\.blockConfirmTitle\}<\/h2>/,
   );
 
-  const expiryStart = chat.indexOf("{expiryOpen ? (");
-  const expiryEnd = chat.indexOf("{blockConfirm ? (", expiryStart);
-  assert.ok(expiryStart >= 0 && expiryEnd > expiryStart);
-  const expiry = chat.slice(expiryStart, expiryEnd);
-  assert.match(
-    expiry,
-    /role="dialog"[\s\S]{0,120}aria-labelledby="expiry-sheet-title"/,
-  );
-  assert.match(
-    expiry,
-    /<h2 id="expiry-sheet-title">\{t\.chat\.disappearingMessages\}<\/h2>/,
-  );
+  // The Disappearing panel lives in Settings now; the conversation menu has
+  // no dialog of its own beyond the header sheet and block confirm.
+  assert.doesNotMatch(chat, /expiryOpen|expiry-sheet-title/);
 });

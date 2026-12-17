@@ -4886,6 +4886,10 @@ html.keel-platform-android .composer-pill .composer-mic::after {
   inset: -2px;
 }
 
+html.keel-platform-android .sheet-dock .sheet-head .ghost {
+  min-height: 48px;
+}
+
 html.keel-platform-android .req-actions button {
   min-height: 48px;
 }

@@ -24,6 +24,7 @@ import { useMembership } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
+import { useMenuKeyboard } from "./menuKeyboard.ts";
 import {
   demoBlocked,
   resetDemoData,
@@ -46,9 +47,13 @@ import { copyAddressText } from "./settingsAddress.ts";
 import { formatVersionLabel } from "./versionLabel.ts";
 import {
   biometryLabel,
+  MESSAGE_EXPIRY_OPTIONS,
+  messageExpiryLabel,
+  normalizeMessageExpirySetting,
   notificationRootValue,
   notificationRowKind,
   SETTINGS_SECTIONS,
+  type MessageExpirySetting,
   type SettingsDocument,
 } from "./settingsSections.ts";
 import { useSessionView } from "./sessionState.ts";
@@ -152,6 +157,65 @@ export function SettingsScreen({
   useDialogFocus(askingAutoLock, autoLockDialogRef, () =>
     closeAutoLockDialog(),
   );
+  // Disappearing messages is the app-wide default written to
+  // `messageExpirySecs`: Off (null) / 24h / 7d. `undefined` means the first
+  // read is still in flight; an unreadable or invalid value stays `"unknown"`
+  // so no option is highlighted and the row is blank.
+  // 风险口径（主 PM 2026-12-17 裁定 A+C）：core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收。
+  const [messageExpiry, setMessageExpiry] = useState<MessageExpirySetting>(
+    undefined,
+  );
+  const [expiryError, setExpiryError] = useState("");
+  const [expiryBusy, setExpiryBusy] = useState(false);
+  const [askingExpiry, setAskingExpiry] = useState(false);
+  const expiryRowRef = useRef<HTMLButtonElement | null>(null);
+  const expiryDialogRef = useRef<HTMLDivElement | null>(null);
+  const expiryMenuRef = useRef<HTMLDivElement | null>(null);
+  const askingExpiryRef = useRef(false);
+  const expiryBusyRef = useRef(false);
+  const expiryReadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    askingExpiryRef.current = askingExpiry;
+  }, [askingExpiry]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const expiryLoading = messageExpiry === undefined;
+  const expiryErrorText =
+    expiryError ||
+    (messageExpiry === "unknown" ? t.settings.disappearing.readFailed : "");
+  useDialogFocus(
+    askingExpiry,
+    expiryDialogRef,
+    () => requestCloseExpiryDialog(),
+    '[role="menuitemradio"][aria-checked="true"]:not([disabled])',
+  );
+  useMenuKeyboard(askingExpiry, expiryMenuRef, requestCloseExpiryDialog);
+  useEffect(() => {
+    if (!askingExpiry || messageExpiry === undefined) {
+      return;
+    }
+    const menu = expiryMenuRef.current;
+    if (!menu) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && menu.contains(active)) {
+      return;
+    }
+    const target =
+      menu.querySelector<HTMLElement>(
+        '[role="menuitemradio"][aria-checked="true"]:not([disabled])',
+      ) ??
+      menu.querySelector<HTMLElement>(
+        '[role="menuitemradio"]:not([disabled])',
+      );
+    target?.focus();
+  }, [askingExpiry, messageExpiry]);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -435,6 +499,12 @@ export function SettingsScreen({
             closeAutoLockDialog();
             return true;
           }
+          if (askingExpiryRef.current) {
+            if (!expiryBusyRef.current) {
+              closeExpiryDialog();
+            }
+            return true;
+          }
           if (docRef.current) {
             closeDoc();
             return true;
@@ -478,18 +548,27 @@ export function SettingsScreen({
   }, [status]);
 
   useEffect(() => {
-    if (page !== "security") {
+    if (page !== "root" && page !== "security") {
       return;
     }
     let active = true;
+    const readSeq = ++expiryReadSeqRef.current;
     core
       .settingsGet()
       .then((settings) => {
-        if (active) {
+        if (active && readSeq === expiryReadSeqRef.current) {
           setAutoLock(settings.autoLockMinutes);
+          setMessageExpiry(
+            normalizeMessageExpirySetting(settings.messageExpirySecs),
+          );
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        // A failed read must not leave a stale or invented expiry value.
+        if (active && readSeq === expiryReadSeqRef.current) {
+          setMessageExpiry("unknown");
+        }
+      });
     return () => {
       active = false;
     };
@@ -615,6 +694,63 @@ export function SettingsScreen({
       setAutoLockError(t.settings.actionFailed);
     } finally {
       setAutoLockBusy(false);
+    }
+  }
+
+  function openExpiry() {
+    setExpiryError(
+      messageExpiry === "unknown" ? t.settings.disappearing.readFailed : "",
+    );
+    setAskingExpiry(true);
+  }
+
+  function requestCloseExpiryDialog() {
+    if (expiryBusyRef.current) {
+      return;
+    }
+    closeExpiryDialog();
+  }
+
+  function closeExpiryDialog() {
+    setAskingExpiry(false);
+    setExpiryError("");
+    requestAnimationFrame(() => expiryRowRef.current?.focus());
+  }
+
+  async function selectMessageExpiry(seconds: number | null) {
+    if (expiryBusyRef.current || expiryBusy) {
+      return;
+    }
+    if (messageExpiry === seconds) {
+      closeExpiryDialog();
+      return;
+    }
+    expiryBusyRef.current = true;
+    setExpiryBusy(true);
+    setExpiryError("");
+    try {
+      const updated = await core.settingsUpdate({
+        patch: { messageExpirySecs: seconds },
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      // Invalidate any settingsGet still in flight so it cannot overwrite this
+      // write with the value read before it landed.
+      expiryReadSeqRef.current += 1;
+      setMessageExpiry(
+        normalizeMessageExpirySetting(updated.messageExpirySecs),
+      );
+      closeExpiryDialog();
+    } catch {
+      if (mountedRef.current) {
+        setExpiryError(t.settings.actionFailed);
+      }
+    } finally {
+      expiryBusyRef.current = false;
+      if (mountedRef.current) {
+        setExpiryBusy(false);
+      }
     }
   }
 
@@ -1196,6 +1332,28 @@ export function SettingsScreen({
                               className={`settings-value${entry.value === "membership" && membershipActive ? " brass" : ""}`}
                             >
                               {value}
+                            </span>
+                          ) : null}
+                          <span className="settings-chevron">›</span>
+                        </button>
+                      );
+                    }
+                    if (entry.kind === "expiry") {
+                      const expiryValue = expiryLoading
+                        ? t.settings.disappearing.loading
+                        : messageExpiryLabel(messageExpiry, t);
+                      return (
+                        <button
+                          ref={expiryRowRef}
+                          className="settings-row"
+                          type="button"
+                          key={entry.id}
+                          onClick={openExpiry}
+                        >
+                          <span>{entry.label(t)}</span>
+                          {expiryValue ? (
+                            <span className="settings-value">
+                              {expiryValue}
                             </span>
                           ) : null}
                           <span className="settings-chevron">›</span>
@@ -1820,6 +1978,75 @@ export function SettingsScreen({
                 {t.settings.cancel}
               </button>
             </div>
+          </div>
+        </div>
+      ) : null}
+
+      {askingExpiry ? (
+        <div
+          ref={expiryDialogRef}
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="expiry-sheet-title"
+        >
+          <div className="sheet sheet-dock expiry-sheet">
+            <div className="sheet-handle" aria-hidden="true" />
+            <div className="sheet-head">
+              <h2 id="expiry-sheet-title">{t.settings.disappearing.title}</h2>
+              <button
+                className="ghost"
+                type="button"
+                aria-label={t.report.close}
+                disabled={expiryBusy}
+                onClick={closeExpiryDialog}
+              >
+                {t.close}
+              </button>
+            </div>
+            <div
+              ref={expiryMenuRef}
+              className="dock-group-card"
+              role="menu"
+              aria-labelledby="expiry-sheet-title"
+            >
+              {MESSAGE_EXPIRY_OPTIONS.map((option) => {
+                const selected = messageExpiry === option.secs;
+                return (
+                  <button
+                    key={option.secs === null ? "off" : String(option.secs)}
+                    className="dock-row"
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    disabled={expiryBusy || expiryLoading}
+                    onClick={() => void selectMessageExpiry(option.secs)}
+                  >
+                    <span className="grow">
+                      <span className="label">{option.label(t)}</span>
+                    </span>
+                    {selected ? (
+                      <span className="value expiry-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="dock-note expiry-note">
+              {t.settings.disappearing.note}
+            </p>
+            {expiryLoading ? (
+              <p className="dock-note expiry-note" role="status">
+                {t.settings.disappearing.loading}
+              </p>
+            ) : null}
+            {expiryErrorText ? (
+              <p className="report-error" role="alert">
+                {expiryErrorText}
+              </p>
+            ) : null}
           </div>
         </div>
       ) : null}

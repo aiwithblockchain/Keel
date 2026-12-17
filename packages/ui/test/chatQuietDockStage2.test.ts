@@ -5,6 +5,10 @@ import test from "node:test";
 import { peerDisplayName, shortAddress } from "../src/chats.ts";
 import { STRINGS } from "../src/i18n.ts";
 import {
+  messageExpiryLabel,
+  normalizeMessageExpirySetting,
+} from "../src/settingsSections.ts";
+import {
   reportMessageQuote,
   reportPeerTargetLabel,
 } from "../src/reportText.ts";
@@ -145,13 +149,17 @@ test("ChatScreen closes the two stage 1 P2 gaps", () => {
   assert.match(chat, /membershipEnforced\(membership\)/);
   assert.match(chat, /membership\.phase\(\) === "expired"/);
   // Unknown non-null expiry selects no option and never claims Off.
-  assert.match(chat, /expirySecs === null\s*\n\s*\? null/);
-  assert.match(chat, /: "unknown"/);
-  assert.match(
-    chat,
-    /if \(seconds === null\) \{\s*return t\.chat\.disappearingOff;\s*\}/,
+  const settings = readFileSync(
+    new URL("../src/SettingsScreen.tsx", import.meta.url),
+    "utf8",
   );
-  assert.match(chat, /const selected = selectedExpiry === option\.secs;/);
+  assert.match(settings, /normalizeMessageExpirySetting\(settings\.messageExpirySecs\)/);
+  assert.match(settings, /const selected = messageExpiry === option\.secs;/);
+  assert.equal(normalizeMessageExpirySetting(123), "unknown");
+  assert.equal(normalizeMessageExpirySetting(undefined), "unknown");
+  assert.equal(normalizeMessageExpirySetting(null), null);
+  assert.equal(messageExpiryLabel("unknown", STRINGS.en), "");
+  assert.equal(messageExpiryLabel(undefined, STRINGS.en), "");
 });
 
 test("stage 2 i18n keys exist in both locales", () => {

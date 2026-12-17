@@ -38,7 +38,7 @@ test("the root keeps four blocks in the fixed order with their rows", () => {
     "storage",
     "permissions",
   ]);
-  assert.deepEqual(rowIds("security"), ["security", "blocked"]);
+  assert.deepEqual(rowIds("security"), ["security", "disappearing", "blocked"]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
@@ -64,7 +64,7 @@ test("placeholder rows and the storage off-cut section are gone", () => {
     }
   }
   assert.ok(!sections.includes('id: "appearance"'));
-  assert.ok(!sections.includes('id: "disappearing"'));
+  assert.ok(!SETTINGS_SECTIONS.some((section) => (section.id as string) === "disappearing"));
   assert.ok(!sections.includes('id: "push"'));
   assert.ok(!sections.includes('id: "preview"'));
   assert.ok(!sections.includes('id: "sound"'));
@@ -292,19 +292,24 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
   assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
 });
 
-test("the security group splits into two direct pages", () => {
+test("the security group has lock, disappearing and blocked rows", () => {
   const security = SETTINGS_SECTIONS.find(
     (section) => section.id === "security",
   )!;
-  assert.equal(security.entries.length, 2);
-  const [lock, blocked] = security.entries;
+  assert.equal(security.entries.length, 3);
+  const [lock, disappearing, blocked] = security.entries;
   assert.equal(lock.kind, "page");
+  assert.equal(disappearing.kind, "expiry");
   assert.equal(blocked.kind, "page");
   if (lock.kind === "page" && blocked.kind === "page") {
     assert.equal(lock.page, "security");
     assert.equal(lock.value, undefined);
     assert.equal(blocked.page, "blocked");
     assert.equal(blocked.value, "blocked");
+  }
+  if (disappearing.kind === "expiry") {
+    assert.equal(disappearing.id, "disappearing");
+    assert.equal(disappearing.label(STRINGS.en), "Disappearing messages");
   }
   assert.match(settings, /t\.settings\.lockPassword/);
   // The root counts blocked accounts and leaves the value blank on failure.

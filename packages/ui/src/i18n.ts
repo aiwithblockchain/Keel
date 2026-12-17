@@ -295,11 +295,6 @@ export interface Strings {
     unknownMessage: string;
     undecodableMessage: string;
     viewContact: string;
-    disappearingMessages: string;
-    disappearingOff: string;
-    disappearing24h: string;
-    disappearing7d: string;
-    disappearingNote: string;
     reportConversation: string;
   };
 
@@ -624,6 +619,15 @@ export interface Strings {
       describe: (minutes: number) => string;
     };
     autoLockValue: (minutes: number) => string;
+    disappearing: {
+      title: string;
+      loading: string;
+      off: string;
+      hours24: string;
+      days7: string;
+      note: string;
+      readFailed: string;
+    };
     address: {
       title: string;
       copy: string;
@@ -1043,12 +1047,6 @@ const en: Strings = {
       "This message was sent by a newer version of Keel. Update the app to view it.",
     undecodableMessage: "A message could not be displayed.",
     viewContact: "View contact",
-    disappearingMessages: "Disappearing messages",
-    disappearingOff: "Off",
-    disappearing24h: "24 hours",
-    disappearing7d: "7 days",
-    disappearingNote:
-      "Removed from this device; the server copy expires in 7 days.",
     reportConversation: "Report conversation",
   },
   media: {
@@ -1409,6 +1407,16 @@ const en: Strings = {
           : minutes === 240
             ? "4 hours"
             : `${minutes} minutes`,
+    disappearing: {
+      title: "Disappearing messages",
+      loading: "Loading…",
+      off: "Off",
+      hours24: "24 hours",
+      days7: "7 days",
+      note: "Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
+      readFailed:
+        "Couldn’t read the current setting. Choose an option to set it.",
+    },
     address: {
       title: "My address",
       copy: "Copy",
@@ -1822,11 +1830,6 @@ const zhHans: Strings = {
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
     undecodableMessage: "有一条消息无法显示。",
     viewContact: "查看联系人",
-    disappearingMessages: "阅后即焚",
-    disappearingOff: "关闭",
-    disappearing24h: "24 小时",
-    disappearing7d: "7 天",
-    disappearingNote: "从本设备移除；服务器副本 7 天后过期。",
     reportConversation: "举报会话",
   },
   media: {
@@ -2176,6 +2179,15 @@ const zhHans: Strings = {
           : minutes === 240
             ? "4 小时"
             : `${minutes} 分钟`,
+    disappearing: {
+      title: "消息自动删除",
+      loading: "正在读取…",
+      off: "关闭",
+      hours24: "24 小时",
+      days7: "7 天",
+      note: "更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
+      readFailed: "无法读取当前设置，请选择一项以重新设置。",
+    },
     address: {
       title: "我的地址",
       copy: "复制",

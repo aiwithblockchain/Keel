@@ -130,10 +130,6 @@ const PRESS_MOVE_CANCEL_PX = 10;
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
 
-/** Disappearing-message durations offered by the conversation sheet. */
-const EXPIRY_24H_SECS = 86_400;
-const EXPIRY_7D_SECS = 604_800;
-
 type AttachPermissionHint = "denied" | "restricted" | null;
 
 /**
@@ -356,14 +352,6 @@ export function ChatScreen({
   const voicePreviewAudio = useRef<HTMLAudioElement | null>(null);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
-  // Conversation-settings sheet (Off / 24h / 7d). It reads and writes the
-  // core's messageExpirySecs value; it never invents a local expiry state.
-  const [expiryOpen, setExpiryOpen] = useState(false);
-  const [expirySecs, setExpirySecs] = useState<number | null | undefined>(
-    undefined,
-  );
-  const [expiryBusy, setExpiryBusy] = useState(false);
-  const [expiryError, setExpiryError] = useState("");
   const [attachPermissions, setAttachPermissions] = useState<{
     photos: AttachPermissionHint;
     camera: AttachPermissionHint;
@@ -396,9 +384,6 @@ export function ChatScreen({
   const attachDialogRef = useRef<HTMLDivElement | null>(null);
   const attachMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
-  const expiryDialogRef = useRef<HTMLDivElement | null>(null);
-  const expiryMenuRef = useRef<HTMLDivElement | null>(null);
-  const expiryOpenRef = useRef(false);
   const recordListenersRef = useRef<(() => void) | null>(null);
   const blockConfirmDialogRef = useRef<HTMLDivElement | null>(null);
   const blockCancelRef = useRef<HTMLButtonElement | null>(null);
@@ -604,17 +589,10 @@ export function ChatScreen({
     closeAttachMenu,
     '[role="menuitem"]:not([disabled])',
   );
-  useDialogFocus(
-    expiryOpen,
-    expiryDialogRef,
-    closeExpiry,
-    '[role="menuitemradio"]:not([disabled])',
-  );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
   useMenuKeyboard(messageMenu !== null, messageMenuListRef, closeMessageMenu);
   useMenuKeyboard(headerMenu, headerMenuListRef);
   useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
-  useMenuKeyboard(expiryOpen, expiryMenuRef, closeExpiry);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -631,10 +609,6 @@ export function ChatScreen({
   useEffect(() => {
     headerMenuRef.current = headerMenu;
   }, [headerMenu]);
-
-  useEffect(() => {
-    expiryOpenRef.current = expiryOpen;
-  }, [expiryOpen]);
 
   useEffect(() => {
     contactOpenRef.current = contactOpen;
@@ -1407,21 +1381,6 @@ export function ChatScreen({
     return () => clearTimeout(timer);
   }, [limitToast]);
 
-  const refreshExpiry = useCallback((): Promise<void> => {
-    return core
-      .settingsGet()
-      .then((settings) => {
-        if (mounted.current) {
-          setExpirySecs(settings.messageExpirySecs);
-        }
-      })
-      .catch(() => undefined);
-  }, [core]);
-
-  useEffect(() => {
-    void refreshExpiry();
-  }, [refreshExpiry]);
-
   // Read-only OS permission state for the Attach sheet subtitles. Reading
   // never shows a system prompt; the picker still performs the real request.
   useEffect(() => {
@@ -1466,56 +1425,6 @@ export function ChatScreen({
     setHeaderMenu(false);
     setBlockError("");
     setBlockConfirm(true);
-  }
-
-  function closeExpiry() {
-    setExpiryOpen(false);
-    setExpiryError("");
-    headerButtonRef.current?.focus();
-  }
-
-  function expiryLabel(seconds: number | null | undefined): string {
-    if (seconds === EXPIRY_24H_SECS) {
-      return t.chat.disappearing24h;
-    }
-    if (seconds === EXPIRY_7D_SECS) {
-      return t.chat.disappearing7d;
-    }
-    if (seconds === null) {
-      return t.chat.disappearingOff;
-    }
-    // Undefined or an unknown server value: show no label and do not claim Off.
-    return "";
-  }
-
-  // Disappearing messages uses the real settings_get/settings_update value
-  // and echoes whatever the core returns.
-  // 风险口径（主 PM 2026-12-17 裁定 A+C）：core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收。
-  async function chooseExpiry(seconds: number | null): Promise<void> {
-    if (expiryBusy) {
-      return;
-    }
-    setExpiryBusy(true);
-    setExpiryError("");
-    try {
-      const updated = await core.settingsUpdate({
-        patch: { messageExpirySecs: seconds },
-      });
-      if (!mounted.current) {
-        return;
-      }
-      setExpirySecs(updated.messageExpirySecs);
-      setExpiryOpen(false);
-      headerButtonRef.current?.focus();
-    } catch {
-      if (mounted.current) {
-        setExpiryError(t.profile.saveFailed);
-      }
-    } finally {
-      if (mounted.current) {
-        setExpiryBusy(false);
-      }
-    }
   }
 
   async function copyPeerAddress(): Promise<void> {
@@ -1870,10 +1779,6 @@ export function ChatScreen({
         }
         if (headerMenuRef.current) {
           closeHeaderMenu();
-          return true;
-        }
-        if (expiryOpenRef.current) {
-          closeExpiry();
           return true;
         }
         if (viewerRef.current) {
@@ -2754,17 +2659,6 @@ export function ChatScreen({
   const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
   const canSend =
     draft.trim().length > 0 && !locked && !overLimit && online;
-  const selectedExpiry =
-    expirySecs === undefined
-      ? undefined
-      : expirySecs === null
-        ? null
-        : expirySecs === EXPIRY_24H_SECS
-          ? EXPIRY_24H_SECS
-          : expirySecs === EXPIRY_7D_SECS
-            ? EXPIRY_7D_SECS
-            : "unknown";
-
   function send() {
     // Synchronous ref guard: the state update from clearing the draft may not
     // have rendered yet when a second Enter arrives.
@@ -2923,7 +2817,6 @@ export function ChatScreen({
             onClick={() => {
               // The report sheet can also block; reread before showing an action.
               void refreshBlockState();
-              void refreshExpiry();
               setHeaderMenu(true);
             }}
           >
@@ -3968,26 +3861,6 @@ export function ChatScreen({
                     <CopyIcon />
                   </span>
                 </button>
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setHeaderMenu(false);
-                    setExpiryError("");
-                    setExpiryOpen(true);
-                  }}
-                >
-                  <span className="grow">
-                    <span className="label">{t.chat.disappearingMessages}</span>
-                  </span>
-                  <span className="value">
-                    {expirySecs === undefined ? "" : expiryLabel(expirySecs)}
-                  </span>
-                  <span className="chev" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
               </div>
               <div className="dock-group-card">
                 <button
@@ -4050,71 +3923,6 @@ export function ChatScreen({
             {blockError ? (
               <p className="report-error" role="alert">
                 {blockError}
-              </p>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-      {expiryOpen ? (
-        <div
-          ref={expiryDialogRef}
-          className="sheet-wrap show"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="expiry-sheet-title"
-        >
-          <div className="sheet sheet-dock expiry-sheet">
-            <div className="sheet-handle" aria-hidden="true" />
-            <div className="sheet-head">
-              <h2 id="expiry-sheet-title">{t.chat.disappearingMessages}</h2>
-              <button
-                className="ghost"
-                type="button"
-                aria-label={t.report.close}
-                disabled={expiryBusy}
-                onClick={closeExpiry}
-              >
-                {t.close}
-              </button>
-            </div>
-            <div
-              ref={expiryMenuRef}
-              className="dock-group-card"
-              role="menu"
-              aria-labelledby="expiry-sheet-title"
-            >
-              {[
-                { secs: null, label: t.chat.disappearingOff },
-                { secs: EXPIRY_24H_SECS, label: t.chat.disappearing24h },
-                { secs: EXPIRY_7D_SECS, label: t.chat.disappearing7d },
-              ].map((option) => {
-                const selected = selectedExpiry === option.secs;
-                return (
-                  <button
-                    key={option.secs === null ? "off" : String(option.secs)}
-                    className="dock-row"
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    disabled={expiryBusy}
-                    onClick={() => void chooseExpiry(option.secs)}
-                  >
-                    <span className="grow">
-                      <span className="label">{option.label}</span>
-                    </span>
-                    {selected ? (
-                      <span className="value expiry-check" aria-hidden="true">
-                        ✓
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="dock-note expiry-note">{t.chat.disappearingNote}</p>
-            {expiryError ? (
-              <p className="report-error" role="alert">
-                {expiryError}
               </p>
             ) : null}
           </div>

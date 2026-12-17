@@ -6,6 +6,7 @@ const read = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
 const chat = read("ChatScreen.tsx");
+const settings = read("SettingsScreen.tsx");
 const app = read("KeelApp.tsx");
 const styles = read("styles.css");
 
@@ -57,7 +58,7 @@ test("C-6: copying a message shows a 2.4s status toast while failures stay inlin
 });
 
 test("C-9: Disappearing sheet uses the Quiet Dock card, rows and check styling", () => {
-  const sheet = slice(chat, "{expiryOpen ? (", "{blockConfirm ? (");
+  const sheet = slice(settings, "{askingExpiry ? (", "{askingAutoLock ? (");
   assert.match(sheet, /className="sheet sheet-dock expiry-sheet"/);
   assert.match(sheet, /className="sheet-handle" aria-hidden="true"/);
   assert.match(
@@ -70,7 +71,7 @@ test("C-9: Disappearing sheet uses the Quiet Dock card, rows and check styling",
   assert.match(sheet, /className="value expiry-check" aria-hidden="true"/);
   assert.match(
     sheet,
-    /<p className="dock-note expiry-note">\{t\.chat\.disappearingNote\}<\/p>/,
+    /<p className="dock-note expiry-note">\s*\{t\.settings\.disappearing\.note\}\s*<\/p>/,
   );
   assert.match(
     cssRule('.dock-row[aria-checked="true"] .label'),
@@ -80,8 +81,9 @@ test("C-9: Disappearing sheet uses the Quiet Dock card, rows and check styling",
   assert.match(cssRule(".expiry-check"), /font-weight: 700/);
   assert.ok(!styles.includes(".expiry-options"));
   assert.ok(!styles.includes(".pick-mark"));
-  assert.ok(!chat.includes("expiry-options"));
-  assert.ok(!chat.includes("pick-mark"));
+  assert.ok(!settings.includes("expiry-options"));
+  assert.ok(!settings.includes("pick-mark"));
+  assert.ok(!chat.includes("expiryOpen"));
 });
 
 test("C-14: the 60-second auto-send shows the limit toast once and only on the limit path", () => {

@@ -44,6 +44,12 @@ export type SettingsEntry =
       id: string;
       label: (t: Strings) => string;
       doc: SettingsDocument;
+    }
+  | {
+      /** Opens a self-contained Quiet Dock panel (no page navigation). */
+      kind: "expiry";
+      id: string;
+      label: (t: Strings) => string;
     };
 
 export type SettingsSectionId =
@@ -115,6 +121,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         page: "security",
       },
       {
+        kind: "expiry",
+        id: "disappearing",
+        label: (t) => t.settings.disappearing.title,
+      },
+      {
         kind: "page",
         id: "blocked",
         label: (t) => t.settings.blockedAccounts,
@@ -169,6 +180,51 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     ],
   },
 ];
+
+/** Supported `messageExpirySecs` durations; other non-null values are unknown. */
+export const MESSAGE_EXPIRY_24H_SECS = 86_400;
+export const MESSAGE_EXPIRY_7D_SECS = 604_800;
+
+export interface MessageExpiryOption {
+  secs: number | null;
+  label: (t: Strings) => string;
+}
+
+/** Single source of truth for the panel options and row/menu labels. */
+export const MESSAGE_EXPIRY_OPTIONS: readonly MessageExpiryOption[] = [
+  { secs: null, label: (t) => t.settings.disappearing.off },
+  { secs: MESSAGE_EXPIRY_24H_SECS, label: (t) => t.settings.disappearing.hours24 },
+  { secs: MESSAGE_EXPIRY_7D_SECS, label: (t) => t.settings.disappearing.days7 },
+];
+
+export type MessageExpirySetting = number | null | "unknown" | undefined;
+
+/**
+ * Maps a raw `messageExpirySecs` read from settings onto a known value, Off
+ * (`null`) or `"unknown"`. Unknown/invalid values never masquerade as Off.
+ */
+export function normalizeMessageExpirySetting(
+  value: unknown,
+): number | null | "unknown" {
+  if (value === null) {
+    return null;
+  }
+  for (const option of MESSAGE_EXPIRY_OPTIONS) {
+    if (option.secs !== null && value === option.secs) {
+      return option.secs;
+    }
+  }
+  return "unknown";
+}
+
+/** Empty for unread/unknown values so the row never shows a wrong state. */
+export function messageExpiryLabel(
+  value: MessageExpirySetting,
+  t: Strings,
+): string {
+  const option = MESSAGE_EXPIRY_OPTIONS.find((item) => item.secs === value);
+  return option ? option.label(t) : "";
+}
 
 /**
  * The biometric row names the device's own unlock feature (design §6.3);

@@ -1855,6 +1855,7 @@
 
         group("Security", [
           row("Lock & password", "", "settings-security"),
+          row("Disappearing messages", S.settings.expiry || "Off", "modal-expiry"),
           row("Blocked accounts", String(S.blocked.length), "settings-blocked")
         ]) +
 
@@ -2333,14 +2334,15 @@
           '<button class="primary" data-action="avatar-save">Done</button>' +
         '</div></div>');
     } else if(S.modal === "expiry"){
-      showSheet('<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
-        '<div class="sheet-head"><h2>Disappearing messages</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-        '<div class="dock-group-card">' +
+      showSheet('<div class="sheet sheet-dock expiry-sheet"><div class="sheet-handle" aria-hidden="true"></div>' +
+        '<div class="sheet-head"><h2 id="expiry-sheet-title">Disappearing messages</h2><button class="ghost" data-action="close-overlay" aria-label="Close">Close</button></div>' +
+        '<div class="dock-group-card" role="menu" aria-labelledby="expiry-sheet-title">' +
         ['Off','24 hours','7 days'].map(function(v){
-          return '<button class="dock-row" data-action="set-expiry" data-val="' + v + '"><span class="grow"><span class="label"' + (S.settings.expiry === v ? ' style="color:var(--signal)"' : '') + '>' + v + '</span></span>' + (S.settings.expiry === v ? '<span class="value" style="color:var(--signal);font-weight:700" aria-hidden="true">✓</span>' : "") + '</button>';
+          const selected = (S.settings.expiry || "Off") === v;
+          return '<button class="dock-row" type="button" role="menuitemradio" aria-checked="' + (selected ? 'true' : 'false') + '" data-action="set-expiry" data-val="' + v + '"><span class="grow"><span class="label"' + (selected ? ' style="color:var(--signal)"' : '') + '>' + v + '</span></span>' + (selected ? '<span class="value expiry-check" style="color:var(--signal);font-weight:700" aria-hidden="true">✓</span>' : "") + '</button>';
         }).join("") +
         '</div>' +
-        '<p class="dock-note">Removed from this device; the server copy expires in 7 days.</p></div>');
+        '<p class="dock-note expiry-note">Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.</p></div>');
     } else if(S.modal === "autolock"){
       showSheet('<div class="sheet"><div class="sheet-head"><h2>Auto-lock</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
         [["15m", "15 minutes", "Locks sooner. Best on shared devices."],
@@ -2582,7 +2584,6 @@
 
   function chatMenuHTML(){
     const c = activeConvo();
-    const expiry = S.settings.expiry || "Off";
     const blocked = c && !!c.blocked;
     return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
       '<div class="sheet-head"><h2>Conversation</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
@@ -2593,8 +2594,6 @@
         '<button class="dock-row" data-action="chat-contact"><span class="grow"><span class="label">View contact</span></span><span class="chev" aria-hidden="true">›</span></button>' +
         '<button class="dock-row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span>' +
           '<span class="dock-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></span></button>' +
-        '<button class="dock-row" data-action="modal-expiry"><span class="grow"><span class="label">Disappearing messages</span></span>' +
-          '<span class="value">' + esc(expiry) + '</span><span class="chev" aria-hidden="true">›</span></button>' +
       '</div>' +
       '<div class="dock-group-card">' +
         '<button class="dock-row" data-action="report-peer"><span class="grow"><span class="label">Report conversation</span></span><span class="chev" aria-hidden="true">›</span></button>' +

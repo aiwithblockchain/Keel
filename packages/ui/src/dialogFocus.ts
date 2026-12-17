@@ -3,7 +3,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { nextFocusIndex } from "./storage.ts";
 
 const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Escape, initial focus and a Tab trap for the chat sheets (design §7.3).
@@ -69,6 +69,9 @@ export function useDialogFocus(
       : focusables()[0];
     preferred?.focus();
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         escapeRef.current();

@@ -17,6 +17,10 @@ const dev = readFileSync(
   new URL("../src/devCoreClient.ts", import.meta.url),
   "utf8",
 );
+const settings = readFileSync(
+  new URL("../src/SettingsScreen.tsx", import.meta.url),
+  "utf8",
+);
 
 function slice(source: string, start: string, end: string): string {
   const from = source.indexOf(start);
@@ -70,29 +74,32 @@ test("Quiet Dock copy is finalized in both locales", () => {
   );
   assert.equal(en.membersOnlyShort, "Members only");
   assert.equal(zh.membersOnlyShort, "仅限会员");
-  assert.equal(en.disappearingMessages, "Disappearing messages");
-  assert.equal(zh.disappearingMessages, "阅后即焚");
-  assert.equal(en.disappearingOff, "Off");
-  assert.equal(zh.disappearingOff, "关闭");
-  assert.equal(en.disappearing24h, "24 hours");
-  assert.equal(zh.disappearing24h, "24 小时");
-  assert.equal(en.disappearing7d, "7 days");
-  assert.equal(zh.disappearing7d, "7 天");
+  const enExpiry = STRINGS.en.settings.disappearing;
+  const zhExpiry = STRINGS["zh-Hans"].settings.disappearing;
+  assert.equal(enExpiry.title, "Disappearing messages");
+  assert.equal(zhExpiry.title, "消息自动删除");
+  assert.equal(enExpiry.off, "Off");
+  assert.equal(zhExpiry.off, "关闭");
+  assert.equal(enExpiry.hours24, "24 hours");
+  assert.equal(zhExpiry.hours24, "24 小时");
+  assert.equal(enExpiry.days7, "7 days");
+  assert.equal(zhExpiry.days7, "7 天");
   assert.equal(
-    en.disappearingNote,
-    "Removed from this device; the server copy expires in 7 days.",
+    enExpiry.note,
+    "Applies to messages you send in all chats after you change this setting. Not per contact; already sent messages are not changed.",
   );
   assert.equal(
-    zh.disappearingNote,
-    "从本设备移除；服务器副本 7 天后过期。",
+    zhExpiry.note,
+    "更改此设置后，你在所有聊天中新发送的消息都会按此处理；不按联系人分别设置，已发送的消息不受影响。",
   );
   assert.equal(en.reportConversation, "Report conversation");
   assert.equal(zh.reportConversation, "举报会话");
 });
 
 test("the Disappearing core-consumption gap is recorded in code", () => {
-  assert.ok(chat.includes(RISK_NOTE));
+  assert.ok(settings.includes(RISK_NOTE));
   assert.ok(dev.includes(RISK_NOTE));
+  assert.ok(!chat.includes(RISK_NOTE));
 });
 
 test("chat header carries the compact title row and always shows the short address", () => {
@@ -281,7 +288,7 @@ test("Attach photo sheet replaces the old popover and keeps permission/membershi
 });
 
 test("Conversation menu is a Quiet Dock sheet with identity and all actions", () => {
-  const menu = slice(chat, "{headerMenu ? (", "{expiryOpen ? (");
+  const menu = slice(chat, "{headerMenu ? (", "{blockConfirm ? (");
   assert.match(menu, /ref=\{headerDialogRef\}/);
   assert.match(menu, /aria-labelledby="header-menu-title"/);
   assert.match(menu, /className="sheet sheet-dock"/);
@@ -293,7 +300,7 @@ test("Conversation menu is a Quiet Dock sheet with identity and all actions", ()
   assert.match(chat, /copyAddressText\(address\)/);
   assert.match(chat, /t\.profile\.addressCopied/);
   assert.match(chat, /t\.profile\.copyFailed/);
-  assert.match(menu, /t\.chat\.disappearingMessages/);
+  assert.doesNotMatch(menu, /disappearing/i);
   assert.match(menu, /t\.chat\.reportConversation/);
   assert.match(menu, /setReportTarget\(\{ peer: address \}\)/);
   assert.match(menu, /t\.blocked\.unblock/);
@@ -307,13 +314,16 @@ test("Conversation menu is a Quiet Dock sheet with identity and all actions", ()
   assert.match(chat, /useMenuKeyboard\(headerMenu, headerMenuListRef\)/);
 });
 
-test("Disappearing sheet reads and writes the real core settings value", () => {
-  const sheet = slice(chat, "{expiryOpen ? (", "{blockConfirm ? (");
+test("Settings Disappearing sheet reads and writes the real core settings value", () => {
+  const sheet = slice(settings, "{askingExpiry ? (", "{askingAutoLock ? (");
   assert.match(sheet, /ref=\{expiryDialogRef\}/);
   assert.match(sheet, /className="sheet sheet-dock expiry-sheet"/);
   assert.match(sheet, /className="sheet-handle" aria-hidden="true"/);
   assert.match(sheet, /aria-labelledby="expiry-sheet-title"/);
-  assert.match(sheet, /<h2 id="expiry-sheet-title">\{t\.chat\.disappearingMessages\}<\/h2>/);
+  assert.match(
+    sheet,
+    /<h2 id="expiry-sheet-title">\{t\.settings\.disappearing\.title\}<\/h2>/,
+  );
   assert.match(sheet, /ref=\{expiryMenuRef\}/);
   assert.match(sheet, /className="dock-group-card"/);
   assert.match(sheet, /role="menu"/);
@@ -323,35 +333,40 @@ test("Disappearing sheet reads and writes the real core settings value", () => {
   assert.match(sheet, /aria-checked=\{selected\}/);
   assert.match(
     sheet,
-    /<span className="grow">\s*\n\s*<span className="label">\{option\.label\}<\/span>\s*\n\s*<\/span>/,
+    /<span className="grow">\s*\n\s*<span className="label">\{option\.label\(t\)\}<\/span>\s*\n\s*<\/span>/,
   );
   assert.match(sheet, /className="value expiry-check" aria-hidden="true"/);
   assert.match(
     sheet,
-    /<p className="dock-note expiry-note">\{t\.chat\.disappearingNote\}<\/p>/,
+    /<p className="dock-note expiry-note">\s*\{t\.settings\.disappearing\.note\}\s*<\/p>/,
   );
   assert.doesNotMatch(sheet, /expiry-options/);
   assert.doesNotMatch(sheet, /pick-mark/);
-  assert.match(sheet, /t\.chat\.disappearingOff/);
-  assert.match(sheet, /t\.chat\.disappearing24h/);
-  assert.match(sheet, /t\.chat\.disappearing7d/);
-  assert.match(sheet, /t\.chat\.disappearingNote/);
-  assert.match(sheet, /disabled=\{expiryBusy\}/);
-  assert.match(sheet, /expiryError/);
-  assert.match(chat, /const EXPIRY_24H_SECS = 86_400;/);
-  assert.match(chat, /const EXPIRY_7D_SECS = 604_800;/);
-  assert.match(chat, /core\s*\.settingsGet\(\)/);
+  assert.match(sheet, /MESSAGE_EXPIRY_OPTIONS\.map\(\(option\) => \{/);
+  assert.match(sheet, /t\.settings\.disappearing\.note/);
+  assert.match(sheet, /disabled=\{expiryBusy \|\| expiryLoading\}/);
+  assert.match(sheet, /expiryErrorText/);
+  assert.match(settings, /MESSAGE_EXPIRY_OPTIONS/);
+  assert.match(settings, /core\s*\.settingsGet\(\)/);
   assert.match(
-    chat,
+    settings,
     /core\.settingsUpdate\(\{\s*patch: \{ messageExpirySecs: seconds \},\s*\}\)/,
   );
-  assert.match(chat, /setExpirySecs\(updated\.messageExpirySecs\)/);
   assert.match(
-    chat,
-    /useDialogFocus\(\s*expiryOpen,\s*expiryDialogRef,\s*closeExpiry,\s*'\[role="menuitemradio"\]:not\(\[disabled\]\)',\s*\)/,
+    settings,
+    /setMessageExpiry\(\s*normalizeMessageExpirySetting\(updated\.messageExpirySecs\),\s*\)/,
   );
-  assert.match(chat, /useMenuKeyboard\(expiryOpen, expiryMenuRef, closeExpiry\)/);
-  assert.match(chat, /if \(expiryOpenRef\.current\)/);
+  assert.match(
+    settings,
+    /useDialogFocus\(\s*askingExpiry,\s*expiryDialogRef,\s*\(\) => requestCloseExpiryDialog\(\),\s*'\[role="menuitemradio"\]\[aria-checked="true"\]:not\(\[disabled\]\)',\s*\)/,
+  );
+  assert.match(
+    settings,
+    /useMenuKeyboard\(askingExpiry, expiryMenuRef, requestCloseExpiryDialog\)/,
+  );
+  assert.match(settings, /if \(askingExpiryRef\.current\)/);
+  // The old conversation-menu entry and sheet were removed from ChatScreen.
+  assert.doesNotMatch(chat, /disappearing|expiryOpen|chooseExpiry/);
 });
 
 test("dev client persists messageExpirySecs for preview and tests", async () => {
