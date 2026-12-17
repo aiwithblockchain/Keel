@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
@@ -13,6 +14,7 @@ use keel_contracts::messaging::{
     SyncPullRequest,
 };
 use keel_contracts::push::{NotificationPermission, PushState};
+use keel_contracts::settings::{SettingsPatch, SettingsUpdateRequest};
 use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
 use keel_core::keys::comm_key;
 use keel_core::{KeyPair, Mnemonic, envelope};
@@ -24,6 +26,7 @@ use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::messages::{InboundFailure, TerminalReason};
+use super::rows;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
 use crate::StorageGate;
 use crate::store::FileStore;
@@ -113,7 +116,39 @@ struct Harness {
     _dir: TestDir,
 }
 
+struct ManualClock(AtomicU64);
+
+impl ManualClock {
+    fn new(now_ms: u64) -> Arc<Self> {
+        Arc::new(Self(AtomicU64::new(now_ms)))
+    }
+
+    fn set(&self, now_ms: u64) {
+        self.0.store(now_ms, Ordering::SeqCst);
+    }
+
+    fn advance(&self, delta_ms: u64) {
+        let current = self.0.load(Ordering::SeqCst);
+        self.0
+            .store(current.saturating_add(delta_ms), Ordering::SeqCst);
+    }
+}
+
+impl super::clock::Clock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        0
+    }
+}
+
 fn harness(name: &str, network: bool) -> Harness {
+    harness_with_clock(name, network, Arc::new(super::clock::SystemClock::new()))
+}
+
+fn harness_with_clock(name: &str, network: bool, clock: Arc<dyn super::clock::Clock>) -> Harness {
     let dir = TestDir::new(name);
     let vault = Arc::new(VaultSession::new(
         FileStore::new(dir.path().join("keystore.v1")),
@@ -145,9 +180,12 @@ fn harness(name: &str, network: bool) -> Harness {
         Arc::clone(&mock) as Arc<dyn HttpTransport>,
         Arc::new(super::tokens::MemoryTokenStore::new())
             as Arc<dyn super::tokens::RefreshTokenStore>,
-        Arc::new(super::clock::SystemClock::new()),
+        clock,
         Arc::clone(&gate),
         ReadyOrigin::CommitOrImport,
+        Arc::new(
+            crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+        ),
     )
     .expect("service")
     .with_event_sink(Arc::clone(&events) as Arc<dyn MessagingEventSink>);
@@ -3292,6 +3330,10 @@ async fn persisted_download_survives_restart_without_network() {
         Arc::new(super::clock::SystemClock::new()),
         Arc::clone(&harness.gate),
         ReadyOrigin::CommitOrImport,
+        Arc::new(
+            crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
+                .expect("settings"),
+        ),
     )
     .expect("restart");
     assert!(!std::path::Path::new(handle).exists());
@@ -5552,4 +5594,2168 @@ async fn media_never_reaches_the_first_request_cap() {
         !super::messages::first_request_fits(inner.len()),
         "a 4 KiB gate would reject this media inner"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Disappearing messages (B1-1): expiry snapshots, anchors, tombstones, cleanup.
+// ---------------------------------------------------------------------------
+
+fn set_message_expiry(harness: &Harness, secs: Option<u64>) {
+    let mut patch = SettingsPatch {
+        auto_decrypt: None,
+        auto_lock_minutes: None,
+        message_expiry_secs: None,
+        cache_cleanup_interval: None,
+    };
+    patch.message_expiry_secs = Some(secs);
+    harness
+        .service
+        .settings_store()
+        .settings_update(SettingsUpdateRequest { patch })
+        .expect("set message expiry");
+}
+
+fn expiry_row(
+    harness: &Harness,
+    id: &str,
+) -> (
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    i64,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT exp_secs, read_at, expire_at, deleted_at, exp_checked, unread, \
+                 envelope, local_blob FROM messages WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )?)
+        })
+        .expect("expiry row")
+}
+
+fn inbound_text_with_exp(
+    harness: &Harness,
+    peer_key: &KeyPair,
+    peer_address: &str,
+    id: [u8; 16],
+    ts: u64,
+    text: &str,
+    exp: Option<u64>,
+) -> Vec<u8> {
+    let own = own_address(harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let inner = envelope::text_inner_with_exp(text, None, exp);
+    let sealed = envelope::seal(
+        peer_key,
+        peer_address,
+        &own,
+        &own_public,
+        id,
+        ts,
+        envelope::KIND_TEXT,
+        &inner,
+    )
+    .expect("seal");
+    envelope::encode(&sealed)
+}
+
+fn set_row_expire_at(harness: &Harness, id: &str, expire_at: i64) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, expire_at],
+            )?;
+            Ok(())
+        })
+        .expect("set expire_at");
+}
+
+fn upload_accepted_for(
+    media_id: &'static str,
+) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static {
+    move |request| {
+        let ciphertext_size = request.body.as_ref().map_or(0, Vec::len) as u64;
+        let sha = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "X-Keel-Ciphertext-Sha256")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        HttpResponse {
+            status: 200,
+            body: json!({
+                "mediaId": media_id,
+                "acceptedAt": 100u64,
+                "expiresAt": 200u64,
+                "ciphertextSize": ciphertext_size,
+                "ciphertextSha256": sha,
+            })
+            .to_string()
+            .into_bytes(),
+            retry_after_ms: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn send_snapshot_writes_expiry_columns_and_inner_exp_without_retroactive_change() {
+    let harness = harness("expiry-send-snapshot", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    set_message_expiry(&harness, Some(86_400));
+    harness.mock.push_fn(accepted(5));
+    let first = harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "day"))
+        .await
+        .expect("send 24h");
+    let sent_at = first.sent_at.expect("sent_at");
+    let expected_expire = sent_at + 86_400_000;
+    let row = expiry_row(&harness, &first.id);
+    assert_eq!(row.0, Some(86_400));
+    assert_eq!(row.1, None);
+    assert_eq!(row.2, Some(expected_expire as i64));
+    assert_eq!(row.3, None);
+    assert_eq!(row.4, 1);
+    assert_eq!(row.5, 0);
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, Some(86_400));
+
+    // Changing the setting later never rewrites the existing row.
+    set_message_expiry(&harness, Some(604_800));
+    assert_eq!(expiry_row(&harness, &first.id), row);
+
+    harness.mock.push_fn(accepted(6));
+    let second = harness
+        .service
+        .message_send(send_request(&peer_address, "c2", "week"))
+        .await
+        .expect("send 7d");
+    let second_row = expiry_row(&harness, &second.id);
+    assert_eq!(second_row.0, Some(604_800));
+    assert_eq!(
+        second_row.2,
+        Some((second.sent_at.expect("sent") + 604_800_000) as i64)
+    );
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, Some(604_800));
+
+    set_message_expiry(&harness, None);
+    harness.mock.push_fn(accepted(7));
+    let third = harness
+        .service
+        .message_send(send_request(&peer_address, "c3", "off"))
+        .await
+        .expect("send off");
+    let third_row = expiry_row(&harness, &third.id);
+    assert_eq!(third_row.0, None);
+    assert_eq!(third_row.2, None);
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, None);
+}
+
+#[tokio::test]
+async fn retry_keeps_the_original_expiry_snapshot_and_sent_at() {
+    let harness = harness("expiry-retry-snapshot", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    set_message_expiry(&harness, Some(86_400));
+    harness.mock.push_error(unanswered_timeout());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "c1", "retry-me"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let id = message_id_for(&harness, &peer_address);
+    let before = expiry_row(&harness, &id);
+    let sent_at = before.2.expect("expire_at") - 86_400_000;
+    assert_eq!(before.0, Some(86_400));
+
+    set_message_expiry(&harness, Some(604_800));
+    harness.mock.push_fn(accepted(8));
+    let retried = harness
+        .service
+        .message_retry(MessageRetryRequest { id: id.clone() })
+        .await
+        .expect("retry");
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, Some(86_400));
+    let after = expiry_row(&harness, &id);
+    assert_eq!(after.0, Some(86_400));
+    assert_eq!(after.2, Some(sent_at + 86_400_000));
+    assert_eq!(retried.status, MessageStatus::Sent);
+}
+
+#[tokio::test]
+async fn outbound_media_rebinds_main_and_preview_and_expiry_cleans_all_artifacts() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-out-media",
+        true,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let mut main = media_upload_request(&peer_address);
+    main.task_id = "task-main".into();
+    main.upload_id = "upload-main".into();
+    main.message_id = "placeholder-main".into();
+    main.attachment_id = "att-main".into();
+    main.variant = MediaVariant::Media;
+    harness.mock.push_fn(upload_accepted_for("media-main"));
+    harness
+        .service
+        .media_upload(main)
+        .await
+        .expect("upload main");
+
+    let mut preview = media_upload_request(&peer_address);
+    preview.task_id = "task-preview".into();
+    preview.upload_id = "upload-preview".into();
+    preview.message_id = "placeholder-preview".into();
+    preview.attachment_id = "att-main".into();
+    preview.variant = MediaVariant::Preview;
+    harness.mock.push_fn(upload_accepted_for("media-preview"));
+    harness
+        .service
+        .media_upload(preview)
+        .await
+        .expect("upload preview");
+
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    set_message_expiry(&harness, Some(86_400));
+    harness.mock.push_fn(accepted(7));
+    let sent = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "client-media".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-main".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-main".into(),
+                preview_media_id: Some("media-preview".into()),
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .expect("send media");
+    let bound: Vec<(String, String)> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let mut statement = connection
+                .prepare("SELECT media_id, message_id FROM media_objects ORDER BY media_id")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("media rows");
+    assert_eq!(
+        bound,
+        vec![
+            ("media-main".to_owned(), sent.id.clone()),
+            ("media-preview".to_owned(), sent.id.clone()),
+        ],
+        "both main and preview objects bind to the sent message"
+    );
+
+    // Materialize a kernel temp view for the main object.
+    let downloaded = harness
+        .service
+        .media_download(MediaDownloadRequest {
+            task_id: "task-view".into(),
+            media_id: "media-main".into(),
+        })
+        .await
+        .expect("download outbound");
+    let handle_path = match &downloaded.payload {
+        keel_contracts::media::MediaPayload::Handle { handle } => PathBuf::from(handle),
+        _ => panic!("expected handle"),
+    };
+    assert!(handle_path.is_file());
+    let main_file = harness
+        ._dir
+        .path()
+        .join("media-objects/sent/upload-main.ct");
+    let preview_file = harness
+        ._dir
+        .path()
+        .join("media-objects/sent/upload-preview.ct");
+    assert!(main_file.is_file() && preview_file.is_file());
+
+    clock.set(1_700_000_000_000 + 86_400_000);
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    let row = expiry_row(&harness, &sent.id);
+    assert!(row.3.is_some(), "tombstoned");
+    assert!(
+        row.6.is_none() && row.7.is_none(),
+        "content columns cleared"
+    );
+    assert_eq!(row.5, 0);
+    let media_count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media count");
+    assert_eq!(media_count, 0);
+    assert!(!main_file.exists() && !preview_file.exists());
+    assert!(!handle_path.exists(), "kernel temp view removed");
+    assert!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address,
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+            .messages
+            .is_empty()
+    );
+    let expired_events: Vec<_> = harness
+        .events
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            MessagingEvent::MessagesExpired(payload) => Some(payload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(expired_events.len(), 1);
+    assert_eq!(expired_events[0].message_ids, vec![sent.id]);
+    let mut media_ids = expired_events[0].media_ids.clone();
+    media_ids.sort();
+    assert_eq!(media_ids, vec!["media-main", "media-preview"]);
+}
+
+#[tokio::test]
+async fn invalid_outbound_media_ownership_rolls_back_the_send() {
+    let harness = harness("expiry-out-rebind-rollback", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let mut main = media_upload_request(&peer_address);
+    main.task_id = "task-main".into();
+    main.upload_id = "upload-main".into();
+    main.message_id = "placeholder-main".into();
+    main.attachment_id = "att-main".into();
+    harness.mock.push_fn(upload_accepted_for("media-main"));
+    harness
+        .service
+        .media_upload(main)
+        .await
+        .expect("upload main");
+    let mut preview = media_upload_request(&peer_address);
+    preview.task_id = "task-preview".into();
+    preview.upload_id = "upload-preview".into();
+    preview.message_id = "placeholder-preview".into();
+    preview.attachment_id = "att-main".into();
+    preview.variant = MediaVariant::Preview;
+    harness.mock.push_fn(upload_accepted_for("media-preview"));
+    harness
+        .service
+        .media_upload(preview)
+        .await
+        .expect("upload preview");
+    // Corrupt the preview row's direction: the send-time rebind must notice
+    // and roll the whole transaction back.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE media_objects SET direction = 1 WHERE media_id = 'media-preview'",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("corrupt preview direction");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let requests_before = harness.mock.requests().len();
+    let error = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address,
+            client_id: "client-bad-media".into(),
+            kind: MessageKind::Media,
+            text: None,
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-main".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-main".into(),
+                preview_media_id: Some("media-preview".into()),
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(harness.mock.requests().len(), requests_before);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let messages: i64 = connection.query_row(
+                "SELECT count(*) FROM messages WHERE client_id = 'client-bad-media'",
+                [],
+                |row| row.get(0),
+            )?;
+            let maps: i64 = connection.query_row(
+                "SELECT count(*) FROM client_id_map WHERE client_id = 'client-bad-media'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!((messages, maps), (0, 0));
+            let bound: Option<String> = connection.query_row(
+                "SELECT message_id FROM media_objects WHERE media_id = 'media-main'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(bound.as_deref(), Some("placeholder-main"));
+            Ok(())
+        })
+        .expect("rolled back");
+}
+
+#[tokio::test]
+async fn inbound_exp_anchors_on_first_mark_read_only() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-anchor",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (peer_key, peer_address) = peer();
+    let bytes = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE1; 16],
+        1_000,
+        "burn after reading",
+        Some(86_400),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    let row = expiry_row(&harness, &applied.message_id);
+    assert_eq!(row.0, Some(86_400));
+    assert_eq!(row.1, None);
+    assert_eq!(row.2, None);
+    assert_eq!(row.4, 1);
+    assert_eq!(row.5, 1);
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    // Reading the list must not anchor or write.
+    assert_eq!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+            .messages
+            .len(),
+        1
+    );
+    assert_eq!(expiry_row(&harness, &applied.message_id), row);
+
+    clock.advance(5_000);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read");
+    let anchored = expiry_row(&harness, &applied.message_id);
+    assert_eq!(anchored.1, Some(1_700_000_005_000));
+    assert_eq!(
+        anchored.2,
+        Some(1_700_000_005_000 + 86_400_000),
+        "first read anchors now + exp"
+    );
+    assert_eq!(anchored.5, 0);
+    clock.advance(10_000);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("repeat mark read");
+    let repeated = expiry_row(&harness, &applied.message_id);
+    assert_eq!(
+        (repeated.1, repeated.2),
+        (anchored.1, anchored.2),
+        "repeat mark_read never re-anchors"
+    );
+
+    let no_exp = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE2; 16],
+        1_100,
+        "plain",
+        None,
+    );
+    let second = harness
+        .service
+        .apply_inbound(&no_exp, 6)
+        .expect("apply")
+        .expect("inserted");
+    let row = expiry_row(&harness, &second.message_id);
+    assert_eq!(row.0, None);
+    assert_eq!(row.4, 1);
+    assert_eq!(row.5, 1);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read");
+    let row = expiry_row(&harness, &second.message_id);
+    assert_eq!(row.2, None);
+    assert_eq!(row.5, 0);
+}
+
+#[tokio::test]
+async fn lazy_backparse_once_covers_old_rows_failures_and_worker_without_anchor() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-backparse",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (peer_key, peer_address) = peer();
+    let bytes = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE3; 16],
+        1_000,
+        "old expired",
+        Some(86_400),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    // Simulate a pre-upgrade already-read row: unread=0, exp_checked=0.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET exp_checked = 0, exp_secs = NULL, read_at = NULL, \
+                 expire_at = NULL, unread = 0 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("downgrade row");
+    harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list must not write");
+    assert_eq!(expiry_row(&harness, &applied.message_id).4, 0);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read");
+    let anchored = expiry_row(&harness, &applied.message_id);
+    assert_eq!(anchored.0, Some(86_400));
+    assert_eq!(anchored.1, Some(1_700_000_000_000));
+    assert_eq!(anchored.2, Some(1_700_000_000_000 + 86_400_000));
+    assert_eq!(anchored.4, 1);
+
+    // Decrypt failure marks checked=1 without blocking valid rows.
+    let corrupt_id = "corrupt-backparse";
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let seq: i64 = connection.query_row(
+                "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
+                [],
+                |row| row.get(0),
+            )?;
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                  envelope, unread, exp_checked) \
+                 VALUES (?1, 1, ?2, 1, 'delivered', 10, 10, ?3, X'00', 1, 0)",
+                rusqlite::params![corrupt_id, &peer_address, seq],
+            )?;
+            Ok(())
+        })
+        .expect("corrupt row");
+    let valid_no_exp = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE4; 16],
+        1_000,
+        "no expiry old",
+        None,
+    );
+    let valid = harness
+        .service
+        .apply_inbound(&valid_no_exp, 6)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET exp_checked = 0, exp_secs = NULL, unread = 1 WHERE id = ?1",
+                [&valid.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("downgrade no-exp row");
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read with failure");
+    let corrupt = expiry_row(&harness, corrupt_id);
+    assert_eq!(corrupt.0, None);
+    assert_eq!(corrupt.4, 1);
+    let plain = expiry_row(&harness, &valid.message_id);
+    assert_eq!(plain.0, None);
+    assert_eq!(plain.2, None);
+    assert_eq!(plain.4, 1);
+    assert_eq!(plain.5, 0);
+
+    // Worker explicit backparse writes exp_secs/exp_checked but never anchors
+    // an unread row.
+    let worker_row = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE5; 16],
+        1_000,
+        "worker backparse",
+        Some(604_800),
+    );
+    let worker = harness
+        .service
+        .apply_inbound(&worker_row, 7)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET exp_checked = 0, exp_secs = NULL, read_at = NULL, \
+                 expire_at = NULL, unread = 1 WHERE id = ?1",
+                [&worker.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("downgrade worker row");
+    harness.service.expiry_backparse_once_for_test();
+    let backparsed = expiry_row(&harness, &worker.message_id);
+    assert_eq!(backparsed.0, Some(604_800));
+    assert_eq!(backparsed.1, None);
+    assert_eq!(backparsed.2, None);
+    assert_eq!(backparsed.4, 1);
+    assert_eq!(backparsed.5, 1, "worker backparse does not mark read");
+
+    // A guarded write failure rolls back exp_checked for a retry.
+    let retry_row = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE6; 16],
+        1_000,
+        "rollback backparse",
+        Some(86_400),
+    );
+    let retry = harness
+        .service
+        .apply_inbound(&retry_row, 8)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET exp_checked = 0, exp_secs = NULL, read_at = NULL, \
+                 expire_at = NULL, unread = 1 WHERE id = ?1",
+                [&retry.message_id],
+            )?;
+            connection.execute_batch("PRAGMA query_only = ON")?;
+            Ok(())
+        })
+        .expect("query_only");
+    let error = harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    let still = expiry_row(&harness, &retry.message_id);
+    assert_eq!(still.0, None);
+    assert_eq!(still.4, 0);
+    assert_eq!(still.5, 1);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute_batch("PRAGMA query_only = OFF")?;
+            Ok(())
+        })
+        .expect("writable");
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("retry mark read");
+    let after = expiry_row(&harness, &retry.message_id);
+    assert_eq!(after.0, Some(86_400));
+    assert_eq!(after.2, Some(1_700_000_000_000 + 86_400_000));
+    assert_eq!(after.4, 1);
+}
+
+fn insert_test_message_row(
+    harness: &Harness,
+    id: &str,
+    peer: &str,
+    direction: i64,
+    local_seq: i64,
+    expire_at: Option<i64>,
+    with_content: bool,
+) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, client_id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                  envelope, local_blob, nonce, unread, exp_secs, expire_at, exp_checked) \
+                 VALUES (?1, ?1, ?2, ?3, 1, 'delivered', 100, 100, ?4, ?5, ?6, ?7, 1, 86400, ?8, 1)",
+                rusqlite::params![
+                    id,
+                    direction,
+                    peer,
+                    local_seq,
+                    with_content.then_some(vec![1u8, 2, 3]),
+                    with_content.then_some(vec![4u8, 5, 6]),
+                    with_content.then_some(vec![7u8; 24]),
+                    expire_at
+                ],
+            )?;
+            Ok(())
+        })
+        .expect("insert test message");
+}
+
+fn insert_test_media_row(harness: &Harness, message_id: &str, media_id: &str) {
+    insert_test_media_row_with_direction(harness, message_id, media_id, rows::DIRECTION_IN);
+}
+
+fn insert_test_media_row_with_direction(
+    harness: &Harness,
+    message_id: &str,
+    media_id: &str,
+    direction: i64,
+) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO media_objects \
+                 (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+                  plaintext_size, key_sealed, key_nonce, header, ciphertext_size, chunk_bytes, \
+                  chunks, direction, created_at) \
+                 VALUES (?1, ?1, ?2, 'peer', 'att', 'media', 'image', 'image/jpeg', 1, \
+                  X'00', X'00', X'00', 1, 1, 1, ?3, 1)",
+                rusqlite::params![media_id, message_id, direction],
+            )?;
+            Ok(())
+        })
+        .expect("insert test media");
+}
+
+fn msg_count(harness: &Harness) -> i64 {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?)
+        })
+        .expect("message count")
+}
+
+fn deleted_count(harness: &Harness) -> i64 {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("deleted count")
+}
+
+fn expired_events(harness: &Harness) -> Vec<keel_contracts::events::MessagesExpiredPayload> {
+    harness
+        .events
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            MessagingEvent::MessagesExpired(payload) => Some(payload),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn expired_rows_hide_from_reads_and_sync_but_membership_survives() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-read-filters",
+        true,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let bytes = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xF0; 16],
+        1_000,
+        "will expire",
+        Some(86_400),
+    );
+    let inbound = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    set_message_expiry(&harness, Some(86_400));
+    harness.mock.push_fn(accepted(9));
+    let outbound = harness
+        .service
+        .message_send(send_request(&peer_address, "c-out", "mine"))
+        .await
+        .expect("send");
+    assert!(
+        harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&outbound.id)
+    );
+    // Expire only the inbound row (uncleaned): every read path hides it.
+    let now = 1_700_000_000_000i64;
+    set_row_expire_at(&harness, &inbound.message_id, now - 1);
+    assert!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+            .messages
+            .iter()
+            .all(|message| message.id != inbound.message_id)
+    );
+    assert!(harness.service.latest_inbound_text(&peer_address).is_none());
+    let pulled = harness
+        .service
+        .sync_pull(SyncPullRequest {
+            cursor: Some("0".into()),
+            limit: Some(100),
+        })
+        .expect("sync");
+    assert!(
+        pulled
+            .changes
+            .iter()
+            .all(|change| change.id != inbound.message_id),
+        "expired rows are excluded from sync_pull"
+    );
+    let summaries = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    let summary = summaries
+        .iter()
+        .find(|summary| summary.address == peer_address)
+        .expect("membership survives");
+    assert!(
+        summary
+            .last_preview
+            .as_ref()
+            .is_none_or(|text| text != "will expire")
+    );
+
+    // Tombstone the outbound row: membership stays, list/retry/poll exclude it,
+    // and duplicate clientId returns the original identity without a resend.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = ?2, envelope = NULL, local_blob = NULL, \
+                 nonce = NULL, unread = 0 WHERE id = ?1",
+                rusqlite::params![&outbound.id, now],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone outbound");
+    assert!(
+        !harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&outbound.id)
+    );
+    let requests_before = harness.mock.requests().len();
+    let retry_error = harness
+        .service
+        .message_retry(MessageRetryRequest {
+            id: outbound.id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(retry_error.code, ErrorCode::NotFound);
+    let duplicate = harness
+        .service
+        .message_send(send_request(&peer_address, "c-out", "mine"))
+        .await
+        .expect("duplicate client id");
+    assert_eq!(duplicate.id, outbound.id);
+    assert_eq!(duplicate.status, outbound.status);
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before,
+        "tombstoned retry/duplicate never touches the network"
+    );
+    let after = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    let summary = after
+        .iter()
+        .find(|summary| summary.address == peer_address)
+        .expect("accepted membership survives all tombstones");
+    assert_eq!(summary.unread, 0);
+    assert!(summary.last_preview.is_none());
+    assert!(summary.last_message_status.is_none());
+}
+
+#[tokio::test]
+async fn tombstone_replay_skips_profile_update_and_receipts_are_noop() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-tombstone-replay",
+        true,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    // Pending first request, then tombstone before late receipts arrive.
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "c-request", "hello"))
+        .await
+        .expect("send request");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        Relation::Requested
+    );
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = ?2, local_blob = NULL, nonce = NULL WHERE id = ?1",
+                rusqlite::params![&sent.id, 1_700_000_000_000i64],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone request");
+    let event_count_before = harness.events.events().len();
+    assert!(
+        !harness
+            .service
+            .apply_receipt(&sent.id, DeliveryStatus::Delivered)
+            .expect("receipt")
+    );
+    assert!(
+        !harness
+            .service
+            .apply_receipt(&sent.id, DeliveryStatus::Undelivered)
+            .expect("receipt")
+    );
+    assert_eq!(row_status(&harness, &sent.id), "sent");
+    assert_eq!(
+        harness
+            .service
+            .relation_of(&peer_address)
+            .expect("relation"),
+        Relation::Requested,
+        "late receipts never settle a tombstoned request"
+    );
+    assert_eq!(
+        harness.events.events().len(),
+        event_count_before,
+        "no receipt/relation event for a tombstoned row"
+    );
+
+    // Inbound replay of a tombstoned row: skip decrypt/profile update, advance
+    // cursor, and do not recreate content.
+    let profile = envelope::ProfileFields {
+        nickname: Some("OldNick".into()),
+        avatar_id: Some(3),
+    };
+    let frame = inbound_text_with_profile(
+        &harness,
+        [0xF1; 16],
+        1_700_000_777_000,
+        "replayed",
+        Some(&profile),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&frame, 20)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE peer_profiles SET nickname = 'Keep', avatar_id = NULL, updated_at = 0 \
+                 WHERE peer = ?1",
+                [&peer_address],
+            )?;
+            connection.execute(
+                "UPDATE messages SET deleted_at = ?2, envelope = NULL, local_blob = NULL, \
+                 nonce = NULL, unread = 0 WHERE id = ?1",
+                rusqlite::params![&applied.message_id, 1_700_000_000_000i64],
+            )?;
+            connection.execute(
+                "UPDATE sync_state SET last_applied_seq = 0 WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+            )?;
+            Ok(())
+        })
+        .expect("prepare replay");
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&frame, 21)
+            .expect("tombstone replay consumed")
+            .is_none()
+    );
+    let (nickname, cursor): (Option<String>, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let nickname = connection.query_row(
+                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            Ok((nickname, cursor))
+        })
+        .expect("replay checks");
+    assert_eq!(nickname.as_deref(), Some("Keep"));
+    assert_eq!(cursor, 21);
+    let (deleted_at, envelope): (Option<i64>, Option<Vec<u8>>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT deleted_at, envelope FROM messages WHERE id = ?1",
+                [&applied.message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("row");
+    assert!(deleted_at.is_some() && envelope.is_none());
+
+    // Expired-but-uncleaned replay follows the same precheck path.
+    let stale_frame = inbound_text_with_profile(
+        &harness,
+        [0xF2; 16],
+        1_700_000_777_000,
+        "expired replay",
+        Some(&profile),
+    );
+    let stale = harness
+        .service
+        .apply_inbound(&stale_frame, 30)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE peer_profiles SET nickname = 'Keep2', updated_at = 0 WHERE peer = ?1",
+                [&peer_address],
+            )?;
+            connection.execute(
+                "UPDATE messages SET expire_at = 1 WHERE id = ?1",
+                [&stale.message_id],
+            )?;
+            connection.execute(
+                "UPDATE sync_state SET last_applied_seq = 0 WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+            )?;
+            Ok(())
+        })
+        .expect("prepare stale");
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&stale_frame, 31)
+            .expect("expired replay consumed")
+            .is_none()
+    );
+    let (nickname, cursor): (Option<String>, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let nickname = connection.query_row(
+                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            Ok((nickname, cursor))
+        })
+        .expect("stale checks");
+    assert_eq!(nickname.as_deref(), Some("Keep2"));
+    assert_eq!(cursor, 31);
+    assert_eq!(msg_count(&harness), 3, "no duplicate rows were created");
+    let _ = peer_key;
+}
+
+#[tokio::test]
+async fn late_media_ack_after_expiry_is_already_acked_without_resurrection() {
+    let harness = harness("expiry-late-media-ack", false);
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(msg_count(&harness), 1, "tombstone row stays");
+    assert_eq!(deleted_count(&harness), 1);
+    let media_count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media count");
+    assert_eq!(media_count, 0);
+    let requests_before = harness.mock.requests().len();
+    let acked = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("late ack");
+    assert!(acked.already_acked);
+    assert_eq!(acked.acked_at, None);
+    assert_eq!(harness.mock.requests().len(), requests_before);
+    let media_count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media count");
+    assert_eq!(media_count, 0, "late ack never recreates media rows");
+}
+
+#[tokio::test]
+async fn cleanup_batch_is_capped_at_200_and_emits_only_when_rows_were_deleted() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-batch-cap",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    for index in 0..205i64 {
+        let expire_at = if index == 204 {
+            1_700_000_000_000
+        } else {
+            1_699_999_999_999
+        };
+        insert_test_message_row(
+            &harness,
+            &format!("due-{index}"),
+            &peer_address,
+            1,
+            index + 1,
+            Some(expire_at),
+            true,
+        );
+    }
+    insert_test_message_row(
+        &harness,
+        "future",
+        &peer_address,
+        1,
+        300,
+        Some(1_700_000_000_001),
+        true,
+    );
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(deleted_count(&harness), 200);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids.len(), 200);
+    assert!(events[0].media_ids.is_empty());
+    let one = expiry_row(&harness, "due-0");
+    assert!(one.3.is_some());
+    assert!(one.6.is_none() && one.7.is_none());
+    assert_eq!(one.5, 0);
+
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(deleted_count(&harness), 205);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].message_ids.len(), 5);
+    assert!(!harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(expired_events(&harness).len(), 2);
+    let future = expiry_row(&harness, "future");
+    assert!(future.3.is_none());
+    assert_eq!(msg_count(&harness), 206);
+}
+
+#[tokio::test]
+async fn cleanup_rolls_back_on_db_failure_and_stops_on_epoch_change() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-cleanup-rollback",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    insert_test_message_row(
+        &harness,
+        "rollback-row",
+        &peer_address,
+        1,
+        1,
+        Some(1_699_999_999_999),
+        true,
+    );
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute_batch("PRAGMA query_only = ON")?;
+            Ok(())
+        })
+        .expect("query_only");
+    assert!(!harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(deleted_count(&harness), 0);
+    assert!(expired_events(&harness).is_empty());
+    let row = expiry_row(&harness, "rollback-row");
+    assert!(row.3.is_none() && row.6.is_some() && row.7.is_some());
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute_batch("PRAGMA query_only = OFF")?;
+            Ok(())
+        })
+        .expect("writable");
+
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    assert!(!harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(deleted_count(&harness), 0);
+    assert!(expired_events(&harness).is_empty());
+    assert!(expiry_row(&harness, "rollback-row").3.is_none());
+}
+
+#[tokio::test]
+async fn cleanup_splits_more_than_600_media_ids_without_truncation() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-media-split",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    for index in 0..150i64 {
+        let id = format!("split-{index}");
+        insert_test_message_row(
+            &harness,
+            &id,
+            &peer_address,
+            1,
+            index + 1,
+            Some(1_699_999_999_999),
+            true,
+        );
+        for media in 0..5 {
+            insert_test_media_row(&harness, &id, &format!("split-media-{index}-{media}"));
+        }
+    }
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 2, "750 media ids split into 600 + 150");
+    let mut all_messages = std::collections::HashSet::new();
+    let mut all_media = std::collections::HashSet::new();
+    for event in &events {
+        assert!(!event.message_ids.is_empty());
+        assert!(!event.media_ids.is_empty());
+        assert!(event.media_ids.len() <= 600);
+        all_messages.extend(event.message_ids.iter().cloned());
+        all_media.extend(event.media_ids.iter().cloned());
+    }
+    assert_eq!(all_messages.len(), 150);
+    assert_eq!(all_media.len(), 750);
+    let media_count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media count");
+    assert_eq!(media_count, 0);
+    assert_eq!(deleted_count(&harness), 150);
+}
+
+#[tokio::test]
+async fn startup_cleanup_two_phase_removes_ciphertext_and_temp_view() {
+    let harness = harness("expiry-startup-cleanup", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    serve_inbound_download(&harness, ciphertext);
+    let downloaded = harness
+        .service
+        .media_download(inbound_download_request("task-expiry-startup"))
+        .await
+        .expect("download");
+    let handle_path = match &downloaded.payload {
+        keel_contracts::media::MediaPayload::Handle { handle } => PathBuf::from(handle),
+        _ => panic!("expected handle"),
+    };
+    assert!(handle_path.is_file());
+    let stored_path = harness._dir.path().join("media-objects/recv/media-in.ct");
+    assert!(stored_path.is_file());
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    assert!(harness.service.startup_cleanup_once_for_test());
+    assert_eq!(deleted_count(&harness), 1);
+    assert!(!handle_path.exists());
+    assert!(!stored_path.exists());
+    let media_count: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row("SELECT count(*) FROM media_objects", [], |row| row.get(0))?)
+        })
+        .expect("media count");
+    assert_eq!(media_count, 0);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec![applied.message_id]);
+    assert_eq!(events[0].media_ids, vec!["media-in".to_owned()]);
+}
+
+#[tokio::test]
+async fn cleanup_clock_rollback_defers_until_wall_clock_catches_up() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-clock-rollback",
+        true,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    set_message_expiry(&harness, Some(86_400));
+    harness.mock.push_fn(accepted(5));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "c-clock", "tick"))
+        .await
+        .expect("send");
+    let expire_at = sent.sent_at.expect("sent") + 86_400_000;
+    // Roll back before the anchor: nothing is deleted and expire_at stays.
+    clock.set(expire_at - 10_000);
+    assert!(!harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(expiry_row(&harness, &sent.id).2, Some(expire_at as i64));
+    // Forward jump to the boundary deletes immediately.
+    clock.set(expire_at);
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    assert_eq!(expiry_row(&harness, &sent.id).3, Some(expire_at as i64));
+    assert!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address,
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+            .messages
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn cleanup_before_materialize_leaves_no_temp_or_handle() {
+    let harness = harness("expiry-cleanup-before-materialize", true);
+    login(&harness).await;
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    let error = harness
+        .service
+        .media_download(inbound_download_request("task-after-cleanup"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).expect("temp dir").count(),
+        0,
+        "no plaintext temp or handle may materialize for a tombstoned row"
+    );
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn lock_hook_media_ops_contention_fails_closed_without_blocking() {
+    let harness = harness("expiry-lockhook-contention", false);
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    std::fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_file = temp_dir.join("leftover.bin");
+    std::fs::write(&temp_file, b"secret").expect("temp file");
+    let media_guard = super::lock_media_ops(&harness.service.media_ops);
+    let started = std::time::Instant::now();
+    harness.vault.lock().expect("lock");
+    let elapsed = started.elapsed();
+    drop(media_guard);
+    assert!(elapsed < std::time::Duration::from_secs(1));
+    assert!(!harness.service.db().is_open(), "db still closes");
+    assert!(!temp_file.exists(), "kernel temp is still cleared");
+}
+
+#[tokio::test]
+async fn lock_hook_waits_for_media_guard_then_completes_within_deadline() {
+    let harness = harness("expiry-lockhook-deadline", false);
+    let gate_guard = harness.gate.read().expect("read guard");
+    let media_guard = super::lock_media_ops(&harness.service.media_ops);
+    let vault = Arc::clone(&harness.vault);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = vault.lock().is_ok();
+        let _ = done_tx.send(result);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        done_rx.try_recv().is_err(),
+        "lock hook must wait for the outer reader/media guard"
+    );
+    drop(media_guard);
+    drop(gate_guard);
+    let done = done_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("lock hook completed within deadline");
+    assert!(done);
+    worker.join().expect("join lock thread");
+}
+
+#[tokio::test]
+async fn startup_cleanup_and_lock_hook_complete_concurrently_within_deadline() {
+    let harness = harness("expiry-startup-lock-race", false);
+    let (_, peer_address) = peer();
+    insert_test_message_row(&harness, "race-row", &peer_address, 1, 1, Some(1), true);
+    let vault = Arc::clone(&harness.vault);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let lock_thread = std::thread::spawn(move || {
+        let ok = vault.lock().is_ok();
+        let _ = done_tx.send(ok);
+    });
+    let _ = harness.service.startup_cleanup_once_for_test();
+    let done = done_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("lock hook completed within deadline");
+    assert!(done);
+    lock_thread.join().expect("join lock thread");
+}
+
+#[tokio::test]
+async fn locked_vault_mark_read_fails_closed_without_anchoring() {
+    let harness = harness("expiry-mark-read-locked", false);
+    let (peer_key, peer_address) = peer();
+    let frame = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xF4; 16],
+        1_000,
+        "locked",
+        Some(86_400),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&frame, 5)
+        .expect("apply")
+        .expect("inserted");
+    harness.vault.lock().expect("lock");
+    let error = harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    let connection =
+        rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let (read_at, expire_at, unread): (Option<i64>, Option<i64>, i64) = connection
+        .query_row(
+            "SELECT read_at, expire_at, unread FROM messages WHERE id = ?1",
+            [&applied.message_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("row");
+    assert_eq!((read_at, expire_at, unread), (None, None, 1));
+}
+
+#[tokio::test]
+async fn mark_read_epoch_change_fails_closed_without_anchoring() {
+    let harness = harness("expiry-mark-read-epoch", false);
+    let (peer_key, peer_address) = peer();
+    let frame = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xF5; 16],
+        1_000,
+        "epoch",
+        Some(86_400),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&frame, 5)
+        .expect("apply")
+        .expect("inserted");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    let error = harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    let row = expiry_row(&harness, &applied.message_id);
+    assert_eq!(row.1, None);
+    assert_eq!(row.2, None);
+    assert_eq!(row.5, 1);
+}
+
+#[test]
+fn shell_adopt_confirmation_accepts_alive_and_unsent_outbound_placeholder() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-alive",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-alive",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-alive", "media-alive");
+    insert_test_media_row_with_direction(
+        &harness,
+        "placeholder-msg",
+        "media-pending",
+        rows::DIRECTION_OUT,
+    );
+    let epoch = harness.service.storage_epoch();
+    assert!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-alive", epoch)
+            .is_ok()
+    );
+    assert!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-pending", epoch)
+            .is_ok(),
+        "unsent outbound placeholder without a message row stays adoptable"
+    );
+    let empty = harness
+        .service
+        .confirm_media_alive_for_shell("", epoch)
+        .unwrap_err();
+    assert_eq!(empty.code, ErrorCode::NotFound);
+    let missing = harness
+        .service
+        .confirm_media_alive_for_shell("media-absent", epoch)
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn shell_adopt_confirmation_rejects_tombstone_and_expired_uncleaned_rows() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-dead",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-tomb",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-tomb", "media-tomb");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = ?2 WHERE id = ?1",
+                rusqlite::params!["msg-tomb", now],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone");
+    insert_test_message_row(
+        &harness,
+        "msg-expired",
+        &peer_address,
+        rows::DIRECTION_IN,
+        2,
+        Some(now - 1),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-expired", "media-expired");
+    let epoch = harness.service.storage_epoch();
+    for media_id in ["media-tomb", "media-expired"] {
+        let error = harness
+            .service
+            .confirm_media_alive_for_shell(media_id, epoch)
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::NotFound,
+            "{media_id} must fail closed while tombstoned/expired-uncleaned"
+        );
+    }
+}
+
+#[test]
+fn shell_adopt_confirmation_epoch_lease_latch_and_closed_db_fail_closed() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-gates",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-alive",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-alive", "media-alive");
+    let epoch = harness.service.storage_epoch();
+
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    let epoch_error = harness
+        .service
+        .confirm_media_alive_for_shell("media-alive", epoch)
+        .unwrap_err();
+    assert_eq!(epoch_error.code, ErrorCode::VaultLocked);
+
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let lease_epoch = lease.epoch();
+    let lease_error = harness
+        .service
+        .confirm_media_alive_for_shell("media-alive", lease_epoch)
+        .unwrap_err();
+    assert_eq!(lease_error.code, ErrorCode::Internal);
+    drop(lease);
+
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let latch_epoch = lease.epoch();
+    lease.set_erase_latched();
+    drop(lease);
+    let latch_error = harness
+        .service
+        .confirm_media_alive_for_shell("media-alive", latch_epoch)
+        .unwrap_err();
+    assert_eq!(latch_error.code, ErrorCode::Internal);
+    harness.gate.clear_erase_latched();
+
+    harness.vault.lock().expect("lock");
+    let closed_error = harness
+        .service
+        .confirm_media_alive_for_shell("media-alive", harness.gate.epoch())
+        .unwrap_err();
+    assert_eq!(closed_error.code, ErrorCode::Internal);
+}
+
+#[test]
+fn shell_adopt_confirmation_reenters_same_thread_read_guard_without_deadlock() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-reentrant",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-alive",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-alive", "media-alive");
+    let held = harness.gate.read().expect("outer read guard");
+    let epoch = held.epoch();
+    assert!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-alive", epoch)
+            .is_ok(),
+        "same-thread nested read acquisition must reenter without deadlock"
+    );
+    drop(held);
+    assert!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-alive", epoch)
+            .is_ok()
+    );
+}
+
+#[test]
+fn shell_adopt_confirmation_serializes_with_cleanup_media_ops_lock() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-media-lock",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-alive",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-alive", "media-alive");
+    let epoch = harness.service.storage_epoch();
+    let mut media_guard = Some(super::lock_media_ops(&harness.service.media_ops));
+    std::thread::scope(|scope| {
+        let service = &harness.service;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let result = service
+                .confirm_media_alive_for_shell("media-alive", epoch)
+                .map_err(|error| error.code);
+            let _ = done_tx.send(result);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "confirmation must serialize behind the worker cleanup media lock"
+        );
+        drop(media_guard.take());
+        let result = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("confirmation completed within deadline after media lock release");
+        assert_eq!(result, Ok(()));
+    });
+}
+
+#[test]
+fn shell_adopt_confirmation_has_no_temp_handle_event_or_db_side_effects() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "adopt-confirm-side-effects",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    let now = 1_700_000_000_000i64;
+    insert_test_message_row(
+        &harness,
+        "msg-alive",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(now + 60_000),
+        true,
+    );
+    insert_test_media_row(&harness, "msg-alive", "media-alive");
+    let epoch = harness.service.storage_epoch();
+    let message_before: (Option<i64>, Option<i64>, Option<i64>, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT deleted_at, expire_at, read_at, unread FROM messages WHERE id = 'msg-alive'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        })
+        .expect("message snapshot");
+    let media_before: (String, i64, Option<String>, Option<i64>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT message_id, direction, ciphertext_path, acked_at \
+                 FROM media_objects WHERE media_id = 'media-alive'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        })
+        .expect("media snapshot");
+    let events_before = harness.events.events().len();
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    let temp_before = std::fs::read_dir(&temp_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-alive", epoch)
+            .is_ok()
+    );
+    assert_eq!(harness.events.events().len(), events_before);
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+    assert_eq!(
+        std::fs::read_dir(&temp_dir)
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        temp_before
+    );
+    let message_after: (Option<i64>, Option<i64>, Option<i64>, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT deleted_at, expire_at, read_at, unread FROM messages WHERE id = 'msg-alive'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        })
+        .expect("message snapshot after");
+    let media_after: (String, i64, Option<String>, Option<i64>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT message_id, direction, ciphertext_path, acked_at \
+                 FROM media_objects WHERE media_id = 'media-alive'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        })
+        .expect("media snapshot after");
+    assert_eq!(message_after, message_before);
+    assert_eq!(media_after, media_before);
+}
+
+#[test]
+fn startup_cleanup_phase_a_reports_errors_instead_of_silently_proceeding() {
+    let harness = harness("expiry-phase-a-error", false);
+    harness.service.db().close();
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let result = harness.service.run_startup_phase_a();
+    drop(lease);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn startup_cleanup_phase_b_verify_failure_removes_detached_temp_view() {
+    let harness = harness("expiry-startup-b-failure", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    serve_inbound_download(&harness, ciphertext);
+    let downloaded = harness
+        .service
+        .media_download(inbound_download_request("task-startup-b"))
+        .await
+        .expect("download");
+    let handle_path = match &downloaded.payload {
+        keel_contracts::media::MediaPayload::Handle { handle } => PathBuf::from(handle),
+        _ => panic!("expected handle"),
+    };
+    assert!(handle_path.is_file());
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let batch = harness
+        .service
+        .run_startup_phase_a()
+        .expect("phase a")
+        .expect("batch");
+    drop(lease);
+    assert!(
+        handle_path.is_file(),
+        "phase A detaches the handle in memory and leaves file deletion to phase B"
+    );
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+    assert_eq!(deleted_count(&harness), 1);
+    harness.service.db().close();
+    harness.service.finish_startup_batch(batch);
+    assert!(
+        !handle_path.exists(),
+        "phase B verification failure must remove the detached plaintext temp view"
+    );
+    assert!(expired_events(&harness).is_empty());
+}
+
+#[tokio::test]
+async fn startup_cleanup_phase_b_entry_epoch_change_removes_detached_temp_view() {
+    let harness = harness("expiry-startup-b-entry-epoch", true);
+    login(&harness).await;
+    let (bytes, ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    serve_inbound_download(&harness, ciphertext);
+    let downloaded = harness
+        .service
+        .media_download(inbound_download_request("task-startup-b-epoch"))
+        .await
+        .expect("download");
+    let handle_path = match &downloaded.payload {
+        keel_contracts::media::MediaPayload::Handle { handle } => PathBuf::from(handle),
+        _ => panic!("expected handle"),
+    };
+    assert!(handle_path.is_file());
+    let stored_path = harness._dir.path().join("media-objects/recv/media-in.ct");
+    assert!(stored_path.is_file());
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let batch = harness
+        .service
+        .run_startup_phase_a()
+        .expect("phase a")
+        .expect("batch");
+    lease.bump_epoch();
+    drop(lease);
+    assert!(
+        handle_path.is_file(),
+        "phase A detaches the handle in memory and leaves deletion to phase B"
+    );
+    harness.service.finish_startup_batch(batch);
+    assert!(
+        !handle_path.exists(),
+        "phase B entry epoch change must remove the detached plaintext temp view"
+    );
+    assert!(
+        stored_path.is_file(),
+        "phase B entry early exit skips ciphertext cleanup"
+    );
+    assert!(expired_events(&harness).is_empty());
 }

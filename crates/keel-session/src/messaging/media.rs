@@ -32,7 +32,7 @@ use super::http;
 use super::media_files::{MediaFiles, recv_rel, sent_rel, valid_object_id};
 use super::rows;
 use super::transport::{HttpMethod, RequestClass};
-use super::{MessagingService, internal_error};
+use super::{MediaOps, MessagingService, internal_error, lock_media_ops};
 use crate::storage::{GateError, GuardedError, StorageGate};
 
 /// Plaintext limit: 10 MiB by plaintext, matching the media contract.
@@ -82,6 +82,29 @@ fn guarded_command_error(site: &'static str, error: GuardedError<CommandError>) 
 #[cfg(debug_assertions)]
 fn fs_guard_line(site: &str, kind: &str) -> String {
     format!("{{\"m\":\"fs.guard\",\"site\":\"{site}\",\"kind\":\"{kind}\"}}")
+}
+
+/// Shared liveness predicate for media materialization and shell adopt
+/// confirmation: a media row is alive when it is an unsent outbound
+/// placeholder (no matching message row yet) or its bound message is not
+/// tombstoned and not past `expire_at`.
+fn media_object_alive(
+    connection: &rusqlite::Connection,
+    media_id: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM media_objects mo \
+         WHERE mo.media_id = ?1 AND ( \
+           (mo.direction = ?3 AND NOT EXISTS \
+             (SELECT 1 FROM messages m WHERE m.id = mo.message_id)) \
+           OR EXISTS (SELECT 1 FROM messages m WHERE m.id = mo.message_id \
+             AND m.deleted_at IS NULL AND (m.expire_at IS NULL OR m.expire_at > ?2)) \
+         )",
+        rusqlite::params![media_id, now, rows::DIRECTION_OUT],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 #[derive(Deserialize)]
@@ -1322,17 +1345,21 @@ impl MessagingService {
             let files = self.media_files.clone();
             let gate = Arc::clone(self.gate());
             let epoch = self.storage_epoch();
+            let media_ops = Arc::clone(&self.media_ops);
             let media_id = request.media_id.clone();
             let persist_sha = sha.clone();
+            let now_ms = self.clock.now_ms();
             tokio::task::spawn_blocking(move || {
                 Self::persist_downloaded_ciphertext_blocking(
                     &db,
                     &files,
                     &gate,
                     epoch,
+                    &media_ops,
                     &media_id,
                     &ciphertext,
                     &persist_sha,
+                    now_ms,
                 )
             })
             .await
@@ -1358,9 +1385,7 @@ impl MessagingService {
             None,
         );
         let write_started = std::time::Instant::now();
-        let handle = self
-            .write_temp_media_guarded(self.gate(), self.storage_epoch(), &stored, &plaintext)
-            .map_err(|error| guarded_command_error("media_download_inner", error))?;
+        let handle = self.materialize_temp_media(&stored, &plaintext)?;
         profile_stage(
             "download",
             "fs_write",
@@ -1396,21 +1421,58 @@ impl MessagingService {
     /// Stores the fetched ciphertext so history survives lock, restart, and
     /// the server dropping the acked object. The file lands first; the row is
     /// updated only after, and a failed update removes the file again.
+    #[allow(clippy::too_many_arguments)]
     fn persist_downloaded_ciphertext_blocking(
         db: &MessageDb,
         files: &MediaFiles,
         gate: &StorageGate,
         epoch: u64,
+        media_ops: &std::sync::Mutex<MediaOps>,
         media_id: &str,
         ciphertext: &[u8],
         sha: &str,
+        now_ms: u64,
     ) -> Result<(), CommandError> {
+        let guard = gate.read().map_err(|error| {
+            guarded_command_error(
+                "persist_downloaded_ciphertext_blocking",
+                GuardedError::Gate(error),
+            )
+        })?;
+        guard.check_epoch(epoch).map_err(|error| {
+            guarded_command_error(
+                "persist_downloaded_ciphertext_blocking",
+                GuardedError::Gate(error),
+            )
+        })?;
+        let media_guard = lock_media_ops(media_ops);
+        let alive = db
+            .with_connection_guarded(gate, epoch, |connection, _guard| {
+                let count: i64 = connection.query_row(
+                    "SELECT count(*) FROM media_objects mo JOIN messages m \
+                     ON m.id = mo.message_id WHERE mo.media_id = ?1 AND mo.direction = ?2 \
+                     AND m.deleted_at IS NULL AND (m.expire_at IS NULL OR m.expire_at > ?3)",
+                    rusqlite::params![
+                        media_id,
+                        rows::DIRECTION_IN,
+                        i64::try_from(now_ms).unwrap_or(i64::MAX)
+                    ],
+                    |row| row.get(0),
+                )?;
+                Ok(count > 0)
+            })
+            .map_err(|error| guarded_db_error("persist_downloaded_ciphertext_blocking", error))?;
+        if !alive {
+            return Err(CommandError::new(ErrorCode::NotFound));
+        }
         let relative = recv_rel(media_id);
-        files
-            .store_guarded(gate, epoch, &relative, ciphertext)
-            .map_err(|error| {
-                guarded_command_error("persist_downloaded_ciphertext_blocking", error)
-            })?;
+        guard.check_epoch(epoch).map_err(|error| {
+            guarded_command_error(
+                "persist_downloaded_ciphertext_blocking",
+                GuardedError::Gate(error),
+            )
+        })?;
+        files.store(&relative, ciphertext)?;
         let outcome = db
             .with_connection_guarded(gate, epoch, |connection, _guard| {
                 Ok(connection.execute(
@@ -1422,39 +1484,109 @@ impl MessagingService {
             })
             .map_err(|error| guarded_db_error("persist_downloaded_ciphertext_blocking", error));
         match outcome {
-            Ok(1) => Ok(()),
+            Ok(1) => {
+                drop(media_guard);
+                drop(guard);
+                Ok(())
+            }
             Ok(_) => {
-                // Another writer persisted the same object first (identical
-                // bytes at the same path); keep the file it now references.
+                let _ = files.remove(&relative);
                 Err(internal_error())
             }
             Err(error) => {
-                // The row never referenced the file; do not leave it behind
-                // unless another writer already did.
-                settle_stored_object(gate, epoch, db, files, &relative);
+                // The row never referenced the file; we still hold the media
+                // lock, so no concurrent writer can have adopted it.
+                files.remove(&relative);
                 Err(error)
             }
         }
     }
 
-    /// (P1a) [`write_temp_media`](Self::write_temp_media) under the
-    /// storage fence read side (design §5.3③). The epoch is re-checked with
-    /// [`ReadGuard::check_epoch`] before `fs::write`; a mismatch fails with
-    /// `GuardedError::Gate(GateError::EpochChanged)` without creating a file,
-    /// so a late download can never leave a plaintext view copy after a lock
-    /// or erase. The post-write active registration is unchanged; I/O failures
-    /// come back as `GuardedError::Inner(CommandError)`.
-    fn write_temp_media_guarded(
+    /// Read-only liveness confirmation for the shells' downloaded-media adopt
+    /// path. Lock order is gate.read -> media_ops -> DB, releasing media_ops
+    /// before the outer read guard; no files, handles, events or writes.
+    pub fn confirm_media_alive_for_shell(
         &self,
-        gate: &StorageGate,
-        captured_epoch: u64,
+        media_id: &str,
+        expected_epoch: u64,
+    ) -> Result<(), CommandError> {
+        if media_id.is_empty() {
+            return Err(CommandError::new(ErrorCode::NotFound));
+        }
+        let gate = Arc::clone(self.gate());
+        let guard = gate.read().map_err(|error| {
+            guarded_command_error("confirm_media_alive_for_shell", GuardedError::Gate(error))
+        })?;
+        guard.check_epoch(expected_epoch).map_err(|error| {
+            guarded_command_error("confirm_media_alive_for_shell", GuardedError::Gate(error))
+        })?;
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let alive = self
+            .db
+            .with_connection_guarded(&gate, expected_epoch, |connection, _guard| {
+                Ok(media_object_alive(connection, media_id, now)?)
+            })
+            .map_err(|error| guarded_db_error("confirm_media_alive_for_shell", error))?;
+        drop(media_guard);
+        drop(guard);
+        if alive {
+            Ok(())
+        } else {
+            Err(CommandError::new(ErrorCode::NotFound))
+        }
+    }
+
+    /// Confirms the message is alive and materializes the decrypted view under
+    /// the fixed lock order gate.read -> media_ops -> DB, releasing media_ops
+    /// before the outer read guard.
+    fn materialize_temp_media(
+        &self,
         stored: &StoredMedia,
         plaintext: &[u8],
-    ) -> Result<String, GuardedError<CommandError>> {
-        let guard = gate.read()?;
-        guard.check_epoch(captured_epoch)?;
-        self.write_temp_media(stored, plaintext)
-            .map_err(GuardedError::Inner)
+    ) -> Result<String, CommandError> {
+        let gate = Arc::clone(self.gate());
+        let epoch = self.storage_epoch();
+        let guard = gate.read().map_err(|error| {
+            guarded_command_error("materialize_temp_media", GuardedError::Gate(error))
+        })?;
+        guard.check_epoch(epoch).map_err(|error| {
+            guarded_command_error("materialize_temp_media", GuardedError::Gate(error))
+        })?;
+        let media_guard = lock_media_ops(&self.media_ops);
+        let media_id = stored.media_id.as_deref().ok_or_else(internal_error)?;
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let alive = self
+            .db
+            .with_connection_guarded(&gate, epoch, |connection, _guard| {
+                Ok(media_object_alive(connection, media_id, now)?)
+            })
+            .map_err(|error| guarded_db_error("materialize_temp_media", error))?;
+        if !alive {
+            return Err(CommandError::new(ErrorCode::NotFound));
+        }
+        guard.check_epoch(epoch).map_err(|error| {
+            guarded_command_error("materialize_temp_media", GuardedError::Gate(error))
+        })?;
+        let path = self.write_temp_media(stored, plaintext)?;
+        if let Err(error) = guard.check_epoch(epoch) {
+            if let Some(previous) = self
+                .media_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(media_id)
+            {
+                let _ = fs::remove_file(previous);
+            }
+            let _ = fs::remove_file(&path);
+            return Err(guarded_command_error(
+                "materialize_temp_media",
+                GuardedError::Gate(error),
+            ));
+        }
+        drop(media_guard);
+        drop(guard);
+        Ok(path)
     }
 
     fn write_temp_media(
@@ -1533,9 +1665,17 @@ impl MessagingService {
         let _accepted: AckAccepted = http::decode_json(&bytes).map_err(CommandError::from)?;
         let now = self.clock.now_ms();
         let epoch = self.storage_epoch();
+        let gate = Arc::clone(self.gate());
+        let guard = gate
+            .read()
+            .map_err(|error| guarded_command_error("media_ack", GuardedError::Gate(error)))?;
+        guard
+            .check_epoch(epoch)
+            .map_err(|error| guarded_command_error("media_ack", GuardedError::Gate(error)))?;
+        let media_guard = lock_media_ops(&self.media_ops);
         let changed = self
             .db
-            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
+            .with_connection_guarded(&gate, epoch, |connection, _guard| {
                 Ok(connection.execute(
                     "UPDATE media_objects SET acked_at = ?2 \
                      WHERE media_id = ?1 AND acked_at IS NULL",
@@ -1544,9 +1684,13 @@ impl MessagingService {
             })
             .map_err(|error| guarded_db_error("media_ack", error))?;
         if changed != 1 {
-            // The row vanished underneath us (e.g. a concurrent logout); never
-            // report a success that no local row records.
-            return Err(CommandError::new(ErrorCode::NotFound));
+            // The row vanished (expiry cleanup or logout) or another ack won;
+            // a late ack is already_acked and never recreates local state.
+            return Ok(MediaAckResponse {
+                media_id,
+                acked_at: None,
+                already_acked: true,
+            });
         }
         // Drop only the decrypted view cache; the persisted ciphertext stays.
         if let Some(path) = self
@@ -1557,6 +1701,8 @@ impl MessagingService {
         {
             let _ = fs::remove_file(path);
         }
+        drop(media_guard);
+        drop(guard);
         Ok(MediaAckResponse {
             media_id,
             acked_at: Some(now),

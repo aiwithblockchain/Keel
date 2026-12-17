@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 use crate::storage::{GateError, GuardedError, ReadGuard, StorageGate};
 
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Marks the one-shot legacy media cleanup done (v7 migration). Kept as data
 /// continuity for databases migrated through v6.
@@ -41,10 +41,16 @@ CREATE TABLE messages (
     envelope BLOB,
     local_blob BLOB,
     nonce BLOB,
-    unread INTEGER NOT NULL DEFAULT 0
+    unread INTEGER NOT NULL DEFAULT 0,
+    exp_secs INTEGER,
+    read_at INTEGER,
+    expire_at INTEGER,
+    deleted_at INTEGER,
+    exp_checked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX messages_peer_seq ON messages(peer, local_seq);
 CREATE INDEX messages_server_seq ON messages(server_seq);
+CREATE INDEX messages_expire_at ON messages(expire_at);
 CREATE TABLE relations (
     peer TEXT PRIMARY KEY NOT NULL,
     relation TEXT NOT NULL,
@@ -249,10 +255,16 @@ CREATE TABLE messages (
     envelope BLOB,
     local_blob BLOB,
     nonce BLOB,
-    unread INTEGER NOT NULL DEFAULT 0
+    unread INTEGER NOT NULL DEFAULT 0,
+    exp_secs INTEGER,
+    read_at INTEGER,
+    expire_at INTEGER,
+    deleted_at INTEGER,
+    exp_checked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX messages_peer_seq ON messages(peer, local_seq);
 CREATE INDEX messages_server_seq ON messages(server_seq);
+CREATE INDEX messages_expire_at ON messages(expire_at);
 CREATE TABLE relations (
     peer TEXT PRIMARY KEY NOT NULL,
     relation TEXT NOT NULL,
@@ -597,7 +609,7 @@ CREATE TABLE IF NOT EXISTS inbound_quarantine (
 "#;
 
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -616,6 +628,13 @@ pub(crate) struct StoredMessage {
     /// `Some(reason)` on an inbound placeholder row whose frame failed
     /// terminally; such rows are never decrypted for content.
     pub inbound_placeholder: Option<String>,
+    pub exp_secs: Option<u64>,
+    #[allow(dead_code)]
+    pub read_at: Option<u64>,
+    pub expire_at: Option<u64>,
+    pub deleted_at: Option<u64>,
+    #[allow(dead_code)]
+    pub exp_checked: bool,
 }
 
 impl fmt::Debug for StoredMessage {
@@ -633,6 +652,9 @@ impl fmt::Debug for StoredMessage {
             .field("nonce", &self.nonce.as_ref().map(Vec::len))
             .field("local_seq", &self.local_seq)
             .field("inbound_placeholder", &self.inbound_placeholder)
+            .field("exp_secs", &self.exp_secs)
+            .field("expire_at", &self.expire_at)
+            .field("deleted_at", &self.deleted_at)
             .finish()
     }
 }
@@ -658,6 +680,19 @@ impl StoredMessage {
             nonce: row.get(9)?,
             local_seq: unsigned(10)?,
             inbound_placeholder: row.get(11)?,
+            exp_secs: row
+                .get::<_, Option<i64>>(12)?
+                .and_then(|value| u64::try_from(value).ok()),
+            read_at: row
+                .get::<_, Option<i64>>(13)?
+                .and_then(|value| u64::try_from(value).ok()),
+            expire_at: row
+                .get::<_, Option<i64>>(14)?
+                .and_then(|value| u64::try_from(value).ok()),
+            deleted_at: row
+                .get::<_, Option<i64>>(15)?
+                .and_then(|value| u64::try_from(value).ok()),
+            exp_checked: row.get::<_, i64>(16)? != 0,
         })
     }
 }
@@ -688,7 +723,7 @@ fn reconcile(connection: &Connection) -> Result<(), DbError> {
     connection
         .execute(
             "UPDATE messages SET status = 'failed', failure_kind = 'network' \
-             WHERE direction = 2 AND status = 'sending'",
+             WHERE direction = 2 AND status = 'sending' AND deleted_at IS NULL",
             [],
         )
         .map_err(DbError::Sqlite)?;
@@ -708,6 +743,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
                 .map_err(DbError::Sqlite)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -723,6 +759,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -741,6 +778,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -755,6 +793,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -767,6 +806,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -779,6 +819,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_ciphertext_path(&transaction)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -791,6 +832,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -801,6 +843,17 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // untouched, only the three new tables appear.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_profile_tables(&transaction)?;
+            ensure_message_expiry_columns(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        8 => {
+            // v9 adds the expiry/tombstone columns and index; existing rows
+            // keep NULLs with exp_checked = 0.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_message_expiry_columns(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -866,6 +919,29 @@ fn ensure_ciphertext_path(connection: &Connection) -> Result<(), DbError> {
 fn ensure_profile_tables(connection: &Connection) -> Result<(), DbError> {
     connection
         .execute_batch(PROFILE_SCHEMA)
+        .map_err(DbError::Sqlite)?;
+    Ok(())
+}
+
+/// v9 adds the expiry/tombstone columns and the expiry scan index. Idempotent
+/// so a half-applied database and every historical migration arm converge on
+/// the same post-condition; existing rows keep NULLs and `exp_checked = 0`.
+fn ensure_message_expiry_columns(connection: &Connection) -> Result<(), DbError> {
+    for (column, declaration) in [
+        ("exp_secs", "exp_secs INTEGER"),
+        ("read_at", "read_at INTEGER"),
+        ("expire_at", "expire_at INTEGER"),
+        ("deleted_at", "deleted_at INTEGER"),
+        ("exp_checked", "exp_checked INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(connection, column)? {
+            connection
+                .execute_batch(&format!("ALTER TABLE messages ADD COLUMN {declaration}"))
+                .map_err(DbError::Sqlite)?;
+        }
+    }
+    connection
+        .execute_batch("CREATE INDEX IF NOT EXISTS messages_expire_at ON messages(expire_at)")
         .map_err(DbError::Sqlite)?;
     Ok(())
 }
@@ -1136,9 +1212,10 @@ mod tests {
         db.with_connection(|connection| {
             connection.execute(
                 "INSERT INTO messages \
-                 (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
-                 VALUES ('m-sending', 2, 'peer', 1, 'sending', 1, 1, 1), \
-                        ('m-inbound', 1, 'peer', 1, 'sending', 1, 1, 2)",
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, deleted_at) \
+                 VALUES ('m-sending', 2, 'peer', 1, 'sending', 1, 1, 1, NULL), \
+                        ('m-inbound', 1, 'peer', 1, 'sending', 1, 1, 2, NULL), \
+                        ('m-tomb-sending', 2, 'peer', 1, 'sending', 1, 1, 3, 77)",
                 [],
             )?;
             Ok(())
@@ -1147,7 +1224,7 @@ mod tests {
         drop(db);
 
         let db = MessageDb::open(&path).expect("reopen");
-        let statuses: (String, String) = db
+        let statuses: (String, String, String, Option<String>, Option<i64>) = db
             .with_connection(|connection| {
                 Ok((
                     connection.query_row(
@@ -1160,12 +1237,31 @@ mod tests {
                         [],
                         |row| row.get(0),
                     )?,
+                    connection.query_row(
+                        "SELECT status FROM messages WHERE id = 'm-tomb-sending'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    connection.query_row(
+                        "SELECT failure_kind FROM messages WHERE id = 'm-tomb-sending'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    connection.query_row(
+                        "SELECT deleted_at FROM messages WHERE id = 'm-tomb-sending'",
+                        [],
+                        |row| row.get(0),
+                    )?,
                 ))
             })
             .expect("read");
         assert_eq!(statuses.0, "failed");
         // Inbound rows are never left sending, so only outbound is reconciled.
         assert_eq!(statuses.1, "sending");
+        // Tombstoned rows are frozen: reconcile leaves their status untouched.
+        assert_eq!(statuses.2, "sending");
+        assert_eq!(statuses.3, None);
+        assert_eq!(statuses.4, Some(77));
     }
 
     #[test]
@@ -1654,18 +1750,19 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_install_is_v8_with_profile_tables() {
+    fn a_fresh_install_is_v9_with_profile_and_expiry_columns() {
         let dir = TestDir::new("fresh-v8");
         let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
         db.with_connection(|connection| {
             let version: u32 =
                 connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
             assert_eq!(version, SCHEMA_VERSION);
-            assert_eq!(SCHEMA_VERSION, 8);
+            assert_eq!(SCHEMA_VERSION, 9);
             Ok(())
         })
         .expect("version");
         assert!(has_profile_tables(&db));
+        assert!(has_expiry_columns(&db));
     }
 
     /// Seeds a database at the exact schema shape of `version`, without the
@@ -1708,6 +1805,19 @@ mod tests {
                     _ => connection.execute_batch(MEDIA_SCHEMA).expect("v7 media"),
                 }
             }
+            8 => {
+                connection.execute_batch(SCHEMA_V3).expect("base");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                    .expect("failure_kind column");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+                    .expect("placeholder column");
+                connection.execute_batch(MEDIA_SCHEMA).expect("v8 media");
+                connection
+                    .execute_batch(PROFILE_SCHEMA)
+                    .expect("v8 profiles");
+            }
             other => panic!("unexpected seed version {other}"),
         }
         connection
@@ -1715,9 +1825,81 @@ mod tests {
             .expect("version");
     }
 
+    fn has_expiry_columns(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            let columns: i64 = connection.query_row(
+                "SELECT count(*) FROM pragma_table_info('messages') WHERE name IN \
+                 ('exp_secs', 'read_at', 'expire_at', 'deleted_at', 'exp_checked')",
+                [],
+                |row| row.get(0),
+            )?;
+            let index: i64 = connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
+                 AND name = 'messages_expire_at'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(columns == 5 && index == 1)
+        })
+        .expect("expiry schema")
+    }
+
     #[test]
-    fn every_historical_version_upgrades_to_v8_with_profile_tables() {
-        for version in 1u32..=7 {
+    fn v8_to_v9_keeps_old_rows_untouched_with_exp_checked_zero() {
+        let dir = TestDir::new("v8-v9");
+        let path = dir.path().join("messages.db");
+        seed_version(&path, 8);
+        {
+            let connection = Connection::open(&path).expect("seed open");
+            connection
+                .execute(
+                    "INSERT INTO messages (id, direction, peer, kind, status, sent_at, \
+                     created_at, local_seq, envelope, unread) \
+                     VALUES ('old', 1, 'kl1peer', 1, 'delivered', 10, 10, 1, X'01', 1)",
+                    [],
+                )
+                .expect("seed row");
+        }
+        let db = MessageDb::open(&path).expect("migrate");
+        assert!(has_expiry_columns(&db));
+        db.with_connection(|connection| {
+            let (exp_secs, read_at, expire_at, deleted_at, checked): (
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                i64,
+            ) = connection.query_row(
+                "SELECT exp_secs, read_at, expire_at, deleted_at, exp_checked \
+                 FROM messages WHERE id = 'old'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )?;
+            assert_eq!(
+                (exp_secs, read_at, expire_at, deleted_at),
+                (None, None, None, None)
+            );
+            assert_eq!(checked, 0);
+            Ok(())
+        })
+        .expect("old row");
+        drop(db);
+        // Reopening is idempotent.
+        let reopened = MessageDb::open(&path).expect("reopen");
+        assert!(has_expiry_columns(&reopened));
+    }
+
+    #[test]
+    fn every_historical_version_upgrades_to_v9_with_profile_and_expiry_columns() {
+        for version in 1u32..=8 {
             let dir = TestDir::new(&format!("profile-v{version}"));
             let path = dir.path().join("messages.db");
             seed_version(&path, version);
@@ -1726,7 +1908,7 @@ mod tests {
             db.with_connection(|connection| {
                 let stamped: u32 =
                     connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v8");
+                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v9");
                 Ok(())
             })
             .expect("version");

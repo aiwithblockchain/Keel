@@ -1,14 +1,14 @@
-//! The five messaging events the kernel emits; the shell turns them into
+//! The messaging events the kernel emits; the shell turns them into
 //! platform events. Events are wake-up signals only: correctness never depends
 //! on them (a reconnect resumes from the cursor and lists are refetched).
 
 use keel_contracts::events::{
     CONNECTION_ERROR_EVENT, ConnectionErrorPayload, MEDIA_DOWNLOAD_PROGRESS_EVENT,
-    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MediaDownloadProgressPayload,
-    MediaUploadProgressPayload, MessageReceivedPayload, RECEIPT_UPDATED_EVENT,
-    RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, ReceiptUpdatedPayload, RelationUpdatedPayload,
-    RequestUpdatedPayload, SESSION_UPDATED_EVENT, SessionUpdatedPayload, WS_STATUS_EVENT,
-    WsStatusPayload,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT,
+    MediaDownloadProgressPayload, MediaUploadProgressPayload, MessageReceivedPayload,
+    MessagesExpiredPayload, RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT,
+    ReceiptUpdatedPayload, RelationUpdatedPayload, RequestUpdatedPayload, SESSION_UPDATED_EVENT,
+    SessionUpdatedPayload, WS_STATUS_EVENT, WsStatusPayload,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub enum MessagingEvent {
     MediaDownloadProgress(MediaDownloadProgressPayload),
     ConnectionError(ConnectionErrorPayload),
     WsStatus(WsStatusPayload),
+    MessagesExpired(MessagesExpiredPayload),
 }
 
 impl MessagingEvent {
@@ -38,6 +39,7 @@ impl MessagingEvent {
             Self::MediaDownloadProgress(_) => MEDIA_DOWNLOAD_PROGRESS_EVENT,
             Self::ConnectionError(_) => CONNECTION_ERROR_EVENT,
             Self::WsStatus(_) => WS_STATUS_EVENT,
+            Self::MessagesExpired(_) => MESSAGES_EXPIRED_EVENT,
         }
     }
 }
@@ -93,6 +95,14 @@ mod tests {
             })
             .name(),
             "connection-error"
+        );
+        assert_eq!(
+            MessagingEvent::MessagesExpired(MessagesExpiredPayload {
+                message_ids: vec!["m".into()],
+                media_ids: Vec::new(),
+            })
+            .name(),
+            "messages-expired"
         );
         assert_eq!(
             MessagingEvent::WsStatus(keel_contracts::events::WsStatusPayload {

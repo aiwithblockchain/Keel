@@ -7,7 +7,7 @@ use keel_contracts::messaging::{
 };
 
 use super::MessagingService;
-use super::db::guarded_db_error;
+use super::db::{MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::profile::effective_avatar;
 use super::rows;
 
@@ -77,12 +77,89 @@ impl MessagingService {
         self.vault.chat_address()?;
         let (_, peer) = rows::peer_key(address)?;
         let epoch = self.storage_epoch();
+        let now = self.clock.now_ms();
+        let now_i = i64::try_from(now).unwrap_or(i64::MAX);
+        // Lazy backparse runs only here (or in the expiry worker's explicit
+        // batch): pure readers such as message_list never write. Read
+        // candidates and decrypt outside the database lock in bounded batches,
+        // then persist every attempted row plus unread/anchor atomically.
+        let mut attempted: Vec<(String, Option<u64>)> = Vec::new();
+        let mut cursor: Option<i64> = None;
+        loop {
+            let candidates = self
+                .db
+                .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
+                    let sql = format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages \
+                         WHERE peer = ?1 AND direction = ?2 AND deleted_at IS NULL \
+                         AND envelope IS NOT NULL AND exp_secs IS NULL \
+                         AND expire_at IS NULL AND exp_checked = 0 \
+                         AND (?3 IS NULL OR local_seq < ?3) \
+                         ORDER BY local_seq DESC LIMIT 200"
+                    );
+                    let mut statement = connection.prepare(&sql)?;
+                    let iter = statement.query_map(
+                        rusqlite::params![&peer, rows::DIRECTION_IN, cursor],
+                        StoredMessage::read,
+                    )?;
+                    let mut out = Vec::new();
+                    for row in iter {
+                        out.push(row?);
+                    }
+                    Ok(out)
+                })
+                .map_err(|error| guarded_db_error("conversation_mark_read_candidates", error))?;
+            let Some(last) = candidates.last() else {
+                break;
+            };
+            cursor = Some(i64::try_from(last.local_seq).unwrap_or(i64::MAX));
+            for row in &candidates {
+                attempted.push((row.id.clone(), self.extract_inbound_exp(row)));
+            }
+        }
         self.db
-            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
-                connection.execute(
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                for (id, exp) in &attempted {
+                    if let Some(secs) = exp {
+                        let expire_at = now
+                            .saturating_add(secs.saturating_mul(1000))
+                            .min(i64::MAX as u64);
+                        transaction.execute(
+                            "UPDATE messages SET exp_checked = 1, exp_secs = ?2, \
+                             read_at = COALESCE(read_at, ?3), \
+                             expire_at = CASE WHEN expire_at IS NULL THEN ?4 ELSE expire_at END \
+                             WHERE id = ?1 AND deleted_at IS NULL AND exp_checked = 0",
+                            rusqlite::params![
+                                id,
+                                i64::try_from(*secs).unwrap_or(i64::MAX),
+                                now_i,
+                                i64::try_from(expire_at).unwrap_or(i64::MAX)
+                            ],
+                        )?;
+                    } else {
+                        transaction.execute(
+                            "UPDATE messages SET exp_checked = 1, exp_secs = NULL \
+                             WHERE id = ?1 AND deleted_at IS NULL AND exp_checked = 0",
+                            [id],
+                        )?;
+                    }
+                }
+                transaction.execute(
                     "UPDATE messages SET unread = 0 WHERE peer = ?1 AND direction = ?2",
-                    rusqlite::params![peer, rows::DIRECTION_IN],
+                    rusqlite::params![&peer, rows::DIRECTION_IN],
                 )?;
+                transaction.execute(
+                    "UPDATE messages SET read_at = COALESCE(read_at, ?2), \
+                     expire_at = CASE \
+                       WHEN exp_secs > ((?3 - ?2) / 1000) THEN ?3 \
+                       ELSE ?2 + exp_secs * 1000 \
+                     END \
+                     WHERE peer = ?1 AND direction = ?4 AND deleted_at IS NULL \
+                     AND expire_at IS NULL AND exp_secs IS NOT NULL",
+                    rusqlite::params![&peer, now_i, i64::MAX, rows::DIRECTION_IN],
+                )?;
+                commit_guarded(transaction, guard, epoch)?;
                 Ok(())
             })
             .map_err(|error| guarded_db_error("conversation_mark_read", error))?;
@@ -90,6 +167,15 @@ impl MessagingService {
             address: peer,
             unread: 0,
         })
+    }
+
+    fn extract_inbound_exp(&self, row: &StoredMessage) -> Option<u64> {
+        let bytes = row.envelope.as_ref()?;
+        let (key, canonical) = rows::peer_key(&row.peer).ok()?;
+        let opened = self.vault.open_envelope(&canonical, &key, bytes).ok()?;
+        keel_core::envelope::parse_inner_with_meta(&opened.inner)
+            .ok()
+            .and_then(|parsed| parsed.exp)
     }
 
     pub(crate) fn conversation_summary(
@@ -100,14 +186,16 @@ impl MessagingService {
         // pending requests stay in `request_list`, never as unread or preview.
         let relation = self.relation_of(peer)?;
         let inbound_readable = relation == Relation::Accepted;
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let (unread, last_at, last_id) = self
             .db
             .with_connection(|connection| {
                 let unread: i64 = if inbound_readable {
                     connection.query_row(
                         "SELECT COALESCE(SUM(CASE WHEN direction = ?2 AND unread = 1 \
-                         THEN 1 ELSE 0 END), 0) FROM messages WHERE peer = ?1",
-                        rusqlite::params![peer, rows::DIRECTION_IN],
+                         THEN 1 ELSE 0 END), 0) FROM messages WHERE peer = ?1 \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3)",
+                        rusqlite::params![peer, rows::DIRECTION_IN, now],
                         |row| row.get(0),
                     )?
                 } else {
@@ -117,9 +205,12 @@ impl MessagingService {
                     "SELECT MAX(sent_at), \
                      (SELECT id FROM messages latest WHERE latest.peer = ?1 \
                       AND (?2 OR latest.direction = ?3) \
+                      AND latest.deleted_at IS NULL \
+                      AND (latest.expire_at IS NULL OR latest.expire_at > ?4) \
                       ORDER BY latest.local_seq DESC LIMIT 1) \
-                     FROM messages WHERE peer = ?1 AND (?2 OR direction = ?3)",
-                    rusqlite::params![peer, inbound_readable, rows::DIRECTION_OUT],
+                     FROM messages WHERE peer = ?1 AND (?2 OR direction = ?3) \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?4)",
+                    rusqlite::params![peer, inbound_readable, rows::DIRECTION_OUT, now],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
                 Ok((unread, last_at, last_id))

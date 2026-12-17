@@ -67,12 +67,14 @@ impl MessagingService {
             _ => (0, true),
         };
 
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let stored = self
             .db
             .with_connection(|connection| {
                 let sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE direction = ?1 AND server_seq IS NOT NULL AND server_seq > ?2 \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?4) \
                      ORDER BY server_seq ASC LIMIT ?3"
                 );
                 let mut statement = connection.prepare(&sql)?;
@@ -80,7 +82,8 @@ impl MessagingService {
                     rusqlite::params![
                         rows::DIRECTION_IN,
                         i64::try_from(cursor).unwrap_or(i64::MAX),
-                        limit
+                        limit,
+                        now
                     ],
                     StoredMessage::read,
                 )?;

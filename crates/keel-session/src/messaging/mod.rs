@@ -53,14 +53,15 @@ pub use ws::frame::{FrameError, http_base_url, validate_base_url};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_contracts::events::{WsConnectionState, WsStatusPayload};
+use keel_contracts::events::{MessagesExpiredPayload, WsConnectionState, WsStatusPayload};
 
-use crate::{LockSignal, NetworkGate, StorageGate, VaultSession};
+use crate::storage::GuardedError;
+use crate::{LockSignal, NetworkGate, SettingsStore, StorageGate, VaultSession};
 use clock::Clock;
-use db::MessageDb;
+use db::{DbError, MessageDb, commit_guarded};
 use events::{MessagingEvent, MessagingEventSink, NoopSink};
 use session::SessionState;
 use tokens::RefreshTokenStore;
@@ -77,6 +78,590 @@ pub(crate) fn vault_locked_error() -> CommandError {
 
 pub(crate) fn auth_failed() -> CommandError {
     CommandError::new(ErrorCode::AuthFailed)
+}
+
+/// Shared media-ops mutex: serializes temp-file materialization against expiry
+/// cleanup and `media_ack`. Lock order is always StorageGate (read guard or
+/// write lease) -> `media_ops` -> database connection mutex.
+pub(crate) struct MediaOps;
+
+pub(crate) fn lock_media_ops(ops: &Mutex<MediaOps>) -> MutexGuard<'_, MediaOps> {
+    ops.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Cancellation token for the periodic expiry worker, paired with a condition
+/// variable so teardown and the lock hook wake it immediately.
+pub(crate) struct ExpiryCancel {
+    cancelled: AtomicBool,
+    wait_lock: Mutex<()>,
+    wake: Condvar,
+}
+
+impl ExpiryCancel {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            wait_lock: Mutex::new(()),
+            wake: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        let _guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn wait_timeout(&self, duration: std::time::Duration) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = std::time::Instant::now() + duration;
+        loop {
+            if self.is_cancelled() {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .wake
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next;
+        }
+    }
+}
+
+const EXPIRY_BATCH_ROWS: i64 = 200;
+const EXPIRY_EVENT_MEDIA_CAP: usize = 600;
+const EXPIRY_PASS_MAX_BATCHES: usize = 10;
+const EXPIRY_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn checkpoint_wal_guarded(db: &MessageDb, gate: &Arc<StorageGate>, epoch: u64) {
+    let _ = db.with_connection_guarded(gate, epoch, |connection, _guard| {
+        let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    });
+}
+
+fn log_cleanup_failure(stage: &'static str, count: usize) {
+    #[cfg(debug_assertions)]
+    eprintln!("{{\"m\":\"cleanup\",\"stage\":\"{stage}\",\"count\":{count}}}");
+    #[cfg(not(debug_assertions))]
+    let _ = (stage, count);
+}
+
+/// Removes detached kernel temp views and logs only a failure count when one
+/// cannot be unlinked. Leftovers stay unreferenced in the kernel temp dir and
+/// are cleared by the next lock hook or startup `prepare_temp_dir`.
+fn remove_temp_paths(paths: &[PathBuf]) {
+    let mut failed = 0usize;
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => failed += 1,
+        }
+    }
+    if failed > 0 {
+        log_cleanup_failure("temp_delete_failed", failed);
+    }
+}
+
+#[derive(Default)]
+struct CleanupBatch {
+    message_ids: Vec<String>,
+    media_ids: Vec<String>,
+    media_paths: Vec<String>,
+    temp_paths: Vec<PathBuf>,
+}
+
+impl CleanupBatch {
+    fn is_empty(&self) -> bool {
+        self.message_ids.is_empty()
+    }
+
+    fn push_unique(target: &mut Vec<String>, value: String) {
+        if !target.iter().any(|existing| existing == &value) {
+            target.push(value);
+        }
+    }
+}
+
+/// Tombstones up to `limit` expired live rows and deletes their media_objects
+/// rows inside the caller's transaction. No file I/O happens here.
+fn cleanup_expired_rows_in_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    now_ms: u64,
+    limit: i64,
+) -> Result<CleanupBatch, DbError> {
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let mut batch = CleanupBatch::default();
+    let ids: Vec<String> = {
+        let mut statement = transaction
+            .prepare(
+                "SELECT id FROM messages WHERE deleted_at IS NULL \
+                 AND expire_at IS NOT NULL AND expire_at <= ?1 \
+                 ORDER BY expire_at ASC LIMIT ?2",
+            )
+            .map_err(DbError::Sqlite)?;
+        let rows = statement
+            .query_map(rusqlite::params![now, limit], |row| row.get(0))
+            .map_err(DbError::Sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(DbError::Sqlite)?);
+        }
+        out
+    };
+    for id in ids {
+        let changed = transaction
+            .execute(
+                "UPDATE messages SET deleted_at = ?1, envelope = NULL, local_blob = NULL, \
+                 nonce = NULL, unread = 0, inbound_placeholder = NULL, failure_kind = NULL \
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                rusqlite::params![now, &id],
+            )
+            .map_err(DbError::Sqlite)?;
+        if changed == 0 {
+            continue;
+        }
+        let media: Vec<(Option<String>, Option<String>)> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT media_id, ciphertext_path FROM media_objects WHERE message_id = ?1",
+                )
+                .map_err(DbError::Sqlite)?;
+            let rows = statement
+                .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(DbError::Sqlite)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(DbError::Sqlite)?);
+            }
+            out
+        };
+        for (media_id, ciphertext_path) in media {
+            if let Some(media_id) = media_id {
+                CleanupBatch::push_unique(&mut batch.media_ids, media_id);
+            }
+            if let Some(path) = ciphertext_path {
+                CleanupBatch::push_unique(&mut batch.media_paths, path);
+            }
+        }
+        transaction
+            .execute("DELETE FROM media_objects WHERE message_id = ?1", [&id])
+            .map_err(DbError::Sqlite)?;
+        CleanupBatch::push_unique(&mut batch.message_ids, id);
+    }
+    Ok(batch)
+}
+
+fn emit_messages_expired_to(sink: &Arc<dyn MessagingEventSink>, batch: &CleanupBatch) {
+    if batch.message_ids.is_empty() {
+        return;
+    }
+    if batch.media_ids.len() <= EXPIRY_EVENT_MEDIA_CAP {
+        sink.emit(MessagingEvent::MessagesExpired(MessagesExpiredPayload {
+            message_ids: batch.message_ids.clone(),
+            media_ids: batch.media_ids.clone(),
+        }));
+        return;
+    }
+    let chunks: Vec<&[String]> = batch.media_ids.chunks(EXPIRY_EVENT_MEDIA_CAP).collect();
+    let count = chunks.len();
+    let messages = &batch.message_ids;
+    for (index, media_chunk) in chunks.into_iter().enumerate() {
+        let start = index * messages.len() / count;
+        let end = (index + 1) * messages.len() / count;
+        let mut message_ids = messages[start..end].to_vec();
+        if message_ids.is_empty() {
+            message_ids.push(messages[0].clone());
+        }
+        sink.emit(MessagingEvent::MessagesExpired(MessagesExpiredPayload {
+            message_ids,
+            media_ids: media_chunk.to_vec(),
+        }));
+    }
+}
+
+fn emit_expired_batch_shared(
+    events: &Arc<Mutex<Arc<dyn MessagingEventSink>>>,
+    batch: &CleanupBatch,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let sink = Arc::clone(
+        &events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    emit_messages_expired_to(&sink, batch);
+}
+
+impl MessagingService {
+    fn emit_expired_batch(&self, batch: &CleanupBatch) {
+        emit_expired_batch_shared(&self.events, batch);
+    }
+
+    /// Startup phase A: write lease + media_ops + plain `with_connection`
+    /// transaction; removes handles in memory only. No gate.read/file I/O or
+    /// WAL checkpoint may happen here. The caller must hold the storage write
+    /// lease for the whole call; errors are returned to the caller, which
+    /// fails closed instead of silently proceeding.
+    fn run_startup_phase_a(&self) -> Result<Option<CleanupBatch>, DbError> {
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = self.clock.now_ms();
+        // Documented exception: Phase A runs under the caller's storage write
+        // lease (`open_ready`), so re-acquiring the fence read side here would
+        // be `NestedLock`; this is the `*_locked` plain-connection transaction
+        // path for the lease, with no fuse re-acquisition.
+        let batch = self.db.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            let batch = cleanup_expired_rows_in_tx(&transaction, now, EXPIRY_BATCH_ROWS)?;
+            transaction.commit()?;
+            Ok(batch)
+        })?;
+        let mut batch = batch;
+        if batch.is_empty() {
+            drop(media_guard);
+            return Ok(None);
+        }
+        {
+            let mut handles = self
+                .media_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for media_id in &batch.media_ids {
+                if let Some(path) = handles.remove(media_id) {
+                    batch.temp_paths.push(path);
+                }
+            }
+        }
+        drop(media_guard);
+        Ok(Some(batch))
+    }
+
+    /// Startup phase B: after the write lease is released, re-enter through
+    /// gate.read -> media_ops -> guarded verification -> file cleanup, then
+    /// release media_ops before the read guard and emit lock-free.
+    fn finish_startup_batch(&self, batch: CleanupBatch) {
+        if batch.is_empty() {
+            return;
+        }
+        let gate = Arc::clone(self.gate());
+        let epoch = self.storage_epoch();
+        let guard = match gate.read() {
+            Ok(guard) => guard,
+            Err(_) => {
+                log_cleanup_failure("startup_b_gate_failed", 1);
+                // Phase A already detached these plaintext views in memory;
+                // never leave them behind on an early exit.
+                remove_temp_paths(&batch.temp_paths);
+                return;
+            }
+        };
+        if guard.check_epoch(epoch).is_err() {
+            log_cleanup_failure("startup_b_epoch_failed", 1);
+            remove_temp_paths(&batch.temp_paths);
+            return;
+        }
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let verified = self
+            .db
+            .with_connection_guarded(&gate, epoch, |connection, inner_guard| {
+                let transaction = connection.transaction()?;
+                for id in &batch.message_ids {
+                    transaction.execute(
+                        "UPDATE messages SET deleted_at = COALESCE(deleted_at, ?1), \
+                         envelope = NULL, local_blob = NULL, nonce = NULL, unread = 0, \
+                         inbound_placeholder = NULL, failure_kind = NULL \
+                         WHERE id = ?2 AND deleted_at IS NOT NULL",
+                        rusqlite::params![now, id],
+                    )?;
+                    transaction.execute("DELETE FROM media_objects WHERE message_id = ?1", [id])?;
+                }
+                commit_guarded(transaction, inner_guard, epoch)?;
+                Ok(())
+            });
+        if verified.is_err() {
+            log_cleanup_failure("startup_b_verify_failed", 1);
+            // Phase A already detached these temp views from `media_handles`;
+            // remove the plaintext even though the verification write failed.
+            remove_temp_paths(&batch.temp_paths);
+            drop(media_guard);
+            drop(guard);
+            return;
+        }
+        if guard.check_epoch(epoch).is_err() {
+            // Epoch moved while the read guard was held: leave ciphertext
+            // alone, but still drop the plaintext temp views phase A detached.
+            remove_temp_paths(&batch.temp_paths);
+            drop(media_guard);
+            drop(guard);
+            return;
+        }
+        let mut temp_paths = batch.temp_paths.clone();
+        {
+            let mut handles = self
+                .media_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for media_id in &batch.media_ids {
+                if let Some(path) = handles.remove(media_id) {
+                    if !temp_paths.iter().any(|existing| existing == &path) {
+                        temp_paths.push(path);
+                    }
+                }
+            }
+        }
+        for relative in &batch.media_paths {
+            self.media_files.remove(relative);
+        }
+        remove_temp_paths(&temp_paths);
+        drop(media_guard);
+        drop(guard);
+        if self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
+            checkpoint_wal_guarded(&self.db, &self.gate, epoch);
+            self.emit_expired_batch(&batch);
+        }
+    }
+}
+
+enum CleanupStep {
+    Committed(CleanupBatch),
+    Empty,
+    Retry,
+    Stop,
+}
+
+fn cleanup_batch_guarded(
+    db: &MessageDb,
+    media_files: &media_files::MediaFiles,
+    gate: &Arc<StorageGate>,
+    epoch: u64,
+    media_ops: &Arc<Mutex<MediaOps>>,
+    media_handles: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    clock: &Arc<dyn Clock>,
+    cancel: &Arc<ExpiryCancel>,
+) -> CleanupStep {
+    if cancel.is_cancelled() {
+        return CleanupStep::Stop;
+    }
+    let guard = match gate.read() {
+        Ok(guard) => guard,
+        Err(_) => return CleanupStep::Stop,
+    };
+    if guard.check_epoch(epoch).is_err() {
+        return CleanupStep::Stop;
+    }
+    let media_guard = lock_media_ops(media_ops);
+    if cancel.is_cancelled() {
+        return CleanupStep::Stop;
+    }
+    let now = clock.now_ms();
+    let outcome = db.with_connection_guarded(gate, epoch, |connection, inner_guard| {
+        let transaction = connection.transaction()?;
+        let batch = cleanup_expired_rows_in_tx(&transaction, now, EXPIRY_BATCH_ROWS)?;
+        commit_guarded(transaction, inner_guard, epoch)?;
+        Ok(batch)
+    });
+    let mut batch = match outcome {
+        Ok(batch) => batch,
+        Err(GuardedError::Gate(_)) => return CleanupStep::Stop,
+        Err(GuardedError::Inner(DbError::Closed)) => return CleanupStep::Stop,
+        Err(GuardedError::Inner(DbError::EpochChanged { .. })) => return CleanupStep::Stop,
+        Err(GuardedError::Inner(_)) => return CleanupStep::Retry,
+    };
+    if batch.is_empty() {
+        drop(media_guard);
+        drop(guard);
+        return CleanupStep::Empty;
+    }
+    if guard.check_epoch(epoch).is_err() {
+        return CleanupStep::Stop;
+    }
+    {
+        let mut handles = media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for media_id in &batch.media_ids {
+            if let Some(path) = handles.remove(media_id) {
+                batch.temp_paths.push(path);
+            }
+        }
+    }
+    for relative in &batch.media_paths {
+        media_files.remove(relative);
+    }
+    remove_temp_paths(&batch.temp_paths);
+    drop(media_guard);
+    drop(guard);
+    if !cancel.is_cancelled() {
+        checkpoint_wal_guarded(db, gate, epoch);
+    }
+    CleanupStep::Committed(batch)
+}
+
+fn decrypt_inbound_exp(vault: &Arc<VaultSession>, row: &db::StoredMessage) -> Option<u64> {
+    let bytes = row.envelope.as_ref()?;
+    let (key, canonical) = rows::peer_key(&row.peer).ok()?;
+    let opened = vault.open_envelope(&canonical, &key, bytes).ok()?;
+    keel_core::envelope::parse_inner_with_meta(&opened.inner)
+        .ok()
+        .and_then(|parsed| parsed.exp)
+}
+
+fn worker_backparse_batch(
+    db: &MessageDb,
+    gate: &Arc<StorageGate>,
+    epoch: u64,
+    vault: &Arc<VaultSession>,
+    cancel: &Arc<ExpiryCancel>,
+) {
+    if cancel.is_cancelled() || !vault.is_unlocked() {
+        return;
+    }
+    let rows = match db.with_connection_guarded(gate, epoch, |connection, _guard| {
+        let sql = format!(
+            "SELECT {} FROM messages m \
+             WHERE m.direction = ?1 AND m.deleted_at IS NULL AND m.envelope IS NOT NULL \
+             AND m.exp_secs IS NULL AND m.expire_at IS NULL AND m.exp_checked = 0 \
+             ORDER BY (SELECT COALESCE(MAX(x.sent_at), 0) FROM messages x WHERE x.peer = m.peer) DESC, \
+             m.local_seq DESC LIMIT ?2",
+            db::MESSAGE_COLUMNS
+        );
+        let mut statement = connection.prepare(&sql)?;
+        let iter = statement.query_map(
+            rusqlite::params![rows::DIRECTION_IN, EXPIRY_BATCH_ROWS],
+            db::StoredMessage::read,
+        )?;
+        let mut out = Vec::new();
+        for row in iter {
+            out.push(row?);
+        }
+        Ok(out)
+    }) {
+        Ok(rows) => rows,
+        Err(_) => return,
+    };
+    if rows.is_empty() || cancel.is_cancelled() {
+        return;
+    }
+    let attempted: Vec<(String, Option<u64>)> = rows
+        .iter()
+        .map(|row| (row.id.clone(), decrypt_inbound_exp(vault, row)))
+        .collect();
+    let _ = db.with_connection_guarded(gate, epoch, |connection, inner_guard| {
+        let transaction = connection.transaction()?;
+        for (id, exp) in &attempted {
+            if let Some(secs) = exp {
+                transaction.execute(
+                    "UPDATE messages SET exp_checked = 1, exp_secs = ?2 \
+                     WHERE id = ?1 AND deleted_at IS NULL AND exp_checked = 0",
+                    rusqlite::params![id, i64::try_from(*secs).unwrap_or(i64::MAX)],
+                )?;
+            } else {
+                transaction.execute(
+                    "UPDATE messages SET exp_checked = 1, exp_secs = NULL \
+                     WHERE id = ?1 AND deleted_at IS NULL AND exp_checked = 0",
+                    [id],
+                )?;
+            }
+        }
+        commit_guarded(transaction, inner_guard, epoch)?;
+        Ok(())
+    });
+}
+
+fn run_expiry_worker(
+    db: Arc<MessageDb>,
+    files: media_files::MediaFiles,
+    gate: Arc<StorageGate>,
+    epoch: u64,
+    media_ops: Arc<Mutex<MediaOps>>,
+    media_handles: Arc<Mutex<HashMap<String, PathBuf>>>,
+    clock: Arc<dyn Clock>,
+    cancel: Arc<ExpiryCancel>,
+    events: Arc<Mutex<Arc<dyn MessagingEventSink>>>,
+    vault: Arc<VaultSession>,
+) {
+    'worker: loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        worker_backparse_batch(&db, &gate, epoch, &vault, &cancel);
+        for _ in 0..EXPIRY_PASS_MAX_BATCHES {
+            if cancel.is_cancelled() {
+                break 'worker;
+            }
+            match cleanup_batch_guarded(
+                &db,
+                &files,
+                &gate,
+                epoch,
+                &media_ops,
+                &media_handles,
+                &clock,
+                &cancel,
+            ) {
+                CleanupStep::Committed(batch) => {
+                    if !batch.is_empty() && !cancel.is_cancelled() && gate.epoch() == epoch {
+                        emit_expired_batch_shared(&events, &batch);
+                    }
+                }
+                CleanupStep::Empty | CleanupStep::Retry => break,
+                CleanupStep::Stop => break 'worker,
+            }
+        }
+        if cancel.wait_timeout(EXPIRY_TICK) {
+            break;
+        }
+    }
+}
+
+fn spawn_expiry_worker(service: &MessagingService) {
+    let db = Arc::clone(&service.db);
+    let files = service.media_files.clone();
+    let gate = Arc::clone(&service.gate);
+    let epoch = service.storage_epoch();
+    let media_ops = Arc::clone(&service.media_ops);
+    let media_handles = Arc::clone(&service.media_handles);
+    let clock = Arc::clone(&service.clock);
+    let cancel = Arc::clone(&service.expiry_cancel);
+    let events = Arc::clone(&service.events);
+    let vault = Arc::clone(&service.vault);
+    let _ = std::thread::Builder::new()
+        .name("keel-msg-expiry".to_owned())
+        .spawn(move || {
+            run_expiry_worker(
+                db,
+                files,
+                gate,
+                epoch,
+                media_ops,
+                media_handles,
+                clock,
+                cancel,
+                events,
+                vault,
+            );
+        });
 }
 
 /// Fenced orphan sweep: the thread reads the reference set first and then
@@ -126,6 +711,7 @@ fn sweep_media_objects_guarded(
 /// clears it. Decrypted media temp files never survive a lock. Per
 /// [`LockHook`](crate::LockHook)'s contract, the hook may block on the storage
 /// fence (bounded by one in-flight operation) but never on the vault.
+#[allow(clippy::too_many_arguments)]
 fn register_messaging_lock_hook(
     vault: &VaultSession,
     db: Arc<MessageDb>,
@@ -134,6 +720,9 @@ fn register_messaging_lock_hook(
     session_epoch: Arc<AtomicU64>,
     media_temp_dir: PathBuf,
     gate: Arc<StorageGate>,
+    media_ops: Arc<Mutex<MediaOps>>,
+    media_handles: Arc<Mutex<HashMap<String, PathBuf>>>,
+    expiry_cancel: Arc<ExpiryCancel>,
 ) {
     vault.register_lock_hook(Arc::new(move |signal: LockSignal| {
         // Taking the write side first is what makes the epoch bump and the
@@ -170,8 +759,48 @@ fn register_messaging_lock_hook(
         if let Some(lease) = &lease {
             lease.bump_epoch();
         }
-        db.close();
-        media::clear_temp_dir(&media_temp_dir);
+        expiry_cancel.cancel();
+        // Writer -> media_ops: the lease excludes every reader, so no other
+        // path can hold media_ops; try_lock guards that invariant without ever
+        // blocking the lock screen.
+        let media_guard = match media_ops.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                #[cfg(debug_assertions)]
+                eprintln!("{{\"m\":\"lock.hook\",\"error\":\"media_ops_poisoned\"}}");
+                Some(poisoned.into_inner())
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                #[cfg(debug_assertions)]
+                eprintln!("{{\"m\":\"lock.hook\",\"error\":\"media_ops_contended\"}}");
+                None
+            }
+        };
+        if let Some(_media_guard) = media_guard {
+            db.close();
+            let drained: Vec<PathBuf> = {
+                let mut handles = media_handles
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                handles.drain().map(|(_, path)| path).collect()
+            };
+            for path in drained {
+                let _ = std::fs::remove_file(path);
+            }
+            media::clear_temp_dir(&media_temp_dir);
+        } else {
+            // Fail-closed without touching media_ops: still close the DB and
+            // wipe kernel temp/handles as far as non-blocking locks allow.
+            db.close();
+            let drained: Vec<PathBuf> = match media_handles.try_lock() {
+                Ok(mut handles) => handles.drain().map(|(_, path)| path).collect(),
+                Err(_) => Vec::new(),
+            };
+            for path in drained {
+                let _ = std::fs::remove_file(path);
+            }
+            media::clear_temp_dir(&media_temp_dir);
+        }
         if matches!(signal, LockSignal::Wiped) {
             let _ = tokens.clear();
         }
@@ -220,7 +849,7 @@ pub struct MessagingService {
     network: Arc<NetworkGate>,
     http: Arc<dyn HttpTransport>,
     ws: Arc<dyn WsConnector>,
-    events: Arc<dyn MessagingEventSink>,
+    events: Arc<Mutex<Arc<dyn MessagingEventSink>>>,
     base_url: String,
     session: Arc<Mutex<SessionState>>,
     /// Serializes token refresh across HTTP requests and the WS supervisor.
@@ -233,7 +862,14 @@ pub struct MessagingService {
     /// Per-task cancellation flags for `media_cancel`.
     media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Latest temp file per mediaId, replaced on a fresh download.
-    media_handles: Mutex<HashMap<String, PathBuf>>,
+    media_handles: Arc<Mutex<HashMap<String, PathBuf>>>,
+    /// Serializes temp materialization, ack and expiry cleanup (lock order:
+    /// storage gate -> media_ops -> database mutex).
+    media_ops: Arc<Mutex<MediaOps>>,
+    /// Cancellation and wakeup for the periodic expiry worker.
+    expiry_cancel: Arc<ExpiryCancel>,
+    /// Settings snapshot source for new outgoing messages.
+    settings: Arc<SettingsStore>,
     /// Latest live-connection state, written just before each `ws-status`
     /// emit so `session_status` can seed a cold UI. Snapshot lock only: never
     /// held across database, vault or event-sink work.
@@ -260,6 +896,7 @@ impl MessagingService {
     /// The caller holds the storage fence write side (only [`open_ready`]
     /// reaches this from a shell), so the epoch captured here is the
     /// generation this service's writers must still be in to commit.
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         vault: Arc<VaultSession>,
         db_path: PathBuf,
@@ -268,6 +905,7 @@ impl MessagingService {
         tokens: Arc<dyn RefreshTokenStore>,
         clock: Arc<dyn Clock>,
         gate: Arc<StorageGate>,
+        settings: Arc<SettingsStore>,
     ) -> Result<Self, CommandError> {
         let epoch = gate.epoch();
         let db = Arc::new(MessageDb::open(db_path)?);
@@ -294,6 +932,9 @@ impl MessagingService {
         media_files.ensure()?;
         let session = Arc::new(Mutex::new(SessionState::default()));
         let session_epoch = Arc::new(AtomicU64::new(0));
+        let media_ops = Arc::new(Mutex::new(MediaOps));
+        let media_handles = Arc::new(Mutex::new(HashMap::new()));
+        let expiry_cancel = Arc::new(ExpiryCancel::new());
 
         register_messaging_lock_hook(
             &vault,
@@ -303,6 +944,9 @@ impl MessagingService {
             Arc::clone(&session_epoch),
             media_temp_dir.clone(),
             Arc::clone(&gate),
+            Arc::clone(&media_ops),
+            Arc::clone(&media_handles),
+            Arc::clone(&expiry_cancel),
         );
 
         // A vault that locked between the build's unlock probe and the hook
@@ -329,14 +973,17 @@ impl MessagingService {
             network,
             http,
             ws: Arc::new(TungsteniteConnector::new()),
-            events: Arc::new(NoopSink),
+            events: Arc::new(Mutex::new(Arc::new(NoopSink))),
             base_url,
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
             media_temp_dir,
             media_files,
             media_tasks: Mutex::new(HashMap::new()),
-            media_handles: Mutex::new(HashMap::new()),
+            media_handles,
+            media_ops,
+            expiry_cancel,
+            settings,
             ws_status: Mutex::new(None),
             session_epoch,
             gate,
@@ -416,6 +1063,7 @@ impl MessagingService {
         clock: Arc<dyn Clock>,
         gate: Arc<StorageGate>,
         origin: ReadyOrigin,
+        settings: Arc<SettingsStore>,
     ) -> Result<Self, CommandError> {
         let _ = origin;
         let base_url: String = base_url.into();
@@ -434,7 +1082,16 @@ impl MessagingService {
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
         let vault_probe = Arc::clone(&vault);
-        let service = Self::assemble(vault, db_path.into(), base_url, http, tokens, clock, gate)?;
+        let service = Self::assemble(
+            vault,
+            db_path.into(),
+            base_url,
+            http,
+            tokens,
+            clock,
+            gate,
+            settings,
+        )?;
         // A lock that landed between the first probe and the hook
         // registration would otherwise leave this service with an open
         // database behind a locked vault; fail closed.
@@ -442,7 +1099,20 @@ impl MessagingService {
             service.db().close();
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
+        let startup_batch = match service.run_startup_phase_a() {
+            Ok(batch) => batch,
+            Err(_) => {
+                log_cleanup_failure("startup_a_failed", 1);
+                service.db().close();
+                drop(lease);
+                return Err(internal_error());
+            }
+        };
         drop(lease);
+        if let Some(batch) = startup_batch {
+            service.finish_startup_batch(batch);
+        }
+        spawn_expiry_worker(&service);
         Ok(service)
     }
 
@@ -466,6 +1136,10 @@ impl MessagingService {
 
     pub fn clock(&self) -> &Arc<dyn Clock> {
         &self.clock
+    }
+
+    pub(crate) fn settings_store(&self) -> &Arc<SettingsStore> {
+        &self.settings
     }
 
     pub fn tokens(&self) -> &Arc<dyn RefreshTokenStore> {
@@ -493,13 +1167,22 @@ impl MessagingService {
 
     /// Registers the platform event emitter (the shell turns these into
     /// `message-received` etc.). Must not block.
-    pub fn with_event_sink(mut self, sink: Arc<dyn MessagingEventSink>) -> Self {
-        self.events = sink;
+    pub fn with_event_sink(self, sink: Arc<dyn MessagingEventSink>) -> Self {
+        *self
+            .events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
         self
     }
 
     pub(crate) fn emit(&self, event: MessagingEvent) {
-        self.events.emit(event);
+        let sink = Arc::clone(
+            &self
+                .events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        sink.emit(event);
     }
 
     /// Stores the latest connection snapshot before its event goes out, so a
@@ -537,6 +1220,66 @@ impl MessagingService {
     /// Fail-closed gate check shared by every outbound path.
     pub(crate) fn require_network(&self) -> Result<(), CommandError> {
         self.network.require_enabled()
+    }
+}
+
+#[cfg(test)]
+impl MessagingService {
+    pub(crate) fn expiry_cleanup_batch_for_test(&self) -> bool {
+        match cleanup_batch_guarded(
+            &self.db,
+            &self.media_files,
+            &self.gate,
+            self.storage_epoch(),
+            &self.media_ops,
+            &self.media_handles,
+            &self.clock,
+            &self.expiry_cancel,
+        ) {
+            CleanupStep::Committed(batch) => {
+                if !batch.is_empty()
+                    && self.gate.epoch() == self.storage_epoch()
+                    && !self.expiry_cancel.is_cancelled()
+                {
+                    self.emit_expired_batch(&batch);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn expiry_backparse_once_for_test(&self) {
+        worker_backparse_batch(
+            &self.db,
+            &self.gate,
+            self.storage_epoch(),
+            &self.vault,
+            &self.expiry_cancel,
+        );
+    }
+
+    pub(crate) fn startup_cleanup_once_for_test(&self) -> bool {
+        let lease = match self.gate.maintenance_lease() {
+            Ok(lease) => lease,
+            Err(_) => return false,
+        };
+        let batch = match self.run_startup_phase_a() {
+            Ok(Some(batch)) => batch,
+            _ => {
+                drop(lease);
+                return false;
+            }
+        };
+        drop(lease);
+        self.finish_startup_batch(batch);
+        true
+    }
+}
+
+impl Drop for MessagingService {
+    fn drop(&mut self) {
+        self.expiry_cancel.cancel();
     }
 }
 
@@ -616,6 +1359,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("db");
         service.tokens().store("refresh-token").expect("store");
@@ -650,6 +1396,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         store.store("refresh-injected").expect("store");
@@ -699,6 +1448,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         assert!(Arc::ptr_eq(service.gate(), &gate));
@@ -750,6 +1502,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .err()
         .expect("a latched gate must refuse the build");
@@ -774,6 +1529,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         assert_eq!(service.base_url(), "https://api.test");
@@ -798,6 +1556,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         ) {
             Ok(_) => panic!("plaintext remote base must be rejected"),
             Err(error) => error,
@@ -825,6 +1586,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .err()
         .expect("a locked vault must refuse the build");
@@ -851,6 +1615,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         assert!(service.db().is_open());
@@ -865,5 +1632,24 @@ mod tests {
             service.db().is_open(),
             "a refused write must not touch the database"
         );
+    }
+    #[test]
+    fn expiry_cancel_wakes_a_sleeping_waiter_immediately() {
+        let cancel = Arc::new(ExpiryCancel::new());
+        let waiter = Arc::clone(&cancel);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let cancelled = waiter.wait_timeout(std::time::Duration::from_secs(30));
+            let _ = tx.send((cancelled, started.elapsed()));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancel.cancel();
+        let (cancelled, elapsed) = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("cancel wakes the waiter");
+        handle.join().expect("join waiter");
+        assert!(cancelled);
+        assert!(elapsed < std::time::Duration::from_secs(1));
     }
 }

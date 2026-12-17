@@ -534,6 +534,9 @@ mod tests {
             Arc::clone(&clock) as Arc<dyn Clock>,
             gate,
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         Harness {

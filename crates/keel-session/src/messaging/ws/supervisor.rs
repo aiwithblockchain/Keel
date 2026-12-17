@@ -1160,6 +1160,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service")
         .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
@@ -1206,6 +1209,10 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&harness.gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
+                    .expect("settings"),
+            ),
         )
         .expect("service")
         .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)

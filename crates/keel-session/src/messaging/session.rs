@@ -858,6 +858,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         Harness {
@@ -963,6 +966,10 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 Arc::clone(&self.gate),
                 ReadyOrigin::CommitOrImport,
+                Arc::new(
+                    crate::SettingsStore::open(self.db_path.with_file_name("settings.json"), 60)
+                        .expect("settings"),
+                ),
             )
             .expect("service")
         }
@@ -1448,6 +1455,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
         GatedHarness {
@@ -1630,6 +1640,10 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                Arc::new(
+                    crate::SettingsStore::open(dir.path().join("settings.json"), 60)
+                        .expect("settings"),
+                ),
             )
             .expect("service"),
         );
@@ -1730,6 +1744,10 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                Arc::new(
+                    crate::SettingsStore::open(dir.path().join("settings.json"), 60)
+                        .expect("settings"),
+                ),
             )
             .expect("service"),
         );
@@ -1876,6 +1894,10 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                Arc::new(
+                    crate::SettingsStore::open(dir.path().join("settings.json"), 60)
+                        .expect("settings"),
+                ),
             )
             .expect("service"),
         );
@@ -2190,6 +2212,9 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+            ),
         )
         .expect("service");
 
@@ -2539,6 +2564,10 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&harness.gate),
             ReadyOrigin::CommitOrImport,
+            Arc::new(
+                crate::SettingsStore::open(harness.db_path.with_file_name("settings.json"), 60)
+                    .expect("settings"),
+            ),
         )
         .expect("service");
         harness.vault.lock().expect("lock");

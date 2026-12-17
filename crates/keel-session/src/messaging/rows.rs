@@ -83,6 +83,7 @@ impl MessagingService {
 
     /// Decrypted text of the peer's latest locally stored inbound text message.
     pub(crate) fn latest_inbound_text(&self, peer: &str) -> Option<String> {
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let row = self
             .db
             .with_connection(|connection| {
@@ -90,11 +91,12 @@ impl MessagingService {
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE peer = ?1 AND direction = ?2 AND kind = ?3 \
                      AND inbound_placeholder IS NULL \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?4) \
                      ORDER BY local_seq DESC LIMIT 1"
                 );
                 let mut statement = connection.prepare(&sql)?;
                 let mut iter = statement.query_map(
-                    rusqlite::params![peer, DIRECTION_IN, KIND_TEXT],
+                    rusqlite::params![peer, DIRECTION_IN, KIND_TEXT, now],
                     StoredMessage::read,
                 )?;
                 match iter.next() {

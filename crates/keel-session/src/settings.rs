@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::settings::{
     CacheCleanupInterval, Settings, SettingsPatch, SettingsUpdateRequest,
-    is_valid_auto_lock_minutes,
+    is_valid_auto_lock_minutes, is_valid_message_expiry_secs,
 };
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +267,12 @@ fn normalize(file: FileState, defaults: &Settings) -> Loaded {
         }
         None => defaults.auto_lock_minutes,
     };
+    let message_expiry_secs = if is_valid_message_expiry_secs(file.message_expiry_secs) {
+        file.message_expiry_secs
+    } else {
+        rewrite = true;
+        None
+    };
     let cache_cleanup_interval = match file.cache_cleanup_interval.as_deref() {
         None => CacheCleanupInterval::Daily,
         Some(raw) => CacheCleanupInterval::parse(raw).unwrap_or_else(|_| {
@@ -288,7 +294,7 @@ fn normalize(file: FileState, defaults: &Settings) -> Loaded {
         settings: Settings {
             auto_decrypt: file.auto_decrypt,
             auto_lock_minutes,
-            message_expiry_secs: file.message_expiry_secs,
+            message_expiry_secs,
             cache_cleanup_interval,
         },
         last_run_at: file.cache_cleanup_last_run_at,
@@ -308,6 +314,9 @@ fn apply_patch(settings: &mut Settings, patch: SettingsPatch) -> Result<(), Comm
         settings.auto_lock_minutes = auto_lock_minutes;
     }
     if let Some(message_expiry_secs) = patch.message_expiry_secs {
+        if !is_valid_message_expiry_secs(message_expiry_secs) {
+            return Err(invalid_input());
+        }
         settings.message_expiry_secs = message_expiry_secs;
     }
     if let Some(raw) = patch.cache_cleanup_interval.as_deref() {
@@ -451,11 +460,11 @@ mod tests {
 
         let mut set = patch();
         set.auto_decrypt = Some(true);
-        set.message_expiry_secs = Some(Some(120));
+        set.message_expiry_secs = Some(Some(86_400));
         set.cache_cleanup_interval = Some("weekly".to_owned());
         let updated = update(&store, set).expect("update");
         assert!(updated.auto_decrypt);
-        assert_eq!(updated.message_expiry_secs, Some(120));
+        assert_eq!(updated.message_expiry_secs, Some(86_400));
         assert_eq!(updated.cache_cleanup_interval, CacheCleanupInterval::Weekly);
 
         // `null` clears messageExpirySecs; absent leaves it unchanged.
@@ -485,11 +494,44 @@ mod tests {
         let error = update(&store, auto).expect_err("reject auto-lock minutes");
         assert_eq!(error.code, ErrorCode::InvalidInput);
 
+        for invalid in [0u64, 1, 3_600, 86_401, u64::MAX] {
+            let mut expiry = patch();
+            expiry.message_expiry_secs = Some(Some(invalid));
+            let error = update(&store, expiry).expect_err("reject expiry");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+
         assert_eq!(fs::read(dir.file()).expect("file"), before);
         assert_eq!(
             store.settings_get().cache_cleanup_interval,
             CacheCleanupInterval::Daily
         );
+    }
+
+    #[test]
+    fn persisted_invalid_expiry_normalizes_to_off_and_rewrites() {
+        let dir = TestDir::new("normalize-expiry");
+        fs::write(
+            dir.file(),
+            br#"{"autoDecrypt":true,"autoLockMinutes":60,"messageExpirySecs":3600}"#,
+        )
+        .expect("legacy invalid expiry");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
+        assert_eq!(store.settings_get().message_expiry_secs, None);
+        let raw = fs::read_to_string(dir.file()).expect("rewritten");
+        assert!(raw.contains("\"messageExpirySecs\": null"));
+
+        for valid in [86_400u64, 604_800] {
+            fs::write(
+                dir.file(),
+                format!(
+                    r#"{{"autoDecrypt":true,"autoLockMinutes":60,"messageExpirySecs":{valid}}}"#
+                ),
+            )
+            .expect("valid expiry");
+            let store = SettingsStore::open(dir.file(), 60).expect("open");
+            assert_eq!(store.settings_get().message_expiry_secs, Some(valid));
+        }
     }
 
     #[test]
@@ -557,7 +599,8 @@ mod tests {
                             .settings_update(SettingsUpdateRequest { patch: auto })
                             .expect("auto update");
                         let mut expiry = patch();
-                        expiry.message_expiry_secs = Some(Some(worker + 1));
+                        expiry.message_expiry_secs =
+                            Some(Some(if worker % 2 == 0 { 86_400 } else { 604_800 }));
                         store
                             .settings_update(SettingsUpdateRequest { patch: expiry })
                             .expect("expiry update");
@@ -568,7 +611,7 @@ mod tests {
         let settings = store.settings_get();
         assert!(settings.auto_decrypt);
         let expiry = settings.message_expiry_secs.expect("expiry written");
-        assert!((1..=4).contains(&expiry));
+        assert!([86_400, 604_800].contains(&expiry));
 
         let reopened = SettingsStore::open(dir.file(), 240).expect("reopen");
         assert_eq!(reopened.settings_get(), settings);

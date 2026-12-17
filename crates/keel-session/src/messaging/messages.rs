@@ -11,6 +11,7 @@ use keel_contracts::messaging::{
     MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
     MessageStatus, Relation,
 };
+use keel_contracts::settings::is_valid_message_expiry_secs;
 use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -338,6 +339,13 @@ impl MessagingService {
                 sent_at: Some(sent_at),
             });
         }
+        // New-message only: snapshot the setting after (peer, clientId) dedupe
+        // and before building the inner payload; retries reuse the stored row.
+        let expiry_secs = self
+            .settings_store()
+            .settings_get()
+            .message_expiry_secs
+            .filter(|value| is_valid_message_expiry_secs(Some(*value)));
         // Read the sender profile once at send time (design §1: sent-time value,
         // not enqueue-time). The same fields go on both text and media inners.
         let profile = self.outgoing_profile_fields()?;
@@ -348,9 +356,10 @@ impl MessagingService {
                 }
                 (
                     keel_core::envelope::KIND_TEXT,
-                    Zeroizing::new(keel_core::envelope::text_inner_with_profile(
+                    Zeroizing::new(keel_core::envelope::text_inner_with_exp(
                         text,
                         profile.as_ref(),
+                        expiry_secs,
                     )),
                     Vec::new(),
                 )
@@ -373,11 +382,12 @@ impl MessagingService {
                 let caption = (!text.is_empty()).then_some(text);
                 (
                     keel_core::envelope::KIND_MEDIA,
-                    keel_core::envelope::media_inner_with_profile(
+                    keel_core::envelope::media_inner_with_exp(
                         kind_code,
                         caption,
                         &inner_atts,
                         profile.as_ref(),
+                        expiry_secs,
                     ),
                     media_ids,
                 )
@@ -408,6 +418,8 @@ impl MessagingService {
             i64::from(kind),
             &local_blob,
             &nonce,
+            expiry_secs,
+            &media_ids,
         )?;
 
         match self
@@ -431,11 +443,19 @@ impl MessagingService {
         &self,
         request: MessageRetryRequest,
     ) -> Result<MessageRetryResponse, CommandError> {
-        self.require_network()?;
         let row = self.message_row(&request.id)?.ok_or_else(not_found)?;
         if row.direction != rows::DIRECTION_OUT {
             return Err(not_found());
         }
+        let check_now = self.clock.now_ms();
+        if row.deleted_at.is_some()
+            || row
+                .expire_at
+                .is_some_and(|expire_at| expire_at <= check_now)
+        {
+            return Err(not_found());
+        }
+        self.require_network()?;
         let current = rows::parse_status(&row.status);
         if matches!(current, MessageStatus::Delivered | MessageStatus::Expired) {
             return Ok(MessageRetryResponse {
@@ -502,8 +522,9 @@ impl MessagingService {
     ) -> Result<MessageStatus, CommandError> {
         match delivery {
             Delivery::Accepted { seq, received_at } => {
-                self.mark_sent(id, seq, received_at)?;
-                self.mark_request_if_new(peer)?;
+                if self.mark_sent(id, seq, received_at)? {
+                    self.mark_request_if_new(peer)?;
+                }
                 Ok(MessageStatus::Sent)
             }
             // `apply_receipt` already wrote the terminal row state and, for a
@@ -570,6 +591,7 @@ impl MessagingService {
         let inbound_readable = self.relation_of(&peer)? == Relation::Accepted;
         let limit = i64::from(request.limit);
         let before = request.before_seq.map(|value| value as i64);
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let mut stored = self
             .db
             .with_connection(|connection| {
@@ -577,6 +599,7 @@ impl MessagingService {
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE peer = ?1 AND kind IN (?2, ?3) AND (?4 IS NULL OR local_seq < ?4) \
                      AND (?6 OR direction = ?7) \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?8) \
                      ORDER BY local_seq DESC LIMIT ?5"
                 );
                 let mut statement = connection.prepare(&sql)?;
@@ -588,7 +611,8 @@ impl MessagingService {
                         before,
                         limit + 1,
                         inbound_readable,
-                        rows::DIRECTION_OUT
+                        rows::DIRECTION_OUT,
+                        now
                     ],
                     StoredMessage::read,
                 )?;
@@ -714,6 +738,30 @@ impl MessagingService {
             .map_err(|_| internal_error())
     }
 
+    /// Inbound replay precheck: a tombstoned or already-expired (even if not
+    /// cleaned yet) id is consumed without decrypting or touching profiles.
+    fn inbound_replay_is_dead(&self, id: &str) -> Result<bool, InboundFailure> {
+        use rusqlite::OptionalExtension;
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        self.db
+            .with_connection(|connection| {
+                let row: Option<(Option<i64>, Option<i64>)> = connection
+                    .query_row(
+                        "SELECT deleted_at, expire_at FROM messages WHERE id = ?1",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                Ok(match row {
+                    Some((deleted_at, expire_at)) => {
+                        deleted_at.is_some() || expire_at.is_some_and(|value| value <= now)
+                    }
+                    None => false,
+                })
+            })
+            .map_err(db_failure)
+    }
+
     /// Consumes a control frame: the cursor is persisted (so a restart never
     /// replays it) with no message row, and the frame is never acked.
     ///
@@ -753,6 +801,10 @@ impl MessagingService {
         if !self.vault.is_unlocked() {
             return Err(InboundFailure::Transient);
         }
+        let id = rows::message_id_text(&envelope.header.id);
+        if self.inbound_replay_is_dead(&id)? {
+            return self.consume_control_frame(server_seq).map(|()| None);
+        }
         let (from_key, from) = rows::peer_key(&envelope.header.from)
             .map_err(|_| InboundFailure::Terminal(TerminalReason::Malformed))?;
         let opened = match self
@@ -775,33 +827,36 @@ impl MessagingService {
                 );
             }
         };
-        let id = rows::message_id_text(&envelope.header.id);
         let now = self.clock.now_ms();
 
-        let (payload, profile) = match keel_core::envelope::parse_inner_with_meta(&opened.inner) {
-            // Wrap the decoded plaintext (text body / media caption and content
-            // keys) so it is zeroized on drop like every other decrypted buffer;
-            // `InnerPayload` itself is unchanged and still matches as before.
-            Ok(keel_core::envelope::ParsedInner {
-                payload, profile, ..
-            }) => (Zeroizing::new(payload), profile),
-            Err(_) => {
-                // A broken inner on a media frame is media metadata gone bad;
-                // on a text frame it is a malformed payload.
-                let reason = if envelope.header.kind == keel_core::envelope::KIND_MEDIA {
-                    TerminalReason::InvalidMedia
-                } else {
-                    TerminalReason::Malformed
-                };
-                return self.store_placeholder(
-                    envelope_bytes,
-                    &envelope,
-                    &from,
-                    server_seq,
-                    reason,
-                );
-            }
-        };
+        let (payload, profile, exp) =
+            match keel_core::envelope::parse_inner_with_meta(&opened.inner) {
+                // Wrap the decoded plaintext (text body / media caption and content
+                // keys) so it is zeroized on drop like every other decrypted buffer;
+                // `InnerPayload` itself is unchanged and still matches as before.
+                Ok(keel_core::envelope::ParsedInner {
+                    payload,
+                    profile,
+                    exp,
+                    ..
+                }) => (Zeroizing::new(payload), profile, exp),
+                Err(_) => {
+                    // A broken inner on a media frame is media metadata gone bad;
+                    // on a text frame it is a malformed payload.
+                    let reason = if envelope.header.kind == keel_core::envelope::KIND_MEDIA {
+                        TerminalReason::InvalidMedia
+                    } else {
+                        TerminalReason::Malformed
+                    };
+                    return self.store_placeholder(
+                        envelope_bytes,
+                        &envelope,
+                        &from,
+                        server_seq,
+                        reason,
+                    );
+                }
+            };
         let media = match &*payload {
             keel_core::envelope::InnerPayload::Media(media) => Some(media),
             _ => None,
@@ -863,8 +918,8 @@ impl MessagingService {
                 let changed = transaction.execute(
                     "INSERT OR IGNORE INTO messages \
                      (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
-                      server_seq, envelope, unread) \
-                     VALUES (?1, 1, ?2, ?3, 'delivered', ?4, ?5, ?6, ?7, ?8, 1)",
+                      server_seq, envelope, unread, exp_secs, exp_checked) \
+                     VALUES (?1, 1, ?2, ?3, 'delivered', ?4, ?5, ?6, ?7, ?8, 1, ?9, 1)",
                     rusqlite::params![
                         id,
                         from,
@@ -873,7 +928,8 @@ impl MessagingService {
                         i64::try_from(now).unwrap_or(i64::MAX),
                         local_seq,
                         i64::try_from(server_seq).unwrap_or(i64::MAX),
-                        envelope_bytes
+                        envelope_bytes,
+                        exp.map(|value| i64::try_from(value).unwrap_or(i64::MAX))
                     ],
                 )?;
                 if changed > 0 {
@@ -997,8 +1053,8 @@ impl MessagingService {
                 let changed = transaction.execute(
                     "INSERT OR IGNORE INTO messages \
                      (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
-                      server_seq, envelope, unread, inbound_placeholder) \
-                     VALUES (?1, 1, ?2, ?3, 'delivered', ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                      server_seq, envelope, unread, inbound_placeholder, exp_checked) \
+                     VALUES (?1, 1, ?2, ?3, 'delivered', ?4, ?5, ?6, ?7, ?8, 0, ?9, 1)",
                     rusqlite::params![
                         id,
                         peer,
@@ -1079,21 +1135,25 @@ impl MessagingService {
     ) -> Result<bool, CommandError> {
         let target = rows::status_name(status.to_message_status());
         let epoch = self.storage_epoch();
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let changed = self
             .db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 // A ledger answer is final: mark the kind terminal so the row
                 // leaves the receipt poll even when its status was already
-                // `failed` and does not change.
+                // `failed` and does not change. Tombstoned or locally expired
+                // rows are frozen: no status move, no resurrection.
                 connection.execute(
                     "UPDATE messages SET failure_kind = 'terminal' WHERE id = ?1 \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2) \
                      AND status NOT IN ('delivered', 'expired')",
-                    [id],
+                    rusqlite::params![id, now],
                 )?;
                 Ok(connection.execute(
                     "UPDATE messages SET status = ?2 WHERE id = ?1 \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3) \
                      AND status NOT IN ('delivered', 'expired') AND status != ?2",
-                    rusqlite::params![id, target],
+                    rusqlite::params![id, target, now],
                 )? > 0)
             })
             .map_err(|error| guarded_db_error("apply_receipt", error))?;
@@ -1117,13 +1177,15 @@ impl MessagingService {
     fn promote_request_accepted(&self, id: &str) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let peer: Option<String> = self
             .db
             .with_connection(|connection| {
                 Ok(connection
                     .query_row(
-                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2",
-                        rusqlite::params![id, rows::DIRECTION_OUT],
+                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2 \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3)",
+                        rusqlite::params![id, rows::DIRECTION_OUT, now],
                         |row| row.get(0),
                     )
                     .optional()?)
@@ -1153,13 +1215,15 @@ impl MessagingService {
     fn settle_request_undelivered(&self, id: &str) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let peer: Option<String> = self
             .db
             .with_connection(|connection| {
                 Ok(connection
                     .query_row(
-                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2",
-                        rusqlite::params![id, rows::DIRECTION_OUT],
+                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2 \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3)",
+                        rusqlite::params![id, rows::DIRECTION_OUT, now],
                         |row| row.get(0),
                     )
                     .optional()?)
@@ -1187,21 +1251,25 @@ impl MessagingService {
     /// days — the envelope may have been accepted without an answer — while
     /// terminal failures are final and never polled.
     pub(crate) fn pending_receipt_ids(&self) -> Result<Vec<String>, CommandError> {
-        let cutoff = self.clock.now_ms().saturating_sub(RECEIPT_LOOKBACK_MS);
+        let now = self.clock.now_ms();
+        let cutoff = now.saturating_sub(RECEIPT_LOOKBACK_MS);
         let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
         self.db
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
                     "SELECT id FROM ( \
                        SELECT id, local_seq, 0 AS priority FROM messages \
                        WHERE direction = 2 AND status IN ('sending', 'sent') \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2) \
                        UNION ALL \
                        SELECT id, local_seq, 1 AS priority FROM messages \
                        WHERE direction = 2 AND status = 'failed' \
                          AND failure_kind = 'network' AND sent_at >= ?1 \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2) \
                      ) ORDER BY priority ASC, local_seq ASC LIMIT 200",
                 )?;
-                let iter = statement.query_map([cutoff], |row| row.get(0))?;
+                let iter = statement.query_map(rusqlite::params![cutoff, now], |row| row.get(0))?;
                 let mut out = Vec::new();
                 for row in iter {
                     out.push(row?);
@@ -1319,10 +1387,17 @@ impl MessagingService {
         kind: i64,
         local_blob: &[u8],
         nonce: &[u8],
+        exp_secs: Option<u64>,
+        media_ids: &[String],
     ) -> Result<(), CommandError> {
         let epoch = self.storage_epoch();
+        let expire_at = exp_secs
+            .map(|secs| sent_at.saturating_add(secs.saturating_mul(1000)))
+            .map(|value| i64::try_from(value).unwrap_or(i64::MAX));
+        let exp_secs = exp_secs.map(|value| i64::try_from(value).unwrap_or(i64::MAX));
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                use rusqlite::OptionalExtension;
                 let transaction = connection.transaction()?;
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
@@ -1332,8 +1407,8 @@ impl MessagingService {
                 transaction.execute(
                     "INSERT INTO messages \
                      (id, client_id, direction, peer, kind, status, sent_at, created_at, \
-                      local_seq, local_blob, nonce, unread) \
-                     VALUES (?1, ?2, 2, ?3, ?4, 'sending', ?5, ?5, ?6, ?7, ?8, 0)",
+                      local_seq, local_blob, nonce, unread, exp_secs, expire_at, exp_checked) \
+                     VALUES (?1, ?2, 2, ?3, ?4, 'sending', ?5, ?5, ?6, ?7, ?8, 0, ?9, ?10, 1)",
                     rusqlite::params![
                         id,
                         client_id,
@@ -1342,7 +1417,9 @@ impl MessagingService {
                         i64::try_from(sent_at).unwrap_or(i64::MAX),
                         local_seq,
                         local_blob,
-                        nonce
+                        nonce,
+                        exp_secs,
+                        expire_at
                     ],
                 )?;
                 transaction.execute(
@@ -1350,26 +1427,53 @@ impl MessagingService {
                      VALUES (?1, ?2, ?3)",
                     rusqlite::params![peer, client_id, id],
                 )?;
+                for media_id in media_ids {
+                    let row: Option<(String, i64, Option<i64>)> = transaction
+                        .query_row(
+                            "SELECT m.peer, m.direction, \
+                             (SELECT 1 FROM messages x WHERE x.id = m.message_id AND x.id <> ?2) \
+                             FROM media_objects m WHERE m.media_id = ?1",
+                            rusqlite::params![media_id, id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .optional()?;
+                    let Some((media_peer, direction, claimed)) = row else {
+                        return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+                    };
+                    if media_peer != peer || direction != rows::DIRECTION_OUT || claimed.is_some() {
+                        return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+                    }
+                    let changed = transaction.execute(
+                        "UPDATE media_objects SET message_id = ?2 WHERE media_id = ?1",
+                        rusqlite::params![media_id, id],
+                    )?;
+                    if changed != 1 {
+                        return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+                    }
+                }
                 commit_guarded(transaction, guard, epoch)
             })
             .map_err(|error| guarded_db_error("insert_outgoing", error))
     }
 
     /// Moves a row to `sent`; terminal delivery states never move back.
-    fn mark_sent(&self, id: &str, server_seq: u64, received_at: u64) -> Result<(), CommandError> {
+    fn mark_sent(&self, id: &str, server_seq: u64, received_at: u64) -> Result<bool, CommandError> {
         let epoch = self.storage_epoch();
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
-                connection.execute(
+                Ok(connection.execute(
                     "UPDATE messages SET status = 'sent', server_seq = ?2, received_at = ?3 \
-                     WHERE id = ?1 AND status NOT IN ('delivered', 'expired')",
+                     WHERE id = ?1 AND deleted_at IS NULL \
+                     AND (expire_at IS NULL OR expire_at > ?4) \
+                     AND status NOT IN ('delivered', 'expired')",
                     rusqlite::params![
                         id,
                         i64::try_from(server_seq).unwrap_or(i64::MAX),
-                        i64::try_from(received_at).unwrap_or(i64::MAX)
+                        i64::try_from(received_at).unwrap_or(i64::MAX),
+                        now
                     ],
-                )?;
-                Ok(())
+                )? > 0)
             })
             .map_err(|error| guarded_db_error("mark_sent", error))
     }
@@ -1377,11 +1481,13 @@ impl MessagingService {
     /// Clears the previous failure classification before a resend.
     fn reset_failure_kind(&self, id: &str) -> Result<(), CommandError> {
         let epoch = self.storage_epoch();
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
-                    "UPDATE messages SET failure_kind = NULL WHERE id = ?1",
-                    [id],
+                    "UPDATE messages SET failure_kind = NULL WHERE id = ?1 \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2)",
+                    rusqlite::params![id, now],
                 )?;
                 Ok(())
             })
@@ -1392,13 +1498,15 @@ impl MessagingService {
     /// never reclassifies one the receipt ledger already settled as terminal.
     fn mark_failed(&self, id: &str, kind: FailureKind) -> Result<(), CommandError> {
         let epoch = self.storage_epoch();
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "UPDATE messages SET status = 'failed', failure_kind = ?2 WHERE id = ?1 \
+                     AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3) \
                      AND status IN ('sending', 'failed') \
                      AND COALESCE(failure_kind, '') != 'terminal'",
-                    rusqlite::params![id, kind.as_str()],
+                    rusqlite::params![id, kind.as_str(), now],
                 )?;
                 Ok(())
             })
