@@ -122,13 +122,44 @@ test("all chat sheets share Escape, focus entry and focus return", () => {
 
 test("both request card variants offer Report before blocking or rejecting", () => {
   assert.equal(requests.match(/setReportPeer\(request\.peer\)/g)?.length, 2);
+  assert.equal(requests.match(/setReportNickname\(request\.peerNickname\)/g)?.length, 2);
   assert.equal(requests.match(/aria-haspopup="dialog"/g)?.length, 2);
   assert.match(requests, /t\.report\.report/);
+  assert.match(requests, /peerNickname=\{reportNickname\}/);
   assert.match(requests, /target=\{\{ peer: reportPeer \}\}/);
   // Close button, Escape and system back all restore focus to the trigger.
   assert.match(requests, /function closeReport\(\)/);
+  assert.match(requests, /setReportNickname\(undefined\)/);
   assert.match(requests, /onClose=\{closeReport\}/);
   assert.match(requests, /closeReport\(\);\s*\n\s*return true;/);
+});
+
+test("C-18 request cards show nickname plus short address and never the full address", () => {
+  // Shared helper filters whitespace and address-like nicknames.
+  assert.match(requests, /import \{[\s\S]*?peerDisplayName,[\s\S]*?\} from "\.\/chats\.ts"/);
+  assert.ok(!requests.includes("displayAddress"), "RequestsScreen never uses displayAddress");
+  assert.match(
+    requests,
+    /const nickname = peerDisplayName\(\s*request\.peerNickname,\s*request\.peer,?\s*\)/,
+  );
+  assert.match(requests, /const title = nickname \?\? shortAddress\(request\.peer\)/);
+  assert.match(requests, /<div className="req-name">\{title\}<\/div>/);
+  // Second line renders only when a nickname is valid; otherwise one short-address line.
+  assert.match(
+    requests,
+    /\{nickname \? \(\s*<div className="req-addr mono">\s*\{shortAddress\(request\.peer\)\}\s*<\/div>\s*\) : null\}/,
+  );
+  assert.ok(!requests.includes("displayAddress(request.peer)"));
+});
+
+test("request card actions keep 44px and Android 48px touch height", () => {
+  const actions = styles.match(/\.req-actions button \{[^}]*\}/)?.[0] ?? "";
+  assert.match(actions, /min-height: 44px;/);
+  const android = styles.match(
+    /html\.keel-platform-android \.req-actions button \{[^}]*\}/,
+  )?.[0];
+  assert.ok(android, "Android 48dp request action rule exists");
+  assert.match(android, /min-height: 48px;/);
 });
 
 test("choosing a category submits with the plaintext opt-in off by default", () => {

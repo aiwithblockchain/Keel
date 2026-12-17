@@ -3129,10 +3129,10 @@ button.msg-voice-play:disabled {
 .req-addr {
   font-size: 11px;
   color: var(--muted);
-  /* A 64-char address is one unbreakable word under nowrap; it becomes a
-     ~424px min-content that pushes the row's action off-screen whenever the
-     flex shrink chain fails (observed in WKWebView). Breaking anywhere keeps
-     the min-content at one glyph, so the action stays reachable. */
+  /* Short addresses are still one unbreakable token under nowrap; allowing
+     breaks keeps the row's min-content at one glyph on narrow widths and in
+     the shared blocked-row layout, so the action stays reachable (WKWebView
+     shrink chain). */
   overflow-wrap: anywhere;
   word-break: break-all;
 }
@@ -3160,6 +3160,7 @@ button.msg-voice-play:disabled {
 .req-actions button {
   padding: 10px 12px;
   font-size: 13px;
+  min-height: 44px;
 }
 
 .req-actions button:disabled {
@@ -4879,6 +4880,10 @@ html.keel-platform-android .composer-plus::after {
 
 html.keel-platform-android .composer-pill .composer-mic::after {
   inset: -2px;
+}
+
+html.keel-platform-android .req-actions button {
+  min-height: 48px;
 }
 
 .profile-row > .secondary,

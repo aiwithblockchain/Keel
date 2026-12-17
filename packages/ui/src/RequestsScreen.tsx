@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CommandError, MessageRequest, Relation } from "@keel/contracts";
 
 import {
-  displayAddress,
   formatConversationTime,
+  peerDisplayName,
   requestCardBody,
   shortAddress,
 } from "./chats.ts";
@@ -58,6 +58,9 @@ export function RequestsScreen({
   const [busy, setBusy] = useState<Busy>(null);
   const [confirmPeer, setConfirmPeer] = useState<string | null>(null);
   const [reportPeer, setReportPeer] = useState<string | null>(null);
+  const [reportNickname, setReportNickname] = useState<string | undefined>(
+    undefined,
+  );
   const reportReturnRef = useRef<HTMLButtonElement | null>(null);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState("");
@@ -188,6 +191,7 @@ export function RequestsScreen({
   // Report button that opened the sheet.
   function closeReport() {
     setReportPeer(null);
+    setReportNickname(undefined);
     reportReturnRef.current?.focus();
   }
 
@@ -347,10 +351,14 @@ export function RequestsScreen({
         {phase === "ready" ? (
           <div className="req-list">
             {sorted.map((request) => {
-              // §5: a request that carried a nickname shows it; the full
-              // address stays as the second line either way.
-              const title =
-                request.peerNickname?.trim() || shortAddress(request.peer);
+              // §2.12: a valid nickname shows as the title with the short
+              // address as the second line; without one only the short
+              // address line renders. The full address is never shown.
+              const nickname = peerDisplayName(
+                request.peerNickname,
+                request.peer,
+              );
+              const title = nickname ?? shortAddress(request.peer);
               const folded =
                 !revealed.has(request.id) && isPossibleSpam(request);
               const time = formatConversationTime(
@@ -372,7 +380,11 @@ export function RequestsScreen({
                     </span>
                     <div className="req-main">
                       <div className="req-name">{title}</div>
-                      <div className="req-addr mono">{displayAddress(request.peer)}</div>
+                      {nickname ? (
+                        <div className="req-addr mono">
+                          {shortAddress(request.peer)}
+                        </div>
+                      ) : null}
                     </div>
                     {__KEEL_DEMO__ === true &&
                     isDemoAddress(request.peer) ? (
@@ -419,6 +431,7 @@ export function RequestsScreen({
                           onClick={(event) => {
                             reportReturnRef.current = event.currentTarget;
                             setReportPeer(request.peer);
+                            setReportNickname(request.peerNickname);
                           }}
                         >
                           {t.report.report}
@@ -450,6 +463,7 @@ export function RequestsScreen({
                           onClick={(event) => {
                             reportReturnRef.current = event.currentTarget;
                             setReportPeer(request.peer);
+                            setReportNickname(request.peerNickname);
                           }}
                         >
                           {t.report.report}
@@ -517,6 +531,7 @@ export function RequestsScreen({
           t={t}
           locale={locale}
           address={reportPeer}
+          peerNickname={reportNickname}
           target={{ peer: reportPeer }}
           demoSubmit={
             __KEEL_DEMO__ === true && isDemoAddress(reportPeer)
