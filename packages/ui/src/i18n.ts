@@ -235,6 +235,9 @@ export interface Strings {
     attach: string;
     attachLibrary: string;
     attachCamera: string;
+    attachLibraryHint: string;
+    attachCameraHint: string;
+    attachPrivacyNote: string;
     photo: string;
     photoPreview: string;
     sendingPhoto: string;
@@ -268,6 +271,7 @@ export interface Strings {
     downloadProgress: (percent: string) => string;
     membersOnlyTitle: string;
     membersOnlyBody: string;
+    membersOnlyShort: string;
     play: string;
     pause: string;
     buffering: string;
@@ -285,6 +289,12 @@ export interface Strings {
     unknownMessage: string;
     undecodableMessage: string;
     viewContact: string;
+    disappearingMessages: string;
+    disappearingOff: string;
+    disappearing24h: string;
+    disappearing7d: string;
+    disappearingNote: string;
+    reportConversation: string;
   };
 
   media: {
@@ -955,9 +965,13 @@ const en: Strings = {
     loadEarlier: "Load earlier messages",
     loadingEarlier: "Loading earlier messages…",
     retryEarlier: "Couldn’t load earlier messages. Try again.",
-    attach: "Attach",
+    attach: "Attach photo",
     attachLibrary: "Photo library",
     attachCamera: "Take a photo",
+    attachLibraryHint: "JPEG, PNG or WebP",
+    attachCameraHint: "Camera",
+    attachPrivacyNote:
+      "Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.",
     photo: "Photo",
     photoPreview: "Photo preview",
     sendingPhoto: "Sending photo…",
@@ -973,7 +987,7 @@ const en: Strings = {
     recordVoice: "Hold to record a voice message",
     recordBusy: "Recording isn’t available right now. Try again.",
     recordingReleaseToSend: "Release to send",
-    recordingSlideToCancel: "Slide up to cancel",
+    recordingSlideToCancel: "Slide up to cancel · 1:00 max",
     recordingReleaseToCancel: "Release to cancel",
     microphoneDeniedTitle: "Microphone access needed",
     microphoneDeniedBody: "Allow microphone access in Settings to send voice messages.",
@@ -991,6 +1005,7 @@ const en: Strings = {
     downloadProgress: (percent) => `Downloading ${percent}…`,
     membersOnlyTitle: "Media is for members",
     membersOnlyBody: "This build can’t send photos or voice messages for this account. Text messages still work.",
+    membersOnlyShort: "Members only",
     play: "Play",
     pause: "Pause",
     buffering: "Buffering…",
@@ -1009,6 +1024,13 @@ const en: Strings = {
       "This message was sent by a newer version of Keel. Update the app to view it.",
     undecodableMessage: "A message could not be displayed.",
     viewContact: "View contact",
+    disappearingMessages: "Disappearing messages",
+    disappearingOff: "Off",
+    disappearing24h: "24 hours",
+    disappearing7d: "7 days",
+    disappearingNote:
+      "Removed from this device; the server copy expires in 7 days.",
+    reportConversation: "Report conversation",
   },
   media: {
     pick: {
@@ -1711,9 +1733,13 @@ const zhHans: Strings = {
     loadEarlier: "加载更早的消息",
     loadingEarlier: "正在加载更早的消息…",
     retryEarlier: "更早的消息加载失败，请重试。",
-    attach: "添加附件",
+    attach: "添加照片",
     attachLibrary: "相册",
     attachCamera: "拍照",
+    attachLibraryHint: "JPEG、PNG 或 WebP",
+    attachCameraHint: "相机",
+    attachPrivacyNote:
+      "照片最大 10 MB，每次最多 9 张。服务器副本在发送 7 天后删除，或对方确认收到后提前删除。",
     photo: "图片",
     photoPreview: "图片预览",
     sendingPhoto: "正在发送图片…",
@@ -1729,7 +1755,7 @@ const zhHans: Strings = {
     recordVoice: "按住录制语音",
     recordBusy: "暂时无法录音，请稍后再试。",
     recordingReleaseToSend: "松开发送",
-    recordingSlideToCancel: "上滑取消",
+    recordingSlideToCancel: "上滑取消 · 最长 1:00",
     recordingReleaseToCancel: "松开取消",
     microphoneDeniedTitle: "需要麦克风权限",
     microphoneDeniedBody: "请在系统设置中允许麦克风权限，以发送语音消息。",
@@ -1747,6 +1773,7 @@ const zhHans: Strings = {
     downloadProgress: (percent) => `正在下载 ${percent}…`,
     membersOnlyTitle: "媒体功能仅限会员",
     membersOnlyBody: "当前账号暂时无法发送图片或语音，文字消息不受影响。",
+    membersOnlyShort: "仅限会员",
     play: "播放",
     pause: "暂停",
     buffering: "缓冲中…",
@@ -1764,6 +1791,12 @@ const zhHans: Strings = {
     unknownMessage: "此消息来自更新版本的 Keel，请升级后查看。",
     undecodableMessage: "有一条消息无法显示。",
     viewContact: "查看联系人",
+    disappearingMessages: "阅后即焚",
+    disappearingOff: "关闭",
+    disappearing24h: "24 小时",
+    disappearing7d: "7 天",
+    disappearingNote: "从本设备移除；服务器副本 7 天后过期。",
+    reportConversation: "举报会话",
   },
   media: {
     pick: {

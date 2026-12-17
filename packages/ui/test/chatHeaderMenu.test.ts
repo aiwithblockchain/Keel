@@ -12,7 +12,7 @@ const chat = readFileSync(
 function headerMenuSlice(): string {
   const start = chat.indexOf("{headerMenu ? (");
   assert.ok(start >= 0, "the header menu is conditionally rendered");
-  const end = chat.indexOf("{blockConfirm ? (", start);
+  const end = chat.indexOf("{expiryOpen ? (", start);
   assert.ok(end > start, "the header menu block is bounded");
   return chat.slice(start, end);
 }
@@ -41,19 +41,23 @@ test("the ⋯ trigger is a labelled dialog launcher that reports its open state"
 
 test("the header menu exposes its actions as menu items", () => {
   const menu = headerMenuSlice();
-  // No aria-label on the inner menu: the surrounding dialog is already named.
-  assert.match(menu, /className="report-menu-actions" role="menu">/);
-  assert.match(menu, /ref=\{headerMenuListRef\} className="report-menu-actions" role="menu"/);
+  // The dock sheet is the labelled dialog; the inner list stays a menu.
+  assert.match(menu, /ref=\{headerMenuListRef\}\s*\n\s*role="menu"/);
+  assert.match(menu, /aria-labelledby="header-menu-title"/);
   assert.doesNotMatch(
     menu,
-    /className="report-menu-actions"\s+role="menu"\s+aria-label/,
+    /ref=\{headerMenuListRef\}[\s\S]{0,80}aria-label=/,
   );
-  // Report and Cancel are unconditional items.
+  // Identity + Dock rows: contact, copy, disappearing, report, block/unblock.
+  assert.match(menu, /className="dock-identity"/);
+  assert.match(menu, /t\.chat\.viewContact/);
+  assert.match(menu, /t\.profile\.copyAddress/);
+  assert.match(menu, /t\.chat\.disappearingMessages/);
   assert.match(
     menu,
     /role="menuitem"\s*\n\s*onClick=\{\(\) => \{[\s\S]{0,200}setReportTarget\(\{ peer: address \}\)/,
   );
-  assert.match(menu, /role="menuitem"\s*\n\s*onClick=\{closeHeaderMenu\}/);
+  assert.match(menu, /t\.chat\.reportConversation/);
   // Unblock and Block are exclusive branches; both keep the item role and
   // their disabled-while-busy behaviour.
   assert.match(
@@ -105,19 +109,26 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
   const menu = headerMenuSlice();
   assert.match(
     menu,
-    /ref=\{headerMenuListRef\} className="report-menu-actions" role="menu"/,
+    /ref=\{headerMenuListRef\}\s*\n\s*role="menu"/,
+  );
+  assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\);/);
+  assert.match(chat, /useMenuKeyboard\(expiryOpen, expiryMenuRef, closeExpiry\);/);
+  assert.match(
+    chat,
+    /useDialogFocus\(\s*expiryOpen,\s*expiryDialogRef,\s*closeExpiry,\s*'\[role="menuitemradio"\]:not\(\[disabled\]\)',\s*\)/,
   );
   const attachStart = chat.indexOf(
     "{attachMenu && media && !locked && !membersOnly ? (",
   );
-  assert.ok(attachStart >= 0, "the attach menu is conditionally rendered");
+  assert.ok(attachStart >= 0, "the attach sheet is conditionally rendered");
   const attach = chat.slice(
     attachStart,
     chat.indexOf(") : null}", attachStart),
   );
   assert.match(attach, /ref=\{attachMenuListRef\}/);
-  assert.match(attach, /className="attach-menu"/);
+  assert.match(attach, /className="sheet sheet-dock"/);
   assert.match(attach, /role="menu"/);
+  assert.match(attach, /role="menuitem"/);
   assert.match(attach, /onClick=\{closeAttachMenu\}/);
   // The header close button stays outside the menu list and is not a menuitem.
   const closeAt = menu.indexOf("aria-label={t.report.close}");
@@ -129,9 +140,15 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
   assert.doesNotMatch(closeButton, /role="menuitem"/);
   // The first enabled menuitem in DOM order is View contact, not close/container.
   const viewContactAt = menu.indexOf("t.chat.viewContact");
-  const reportAt = menu.indexOf("t.report.report");
-  const cancelAt = menu.indexOf("t.report.cancel");
-  assert.ok(viewContactAt > 0 && viewContactAt < reportAt && reportAt < cancelAt);
+  const copyAt = menu.indexOf("t.profile.copyAddress");
+  const expiryAt = menu.indexOf("t.chat.disappearingMessages");
+  const reportAt = menu.indexOf("t.chat.reportConversation");
+  assert.ok(
+    viewContactAt > 0 &&
+      copyAt > viewContactAt &&
+      expiryAt > copyAt &&
+      reportAt > expiryAt,
+  );
 });
 
 test("chat dialogs take their accessible name from the heading once", () => {
@@ -172,5 +189,18 @@ test("chat dialogs take their accessible name from the heading once", () => {
   assert.match(
     block,
     /<h2 id="block-confirm-title">\{t\.blocked\.blockConfirmTitle\}<\/h2>/,
+  );
+
+  const expiryStart = chat.indexOf("{expiryOpen ? (");
+  const expiryEnd = chat.indexOf("{blockConfirm ? (", expiryStart);
+  assert.ok(expiryStart >= 0 && expiryEnd > expiryStart);
+  const expiry = chat.slice(expiryStart, expiryEnd);
+  assert.match(
+    expiry,
+    /role="dialog"[\s\S]{0,120}aria-labelledby="expiry-sheet-title"/,
+  );
+  assert.match(
+    expiry,
+    /<h2 id="expiry-sheet-title">\{t\.chat\.disappearingMessages\}<\/h2>/,
   );
 });

@@ -329,7 +329,12 @@ test("over the limit the send button is disabled and a hint shows", () => {
   assert.match(chatScreen, /if \(textInFlight\.current \|\| locked \|\| overLimit\) \{/);
   assert.match(
     chatScreen,
-    /disabled=\{!draft\.trim\(\) \|\| locked \|\| overLimit\}/,
+    /const canSend =\s*\n\s*draft\.trim\(\)\.length > 0 && !locked && !overLimit && online;/,
+  );
+  assert.match(chatScreen, /disabled=\{!canSend\}/);
+  assert.match(
+    chatScreen,
+    /aria-disabled=\{!canSend \? "true" : undefined\}/,
   );
   assert.match(chatScreen, /t\.chat\.textNearLimit/);
   assert.match(chatScreen, /t\.chat\.textTooLong/);
@@ -341,8 +346,11 @@ test("over the limit the send button is disabled and a hint shows", () => {
 });
 
 test("attachment and recording buttons keep their layout with the textarea", () => {
-  assert.match(chatScreen, /aria-label=\{t\.chat\.attach\}/);
-  assert.match(chatScreen, /aria-label=\{t\.chat\.recordVoice\}/);
+  assert.match(chatScreen, /aria-label=\{`\$\{t\.chat\.attach\}\$\{memberSuffix\}`\}/);
+  assert.match(
+    chatScreen,
+    /aria-label=\{`\$\{t\.chat\.recordVoice\}\$\{memberSuffix\}`\}/,
+  );
   // The row aligns icons to the bottom so a growing draft does not lift them.
   const row = css.match(/\.composer \{[^}]*\}/);
   assert.ok(row);

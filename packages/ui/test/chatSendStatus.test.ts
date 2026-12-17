@@ -56,10 +56,10 @@ test("no percentage copy survives anywhere", () => {
 test("an image send no longer blocks the microphone", () => {
   const mic = slice(
     chatScreen,
-    "aria-label={t.chat.recordVoice}",
+    "t.chat.recordVoice",
     "onPointerDown",
   );
-  assert.match(mic, /disabled=\{attachMenu \|\| membersOnly\}/);
+  assert.match(mic, /disabled=\{attachMenu \|\| !online\}/);
   assert.doesNotMatch(mic, /mediaFlow|sending/);
 
   // The recording chain itself is not gated on the image flow either.

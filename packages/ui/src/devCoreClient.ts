@@ -270,6 +270,11 @@ export function createDevCoreClient(): DevCoreClient {
   let signedIn = false;
   let cacheCleanupInterval: CacheCleanupInterval = "daily";
   let autoLockMinutes: AutoLockMinutes = 60;
+  // Dev-shell persistence only. The native kernel owns the same field, but
+  // the expiry consumer (local cleanup / early server-copy deletion) is not
+  // implemented yet.
+  // core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收。
+  let messageExpirySecs: number | null = null;
   let cacheCleared = false;
   // Installation-level acceptance; survives lock/logout like the real record.
   let termsAcceptedAt: number | undefined;
@@ -730,7 +735,7 @@ export function createDevCoreClient(): DevCoreClient {
       return {
         autoDecrypt: false,
         autoLockMinutes,
-        messageExpirySecs: null,
+        messageExpirySecs,
         cacheCleanupInterval,
       };
     },
@@ -742,10 +747,13 @@ export function createDevCoreClient(): DevCoreClient {
       if (request.patch.autoLockMinutes) {
         autoLockMinutes = request.patch.autoLockMinutes;
       }
+      if (request.patch.messageExpirySecs !== undefined) {
+        messageExpirySecs = request.patch.messageExpirySecs;
+      }
       return {
         autoDecrypt: false,
         autoLockMinutes,
-        messageExpirySecs: null,
+        messageExpirySecs,
         cacheCleanupInterval,
       };
     },

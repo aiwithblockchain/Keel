@@ -1,0 +1,494 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { createDevCoreClient } from "../src/devCoreClient.ts";
+import { STRINGS } from "../src/i18n.ts";
+
+const chat = readFileSync(
+  new URL("../src/ChatScreen.tsx", import.meta.url),
+  "utf8",
+);
+const styles = readFileSync(
+  new URL("../src/styles.css", import.meta.url),
+  "utf8",
+);
+const dev = readFileSync(
+  new URL("../src/devCoreClient.ts", import.meta.url),
+  "utf8",
+);
+
+function slice(source: string, start: string, end: string): string {
+  const from = source.indexOf(start);
+  assert.ok(from >= 0, `${start} exists`);
+  const to = source.indexOf(end, from + start.length);
+  assert.ok(to > from, `${end} follows ${start}`);
+  return source.slice(from, to);
+}
+
+function cssBodies(selector: string): string[] {
+  const bodies: string[] = [];
+  const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const match of stripped.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const selectors = match[1]
+      .split(",")
+      .map((item) => item.trim().replace(/\s+/g, " "));
+    if (selectors.includes(selector)) {
+      bodies.push(match[2]);
+    }
+  }
+  return bodies;
+}
+
+function cssRule(selector: string): string {
+  const bodies = cssBodies(selector);
+  assert.ok(bodies.length > 0, `the ${selector} rule exists`);
+  return bodies.join("\n");
+}
+
+const RISK_NOTE =
+  "core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收";
+
+test("Quiet Dock copy is finalized in both locales", () => {
+  const en = STRINGS.en.chat;
+  const zh = STRINGS["zh-Hans"].chat;
+  assert.equal(en.attach, "Attach photo");
+  assert.equal(zh.attach, "添加照片");
+  assert.equal(en.recordingSlideToCancel, "Slide up to cancel · 1:00 max");
+  assert.equal(zh.recordingSlideToCancel, "上滑取消 · 最长 1:00");
+  assert.equal(en.attachLibraryHint, "JPEG, PNG or WebP");
+  assert.equal(zh.attachLibraryHint, "JPEG、PNG 或 WebP");
+  assert.equal(en.attachCameraHint, "Camera");
+  assert.equal(zh.attachCameraHint, "相机");
+  assert.equal(
+    en.attachPrivacyNote,
+    "Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.",
+  );
+  assert.equal(
+    zh.attachPrivacyNote,
+    "照片最大 10 MB，每次最多 9 张。服务器副本在发送 7 天后删除，或对方确认收到后提前删除。",
+  );
+  assert.equal(en.membersOnlyShort, "Members only");
+  assert.equal(zh.membersOnlyShort, "仅限会员");
+  assert.equal(en.disappearingMessages, "Disappearing messages");
+  assert.equal(zh.disappearingMessages, "阅后即焚");
+  assert.equal(en.disappearingOff, "Off");
+  assert.equal(zh.disappearingOff, "关闭");
+  assert.equal(en.disappearing24h, "24 hours");
+  assert.equal(zh.disappearing24h, "24 小时");
+  assert.equal(en.disappearing7d, "7 days");
+  assert.equal(zh.disappearing7d, "7 天");
+  assert.equal(
+    en.disappearingNote,
+    "Removed from this device; the server copy expires in 7 days.",
+  );
+  assert.equal(
+    zh.disappearingNote,
+    "从本设备移除；服务器副本 7 天后过期。",
+  );
+  assert.equal(en.reportConversation, "Report conversation");
+  assert.equal(zh.reportConversation, "举报会话");
+});
+
+test("the Disappearing core-consumption gap is recorded in code", () => {
+  assert.ok(chat.includes(RISK_NOTE));
+  assert.ok(dev.includes(RISK_NOTE));
+});
+
+test("chat header carries the compact title row and always shows the short address", () => {
+  const header = slice(chat, '<div className="chat-head">', "{notice ===");
+  assert.match(header, /className="chat-title-row"/);
+  assert.match(header, /className="chat-avatar"/);
+  assert.match(header, /className="chat-title-text"/);
+  assert.match(header, /<h1>\{peerTitle\(peerProfile\?\.nickname, address\)\}<\/h1>/);
+  assert.match(header, /<div className="sub mono">\{shortAddress\(address\)\}<\/div>/);
+  assert.match(header, /className="icon-btn"/);
+  assert.match(header, /aria-label=\{t\.report\.headerMenuTitle\}/);
+  assert.match(cssRule(".chat-title-row"), /display: flex/);
+  assert.match(cssRule(".chat-title .sub"), /font-size: 11px/);
+});
+
+test("message bubbles group same-sender rows and mark the group tail", () => {
+  assert.match(
+    chat,
+    /const grouped =\s*regularPrev && prevRow\.direction === message\.direction;/,
+  );
+  assert.match(
+    chat,
+    /const tail =\s*!regularNext \|\| nextRow\.direction !== message\.direction;/,
+  );
+  assert.match(chat, /grouped \? " grouped" : ""/);
+  assert.match(chat, /tail \? " tail" : ""/);
+  assert.match(
+    chat,
+    /className=\{`msg-status\$\{\s*failed\s*\?\s*" failed"\s*:\s*message\.status === "expired"\s*\?\s*" expired"/,
+  );
+  const msg = cssRule(".msg");
+  assert.match(msg, /border-radius: 16px/);
+  assert.match(msg, /padding: 10px 12px 8px/);
+  assert.match(msg, /line-height: 1\.45/);
+  assert.match(cssRule(".msg.them"), /background: var\(--card-2\)/);
+  assert.match(cssRule(".msg.them"), /border: 1px solid var\(--line\)/);
+  assert.match(
+    cssRule(".msg.me"),
+    /background: var\(--signal-dim\)/,
+  );
+  assert.match(cssRule(".msg.them.tail"), /border-bottom-left-radius: 6px/);
+  assert.match(cssRule(".msg.me.tail"), /border-bottom-right-radius: 6px/);
+  assert.match(cssRule(".msg.grouped"), /margin-top: -8px/);
+  const foot = cssRule(".msg .foot");
+  assert.match(foot, /font-size: 10\.5px/);
+  assert.match(foot, /color: var\(--muted\)/);
+  assert.match(foot, /margin-top: 4px/);
+  assert.match(cssRule(".msg-status.failed"), /color: var\(--danger\)/);
+  assert.match(cssRule(".msg-retry"), /min-height: 44px/);
+  assert.match(cssRule(".messages"), /gap: 12px/);
+});
+
+test("notices and report status use Signal/danger tokens, not Brass", () => {
+  assert.match(cssRule(".notice.pending"), /color: var\(--signal\)/);
+  assert.match(cssRule(".notice.pending"), /background: var\(--signal-dim\)/);
+  assert.match(cssRule(".report-block-failed"), /color: var\(--danger\)/);
+  assert.match(cssRule(".compose-hint.over"), /color: var\(--danger\)/);
+  assert.doesNotMatch(cssRule(".composer-plus.members-only"), /--brass/);
+});
+
+test("composer uses the Quiet Dock pill with left plus, embedded mic and 44px send", () => {
+  const normal = slice(
+    chat,
+    '<div className="composer">',
+    '<button\n              className={`send',
+  );
+  assert.match(normal, /className=\{`composer-plus/);
+  assert.match(normal, /ref=\{attachButtonRef\}/);
+  assert.match(normal, /className=\{`composer-pill/);
+  assert.match(normal, /<textarea/);
+  assert.match(normal, /className="composer-input"/);
+  assert.match(normal, /className=\{`composer-mic/);
+  assert.match(normal, /<MicIcon \/>/);
+  assert.match(normal, /member-dot/);
+  assert.match(chat, /const memberLocked =/);
+  assert.match(chat, /const canSend =\s*\n\s*draft\.trim\(\)\.length > 0 && !locked && !overLimit && online;/);
+  assert.match(chat, /aria-disabled=\{!canSend \? "true" : undefined\}/);
+  assert.match(chat, /disabled=\{!canSend\}/);
+  assert.match(chat, /if \(!online\) \{\s*return;\s*\}/);
+  assert.match(chat, /setOnline\(payload\.state === "connected"\)/);
+  assert.match(normal, /aria-label=\{`\$\{t\.chat\.attach\}\$\{memberSuffix\}`\}/);
+  assert.match(normal, /title=\{`\$\{t\.chat\.attach\}\$\{memberSuffix\}`\}/);
+  assert.match(normal, /aria-label=\{`\$\{t\.chat\.recordVoice\}\$\{memberSuffix\}`\}/);
+  assert.match(chat, /showMemberGate/);
+  assert.match(cssRule(".composer-plus"), /width: 38px/);
+  assert.match(cssRule(".composer-plus"), /height: 38px/);
+  assert.match(cssRule(".composer-plus::after"), /inset: -4px/);
+  assert.match(cssRule(".composer-pill .composer-mic"), /width: 44px/);
+  assert.match(cssRule(".composer-pill .composer-mic"), /height: 44px/);
+  assert.match(cssRule(".composer .send"), /width: 44px/);
+  assert.match(cssRule(".composer .send"), /height: 44px/);
+  assert.match(cssRule(".composer-plus.members-only"), /border-style: dashed/);
+  assert.match(cssRule(".composer-pill .composer-mic.members-only"), /outline: 1px dashed/);
+  assert.match(cssRule(".member-dot"), /background: var\(--brass\)/);
+  assert.ok(!chat.includes("composer-icon"));
+  assert.ok(!chat.includes("attach-menu"));
+  assert.ok(!chat.includes("voice-recording"));
+  assert.ok(!chat.includes("voice-dot"));
+});
+
+test("recording uses the rec-panel with gesture copy, Cancel and reduced motion", () => {
+  const recording = slice(
+    chat,
+    "{recording ? (",
+    ") : (\n          <div className=\"composer\">",
+  );
+  assert.match(recording, /className=\{`composer recording/);
+  assert.match(recording, /className="rec-panel"/);
+  assert.match(recording, /className="rec-dot"/);
+  assert.match(recording, /className="rec-time"/);
+  assert.match(recording, /className="rec-copy" role="status" aria-live="polite"/);
+  assert.match(recording, /t\.chat\.recordingReleaseToCancel/);
+  assert.match(recording, /t\.chat\.recordingReleaseToSend/);
+  assert.match(recording, /t\.chat\.recordingSlideToCancel/);
+  assert.match(recording, /className="rec-cancel"/);
+  assert.match(recording, /t\.report\.cancel/);
+  assert.match(recording, /onClick=\{cancelRecordingByButton\}/);
+  assert.match(recording, /className="rec-track" aria-hidden="true"/);
+  assert.match(recording, /recording\.elapsedMs \/ 60_000/);
+  assert.match(chat, /function cancelRecordingByButton\(\)[\s\S]*?finishVoice\(true\)/);
+  assert.match(chat, /isVoiceAtLimit\(elapsed\)/);
+  assert.match(chat, /addEventListener\("pointermove", onMove\)/);
+  assert.match(chat, /addEventListener\("pointerup", onUp\)/);
+  assert.match(chat, /addEventListener\("pointercancel", onCancel\)/);
+  assert.match(cssRule(".rec-panel"), /border-radius: 16px/);
+  assert.match(cssRule(".rec-cancel"), /min-height: 44px/);
+  assert.match(cssRule(".rec-track"), /height: 2px/);
+  assert.match(cssRule(".rec-dot"), /background: var\(--signal\)/);
+  assert.match(cssRule(".composer.recording.cancel .rec-dot"), /background: var\(--danger\)/);
+  assert.match(
+    cssRule(".composer.recording.cancel .rec-dot"),
+    /animation: none/,
+  );
+  const reduced = styles.match(
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.rec-dot \{\s*animation: none;/,
+  );
+  assert.ok(reduced, "rec-dot pulse is disabled under reduced motion");
+});
+
+test("Attach photo sheet replaces the old popover and keeps permission/membership gates", () => {
+  const attach = slice(
+    chat,
+    "{attachMenu && media && !locked && !membersOnly ? (",
+    ") : null}",
+  );
+  assert.match(attach, /ref=\{attachDialogRef\}/);
+  assert.match(attach, /className="sheet-wrap show"/);
+  assert.match(attach, /role="dialog"/);
+  assert.match(attach, /aria-modal="true"/);
+  assert.match(attach, /aria-labelledby="attach-sheet-title"/);
+  assert.match(attach, /className="sheet sheet-dock"/);
+  assert.match(attach, /className="sheet-handle" aria-hidden="true"/);
+  assert.match(attach, /<h2 id="attach-sheet-title">\{t\.chat\.attach\}<\/h2>/);
+  assert.match(attach, /className="dock-group"/);
+  assert.match(attach, /ref=\{attachMenuListRef\}/);
+  assert.match(attach, /role="menu"/);
+  assert.match(attach, /role="menuitem"/);
+  assert.match(attach, /t\.chat\.attachLibrary/);
+  assert.match(attach, /t\.chat\.attachCamera/);
+  assert.match(attach, /permissionHint\(\s*attachPermissions\.photos,\s*t\.chat\.attachLibraryHint/);
+  assert.match(attach, /permissionHint\(\s*attachPermissions\.camera,\s*t\.chat\.attachCameraHint/);
+  assert.match(attach, /t\.chat\.attachPrivacyNote/);
+  assert.match(attach, /t\.media\.pick\.max/);
+  assert.match(attach, /<PhotoIcon \/>/);
+  assert.match(attach, /<CameraIcon \/>/);
+  assert.match(attach, /chooseSource\("library"\)/);
+  assert.match(attach, /chooseSource\("camera"\)/);
+  assert.match(attach, /onClick=\{closeAttachMenu\}/);
+  assert.match(
+    chat,
+    /\$\{t\.settings\.permissionDenied\} — \$\{t\.settings\.permissionOpenSettings\}/,
+  );
+  assert.match(
+    chat,
+    /\$\{t\.settings\.permissionRestricted\} — \$\{t\.settings\.permissionOpenSettings\}/,
+  );
+  assert.match(chat, /platform\s*\.getPermission\(kind\)/);
+  assert.match(chat, /planPickedImages/);
+  assert.match(chat, /mediaGateAllows\(\)/);
+  assert.match(chat, /useDialogFocus\(\s*attachMenu,/);
+  assert.match(chat, /useMenuKeyboard\(attachMenu, attachMenuListRef, closeAttachMenu\)/);
+});
+
+test("Conversation menu is a Quiet Dock sheet with identity and all actions", () => {
+  const menu = slice(chat, "{headerMenu ? (", "{expiryOpen ? (");
+  assert.match(menu, /ref=\{headerDialogRef\}/);
+  assert.match(menu, /aria-labelledby="header-menu-title"/);
+  assert.match(menu, /className="sheet sheet-dock"/);
+  assert.match(menu, /className="dock-identity"/);
+  assert.match(menu, /shortAddress\(address\)/);
+  assert.match(menu, /t\.chat\.viewContact/);
+  assert.match(menu, /t\.profile\.copyAddress/);
+  assert.match(menu, /void copyPeerAddress\(\)/);
+  assert.match(chat, /copyAddressText\(address\)/);
+  assert.match(chat, /t\.profile\.addressCopied/);
+  assert.match(chat, /t\.profile\.copyFailed/);
+  assert.match(menu, /t\.chat\.disappearingMessages/);
+  assert.match(menu, /t\.chat\.reportConversation/);
+  assert.match(menu, /setReportTarget\(\{ peer: address \}\)/);
+  assert.match(menu, /t\.blocked\.unblock/);
+  assert.match(menu, /t\.blocked\.block\b/);
+  assert.match(menu, /onClick=\{openBlockConfirm\}/);
+  assert.match(menu, /onClick=\{\(\) => void unblockPeer\(\)\}/);
+  assert.match(chat, /allowedEvidence=\{reportAllowEvidence\}|allowEvidence=\{reportAllowEvidence\}/);
+  assert.match(chat, /\{blockConfirm \? \(/);
+  assert.match(chat, /setBlockError\(t\.blocked\.blockFailed\)/);
+  assert.match(chat, /useDialogFocus\(\s*headerMenu,/);
+  assert.match(chat, /useMenuKeyboard\(headerMenu, headerMenuListRef\)/);
+});
+
+test("Disappearing sheet reads and writes the real core settings value", () => {
+  const sheet = slice(chat, "{expiryOpen ? (", "{blockConfirm ? (");
+  assert.match(sheet, /ref=\{expiryDialogRef\}/);
+  assert.match(sheet, /aria-labelledby="expiry-sheet-title"/);
+  assert.match(sheet, /<h2 id="expiry-sheet-title">\{t\.chat\.disappearingMessages\}<\/h2>/);
+  assert.match(sheet, /ref=\{expiryMenuRef\}/);
+  assert.match(sheet, /role="menu"/);
+  assert.match(sheet, /role="menuitemradio"/);
+  assert.doesNotMatch(sheet, /role="menuitem"/);
+  assert.match(sheet, /aria-checked=\{selected\}/);
+  assert.match(sheet, /t\.chat\.disappearingOff/);
+  assert.match(sheet, /t\.chat\.disappearing24h/);
+  assert.match(sheet, /t\.chat\.disappearing7d/);
+  assert.match(sheet, /t\.chat\.disappearingNote/);
+  assert.match(sheet, /disabled=\{expiryBusy\}/);
+  assert.match(sheet, /expiryError/);
+  assert.match(chat, /const EXPIRY_24H_SECS = 86_400;/);
+  assert.match(chat, /const EXPIRY_7D_SECS = 604_800;/);
+  assert.match(chat, /core\s*\.settingsGet\(\)/);
+  assert.match(
+    chat,
+    /core\.settingsUpdate\(\{\s*patch: \{ messageExpirySecs: seconds \},\s*\}\)/,
+  );
+  assert.match(chat, /setExpirySecs\(updated\.messageExpirySecs\)/);
+  assert.match(
+    chat,
+    /useDialogFocus\(\s*expiryOpen,\s*expiryDialogRef,\s*closeExpiry,\s*'\[role="menuitemradio"\]:not\(\[disabled\]\)',\s*\)/,
+  );
+  assert.match(chat, /useMenuKeyboard\(expiryOpen, expiryMenuRef, closeExpiry\)/);
+  assert.match(chat, /if \(expiryOpenRef\.current\)/);
+});
+
+test("dev client persists messageExpirySecs for preview and tests", async () => {
+  const core = createDevCoreClient();
+  assert.equal((await core.settingsGet()).messageExpirySecs, null);
+  const set = await core.settingsUpdate({
+    patch: { messageExpirySecs: 86_400 },
+  });
+  assert.equal(set.messageExpirySecs, 86_400);
+  assert.equal((await core.settingsGet()).messageExpirySecs, 86_400);
+  // An unrelated settings patch leaves expiry untouched.
+  await core.settingsUpdate({ patch: { autoLockMinutes: 240 } });
+  assert.equal((await core.settingsGet()).messageExpirySecs, 86_400);
+  const cleared = await core.settingsUpdate({
+    patch: { messageExpirySecs: null },
+  });
+  assert.equal(cleared.messageExpirySecs, null);
+  assert.equal((await core.settingsGet()).messageExpirySecs, null);
+});
+
+test("message menu is a Quiet Dock sheet with Copy disabled when empty and Report only incoming", () => {
+  const menu = slice(chat, "{messageMenu ? (", "{headerMenu ? (");
+  assert.match(menu, /aria-labelledby="message-menu-title"/);
+  assert.match(menu, /className="sheet sheet-dock"/);
+  assert.match(menu, /className="dock-group-card"/);
+  assert.match(menu, /ref=\{messageMenuListRef\}/);
+  assert.match(menu, /disabled=\{!\(messageMenu\.text \?\? ""\)\.trim\(\)\}/);
+  assert.match(
+    menu,
+    /aria-disabled=\{\s*!\(messageMenu\.text \?\? ""\)\.trim\(\) \? "true" : undefined\s*\}/,
+  );
+  assert.match(menu, /messageMenu\.direction === "in" \? \(/);
+  assert.match(menu, /t\.report\.copy/);
+  assert.match(menu, /t\.report\.report/);
+  assert.ok(!chat.includes("replyTo"));
+  assert.match(chat, /useDialogFocus\(\s*messageMenu !== null,/);
+  assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\)/);
+});
+
+test("offline disables media/voice entry points and guards every enqueue", () => {
+  assert.match(chat, /const \[online, setOnline\] = useState\(false\);/);
+  assert.match(chat, /const onlineRef = useRef\(false\);\s*onlineRef\.current = online;/);
+  const normal = slice(
+    chat,
+    '<div className="composer">',
+    '<button\n              className={`send',
+  );
+  assert.match(normal, /!online\n\s*\? " disabled"/);
+  assert.match(normal, /aria-disabled=\{!online \? "true" : undefined\}/);
+  assert.match(normal, /disabled=\{attachMenu \|\| !online\}/);
+  assert.match(normal, /if \(!online\) \{\s*event\.preventDefault\(\);\s*return;\s*\}/);
+  assert.match(cssRule(".composer-mic.disabled"), /opacity: 0\.4/);
+  assert.match(cssRule(".composer-plus.disabled.members-only"), /opacity: 0\.4/);
+  assert.match(chat, /disabled=\{!online\}\s*\n\s*onClick=\{\(\) => void sendImageDraft\(\)\}/);
+  assert.match(chat, /disabled=\{locked \|\| !online\}/);
+
+  const start = slice(chat, "async function startVoice()", "async function mediaGateAllows");
+  assert.match(start, /^async function startVoice\(\) \{\s*if \(!online\) \{\s*return;\s*\}/);
+  assert.match(start, /if \(!onlineRef\.current\) \{\s*return;\s*\}/);
+  assert.ok(
+    start.indexOf("onlineRef.current") < start.indexOf("startRecording()"),
+    "offline is re-checked before the microphone opens",
+  );
+
+  const finish = slice(chat, "async function finishVoice", "function cancelRecordingByButton");
+  const finishOnline = finish.indexOf("onlineRef.current");
+  assert.ok(finishOnline >= 0, "finishVoice checks live online state");
+  assert.ok(
+    finishOnline < finish.indexOf("enqueueVoice("),
+    "finishVoice can never enqueue while offline",
+  );
+  const offlineBranch = slice(
+    finish,
+    "if (!onlineRef.current) {",
+    "if (!(await mediaGateAllows())) {",
+  );
+  assert.doesNotMatch(offlineBranch, /enqueueVoice/);
+  assert.match(offlineBranch, /releaseVoiceDraft\(\)/);
+  assert.match(offlineBranch, /voiceSendFailed/);
+
+  const held = slice(chat, "async function sendHeldVoice", "async function sendImageDraft");
+  assert.match(held, /^async function sendHeldVoice\(\) \{\s*if \(!online\) \{\s*return;\s*\}/);
+  assert.ok(
+    held.lastIndexOf("onlineRef.current") < held.indexOf("enqueueVoice("),
+    "held voice cannot enqueue while offline",
+  );
+
+  const image = slice(chat, "async function sendImageDraft", "async function chooseSource");
+  assert.match(image, /^async function sendImageDraft\(\) \{\s*if \(!online\) \{\s*return;\s*\}/);
+  assert.ok(
+    image.lastIndexOf("onlineRef.current") < image.indexOf("takeImageDraft()"),
+    "offline keeps the picker preview as the draft",
+  );
+  assert.ok(
+    image.lastIndexOf("onlineRef.current") < image.indexOf("enqueueImage("),
+    "image draft cannot enqueue while offline",
+  );
+
+  const choose = slice(chat, "async function chooseSource", "function startDownload");
+  assert.match(choose, /^async function chooseSource\(source: MediaSource\) \{\s*if \(!online\) \{\s*return;\s*\}/);
+  assert.ok(
+    choose.indexOf("onlineRef.current") < choose.indexOf("pickImages.call("),
+    "offline is re-checked before the picker opens",
+  );
+  assert.ok(
+    choose.lastIndexOf("onlineRef.current") < choose.indexOf("enqueueImage("),
+    "batch pick cannot enqueue while offline",
+  );
+});
+
+test("touch targets and safe areas follow the P2 implementation notes", () => {
+  for (const selector of [
+    ".ghost",
+    ".profile-row > .secondary",
+    ".settings-address-head .secondary",
+    ".profile-actions > button",
+    ".report-evidence",
+    ".report-category",
+    ".new-messages",
+    ".load-earlier .secondary",
+    ".msg-retry",
+  ]) {
+    const blocks = cssBodies(selector);
+    assert.ok(blocks.length > 0, `${selector} has a rule`);
+    assert.ok(
+      blocks.some((block) => /min-height:\s*44px/.test(block)),
+      `${selector} reaches a 44px touch target`,
+    );
+  }
+  const dock = cssRule(".sheet.sheet-dock");
+  assert.match(dock, /max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/);
+  assert.ok(!dock.includes("env(safe-area-inset-"));
+});
+
+test("all existing chat states and entry points remain wired", () => {
+  for (const token of [
+    "t.chat.pendingNotice",
+    "t.chat.expiredRequestNotice",
+    "t.chat.blockedNotice",
+    "t.chat.notDeliveredNotice",
+    "className=\"notice blocked media-permission\"",
+    "media-members",
+    "className=\"media-draft\"",
+    "<OutboxBubble",
+    "function IncomingImage(",
+    "function IncomingVoice(",
+    "<VoicePlayer",
+    "setVoiceHintKey",
+    "<MembershipPaywall",
+    "className=\"membership-voice-draft\"",
+    "<ReportSheet",
+    "blockError",
+    "blockConfirm",
+    "loadEarlier",
+    "newMessages",
+  ]) {
+    assert.ok(chat.includes(token), `${token} is still rendered`);
+  }
+});

@@ -965,7 +965,7 @@ html.keel-keyboard-open .content.new-chat {
 
 /* The report landed; only the optional block failed. Advisory, not an error. */
 .report-block-failed {
-  color: var(--brass);
+  color: var(--danger);
 }
 
 /* A long press opens the Copy/Report menu; the OS callout must not compete. */
@@ -2094,6 +2094,18 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .chat-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chat-title-text {
   min-width: 0;
 }
 
@@ -2101,14 +2113,24 @@ html.keel-keyboard-open .content.new-chat {
   font-size: 15px;
   font-weight: 650;
   line-height: 1.25;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-title .sub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .chat-address {
-  font-size: 10.5px;
-  color: var(--muted-2);
+  font-size: 11px;
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2125,9 +2147,9 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .notice.pending {
-  border-color: var(--brass-dim);
-  background: var(--brass-dim);
-  color: var(--brass);
+  border-color: var(--signal);
+  background: var(--signal-dim);
+  color: var(--signal);
 }
 
 .messages-wrap {
@@ -2141,7 +2163,7 @@ html.keel-keyboard-open .content.new-chat {
 .messages-inner {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .new-messages {
@@ -2150,7 +2172,11 @@ html.keel-keyboard-open .content.new-chat {
   bottom: 12px;
   transform: translateX(-50%);
   z-index: 5;
-  padding: 7px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--card-2);
@@ -2167,7 +2193,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .chat-empty {
@@ -2176,18 +2202,34 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .msg {
+  position: relative;
   max-width: 78%;
-  padding: 8px 11px;
-  border-radius: 14px;
+  padding: 10px 12px 8px;
+  border-radius: 16px;
   background: var(--card-2);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 .msg.them {
   align-self: flex-start;
-  border-bottom-left-radius: 5px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+}
+
+.msg.them.tail {
+  border-bottom-left-radius: 6px;
+}
+
+.msg.me.tail {
+  border-bottom-right-radius: 6px;
+}
+
+.msg.grouped {
+  margin-top: -8px;
 }
 
 /* Deep-link/notification target: a static ring, no animation. */
@@ -2206,8 +2248,7 @@ html.keel-keyboard-open .content.new-chat {
 .msg.me {
   align-self: flex-end;
   background: var(--signal-dim);
-  border: 1px solid var(--signal-dim);
-  border-bottom-right-radius: 5px;
+  border: 1px solid rgba(94, 234, 212, 0.28);
 }
 
 /* System rows (e.g. a message from a newer client): centered, muted, inert. */
@@ -2236,33 +2277,49 @@ html.keel-keyboard-open .content.new-chat {
 .msg .body {
   font-size: 14px;
   white-space: pre-wrap;
+  word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .msg .foot {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   justify-content: flex-end;
+  margin-top: 4px;
   font-size: 10.5px;
-  color: var(--muted-2);
+  line-height: 1.2;
+  color: var(--muted);
 }
 
-.msg.me .foot {
+.msg-status {
   color: var(--muted);
 }
 
 .msg-status.failed {
-  color: #f4a3a3;
+  color: var(--danger);
+}
+
+.msg-status.expired {
+  color: var(--muted);
 }
 
 .msg-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 8px;
+  margin: 0 0 0 auto;
   align-self: flex-end;
-  font-size: 11px;
-  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--signal);
 }
 
 .composer {
+  flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   /* Same Android navigation inset as the tab bar: env() is 0 for system bars
@@ -2270,6 +2327,7 @@ html.keel-keyboard-open .content.new-chat {
      below takes the plain 10px back, since the IME covers the nav area. */
   padding: 10px 12px calc(10px + var(--keel-nav-safe-bottom, 0px));
   border-top: 1px solid var(--line);
+  background: var(--navy);
 }
 
 /* The IME covers the navigation area and the shell already ends at its top,
@@ -2279,47 +2337,300 @@ html.keel-keyboard-open .composer {
   padding-bottom: 10px;
 }
 
+.compose-hint {
+  flex-basis: 100%;
+  order: -1;
+  padding: 0 6px 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.compose-hint.over {
+  color: var(--danger);
+}
+
+.composer-pill {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--card);
+  transition: border-color 0.15s;
+}
+
+.composer-pill:focus-within {
+  border-color: var(--signal);
+}
+
+.composer-pill.disabled {
+  opacity: 0.72;
+}
+
 .composer-input {
   flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0;
   min-height: 44px;
   max-height: 132px;
-  padding: 11px 14px;
+  padding: 11px 4px 11px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 16px;
   line-height: 20px;
+  outline: none;
   resize: none;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
 }
 
-/* Text-limit hint above the composer; never blocks typing. */
-.composer-limit {
-  margin: 0 16px 6px;
-  color: var(--muted);
-  font-size: 12px;
+.composer-pill .composer-input:focus {
+  border-color: transparent;
 }
 
-.composer-limit.over {
-  color: var(--brass);
-}
-
-.send {
+.composer-plus,
+.composer-mic {
+  position: relative;
   flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.composer-plus {
+  margin-bottom: 3px;
+}
+
+.composer-plus::after,
+.composer-mic::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.composer-pill .composer-mic::after {
+  inset: 0;
+}
+
+.composer-plus .icon-glyph {
+  font-size: 21px;
+  line-height: 1;
+  font-weight: 400;
+  color: var(--ice);
+}
+
+.composer-mic svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.composer-pill .composer-mic {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  border-radius: 20px;
+  touch-action: none;
+}
+
+.composer-plus.disabled,
+.composer-mic.disabled {
+  color: var(--muted);
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.composer-plus.members-only,
+.composer-mic.members-only {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.composer-pill .composer-mic.members-only {
+  border-radius: 999px;
+  outline: 1px dashed var(--line-strong);
+  outline-offset: -4px;
+}
+
+.composer-plus.disabled.members-only,
+.composer-pill .composer-mic.disabled,
+.composer-pill .composer-mic.disabled.members-only {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.member-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
+  background: var(--brass);
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.composer .send {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
   background: var(--signal);
   color: var(--navy);
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.send.disabled {
+.send {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--navy);
+  font-size: 20px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.send.disabled,
+.composer .send.disabled {
   background: var(--card-2);
   color: var(--muted);
   pointer-events: none;
+}
+
+.composer.recording {
+  display: block;
+}
+
+.rec-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid rgba(94, 234, 212, 0.42);
+  border-radius: 16px;
+  background: var(--signal-dim);
+}
+
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--signal);
+  flex: 0 0 auto;
+  animation: recpulse 1s ease-in-out infinite;
+}
+
+@keyframes recpulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.rec-time {
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ice);
+  flex: 0 0 auto;
+}
+
+.rec-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-height: 32px;
+}
+
+.rec-main {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ice);
+}
+
+.rec-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.rec-cancel {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ice);
+}
+
+.rec-track {
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(233, 244, 242, 0.12);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.rec-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--signal);
+  transition: width 0.3s linear;
+}
+
+.composer.recording.cancel .rec-panel {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.composer.recording.cancel .rec-dot {
+  background: var(--danger);
+  animation: none;
+}
+
+.composer.recording.cancel .rec-main {
+  color: var(--danger);
+}
+
+.composer.recording.cancel .rec-track i {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+
+  .rec-track i,
+  .composer-pill {
+    transition: none;
+  }
 }
 
 .chat-error {
@@ -2337,36 +2648,7 @@ html.keel-keyboard-open .composer {
   font-size: 12px;
 }
 
-/* CH-02 media drafts: attachment menu, local preview and recording banner. */
-.composer-icon {
-  flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--card-2);
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  line-height: 1;
-}
-
-.composer-icon:disabled {
-  opacity: 0.35;
-}
-
-.composer-icon.mic.active {
-  background: var(--brass);
-  color: var(--navy);
-}
-
-/* Keep the browser's pan/zoom gestures from claiming the recording hold;
-   the global reset above already disables selection and callouts. */
-.composer-icon.mic {
-  touch-action: none;
-}
-
+/* CH-02 media drafts: local preview above the dock. */
 .media-permission {
   display: flex;
   flex-direction: column;
@@ -2403,65 +2685,9 @@ html.keel-keyboard-open .composer {
   gap: 8px;
 }
 
-.attach-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 16px 6px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
-}
-
-.attach-menu button {
-  text-align: left;
-  padding: 10px 12px;
-}
-
-.voice-recording {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 16px 6px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
-}
-
-.voice-recording.cancel {
-  border-color: var(--brass-dim);
-}
-
-.voice-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--brass);
-  animation: voice-pulse 1s ease-in-out infinite;
-}
-
-.voice-recording.cancel .voice-dot {
-  background: var(--muted);
-  animation: none;
-}
-
 .voice-time {
   font-size: 14px;
   color: var(--ice);
-}
-
-@keyframes voice-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
 /* Local image and voice bubbles (batch 1b placeholder send). */
@@ -4244,4 +4470,288 @@ html.scanning .tabbar {
   font-size: 11px;
   line-height: 1.3;
   color: var(--muted);
+}
+
+/* Quiet Dock sheets (Attach photo / Conversation / Disappearing) and compact
+   touch targets. The dock sheets reach the safe area through the shared
+   variables so Android's published inset matches iOS env(). */
+.sheet.sheet-dock {
+  padding: 10px 16px
+    calc(
+      22px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
+    );
+  transition: transform 0.18s ease-out;
+}
+
+.sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  margin: 0 auto 10px;
+}
+
+.sheet-dock .sheet-head {
+  margin-bottom: 12px;
+}
+
+.sheet-dock .sheet-head h2 {
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.sheet-dock .sheet-head .ghost {
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+.dock-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-group-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.dock-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.dock-option .dock-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--card-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ice);
+  flex: 0 0 auto;
+}
+
+.dock-option .dock-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.dock-option .grow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dock-option strong {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ice);
+}
+
+.dock-option .sub {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.dock-option .chev {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.dock-note {
+  margin: 12px 2px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.dock-note.dock-note-sub {
+  margin-top: 4px;
+}
+
+.dock-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  margin-bottom: 12px;
+}
+
+.dock-identity .dock-avatar {
+  width: 40px;
+  height: 40px;
+}
+
+.dock-identity .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.dock-identity .name {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ice);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-identity .addr {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dock-row:last-child {
+  border-bottom: 0;
+}
+
+.dock-row .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.dock-row .label {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--ice);
+}
+
+.dock-row .value {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dock-row .chev {
+  flex: 0 0 auto;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.dock-row .dock-row-icon {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.dock-row .dock-row-icon svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.dock-row.danger .label,
+.dock-row.danger .chev {
+  color: var(--danger);
+}
+
+.dock-row:disabled,
+.dock-row.disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.dock-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pick-mark {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.expiry-options .choice {
+  min-height: 52px;
+}
+
+.expiry-options .pick-mark {
+  background: var(--signal);
+  border-color: var(--signal);
+}
+
+.expiry-note {
+  margin-top: 12px;
+}
+
+.report-error {
+  margin: 10px 2px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+/* Compact controls keep a 44px touch height (Android 48dp guidance). */
+.ghost {
+  min-height: 44px;
+}
+
+.profile-row > .secondary,
+.settings-address-head .secondary,
+.profile-actions > button,
+.report-category,
+.load-earlier .secondary {
+  min-height: 44px;
+}
+
+.report-evidence {
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.sheet-dock {
+    transition: none;
+  }
 }

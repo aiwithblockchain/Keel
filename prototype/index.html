@@ -253,38 +253,70 @@
   .req-card .top{display:flex;align-items:center;gap:10px}
   .req-card .quote{font-size:13px;color:var(--ice);background:var(--card-2);border-radius:10px;padding:10px 12px}
   .req-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
-  .btn-sm{display:flex;align-items:center;justify-content:center;padding:9px 8px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px}
+  .btn-sm{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:9px 10px;border-radius:10px;border:1px solid var(--line-strong);font-size:12px}
   .btn-sm.primary-sm{border-color:var(--signal);color:var(--signal);background:var(--signal-dim)}
   .chat-page{height:100%}
-  .messages{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 8px;display:flex;flex-direction:column;gap:10px}
-  .msg{max-width:82%;border-radius:14px;padding:9px 11px 7px;position:relative;font-size:13px}
-  .msg.them{align-self:flex-start;background:var(--card-2);border:1px solid var(--line);border-bottom-left-radius:5px}
-  .msg.me{align-self:flex-end;background:var(--signal-dim);border:1px solid var(--line);border-bottom-right-radius:5px}
+  .chat-head{padding:10px 16px}
+  .chat-head h1{font-size:15px;font-weight:650;letter-spacing:0}
+  .chat-title{flex:1;min-width:0}
+  .chat-title h1,.chat-title .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chat-title .sub{font-size:11px;color:var(--muted)}
+  .messages{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 8px;display:flex;flex-direction:column;gap:12px}
+  .msg{max-width:78%;border-radius:16px;padding:10px 12px 8px;position:relative;font-size:14px;line-height:1.45}
+  .msg.them{align-self:flex-start;background:var(--card-2);border:1px solid var(--line)}
+  .msg.me{align-self:flex-end;background:var(--signal-dim);border:1px solid rgba(94,234,212,.28)}
+  .msg.them.tail{border-bottom-left-radius:6px}
+  .msg.me.tail{border-bottom-right-radius:6px}
+  .msg.grouped{margin-top:-8px}
   .msg .body{white-space:pre-wrap;word-break:break-word}
-  .msg .foot{display:flex;align-items:center;gap:6px;justify-content:flex-end;margin-top:4px;font-size:9px;color:var(--muted)}
+  .msg .foot{display:flex;align-items:center;gap:6px;justify-content:flex-end;margin-top:4px;font-size:10.5px;line-height:1.2;color:var(--muted)}
   .msg .foot .msg-status{color:var(--muted)}
-  .msg .foot .msg-status.failed{color:#f4a3a3}
+  .msg .foot .msg-status.failed{color:var(--danger)}
   .msg .foot .msg-status.expired{color:var(--muted)}
-  .msg-retry{display:block;margin:5px 0 0 auto;font-size:11px;color:var(--signal)}
-  .composer{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--navy)}
-  .composer input,.composer textarea{flex:1;padding:11px 13px;border-radius:22px}
-  .composer textarea{resize:none;min-height:44px;max-height:140px;line-height:1.4;overflow-y:hidden;overflow-x:hidden}
+  .msg-retry{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 8px;margin:0 0 0 auto;font-size:12px;color:var(--signal)}
+  .composer{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--navy)}
   .compose-hint{flex-basis:100%;order:-1;font-size:11px;color:var(--muted);padding:0 6px 2px}
-  .compose-hint.over{color:var(--signal)}
-  .composer .send{width:38px;height:38px;border-radius:999px;background:var(--signal);color:var(--navy);font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
-  .composer .send.disabled{background:var(--card-2);color:var(--muted);pointer-events:none}
+  .compose-hint.over{color:var(--danger)}
+  .composer-pill{flex:1;min-width:0;display:flex;align-items:flex-end;gap:2px;border:1px solid var(--line);border-radius:24px;background:var(--card);transition:border-color .15s}
+  .composer-pill:focus-within{border-color:var(--signal)}
+  .composer-pill.disabled{opacity:.72}
+  .composer-pill input,.composer-pill textarea{flex:1;min-width:0;width:auto;margin:0;padding:11px 4px 11px 14px;border:0;border-radius:0;background:transparent;font-size:16px;line-height:20px;outline:none}
+  .composer-pill input:focus,.composer-pill textarea:focus{border-color:transparent}
+  .composer-pill textarea{resize:none;min-height:44px;max-height:140px;overflow-y:hidden;overflow-x:hidden}
+  .composer-plus,.composer-mic{position:relative;flex:0 0 auto;width:38px;height:38px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
+  .composer-plus{margin-bottom:3px}
+  .composer-plus::after,.composer-mic::after{content:"";position:absolute;inset:-3px}
+  .composer-pill .composer-mic::after{inset:0}
+  .composer-plus .icon-glyph{font-size:21px;line-height:1;font-weight:400;color:var(--ice)}
+  .composer-mic svg{width:16px;height:16px;display:block}
+  .composer-pill .composer-mic{width:44px;height:44px;border:0;background:transparent;border-radius:20px}
+  .composer-plus.disabled,.composer-mic.disabled{color:var(--muted);opacity:.4;pointer-events:none}
+  .composer-plus.members-only,.composer-mic.members-only{opacity:.55;border-style:dashed}
+  .composer-pill .composer-mic.members-only{border-radius:999px;outline:1px dashed var(--line-strong);outline-offset:-4px}
+  .member-dot{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--brass);box-shadow:0 0 0 2px var(--card)}
   .icon-btn.disabled{color:var(--muted);opacity:.4;pointer-events:none}
   .icon-btn.members-only{opacity:.5;border-style:dashed;position:relative}
   .icon-btn.members-only::after{content:"";position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--brass)}
-  .composer.recording{gap:9px}
+  .composer .send{width:44px;height:44px;border-radius:999px;background:var(--signal);color:var(--navy);font-size:20px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+  .composer .send.disabled{background:var(--card-2);color:var(--muted);pointer-events:none}
+  .composer.recording{display:block}
+  .rec-panel{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 8px 8px 14px;border:1px solid rgba(94,234,212,.42);border-radius:16px;background:var(--signal-dim)}
   .rec-dot{width:9px;height:9px;border-radius:50%;background:var(--signal);flex:0 0 auto;animation:recpulse 1s ease-in-out infinite}
   @keyframes recpulse{50%{opacity:.35}}
   @media (prefers-reduced-motion: reduce){
     .skeleton,.refresh-strip .dot,.rec-dot{animation:none}
   }
-  .rec-time{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;flex:0 0 auto}
-  .rec-hint{flex:1;text-align:right;font-size:10px;line-height:1.4;color:var(--muted)}
-  .rec-hint.cancel{color:var(--signal)}
+  .rec-time{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--ice);flex:0 0 auto}
+  .rec-copy{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px;min-height:32px}
+  .rec-main{font-size:13px;font-weight:600;line-height:1.3;color:var(--ice)}
+  .rec-sub{font-size:11px;line-height:1.35;color:var(--muted)}
+  .rec-cancel{flex:0 0 auto;min-height:44px;padding:0 12px;border-radius:10px;font-size:13px;font-weight:600;color:var(--ice)}
+  .rec-track{height:2px;border-radius:999px;background:rgba(233,244,242,.12);overflow:hidden;margin-top:8px}
+  .rec-track i{display:block;height:100%;border-radius:999px;background:var(--signal);transition:width .3s linear}
+  .composer.recording.cancel .rec-panel{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.10)}
+  .composer.recording.cancel .rec-dot{background:var(--danger);animation:none}
+  .composer.recording.cancel .rec-main{color:var(--danger)}
+  .composer.recording.cancel .rec-track i{background:var(--danger)}
   .photo-thumb{position:relative;display:block;width:200px;max-width:100%;aspect-ratio:4/3;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--card-2);padding:0}
   .photo-thumb.wide{width:100%}
   .demo-photo{position:absolute;inset:0;overflow:hidden;background:linear-gradient(160deg,var(--card-2),var(--navy) 60%)}
@@ -296,7 +328,8 @@
   .media-bar{width:70%;height:4px;border-radius:999px;background:var(--card-2);overflow:hidden}
   .media-bar i{display:block;height:100%;background:var(--signal)}
   .voice-row{display:flex;align-items:center;gap:9px;min-width:190px}
-  .voice-play{width:28px;height:28px;border-radius:999px;background:var(--signal);color:var(--navy);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto}
+  .voice-play{position:relative;width:28px;height:28px;border-radius:999px;background:var(--signal);color:var(--navy);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex:0 0 auto}
+  .voice-play::after{content:"";position:absolute;inset:-10px;border-radius:999px}
   .voice-play.ghost-play{background:var(--card-2);color:var(--ice);border:1px solid var(--line-strong)}
   .voice-wave{display:flex;align-items:center;gap:2px;height:22px;flex:1}
   .voice-wave i{width:2px;border-radius:2px;background:var(--muted-2)}
@@ -311,7 +344,7 @@
   .voice-unread{position:absolute;top:5px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--signal);box-shadow:0 0 0 2px var(--navy)}
   .ear-shield{position:absolute;inset:0;z-index:70;background:#000;display:none;align-items:flex-end;justify-content:center;padding:28px;color:var(--muted);font-size:11px;letter-spacing:.02em;pointer-events:none;text-align:center}
   .ear-shield.show{display:flex}
-  .image-full{position:absolute;inset:0;background:var(--navy);display:flex;flex-direction:column;padding:14px;z-index:1}
+  .image-full{position:absolute;inset:0;background:var(--navy);display:flex;flex-direction:column;padding:14px calc(14px + env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));z-index:1}
   .image-full .appbar{padding:0 0 12px;background:transparent}
   .image-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 0}
   .image-stage .photo-thumb{width:100%;max-width:100%}
@@ -371,10 +404,52 @@
   .sheet-wrap{position:absolute;inset:0;z-index:30;display:none;align-items:flex-end;background:rgba(11,18,32,.72)}
   .sheet-wrap.show{display:flex}
   .sheet{width:100%;max-height:82%;overflow-y:auto;overscroll-behavior:contain;background:var(--navy);border-top:1px solid var(--line-strong);border-radius:20px 20px 0 0;padding:16px 16px 22px}
+  .sheet.sheet-dock{padding:10px 16px calc(22px + env(safe-area-inset-bottom, 0px))}
+  .sheet-handle{width:36px;height:4px;border-radius:999px;background:var(--line-strong);margin:0 auto 10px}
   .sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-  .sheet-head h2{font-size:17px;flex:1}
+  .sheet-head h2{font-size:17px;flex:1;font-weight:650;letter-spacing:0}
+  .sheet-dock .sheet-head{margin-bottom:12px}
+  .sheet-dock .sheet-head .ghost{min-height:44px;padding:0 8px;font-size:13px}
+  .dock-group{display:flex;flex-direction:column;gap:8px}
+  .dock-group-card{border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden;margin-bottom:10px}
+  .dock-option{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+  .dock-option .dock-icon{width:36px;height:36px;border-radius:10px;background:var(--card-2);display:inline-flex;align-items:center;justify-content:center;color:var(--ice);flex:0 0 auto}
+  .dock-option .dock-icon svg{width:18px;height:18px;display:block}
+  .dock-option .grow{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .dock-option strong{font-size:14px;font-weight:600;line-height:1.25;color:var(--ice)}
+  .dock-option .sub{font-size:12px;line-height:1.35;color:var(--muted)}
+  .dock-option .chev{flex:0 0 auto;color:var(--muted);font-size:18px;line-height:1}
+  .dock-note{margin:12px 2px 0;font-size:12px;line-height:1.5;color:var(--muted)}
+  .dock-identity{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--card);margin-bottom:12px}
+  .dock-identity .grow{flex:1;min-width:0}
+  .dock-identity .name{font-size:15px;font-weight:650;color:var(--ice);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dock-identity .addr{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dock-row{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  .dock-row:last-child{border-bottom:0}
+  .dock-row .grow{flex:1;min-width:0}
+  .dock-row .label{font-size:14px;line-height:1.3;color:var(--ice)}
+  .dock-row .value{flex:0 0 auto;font-size:12px;color:var(--muted)}
+  .dock-row .chev{flex:0 0 auto;font-size:18px;line-height:1;color:var(--muted)}
+  .dock-row .dock-row-icon{flex:0 0 auto;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+  .dock-row .dock-row-icon svg{width:16px;height:16px;display:block}
+  .dock-row.danger .label,.dock-row.danger .chev{color:var(--danger)}
+  .dock-row:disabled,.dock-row.disabled{opacity:.4;pointer-events:none}
+  .dock-option.selected{border-color:var(--signal);background:var(--signal-dim)}
+  .pick-mark{width:20px;height:20px;border:1px solid var(--line-strong);border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;color:var(--navy);font-size:12px;font-weight:700}
+  .dock-option.selected .pick-mark{background:var(--signal);border-color:var(--signal)}
+  .report-error{margin:10px 2px 0;font-size:12px;line-height:1.5;color:var(--danger)}
+  .report-check{display:flex;align-items:center;gap:10px;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card);width:100%;font-size:12px;line-height:1.4;color:var(--ice);text-align:left}
+  .report-check .box{width:18px;height:18px;border:1px solid var(--line-strong);border-radius:5px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--navy);font-size:12px;font-weight:700}
+  .report-check.on .box{background:var(--signal);border-color:var(--signal)}
+  .viewer-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 0}
+  .viewer-stage .photo-thumb{width:100%;max-width:100%}
+  .viewer-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 2px 0;font-size:11px;color:var(--muted)}
+  .viewer-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:10px}
+  .viewer-actions .icon-btn{width:44px;height:44px}
+  .viewer-hint{margin:6px 2px 0;font-size:11px;line-height:1.45;color:var(--muted)}
+  .viewer-note{margin:8px 2px 0;font-size:11px;line-height:1.45;color:var(--muted)}
   .sheet .cats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
-  .sheet .cat{border:1px solid var(--line-strong);border-radius:11px;padding:12px;font-size:12px;text-align:center}
+  .sheet .cat{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line-strong);border-radius:11px;padding:10px 8px;font-size:12px;line-height:1.3;text-align:center}
   .dialog-wrap{position:absolute;inset:0;z-index:31;display:none;align-items:center;justify-content:center;padding:24px;background:rgba(11,18,32,.76)}
   .dialog-wrap.show{display:flex}
   .dialog{width:100%;border:1px solid var(--line-strong);border-radius:16px;background:var(--navy);padding:18px;display:flex;flex-direction:column;gap:12px;max-height:calc(100% - 48px);overflow-y:auto;overscroll-behavior:contain}
@@ -483,6 +558,7 @@
       <button class="ctrl" data-action="ctrl-purchase-fail"><span>Simulate: purchase failed</span><span class="k">×</span></button>
       <button class="ctrl" data-action="ctrl-restore-none"><span>Simulate: nothing to restore</span><span class="k">∅</span></button>
       <button class="ctrl" data-action="ctrl-logout-fail"><span>Simulate: logout failure</span><span class="k">×</span></button>
+      <button class="ctrl" data-action="ctrl-report-block-fail" id="report-block-fail-toggle"><span>Simulate: report block failure</span><span class="k">×</span></button>
     </div>
 
     <div class="ctrl-group">
@@ -494,6 +570,7 @@
         <button class="ctrl" data-action="ctrl-chats-error"><span>Error</span></button>
         <button class="ctrl" data-action="ctrl-request-expired"><span>Request expired</span></button>
         <button class="ctrl" data-action="ctrl-message-statuses"><span>Message statuses</span></button>
+        <button class="ctrl" data-action="ctrl-chat-blocked"><span>Blocked chat</span></button>
       </div>
     </div>
 
@@ -675,6 +752,9 @@
       menuMsg: null,
       reportTarget: null,
       reportInclude: false,
+      reportAlsoBlock: false,
+      reportBlockFail: false,
+      reportSubmitting: false,
       reportError: "",
       receipt: null,
       modal: null,
@@ -698,6 +778,7 @@
       avatarTab: "emoji",
       imageDraft: null,
       imagePickerError: "",
+      mediaPick: [],
       imageView: null,
       voice: null,
       voicePlaying: null,
@@ -1072,7 +1153,7 @@
   // Render
   // ---------------------------------------------------------------------------
   function render(){
-    document.documentElement.lang = S.lang === "zh-Hans" ? "zh-Hans" : "en";
+    document.documentElement.lang = "en";
     const screen = $("#screen");
     if(S.lock === "hard" || S.lock === "soft"){
       const tel = $("#toast");
@@ -1191,7 +1272,12 @@
     hint.textContent = hint.hidden ? "" : bytes + " / 15360 B";
     hint.classList.toggle("over", bytes > 15360);
     const send = document.querySelector(".composer .send");
-    if(send) send.classList.toggle("disabled", !S.online || bytes > 15360);
+    if(send){
+      const unavailable = !S.online || !(S.draft || "").trim() || bytes > 15360;
+      send.classList.toggle("disabled", unavailable);
+      if(unavailable) send.setAttribute("aria-disabled", "true");
+      else send.removeAttribute("aria-disabled");
+    }
   }
 
   function bindLongPress(){
@@ -1521,7 +1607,7 @@
       offlineBar() + '<div class="content">' + list + '</div></div>';
   }
 
-  function imageBubble(m, mine){
+  function imageBubble(m, mine, extra){
     const pct = Math.max(0, Math.min(100, m.progress || 0));
     const openable = m.status === "sent" || m.status === "ready";
     let overlay = "";
@@ -1534,13 +1620,13 @@
       overlay = '<div class="media-overlay"><span>' + (mine ? "Upload failed" : "Couldn’t load image") + '</span>' +
         '<button class="btn-sm primary-sm" data-action="image-retry" data-id="' + m.id + '">Retry</button></div>';
     }
-    return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
+    return '<div class="msg ' + (mine ? "me" : "them") + (extra || "") + ' media-msg" data-msg-id="' + m.id + '">' +
       '<div class="photo-thumb' + (m.status === "loading" ? " loading" : "") + '"' + (openable ? ' data-action="open-image" data-id="' + m.id + '"' : "") + '>' +
         photoHTML() + overlay + '</div>' +
       '<div class="foot"><span>' + esc(m.time) + '</span>' + (mine && deliveryStatusLabel(m.status) ? '<span class="msg-status' + (m.status === "expired" ? " expired" : "") + '">' + esc(deliveryStatusLabel(m.status)) + '</span>' : '') + '</div></div>';
   }
 
-  function voiceBubble(m, mine){
+  function voiceBubble(m, mine, extra){
     const dur = m.duration || 1;
     const playing = !!m.playing;
     const pct = Math.max(0, Math.min(100, m.progress || 0));
@@ -1572,7 +1658,7 @@
       if(route === "headphones") status = "Playing through headphones";
       else if(S.silentMode && route === "speaker") status = "Silent mode is on — turn off mute to listen.";
     }
-    return '<div class="msg ' + (mine ? "me" : "them") + ' media-msg" data-msg-id="' + m.id + '">' +
+    return '<div class="msg ' + (mine ? "me" : "them") + (extra || "") + ' media-msg" data-msg-id="' + m.id + '">' +
       '<div class="voice-row">' + control +
         '<span class="voice-wave" aria-hidden="true">' + bars.map(function(h){ return '<i style="height:' + h + 'px"></i>'; }).join("") + '</span>' +
         '<span class="voice-time">' + formatDur(dur) + '</span>' +
@@ -1588,25 +1674,33 @@
     const c = activeConvo();
     if(!c) return chatsHTML();
     const pending = !!c.pending;
-    const msgs = c.messages.map(function(m){
+    const blocked = !!c.blocked;
+    const msgs = c.messages.map(function(m, i){
       const mine = m.from === "me";
-      if(m.media === "image") return imageBubble(m, mine);
-      if(m.media === "voice") return voiceBubble(m, mine);
+      const prev = c.messages[i - 1];
+      const next = c.messages[i + 1];
+      const grouped = prev && (prev.from === "me") === mine;
+      const tail = !next || (next.from === "me") !== mine;
+      const extra = (grouped ? " grouped" : "") + (tail ? " tail" : "");
+      if(m.media === "image") return imageBubble(m, mine, extra);
+      if(m.media === "voice") return voiceBubble(m, mine, extra);
       const st = m.status || "";
       const statusCls = st === "failed" ? " failed" : st === "expired" ? " expired" : "";
       const retry = mine && st === "failed"
         ? '<button class="ghost msg-retry" data-action="msg-retry" data-id="' + m.id + '">Retry</button>'
         : "";
-      return '<div class="msg ' + (mine ? "me" : "them") + '" data-msg-id="' + m.id + '">' +
+      return '<div class="msg ' + (mine ? "me" : "them") + extra + '" data-msg-id="' + m.id + '">' +
         '<div class="body">' + esc(m.text) + '</div>' +
         '<div class="foot"><span>' + esc(m.time) + '</span>' +
           (mine ? '<span class="msg-status' + statusCls + '">' + esc(statusLabel(st)) + '</span>' : '') +
         '</div>' + retry + '</div>';
     }).join("");
 
-    const notice = pending
-      ? '<div class="notice pending">Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.</div>'
-      : (!S.online ? '<div class="notice">Offline — messages are not sent. Drafts stay on this device.</div>' : "");
+    const notice = blocked
+      ? '<div class="notice blocked" role="status">You can’t send messages in this conversation.</div>'
+      : (pending
+        ? '<div class="notice pending">Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.</div>'
+        : (!S.online ? '<div class="notice">Offline — messages are not sent. Drafts stay on this device.</div>' : ""));
     const notifNudge = S.notificationNudge && S.permissions.notifications === "undetermined"
       ? '<div class="notice nudge">' +
           '<div>Get notified when messages arrive. Push notifications never include the sender, message content, or conversation ID.</div>' +
@@ -1619,23 +1713,42 @@
     const recording = S.voice && S.voice.status === "recording";
     const memberCls = S.membership.active ? "" : " members-only";
     const memberTitle = S.membership.active ? "" : " — Members only";
-    const composer = pending
-      ? '<div class="composer"><input value="" placeholder="Waiting for acceptance…" disabled /><span class="send disabled">↑</span></div>'
+    const memberDot = S.membership.active ? "" : '<span class="member-dot" aria-hidden="true"></span>';
+    const draftReady = S.online && (S.draft || "").trim().length > 0 && draftByteLength(S.draft) <= 15360;
+    const pct = recording ? Math.min(100, Math.max(0, (S.voice.seconds / 60) * 100)) : 0;
+    const composer = blocked
+      ? '<div class="composer"><div class="composer-pill disabled"><input value="" placeholder="Sending unavailable" disabled aria-label="Message" /></div><span class="send disabled" aria-hidden="true">↑</span></div>'
+      : pending
+      ? '<div class="composer"><div class="composer-pill disabled"><input value="" placeholder="Waiting for acceptance…" disabled aria-label="Message" /></div><span class="send disabled" aria-hidden="true">↑</span></div>'
       : recording
-        ? '<div class="composer recording"><span class="rec-dot"></span><span class="rec-time">' + formatDur(S.voice.seconds) + '</span>' +
-          '<span class="rec-hint' + (S.voice.cancel ? " cancel" : "") + '">' + (S.voice.cancel ? "Release to cancel" : "Release to send · up to 1:00<br>Slide up to cancel") + '</span>' +
-          '<button class="ghost" data-action="voice-cancel">Cancel</button></div>'
-        : '<div class="composer"><div class="compose-hint" data-draft-hint hidden aria-live="polite"></div>' +
-          '<textarea data-field="draft" rows="1" placeholder="Message" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" autocorrect="on" spellcheck="false" ' + (S.online ? "" : "disabled") + '></textarea>' +
-          '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="attachment" aria-label="Attach photo' + memberTitle + '" title="Attach photo' + memberTitle + '">＋</button>' +
-          '<button class="icon-btn' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="voice-hold" aria-label="Hold to record voice message' + memberTitle + '" title="Hold to record' + memberTitle + '">' + micIcon() + '</button>' +
-          '<button class="send ' + (S.online ? "" : "disabled") + '" data-action="send" aria-label="Send">↑</button></div>';
+        ? '<div class="composer recording' + (S.voice.cancel ? " cancel" : "") + '">' +
+            '<div class="rec-panel">' +
+              '<span class="rec-dot" aria-hidden="true"></span>' +
+              '<span class="rec-time" aria-live="off">' + formatDur(S.voice.seconds) + '</span>' +
+              '<div class="rec-copy" role="status" aria-live="polite">' +
+                (S.voice.cancel
+                  ? '<span class="rec-main">Release to cancel</span>'
+                  : '<span class="rec-main">Release to send</span><span class="rec-sub">Slide up to cancel · 1:00 max</span>') +
+              '</div>' +
+              '<button class="rec-cancel" data-action="voice-cancel">Cancel</button>' +
+            '</div>' +
+            '<div class="rec-track" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
+          '</div>'
+        : '<div class="composer">' +
+            '<div class="compose-hint" data-draft-hint hidden aria-live="polite"></div>' +
+            '<button class="composer-plus' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="attachment" aria-label="Attach photo' + memberTitle + '" title="Attach photo' + memberTitle + '"><span class="icon-glyph" aria-hidden="true">+</span>' + memberDot + '</button>' +
+            '<div class="composer-pill">' +
+              '<textarea data-field="draft" rows="1" placeholder="Message" enterkeyhint="send" autocomplete="off" autocapitalize="sentences" autocorrect="on" spellcheck="false" aria-label="Message" ' + (S.online ? "" : "disabled") + '></textarea>' +
+              '<button class="composer-mic' + (c.relation === "accepted" ? "" : " disabled") + memberCls + '" data-action="voice-hold" aria-label="Hold to record a voice message' + memberTitle + '" title="Hold to record' + memberTitle + '">' + micIcon() + memberDot + '</button>' +
+            '</div>' +
+            '<button class="send' + (draftReady ? "" : " disabled") + '" data-action="send" aria-label="Send"' + (draftReady ? "" : ' aria-disabled="true"') + '>↑</button>' +
+          '</div>';
 
-    return '<div class="page chat-page"><div class="appbar">' +
+    return '<div class="page chat-page"><div class="appbar chat-head">' +
       '<button class="icon-btn" data-action="back" aria-label="Back">←</button>' +
-      '<div class="grow" style="display:flex;align-items:center;gap:10px;min-width:0">' +
+      '<div class="chat-title" style="display:flex;align-items:center;gap:10px">' +
         avatarHTML(c.name, c.addr, "avatar-sm") +
-        '<div style="min-width:0"><h1 style="font-size:15px">' + esc(displayNameFor(c.name, c.addr)) + '</h1><div class="sub mono">' + shortAddr(c.addr) + '</div></div>' +
+        '<div style="min-width:0"><h1>' + esc(displayNameFor(c.name, c.addr)) + '</h1><div class="sub mono">' + shortAddr(c.addr) + '</div></div>' +
       '</div>' +
       '<button class="icon-btn" data-action="chat-menu" aria-label="Conversation menu">⋯</button>' +
       '</div>' + notice + notifNudge + '<div class="messages">' + msgs + '</div>' + composer + '</div>';
@@ -2155,10 +2268,12 @@
       showSheet(messageMenuHTML());
     } else if(S.modal === "chat-menu"){
       showSheet(chatMenuHTML());
+    } else if(S.modal === "contact"){
+      showSheet(contactHTML());
     } else if(S.modal === "terms-gate"){
       showDialog(dialogHTML("Accept the terms?", "To create or import an identity you need to accept the Terms of Service, Privacy Policy and Community Guidelines.", "Agree and continue", "terms-agree", "Not now"));
     } else if(S.modal === "block-confirm"){
-      showDialog(dialogHTML("Block this address?", "The conversation will be hidden, push stops, and they cannot send messages. You can unblock in Settings.", "Block", "block-confirm", "Cancel"));
+      showDialog(dialogHTML("Block this person?", "The chat is hidden from your list. You won’t get notifications from them. They can’t send you messages. You can unblock later in Settings.", "Block", "block-confirm", "Cancel"));
     } else if(S.modal === "reject-confirm"){
       showDialog(dialogHTML("Reject and block?", "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.", "Reject and block", "reject-confirm", "Cancel"));
     } else if(S.modal === "delete-confirm"){
@@ -2296,103 +2411,232 @@
   }
 
   function mediaSheetHTML(){
-    return '<div class="sheet"><div class="sheet-head"><h2>Attach photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<div class="stack-sm" style="margin-top:8px">' +
-        '<button class="choice" data-action="media-library"><span><strong>Photo library</strong><span>' + esc(mediaPermissionHint("photos", "JPEG, PNG or WebP")) + '</span></span><span>→</span></button>' +
-        '<button class="choice" data-action="media-camera"><span><strong>Take photo</strong><span>' + esc(mediaPermissionHint("camera", "Demo camera")) + '</span></span><span>→</span></button>' +
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Attach photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="dock-group">' +
+        '<button class="dock-option" data-action="media-library">' +
+          '<span class="dock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg></span>' +
+          '<span class="grow"><strong>Photo library</strong><span class="sub">' + esc(mediaPermissionHint("photos", "JPEG, PNG or WebP")) + '</span></span>' +
+          '<span class="chev" aria-hidden="true">›</span>' +
+        '</button>' +
+        '<button class="dock-option" data-action="media-camera">' +
+          '<span class="dock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.2"/></svg></span>' +
+          '<span class="grow"><strong>Take a photo</strong><span class="sub">' + esc(mediaPermissionHint("camera", "Camera")) + '</span></span>' +
+          '<span class="chev" aria-hidden="true">›</span>' +
+        '</button>' +
       '</div>' +
-      '<p class="hint" style="margin-top:12px">Photos up to 10 MB. Phase 1 covers photos and voice messages; video and files are not included.</p>' +
-      '<p class="hint">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
-      '<p class="hint">Contract v3 is frozen; media sending is not implemented in this prototype.</p></div>';
+      '<p class="dock-note">Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.</p>' +
+      '</div>';
+  }
+
+  function pickerFiles(){
+    return [
+      { key: "ok", name: "IMG_2041.jpg", size: "2.4 MB", note: "JPEG", ok: true },
+      { key: "ok2", name: "IMG_2042.jpg", size: "1.9 MB", note: "JPEG", ok: true },
+      { key: "large", name: "IMG_9999.jpg", size: "12.4 MB", note: "JPEG", ok: false, error: "This photo is 12.4 MB. The limit is 10 MB." },
+      { key: "bad", name: "scan.raw", size: "3.1 MB", note: "Unsupported", ok: false, error: "This format isn’t supported. Use JPEG, PNG or WebP." }
+    ];
   }
 
   function photoPickerHTML(){
-    const files = [
-      { key: "ok", name: "IMG_2041.jpg", size: "2.4 MB", note: "JPEG" },
-      { key: "large", name: "IMG_9999.jpg", size: "12.4 MB", note: "JPEG" },
-      { key: "bad", name: "scan.raw", size: "3.1 MB", note: "Unsupported" }
-    ];
-    return '<div class="sheet"><div class="sheet-head"><h2>Choose photo</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<p class="hint">Demo picker — no files are read from this device.</p>' +
-      (S.imagePickerError ? '<div class="notice" style="margin:10px 0">' + esc(S.imagePickerError) + '</div>' : "") +
-      '<div class="stack-sm" style="margin-top:10px">' +
-        files.map(function(f){
-          return '<button class="choice" data-action="media-pick" data-file="' + f.key + '"><span><strong>' + esc(f.name) + '</strong><span>' + esc(f.size) + ' · ' + esc(f.note) + '</span></span><span>→</span></button>';
-        }).join("") +
-      '</div></div>';
+    const files = pickerFiles();
+    const picked = S.mediaPick || [];
+    const count = picked.length;
+    const rows = files.map(function(f){
+      const on = picked.indexOf(f.key) >= 0;
+      return '<button class="dock-option' + (on ? " selected" : "") + '" data-action="media-pick" data-file="' + f.key + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+        '<span class="pick-mark" aria-hidden="true">' + (on ? "✓" : "") + '</span>' +
+        '<span class="grow"><strong>' + esc(f.name) + '</strong><span class="sub">' + esc(f.size) + ' · ' + esc(f.note) + '</span></span>' +
+      '</button>';
+    }).join("");
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Choose photos</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<p class="hint" style="margin:0 2px 10px">Up to 9 images per send</p>' +
+      (S.imagePickerError ? '<p class="report-error" role="alert" style="margin:0 2px 10px">' + esc(S.imagePickerError) + '</p>' : "") +
+      '<div class="dock-group">' + rows + '</div>' +
+      '<div style="margin-top:12px">' +
+        '<button class="primary" data-action="media-confirm-pick"' + (count ? '' : ' disabled') + '>' +
+          (count > 1 ? 'Add ' + count + ' photos to send' : 'Preview photo') +
+        '</button>' +
+      '</div>' +
+      '<p class="dock-note">Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.</p>' +
+      '</div>';
   }
 
   function imagePreviewHTML(){
     if(!S.imageDraft){
-      return '<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div><p class="hint">No photo selected.</p></div>';
+      return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+        '<div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+        '<p class="hint">No photo selected.</p></div>';
     }
-    return '<div class="sheet"><div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<div class="photo-thumb wide" style="margin:4px 0 10px">' + photoHTML() + '</div>' +
-      '<div class="kv"><span>' + esc(S.imageDraft.name) + '</span><b>' + esc(S.imageDraft.size) + '</b></div>' +
-      '<button class="primary" style="margin-top:8px" data-action="image-send">Send</button>' +
-      '<div style="height:8px"></div><button class="ghost" data-action="close-overlay">Cancel</button>' +
-      '<p class="hint" style="margin-top:10px">Media expires with its message: 7 days on the server, deleted after the recipient acknowledges it.</p>' +
-      '<p class="hint">Contract v3 is frozen; media sending is not implemented in this prototype.</p></div>';
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Preview</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="photo-thumb wide" style="margin:0 0 10px">' + photoHTML() + '</div>' +
+      '<div class="dock-group-card">' +
+        '<div class="dock-row"><span class="grow"><span class="label">' + esc(S.imageDraft.name) + '</span></span><span class="value">' + esc(S.imageDraft.size) + '</span></div>' +
+      '</div>' +
+      '<button class="primary" data-action="image-send">Send photo</button>' +
+      '<div style="height:8px"></div><button class="secondary" data-action="close-overlay">Cancel</button>' +
+      '<p class="dock-note">Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.</p>' +
+      '</div>';
   }
 
   function imageViewHTML(){
     const m = findMessage(S.imageView);
+    const closeBar = '<div class="appbar"><button class="icon-btn" data-action="close-overlay" aria-label="Close">←</button>' +
+      '<h1 style="font-size:15px">Photo</h1><span class="grow"></span></div>';
     if(!m){
-      return '<div class="sheet"><div class="sheet-head"><h2>Photo</h2><button class="ghost" data-action="close-overlay">Close</button></div><p class="hint">This photo is no longer available.</p></div>';
+      return '<div class="image-full">' + closeBar +
+        '<div class="image-stage"><div style="text-align:center;padding:24px"><p class="hint">This media is no longer available.</p>' +
+        '<button class="secondary" style="margin-top:12px;min-height:44px" data-action="close-overlay">Close</button></div></div></div>';
     }
-    return '<div class="image-full"><div class="appbar"><button class="icon-btn" data-action="close-overlay" aria-label="Close">←</button>' +
-      '<h1 style="font-size:15px">Photo</h1><span class="grow"></span><span class="badge signal">DEMO</span></div>' +
-      '<div class="image-stage"><div class="photo-thumb wide">' + photoHTML() + '</div></div>' +
-      '<div style="padding:8px 2px 0">' +
-        '<div class="kv"><span>' + esc(m.name || "Photo") + '</span><b>' + esc(m.size || "2.4 MB") + '</b></div>' +
-        '<div class="kv"><span>Server expiry</span><b>7 days after send</b></div>' +
-        '<p class="hint" style="margin-top:6px">Deleted from the server after the recipient acknowledges it. Contract v3 is frozen; sending is not implemented in this prototype.</p>' +
-      '</div></div>';
+    if(m.status === "failed"){
+      return '<div class="image-full">' + closeBar +
+        '<div class="image-stage"><div style="text-align:center;padding:24px"><p class="hint">Couldn’t load this photo.</p>' +
+        '<button class="primary" style="margin-top:12px;min-height:44px;padding:0 20px" data-action="image-retry" data-id="' + esc(m.id) + '">Retry</button></div></div></div>';
+    }
+    if(m.status === "loading" || m.status === "sending"){
+      return '<div class="image-full">' + closeBar +
+        '<div class="image-stage"><div class="photo-thumb wide"><div class="media-overlay"><span>Downloading…</span></div></div></div></div>';
+    }
+    const c = activeConvo();
+    const entries = c ? c.messages.filter(function(x){ return x.media === "image" && (x.status === "sent" || x.status === "ready"); }) : [m];
+    const idx = entries.findIndex(function(x){ return x.id === m.id; });
+    const pos = idx >= 0 ? idx : 0;
+    const total = entries.length || 1;
+    const nav = total > 1
+      ? '<div class="viewer-actions">' +
+          '<button class="icon-btn" data-action="image-step" data-dir="-1" aria-label="Previous photo">‹</button>' +
+          '<span class="hint" style="margin:0">' + (pos + 1) + ' of ' + total + '</span>' +
+          '<button class="icon-btn" data-action="image-step" data-dir="1" aria-label="Next photo">›</button>' +
+        '</div>'
+      : '';
+    return '<div class="image-full">' +
+      '<div class="appbar"><button class="icon-btn" data-action="close-overlay" aria-label="Close">←</button>' +
+      '<h1 style="font-size:15px">Photo</h1><span class="grow"></span>' +
+      (total > 1 ? '<span class="badge">' + (pos + 1) + ' / ' + total + '</span>' : '') + '</div>' +
+      '<div class="viewer-stage"><div class="photo-thumb wide">' + photoHTML() + '</div></div>' +
+      '<div class="viewer-meta"><span>' + esc(m.name || "Photo") + '</span><span>' + esc(m.size || "2.4 MB") + '</span></div>' +
+      nav +
+      '<p class="viewer-hint">' + (total > 1 ? 'Pinch to zoom · Swipe to browse' : 'Pinch to zoom') + '</p>' +
+      '<p class="viewer-note">Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.</p>' +
+      '</div>';
   }
 
   function reportSheetHTML(){
-    return '<div class="sheet"><div class="sheet-head"><h2>Report</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<p class="hint">Target: ' + esc(reportTargetLabel()) + '</p>' +
-      '<p class="hint" style="margin-top:8px">Keel can’t read your messages. Reports act on this address; attach messages only if you want them included as evidence.</p>' +
-      '<button class="checkbox ' + (S.reportInclude ? "on" : "") + '" style="margin-top:12px" data-action="report-include"><span class="box">' + (S.reportInclude ? "✓" : "") + '</span><span>Attach these messages as evidence (optional, off by default)</span></button>' +
-      (S.reportError ? '<p class="hint" style="color:var(--ice);margin-top:10px">' + esc(S.reportError) + '</p>' : "") +
+    const isMessage = S.reportTarget && S.reportTarget.type === "message";
+    const submitting = !!S.reportSubmitting;
+    const cats = [
+      ["spam", "Spam"],
+      ["harassment", "Harassment"],
+      ["csam", "Child sexual abuse material"],
+      ["other", "Something else"]
+    ];
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Report</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<p class="hint" style="margin:0 2px 8px">Target: ' + esc(reportTargetLabel()) + '</p>' +
+      '<p class="hint" style="margin:0 2px 10px">Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.</p>' +
+      (isMessage
+        ? '<button class="report-check' + (S.reportInclude ? " on" : "") + '" data-action="report-include" aria-pressed="' + (S.reportInclude ? "true" : "false") + '"><span class="box">' + (S.reportInclude ? "✓" : "") + '</span><span>Attach this message as evidence</span></button>'
+        : "") +
       '<div class="cats">' +
-        '<button class="cat" data-action="report-category" data-cat="spam">Spam</button>' +
-        '<button class="cat" data-action="report-category" data-cat="harassment">Harassment</button>' +
-        '<button class="cat" data-action="report-category" data-cat="csam">CSAM</button>' +
-        '<button class="cat" data-action="report-category" data-cat="other">Other</button>' +
+        cats.map(function(cat){
+          return '<button class="cat" data-action="report-category" data-cat="' + cat[0] + '"' + (submitting ? " disabled" : "") + '>' + esc(cat[1]) + '</button>';
+        }).join("") +
       '</div>' +
-      '<p class="hint">Choosing a category submits immediately.</p>' +
+      '<button class="report-check' + (S.reportAlsoBlock ? " on" : "") + '" data-action="report-also-block" aria-pressed="' + (S.reportAlsoBlock ? "true" : "false") + '"><span class="box">' + (S.reportAlsoBlock ? "✓" : "") + '</span><span>Also block this person</span></button>' +
+      '<p class="hint" style="margin:10px 2px 0">Choosing a category submits immediately.</p>' +
+      (submitting ? '<p class="hint" role="status" style="margin:8px 2px 0">Sending report…</p>' : "") +
+      (S.reportError ? '<p class="report-error" role="alert">' + esc(S.reportError) + '</p>' : "") +
       '</div>';
   }
 
   function receiptHTML(){
-    return '<div class="sheet"><div class="sheet-head"><h2>Report received</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<div class="card"><div class="kv"><span>Report ID</span><b class="mono">' + esc(S.receipt ? S.receipt.id : "—") + '</b></div>' +
-      '<div class="kv"><span>Scope</span><b>Address</b></div>' +
-      '<div class="kv"><span>Received at</span><b>' + esc(S.receipt ? S.receipt.at : "—") + '</b></div>' +
-      '<div class="kv"><span>Attached plaintext</span><b>' + (S.reportInclude ? "Yes" : "No") + '</b></div></div>' +
-      '<p class="hint" style="margin-top:12px">Receipt only. It does not promise an outcome.</p>' +
-      '<button class="primary" data-action="close-overlay">Done</button></div>';
+    const r = S.receipt || { id: "—", at: "—" };
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Report received</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="dock-group-card" role="status">' +
+        '<div class="dock-row"><span class="grow"><span class="label">Report ID</span></span><span class="value mono">' + esc(r.id) + '</span></div>' +
+        '<div class="dock-row"><span class="grow"><span class="label">Received at</span></span><span class="value">' + esc(r.at) + '</span></div>' +
+      '</div>' +
+      '<p class="dock-note">Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.</p>' +
+      (r.blockFailed ? '<p class="report-error" role="status">The report was submitted, but blocking failed. You can try again from the chat menu.</p>' : "") +
+      '<div style="margin-top:14px"><button class="primary" data-action="close-overlay">Done</button></div>' +
+      '</div>';
   }
 
   function messageMenuHTML(){
-    return '<div class="sheet"><div class="sheet-head"><h2>Message</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<div class="stack-sm">' +
-        '<button class="row" data-action="msg-reply"><span class="grow"><span class="label">Reply</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-        '<button class="row" data-action="msg-copy"><span class="grow"><span class="label">Copy</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-        '<button class="row" data-action="report-message"><span class="grow"><span class="label">Report</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-      '</div><p class="hint" style="margin-top:10px"></p></div>';
+    const m = findMessage(S.menuMsg);
+    const incoming = m && m.from === "them";
+    const canCopy = m && !m.media && !!(m.text || "").trim();
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Message</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="dock-group-card">' +
+        '<button class="dock-row' + (canCopy ? "" : " disabled") + '"' + (canCopy ? ' data-action="msg-copy"' : ' disabled aria-disabled="true"') + '><span class="grow"><span class="label">Copy</span></span></button>' +
+        (incoming ? '<button class="dock-row" data-action="report-message"><span class="grow"><span class="label">Report</span></span><span class="chev" aria-hidden="true">›</span></button>' : "") +
+      '</div></div>';
   }
 
   function chatMenuHTML(){
-    return '<div class="sheet"><div class="sheet-head"><h2>Conversation</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
-      '<div class="stack-sm">' +
-        '<button class="row" data-action="report-peer"><span class="grow"><span class="label">Report conversation</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-        '<button class="row" data-action="block-open"><span class="grow"><span class="label">Block</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-        '<button class="row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-        '<button class="row" data-action="modal-expiry"><span class="grow"><span class="label">Disappearing messages</span></span><span class="tiny" aria-hidden="true">›</span></button>' +
-      '</div></div>';
+    const c = activeConvo();
+    const expiry = S.settings.expiry || "Off";
+    const blocked = c && !!c.blocked;
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Conversation</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      (c ? '<div class="dock-identity">' + avatarHTML(c.name, c.addr) +
+        '<div class="grow"><div class="name">' + esc(displayNameFor(c.name, c.addr)) + '</div>' +
+        '<div class="addr mono">' + esc(shortAddr(c.addr)) + '</div></div></div>' : "") +
+      '<div class="dock-group-card">' +
+        '<button class="dock-row" data-action="chat-contact"><span class="grow"><span class="label">View contact</span></span><span class="chev" aria-hidden="true">›</span></button>' +
+        '<button class="dock-row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span>' +
+          '<span class="dock-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></span></button>' +
+        '<button class="dock-row" data-action="modal-expiry"><span class="grow"><span class="label">Disappearing messages</span></span>' +
+          '<span class="value">' + esc(expiry) + '</span><span class="chev" aria-hidden="true">›</span></button>' +
+      '</div>' +
+      '<div class="dock-group-card">' +
+        '<button class="dock-row" data-action="report-peer"><span class="grow"><span class="label">Report conversation</span></span><span class="chev" aria-hidden="true">›</span></button>' +
+        (blocked
+          ? '<button class="dock-row" data-action="chat-unblock" data-addr="' + esc(c.addr) + '"><span class="grow"><span class="label">Unblock</span></span><span class="chev" aria-hidden="true">›</span></button>'
+          : '<button class="dock-row danger" data-action="block-open"><span class="grow"><span class="label">Block</span></span><span class="chev" aria-hidden="true">›</span></button>') +
+      '</div>' +
+      '</div>';
+  }
+
+  function contactHTML(){
+    const c = activeConvo();
+    if(!c){
+      return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+        '<div class="sheet-head"><h2>Contact</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+        '<p class="hint">Contact details are not available.</p></div>';
+    }
+    const editing = S.contactNoteDraft !== null && S.contactNoteDraft !== undefined;
+    const note = (c.note || "").trim();
+    const noteRow = editing
+      ? '<div class="dock-group-card" style="padding:12px">' +
+          '<label class="hint" for="contact-note" style="display:block;margin-bottom:6px">Note</label>' +
+          '<input id="contact-note" class="composer-input" style="width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card-2);color:var(--ice);font-size:14px" data-field="contactNoteDraft" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Add a note" value="' + esc(S.contactNoteDraft) + '" />' +
+          '<div class="new-chat-actions" style="margin-top:8px">' +
+            '<button class="primary" style="min-height:44px" data-action="contact-note-save">Save</button>' +
+            '<button class="secondary" style="min-height:44px" data-action="contact-note-cancel">Cancel</button>' +
+          '</div>' +
+          '<p class="hint" style="margin-top:8px">Up to 64 characters, only you can see it. Leave it empty to remove it.</p>' +
+        '</div>'
+      : '<div class="dock-group-card">' +
+          '<div class="dock-row"><span class="grow"><span class="label">Note</span><span class="value" style="display:block;margin-top:2px">' + esc(note || "No note") + '</span></span>' +
+            '<button class="ghost" style="min-height:44px;padding:0 8px;font-size:13px;color:var(--signal)" data-action="contact-note-edit">Edit</button></div>' +
+        '</div>' +
+        '<p class="dock-note">Up to 64 characters, only you can see it. Leave it empty to remove it.</p>';
+    return '<div class="sheet sheet-dock"><div class="sheet-handle" aria-hidden="true"></div>' +
+      '<div class="sheet-head"><h2>Contact</h2><button class="ghost" data-action="close-overlay">Close</button></div>' +
+      '<div class="dock-identity">' + avatarHTML(c.name, c.addr, "avatar-lg") +
+        '<div class="grow"><div class="name">' + esc(displayNameFor(c.name, c.addr)) + '</div>' +
+        '<div class="addr mono">' + esc(shortAddr(c.addr)) + '</div></div></div>' +
+      '<div class="dock-group-card">' +
+        '<button class="dock-row" data-action="copy-address"><span class="grow"><span class="label">Copy address</span></span>' +
+          '<span class="dock-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></span></button>' +
+      '</div>' +
+      noteRow +
+      '</div>';
   }
 
   function dialogHTML(title, body, confirmLabel, confirmAction, cancelLabel){
@@ -2430,12 +2674,13 @@
     if(S.reportTarget.type === "message"){
       const c = activeConvo();
       const m = c && c.messages.find(function(x){ return x.id === S.reportTarget.id; });
-      return m ? "“" + (m.text.length > 42 ? m.text.slice(0, 42) + "…" : m.text) + "”" : "this message";
+      const text = m ? (m.text || (m.media === "voice" ? "Voice message" : "Photo")) : "";
+      return m ? "“" + (text.length > 42 ? text.slice(0, 42) + "…" : text) + "”" : "this message";
     }
     const r = S.requests.find(function(x){ return x.id === S.reportTarget.id; });
-    if(r) return shortAddr(r.addr);
+    if(r) return displayNameFor(r.name, r.addr) + " · " + shortAddr(r.addr);
     const c = S.conversations.find(function(x){ return x.id === S.reportTarget.id; });
-    return c ? shortAddr(c.addr) : "this peer";
+    return c ? displayNameFor(c.name, c.addr) + " · " + shortAddr(c.addr) : "this peer";
   }
 
   function qrHTML(){
@@ -2477,6 +2722,8 @@
   function resumePermissionAction(action){
     S.modal = null;
     if(action === "photo-library"){
+      S.mediaPick = [];
+      S.imagePickerError = "";
       S.modal = "photo-picker";
     } else if(action === "camera"){
       S.imageDraft = { name: "Camera photo", size: "3.1 MB" };
@@ -2817,16 +3064,26 @@
   }
 
   function submitReport(cat){
+    if(S.reportSubmitting) return;
     if(!S.online){
-      S.reportError = "Offline — report not submitted. Your form is kept.";
+      S.reportError = "Network error. The report wasn’t sent.";
       render();
       return;
     }
-    const suffix = String(Math.floor(Math.random() * 9000) + 1000);
-    S.receipt = { id: "RPT-DEMO-" + suffix, at: nowTime() };
+    S.reportSubmitting = true;
     S.reportError = "";
-    S.modal = "receipt";
     render();
+    setTimeout(function(){
+      S.reportSubmitting = false;
+      const suffix = String(Math.floor(Math.random() * 9000) + 1000);
+      S.receipt = {
+        id: "RPT-DEMO-" + suffix,
+        at: nowTime(),
+        blockFailed: !!(S.reportAlsoBlock && S.reportBlockFail)
+      };
+      S.modal = "receipt";
+      render();
+    }, 550);
   }
 
   function startDelete(){
@@ -3067,6 +3324,23 @@
         S.view = "chats"; S.chatsState = "ready"; S.activeId = null; render(); closeSidebar();
         break;
       }
+      case "ctrl-chat-blocked": {
+        const alice = S.conversations.find(function(c){ return c.id === "c-alice"; });
+        if(alice){
+          alice.blocked = true;
+          alice.relation = "blocked";
+          S.activeId = alice.id;
+          S.view = "chat";
+          S.modal = null;
+        }
+        render(); closeSidebar();
+        break;
+      }
+      case "ctrl-report-block-fail":
+        S.reportBlockFail = !S.reportBlockFail;
+        toast(S.reportBlockFail ? "Report block failure simulated" : "Report block failure off");
+        render(); closeSidebar();
+        break;
       case "ctrl-message-statuses": {
         const alice = S.conversations.find(function(c){ return c.id === "c-alice"; });
         if(alice){
@@ -3092,6 +3366,7 @@
       case "ctrl-media-picker":
         mediaDemoChat();
         S.imagePickerError = "";
+        S.mediaPick = [];
         S.modal = "attachment";
         render();
         closeSidebar();
@@ -3115,7 +3390,9 @@
       case "ctrl-media-voice-recording":
         mediaDemoChat();
         if(recTimer){ clearInterval(recTimer); recTimer = null; }
-        S.voice = { status: "recording", seconds: 7, cancel: false, startY: 0 };
+        var deviceRect = document.querySelector(".device") ? document.querySelector(".device").getBoundingClientRect() : null;
+        var demoStartY = deviceRect ? Math.round(deviceRect.bottom - 44) : Math.round(window.innerHeight * 0.85);
+        S.voice = { status: "recording", seconds: 7, cancel: false, startY: demoStartY };
         render();
         closeSidebar();
         break;
@@ -3217,7 +3494,7 @@
         S.conversations.forEach(function(x){ if(x.id === "c-alice") x.unread = 0; });
         S.activeId = "c-alice"; S.view = "chat";
         S.reportTarget = { type: "message", id: "m-a1" };
-        S.reportInclude = false; S.reportError = ""; S.modal = "report";
+        S.reportInclude = false; S.reportAlsoBlock = false; S.reportSubmitting = false; S.reportError = ""; S.modal = "report";
         render(); closeSidebar(); break;
       case "ctrl-delete": S.view = "delete"; render(); closeSidebar(); break;
       case "ctrl-membership": S.view = "membership"; render(); closeSidebar(); break;
@@ -3448,7 +3725,7 @@
       case "request-reject-open": S.rejectTarget = el.getAttribute("data-id"); S.modal = "reject-confirm"; render(); break;
       case "request-report":
         S.reportTarget = { type: "peer", id: el.getAttribute("data-id") };
-        S.reportInclude = false; S.reportError = ""; S.modal = "report";
+        S.reportInclude = false; S.reportAlsoBlock = false; S.reportSubmitting = false; S.reportError = ""; S.modal = "report";
         render();
         break;
       case "request-show": {
@@ -3478,16 +3755,53 @@
         break;
       case "media-pick": {
         const key = el.getAttribute("data-file");
-        if(key === "large"){
-          S.imagePickerError = "This photo is 12.4 MB. The limit is 10 MB.";
-        } else if(key === "bad"){
-          S.imagePickerError = "This format isn’t supported. Use JPEG, PNG or WebP.";
-        } else {
-          S.imageDraft = { name: "IMG_2041.jpg", size: "2.4 MB" };
+        const file = pickerFiles().find(function(f){ return f.key === key; });
+        if(!file) break;
+        if(!file.ok){
+          S.imagePickerError = file.error;
+          render();
+          break;
+        }
+        S.mediaPick = S.mediaPick || [];
+        const at = S.mediaPick.indexOf(key);
+        if(at >= 0){
+          S.mediaPick.splice(at, 1);
           S.imagePickerError = "";
-          S.modal = "image-preview";
+        } else if(S.mediaPick.length >= 9){
+          S.imagePickerError = "Up to 9 images per send";
+        } else {
+          S.mediaPick.push(key);
+          S.imagePickerError = "";
         }
         render();
+        break;
+      }
+      case "media-confirm-pick": {
+        const files = pickerFiles().filter(function(f){ return f.ok && (S.mediaPick || []).indexOf(f.key) >= 0; });
+        if(!files.length) break;
+        if(files.length === 1){
+          S.imageDraft = { name: files[0].name, size: files[0].size };
+          S.mediaPick = [];
+          S.modal = "image-preview";
+          render();
+          break;
+        }
+        const c = activeConvo();
+        if(!c) break;
+        files.forEach(function(f, i){
+          const id = "m-img-" + Date.now() + "-" + i;
+          c.messages.push({ id: id, media: "image", from: "me", status: "sending", progress: 6,
+            name: f.name, size: f.size, text: "Photo", time: nowTime() });
+          startUpload(id);
+        });
+        c.preview = "Photo";
+        c.time = nowTime();
+        c.lastAt = ++activitySeq;
+        S.mediaPick = [];
+        S.modal = null;
+        maybeAskNotifications();
+        render();
+        toast(files.length + " photos added to the send queue");
         break;
       }
       case "image-send": sendImage(); break;
@@ -3518,6 +3832,18 @@
         S.modal = "image-view";
         render();
         break;
+      case "image-step": {
+        const c = activeConvo();
+        if(!c) break;
+        const list = c.messages.filter(function(x){ return x.media === "image" && (x.status === "sent" || x.status === "ready"); });
+        const idx = list.findIndex(function(x){ return x.id === S.imageView; });
+        if(idx >= 0 && list.length > 1){
+          const next = (idx + Number(el.getAttribute("data-dir")) + list.length) % list.length;
+          S.imageView = list[next].id;
+          render();
+        }
+        break;
+      }
       case "voice-toggle": toggleVoice(el.getAttribute("data-id")); break;
       case "voice-route": {
         const vm = playingVoiceMessage();
@@ -3552,21 +3878,56 @@
       case "chat-menu": S.modal = "chat-menu"; render(); break;
       case "report-message":
         S.reportTarget = { type: "message", id: S.menuMsg };
-        S.reportInclude = false; S.reportError = ""; S.modal = "report";
+        S.reportInclude = false; S.reportAlsoBlock = false; S.reportSubmitting = false; S.reportError = ""; S.modal = "report";
         render();
         break;
       case "report-peer": {
         const c = activeConvo();
         if(!c) return;
         S.reportTarget = { type: "peer", id: c.id };
-        S.reportInclude = false; S.reportError = ""; S.modal = "report";
+        S.reportInclude = false; S.reportAlsoBlock = false; S.reportSubmitting = false; S.reportError = ""; S.modal = "report";
         render();
         break;
       }
       case "report-include": S.reportInclude = !S.reportInclude; render(); break;
+      case "report-also-block": S.reportAlsoBlock = !S.reportAlsoBlock; render(); break;
       case "report-category": submitReport(el.getAttribute("data-cat")); break;
-      case "msg-reply": S.modal = null; toast("Reply mode (demo)"); render(); break;
-      case "msg-copy": S.modal = null; toast("Copied (demo)"); render(); break;
+      case "msg-copy": S.modal = null; toast("Message copied."); render(); break;
+      case "chat-contact":
+        S.contactNoteDraft = null;
+        S.modal = "contact";
+        render();
+        break;
+      case "contact-note-edit": {
+        const c = activeConvo();
+        S.contactNoteDraft = c ? (c.note || "") : "";
+        render();
+        break;
+      }
+      case "contact-note-cancel":
+        S.contactNoteDraft = null;
+        render();
+        break;
+      case "contact-note-save": {
+        const c = activeConvo();
+        if(c){ c.note = String(S.contactNoteDraft || "").trim().slice(0, 64); }
+        S.contactNoteDraft = null;
+        toast("Note saved.");
+        render();
+        break;
+      }
+      case "chat-unblock": {
+        const c = activeConvo();
+        if(c){
+          c.blocked = false;
+          c.relation = "accepted";
+          S.blocked = S.blocked.filter(function(b){ return b.addr !== c.addr; });
+        }
+        S.modal = null;
+        toast("Unblocked. They can send a new request after 24 hours.");
+        render();
+        break;
+      }
       case "block-open": S.modal = "block-confirm"; render(); break;
       case "block-confirm": blockConversation(); break;
       case "reject-confirm": rejectRequest(S.rejectTarget); break;
@@ -3718,8 +4079,8 @@
         if(navigator.clipboard && navigator.clipboard.writeText){
           navigator.clipboard.writeText(full).catch(function(){});
         }
-        toast("Full kl1 address copied");
-        hideOverlays();
+        toast("Address copied.");
+        if(S.modal === "contact"){ render(); } else { hideOverlays(); }
         break;
       }
       case "show-qr": S.modal = "qr"; render(); break;

@@ -111,7 +111,7 @@ test("all chat sheets share Escape, focus entry and focus return", () => {
     /el === document\.activeElement \|\| el\.getClientRects\(\)\.length > 0/,
   );
   assert.match(dialog, /input\[type="radio"\]:not\(:checked\)/);
-  assert.match(chat, /useDialogFocus\(messageMenu !== null/);
+  assert.match(chat, /useDialogFocus\(\s*messageMenu !== null/);
   assert.match(chat, /useDialogFocus\(\s*headerMenu/);
   assert.match(sheet, /useDialogFocus\(true/);
   assert.match(chat, /messageReturnRef\.current\?\.focus\(\)/);

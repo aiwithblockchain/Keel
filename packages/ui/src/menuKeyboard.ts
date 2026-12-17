@@ -2,6 +2,10 @@ import { useEffect, useRef, type RefObject } from "react";
 
 export type MenuItemElement = HTMLElement & { disabled?: boolean };
 
+/** All ARIA menu item roles share one keyboard/roving-tabindex contract. */
+export const MENU_ITEM_SELECTOR =
+  '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]';
+
 /**
  * Next enabled item index for a menu navigation key. Enter/Space and other
  * keys return null so native button activation keeps working untouched.
@@ -58,7 +62,7 @@ export function queryUsableMenuItems(
     return [];
   }
   return usableMenuItems(
-    Array.from(root.querySelectorAll<MenuItemElement>('[role="menuitem"]')),
+    Array.from(root.querySelectorAll<MenuItemElement>(MENU_ITEM_SELECTOR)),
   );
 }
 
@@ -94,13 +98,13 @@ export function useMenuKeyboard(
     }
     const root = menuRef.current;
     const allItems = () =>
-      Array.from(root.querySelectorAll<MenuItemElement>('[role="menuitem"]'));
+      Array.from(root.querySelectorAll<MenuItemElement>(MENU_ITEM_SELECTOR));
     const focusedItem = (): MenuItemElement | null => {
       const active = document.activeElement;
       if (
         active instanceof HTMLElement &&
         root.contains(active) &&
-        active.matches('[role="menuitem"]')
+        active.matches(MENU_ITEM_SELECTOR)
       ) {
         return active as MenuItemElement;
       }
@@ -122,7 +126,7 @@ export function useMenuKeyboard(
       const target = event.target;
       if (
         !(target instanceof HTMLElement) ||
-        !target.matches('[role="menuitem"]') ||
+        !target.matches(MENU_ITEM_SELECTOR) ||
         !isUsableMenuItem(target as MenuItemElement)
       ) {
         return;

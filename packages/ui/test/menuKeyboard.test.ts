@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  MENU_ITEM_SELECTOR,
   applyRovingTabIndex,
   isUsableMenuItem,
   menuMoveIndex,
@@ -117,4 +118,25 @@ test("the hook cleans up its listeners and updates roving focus on moves", () =>
   assert.match(source, /root\.removeEventListener\("focusin", onFocusIn\)/);
   assert.match(source, /applyRovingTabIndex\(allItems\(\), target\)/);
   assert.match(source, /target\.focus\(\)/);
+});
+
+test("menu keyboard covers menuitem, menuitemradio and menuitemcheckbox", () => {
+  assert.equal(
+    MENU_ITEM_SELECTOR,
+    '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]',
+  );
+  const source = readFileSync(
+    new URL("../src/menuKeyboard.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /querySelectorAll<MenuItemElement>\(MENU_ITEM_SELECTOR\)/,
+  );
+  assert.match(source, /active\.matches\(MENU_ITEM_SELECTOR\)/);
+  assert.match(source, /target\.matches\(MENU_ITEM_SELECTOR\)/);
+  assert.ok(
+    !source.includes("matches('[role="),
+    "no role matcher bypasses the shared selector",
+  );
 });

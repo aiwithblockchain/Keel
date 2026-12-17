@@ -16,6 +16,8 @@
 > - **Settings（用户已确认）**：账号卡顶部不变；4 组 `Membership` / `General`（Notifications、Storage & data、App permissions）/ `Security`（Lock & password、Blocked accounts）/ `Help & legal`（Support、Report abuse、Community guidelines、Terms、Privacy、About Keel；版本 / Licenses / What Keel is 留 About）；会员行只显示 `Free` 或 `Member until …` / `Ends in N days`，不再显示价格（价格只在会员页）；`Notifications` 按当前无推送能力如实处置，只展示系统权限状态行，**不做假开关**。
 > - **保留既有视觉体系与非目标**：无 FAB、搜索、群聊、已读；改版不塞新功能。
 > - **落地约束**：设计文档与高保真原型已获用户确认、主 PM review 通过并进入 **0.3.10** 实施（版本 bump **0.3.10**）；共享 UI 由 **Nova 单写者**在语音路由共享 UI 之后**串行**实现，两平台 PM 同步壳侧边界；本批验收三项 = **语音路由、各类条款、最新布局设计**（法务正文本身 Android 0.3.9 已 PASS 不重验；条款入口可达性随新 Settings 分组同批复核）。实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 §13.1 15 项清单与原型逐条核对，偏差列清单回报）。壳侧边界（Android 系统返回 / 隐藏 tab / 键盘贴底，iOS tab 与返回依赖）见 §13.2。当前共享 UI 仍为 3-tab + 五组基线（见 §13），实现稿待验收。
+>
+> **2026-12-17 Chat Quiet Dock 定稿（原型 `prototype/index.html` hash `bf354827`；Vera 全聊天相关界面 P0/P1 清零，可进入实现评审）**：聊天页（消息气泡与分组/tail、composer、录音态）及二级/三级界面（Attach photo、选图 ≤9 / Preview、MediaViewer、Conversation 菜单、Disappearing messages、Message 菜单、ReportSheet / 回执、Contact / 备注、Block / Unblock）按 **§2.15** 执行；地址严格口径扩展到 ContactPage / ReportSheet / 会话与联系人身份卡（昵称 + 短地址，Copy 仍复制完整地址，见 §2.12）。实现约定（P1-2 / P1-5 / P2、状态保留清单、未决项）见 **§13.4**。原型为**英文单语**设计稿（`document.documentElement.lang="en"`），zh-Hans 以共享文案表（本地工作笔记 `_meta/ui-redesign-20261215/steven-chat-copy-and-secondary-review.md` §1，不入库）及 Chat 实现批 `i18n.ts`（en + zh-Hans）为准；原型不维护第二语言。分两阶段实施：阶段 1（`i18n.ts` / `ChatScreen.tsx` / `styles.css`）评审通过（Vera 2026-12-17），可收口；阶段 2（`ContactPage.tsx` / `ReportSheet.tsx` / `MediaViewer.tsx`，含 P1-2 / P1-5 / P2-B）未开始，待阶段 1 收口后实施。Disappearing messages 采用 A+C（UI 接真实 settings、`devCoreClient.ts` 允许持久化 `messageExpirySecs` 供预览/测试、不隐藏菜单项）；在内核批落地前该入口 **release gate 挂起**（§2.15、§13.4）。
 
 ---
 
@@ -175,13 +177,13 @@
 | 路径 | 操作序列 | 点击/手势 |
 |---|---|---|
 | 消息级（主路径） | 打开会话（1）→ 长按消息（手势）→ Report（1）→ 选择分类即提交（1） | **3 次点击 + 1 次长按** |
-| 可选附带明文 | 同上，提交前切换 “Attach these messages as evidence”（1） | 4 次点击 + 1 次长按 |
+| 可选附带明文 | 同上，提交前切换 “Attach this message as evidence”（1；仅消息目标、媒体消息不可附明文） | 4 次点击 + 1 次长按 |
 | 会话级（辅助） | 打开会话（1）→ 顶部菜单（1）→ Report（1）→ 选择分类（1） | 4 次点击 |
 | 请求卡片 | Message requests（1）→ Report（1）→ 选择分类（1） | 3 次点击 |
 
-- 消息长按菜单固定为 **Reply / Copy / Report**，Report 始终存在，不放进二级菜单。
+- 消息长按菜单固定为 **Copy / Report**（2026-12-17 Chat Quiet Dock 去 Reply；Report 仅收到的消息、空文本/媒体 Copy 禁用），Report 不放进二级菜单。
 - 举报表单打开后，**选择分类即提交**，不再需要额外的 Submit；这样消息级路径满足 3 次点击。分类为 `spam` / `harassment` / `csam` / `other`，每个都是独立按钮。
-- 提交前可切换 “Attach these messages as evidence”，默认关闭；表单顶部说明“Keel 读不到你的消息；举报作用于这个地址，附上消息只作为证据”。
+- 提交前可切换 “Attach this message as evidence”（仅消息目标），默认关闭；表单顶部说明“Keel 读不到你的消息；举报作用于这个地址，附上消息只作为证据”。
 - 提交后显示回执（举报编号 + 受理时间）；不承诺处理结果。选择分类即提交，不做二次确认（2026-12-07 已确认）。
 - 会话级 Report 是对“该会话/该地址”的举报，消息级是对“该条消息”的举报；两者共用同一个表单，但预填范围不同，不算重复动作。处置以地址级封禁为主，不做内容扫描。
 - 桌面端等价路径：右键消息 → Report；键盘 Context Menu 键也可打开同一菜单。
@@ -334,6 +336,7 @@
 - 发送后气泡显示时长、播放/暂停与进度；同一时间只播放一条。
 - 接收方不自动下载语音；点按播放时才显示加载，失败提供 Retry，不伪装成功（2026-12-11 点播口径）。
 - **播放输出路由与隐私交互（2026-12-16 已放行，主 PM 转达；Steven 线已按主流 App 调研 + UX 技能自主决策）**：完整口径、竞品对照与决策依据见 [`voice-output-routing.md`](voice-output-routing.md)。排期待 0.3.7 验证收完、主 PM 另行通知解冻与开工；在此之前保持 docs/design 与 prototype 现状，不动 `packages/ui/**` 与构建文件。要点：手机无外设**默认听筒**；播放中气泡出现扬声器/听筒切换按钮（`aria-pressed`，单条有效，结束/切歌/后台复位）；贴耳熄屏屏蔽触摸继续听筒，离开耳朵保持听筒不自动外放（用户已选扬声器时贴耳临时听筒、离开恢复扬声器）；蓝牙/有线耳机由系统路由并隐藏切换按钮；锁屏/硬锁/后台立即停播释放音频焦点且无锁屏控件，来电暂停保留进度不自动续播；外放尊重系统静音/媒体音量 0 并尽力提示（iOS 检测边界见设计文档），听筒不受 iOS 静音开关影响；收到的未播放语音显示 Signal 色 9px 未播放点，首次点按清除，正式实现以**本地 played 标记持久化**（仅本地、不上传、不跨设备同步；原型只在会话内演示）。v1 妥协项：不做全局默认外放偏好、不做跨设备已播放同步、不做后台/锁屏续播与媒体控件。原型已同步演示（Media states 增加 Headphones / Near ear / Silent mode 模拟开关）。
+- Chat Quiet Dock 的附件入口、Attach photo / 选图（≤9）/ Preview、录音态 rec-panel、图片与语音气泡、MediaViewer 以及系统权限弹窗演示的视觉与交互规格见 §2.15；行为与状态口径仍以本节为准。
 
 **麦克风权限被拒**
 
@@ -400,7 +403,11 @@
 | New chat 地址查询 / Step 2 收件人摘要 | 不显示 | Step 1 只显示地址校验状态；Step 2 收件人摘要仅显示短地址（`shortAddress` 既有口径），未建立关系不可读资料 | 不猜测地址、不批量拉取 |
 | New chat 最近联系人 | 本地已存或派生默认 | 已存昵称或短地址 | 只用本地值，不批量拉取 |
 | 黑名单行 | 本地已存或派生默认 | 已存昵称或短地址 | 只显示本地值，不联网 |
+| Conversation 菜单身份卡 / Contact / ReportSheet 目标（2026-12-17 补充） | 预置头像或派生默认（Contact 大头像；菜单身份卡 32px） | 昵称 + 短地址上下两行；无昵称仅短地址一行 | **不显示完整地址**；`Copy address` 仍复制完整地址（`displayAddress` 仅用于复制）；Contact 与 Report 入口以 Chat Quiet Dock §2.15 为准 |
 | 账号卡 / 账号页 | 自己的预置头像或派生默认 | 自己的昵称；老数据为空时回退短地址（新用户首启必填，正常不会为空；不用「你 / You」） | 加载用骨架 |
+
+- **严格地址口径（2026-12-17 Chat Quiet Dock 同步）**：全应用只有账号页与首启 Done 展示完整地址；ContactPage / ReportSheet / Conversation 菜单身份卡 / Contact sheet 一律显示昵称 + 短地址（无昵称仅短地址），不得出现 `displayAddress` 文本；`Copy address` 仍复制完整地址，成功提示复用 `profile.addressCopied`（`Address copied.` /「地址已复制。」）。短地址用 `shortAddress`（前 12 + `…` + 后 5；≤22 字符返回原串，既有口径）。
+- 实现现状（P1-2，待阶段 2 修）：`ContactPage.tsx` 仍以 `settings-address-value mono` 展示完整地址、`ReportSheet.tsx` 仍展示 `address.toUpperCase()` 完整地址；其余位置（会话列表/标题、请求卡、New chat Step 2、黑名单、会话头副标题）已按本表执行。
 
 - 默认头像由完整地址派生：canonical 小写地址 UTF-8 → SHA-256 → 前 8 字节取 u64 → `% 144` 得到预置头像 id（0–95 表情、96–143 风景）；所有查看者与重装后一致；改昵称不影响头像。
 - 无昵称：名称行显示短地址；头像仍用派生头像，不用剪影或首字母色块。
@@ -419,9 +426,126 @@
 
 - **键盘判据**：仅移动端（`(pointer: coarse)` 且存在 `visualViewport`）判定键盘开合，判据为 `document.documentElement.clientHeight − visualViewport.height ≥ 120px`；**不得用 `innerHeight`**——iOS 软键盘会同时缩小 `innerHeight` 与 visual viewport，二者差值恒为 0，键盘会被误当成浏览器 chrome。桌面端不做该判定，保持 `100dvh` 回退（桌面 visual viewport 变化可能来自浏览器 chrome，不当作键盘）。
 - **外壳跟随**：移动端外壳固定为 `position: fixed`，高度取 `visualViewport.height`（`--keel-vv-height`）、顶偏移取 `visualViewport.offsetTop`（`--keel-vv-top`），页面 pan 时整体跟随；无 `visualViewport` 或页面隐藏（尺寸为 0）时清除覆盖变量、回退 `100dvh`，不残留键盘样式。
-- **safe-area 单点**：常规页面布局的安全区内边距只由外壳 `.keel-app` 承担（上/右/下/左；底部取 `max(env(safe-area-inset-bottom), --keel-safe-bottom)`）。WKWebView 中 `env(safe-area-inset-bottom)` 解析为 0，故由 iOS 壳读取窗口真实底部 inset 并以整数像素注入 `--keel-safe-bottom`（启动与旋转后延时补写）。tab 栏自身**不叠加** safe-area，底部固定设计值 6px、左右 0；键盘打开时外壳底部 padding 为 0（外壳已止于键盘上缘，home indicator inset 会变成第二道空隙），tab 栏底仍保持 6px 设计值。脱离外壳流的全屏浮层与固定 toast（图片查看器提示、引导 toast）按自身定位单独取安全区，不属于本单点规则。
+- **safe-area 单点**：常规页面布局的安全区内边距只由外壳 `.keel-app` 承担（上/右/下/左；底部取 `max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`，其中 `--keel-env-bottom: env(safe-area-inset-bottom)` 由共享样式定义、`--keel-nav-safe-bottom` 由 `viewport.ts` 按平台注入/在无平台值时移除回退）。tab 栏自身**不叠加** safe-area，底部固定设计值 6px、左右 0；键盘打开时外壳底部 padding 为 0（外壳已止于键盘上缘，home indicator inset 会变成第二道空隙），tab 栏底仍保持 6px 设计值。脱离外壳流的全屏浮层与固定 toast（图片查看器提示、引导 toast）按自身定位单独取安全区，不属于本单点规则。
 - **会话页与 New chat**：进入 CH-02 或 New chat 全屏子页隐藏底部 2 个 tab（见 §1.1），输入区/动作区直接贴键盘或屏幕底缘；Chats、Settings 根页与 Settings 子页仍显示 tab。键盘打开时 New chat 的 Send request 按钮需能完整滚动到键盘之上，不被遮挡。
 - **iOS 键盘辅助条**：iOS 外壳窗口配置 `disableInputAccessoryView: true`，去掉 WKWebView 自带的「上一项 / 下一项 / Done」条；收起键盘靠点按背景（消息区等非交互区域）触发失焦，点按钮/输入框不收起。该配置仅 iOS 生效，Android/桌面不受影响（Android 点背景收起同样是标准行为）；中文/日文输入法的候选条不受影响。
+
+### 2.15 Chat Quiet Dock（2026-12-17 定稿，原型 `bf354827`）
+
+来源：共享文案表与评审笔记 `steven-chat-copy-and-secondary-review.md`（§1 文案、§3 实现约定、§5 复审）。原型为英文单语高保真设计稿（`lang="en"`）；下表英文为定稿文案，简体中文以文案表与 Chat 实现批 `i18n.ts` 落地为准（本批涉及改值 2 键、新增 10 键，见 §13.4）。**2026-12-17 实现现状**：阶段 1 评审通过（Vera 2026-12-17），可收口——`i18n.ts` en + zh-Hans 已按文案表改值（`chat.attach` → `Attach photo`、`chat.recordingSlideToCancel` → `Slide up to cancel · 1:00 max`）并新增 10 键；`ChatScreen.tsx` 已 Quiet Dock 化（气泡分组/tail、composer、`.composer.recording` + `.rec-panel` 录音态、Attach photo `.sheet.sheet-dock`、Conversation / Message `.sheet.sheet-dock` 菜单；旧 `.voice-recording` 与 `.report-menu` 已替换；Disappearing 面板当前仍为 `.sheet` + `.choice`）。阶段 2（ContactPage / ReportSheet / MediaViewer）未开始。
+
+**视觉与 token**
+
+- 沿用 Navy 底、Ice 字、Signal 主操作/强调、`--danger` 危险/失败；Brass 仅用于会员标记（members-only 入口的会员点），不作为状态色或整行底色。
+- 待接受 notice 用 Signal 边/底；超限提示、failed 状态、`report-error` 与拉黑失败提示用 `--danger` 或 muted，不误用 Brass。移除 mic active / voice-dot 的 Brass（录音态圆点用 Signal，取消态 `--danger`）。
+- 圆角/间距：消息气泡 16（尾 6）、composer pill 24、`sheet-dock` 顶部 20、`dock-option` 14、`rec-panel` 16；`dock-row` 最小高 52、`dock-option` 最小高 60、主/次动作与紧凑控件命中区 iOS ≥44pt / Android ≥48dp。
+
+**顶栏与消息气泡/分组**
+
+- 顶栏：返回 `←`（`aria-label="Back"`）+ 32px 头像 + 标题（昵称优先，无昵称用短地址）+ 副标题短地址（mono，**始终显示**；标题已是短地址时也不省略，与原型及实现一致）；右侧 `⋯`（`aria-label="Conversation menu"`，`aria-haspopup="dialog"`，`aria-expanded`）。
+- `.msg`：max-width 78%、radius 16、padding 10 12 8、14px/1.45；them 底 `--card-2` + `--line` 边；me 底 `--signal-dim` + `rgba(94,234,212,.28)` 边；正文 `white-space: pre-wrap`。
+- 分组：与前一条同侧则 `grouped`（`margin-top: -8px`）；同侧最后一条（下一条换侧或无下一条）加 `tail`：them 左下角 / me 右下角圆角 6。
+- `.foot`：右侧对齐，时间 10.5px muted + 出站状态（Sending… / Sent / Delivered / Not delivered / Expired）；failed 状态 `--danger`、expired muted；未送达消息附 `Retry`（`.msg-retry` min-height 44、Signal 字，位于气泡内底栏下方）。
+- 系统/未知/不可解码消息行不参与分组；图片/语音气泡沿用 §2.10 状态与交互，气泡外层同样参与分组与 tail。
+
+**Composer（Quiet Dock）**
+
+- `.composer`：`flex-wrap`、gap 8、padding `10px 12px calc(10px + var(--keel-nav-safe-bottom, 0px))`、上边线 `--line`、Navy 底；`.compose-hint` 占满首行（`order:-1`），近上限 muted、超限 `--danger`。
+- `+`（`.composer-plus`）：视觉 38×38 圆形描边，位于输入 pill 左侧外（`::after inset:-4px` 命中 44）；`aria-label`/`title` 为 `Attach photo` /「添加照片」；非会员显示虚线边 + 右上 6px Brass 会员点；pending / 请求未接受 / 离线 / 录音中 / 选择中禁用（降透明度）。
+- 输入 `.composer-pill`：胶囊圆角 24、`--line` 边、`--card` 底，`:focus-within` 边转 `--signal`；textarea min-height 44 / max-height **132**（裁定沿用实现 `styles.css` / `COMPOSER_MAX_HEIGHT_PX` 既定值，约 5–6 行；原型 140 为近似，不要求改原型）、16px、输入区内部纵向滚动且无横向滚动（多行与长度上限见 §2.13）；内嵌 `.composer-mic` 44×44 无边框（`aria-label="Hold to record a voice message"` /「按住录制语音」），同样带 members-only 虚线 + Brass 会员点。
+- `send`：44×44 圆形、Signal 底 + navy 箭头；空 / 纯空白 / 超 15 KiB / 离线 / 禁用时 `--card-2` 底 + muted 字，并同时设置 `disabled` 与 `aria-disabled="true"`。
+- 禁用/不可用输入态：blocked 会话 placeholder `Sending unavailable` /「无法发送」；pending 会话 `Waiting for acceptance…` /「等待对方接受…」；离线时文本草稿仍可编辑、send 禁用；`+` 与麦克风禁用；所有媒体/语音入口与入队（`chooseSource` / `startVoice` / `sendHeldVoice` / `sendImageDraft` / `finishVoice`）早退、不产生 outbox；顶部离线仍用连接 banner，会话内离线文案按实现说明。
+
+**录音态（rec-panel）**
+
+- 按住麦克风进入 `.composer.recording`（`display:block`）：`.rec-panel`（min-height 52、padding 8 8 8 14、边 `rgba(94,234,212,.42)`、radius 16、底 `--signal-dim`）内依次为 `.rec-dot`（9px Signal 圆点，1s 脉冲，`prefers-reduced-motion` 关闭动画）、`.rec-time`（15/650 等宽）、`.rec-copy`（主行 13/600 Ice + 次行 11px muted，`role="status"` + `aria-live="polite"`）、`Cancel` 按钮（`.rec-cancel` ≥44）；面板下方 `.rec-track` 2px 进度条（按秒数/60）。
+- 文案：主行 `Release to send` /「松开发送」，次行 `Slide up to cancel · 1:00 max` /「上滑取消 · 最长 1:00」（`chat.recordingSlideToCancel` 改值，仅非取消态显示次行）。
+- 手势与按钮：pointerdown 按住开始；pointermove 上移 ≥60px 进入取消态；pointerup 非取消态发送、取消态丢弃；pointercancel 取消；短于 1 秒按误触忽略并提示；60 秒到限自动发送（当前实现仅自动发送，无 toast / 对应 i18n 键，不列当前行为）。取消态 `.cancel`：边框、主行、进度条用 `--danger`，圆点不闪，主行改 `Release to cancel` /「松开取消」（不显示次行）。`Cancel` 按钮为非手势替代入口，等价取消。
+- 权限/会员：mic 未决定先弹系统框；已拒绝/受限弹权限引导（Open Settings / Not now），返回前台重检后提示「按住录音」不自动开始；非会员先拦截（iOS 打开会员付费墙，Android/桌面显示 Members only 说明，不进入录音）。
+- 实现现状：阶段 1 已改为 `.composer.recording` + `.rec-panel`（含 `Cancel` 按钮与 `.rec-track`），旧 `.voice-recording` / `.voice-dot` 已替换；保留 heldVoice 非会员语音草稿（可播放/发送/删除）。
+
+**权限弹窗与恢复（原型演示口径）**
+
+- `system-permission` 对话框带 `System prompt · demo` 徽标，标题与按钮按平台（iOS `Allow` / `Don’t Allow`；Android `While using the app` / `Don’t allow`；Web `Allow`）；仅演示，真实弹窗由系统绘制，Keel 不能自绘、预答或修改。
+- `permission-blocked` 对话框：标题 `Camera / Microphone / Photos access is off` 或 `… is restricted`（Android 受限时权限页状态与面板副标题为 "Don’t ask again"，引导正文说明 Android 不会再询问），正文一句说明 + 系统路径 `.sys-path`（iOS `Settings → Keel → <Leaf>`；Android `Settings → Apps → Keel → Permissions → <Leaf>`；Web 浏览器站点设置）+ `Open Settings` / `Not now`。
+- `system-settings-demo` 面板：说明无法深链单个开关 + 系统路径 + `Simulate return with access` / `Simulate return without access` / `Cancel`；返回后重检，已允许则继续原动作（相册 → Choose photos；相机 → Preview；语音 → 提示按住录音），仍拒绝回到权限引导。
+- 附件面板选项副标题随权限变化：正常 `Photo library` 副标题 `JPEG, PNG or WebP`、`Take a photo` 副标题 `Camera`；denied/restricted 时副标题替换为 `Denied — Open Settings` / `Restricted — Open Settings`（Android 受限为 `Don’t ask again — Open Settings`；中文「已拒绝 — 打开设置」/「受限 — 打开设置」）。
+
+**Attach photo sheet**
+
+- 底部弹层 `.sheet.sheet-dock`：padding `10px 16px calc(22px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px)))`、radius 20 20 0 0、`sheet-handle` 36×4；标题 `Attach photo` + `Close`（ghost，min-height 44）。
+- 两个 `.dock-option`（min-height 60、`--card` 底、`--line` 边、radius 14、36×36 图标、右侧 `›`）：`Photo library` /「相册」（副标题见上）与 `Take a photo` /「拍照」。
+- `.dock-note` 隐私说明：`Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.`（中文见 `chat.attachPrivacyNote`）。
+- 入口：`+` 打开本面板；pending / 请求未接受 / 离线时 `+` 禁用；非会员 `+` 保留可见、虚线边 + Brass 会员点，点击行为按平台（iOS 付费墙、Android/桌面说明）——原型当前点击统一 toast "Members only"，与实现 iOS 付费墙不一致，列未决项（§13.4）。
+
+**Choose photos（多选 ≤9）与 Preview**
+
+- `Choose photos`（`.sheet.sheet-dock`）：标题 + Close；说明 `Up to 9 images per send` /「最多发送前 9 张」；文件行 `.dock-option` 可多选（选中 `.selected` + ✓ + `aria-pressed="true"`），显示文件名、大小、格式。不合法文件（>10 MB 或非 JPEG / PNG / WebP）点击即就地 `.report-error` `role="alert"` 提示（如 `This photo is 12.4 MB. The limit is 10 MB.` / `This format isn’t supported. Use JPEG, PNG or WebP.`），不选中；超过 9 张同样就地提示 `Up to 9 images per send`。
+- 底部主按钮：选中 1 张显示 `Preview photo`（进入 Preview）；选中 2–9 张显示 `Add N photos to send`（直接按序把 N 张加入发送队列、关闭面板并 toast `N photos added to send queue`，每张独立上传/进度/失败重试）；未选中任何文件禁用。
+- `Preview`（单图）：宽预览图 + 名称/大小行（`.dock-group-card` / `.dock-row`）+ 主按钮 `Send photo` + `Cancel` + 同一隐私说明；无草稿时 `No photo selected.`；发送后关闭并生成图片气泡（sending `Sending N%` + 进度条 + Cancel；失败 `Upload failed` / `Couldn’t load image` + Retry；成功可点开 MediaViewer）。
+- 保留实现既有约束：单张 ≤10 MB（按明文）、JPEG / PNG / WebP、发送前统一转 JPEG 与压缩、outbox 队列/阶段标签、media-draft 与失败重试。
+
+**MediaViewer（全屏图片查看器）**
+
+- 布局 `.image-full`：全屏 Navy，安全区内边距；顶栏 `.appbar` 为关闭按钮 + 标题 `Photo` + 多图时计数徽标 `1 / N`（badge）。
+- 关闭符号统一 `×`（`aria-label="Close"`，`viewer-close icon-btn`）；原型当前顶栏为 `←`，按 P2-B 由原型跟随统一（原型不在本批文档写入范围，列偏差）。
+- `viewer-stage` 手势：捏合/滚轮缩放 1x–4x；双击 1x ↔ 2.5x；放大后单指平移；1x 单指横滑分页（跟手拖动，释放过阈值翻页）。**分页边界按 `viewerPaging.ts stepIndex` clamp 且两端禁用**（不循环；原型 `image-step` 当前取模循环，需跟随调整）。Escape、关闭按钮、遮罩/图片单击关闭（图片单击延迟等待双击判定）；关闭后短暂忽略底层点击避免误重开。
+- 信息与导航：`viewer-meta` 显示文件名 + 大小；`viewer-actions` 在 N>1 时显示 `Previous photo` / `Next photo` 44×44 图标按钮（`aria-label`）与 `1 of N`；`viewer-hint` 多图 `Pinch to zoom · Swipe to browse`、单图 `Pinch to zoom`；`viewer-note` 隐私说明（同 Attach sheet）。
+- 状态：不可用 `This media is no longer available.` + Close；加载失败 `Couldn’t load this photo.` + Retry；加载/发送中 `Downloading…`；失败重试条 `.viewer-notice`（`role="alert"` + Retry）置于底部并补安全区。
+- 焦点（P1-5）：MediaViewer 接入 `useDialogFocus`（打开初始焦点进入查看器、Tab 陷阱、关闭归还焦点到触发缩略图），保留 Escape / 关闭按钮 / 缩放提示 / 失败重试。
+- 实现现状：`MediaViewer.tsx` 已有手势、本地分页与 Escape；缺顶栏标题/计数、`viewer-meta`、Prev·Next、隐私说明与 `useDialogFocus`，`.viewer-notice` 缺底部安全区（阶段 2 补）。
+
+**Conversation menu（会话菜单）**
+
+- `⋯` 打开 `.sheet.sheet-dock`，标题 `Conversation` + Close；顶部 `dock-identity`：头像 + 昵称 + 短地址（无昵称仅短地址；不显示完整地址）。
+- 第一组 `dock-group-card`：
+  - `View contact ›` / 查看联系人（进入 Contact）；
+  - `Copy address`（copy 图标）——复制**完整地址**，成功 toast `Address copied.` /「地址已复制。」（复用 `profile.addressCopied`）；
+  - `Disappearing messages`（右侧显示当前值 `Off` / `24 hours` / `7 days` + `›`，进入 Disappearing 面板）。
+- 第二组：
+  - `Report conversation ›` / 举报会话（进入 ReportSheet，目标为会话对端）；
+  - `Block`（危险色）/ 拉黑；已拉黑会话显示 `Unblock ›` / 解除拉黑。
+- Block 流程：点 Block → 确认对话框（标题 `Block this person?` /「拉黑此人？」；正文沿用 `blocked.blockConfirmHide / Push / Send / Undo` 四句：`The chat is hidden from your list. You won’t get notifications from them. They can’t send you messages. You can unblock later in Settings.`；按钮 `Block` / `Cancel`，默认焦点 Cancel；提交中 `Blocking…` 禁用；失败 `role="alert"` 就地显示 `Couldn’t block. Try again.` 留在确认框）。确认成功：加入黑名单、从 Chats 列表移除会话并返回 Chats，toast `Blocked — conversation hidden`（原型文案；实现现有 `blocked.blockedToast` 为 `Blocked. They can’t message you.`，统一列未决）。
+- Unblock：已拉黑会话菜单点击 `Unblock`；成功 toast `Unblocked. They can send a new request after 24 hours.`（服务端返回 `cooldownUntil` 时按剩余小时显示 `blocked.unblockedHours`），失败 `Couldn’t unblock. Try again.`；关闭冷却说明沿用 Settings → Blocked accounts。
+- Blocked chat 演示态：会话内 notice `You can’t send messages in this conversation.` /「你无法在此会话中发送消息。」；composer 禁用、placeholder `Sending unavailable` /「无法发送」、发送按钮灰态。
+- 保留全部现有入口与键盘行为：View contact、Report、Block/Unblock、备注、权限恢复等不得因重构丢失；菜单打开接入 `useDialogFocus` + `useMenuKeyboard` + `aria-labelledby`。
+
+**Disappearing messages**
+
+- 面板标题 `Disappearing messages` + Close；三个选项 `Off` / `24 hours` / `7 days`（中文「关闭 / 24 小时 / 7 天」），当前值高亮 + ✓，选项为 **`role="menuitemradio"` + `aria-checked`**（不只靠 ✓ 或颜色）；说明 `Removed from this device; the server copy expires in 7 days.` /「从本设备移除；服务器副本 7 天后过期。」；选择即生效并关闭。原型与实现当前均为 `.sheet` + `.choice` 选项面板（未 Quiet Dock 化）；Quiet Dock 统一列阶段 2 / P2 未决，不虚构已完成。
+- 数据与口径（**2026-12-17 主 PM/用户裁定：采用 A+C**）：UI sheet（`Off` / `24 hours` / `7 days`）接真实 `settingsGet` / `settingsUpdate`；`devCoreClient.ts` 允许持久化 `messageExpirySecs` 供预览/测试；**不隐藏菜单项**（不采用 B）。
+- **风险与发布门禁（重要，2026-12-17 裁定）**：`messageExpirySecs` 目前只有契约/设置存储，**没有本地定时清理或提前删除服务器副本的 core 消费逻辑**。在「Disappearing messages 内核批」（crates 本地清理 + 视需要 server/R2 提前删除；总架构师方案 + iOS PM 内核 + 视需要 Cloudflare 服务端；排期在 Chat 阶段 1 收口后）落地前，该入口**不得随对外发布版本放行（release gate 挂起）**，也**不得作为已完成隐私功能验收**；面板文案 `Removed from this device; the server copy expires in 7 days.` 的承诺以内核批落地为准。从本设备移除指本地消息/媒体副本按该时长清除；服务器副本仍按 7 天 TTL 过期（§2.10）。
+
+**消息长按菜单（Message）**
+
+- 长按（或桌面右键 / 键盘 Context Menu）消息打开 `.sheet.sheet-dock`，标题 `Message` + Close。
+- 仅两项：`Copy`（空文本或媒体消息 `disabled` + `aria-disabled="true"` 灰态）与 `Report`（**仅收到的消息**显示，打开 ReportSheet 并以该消息为目标，可附明文证据）；**Reply 已移除**（原型与实现一致，无 Reply 入口）。
+- 复制成功：原型 toast `Message copied.`；实现当前复制成功仅关闭菜单无 toast（i18n 无对应成功键），是否补 toast / 键列未决。失败：就地 `role="alert"` 显示 `Couldn’t copy this message.`。长按移动超过阈值取消，避免滚动误触。
+
+**ReportSheet 与回执**
+
+- 面板 `.sheet-dock`，标题 `Report` + Close；目标行：消息目标显示截断引文（`“…”`，媒体显示 `Photo` / `Voice message` 或「照片 / 语音消息」），会话/请求目标显示 `昵称 · 短地址`（不显示完整地址）。
+- 说明 `Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.`（`report.lede`）。
+- 仅消息目标显示 `Attach this message as evidence`（整行 `report-check` ≥44、`aria-pressed`；默认关，打开才附明文）；分类 2×2 网格：`Spam` / `Harassment` / `Child sexual abuse material` / `Something else`（`report-category` ≥44）；选择分类即提交，不二次确认；分类下方 `Also block this person`（整行 `report-check`，`aria-pressed`）；提示 `Choosing a category submits immediately.`（原型有该句；实现当前无对应 i18n 键，列未决）。
+- 提交中：`Sending report…`（`role="status"`），分类按钮、证据勾选、Also block 全部 `disabled`（P3）；失败：就地 `.report-error` `role="alert"`（`--danger`），按错误码：`Network error. The report wasn’t sent.` / `That report couldn’t be sent as requested.` / `The report didn’t go through.`，并附 `Choose a category to try again.`（`report.retryHint`），留在本面板可重选分类重试。
+- 成功：同层替换为回执（不新开层）：标题 `Report received`；`Report ID` 与受理时间（原型两行 `Report ID` / `Received at`；实现现有 `report.receiptId` / `report.receiptTime` 文案，是否统一列未决）；说明 `Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.`；若同时拉黑失败，回执不隐藏并显示 `role="status"`、`--danger` 的 `The report was submitted, but blocking failed. You can try again from the chat menu.`；底部主按钮（原型 `Done`；实现当前 `Close`，统一列未决）。
+- 严格地址口径（P1-2）：ReportSheet 不展示完整地址；目标行改昵称 + 短地址（无昵称仅短地址）。实现现状：`ReportSheet.tsx` 仍以 `address.toUpperCase()` 展示完整地址、使用 `.sheet.report-sheet` + `✕` 与原生复选框，阶段 2 Quiet Dock 化并修 P1-2。
+
+**Contact 与备注**
+
+- 入口：Conversation 菜单 `View contact`；原型为 `.sheet.sheet-dock` 面板（标题 `Contact` + Close），实现当前为替换聊天页的整页（页头返回 + `Contact` 标题）；是否随 Quiet Dock 改为底部 sheet 列未决（§13.4）。
+- 头部 `dock-identity`：大头像 + 昵称 + 短地址（无昵称仅短地址；不展示完整地址）；`Copy address` 行复制完整地址并 toast `Address copied.` /「地址已复制。」。
+- 备注 Note：非编辑态显示 `Note` 行 + 当前备注（空显示 `No note` /「暂无备注」）+ `Edit`（≥44 热区）；编辑态 `Note` 标签 + 输入框（`maxLength=128` UTF-16 上限、`placeholder="Add a note"`、16px 输入字号）+ `Save` / `Cancel`（≥44）；说明 `Up to 64 characters, only you can see it. Leave it empty to remove it.`（`profile.noteHint`）。
+- 校验与保存：trim 后 0 或 1–64 个 Unicode 标量（`note.ts` `NOTE_MAX_SCALARS = 64`、`validateNote`）；空删除备注；禁止控制符与不可见字符；非法时 `Save` 禁用并就地提示 `Use 64 characters or fewer.` / `Remove invisible characters.`（计数 `N/64`）；保存乐观更新，失败回滚并重开编辑提示 `Couldn’t save. Try again.`；成功关闭编辑并恢复焦点到 Edit；原型成功 toast `Note saved.`（实现当前无 toast，列未决）。备注仅存本地、不上传。
+- 键盘：备注编辑时输入框须保持在键盘之上可见（安全区/键盘避让）。
+
+**跨界面实现约定（P2，阶段 1/2 共用）**
+
+- **弹层与焦点**：Quiet Dock 化二级弹层/菜单（`sheet-dock` / `dock-row` / `dock-option` / `rec-panel`）；阶段 1 已落码 Attach photo、Conversation、Message 等 `.sheet.sheet-dock` 面板（旧 `.report-menu` 已替换）；Disappearing messages 原型与实现当前均为 `.sheet` + `.choice`（未 Quiet Dock 化，统一列阶段 2 / P2 未决）；ReportSheet / Contact 为阶段 2 待改。所有弹层接入 `useDialogFocus`（初始焦点、Tab 陷阱、Esc 关闭、关闭焦点回触发元素）+ `role="dialog"` + `aria-modal="true"` + `aria-labelledby`；菜单型面板接入 `useMenuKeyboard`（方向键 / Home / End；支持 `menuitem` / `menuitemradio` / `menuitemcheckbox`）；选中态用 `aria-checked`（Disappearing 选项以 `menuitemradio` + `aria-checked`）或 `aria-pressed`（证据、Also block、选图行、语音路由）；错误 `role="alert"`、回执/提交中/Toast `role="status"`。
+- **触控热区 44 / 48**：紧凑控件补齐命中区——`profile-row > .secondary`、`settings-address-head .secondary`、`profile-actions > button`、`.report-evidence` 整行、`.report-category`、`.new-messages`、`.load-earlier .secondary`、`.msg-retry`、`.ghost`；`.icon-btn` 视觉 32×32、当前 `::after inset:-6px` 实际命中 42×42，P2-C 批统一改 `::after inset:-7px` 补 44（Android 48 用 `inset:-9px`）；`.composer-plus` 视觉 38、`::after inset:-4px` 命中 44；`.composer-mic` 44×44；send 44。
+- **安全区 / 键盘 / reduced motion**：`rec-panel`、`composer`、`sheet-dock`、Attach / Choose / Preview sheet、Contact 备注编辑底部按 `max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`（实际壳注入变量）；`rec-dot` 脉冲、spinner、sheet 过渡在 `prefers-reduced-motion: reduce` 下关闭或即时完成；`.viewer-notice` 底部补安全区。
+- **状态与入口保留清单**：pending / expired / blocked / notDelivered notice；媒体权限拒绝（mic / camera / photos）与 membersOnly notice；loading / error / empty / load-earlier / new-messages；media-draft；attach / camera 权限流程；heldVoice 非会员语音草稿（可播放/发送/删除）；outbox 队列与加密/上传/下载/解密/写入阶段标签；IncomingImage / IncomingVoice 失败重试与不可用；voice-route 听筒/扬声器/耳机/静音提示；blockConfirm / blockError；ReportSheet submitting / error / receipt / blockFailed。重构不得丢失这些状态或入口。
+- **Members-only 行为**：保持「入口可见、虚线边 + Brass 会员点；iOS 点击直达付费墙，Android/桌面显示 Members only 说明，不进入选择器/录音」的既有实现，原型点击 toast 的差异待实现批对齐（§13.4）。
 
 ---
 
@@ -431,16 +555,16 @@
 |---|---|---|---|---|
 | 会话行 | 打开会话 | 无 | 无 | 无 |
 | 消息请求入口 | 进入 CH-01 | 无 | 无 | 无；数量与 Review 直接可见 |
-| 消息 | 打开链接/附件；普通文字无动作 | Reply / Copy / Report | 无 | 无（长按即菜单） |
+| 消息 | 打开链接/附件；普通文字无动作 | Copy / Report（Report 仅收到的消息；空文本/媒体无 Copy；无 Reply，2026-12-17 Quiet Dock） | 无 | 无（长按即菜单） |
 | 消息请求卡片 | 无（整卡不跳转） | 无 | 无 | 无；Accept / Reject / Report 直接可见 |
 | 设置行 | 进入子页 / 切换开关 | 无 | 无 | 无 |
 | 黑名单行 | 无 | 无 | 无 | 无；Unblock 直接可见 |
-| 会话顶部菜单 | — | — | — | Report / Block / Copy address / Disappearing messages |
+| 会话顶部菜单 | — | — | — | View contact / 查看联系人、Copy address / 复制地址、Disappearing messages / 阅后即焚、Report conversation / 举报会话、Block / 拉黑（已拉黑态 Unblock / 解除拉黑）（2026-12-17 补全中文项） |
 
 **规则：**
 
 1. 列表行只承担“进入”或“切换”，不藏操作；不在行上做长按/滑动菜单。
-2. 消息的唯一上下文菜单是长按；菜单只有三个动作，不再嵌套。
+2. 消息的唯一上下文菜单是长按；菜单只有 Copy / Report 两个动作（2026-12-17 Chat Quiet Dock 去 Reply，Report 仅收到的消息，空文本/媒体无 Copy），不再嵌套。
 3. 请求卡片把 Accept / Reject / Report 直接暴露，避免“更多 → 操作”的二次层级。
 4. 同一个动作只保留一个主入口：Block 只在会话顶部菜单；Report 因合规要求保留消息长按、会话顶部菜单、请求卡片三个入口，但共用同一表单，属于同一动作的不同范围，不是三套实现。
 5. 不做滑动删除、滑动拉黑、滑动归档；首期没有“归档/删除会话”，因此列表不需要滑动。
@@ -848,6 +972,8 @@
 - 语言：跟随 OS locale，由 shell 通过 `core_init.locale` 传入；en 回退，zh-Hans 随系统；OS 变化下次启动/应用重建生效，不做应用内即时切换。
 - 英文与简体中文按 130% 文案膨胀验证：**文案膨胀/布局 130% 以溢出不截断、操作位置不位移为准**；**系统字胀缩放（Dynamic Type/accessibility-large）未覆盖**——固定 px + `text-size-adjust:100%` 为既有实现，记为「iOS 已知可访问性债务，不在本批修」；按钮/标签/设置行不得因翻译改变操作位置。
 - 不只靠颜色传达状态；错误、离线、锁定、未读都有文字或形状。
+- **Chat Quiet Dock 弹层与菜单（2026-12-17）**：`sheet-dock` 弹层（阶段 1 已落码 Attach photo、Conversation、Message；阶段 2：Choose photos / Preview / Report / 回执 / Contact）与 Block 确认框接入 `useDialogFocus`（初始焦点、Tab 陷阱、Esc 关闭、关闭后焦点回触发元素），具 `role="dialog"`、`aria-modal="true"`、`aria-labelledby`；菜单型面板（Conversation、Message、Attach 等）接入 `useMenuKeyboard` 方向键导航，支持 `menuitem` / `menuitemradio` / `menuitemcheckbox`；Disappearing messages 原型与实现当前均为 `.sheet` + `.choice`（未 Quiet Dock 化，统一列阶段 2 / P2 未决），选项用 `role="menuitemradio"` + `aria-checked`；其余选中态用 `aria-pressed`（证据勾选、Also block、选图行、语音路由），不只靠 ✓ / 颜色；提交中禁用可改输入的控件；错误 `role="alert"`，回执 / 提交中 / Toast `role="status"`。
+- **触控热区与动效（Chat Quiet Dock，P2）**：iOS ≥44pt / Android ≥48dp；`.icon-btn` 视觉 32×32、当前 `::after inset:-6px` 实际命中 42×42，P2-C 批统一改 `::after inset:-7px` 补 44（Android 48 用 `inset:-9px`）；`.composer-plus` 视觉 38、`::after inset:-4px` 命中 44；`.composer-mic` 44×44；send 44；紧凑控件（`profile-row > .secondary`、`settings-address-head .secondary`、`profile-actions > button`、`.report-evidence` 整行、`.report-category`、`.new-messages`、`.load-earlier .secondary`、`.msg-retry`、`.ghost`）补齐 44/48 命中区；`rec-dot` 脉冲、spinner、sheet 过渡在 `prefers-reduced-motion: reduce` 下关闭或即时完成；`rec-panel` / `composer` / `sheet-dock` / Attach 系 sheet 与 `.viewer-notice` 底部按 `max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))` 安全区让位，Contact 备注编辑时输入框保持在键盘之上。
 - RTL 预留：使用逻辑方向，手势与返回方向按系统镜像；首期不实现 RTL 语言。
 
 ---
@@ -885,7 +1011,8 @@
 - 未接受请求不进入主会话列表；只有接受后才出现在 Chats；首条请求不可取消。
 - 会话列表不显示任何消息内容、片段或投递/已读状态（`Pending` 请求徽标保留）：有未读显示 “New message / 新消息”，无未读只显示时间。请求页在接受前展示首条消息内容（preview 优先、缺失回退 “New message request / 新消息请求”，2026-12-11），过滤折叠态不展示内容。未读计数与时间来自本地缓存，不写磁盘明文；锁定状态下不显示列表内容。
 - **导航与词表一致性（2026-12-16 用户确认）**：移动端 bottom tab 只有 Chats / Settings；`New chat` 是 Chats 页头主操作与全屏子页标题（不再使用 `New` / `New contact` / `Start chat` 词表）；首条消息按钮为 `Send request`，请求入口为 `Message requests`，等待态说明使用 “Request sent — waiting for acceptance.” 并说明对方接受后才能继续发送或添加媒体。
-- **地址展示面约束（用户级严格口径）**：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动）；Chats 空态与 New chat 的地址入口（`Share your address`）只跳转到账号页既有 Copy / Show QR 入口，不在空态或 New chat 页展示完整地址或二维码，不新增完整地址展示面，不在 New 页放新 Show QR 弹层。
+- **地址展示面约束（用户级严格口径）**：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动）；Chats 空态与 New chat 的地址入口（`Share your address`）只跳转到账号页既有 Copy / Show QR 入口，不在空态或 New chat 页展示完整地址或二维码，不新增完整地址展示面，不在 New 页放新 Show QR 弹层。ContactPage、ReportSheet、Conversation / Contact 身份卡同样不展示完整地址，统一昵称 + 短地址（无昵称仅短地址）；`Copy address` 仍复制完整地址（`displayAddress` 仅用于复制）。
+- **原型语言口径（2026-12-17 Chat Quiet Dock）**：`prototype/index.html` 为英文单语高保真设计稿（`lang="en"`）；zh-Hans 不在原型维护，以共享文案表（`steven-chat-copy-and-secondary-review.md` §1）及 Chat 实现批 `i18n.ts`（en + zh-Hans，无漏键）为准。
 - **页头/返回一致性**：Chats、Settings 根页无返回箭头；New chat、CH-02 会话、CH-01 消息请求与所有 Settings 子页都有真实返回箭头；原型与共享 UI 使用同一套页头结构（详见 §1.1、§13.1）。
 - **Settings 四组（2026-12-16 用户确认）**：Membership / General / Security / Help & legal；账号卡顶部不变；会员行只显示 `Free` 或 `Member until …` / `Ends in N days`，价格只在会员页展示；Notifications 按当前无推送能力如实处置，只展示系统权限状态、不做假开关；Terms/Privacy/Community guidelines/About Keel 入口与新分组一致，About 保留 Version/Licenses/What Keel is。
 - 昵称与头像的显示位置、默认头像与携带口径见 [`product/avatar-and-profile.md`](../product/avatar-and-profile.md)；账号卡与头像选择器以本文 6.1.1 为准。
@@ -912,6 +1039,10 @@
 | 图片消息（阶段一） | 已实现 | ≤10 MB（按明文）；JPEG/PNG/WebP；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
 | 拉黑/解除/黑名单 | 已实现 | 请求阶段拒绝即拉黑、BlockedAccounts 解除、会话头菜单 Block 入口均已接线 |
+| Chat Quiet Dock 阶段 1（i18n / ChatScreen / styles.css） | 阶段 1 评审通过（Vera 2026-12-17），可收口；阶段 2 未开始 | 消息气泡与分组/tail、composer（+ 左置、pill 输入、mic 内嵌、send 44）、`.composer.recording` + rec-panel 录音态（含 Cancel 按钮、`Release to send` / `Release to cancel`、`Slide up to cancel · 1:00 max`）、Attach photo sheet、Conversation 菜单、Disappearing messages（当前 `.sheet` + `.choice`）、Message 菜单、i18n 改值/新增键已落码（旧 `.voice-recording` / `.report-menu` 已替换；§2.15、§13.4）；阶段 2 未开始，待后续指令 |
+| 会话菜单（Conversation）与 Disappearing messages | 设计已定稿（Vera PASS，bf354827）；阶段 1 评审通过（Vera 2026-12-17），可收口 | 菜单项（en / zh-Hans）：View contact / 查看联系人、Copy address / 复制地址（复制完整地址，toast `Address copied.` /「地址已复制。」）、Disappearing messages / 阅后即焚（右侧当前值 `Off` / `24 hours` / `7 days` + ›）、Report conversation / 举报会话、Block / 拉黑（已拉黑态 Unblock / 解除拉黑）；Disappearing 面板 `Off` / `24 hours` / `7 days`，当前 `.sheet` + `.choice`（未 Quiet Dock 化，统一列阶段 2 / P2 未决），选项 `role="menuitemradio"` + `aria-checked`（P1 修正口径），说明 `Removed from this device; the server copy expires in 7 days.` /「从本设备移除；服务器副本 7 天后过期。」；读取/更新经 `settingsGet` / `settingsUpdate`（A+C：`devCoreClient.ts` 允许持久化 `messageExpirySecs` 供预览/测试，不隐藏菜单项，不做 B）。**发布风险（2026-12-17 裁定）**：`messageExpirySecs` 目前只有契约/设置存储，无本地定时清理或提前删除服务器副本的 core 消费逻辑；Disappearing messages 内核批（crates 本地清理 + 视需要 server/R2 提前删除，排 Chat 阶段 1 收口后）落地前，该入口不得随对外发布版本放行（release gate 挂起），不作为已完成隐私功能验收；详见 §2.15 / §13.4 |
+| ContactPage / ReportSheet / MediaViewer（阶段 2） | 阶段 2 未开始（文档同步已完成；待阶段 1 收口后实施） | **P1-2**：ContactPage / ReportSheet 改昵称 + 短地址（无昵称仅短地址），Copy 仍复制完整地址；**P1-5**：MediaViewer 接入 `useDialogFocus`（初始焦点/Tab 陷阱/关闭归还焦点到缩略图）、`.viewer-notice` 底部安全区、保留 Escape/关闭/缩放提示/失败重试；**P2-B**：MediaViewer 补齐顶栏/文件名大小/计数 `1 / N`/隐私说明/Prev·Next 44 按钮与 `aria-label`，分页按 `viewerPaging.ts stepIndex` clamp 且两端禁用，关闭符号统一 `×`；配套样式与测试；现状：ContactPage 为整页且展示完整地址，ReportSheet 展示完整地址，均未 Quiet Dock 化（§13.4） |
+| Chat Quiet Dock 文档同步（阶段 2 第一部分） | 已完成（2026-12-17；已按 Vera 阶段 1 评审意见同步修正） | 本文补 §2.15 Chat Quiet Dock 规格、§2.12 地址口径、§3 会话菜单与消息菜单项、§10 无障碍约定、§12 地址与原型语言口径、§13.4 实现约定与未决项；`docs/design/prototype.md` 按当前原型（bf354827）更新聊天及二级/三级界面描述；不改代码、不提交 |
 | 删除账号流程 | 已实现 | `AccountDeletionPage` 已接线 `account_delete`（默认只清本地、可选删服务端、离线仅清本地） |
 | 恢复购买 / 管理订阅 | 仅展示态 | 自动续订订阅两档卡、恢复购买与管理订阅已落 UI（`canPurchase=false`）；StoreKit / Play Billing 商品、扣款、恢复与管理订阅跳转待 IAP 工作流接；文案按自动续订口径随 IAP 批次同步 |
 | 条款/隐私/社区准则页面 | 已实现（入口随 0.3.10 布局批次调整） | 首启文档查看器与关于页四篇文档弹层；正文已替换为官网正式文本（2026-12-17 同步），Licenses 有正文；2026-12-16 用户确认把 Terms/Privacy 移到 Settings → Help & legal，About 保留 Version / Licenses / What Keel is；正文本身 Android 0.3.9 已 PASS 不重验，新分组下的条款入口可达性作为 0.3.10 同批复核项；Community guidelines & reporting 以官网正式文本为准，中/英单段可读即通过，记为 NOTE（2026-12-17 主 PM 裁定；§2.8「整页内容（可滚动）」与 §6.2「合并为一篇文档弹层」旧措辞不一致仅备注记录，不改正文或代码） |
@@ -947,7 +1078,7 @@
 | 6 | Settings 子页页头 | 返回箭头 + 与根页行名一致的标题；返回回上一级；Account 由 Chats 空态进入时返回 Chats 空态，由 New chat 进入时返回 New chat 并保留草稿 |
 | 7 | 无假返回 / 无缺失返回 | 任意根页不得出现返回控件；任意子页不得缺少返回控件；iOS 边缘返回手势不被拦截（注：当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；以页头返回与系统返回一致为准） |
 | 8 | 词表一致 | 底部 tab：`Chats` / `Settings`；入口与标题：`New chat`；New chat 步骤：`Find address` / `Send message`；主按钮：`Continue` / `Send request`；请求入口：`Message requests`；不再出现 `New` tab、`New contact`、`Start chat` 旧词表 |
-| 9 | 地址展示面（严格口径） | 全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New chat 页放新 Show QR 弹层；空态与 New chat 本身不展示完整地址或二维码 |
+| 9 | 地址展示面（严格口径） | 全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New chat 页放新 Show QR 弹层；空态与 New chat 本身不展示完整地址或二维码；ContactPage / ReportSheet / Conversation 与 Contact 身份卡只显示昵称 + 短地址（无昵称仅短地址），`Copy address` 仍复制完整地址（2026-12-17 Chat Quiet Dock 扩展） |
 | 10 | 请求语义 | New chat 两步：Step 1 `Continue` 前做地址精确查询，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径），说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
 | 11 | Settings 分组（用户已确认） | 账号卡在顶部；4 组顺序 Membership → General → Security → Help & legal；会员行仅 `Free` 或 `Member until …` / `Ends in N days`，不显示价格，价格只在会员页；Help & legal 含 Support/Report abuse/Community guidelines/Terms/Privacy/About Keel；About 保留 Version/Licenses/What Keel is |
 | 12 | 条款入口可达性（0.3.10 同批复核项） | Settings → Help & legal 组内直接可达 Terms of Service / Privacy Policy / Community guidelines & reporting / About Keel；About 保留 Version / Licenses / What Keel is；首启第 1 步链接仍可达 Terms/Privacy/Community guidelines；法务正文 Android 0.3.9 已 PASS 不重验 |
@@ -975,7 +1106,7 @@
 **壳侧边界（需在平台实现清单逐项核对）**
 
 - **Android**：系统返回按「弹层 → 子页 → 根 tab → 退出」；Settings / Chats 根 tab 再按一次退出提示；New chat / 会话页 / 消息请求 / Settings 子页系统返回走真实返回；New chat 与 CH-02 隐藏 tab 后返回恢复 Chats tab；键盘弹出时输入区/`Send request` 贴键盘上缘并可滚动到可见，不被遮挡；New chat 与 Account 跳转按返回栈回退（Account 返回 New chat 保留草稿）。
-- **iOS**：底部 tab 与返回依赖现有 `platform.subscribeBackButton` / WebView 返回事件；根页不拦截返回，子页（含 New chat）以页头返回与系统返回一致为准；当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；不以自定义手势替代；New chat / CH-02 隐藏 tab 后，输入区与 `Send request` 的安全区依赖壳注入 `--keel-safe-bottom` 与 `visualViewport`，键盘贴底不遮 CTA；需在 iOS 壳回归项逐条确认。
+- **iOS**：底部 tab 与返回依赖现有 `platform.subscribeBackButton` / WebView 返回事件；根页不拦截返回，子页（含 New chat）以页头返回与系统返回一致为准；当前 iOS 壳为 WebView SPA、无原生导航栈且 `subscribeBackButton` 空实现，左缘滑动返回未生效属「iOS 既有交互限制（后续版本评估）」，不视为本轮拦截或回归；不以自定义手势替代；New chat / CH-02 隐藏 tab 后，输入区与 `Send request` 的安全区依赖 `max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))` 与 `visualViewport`，键盘贴底不遮 CTA；需在 iOS 壳回归项逐条确认。
 - **桌面**：左侧栏 2 目的地（Chats / Settings）+ 顶部 New chat 主按钮；内容区打开子页显示返回；不加新快捷键/新层级。
 - **共享 UI 与壳均不改**：不新增 FAB、搜索、群聊、已读、地址展示面或推送假开关；不改 IPC 契约与共享构建清单。
 
@@ -1025,6 +1156,50 @@
 | 通用债登记 | `.ghost` 基类触控 <44px 记为通用债，不在本轮改；New chat `Share your address` 保持 min-height 44px |
 
 > 状态口径（2026-12-12 审计，2026-12-16 按设置 S1–S6、资料与头像批次验收结果更新对应行）：**已实现** = 功能可用且已接 core；**部分** = 主路径可用但有明确缺口；**进行中** = 有在途批次。扫码、Report、会话菜单、通知组、导出不得按完成计。
+
+### 13.4 Chat Quiet Dock 定稿、实现约定与未决项（2026-12-17）
+
+**设计与评审状态**
+
+- 原型 `prototype/index.html`（hash `bf354827…`）经 Vera 按新 hash 实测通过：全聊天相关界面（主会话页 + 二级/三级弹层、消息菜单、举报/回执、Contact/备注、拉黑/Unblock、Disappearing、选图/多图/预览、MediaViewer、录音/语音播放、会员/权限/会话状态）P0/P1 清零，结论【可以进入实现评审】。完整规格见 §2.15；英文/简体中文文案定稿见共享文案表 `steven-chat-copy-and-secondary-review.md` §1（原型英文单语；zh-Hans 以文案表和 i18n 落地为准）。
+- **当前状态（2026-12-17）**：阶段 1 评审通过（Vera 2026-12-17），可收口；阶段 2 未开始（文档同步已完成并按 Vera 阶段 1 评审意见同步修正）。
+- 实施分批（主树 main，按阶段评审，不先提交）：
+  - **阶段 1（territory，先做）**：只写 `packages/ui/src/i18n.ts`、`ChatScreen.tsx`、`styles.css`、`packages/ui/test/*` 相关测试——Quiet Dock 聊天页、气泡分组/tail、composer、录音态 rec-panel、Attach photo sheet、Conversation 菜单、Disappearing messages、Message 菜单、i18n 改值/新增键、token / 触控 / 弹层 / 安全区 / reduced motion 与状态保留；交付代码 + 定向/全量 UI 测试 + typecheck，完成回 Steven 与 Vera 评审。
+  - **阶段 2（union）**：先并行承接文档同步（本次已完成）；待阶段 1 评审通过后做 `ContactPage.tsx`、`ReportSheet.tsx`、`MediaViewer.tsx` 及对应测试与样式（P1-2、P1-5、P2-B），需改 `styles.css` 时在阶段 1 收口后接手。
+- 本批 i18n（阶段 1 已落码）：改值 2 键——`chat.recordingSlideToCancel` → `Slide up to cancel · 1:00 max` /「上滑取消 · 最长 1:00」、`chat.attach` → `Attach photo` /「添加照片」；新增 10 键——`chat.attachLibraryHint`、`chat.attachCameraHint`、`chat.attachPrivacyNote`、`chat.membersOnlyShort`、`chat.disappearingMessages`、`chat.disappearingOff`、`chat.disappearing24h`、`chat.disappearing7d`、`chat.disappearingNote`、`chat.reportConversation`（en + zh-Hans 已写入 `i18n.ts`，见文案表）。二级/三级界面沿用既有 `report.*`、`profile.*`、`blocked.*`、`chat.*DeniedTitle/Body`、`chat.openSettings`、`media.pick.max`、`settings.permissionDenied / permissionRestricted / permissionOpenSettings` 等键。
+- 实现批第一步必须关闭项：**P1-2** 严格地址口径（ContactPage / ReportSheet 改昵称 + 短地址，无昵称仅短地址；`Copy address` 仍复制完整地址，`displayAddress` 仅用于复制）；**P1-5** MediaViewer 接入 `useDialogFocus`（初始焦点、Tab 陷阱、关闭归还焦点到缩略图）、`.viewer-notice` 底部安全区、保留 Escape / 关闭按钮 / 缩放提示 / 失败重试；**i18n 落地**（改值 + 新键 en/zh-Hans，评审检查 zh-Hans 无漏键）。
+- P2 实现约定：Quiet Dock 化二级弹层与菜单（`sheet-dock` / `dock-row` / `dock-option` / `rec-panel`），所有弹层接入 `useDialogFocus` + `aria-labelledby` + `menuKeyboard`，Disappearing 选项用 `role="menuitemradio"` + `aria-checked` 而非仅 ✓（`menuKeyboard` 支持 `menuitem` / `menuitemradio` / `menuitemcheckbox`；Disappearing 面板当前为 `.sheet` + `.choice`，未 Quiet Dock 化，统一列阶段 2 / P2 未决）；token 对齐（pending notice → Signal；over-limit、failed status、report block failed 用 `--danger` 或 muted，不误用 Brass；移除 mic active / voice-dot 的 Brass；send 44；`.composer-plus` 视觉 38 / `::after inset:-4px` 命中 44；members-only 虚线 + Brass 会员点）；紧凑控件热区 44/48（`.icon-btn` 视觉 32 / 当前 `::after inset:-6px` 命中 42，P2-C 批改 -7/-9）；Members-only 行为对齐；安全区 / 键盘 / reduced motion（`max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`）；状态保留清单（§2.15 跨界面实现约定）。
+- Vera 追加不阻塞项：
+  - **P2-A**：原型 `ctrl-request-expired` 打开 bob 仍显示 pending；实现侧保留 expired / rejected notice 后可重发逻辑，不按原型回退；原型后续评审补状态。
+  - **P2-B**：MediaViewer 补齐顶栏 / 文件名大小 / 计数 `1 / N` / 隐私说明 / Prev·Next 44 按钮与 `aria-label`；分页边界按实现 `viewerPaging.ts:55-63 stepIndex` clamp 且两端禁用（原型取模循环需跟随调整）；关闭符号统一 `×`。
+  - **P2-C**：`.icon-btn` 实际命中 42×42，实现批可统一 `::after inset:-7px`（Android 48 用 -9px），原型可顺手同改。
+  - **P3**：ReportSheet submitting 时 evidence / also-block 禁用（实现已有）；Contact note 64 标量校验沿用实现；§3 会话菜单行补全中文项（本次已补）。
+
+**裁定补充：Disappearing messages 采用 A+C 与发布风险（2026-12-17 主 PM/用户裁定）**
+
+- 方案：**A+C**——UI sheet（`Off` / `24 hours` / `7 days`）接真实 `settingsGet` / `settingsUpdate`；`devCoreClient.ts` 允许持久化 `messageExpirySecs` 供预览/测试；**不隐藏菜单项**（不做 B）。
+- 风险口径：`messageExpirySecs` 目前只有契约/设置存储，**无本地定时清理或提前删除服务器副本的 core 消费逻辑**；该入口在「Disappearing messages 内核批」（crates 本地清理 + 视需要 server/R2 提前删除；总架构师方案 + iOS PM 内核 + 视需要 Cloudflare 服务端；排 Chat 阶段 1 收口后）落地前**不得随对外发布版本放行（release gate 挂起）**，**不作为已完成隐私功能验收**。界面文案的移除/过期承诺以内核批落地为准。
+
+**已知冲突、现状差异与未决项（本次文档同步发现，均未自行发明规范或改动代码）**
+
+| # | 项 | 现状 / 冲突 | 处置 |
+|---|---|---|---|
+| 1 | i18n 改值 / 新增键 | 阶段 1 已落码（2026-12-17）并经 Vera 复核通过：`i18n.ts` 已改值 `chat.attach` → `Attach photo`、`chat.recordingSlideToCancel` → `Slide up to cancel · 1:00 max`，并新增 10 键（en + zh-Hans，无漏键）；阶段 1 评审通过，可收口 | 无需再补键 |
+| 2 | ContactPage 完整地址与承载形态 | 展示完整地址（违反 P1-2）；实现为替换聊天页的整页（页头返回 + 标题），原型为 `sheet-dock` 底部面板 | P1-2 阶段 2 必修；「保留整页还是改底部 sheet」待 Steven / Vera 确认（涉及 §5 弹层标准与返回栈） |
+| 3 | ReportSheet 完整地址与样式 | 展示 `address.toUpperCase()` 完整地址（P1-2）；当前 `.sheet.report-sheet` + `✕` + 原生复选框；错误行 `.lock-error` 非 `--danger` | 阶段 2 Quiet Dock 化并修 P1-2、错误色与 `aria-labelledby` / 焦点 |
+| 4 | 回执呈现与按钮 | 原型 `Report received` + `Report ID` / `Received at` 两行 + 主按钮 `Done`；实现用既有 `report.receiptId` / `report.receiptTime` 文案 + `Close` | 列未决：沿用既有键还是按原型调整，阶段 2 前与 Steven 确认 |
+| 5 | Report 提示句 | 原型分类下方有 `Choosing a category submits immediately.`；实现无对应 i18n 键、未展示 | 列未决（新增键或省略），不自行发明文案 |
+| 6 | 消息复制成功反馈 | 原型 toast `Message copied.`；实现复制成功仅关闭菜单，无对应 i18n 成功键 | 列未决（是否补 toast / 新键），实现批统一 |
+| 7 | Block 成功 / 备注保存 toast | 原型 `Blocked — conversation hidden`、`Note saved.`；实现 Block 成功直接回 Chats（既有 `blocked.blockedToast` 为 `Blocked. They can’t message you.`），备注保存无 toast | 列未决，实现批与原型统一 |
+| 8 | Members-only 入口点击 | 实现：iOS 直达付费墙，Android / 桌面只显示 Members only 说明，不进入选择器或录音；原型：点击 toast "Members only" | §2.10 既有口径为实现准；原型是否跟随或双方统一说明待 Steven 定（笔记 §3 P2） |
+| 9 | 侧栏/菜单关闭形态 | 阶段 1 已 Quiet Dock 化（Vera 2026-12-17 评审通过，可收口）：Message / Conversation / Attach 为 `.sheet.sheet-dock` + Close，旧 `.report-menu` 已替换；ReportSheet / Contact 仍为阶段 2 待改；Disappearing 原型与实现当前均为 `.sheet` + `.choice` + `menuitemradio`（未 Quiet Dock 化） | 阶段 2 统一 Report / Contact / Disappearing 的 Quiet Dock 形态（未决） |
+| 10 | MediaViewer 关闭符号 / 分页边界 | 实现关闭 `×`、分页 `stepIndex` clamp；原型关闭栏 `←`、`image-step` 取模循环 | 按 P2-B 以实现口径为准，文档记录 `×` + clamp 两端禁用；原型待后续跟随调整 |
+| 11 | 原型 request-expired 演示 | `ctrl-request-expired` 后打开 bob 仍显示 pending（P2-A） | 仅原型演示缺口，不写入规范；实现保留 expired / rejected 可重发逻辑 |
+| 12 | Contact 备注输入字号 | 原型输入框内联 `font-size: 14px`，与 §4.6「可输入文本控件 16px」基线不一致；实现 `.profile-input` 按 16px 基线 | 文档按 16px 基线记录；原型后续评审改为 16px |
+| 13 | Disappearing messages 内核消费 | `messageExpirySecs` 目前只有契约/设置存储，无本地定时清理或提前删除服务器副本的 core 消费逻辑；裁定采用 A+C（UI 接真实 settings、`devCoreClient.ts` 可持久化供预览/测试、不隐藏入口） | 入口保留但 **release gate 挂起**：Disappearing messages 内核批（crates 本地清理 + 视需要 server/R2 提前删除，排 Chat 阶段 1 收口后）落地前不得随对外发布版本放行，不作为已完成隐私功能验收 |
+| 14 | 60 秒录音到限提示 | 实现仅自动发送、无 toast / 对应 i18n 键；原型有演示 toast `1:00 limit reached — sending` | 文档不列当前行为（不承诺 toast）；如需提示另批定键 |
+| 15 | memberLocked 边缘判定 | `ChatScreen.tsx` 的 `memberLocked` 只看 `membership.phase() === "expired"`，未纳入 `membershipEnforced(membership)`，且 ChatScreen 未订阅 membership store（会员状态变化不会即时刷新入口锁定态） | 留阶段 2 / P2 批处理（阶段 1 评审通过，不阻塞收口） |
+| 16 | 未知 `messageExpirySecs` 值 | 当 `messageExpirySecs` 为非 null 的未知值时，当前会误回退 / 高亮为 `Off` | 留阶段 2 / P2 批处理（阶段 1 评审通过，不阻塞收口） |
 
 ---
 

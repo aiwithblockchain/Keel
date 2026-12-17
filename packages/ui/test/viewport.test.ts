@@ -372,15 +372,15 @@ test("the New page CTA clears the keyboard after the tab bar is hidden", () => {
 });
 
 test("a max-height composer plus the near-limit hint cannot add a bottom band", () => {
-  // The hint is an in-flow sibling directly above the composer, so it pushes
-  // the composer up instead of overlapping it, and neither is an overlay
-  // pinned to a viewport that could be larger than the visible area.
-  const hintAt = chatScreen.indexOf("composer-limit");
+  // The hint is an in-flow child of the composer (prototype .compose-hint),
+  // so it pushes the row up instead of overlapping it, and neither is an
+  // overlay pinned to a viewport that could be larger than the visible area.
   const composerAt = chatScreen.indexOf('<div className="composer">');
-  assert.ok(hintAt >= 0 && composerAt > hintAt);
+  const hintAt = chatScreen.indexOf("compose-hint");
+  assert.ok(composerAt >= 0 && hintAt > composerAt);
   assert.match(styles, /\.composer-input \{[^}]*max-height: 132px/s);
   assert.match(styles, /\.composer-input \{[^}]*overflow-y: auto/s);
-  for (const selector of [".composer", ".composer-limit"]) {
+  for (const selector of [".composer", ".compose-hint"]) {
     const rule = styles.match(new RegExp(`\\${selector} \\{[^}]*\\}`));
     assert.ok(rule, `${selector} must have a base rule`);
     assert.doesNotMatch(rule![0], /position: (fixed|absolute)/);

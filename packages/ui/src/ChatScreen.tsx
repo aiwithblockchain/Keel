@@ -51,6 +51,7 @@ import { AvatarImage } from "./AvatarImage.tsx";
 import { ContactPage } from "./ContactPage.tsx";
 import { useMembership } from "./CoreProvider.tsx";
 import { isEditableElement } from "./keyboardDismiss.ts";
+import { copyAddressText } from "./settingsAddress.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
@@ -125,6 +126,12 @@ const MESSAGE_LONG_PRESS_MS = 450;
 const PRESS_MOVE_CANCEL_PX = 10;
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
+
+/** Disappearing-message durations offered by the conversation sheet. */
+const EXPIRY_24H_SECS = 86_400;
+const EXPIRY_7D_SECS = 604_800;
+
+type AttachPermissionHint = "denied" | "restricted" | null;
 
 /**
  * After a scroll gesture dismisses the keyboard, the IME close and its
@@ -325,6 +332,23 @@ export function ChatScreen({
   const voicePreviewAudio = useRef<HTMLAudioElement | null>(null);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
+  // Conversation-settings sheet (Off / 24h / 7d). It reads and writes the
+  // core's messageExpirySecs value; it never invents a local expiry state.
+  const [expiryOpen, setExpiryOpen] = useState(false);
+  const [expirySecs, setExpirySecs] = useState<number | null | undefined>(
+    undefined,
+  );
+  const [expiryBusy, setExpiryBusy] = useState(false);
+  const [expiryError, setExpiryError] = useState("");
+  const [attachPermissions, setAttachPermissions] = useState<{
+    photos: AttachPermissionHint;
+    camera: AttachPermissionHint;
+  }>({ photos: null, camera: null });
+  const [online, setOnline] = useState(false);
+  const onlineRef = useRef(false);
+  onlineRef.current = online;
+  const [addressToast, setAddressToast] = useState("");
+  const [memberToast, setMemberToast] = useState("");
   // Contact page (§5): the peer profile is read on open and refreshed with
   // new messages; the page itself replaces the chat while it is open.
   const [contactOpen, setContactOpen] = useState(false);
@@ -339,10 +363,16 @@ export function ChatScreen({
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
+  const messageMenuListRef = useRef<HTMLDivElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
   const headerMenuListRef = useRef<HTMLDivElement | null>(null);
+  const attachDialogRef = useRef<HTMLDivElement | null>(null);
   const attachMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
+  const expiryDialogRef = useRef<HTMLDivElement | null>(null);
+  const expiryMenuRef = useRef<HTMLDivElement | null>(null);
+  const expiryOpenRef = useRef(false);
+  const recordListenersRef = useRef<(() => void) | null>(null);
   const blockConfirmDialogRef = useRef<HTMLDivElement | null>(null);
   const blockCancelRef = useRef<HTMLButtonElement | null>(null);
   // The confirm dialog reads this through a ref for the system back key.
@@ -371,6 +401,7 @@ export function ChatScreen({
   const recordingRef = useRef<RecordingState | null>(null);
   const recordStartingRef = useRef(false);
   const recordStartY = useRef(0);
+  const recordLastY = useRef(0);
   const recordPointer = useRef<number | null>(null);
   const recordHeld = useRef(false);
   const recordLimitSent = useRef(false);
@@ -526,16 +557,35 @@ export function ChatScreen({
   );
 
   // Escape, initial focus and Tab trapping for the chat dialogs.
-  useDialogFocus(messageMenu !== null, messageDialogRef, closeMessageMenu);
+  useDialogFocus(
+    messageMenu !== null,
+    messageDialogRef,
+    closeMessageMenu,
+    '[role="menuitem"]:not([disabled])',
+  );
   useDialogFocus(
     headerMenu,
     headerDialogRef,
     closeHeaderMenu,
     '[role="menuitem"]:not([disabled])',
   );
+  useDialogFocus(
+    attachMenu,
+    attachDialogRef,
+    closeAttachMenu,
+    '[role="menuitem"]:not([disabled])',
+  );
+  useDialogFocus(
+    expiryOpen,
+    expiryDialogRef,
+    closeExpiry,
+    '[role="menuitemradio"]:not([disabled])',
+  );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
+  useMenuKeyboard(messageMenu !== null, messageMenuListRef, closeMessageMenu);
   useMenuKeyboard(headerMenu, headerMenuListRef);
   useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
+  useMenuKeyboard(expiryOpen, expiryMenuRef, closeExpiry);
 
   useEffect(() => {
     viewerRef.current = viewer;
@@ -552,6 +602,10 @@ export function ChatScreen({
   useEffect(() => {
     headerMenuRef.current = headerMenu;
   }, [headerMenu]);
+
+  useEffect(() => {
+    expiryOpenRef.current = expiryOpen;
+  }, [expiryOpen]);
 
   useEffect(() => {
     contactOpenRef.current = contactOpen;
@@ -621,12 +675,26 @@ export function ChatScreen({
     void core
       .sessionStatus()
       .then((status) => {
-        if (status.connection && status.connection.state !== "connected") {
-          pauseOutbox("network");
+        if (status.connection) {
+          const connected = status.connection.state === "connected";
+          if (mounted.current) {
+            setOnline(connected);
+          }
+          if (!connected) {
+            pauseOutbox("network");
+          }
+        } else if (status.loggedIn && !status.connectionError) {
+          // Older shell snapshots omit the live state; ws-status stays authoritative.
+          if (mounted.current) {
+            setOnline(true);
+          }
         }
       })
       .catch(() => undefined);
     return core.subscribeUiEvent("ws-status", (payload) => {
+      if (mounted.current) {
+        setOnline(payload.state === "connected");
+      }
       if (payload.state === "connected") {
         resumeOutbox("network");
       } else {
@@ -664,6 +732,12 @@ export function ChatScreen({
       onPermissionDenied: (kind) => {
         if (mounted.current) {
           setPermissionDenied(kind);
+          if (kind === "photos" || kind === "camera") {
+            setAttachPermissions((current) => ({
+              ...current,
+              [kind]: "denied",
+            }));
+          }
         }
       },
       onRecordingBusy: (code) => {
@@ -719,9 +793,15 @@ export function ChatScreen({
   }, [recording?.startedAt]);
 
   async function startVoice() {
+    if (!online) {
+      return;
+    }
     // The gate runs before the microphone opens; a refused press surfaces the
     // paywall and never asks for a recording.
     if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!onlineRef.current) {
       return;
     }
     if (!mounted.current || !recordHeld.current) {
@@ -752,14 +832,16 @@ export function ChatScreen({
       return;
     }
     setSendError("");
-    if (!recordHeld.current) {
-      // The finger lifted while the microphone prompt was still up.
+    if (!recordHeld.current || !onlineRef.current) {
+      // The finger lifted or the link dropped while the prompt was still up.
       await session.cancelRecording();
       return;
     }
     const state: RecordingState = {
       startedAt: Date.now(),
-      cancelArmed: false,
+      cancelArmed:
+        recordPointer.current !== null &&
+        isVoiceCancelGesture(recordLastY.current - recordStartY.current),
       elapsedMs: 0,
     };
     recordingRef.current = state;
@@ -799,10 +881,22 @@ export function ChatScreen({
     if (!clip) {
       return;
     }
+    // Offline mid-recording: cancel the clip instead of creating a queue
+    // item or a held-voice draft that would carry the membership wording.
+    if (!onlineRef.current) {
+      await session.releaseVoiceDraft();
+      setSendError(t.chat.voiceSendFailed);
+      return;
+    }
     if (!(await mediaGateAllows())) {
       // Ruling: a local refusal keeps the clip as a playable draft instead of
       // discarding it; `sendHeldVoice` re-runs the gate after an upgrade.
       setHeldVoice(clip);
+      return;
+    }
+    if (!onlineRef.current) {
+      await session.releaseVoiceDraft();
+      setSendError(t.chat.voiceSendFailed);
       return;
     }
     const item = outboxQueue.enqueueVoice({
@@ -819,6 +913,13 @@ export function ChatScreen({
     }
     stickToBottom.current = true;
     outboxQueue.resumeProbe();
+  }
+
+  function cancelRecordingByButton() {
+    detachRecordListeners();
+    recordPointer.current = null;
+    recordHeld.current = false;
+    void finishVoice(true);
   }
 
   function stopVoicePreview() {
@@ -850,10 +951,16 @@ export function ChatScreen({
   }
 
   async function sendHeldVoice() {
+    if (!online) {
+      return;
+    }
     if (!heldVoice) {
       return;
     }
     if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!onlineRef.current) {
       return;
     }
     const clip = heldVoice;
@@ -876,6 +983,9 @@ export function ChatScreen({
   }
 
   async function sendImageDraft() {
+    if (!online) {
+      return;
+    }
     const session = sessionRef.current;
     if (!session) {
       return;
@@ -883,6 +993,9 @@ export function ChatScreen({
     // Gate first: a refused send keeps the picker preview as the draft (and
     // the caption in the composer); after an upgrade the same preview sends.
     if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!onlineRef.current) {
       return;
     }
     const image = session.takeImageDraft();
@@ -917,11 +1030,17 @@ export function ChatScreen({
   }
 
   async function chooseSource(source: MediaSource) {
+    if (!online) {
+      return;
+    }
     setAttachMenu(false);
     setPermissionDenied(null);
     // The gate runs before any system picker: a refused tap surfaces the
     // paywall and never opens one. Non-iOS answers allow immediately.
     if (!(await mediaGateAllows())) {
+      return;
+    }
+    if (!onlineRef.current) {
       return;
     }
     if (!mounted.current) {
@@ -941,6 +1060,9 @@ export function ChatScreen({
     try {
       const result = await pickImages.call(media, "library");
       if (!mounted.current) {
+        return;
+      }
+      if (!onlineRef.current) {
         return;
       }
       const plan = planPickedImages(result);
@@ -963,6 +1085,9 @@ export function ChatScreen({
       // entry gate already ran before the picker; this one is the send-time
       // fallback required before any upload.
       if (!(await mediaGateAllows())) {
+        return;
+      }
+      if (!onlineRef.current) {
         return;
       }
       const caption = draft;
@@ -1194,10 +1319,157 @@ export function ChatScreen({
     return () => clearTimeout(timer);
   }, [blockToast]);
 
+  useEffect(() => {
+    if (!addressToast) {
+      return;
+    }
+    const timer = setTimeout(() => setAddressToast(""), 2400);
+    return () => clearTimeout(timer);
+  }, [addressToast]);
+
+  useEffect(() => {
+    if (!memberToast) {
+      return;
+    }
+    const timer = setTimeout(() => setMemberToast(""), 2400);
+    return () => clearTimeout(timer);
+  }, [memberToast]);
+
+  const refreshExpiry = useCallback((): Promise<void> => {
+    return core
+      .settingsGet()
+      .then((settings) => {
+        if (mounted.current) {
+          setExpirySecs(settings.messageExpirySecs);
+        }
+      })
+      .catch(() => undefined);
+  }, [core]);
+
+  useEffect(() => {
+    void refreshExpiry();
+  }, [refreshExpiry]);
+
+  // Read-only OS permission state for the Attach sheet subtitles. Reading
+  // never shows a system prompt; the picker still performs the real request.
+  useEffect(() => {
+    if (!attachMenu) {
+      return;
+    }
+    let active = true;
+    const read = (kind: "photos" | "camera"): Promise<AttachPermissionHint> =>
+      platform
+        .getPermission(kind)
+        .then((state) =>
+          state.status === "denied" || state.status === "restricted"
+            ? state.status
+            : null,
+        )
+        .catch(() => null);
+    void Promise.all([read("photos"), read("camera")]).then(
+      ([photos, camera]) => {
+        if (active && mounted.current) {
+          setAttachPermissions({ photos, camera });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [attachMenu, platform]);
+
+  function detachRecordListeners() {
+    recordListenersRef.current?.();
+    recordListenersRef.current = null;
+  }
+
+  useEffect(() => {
+    return () => {
+      recordListenersRef.current?.();
+      recordListenersRef.current = null;
+    };
+  }, []);
+
   function openBlockConfirm() {
     setHeaderMenu(false);
     setBlockError("");
     setBlockConfirm(true);
+  }
+
+  function closeExpiry() {
+    setExpiryOpen(false);
+    setExpiryError("");
+    headerButtonRef.current?.focus();
+  }
+
+  function expiryLabel(seconds: number | null | undefined): string {
+    if (seconds === EXPIRY_24H_SECS) {
+      return t.chat.disappearing24h;
+    }
+    if (seconds === EXPIRY_7D_SECS) {
+      return t.chat.disappearing7d;
+    }
+    return t.chat.disappearingOff;
+  }
+
+  // Disappearing messages uses the real settings_get/settings_update value
+  // and echoes whatever the core returns.
+  // 风险口径（主 PM 2026-12-17 裁定 A+C）：core 消费缺口：messageExpirySecs 尚无本地定时清理/提前删除服务器副本执行逻辑；该入口在 core 消费落地前不得随对外发布版本放行，不作为已完成隐私功能验收。
+  async function chooseExpiry(seconds: number | null): Promise<void> {
+    if (expiryBusy) {
+      return;
+    }
+    setExpiryBusy(true);
+    setExpiryError("");
+    try {
+      const updated = await core.settingsUpdate({
+        patch: { messageExpirySecs: seconds },
+      });
+      if (!mounted.current) {
+        return;
+      }
+      setExpirySecs(updated.messageExpirySecs);
+      setExpiryOpen(false);
+      headerButtonRef.current?.focus();
+    } catch {
+      if (mounted.current) {
+        setExpiryError(t.profile.saveFailed);
+      }
+    } finally {
+      if (mounted.current) {
+        setExpiryBusy(false);
+      }
+    }
+  }
+
+  async function copyPeerAddress(): Promise<void> {
+    const outcome = await copyAddressText(address);
+    setAddressToast(
+      outcome === "copied" ? t.profile.addressCopied : t.profile.copyFailed,
+    );
+    closeHeaderMenu();
+  }
+
+  async function showMemberGate(): Promise<void> {
+    if (platform.kind === "ios") {
+      if (!(await mediaGateAllows())) {
+        return;
+      }
+    }
+    setMemberToast(t.chat.membersOnlyShort);
+  }
+
+  function permissionHint(
+    state: AttachPermissionHint,
+    fallback: string,
+  ): string {
+    if (state === "denied") {
+      return `${t.settings.permissionDenied} — ${t.settings.permissionOpenSettings}`;
+    }
+    if (state === "restricted") {
+      return `${t.settings.permissionRestricted} — ${t.settings.permissionOpenSettings}`;
+    }
+    return fallback;
   }
 
   function closeBlockConfirm() {
@@ -1482,6 +1754,10 @@ export function ChatScreen({
         }
         if (headerMenuRef.current) {
           closeHeaderMenu();
+          return true;
+        }
+        if (expiryOpenRef.current) {
+          closeExpiry();
           return true;
         }
         if (viewerRef.current) {
@@ -2056,11 +2332,30 @@ export function ChatScreen({
   const locked = composerLocked(relation, requestExpired);
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
+  // The composer styles members-only media with a dashed outline + brass dot;
+  // the action itself stays available so it can reach the paywall/explanation.
+  const memberLocked =
+    membersOnly ||
+    (platform.kind === "ios" && membership.phase() === "expired");
+  const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
+  const canSend =
+    draft.trim().length > 0 && !locked && !overLimit && online;
+  const selectedExpiry =
+    expirySecs === undefined
+      ? undefined
+      : expirySecs === EXPIRY_24H_SECS
+        ? EXPIRY_24H_SECS
+        : expirySecs === EXPIRY_7D_SECS
+          ? EXPIRY_7D_SECS
+          : null;
 
   function send() {
     // Synchronous ref guard: the state update from clearing the draft may not
     // have rendered yet when a second Enter arrives.
     if (textInFlight.current || locked || overLimit) {
+      return;
+    }
+    if (!online) {
       return;
     }
     const text = draft;
@@ -2186,21 +2481,21 @@ export function ChatScreen({
           >
             ←
           </button>
-          <span className="chat-avatar" aria-hidden="true">
-            <AvatarImage
-              id={peerProfile?.effectiveAvatarId ?? -1}
-              width={32}
-              height={32}
-              decoding="async"
-            />
-          </span>
           <div className="chat-title">
-            <h1>{peerTitle(peerProfile?.nickname, address)}</h1>
-            {/* Without a nickname the title is already the address; showing it
-                again in the subtitle would just repeat the same line. */}
-            {peerProfile?.nickname?.trim() ? (
-              <div className="chat-address mono">{shortAddress(address)}</div>
-            ) : null}
+            <div className="chat-title-row">
+              <span className="chat-avatar" aria-hidden="true">
+                <AvatarImage
+                  id={peerProfile?.effectiveAvatarId ?? -1}
+                  width={32}
+                  height={32}
+                  decoding="async"
+                />
+              </span>
+              <div className="chat-title-text">
+                <h1>{peerTitle(peerProfile?.nickname, address)}</h1>
+                <div className="sub mono">{shortAddress(address)}</div>
+              </div>
+            </div>
           </div>
           <button
             ref={headerButtonRef}
@@ -2212,6 +2507,7 @@ export function ChatScreen({
             onClick={() => {
               // The report sheet can also block; reread before showing an action.
               void refreshBlockState();
+              void refreshExpiry();
               setHeaderMenu(true);
             }}
           >
@@ -2363,7 +2659,7 @@ export function ChatScreen({
             outboxItems.length === 0 ? (
               <p className="hint chat-empty">{t.chats.noMessages}</p>
             ) : null}
-            {messages.map((message) => {
+            {messages.map((message, messageIndex) => {
               const bodyKind = messageBodyKind(message);
               if (bodyKind === "unknown" || bodyKind === "undecodable") {
                 const systemText =
@@ -2386,6 +2682,22 @@ export function ChatScreen({
               }
               const mine = message.direction === "out";
               const failed = mine && message.status === "failed";
+              const prevRow = messages[messageIndex - 1];
+              const nextRow = messages[messageIndex + 1];
+              const prevKind = prevRow ? messageBodyKind(prevRow) : null;
+              const nextKind = nextRow ? messageBodyKind(nextRow) : null;
+              const regularPrev =
+                prevRow !== undefined &&
+                prevKind !== "unknown" &&
+                prevKind !== "undecodable";
+              const regularNext =
+                nextRow !== undefined &&
+                nextKind !== "unknown" &&
+                nextKind !== "undecodable";
+              const grouped =
+                regularPrev && prevRow.direction === message.direction;
+              const tail =
+                !regularNext || nextRow.direction !== message.direction;
               const attachment =
                 bodyKind === "attachment"
                   ? message.attachments?.[0]
@@ -2419,6 +2731,8 @@ export function ChatScreen({
               return (
                 <div
                   className={`msg ${mine ? "me" : "them"}${
+                    grouped ? " grouped" : ""
+                  }${tail ? " tail" : ""}${
                     isVoiceAttachment ? " msg-voice-wrap" : ""
                   }${focusedMessageId === message.id ? " msg-target" : ""}`}
                   // Same-address layers can duplicate this DOM id; the
@@ -2540,7 +2854,15 @@ export function ChatScreen({
                   <div className="foot">
                     <span>{formatMessageTime(message.sentAt, locale)}</span>
                     {mine ? (
-                      <span className={`msg-status${failed ? " failed" : ""}`}>
+                      <span
+                        className={`msg-status${
+                          failed
+                            ? " failed"
+                            : message.status === "expired"
+                              ? " expired"
+                              : ""
+                        }`}
+                      >
                         {statusLabel(message.status)}
                       </span>
                     ) : null}
@@ -2635,6 +2957,7 @@ export function ChatScreen({
                 <button
                   className="primary"
                   type="button"
+                  disabled={!online}
                   onClick={() => void sendImageDraft()}
                 >
                   {t.chat.send}
@@ -2664,56 +2987,85 @@ export function ChatScreen({
 
         {attachMenu && media && !locked && !membersOnly ? (
           <div
-            ref={attachMenuListRef}
-            className="attach-menu"
-            role="menu"
-            aria-label={t.chat.attach}
+            ref={attachDialogRef}
+            className="sheet-wrap show"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="attach-sheet-title"
           >
-            <button
-              type="button"
-              role="menuitem"
-              disabled={pickingImages}
-              onClick={() => void chooseSource("library")}
-            >
-              {t.chat.attachLibrary}
-            </button>
-            <p className="hint attach-limit">
-              {t.media.pick.max}
-            </p>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => void chooseSource("camera")}
-            >
-              {t.chat.attachCamera}
-            </button>
-            <button
-              className="ghost"
-              type="button"
-              role="menuitem"
-              onClick={closeAttachMenu}
-            >
-              {t.close}
-            </button>
-          </div>
-        ) : null}
-
-        {recording ? (
-          <div
-            className={`voice-recording${recording.cancelArmed ? " cancel" : ""}`}
-            role="status"
-          >
-            <span className="voice-dot" aria-hidden="true" />
-            <span className="voice-time mono">
-              {formatVoiceDuration(recording.elapsedMs)}
-            </span>
-            <span className="hint">
-              {recording.cancelArmed
-                ? t.chat.recordingReleaseToCancel
-                : recording.elapsedMs > 0
-                  ? t.chat.recordingSlideToCancel
-                  : t.chat.recordingReleaseToSend}
-            </span>
+            <div className="sheet sheet-dock">
+              <div className="sheet-handle" aria-hidden="true" />
+              <div className="sheet-head">
+                <h2 id="attach-sheet-title">{t.chat.attach}</h2>
+                <button
+                  className="ghost"
+                  type="button"
+                  aria-label={t.report.close}
+                  onClick={closeAttachMenu}
+                >
+                  {t.close}
+                </button>
+              </div>
+              <div
+                ref={attachMenuListRef}
+                className="dock-group"
+                role="menu"
+                aria-labelledby="attach-sheet-title"
+              >
+                <button
+                  className="dock-option"
+                  type="button"
+                  role="menuitem"
+                  disabled={pickingImages || mediaFlow.phase === "picking"}
+                  onClick={() => void chooseSource("library")}
+                >
+                  <span className="dock-icon" aria-hidden="true">
+                    <PhotoIcon />
+                  </span>
+                  <span className="grow">
+                    <strong>{t.chat.attachLibrary}</strong>
+                    <span className="sub">
+                      {permissionHint(
+                        attachPermissions.photos,
+                        t.chat.attachLibraryHint,
+                      )}
+                    </span>
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+                <button
+                  className="dock-option"
+                  type="button"
+                  role="menuitem"
+                  disabled={
+                    pickingImages || recordStarting || recording !== null
+                  }
+                  onClick={() => void chooseSource("camera")}
+                >
+                  <span className="dock-icon" aria-hidden="true">
+                    <CameraIcon />
+                  </span>
+                  <span className="grow">
+                    <strong>{t.chat.attachCamera}</strong>
+                    <span className="sub">
+                      {permissionHint(
+                        attachPermissions.camera,
+                        t.chat.attachCameraHint,
+                      )}
+                    </span>
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              </div>
+              <p className="dock-note">{t.chat.attachPrivacyNote}</p>
+              <p className="dock-note dock-note-sub">
+                {t.media.pick.max}
+              </p>
+            </div>
           </div>
         ) : null}
 
@@ -2736,7 +3088,7 @@ export function ChatScreen({
               <button
                 className="secondary"
                 type="button"
-                disabled={locked}
+                disabled={locked || !online}
                 onClick={() => void sendHeldVoice()}
               >
                 {t.chat.send}
@@ -2752,154 +3104,257 @@ export function ChatScreen({
           </div>
         ) : null}
 
-        {draftState !== "normal" ? (
-          <p
-            className={`composer-limit${overLimit ? " over" : ""}`}
-            role="status"
-            aria-live="polite"
+        {recording ? (
+          <div
+            className={`composer recording${recording.cancelArmed ? " cancel" : ""}`}
           >
-            {overLimit
-              ? t.chat.textTooLong(MAX_MESSAGE_TEXT_BYTES / 1024)
-              : t.chat.textNearLimit(MAX_MESSAGE_TEXT_BYTES / 1024)}
-          </p>
-        ) : null}
-
-        <div className="composer">
-          {media && !locked ? (
+            <div className="rec-panel">
+              <span className="rec-dot" aria-hidden="true" />
+              <span className="rec-time" aria-live="off">
+                {formatVoiceDuration(recording.elapsedMs)}
+              </span>
+              <div className="rec-copy" role="status" aria-live="polite">
+                {recording.cancelArmed ? (
+                  <span className="rec-main">
+                    {t.chat.recordingReleaseToCancel}
+                  </span>
+                ) : (
+                  <>
+                    <span className="rec-main">
+                      {t.chat.recordingReleaseToSend}
+                    </span>
+                    <span className="rec-sub">
+                      {t.chat.recordingSlideToCancel}
+                    </span>
+                  </>
+                )}
+              </div>
+              <button
+                className="rec-cancel"
+                type="button"
+                onClick={cancelRecordingByButton}
+              >
+                {t.report.cancel}
+              </button>
+            </div>
+            <div className="rec-track" aria-hidden="true">
+              <i
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.max(0, (recording.elapsedMs / 60_000) * 100),
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="composer">
+            {draftState !== "normal" ? (
+              <p
+                className={`compose-hint${overLimit ? " over" : ""}`}
+                role="status"
+                aria-live="polite"
+              >
+                {overLimit
+                  ? t.chat.textTooLong(MAX_MESSAGE_TEXT_BYTES / 1024)
+                  : t.chat.textNearLimit(MAX_MESSAGE_TEXT_BYTES / 1024)}
+              </p>
+            ) : null}
+            {media && !locked ? (
+              <button
+                ref={attachButtonRef}
+                className={`composer-plus${
+                  recordStarting ||
+                  pickingImages ||
+                  mediaFlow.phase === "picking" ||
+                  !online
+                    ? " disabled"
+                    : ""
+                }${memberLocked ? " members-only" : ""}`}
+                type="button"
+                aria-label={`${t.chat.attach}${memberSuffix}`}
+                title={`${t.chat.attach}${memberSuffix}`}
+                aria-haspopup="dialog"
+                aria-expanded={attachMenu}
+                aria-disabled={!online ? "true" : undefined}
+                disabled={
+                  recordStarting ||
+                  pickingImages ||
+                  mediaFlow.phase === "picking" ||
+                  !online
+                }
+                onClick={() => {
+                  if (!online) {
+                    return;
+                  }
+                  if (memberLocked) {
+                    void showMemberGate();
+                    return;
+                  }
+                  setAttachMenu((open) => !open);
+                }}
+              >
+                <span className="icon-glyph" aria-hidden="true">
+                  +
+                </span>
+                {memberLocked ? (
+                  <span className="member-dot" aria-hidden="true" />
+                ) : null}
+              </button>
+            ) : null}
+            <div className={`composer-pill${locked ? " disabled" : ""}`}>
+              <textarea
+                ref={draftRef}
+                className="composer-input"
+                rows={1}
+                enterKeyHint="send"
+                autoComplete="off"
+                autoCapitalize="sentences"
+                spellCheck={false}
+                value={draft}
+                aria-label={t.chat.inputPlaceholder}
+                placeholder={
+                  notice === "pending"
+                    ? t.chat.pendingPlaceholder
+                    : locked
+                      ? t.chat.blockedPlaceholder
+                      : t.chat.inputPlaceholder
+                }
+                disabled={locked}
+                onChange={(event) => setDraft(event.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                }}
+                onBlur={() => {
+                  // A compositionend lost to focus changes must not strand the flag.
+                  composingRef.current = false;
+                }}
+                onKeyDown={(event) => {
+                  const action = composerEnterAction(
+                    {
+                      key: event.key,
+                      shiftKey: event.shiftKey,
+                      keyCode: event.keyCode,
+                      isComposing: event.nativeEvent.isComposing,
+                    },
+                    composingRef.current,
+                  );
+                  if (action !== "send") {
+                    // Shift+Enter and IME composition keep the browser's newline.
+                    return;
+                  }
+                  event.preventDefault();
+                  void send();
+                }}
+              />
+              {media && !locked ? (
+                <button
+                  className={`composer-mic${!online ? " disabled" : ""}${
+                    memberLocked ? " members-only" : ""
+                  }`}
+                  type="button"
+                  aria-label={`${t.chat.recordVoice}${memberSuffix}`}
+                  title={`${t.chat.recordVoice}${memberSuffix}`}
+                  aria-disabled={!online ? "true" : undefined}
+                  disabled={attachMenu || !online}
+                  onPointerDown={(event) => {
+                    if (!online) {
+                      event.preventDefault();
+                      return;
+                    }
+                    if (memberLocked) {
+                      event.preventDefault();
+                      void showMemberGate();
+                      return;
+                    }
+                    if (
+                      !media ||
+                      recordingRef.current ||
+                      recordStartingRef.current ||
+                      attachMenuRef.current
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    detachRecordListeners();
+                    const pointerId = event.pointerId;
+                    recordPointer.current = pointerId;
+                    recordHeld.current = true;
+                    recordStartY.current = event.clientY;
+                    recordLastY.current = event.clientY;
+                    const onMove = (moveEvent: PointerEvent) => {
+                      if (recordPointer.current !== pointerId) {
+                        return;
+                      }
+                      recordLastY.current = moveEvent.clientY;
+                      const current = recordingRef.current;
+                      if (!current) {
+                        return;
+                      }
+                      const armed = isVoiceCancelGesture(
+                        moveEvent.clientY - recordStartY.current,
+                      );
+                      if (armed !== current.cancelArmed) {
+                        const next = { ...current, cancelArmed: armed };
+                        recordingRef.current = next;
+                        setRecording(next);
+                      }
+                    };
+                    const onUp = () => {
+                      if (recordPointer.current !== pointerId) {
+                        return;
+                      }
+                      detachRecordListeners();
+                      recordPointer.current = null;
+                      recordHeld.current = false;
+                      void finishVoice(
+                        recordingRef.current?.cancelArmed ?? false,
+                      );
+                    };
+                    const onCancel = () => {
+                      if (recordPointer.current !== pointerId) {
+                        return;
+                      }
+                      detachRecordListeners();
+                      recordPointer.current = null;
+                      recordHeld.current = false;
+                      void finishVoice(true);
+                    };
+                    window.addEventListener("pointermove", onMove);
+                    window.addEventListener("pointerup", onUp);
+                    window.addEventListener("pointercancel", onCancel);
+                    recordListenersRef.current = () => {
+                      window.removeEventListener("pointermove", onMove);
+                      window.removeEventListener("pointerup", onUp);
+                      window.removeEventListener("pointercancel", onCancel);
+                    };
+                    void startVoice();
+                  }}
+                  onContextMenu={(event) => event.preventDefault()}
+                >
+                  <MicIcon />
+                  {memberLocked ? (
+                    <span className="member-dot" aria-hidden="true" />
+                  ) : null}
+                </button>
+              ) : null}
+            </div>
             <button
-              ref={attachButtonRef}
-              className="composer-icon"
+              className={`send${!canSend ? " disabled" : ""}`}
               type="button"
-              aria-label={t.chat.attach}
-              disabled={
-                recordStarting ||
-                recording !== null ||
-                membersOnly ||
-                pickingImages ||
-                mediaFlow.phase === "picking"
-              }
-              onClick={() => setAttachMenu((open) => !open)}
+              aria-label={t.chat.send}
+              aria-disabled={!canSend ? "true" : undefined}
+              disabled={!canSend}
+              onClick={() => send()}
             >
-              +
+              ↑
             </button>
-          ) : null}
-          <textarea
-            ref={draftRef}
-            className="composer-input"
-            rows={1}
-            enterKeyHint="send"
-            autoComplete="off"
-            autoCapitalize="sentences"
-            spellCheck={false}
-            value={draft}
-            placeholder={
-              notice === "pending"
-                ? t.chat.pendingPlaceholder
-                : locked
-                  ? t.chat.blockedPlaceholder
-                  : t.chat.inputPlaceholder
-            }
-            disabled={locked}
-            onChange={(event) => setDraft(event.target.value)}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            onBlur={() => {
-              // A compositionend lost to focus changes must not strand the flag.
-              composingRef.current = false;
-            }}
-            onKeyDown={(event) => {
-              const action = composerEnterAction(
-                {
-                  key: event.key,
-                  shiftKey: event.shiftKey,
-                  keyCode: event.keyCode,
-                  isComposing: event.nativeEvent.isComposing,
-                },
-                composingRef.current,
-              );
-              if (action !== "send") {
-                // Shift+Enter and IME composition keep the browser's newline.
-                return;
-              }
-              event.preventDefault();
-              void send();
-            }}
-          />
-          {media && !locked ? (
-            <button
-              className={`composer-icon mic${recording ? " active" : ""}`}
-              type="button"
-              aria-label={t.chat.recordVoice}
-              disabled={attachMenu || membersOnly}
-              onPointerDown={(event) => {
-                if (
-                  !media ||
-                  recordingRef.current ||
-                  recordStartingRef.current ||
-                  attachMenuRef.current
-                ) {
-                  return;
-                }
-                event.preventDefault();
-                try {
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                } catch {
-                  // A synthetic or already-released pointer cannot be captured.
-                }
-                recordPointer.current = event.pointerId;
-                recordHeld.current = true;
-                recordStartY.current = event.clientY;
-                void startVoice();
-              }}
-              onPointerMove={(event) => {
-                const current = recordingRef.current;
-                if (!current || recordPointer.current !== event.pointerId) {
-                  return;
-                }
-                const armed = isVoiceCancelGesture(
-                  event.clientY - recordStartY.current,
-                );
-                if (armed !== current.cancelArmed) {
-                  const next = { ...current, cancelArmed: armed };
-                  recordingRef.current = next;
-                  setRecording(next);
-                }
-              }}
-              onPointerUp={(event) => {
-                if (recordPointer.current !== event.pointerId) {
-                  return;
-                }
-                recordPointer.current = null;
-                recordHeld.current = false;
-                void finishVoice(recordingRef.current?.cancelArmed ?? false);
-              }}
-              onPointerCancel={(event) => {
-                if (recordPointer.current !== event.pointerId) {
-                  return;
-                }
-                recordPointer.current = null;
-                recordHeld.current = false;
-                void finishVoice(true);
-              }}
-              onContextMenu={(event) => event.preventDefault()}
-            >
-              <MicIcon />
-            </button>
-          ) : null}
-          <button
-            className={`send${!draft.trim() || locked || overLimit ? " disabled" : ""}`}
-            type="button"
-            aria-label={t.chat.send}
-            disabled={!draft.trim() || locked || overLimit}
-            onClick={() => send()}
-          >
-            ↑
-          </button>
-        </div>
+          </div>
+        )}
       </div>
       {viewer
         ? (() => {
@@ -2961,31 +3416,44 @@ export function ChatScreen({
           aria-modal="true"
           aria-labelledby="message-menu-title"
         >
-          <div className="sheet report-menu">
+          <div className="sheet sheet-dock">
+            <div className="sheet-handle" aria-hidden="true" />
             <div className="sheet-head">
               <h2 id="message-menu-title">{t.report.messageMenuTitle}</h2>
               <button
-                className="icon-btn"
+                className="ghost"
                 type="button"
                 aria-label={t.report.close}
                 onClick={closeMessageMenu}
               >
-                ✕
+                {t.close}
               </button>
             </div>
-            <div className="report-menu-actions">
+            <div
+              ref={messageMenuListRef}
+              className="dock-group-card"
+              role="menu"
+              aria-labelledby="message-menu-title"
+            >
               <button
-                className="secondary"
+                className="dock-row"
                 type="button"
+                role="menuitem"
                 disabled={!(messageMenu.text ?? "").trim()}
+                aria-disabled={
+                  !(messageMenu.text ?? "").trim() ? "true" : undefined
+                }
                 onClick={() => void copyMessage(messageMenu)}
               >
-                {t.report.copy}
+                <span className="grow">
+                  <span className="label">{t.report.copy}</span>
+                </span>
               </button>
               {messageMenu.direction === "in" ? (
                 <button
-                  className="secondary"
+                  className="dock-row"
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     const target: ReportTarget = { messageId: messageMenu.id };
                     const evidence = reportEvidenceAvailable(messageMenu);
@@ -2996,19 +3464,17 @@ export function ChatScreen({
                     setReportTarget(target);
                   }}
                 >
-                  {t.report.report}
+                  <span className="grow">
+                    <span className="label">{t.report.report}</span>
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
                 </button>
               ) : null}
-              <button
-                className="ghost"
-                type="button"
-                onClick={closeMessageMenu}
-              >
-                {t.report.cancel}
-              </button>
             </div>
             {copyError ? (
-              <p className="lock-error" role="alert">
+              <p className="report-error" role="alert">
                 {copyError}
               </p>
             ) : null}
@@ -3023,80 +3489,218 @@ export function ChatScreen({
           aria-modal="true"
           aria-labelledby="header-menu-title"
         >
-          <div className="sheet report-menu">
+          <div className="sheet sheet-dock">
+            <div className="sheet-handle" aria-hidden="true" />
             <div className="sheet-head">
               <h2 id="header-menu-title">{t.report.headerMenuTitle}</h2>
               <button
-                className="icon-btn"
+                className="ghost"
                 type="button"
                 aria-label={t.report.close}
                 onClick={closeHeaderMenu}
               >
-                ✕
+                {t.close}
               </button>
             </div>
-            <div ref={headerMenuListRef} className="report-menu-actions" role="menu">
-              <button
-                className="secondary"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  // Re-read before opening so the page reflects the last
-                  // message's profile snapshot.
-                  void refreshPeerProfile();
-                  setHeaderMenu(false);
-                  setContactOpen(true);
-                }}
-              >
-                {t.chat.viewContact}
-              </button>
-              <button
-                className="secondary"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  reportReturnRef.current = headerButtonRef.current;
-                  setHeaderMenu(false);
-                  setReportTarget({ peer: address });
-                }}
-              >
-                {t.report.report}
-              </button>
-              {peerBlocked === true ? (
-                typeof core.blockRemove === "function" ? (
+            <div className="dock-identity">
+              <span className="chat-avatar dock-avatar" aria-hidden="true">
+                <AvatarImage
+                  id={peerProfile?.effectiveAvatarId ?? -1}
+                  width={40}
+                  height={40}
+                  decoding="async"
+                />
+              </span>
+              <div className="grow">
+                <div className="name">
+                  {peerTitle(peerProfile?.nickname, address)}
+                </div>
+                <div className="addr mono">{shortAddress(address)}</div>
+              </div>
+            </div>
+            <div
+              ref={headerMenuListRef}
+              role="menu"
+              aria-labelledby="header-menu-title"
+            >
+              <div className="dock-group-card">
+                <button
+                  className="dock-row"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    // Re-read before opening so the page reflects the last
+                    // message's profile snapshot.
+                    void refreshPeerProfile();
+                    setHeaderMenu(false);
+                    setContactOpen(true);
+                  }}
+                >
+                  <span className="grow">
+                    <span className="label">{t.chat.viewContact}</span>
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+                <button
+                  className="dock-row"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void copyPeerAddress()}
+                >
+                  <span className="grow">
+                    <span className="label">{t.profile.copyAddress}</span>
+                  </span>
+                  <span className="dock-row-icon" aria-hidden="true">
+                    <CopyIcon />
+                  </span>
+                </button>
+                <button
+                  className="dock-row"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHeaderMenu(false);
+                    setExpiryError("");
+                    setExpiryOpen(true);
+                  }}
+                >
+                  <span className="grow">
+                    <span className="label">{t.chat.disappearingMessages}</span>
+                  </span>
+                  <span className="value">
+                    {expirySecs === undefined ? "" : expiryLabel(expirySecs)}
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              </div>
+              <div className="dock-group-card">
+                <button
+                  className="dock-row"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    reportReturnRef.current = headerButtonRef.current;
+                    setHeaderMenu(false);
+                    setReportTarget({ peer: address });
+                  }}
+                >
+                  <span className="grow">
+                    <span className="label">{t.chat.reportConversation}</span>
+                  </span>
+                  <span className="chev" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+                {peerBlocked === true ? (
+                  typeof core.blockRemove === "function" ? (
+                    <button
+                      className="dock-row"
+                      type="button"
+                      role="menuitem"
+                      disabled={blockBusy}
+                      onClick={() => void unblockPeer()}
+                    >
+                      <span className="grow">
+                        <span className="label">
+                          {blockBusy ? t.blocked.unblocking : t.blocked.unblock}
+                        </span>
+                      </span>
+                      <span className="chev" aria-hidden="true">
+                        ›
+                      </span>
+                    </button>
+                  ) : null
+                ) : typeof core.blockAdd === "function" ? (
                   <button
-                    className="secondary"
+                    className="dock-row danger"
                     type="button"
                     role="menuitem"
                     disabled={blockBusy}
-                    onClick={() => void unblockPeer()}
+                    onClick={openBlockConfirm}
                   >
-                    {blockBusy ? t.blocked.unblocking : t.blocked.unblock}
+                    <span className="grow">
+                      <span className="label">
+                        {blockBusy ? t.blocked.blocking : t.blocked.block}
+                      </span>
+                    </span>
+                    <span className="chev" aria-hidden="true">
+                      ›
+                    </span>
                   </button>
-                ) : null
-              ) : typeof core.blockAdd === "function" ? (
-                <button
-                  className="secondary"
-                  type="button"
-                  role="menuitem"
-                  disabled={blockBusy}
-                  onClick={openBlockConfirm}
-                >
-                  {blockBusy ? t.blocked.blocking : t.blocked.block}
-                </button>
-              ) : null}
+                ) : null}
+              </div>
+            </div>
+            {blockError ? (
+              <p className="report-error" role="alert">
+                {blockError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {expiryOpen ? (
+        <div
+          ref={expiryDialogRef}
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="expiry-sheet-title"
+        >
+          <div className="sheet">
+            <div className="sheet-head">
+              <h2 id="expiry-sheet-title">{t.chat.disappearingMessages}</h2>
               <button
                 className="ghost"
                 type="button"
-                role="menuitem"
-                onClick={closeHeaderMenu}
+                aria-label={t.report.close}
+                disabled={expiryBusy}
+                onClick={closeExpiry}
               >
-                {t.report.cancel}
+                {t.close}
               </button>
             </div>
-            {blockError ? (
-              <p className="lock-error" role="alert">
-                {blockError}
+            <div
+              ref={expiryMenuRef}
+              className="choice-row expiry-options"
+              role="menu"
+              aria-labelledby="expiry-sheet-title"
+            >
+              {[
+                { secs: null, label: t.chat.disappearingOff },
+                { secs: EXPIRY_24H_SECS, label: t.chat.disappearing24h },
+                { secs: EXPIRY_7D_SECS, label: t.chat.disappearing7d },
+              ].map((option) => {
+                const selected = selectedExpiry === option.secs;
+                return (
+                  <button
+                    key={option.secs === null ? "off" : String(option.secs)}
+                    className={`choice${selected ? " selected" : ""}`}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    disabled={expiryBusy}
+                    onClick={() => void chooseExpiry(option.secs)}
+                  >
+                    <span className="grow">
+                      <strong>{option.label}</strong>
+                    </span>
+                    {selected ? (
+                      <span className="pick-mark" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="hint expiry-note">{t.chat.disappearingNote}</p>
+            {expiryError ? (
+              <p className="report-error" role="alert">
+                {expiryError}
               </p>
             ) : null}
           </div>
@@ -3188,6 +3792,16 @@ export function ChatScreen({
             {blockToast}
           </div>
         ) : null}
+        {addressToast ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {addressToast}
+          </div>
+        ) : null}
+        {memberToast ? (
+          <div className="ob-toast" role="status" aria-live="polite">
+            {memberToast}
+          </div>
+        ) : null}
         {voiceSnap.shieldVisible ? (
           <div className="ear-shield" aria-hidden="true" />
         ) : null}
@@ -3199,6 +3813,64 @@ export function ChatScreen({
 function isDocumentVisible(): boolean {
   return (
     typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
+}
+
+function PhotoIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="m21 15-5-5L5 20" />
+    </svg>
+  );
+}
+
+function CameraIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+      <circle cx="12" cy="13" r="3.2" />
+    </svg>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
   );
 }
 
