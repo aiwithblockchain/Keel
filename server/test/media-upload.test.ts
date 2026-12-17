@@ -9,6 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   MEDIA_MAX_CIPHERTEXT_BYTES,
+  RATE_LIMIT_DAY_WINDOW_MS,
   mediaMembershipEnforcedFor,
   parseClientPlatform,
 } from "../src/config";
@@ -489,6 +490,51 @@ describe("POST /v1/media", () => {
     expect(((await limited.json()) as ErrorBody).error.code).toBe(
       "rate_limited",
     );
+  });
+
+  it("rate limits uploads to 100 per day per address", { timeout: 30_000 }, async () => {
+    const uploader = await member(0xf1);
+    const recipient = await login(0xf2);
+    const body = crypto.getRandomValues(new Uint8Array(8));
+    const sha = await sha256Hex(body);
+
+    // 30 次/分钟会先于日限触发；这里直接种入当日已用 99 次（等价于跨分钟已传 99 次），
+    // 验证第 100 次通过、第 101 次 429。
+    const windowStart =
+      Math.floor(Date.now() / RATE_LIMIT_DAY_WINDOW_MS) *
+      RATE_LIMIT_DAY_WINDOW_MS;
+    await env.DB.prepare(
+      `INSERT INTO rate_counters (dimension, key, window_start, count)
+       VALUES ('media_upload_sender_day', ?, ?, 99)`,
+    )
+      .bind(uploader.address, windowStart)
+      .run();
+
+    const hundredth = await uploadRaw(
+      uploader.accessToken,
+      body,
+      uploadHeaders("upload-day-100", sha, recipient.address),
+    );
+    expect(hundredth.status).toBe(200);
+
+    const limited = await uploadRaw(
+      uploader.accessToken,
+      body,
+      uploadHeaders("upload-day-101", sha, recipient.address),
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).not.toBeNull();
+    expect(((await limited.json()) as ErrorBody).error.code).toBe(
+      "rate_limited",
+    );
+
+    const counter = await env.DB.prepare(
+      `SELECT count FROM rate_counters
+        WHERE dimension = 'media_upload_sender_day' AND key = ? AND window_start = ?`,
+    )
+      .bind(uploader.address, windowStart)
+      .first<{ count: number }>();
+    expect(counter?.count).toBe(101);
   });
 });
 

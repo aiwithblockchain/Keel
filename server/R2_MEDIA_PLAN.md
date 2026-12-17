@@ -83,7 +83,7 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
 - 幂等只对 `state='active'` 命中返回旧 `mediaId`；行已过期（保留行 `state='expired'`
   或残留 acked）时，同 `uploadId` 重放按**原子换新**处理：写入新对象并把行改写为新
   `mediaId`/`state='active'`（旧 tombstone 不动）。客户端按消息状态决定是否重传。
-- 限流：按地址，初始 30 次/分钟、300 次/天（待校准），计数进现有 `rate_counters`。
+- 限流：按地址，30 次/分钟、100 次/天（1 GiB/天由 100 个/天 × 单条密文上限自然封顶），计数进现有 `rate_counters`。
 
 ### 4.5 会员开关
 - 环境变量 `MEDIA_MEMBERSHIP_ENFORCED`（字符串 `"true"`/`"false"`），**默认生产为 true**，

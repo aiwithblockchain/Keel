@@ -116,9 +116,9 @@ export const MEDIA_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** acked/expired tombstone 在 TTL 之外额外保留 7 天（最长 14 天）。 */
 export const MEDIA_TOMBSTONE_EXTRA_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** 上传限流：30 次/分钟、300 次/天（初始值，待校准）。 */
+/** 上传限流：30 次/分钟、100 次/天（日限 100 个/天；1 GiB/天由 100 × 单条密文上限自然封顶）。 */
 export const MEDIA_UPLOAD_RATE_LIMIT = 30;
-export const MEDIA_UPLOAD_DAILY_RATE_LIMIT = 300;
+export const MEDIA_UPLOAD_DAILY_RATE_LIMIT = 100;
 
 /** 签名（下载 URL）限流：60 次/分钟（初始值）。 */
 export const MEDIA_SIGN_RATE_LIMIT = 60;

@@ -341,7 +341,7 @@ iOS（committed xcconfig 提供变量，`Info.ios.plist` 占位引用，壳从 B
 
 > **2026-12-12 更新（用户决定）**：会员/IAP 暂缓，生产 `MEDIA_MEMBERSHIP_ENFORCED` 已改为
 > `false`——媒体对所有用户开放；会员落地后改回 `true` 并随下一次生产部署生效。上传侧已有
-> 账号级限流（`media_upload_sender` 30 次/分钟、`media_upload_sender_day` 300 次/天）。
+> 账号级限流（`media_upload_sender` 30 次/分钟、`media_upload_sender_day` 100 次/天）。
 > 因此第 9 步「完整媒体链路探针需要会员」不再成立：用任一已完成请求验收的测试账号即可跑
 > 签名 GET/206/Range、过期 410、ack 后 404 全链路，无需手工 `INSERT INTO memberships`。
 
