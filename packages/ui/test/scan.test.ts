@@ -7,11 +7,13 @@ import type { PlatformAdapter, PermissionState } from "@keel/contracts";
 import {
   SCAN_FAILED_PHASE,
   SCAN_FRAME_MAX_PX,
+  SCAN_FRAME_MIN_PX,
   SCAN_SUSPENDED_PHASE,
   SCAN_HINT_MIN_PX,
   SCAN_REENTER_DELAY_MS,
   SCAN_START_TIMEOUT_MS,
   SCAN_STOP_TIMEOUT_MS,
+  SCAN_VERTICAL_RESERVE_PX,
   createScanPresence,
   decideFrame,
   normalizeScanText,
@@ -202,6 +204,140 @@ test("the overlay re-reads viewport and insets and binds layout.frame", () => {
   assert.match(
     overlay,
     /style=\{\{ width: layout\.frame, height: layout\.frame \}\}/,
+  );
+});
+
+function mediaBlock(css: string, marker: string): string {
+  const markerAt = css.indexOf(marker);
+  assert.ok(markerAt >= 0, `${marker} exists`);
+  const open = css.indexOf("{", markerAt);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") {
+      depth += 1;
+    } else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return css.slice(open + 1, index);
+      }
+    }
+  }
+  assert.fail(`${marker} is closed`);
+}
+
+test("short viewports lift the torch out of the stage flow", () => {
+  // The frame formula itself is untouched: 240/160/170 and the landscape
+  // tiers stay pinned.
+  assert.equal(SCAN_FRAME_MAX_PX, 240);
+  assert.equal(SCAN_FRAME_MIN_PX, 160);
+  assert.equal(SCAN_VERTICAL_RESERVE_PX, 170);
+
+  const short = mediaBlock(styles, "@media (max-height: 600px)");
+  assert.match(short, /\.scan-stage \{[^}]*gap: 12px;/);
+  assert.doesNotMatch(
+    short,
+    /\.scan-(top|close)\s*\{/,
+    "top-bar hit testing is a base rule shared by landscape and short viewports",
+  );
+  const torch = /\.scan-torch \{[^}]*\}/.exec(short);
+  assert.ok(torch, "the short viewport positions the torch");
+  assert.match(torch[0], /position: fixed;/);
+  assert.match(
+    torch[0],
+    /top: calc\(env\(safe-area-inset-top, 0px\) \+ 4px\);/,
+  );
+  assert.match(
+    torch[0],
+    /right: calc\(env\(safe-area-inset-right, 0px\) \+ 12px\);/,
+  );
+  assert.match(torch[0], /margin-top: 0;/);
+  assert.match(torch[0], /width: 44px;/);
+  assert.match(torch[0], /height: 44px;/);
+  assert.match(short, /\.scan-torch svg \{[^}]*width: 20px;[^}]*height: 20px;/);
+  assert.doesNotMatch(
+    short,
+    /white-space:\s*nowrap/,
+    "a narrow short portrait hint must still wrap",
+  );
+  assert.doesNotMatch(
+    short,
+    /\.scan-frame\s*\{/,
+    "the short viewport must not change the frame",
+  );
+
+  // The top bar lets touches through in every viewport so the fixed torch in
+  // both landscape and short viewports is not blocked; only close is active.
+  const baseTop = /\.scan-top \{[^}]*\}/.exec(styles);
+  assert.ok(baseTop);
+  assert.match(baseTop[0], /pointer-events: none;/);
+  const baseClose = /\.scan-close \{[^}]*\}/.exec(styles);
+  assert.ok(baseClose);
+  assert.match(baseClose[0], /pointer-events: auto;/);
+  const closeHit = /\.scan-close::after \{[^}]*\}/.exec(styles);
+  assert.ok(closeHit);
+  assert.match(closeHit[0], /inset: -6px;/);
+  // Normal portrait rules keep the torch in the stage flow; landscape keeps
+  // its own no-wrap hint and fixed torch.
+  const baseStage = /\.scan-stage \{[^}]*\}/.exec(styles);
+  assert.ok(baseStage);
+  assert.match(baseStage[0], /gap: 24px;/);
+  const baseTorch = /\.scan-torch \{[^}]*\}/.exec(styles);
+  assert.ok(baseTorch);
+  assert.match(baseTorch[0], /margin-top: 4px;/);
+  assert.match(baseTorch[0], /width: 56px;/);
+  assert.match(baseTorch[0], /height: 56px;/);
+  assert.doesNotMatch(baseTorch[0], /position: fixed;/);
+  const landscape = mediaBlock(styles, "@media (orientation: landscape)");
+  assert.match(landscape, /\.scan-hint \{[^}]*white-space: nowrap;/);
+  assert.match(landscape, /\.scan-torch \{[^}]*position: fixed;/);
+
+  // 412x458 emulator geometry: with the torch out of flow, the available
+  // stage (frame + one gap + hint) fits with room for a wrapped hint.
+  const layout = scanLayout({ width: 412, height: 458 }, { top: 57, bottom: 0 });
+  assert.equal(layout.frame, 231);
+  assert.equal(layout.showHint, true);
+  const observedStageHeight = 313.29;
+  const hintLine = 14 * 1.4;
+  assert.ok(
+    layout.frame + 12 + hintLine <= observedStageHeight,
+    "single-line hint fits the short stage",
+  );
+  assert.ok(
+    layout.frame + 12 + hintLine * 2 <= observedStageHeight,
+    "a wrapped hint still fits the short stage",
+  );
+
+  // Worst-case boundary: header = close 32 + safe top, manual row = 44 + 12 +
+  // safe bottom. 521/top57/bottom15 and the ~568px worst portrait case
+  // (top59/bottom34 + double-line hint) still overflow in the old in-flow
+  // layout; the media threshold must cover them while normal 412x915 does not
+  // match.
+  const shortLimit = Number(
+    /@media \(max-height: (\d+)px\)/.exec(styles)?.[1],
+  );
+  const worstHint = hintLine * 2;
+  const worstInFlow =
+    240 + worstHint + 24 * 2 + 56 + 4;
+  const worstCritical =
+    Math.max(56, 59 + 32) + 44 + 12 + 34 + worstInFlow;
+  assert.equal(shortLimit, 600);
+  assert.ok(
+    shortLimit >= worstCritical,
+    `threshold ${shortLimit} covers worst in-flow overflow ${worstCritical}`,
+  );
+  assert.ok(915 > shortLimit, "normal 412x915 stays outside short media");
+
+  const bobCase = scanLayout({ width: 412, height: 521 }, { top: 57, bottom: 15 });
+  assert.equal(bobCase.frame, 240);
+  assert.equal(bobCase.showHint, true);
+  const bobStage = 521 - Math.max(56, 57 + 32) - 44 - 12 - 15;
+  assert.ok(
+    bobCase.frame + 12 + worstHint <= bobStage,
+    "521/top57/bottom15 fits with the torch out of flow",
+  );
+  assert.ok(
+    bobCase.frame + worstHint + 24 * 2 + 56 + 4 > bobStage,
+    "521/top57/bottom15 would overflow in the old in-flow layout",
   );
 });
 

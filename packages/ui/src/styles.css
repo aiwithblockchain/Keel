@@ -4358,6 +4358,9 @@ html.scanning .tabbar {
   min-height: 56px;
   padding: 0 16px;
   padding-top: env(safe-area-inset-top, 0px);
+  /* The title is not interactive and the fixed torch sits beneath this
+     transparent bar; only the close button opts back into hit testing. */
+  pointer-events: none;
 }
 
 /* Centered on the viewport, not on the space left beside the close button. */
@@ -4379,6 +4382,7 @@ html.scanning .tabbar {
   border-radius: 50%;
   background: rgba(5, 8, 15, 0.55);
   border: 1px solid rgba(233, 244, 242, 0.18);
+  pointer-events: auto;
 }
 
 /* 44px touch target without growing the painted circle. */
@@ -4576,6 +4580,33 @@ html.scanning .tabbar {
     top: calc(env(safe-area-inset-top, 0px) + 4px);
     right: calc(env(safe-area-inset-right, 0px) + 12px);
     z-index: 2;
+    width: 44px;
+    height: 44px;
+  }
+
+  .scan-torch svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* Short viewports (including a portrait split-window emulator): keep the torch
+   out of the stage flow so the frame and hint stay centred without pushing
+   the frame into the top bar or the torch into the manual row. The 600px
+   cutoff covers the worst portrait in-flow overflow (~568px with a double-line
+   hint and 59/34 insets) but not a normal 412x915 viewport. The hint may wrap
+   here, so it keeps the default white-space. */
+@media (max-height: 600px) {
+  .scan-stage {
+    gap: 12px;
+  }
+
+  .scan-torch {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 4px);
+    right: calc(env(safe-area-inset-right, 0px) + 12px);
+    z-index: 2;
+    margin-top: 0;
     width: 44px;
     height: 44px;
   }
