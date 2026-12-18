@@ -78,6 +78,38 @@ pub(crate) fn display_name_or_none(name: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Extracts the numeric media id from an Android Photo Picker URI
+/// (`content://media/picker/<user>/<authority>/.../<id>`), ignoring any query
+/// or fragment. Returns `None` for every other URI.
+fn photo_picker_id(reference: &str) -> Option<&str> {
+    let rest = reference.strip_prefix("content://media/picker/")?;
+    let end = rest.find(|ch| ch == '?' || ch == '#').unwrap_or(rest.len());
+    let id = rest[..end].rsplit('/').next()?;
+    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+/// Android's Photo Picker synthesizes `_display_name` as `<media-id>.<ext>`
+/// from its picker database instead of exposing the original MediaStore name.
+/// Treat only that picker-URI pattern as synthetic, so other providers'
+/// original display names are preserved.
+pub(crate) fn is_synthetic_picker_display_name(reference: &str, name: &str) -> bool {
+    let Some(id) = photo_picker_id(reference) else {
+        return false;
+    };
+    let Some((stem, extension)) = name.trim().rsplit_once('.') else {
+        return false;
+    };
+    stem == id
+        && !extension.is_empty()
+        && extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+}
+
 /// Chooses whether a picked reference contributes a display filename. Only a
 /// library content URI is queried; the camera placeholder and any other
 /// reference stay unnamed. A failed query is omitted rather than failing the
@@ -1219,6 +1251,61 @@ mod tests {
 
         let failed = display_name_for_reference("library", "content://media/2", |_| None);
         assert_eq!(failed, None);
+    }
+
+    #[test]
+    fn synthetic_photo_picker_display_names_are_omitted() {
+        let picker = "content://media/picker/0/com.google.android.photopicker/media/40";
+        assert!(is_synthetic_picker_display_name(picker, "40.jpg"));
+        assert!(is_synthetic_picker_display_name(picker, "40.PNG"));
+        let large = "content://media/picker/0/com.google.android.photopicker/media/1000001774";
+        assert!(is_synthetic_picker_display_name(large, "1000001774.jpg"));
+        assert!(is_synthetic_picker_display_name(
+            "content://media/picker/0/com.google.android.photopicker/media/40?x=1",
+            "40.jpg"
+        ));
+        assert!(!is_synthetic_picker_display_name(picker, "holiday photo.jpg"));
+        assert!(!is_synthetic_picker_display_name(picker, "41.jpg"));
+        assert!(!is_synthetic_picker_display_name(picker, "40"));
+        assert!(!is_synthetic_picker_display_name(picker, "40."));
+        assert!(!is_synthetic_picker_display_name(picker, "40.jpg.bak"));
+    }
+
+    #[test]
+    fn photo_picker_filter_respects_uri_boundaries_and_non_picker_uris() {
+        assert_eq!(
+            photo_picker_id("content://media/picker/0/com.google.android.photopicker/media/40"),
+            Some("40")
+        );
+        assert_eq!(
+            photo_picker_id("content://media/picker/0/com.google.android.photopicker/media/40#frag"),
+            Some("40")
+        );
+        assert_eq!(photo_picker_id("content://media/picker"), None);
+        assert_eq!(photo_picker_id("content://media/picker/"), None);
+        assert_eq!(
+            photo_picker_id("content://media/pickerx/0/com.google.android.photopicker/media/40"),
+            None
+        );
+        assert_eq!(
+            photo_picker_id("content://media/picker/0/com.google.android.photopicker/media/abc"),
+            None
+        );
+        assert_eq!(
+            photo_picker_id("content://media/external/images/media/40"),
+            None
+        );
+        // A non-picker provider's name is never filtered even when it looks
+        // numeric, and a picker-looking prefix without the path boundary is
+        // not treated as a Photo Picker URI.
+        assert!(!is_synthetic_picker_display_name(
+            "content://media/external/images/media/40",
+            "40.jpg"
+        ));
+        assert!(!is_synthetic_picker_display_name(
+            "content://media/pickerx/0/com.google.android.photopicker/media/40",
+            "40.jpg"
+        ));
     }
 
     #[test]

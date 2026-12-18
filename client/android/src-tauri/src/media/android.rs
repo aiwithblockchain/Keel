@@ -9,8 +9,8 @@ use keel_contracts::error::CommandError;
 use keel_platform::PlatformError;
 
 use super::{
-    parse_cleanup, parse_converted, parse_import, parse_picked_ref, parse_picked_refs,
-    parse_recording, ImportOutcome, Recording,
+    display_name_or_none, is_synthetic_picker_display_name, parse_cleanup, parse_converted,
+    parse_import, parse_picked_ref, parse_picked_refs, parse_recording, ImportOutcome, Recording,
 };
 use crate::error;
 use crate::platform::android::bridge::{class_by_name, with_env};
@@ -97,12 +97,14 @@ pub fn pick_images() -> Result<Vec<String>, CommandError> {
 
 /// Queries `OpenableColumns.DISPLAY_NAME` on a picked library content URI.
 /// Every JNI/ContentResolver failure is swallowed after clearing the pending
-/// Java exception so a display-name lookup can never fail the pick.
+/// Java exception so a display-name lookup can never fail the pick. A Photo
+/// Picker URI's synthesized `<id>.<ext>` name is omitted so the UI falls back
+/// to `Photo` instead of showing an internal picker id.
 pub fn display_name(reference: &str) -> Option<String> {
     if !reference.starts_with("content://") {
         return None;
     }
-    with_env(|env, context| {
+    let name = with_env(|env, context| {
         let result = query_display_name(env, &context, reference);
         if result.is_err() {
             let _ = env.exception_clear();
@@ -110,7 +112,12 @@ pub fn display_name(reference: &str) -> Option<String> {
         Ok(result.unwrap_or(None))
     })
     .ok()
-    .flatten()
+    .flatten()?;
+    let name = display_name_or_none(Some(&name))?;
+    if is_synthetic_picker_display_name(reference, &name) {
+        return None;
+    }
+    Some(name)
 }
 
 fn query_display_name<'local>(
