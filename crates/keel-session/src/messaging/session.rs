@@ -208,6 +208,13 @@ impl MessagingService {
             http::decode_json(&bytes).map_err(CommandError::from)?;
         self.require_network()?;
         self.apply_credentials(credentials, started_epoch, None)?;
+        drop(_guard);
+        let push_store = self.vault.push_store();
+        push_store.set_registered(false);
+        // Verify clears every push token for this address server-side and the
+        // in-memory dedupe must not hide the fresh registration that follows.
+        push_store.clear_last_success();
+        self.sync_push_registration().await;
         self.session_status()
     }
 
@@ -286,6 +293,7 @@ impl MessagingService {
             .refresh_guard
             .try_lock()
             .map_err(|_| internal_error())?;
+        self.push_unregister_before_logout();
         self.clear_session()?;
         // Only the regenerable decrypted views go; persisted messages, media
         // ciphertext and drafts stay with the device.
@@ -395,6 +403,40 @@ impl MessagingService {
     ) -> Result<Vec<u8>, CommandError> {
         self.authorized_json_with_deadline(method, path, body, None)
             .await
+    }
+
+    /// Sends one authenticated JSON request using only the current fresh
+    /// access token, never refreshing. Used by logout push unregistration
+    /// while `refresh_guard` is held: a missing/near-expiry token or a 401
+    /// gives up immediately instead of waiting on the guard the caller owns.
+    pub(crate) async fn authorized_json_no_refresh(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Vec<u8>, CommandError> {
+        self.require_network()?;
+        let Some((token, expires_at_ms)) = self.current_access() else {
+            return Err(auth_failed());
+        };
+        if !self.access_is_fresh(expires_at_ms) {
+            return Err(auth_failed());
+        }
+        let result = http::request_json(
+            &*self.http,
+            method,
+            self.url(path),
+            Some(token.as_str()),
+            body,
+        )
+        .await;
+        match result {
+            Ok(bytes) => {
+                self.require_network()?;
+                Ok(bytes)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// [`Self::authorized_json`] with a whole-request deadline override; the
@@ -679,6 +721,9 @@ impl MessagingService {
         // old epoch must see the change even if it checks right after this.
         self.session_epoch.fetch_add(1, Ordering::SeqCst);
         *self.state() = SessionState::default();
+        let push_store = self.vault.push_store();
+        push_store.clear_last_success();
+        push_store.set_registered(false);
         // No session, no stale connection: a cold read must not report the live
         // status of a session that just ended. A terminal `Stopped` is kept so
         // it still matches the event the stop paths emitted first.
@@ -703,7 +748,7 @@ impl MessagingService {
         })
     }
 
-    fn access_is_fresh(&self, expires_at_ms: u64) -> bool {
+    pub(crate) fn access_is_fresh(&self, expires_at_ms: u64) -> bool {
         expires_at_ms > self.clock.now_ms().saturating_add(ACCESS_SKEW_MS)
     }
 
@@ -792,6 +837,10 @@ mod tests {
                 permission: NotificationPermission::Undetermined,
                 token_available: false,
             }
+        }
+
+        fn push_registration(&self) -> Option<crate::PushRegistration> {
+            None
         }
 
         fn delete_biometric(&self, _blob_ref: &str) -> bool {

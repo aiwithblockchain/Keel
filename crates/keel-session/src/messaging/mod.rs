@@ -1736,6 +1736,10 @@ mod tests {
             }
         }
 
+        fn push_registration(&self) -> Option<crate::PushRegistration> {
+            None
+        }
+
         fn delete_biometric(&self, _blob_ref: &str) -> bool {
             true
         }

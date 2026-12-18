@@ -61,8 +61,8 @@ use keel_session::messaging::{http_base_url, LoginBoundary, MessagingService, Re
 use keel_session::AccountDeleteMarker;
 use keel_session::{
     AppAccountTokenResponse, AppStoreVerifyRequest, BiometricSnapshot, BiometricTicket,
-    CleanupResult, FileStore, MembershipStatus, SessionEnv, SettingsStore, StorageGate, TermsStore,
-    VaultSession, MEDIA_OBJECTS_DIR,
+    CleanupResult, FileStore, MembershipStatus, PushEnableFuture, PushPlatform, PushRegistration,
+    SessionEnv, SettingsStore, StorageGate, TermsStore, VaultSession, MEDIA_OBJECTS_DIR,
 };
 use tauri::Emitter;
 use tauri::Manager;
@@ -1101,6 +1101,11 @@ impl CoreState {
         // is (re)connected here. Idempotent per Home visit.
         if response.enabled {
             self.inner.resume_messaging();
+            // Gate just opened: retry any pending unregister first, then the
+            // idempotent registration sync while every condition holds.
+            if let Ok(service) = self.inner.messaging() {
+                service.sync_push_registration().await;
+            }
         }
         Ok(response)
     }
@@ -2062,10 +2067,47 @@ impl CoreState {
     }
 
     pub async fn set_push_enabled(&self, enabled: bool) -> Result<PushState, CommandError> {
-        PushRegistrar::set_enabled(&*self.inner.platform, enabled)
+        // Push settings are reachable only in an unlocked session; the vault
+        // check fails closed (uninitialized or locked) without touching the
+        // platform intent or building the messaging service. Enabling also
+        // requires the open network gate: while gated it fails immediately as
+        // NETWORK without prompting, persisting intent or sending HTTP.
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !inner.vault_unlocked() {
+                return Err(CommandError::new(ErrorCode::VaultLocked));
+            }
+            if enabled
+                && !inner
+                    .session()
+                    .map(|session| session.network_enabled())
+                    .unwrap_or(false)
+            {
+                return Err(CommandError::new(ErrorCode::Network));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        let service = self.inner.messaging()?;
+        service.push_set_enabled(enabled).await
+    }
+
+    /// Internal shell callback for an OS push token refresh (APNs/FCM). The
+    /// token never crosses this API: core reads it from the platform registrar
+    /// only after the vault, login, intent and network-gate checks hold.
+    #[allow(dead_code)]
+    pub(crate) async fn on_push_token_refreshed(&self) {
+        let inner = self.inner.clone();
+        let unlocked = tauri::async_runtime::spawn_blocking(move || inner.vault_unlocked())
             .await
-            .map_err(error::push_error)?;
-        Ok(self.inner.push_state())
+            .unwrap_or(false);
+        if !unlocked {
+            return;
+        }
+        if let Ok(service) = self.inner.messaging() {
+            service.on_push_token_refreshed().await;
+        }
     }
 }
 
@@ -3012,6 +3054,14 @@ impl CoreInner {
             }));
         }
         if !request.delete_server || !session.network_enabled() {
+            if session.network_enabled() {
+                // Local-only erase still owes the same bounded best-effort push
+                // unregister as logout before the credentials disappear; a
+                // failure or closed gate never blocks the erase.
+                if let Ok(service) = self.messaging_for_remediation() {
+                    service.push_unregister_before_local_erase();
+                }
+            }
             self.erase_local_data()?;
             // A stale intent from an earlier failed attempt must not outlive
             // the local erase; an accepted marker would erase a future
@@ -3133,6 +3183,10 @@ impl CoreInner {
         // lock order (design §5.1).
         if self.token_store().clear().is_err() {
             log_warn("account erase: refresh token could not be cleared");
+            complete = false;
+        }
+        if self.platform.reset_push_intent().is_err() {
+            log_warn("account erase: push intent could not be cleared");
             complete = false;
         }
         // Host builds have no biometric Keystore port (a NotConfigured stub),
@@ -3298,6 +3352,12 @@ impl CoreInner {
         // Retrying it here is the only force-delete entry outside the account
         // flow; regular vault operations keep refusing to load that keystore.
         if with_suffix(&keystore, ".wipe-pending").exists() {
+            // A wipe attempt starts the next vault from disabled even if the
+            // retry fails closed.
+            if self.platform.reset_push_intent().is_err() {
+                log_warn("residual cleanup: push intent could not be cleared");
+                self.erase_failed.store(true, Ordering::SeqCst);
+            }
             let retried = match self.session_arc() {
                 Ok(session) => session.erase_vault_credentials().is_ok(),
                 Err(_) => false,
@@ -3309,7 +3369,14 @@ impl CoreInner {
             }
         }
         match std::fs::symlink_metadata(&keystore) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The keystore is absent (first run or interrupted erase):
+                // no vault may inherit an earlier push intent.
+                if self.platform.reset_push_intent().is_err() {
+                    log_warn("residual cleanup: push intent could not be cleared");
+                    self.erase_failed.store(true, Ordering::SeqCst);
+                }
+            }
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
                     log_warn("residual cleanup skipped: keystore path is a symlink");
@@ -3649,7 +3716,11 @@ impl CoreInner {
         match self.messaging_with_origin(ReadyOrigin::Unlock) {
             Ok(service) => match self.network_enable() {
                 Ok(response) if response.enabled => {
+                    let push_service = Arc::clone(&service);
                     self.start_messaging_ws(service);
+                    tauri::async_runtime::spawn(async move {
+                        push_service.sync_push_registration().await;
+                    });
                 }
                 Ok(_) => log_warn("network gate stayed closed after unlock; WS deferred to Home"),
                 Err(_) => log_warn("network gate failed to open after unlock; WS deferred to Home"),
@@ -3726,6 +3797,10 @@ impl CoreInner {
                 // keeps the unlocked-transition guard — a plain wrong password
                 // against a locked vault must not log on every keystroke.
                 if wiped {
+                    if self.platform.reset_push_intent().is_err() {
+                        log_warn("duress wipe: push intent could not be cleared");
+                        self.erase_failed.store(true, Ordering::SeqCst);
+                    }
                     crate::scanner::log_event("vault.lock source=duress");
                 } else if was_unlocked && locked_secure {
                     crate::scanner::log_event("vault.lock source=manual");
@@ -3917,7 +3992,7 @@ impl CoreInner {
     /// the current generation so a Tauri decision that consumed the timestamp
     /// can authorize a newer pending native resume once all lock work is done.
     fn apply_resume_tracked(
-        &self,
+        self: &Arc<Self>,
         elapsed_ms: u64,
         _generation: u64,
         native_channel: bool,
@@ -3944,6 +4019,30 @@ impl CoreInner {
         if should_refresh {
             self.refresh_app_state(false);
         }
+        // Reconcile push permission/intent after the lock decision has applied
+        // (a hard lock leaves the vault locked, so the worker stays idle).
+        self.spawn_push_foreground_reconcile();
+    }
+
+    fn spawn_push_foreground_reconcile(self: &Arc<Self>) {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            inner.reconcile_push_foreground().await;
+        });
+    }
+
+    async fn reconcile_push_foreground(&self) {
+        if !self.vault_unlocked() {
+            return;
+        }
+        let Ok(service) = self.messaging() else {
+            return;
+        };
+        // Re-read OS permission/status through the kernel sync. Permission loss
+        // or recovery never flips the app-level intent and never calls the
+        // platform's set_enabled: the kernel decides unregister/re-register
+        // from the current gated state.
+        service.sync_push_registration().await;
     }
 
     /// Registers the Tauri-channel resume decision atomically with elapsed
@@ -4076,6 +4175,7 @@ impl CoreInner {
         let Some(elapsed) = elapsed else {
             self.release_secure_if_idle();
             self.refresh_app_state(false);
+            self.spawn_push_foreground_reconcile();
             return;
         };
         self.refresh_app_state(false);
@@ -4350,6 +4450,21 @@ impl SessionEnv for AndroidSessionEnv {
 
     fn push_state(&self) -> PushState {
         map_push_state(PushRegistrar::status(&*self.platform))
+    }
+
+    fn push_registration(&self) -> Option<PushRegistration> {
+        PushRegistrar::current_token(&*self.platform).map(|token| PushRegistration {
+            platform: PushPlatform::Android,
+            token: Zeroizing::new(token.as_str().to_owned()),
+        })
+    }
+
+    fn push_set_enabled<'a>(&'a self, enabled: bool) -> PushEnableFuture<'a> {
+        Box::pin(async move {
+            PushRegistrar::set_enabled(&*self.platform, enabled)
+                .await
+                .map_err(error::push_error)
+        })
     }
 
     fn delete_biometric(&self, _blob_ref: &str) -> bool {
@@ -5803,7 +5918,12 @@ mod tests {
 
         assert!(matches!(response.vault.state, VaultState::Uninitialized));
         assert_eq!(response.contract_version, CONTRACT_VERSION);
-        assert!(!response.push.enabled);
+        assert!(response.push.enabled, "core_init reports default enabled=true");
+        assert_eq!(
+            response.push.permission,
+            keel_contracts::push::NotificationPermission::Undetermined
+        );
+        assert!(!response.push.token_available);
         assert!(!path.exists(), "the empty claim must be removed");
         assert!(!tmp.exists(), "the temp file must be removed");
         let _ = std::fs::remove_dir_all(&dir);
@@ -5907,7 +6027,12 @@ mod tests {
                 strong: false,
             }
         );
-        assert!(!env.push_state().enabled);
+        assert!(env.push_state().enabled, "new install defaults enabled=true");
+        assert_eq!(
+            env.push_state().permission,
+            keel_contracts::push::NotificationPermission::Undetermined
+        );
+        assert!(!env.push_state().token_available);
         // The host stub has no keychain, so deletion must report failure
         // rather than a false success.
         assert!(!env.delete_biometric("ignored"));
@@ -5931,6 +6056,481 @@ mod tests {
             denied.permission,
             keel_contracts::push::NotificationPermission::Denied
         );
+    }
+
+    fn push_core(name: &str) -> (PathBuf, Arc<AndroidPlatform>, CoreState) {
+        let dir = temp_dir(name);
+        let platform = Arc::new(AndroidPlatform::new());
+        let clock = Arc::new(TestClock::new(0));
+        let events = Arc::new(RecordingSink::default());
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let mut inner = CoreInner::new(platform.clone(), clock, events, gate);
+        inner.data_dir = Ok(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state
+            .inner
+            .messaging_events
+            .set_core(Arc::downgrade(&state.inner));
+        (dir, platform, state)
+    }
+
+    #[test]
+    fn push_registrar_stub_tracks_permission_intent_and_token() {
+        let platform = AndroidPlatform::new();
+        let status = PushRegistrar::status(&platform);
+        assert!(status.enabled, "new install defaults enabled=true");
+        assert_eq!(status.permission, PushPermission::Undetermined);
+        assert!(!status.token_available);
+
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        let denied = tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, true))
+            .expect_err("denied permission must fail");
+        assert_eq!(denied.code(), PlatformErrorCode::NotificationDenied);
+        // Denial is not an app-level close: the intent stays enabled.
+        let status = PushRegistrar::status(&platform);
+        assert!(status.enabled);
+        assert_eq!(status.permission, PushPermission::Denied);
+
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, true))
+            .expect("granted permission enables");
+        let status = PushRegistrar::status(&platform);
+        assert!(status.enabled);
+        assert_eq!(status.permission, PushPermission::Granted);
+        assert!(!status.token_available);
+
+        platform.set_push_token_for_test(Some("synthetic-stub-token"));
+        assert!(PushRegistrar::status(&platform).token_available);
+
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, false))
+            .expect("disabling persists intent");
+        let status = PushRegistrar::status(&platform);
+        assert!(!status.enabled);
+        assert_eq!(status.permission, PushPermission::Granted);
+        // Disabling neither revokes the OS permission nor drops the token:
+        // the token stays available for the unregister request.
+        assert!(status.token_available);
+        let token = PushRegistrar::current_token(&platform).expect("token retained");
+        assert_eq!(token.as_str(), "synthetic-stub-token");
+
+        // Erase/wipe reset clears the explicit off marker back to default true
+        // without touching permission or token.
+        platform.reset_push_intent().expect("reset intent");
+        let reset = PushRegistrar::status(&platform);
+        assert!(reset.enabled, "reset returns to default enabled=true");
+        assert_eq!(reset.permission, PushPermission::Granted);
+        assert!(reset.token_available);
+
+        // Explicit re-enable from Disabled requests permission but stays
+        // Disabled on denial; a granted prompt writes Enabled.
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, false))
+            .expect("disable again");
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        let denied = tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, true))
+            .expect_err("denied re-enable");
+        assert_eq!(denied.code(), PlatformErrorCode::NotificationDenied);
+        let status = PushRegistrar::status(&platform);
+        assert!(
+            !status.enabled,
+            "denied re-enable keeps explicit Disabled"
+        );
+        assert!(
+            status.token_available,
+            "OS token stays readable for unregister while denied/disabled"
+        );
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&platform, true))
+            .expect("granted re-enable");
+        assert!(PushRegistrar::status(&platform).enabled);
+        assert_eq!(
+            platform.push_set_enabled_calls(),
+            vec![true, true, false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn push_set_enabled_requires_open_network_gate_when_enabling() {
+        let (dir, platform, state) = push_core("push-network-gate");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-gated-token"));
+        assert!(
+            !state
+                .inner
+                .session()
+                .expect("session")
+                .network_enabled(),
+            "import leaves the network gate closed"
+        );
+
+        let before = state.push_state();
+        assert!(before.enabled, "new vault defaults enabled=true");
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("closed gate rejects enable");
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(platform.push_set_enabled_calls().is_empty());
+        let after = state.push_state();
+        assert_eq!(after.enabled, before.enabled, "closed gate keeps intent");
+        assert!(after.enabled);
+        assert_eq!(after.permission, before.permission);
+        assert_eq!(after.token_available, before.token_available);
+
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        let enabled = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect("open gate enables");
+        assert!(enabled.enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_set_enabled_requires_unlocked_vault_and_maps_denied() {
+        let (dir, platform, state) = push_core("push-gate");
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("uninitialized vault is not unlocked");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(platform.push_set_enabled_calls().is_empty());
+        assert!(state.push_state().enabled, "default intent is true");
+
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("denied permission");
+        assert_eq!(error.code, ErrorCode::NotificationDenied);
+        assert!(
+            state.push_state().enabled,
+            "OS denial must not flip the app-level intent"
+        );
+        assert_eq!(
+            state.push_state().permission,
+            keel_contracts::push::NotificationPermission::Denied
+        );
+
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-core-token"));
+        let enabled = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect("enabled while unlocked");
+        assert!(enabled.enabled);
+        assert!(enabled.token_available);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, true]);
+
+        // Locking closes the command gate for both directions without touching
+        // the platform intent or token.
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(false))
+            .expect_err("locked vault cannot change push intent");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(state.push_state().enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, true]);
+
+        state
+            .inner
+            .session()
+            .expect("session")
+            .unlock(PASSWORD)
+            .expect("unlock");
+        assert!(
+            !state
+                .inner
+                .session()
+                .expect("session")
+                .network_enabled(),
+            "unlock alone leaves the gate closed"
+        );
+        let disabled = tauri::async_runtime::block_on(state.set_push_enabled(false))
+            .expect("disable through platform");
+        assert!(!disabled.enabled);
+        assert!(disabled.token_available);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, true, false]);
+
+        // An explicit user re-enable from Disabled requests permission but
+        // stays Disabled on denial; a granted prompt writes Enabled.
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("denied re-enable");
+        assert_eq!(error.code, ErrorCode::NotificationDenied);
+        assert!(
+            !state.push_state().enabled,
+            "denied re-enable keeps explicit Disabled"
+        );
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, true, false, true]);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        assert!(
+            tauri::async_runtime::block_on(state.set_push_enabled(true))
+                .expect("granted re-enable")
+                .enabled
+        );
+        assert_eq!(
+            platform.push_set_enabled_calls(),
+            vec![true, true, false, true, true]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_env_exposes_push_registration_and_maps_platform_errors() {
+        let platform = Arc::new(AndroidPlatform::new());
+        let env = AndroidSessionEnv {
+            platform: Arc::clone(&platform),
+        };
+        assert!(env.push_registration().is_none());
+        let initial = env.push_state();
+        assert!(initial.enabled, "new install defaults enabled=true");
+        assert_eq!(
+            initial.permission,
+            keel_contracts::push::NotificationPermission::Undetermined
+        );
+        assert!(!initial.token_available);
+
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-env-token"));
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*platform, true))
+            .expect("enable");
+        let registration = env.push_registration().expect("registration");
+        assert_eq!(registration.platform, PushPlatform::Android);
+        assert_eq!(registration.token.as_str(), "synthetic-env-token");
+
+        // Disabled intent keeps the OS token readable for unregister retries,
+        // and no public state/debug output exposes the token.
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*platform, false))
+            .expect("disable");
+        assert!(env.push_registration().is_some());
+        assert!(!format!("{:?}", env.push_state()).contains("synthetic-env-token"));
+
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        let error = tauri::async_runtime::block_on(env.push_set_enabled(true))
+            .expect_err("denied permission maps");
+        assert_eq!(error.code, ErrorCode::NotificationDenied);
+        assert!(
+            !env.push_state().enabled,
+            "denied re-enable from Disabled keeps the explicit off state"
+        );
+        assert_eq!(
+            env.push_state().permission,
+            keel_contracts::push::NotificationPermission::Denied
+        );
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        tauri::async_runtime::block_on(env.push_set_enabled(true)).expect("granted enables");
+        assert!(env.push_state().enabled);
+    }
+
+    #[test]
+    fn account_erase_resets_the_persisted_push_intent() {
+        let (dir, platform, state) = push_core("push-erase");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-erase-token"));
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        let enabled = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect("enable before erase");
+        assert!(enabled.enabled);
+
+        // Foreground/token-refresh hooks are internal and never surface the
+        // token; the gate is open here so this also exercises the sync path
+        // with no logged-in session (no HTTP request can be made).
+        tauri::async_runtime::block_on(state.on_push_token_refreshed());
+
+        let disabled = tauri::async_runtime::block_on(state.set_push_enabled(false))
+            .expect("explicit off before erase");
+        assert!(!disabled.enabled);
+
+        state.inner.erase_local_data().expect("erase");
+        let state_after = state.push_state();
+        assert!(
+            state_after.enabled,
+            "erase clears explicit off and returns to default enabled=true"
+        );
+        assert_eq!(
+            state_after.permission,
+            keel_contracts::push::NotificationPermission::Granted,
+            "erase does not revoke the OS permission"
+        );
+        assert!(state_after.token_available, "erase keeps the OS token");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_resets_the_persisted_push_intent() {
+        const DURESS: &str = "duress12345";
+        let (dir, platform, state) = push_core("push-duress");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        state
+            .inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-duress-token"));
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        assert!(
+            tauri::async_runtime::block_on(state.set_push_enabled(true))
+                .expect("enable")
+                .enabled
+        );
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*platform, false))
+            .expect("explicit off before wipe");
+        assert!(!state.push_state().enabled);
+
+        let error = state.inner.unlock(DURESS).expect_err("duress wipe");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        let after = state.push_state();
+        assert!(
+            after.enabled,
+            "duress wipe clears explicit off and returns to default enabled=true"
+        );
+        assert_eq!(
+            after.permission,
+            keel_contracts::push::NotificationPermission::Granted,
+            "duress wipe does not revoke the OS permission"
+        );
+        assert!(after.token_available, "duress wipe keeps the OS token");
+        assert_eq!(
+            platform.push_set_enabled_calls(),
+            vec![true, false],
+            "duress wipe neither prompts nor registers/unregisters via set_enabled"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_resets_the_push_intent_when_the_keystore_is_absent() {
+        let (dir, platform, state) = push_core("push-residual");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-residual-token"));
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*platform, false))
+            .expect("explicit off before interrupted erase");
+        assert!(!state.push_state().enabled);
+        std::fs::remove_file(dir.join(KEYSTORE_FILE)).expect("simulate interrupted erase");
+
+        state.inner.cleanup_residual_account_data();
+        let after = state.push_state();
+        assert!(
+            after.enabled,
+            "residual cleanup clears explicit off and restores default enabled=true"
+        );
+        assert_eq!(
+            after.permission,
+            keel_contracts::push::NotificationPermission::Granted
+        );
+        assert!(after.token_available);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_reconcile_keeps_intent_on_permission_loss_and_explicit_off() {
+        let (dir, platform, state) = push_core("push-reconcile");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-reconcile-token"));
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        assert!(
+            tauri::async_runtime::block_on(state.set_push_enabled(true))
+                .expect("enable")
+                .enabled
+        );
+
+        // OS permission loss never flips enabled or calls set_enabled(false).
+        platform.set_push_permission_for_test(PushPermission::Denied);
+        tauri::async_runtime::block_on(state.inner.reconcile_push_foreground());
+        let after_loss = state.push_state();
+        assert!(after_loss.enabled, "permission loss keeps intent enabled");
+        assert_eq!(
+            after_loss.permission,
+            keel_contracts::push::NotificationPermission::Denied
+        );
+        assert_eq!(platform.push_set_enabled_calls(), vec![true]);
+
+        // Permission recovery stays enabled and does not prompt/register via
+        // the platform set_enabled entry.
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        tauri::async_runtime::block_on(state.inner.reconcile_push_foreground());
+        assert!(state.push_state().enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true]);
+
+        // An explicit user off is never auto-flipped by foreground reconcile.
+        let disabled = tauri::async_runtime::block_on(state.set_push_enabled(false))
+            .expect("explicit off");
+        assert!(!disabled.enabled);
+        tauri::async_runtime::block_on(state.inner.reconcile_push_foreground());
+        assert!(!state.push_state().enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, false]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

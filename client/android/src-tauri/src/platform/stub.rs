@@ -12,9 +12,54 @@ use keel_platform::{
 };
 use zeroize::Zeroizing;
 
+struct StubPush {
+    enabled: bool,
+    permission: PushPermission,
+    token: Option<String>,
+    #[cfg(test)]
+    set_enabled_calls: Vec<bool>,
+}
+
+impl Default for StubPush {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            permission: PushPermission::Undetermined,
+            token: None,
+            #[cfg(test)]
+            set_enabled_calls: Vec::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
+    push: Mutex<StubPush>,
+}
+
+impl AndroidPlatform {
+    fn lock_push(&self) -> std::sync::MutexGuard<'_, StubPush> {
+        match self.push.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl AndroidPlatform {
+    pub(crate) fn set_push_permission_for_test(&self, permission: PushPermission) {
+        self.lock_push().permission = permission;
+    }
+
+    pub(crate) fn set_push_token_for_test(&self, token: Option<&str>) {
+        self.lock_push().token = token.map(str::to_owned);
+    }
+
+    pub(crate) fn push_set_enabled_calls(&self) -> Vec<bool> {
+        self.lock_push().set_enabled_calls.clone()
+    }
 }
 
 /// Stable alias used by the Android implementation; kept for cross-platform
@@ -88,6 +133,11 @@ impl AndroidPlatform {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
 
+    pub fn reset_push_intent(&self) -> Result<(), PlatformError> {
+        self.lock_push().enabled = true;
+        Ok(())
+    }
+
     pub async fn wrap_with_mode(
         &self,
         _mwk: &[u8],
@@ -129,22 +179,48 @@ impl BiometricVault for AndroidPlatform {
 #[async_trait]
 impl PushRegistrar for AndroidPlatform {
     fn status(&self) -> PushStatus {
+        let push = self.lock_push();
         PushStatus {
-            enabled: false,
-            permission: PushPermission::Undetermined,
-            token_available: false,
+            enabled: push.enabled,
+            permission: push.permission,
+            token_available: push.token.is_some(),
         }
     }
 
     fn current_token(&self) -> Option<PushToken> {
-        None
+        self.lock_push()
+            .token
+            .clone()
+            .map(PushToken::new)
     }
 
     async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError> {
-        if enabled {
-            Err(PlatformError::new(PlatformErrorCode::NotConfigured))
-        } else {
-            Ok(())
+        let mut push = self.lock_push();
+        #[cfg(test)]
+        push.set_enabled_calls.push(enabled);
+        if !enabled {
+            push.enabled = false;
+            return Ok(());
+        }
+        match push.permission {
+            PushPermission::Granted => {
+                push.enabled = true;
+                Ok(())
+            }
+            PushPermission::Undetermined => {
+                // The host stub has no system dialog. Model an accepted prompt
+                // so tests can exercise the enabled path; tests that need a
+                // denial set the permission to Denied explicitly.
+                push.permission = PushPermission::Granted;
+                push.enabled = true;
+                Ok(())
+            }
+            // Denial never flips the intent: Unset/Enabled stay true and an
+            // explicit Disabled stays false.
+            PushPermission::Denied => {
+                Err(PlatformError::new(PlatformErrorCode::NotificationDenied))
+            }
+            _ => Err(PlatformError::new(PlatformErrorCode::Internal)),
         }
     }
 }

@@ -8,6 +8,7 @@
 
 mod cache;
 mod network;
+mod push_registration;
 mod settings;
 mod store;
 mod terms;
@@ -21,6 +22,8 @@ pub mod storage;
 pub use keel_core::log;
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -103,6 +106,8 @@ pub use cache::{
 pub use messaging::media_files::MEDIA_OBJECTS_DIR;
 pub use messaging::membership::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 pub use network::NetworkGate;
+pub use push_registration::{PushPlatform, PushRegistration};
+pub(crate) use push_registration::PushStateStore;
 pub use settings::{CleanupResult, SettingsStore};
 pub use storage::{GateError, GuardedError, Lease, ReadGuard, StorageGate};
 pub use store::{FileStore, StoreError};
@@ -148,12 +153,49 @@ pub struct BiometricSnapshot {
     pub strong: bool,
 }
 
+/// Future returned by [`SessionEnv::push_set_enabled`].
+pub type PushEnableFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send + 'a>>;
+
 /// Platform state injected into the session.
 ///
-/// Implementations only report values; no platform call happens in the core.
+/// Implementations only report values through `push_state` (read-only, never
+/// prompts); `push_state` defaults a missing explicit intent to `true` and
+/// maps OS permission without prompting. The one platform write the push flow
+/// needs (OS permission/registration plus the persisted app-level intent) goes
+/// through [`SessionEnv::push_set_enabled`]. The shell's `PushRegistrar` is the
+/// sole source of truth for `PushState`; the kernel never writes it.
 pub trait SessionEnv: Send + Sync {
     fn biometric(&self) -> BiometricSnapshot;
+    /// Read-only status: default `enabled=true` when no explicit record
+    /// exists; OS permission is only read, never prompted.
     fn push_state(&self) -> PushState;
+    /// Returns the OS-issued push token and platform for registration sync.
+    ///
+    /// The shell reads `PushRegistrar::current_token()` and copies its
+    /// `as_str()` into `Zeroizing<String>`; a token stays readable while the
+    /// app-level intent is disabled or OS permission is not granted so
+    /// unregistration can still be retried. The token never crosses into
+    /// JavaScript, events, logs, or errors. Every implementation must provide
+    /// this explicitly.
+    fn push_registration(&self) -> Option<PushRegistration>;
+    /// Ensures the app-level intent and handles OS permission/registration.
+    ///
+    /// The kernel only calls `true` after the vault is unlocked and the
+    /// network gate is open, so the platform never prompts or registers while
+    /// gated. `true` must call `PushRegistrar::set_enabled(true)`: keep
+    /// Unset/Enabled as `true`, write Enabled only after permission is granted
+    /// when previously Disabled, request OS permission only when
+    /// `undetermined`, register when granted, and return `NOTIFICATION_DENIED`
+    /// when denied or already denied. Denial leaves the intent unchanged
+    /// (Unset/Enabled stay `true`; Disabled stays `false`) and must not call
+    /// `set_enabled(false)`. `false` calls `PushRegistrar::set_enabled(false)`,
+    /// persists `enabled=false` immediately, and does not revoke OS permission
+    /// or clear the OS token. The default fails closed as `PUSH_UNAVAILABLE`
+    /// for shells that have not wired push yet.
+    fn push_set_enabled<'a>(&'a self, _enabled: bool) -> PushEnableFuture<'a> {
+        Box::pin(async { Err(CommandError::new(ErrorCode::PushUnavailable)) })
+    }
     /// Deletes the OS keychain entry for a removed biometric wrap.
     ///
     /// Returns `false` when the entry could not be deleted; a duress wipe then
@@ -279,12 +321,15 @@ pub struct VaultSession {
     /// Told when the vault locks or is erased so the messaging layer can close
     /// its local database and drop tokens.
     lock_hook: Mutex<Option<LockHook>>,
+    /// Non-sensitive pending push unregister marker and in-memory sync dedupe.
+    push: PushStateStore,
     #[cfg(test)]
     biometric_capture_hook: Mutex<Option<BiometricCaptureHook>>,
 }
 
 impl VaultSession {
     pub fn new(store: FileStore, env: Arc<dyn SessionEnv>) -> Self {
+        let push = PushStateStore::new(store.path().with_file_name("push-state.json"));
         Self {
             store,
             env,
@@ -297,6 +342,7 @@ impl VaultSession {
             bio_ops: Mutex::new(()),
             network: Arc::new(NetworkGate::new()),
             lock_hook: Mutex::new(None),
+            push,
             #[cfg(test)]
             biometric_capture_hook: Mutex::new(None),
         }
@@ -314,8 +360,26 @@ impl VaultSession {
         Ok(CoreInitResponse {
             contract_version: CONTRACT_VERSION,
             vault: self.status()?,
-            push: self.env.push_state(),
+            push: self.push_status(),
         })
+    }
+
+    /// Current kernel push state: persisted shell intent plus OS permission
+    /// and token availability. Never triggers network or platform prompts.
+    pub fn push_status(&self) -> PushState {
+        self.env.push_state()
+    }
+
+    pub(crate) fn push_registration(&self) -> Option<PushRegistration> {
+        self.env.push_registration()
+    }
+
+    pub(crate) async fn set_push_enabled(&self, enabled: bool) -> Result<(), CommandError> {
+        self.env.push_set_enabled(enabled).await
+    }
+
+    pub(crate) fn push_store(&self) -> &PushStateStore {
+        &self.push
     }
 
     /// Opens the P0 network gate. The shared UI calls this on every Home
@@ -700,6 +764,12 @@ impl VaultSession {
     fn consume_duress_wipe(&self, removed_bio: Option<String>) -> Result<(), CommandError> {
         // A wipe ends the session: no later request may leave the device.
         self.network.disable();
+        // Duress/residual wipe clears push bookkeeping; the shell clears the
+        // platform intent key back to Unset (default enabled=true) without
+        // prompting/registering and keeps OS permission/token.
+        self.push.set_pending_unregister(false);
+        self.push.set_registered(false);
+        self.push.clear_last_success();
         // Persist the fail-closed marker before anything is removed: a restart
         // must see an uninitialized vault even if the file deletion fails.
         let marked = self.store.mark_wipe_pending().is_ok();
@@ -742,6 +812,12 @@ impl VaultSession {
     /// Idempotent once the vault is absent.
     pub fn erase_vault_credentials(&self) -> Result<(), CommandError> {
         self.network.disable();
+        // Local erase clears the pending unregister marker and registered
+        // hint; the shell resets the platform intent to its default enabled
+        // state without prompting or registering and keeps OS permission/token.
+        self.push.set_pending_unregister(false);
+        self.push.set_registered(false);
+        self.push.clear_last_success();
         let removed_bio = {
             let mut slot = self.lock_vault();
             let loaded = self.ensure_loaded(&mut slot).is_ok();
@@ -1594,6 +1670,10 @@ mod tests {
             }
         }
 
+        fn push_registration(&self) -> Option<PushRegistration> {
+            None
+        }
+
         fn delete_biometric(&self, _blob_ref: &str) -> bool {
             true
         }
@@ -1610,6 +1690,10 @@ mod tests {
 
         fn push_state(&self) -> PushState {
             Env.push_state()
+        }
+
+        fn push_registration(&self) -> Option<PushRegistration> {
+            None
         }
 
         fn delete_biometric(&self, _blob_ref: &str) -> bool {
@@ -1630,6 +1714,10 @@ mod tests {
 
         fn push_state(&self) -> PushState {
             Env.push_state()
+        }
+
+        fn push_registration(&self) -> Option<PushRegistration> {
+            None
         }
 
         fn delete_biometric(&self, blob_ref: &str) -> bool {
@@ -3426,6 +3514,10 @@ mod tests {
 
         fn push_state(&self) -> PushState {
             Env.push_state()
+        }
+
+        fn push_registration(&self) -> Option<PushRegistration> {
+            None
         }
 
         fn delete_biometric(&self, blob_ref: &str) -> bool {

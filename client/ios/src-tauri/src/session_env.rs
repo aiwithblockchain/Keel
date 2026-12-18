@@ -6,7 +6,7 @@ use keel_platform::{BioStatus, BiometricVault};
 use keel_platform_ios::IosPlatform;
 #[cfg(target_os = "ios")]
 use keel_platform_ios::BIOMETRIC_KEYCHAIN_SERVICE;
-use keel_session::{BiometricSnapshot, SessionEnv};
+use keel_session::{BiometricSnapshot, PushRegistration, SessionEnv};
 
 /// Maps the platform availability to the contract's snapshot.
 ///
@@ -53,11 +53,21 @@ impl SessionEnv for IosSessionEnv {
     }
 
     fn push_state(&self) -> PushState {
+        // Phase A has no iOS push persistence or OS permission bridge yet;
+        // with no explicit disabled record the contract default is Unset ->
+        // enabled=true, permission is read-only undetermined and no OS token
+        // exists yet. Phase B replaces this with PushRegistrar::status.
         PushState {
-            enabled: false,
+            enabled: true,
             permission: NotificationPermission::Undetermined,
             token_available: false,
         }
+    }
+
+    fn push_registration(&self) -> Option<PushRegistration> {
+        // Phase A has no APNs bridge yet; returning None keeps kernel sync
+        // read-only until the phase B PushRegistrar supplies the OS token.
+        None
     }
 
     fn delete_biometric(&self, blob_ref: &str) -> bool {
@@ -103,11 +113,12 @@ mod tests {
         assert_eq!(
             env.push_state(),
             PushState {
-                enabled: false,
+                enabled: true,
                 permission: NotificationPermission::Undetermined,
                 token_available: false,
             }
         );
+        assert!(env.push_registration().is_none());
     }
 
     #[test]

@@ -68,8 +68,11 @@ impl fmt::Debug for PushToken {
 /// Registers this device with the platform push service.
 ///
 /// Registering the token with the Keel server belongs to the core, not here.
-/// `set_enabled` may request system notification permission and is async; a
-/// dropped future must cancel any pending system prompt.
+/// `status` and `current_token` are strictly read-only. `set_enabled(true)` is
+/// the only entry allowed to request OS notification permission or trigger
+/// platform registration (after the core has checked unlock and the network
+/// gate); `set_enabled` is async and a dropped future must cancel any pending
+/// system prompt.
 ///
 /// Token refreshes are delivered by the shell through a core API; the core
 /// then reads [`PushRegistrar::current_token`]. Tokens never cross into
@@ -77,17 +80,43 @@ impl fmt::Debug for PushToken {
 #[async_trait]
 pub trait PushRegistrar: Send + Sync {
     /// Returns the user-intent enabled state and OS permission without
-    /// prompting the user.
+    /// prompting the user, registering, or touching the network.
+    ///
+    /// A missing/first-read persisted intent (`Unset`) defaults to `true`;
+    /// explicit `Enabled` is `true`; only `set_enabled(false)` writes
+    /// `Disabled` (`false`), which stays `false` across upgrades until the
+    /// user enables it again. A storage read error or corruption fails closed
+    /// as `enabled=false` and is never treated as Unset or allowed to
+    /// overwrite an explicit Disabled record. Clearing the key back to Unset
+    /// is a shell erase/reset action, not `set_enabled`. `token_available`
+    /// reflects whether the OS holds a token: normally false on a fresh
+    /// install, and it may stay true while disabled or after permission loss
+    /// so unregistration can still read `current_token`.
     fn status(&self) -> PushStatus;
 
     /// Returns the current token without prompting the user.
     ///
-    /// Returns `None` when push is disabled or no token has been issued yet.
+    /// The OS-issued token remains readable even when the app-level push
+    /// intent is disabled or OS permission is not granted/denied, so the core
+    /// can retry unregistering a token after the user turns push off or
+    /// permission is lost. Returns `None` only when the OS has not issued a
+    /// token or push is unavailable.
     fn current_token(&self) -> Option<PushToken>;
 
-    /// Enables or disables push delivery for this device.
+    /// Ensures or disables the app-level push intent.
     ///
-    /// Returns `NOTIFICATION_DENIED` when the user rejects the system prompt;
-    /// push must remain disabled in that case.
+    /// The persisted intent is tri-state: missing (`Unset`) resolves to
+    /// `true`, explicit `Enabled` is `true`, and only `set_enabled(false)`
+    /// writes `Disabled`. `true` keeps `Unset`/`Enabled` as `true`; for a
+    /// previously `Disabled` intent it writes `Enabled` only after OS
+    /// permission is granted. It requests permission only when `undetermined`,
+    /// registers when `granted`, and returns `NOTIFICATION_DENIED` without
+    /// registering when `denied` (keeping `Disabled` disabled and
+    /// `Unset`/`Enabled` at `true`). When permission is `denied`, iOS must not
+    /// call `requestAuthorization` again (only direct users to system
+    /// settings); Android 13+ may request once only from a user-initiated
+    /// `set_enabled(true)` while the OS still allows a prompt. `false`
+    /// persists `Disabled` immediately without revoking OS permission or
+    /// clearing the token.
     async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError>;
 }
