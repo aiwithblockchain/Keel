@@ -17,15 +17,71 @@ class KeelSystemBarsTest {
     }
 
     @Test
-    fun dayNightConfigurationPicksTheInitialSurface() {
-        assertTrue(effectiveSystemBarDark(null, Configuration.UI_MODE_NIGHT_YES))
-        assertFalse(effectiveSystemBarDark(null, Configuration.UI_MODE_NIGHT_NO))
+    fun switchOffWithoutRequestPinsDarkInDayAndNight() {
+        assertTrue(
+            effectiveSystemBarDark(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = false,
+            ),
+        )
+        assertTrue(
+            effectiveSystemBarDark(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = false,
+            ),
+        )
     }
 
     @Test
-    fun runtimeStyleWinsOverConfigurationAsAFixedSurface() {
-        assertTrue(effectiveSystemBarDark(true, Configuration.UI_MODE_NIGHT_NO))
-        assertFalse(effectiveSystemBarDark(false, Configuration.UI_MODE_NIGHT_YES))
+    fun switchOnWithoutRequestFollowsUiMode() {
+        assertTrue(
+            effectiveSystemBarDark(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = true,
+            ),
+        )
+        assertFalse(
+            effectiveSystemBarDark(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun runtimeStyleWinsOverSwitchAndConfiguration() {
+        assertTrue(
+            effectiveSystemBarDark(
+                requestedDark = true,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = false,
+            ),
+        )
+        assertFalse(
+            effectiveSystemBarDark(
+                requestedDark = false,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = false,
+            ),
+        )
+        assertTrue(
+            effectiveSystemBarDark(
+                requestedDark = true,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = true,
+            ),
+        )
+        assertFalse(
+            effectiveSystemBarDark(
+                requestedDark = false,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = true,
+            ),
+        )
     }
 
     @Test
@@ -36,7 +92,11 @@ class KeelSystemBarsTest {
         assertFalse(decision.applyNow)
         assertEquals(true, decision.requestedDark)
         assertTrue(
-            effectiveSystemBarDark(decision.requestedDark, Configuration.UI_MODE_NIGHT_NO),
+            effectiveSystemBarDark(
+                requestedDark = decision.requestedDark,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = false,
+            ),
         )
         // Once an Activity is attached the same request applies immediately.
         assertTrue(decideSystemBarRequest(false, hasActivity = true).applyNow)
@@ -47,9 +107,13 @@ class KeelSystemBarsTest {
         val decision = decideSystemBarRequest(false, hasActivity = false)
         assertFalse(decision.applyNow)
         assertEquals(false, decision.requestedDark)
-        // Next Activity on a night config still keeps the remembered light style.
+        // The remembered request wins even when the hidden switch would pin dark.
         assertFalse(
-            effectiveSystemBarDark(decision.requestedDark, Configuration.UI_MODE_NIGHT_YES),
+            effectiveSystemBarDark(
+                requestedDark = decision.requestedDark,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = false,
+            ),
         )
     }
 

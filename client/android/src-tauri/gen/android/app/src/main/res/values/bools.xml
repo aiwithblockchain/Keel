@@ -1,0 +1,7 @@
+<resources>
+    <!-- Appearance setting switch. Keep in sync with APPEARANCE_SETTING_ENABLED
+         in packages/ui/src/settingsSections.ts, packages/ui/index.html and
+         client/android/index.html. Flip to true only together with the DayNight
+         launch theme and the first-frame gate (see README flip checklist). -->
+    <bool name="keel_appearance_enabled">false</bool>
+</resources>

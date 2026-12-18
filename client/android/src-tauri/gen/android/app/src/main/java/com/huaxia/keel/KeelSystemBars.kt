@@ -27,14 +27,17 @@ internal fun isNightUiMode(uiMode: Int): Boolean =
 
 /**
  * A runtime request from the shared UI (effective theme or fixed dark surface)
- * wins over the DayNight configuration; until the first request the current
- * uiMode picks the initial style. A remembered request is also used by a
- * recreated Activity so a fixed dark surface does not fall back to light.
+ * wins over everything. Without one, the hidden appearance switch pins dark so
+ * a system-light launch cannot flash light chrome against the dark UI; only
+ * when the switch is enabled does DayNight (uiMode) pick the initial surface.
+ * A remembered request is also used by a recreated Activity so a fixed dark
+ * surface does not fall back to light.
  */
 internal fun effectiveSystemBarDark(
     requestedDark: Boolean?,
     uiMode: Int,
-): Boolean = requestedDark ?: isNightUiMode(uiMode)
+    appearanceEnabled: Boolean,
+): Boolean = requestedDark ?: if (appearanceEnabled) isNightUiMode(uiMode) else true
 
 internal fun systemBarBackgroundArgb(
     darkSurface: Boolean,
@@ -99,10 +102,13 @@ object KeelSystemBars {
         }
     }
 
-    /** Initial or recreated Activity style: runtime override, else DayNight. */
+    /**
+     * Initial or recreated Activity style: a runtime request wins; without
+     * one the appearance switch pins dark while hidden, else DayNight (uiMode).
+     */
     @JvmStatic
-    fun desiredDarkFor(uiMode: Int): Boolean =
-        effectiveSystemBarDark(requestedDark, uiMode)
+    fun desiredDarkFor(uiMode: Int, appearanceEnabled: Boolean): Boolean =
+        effectiveSystemBarDark(requestedDark, uiMode, appearanceEnabled)
 
     /** Registers the interface before wry loads the page; re-run per WebView. */
     @JvmStatic

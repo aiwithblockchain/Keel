@@ -53,12 +53,16 @@ class MainActivity : TauriActivity() {
     // Draft cleanup is not this Activity's job: the shell's startup
     // maintenance runs it under the storage fence before the command channel
     // opens (design v7 §5.4), and onDestroy hands the rest to RunEvent::Exit.
+    // The launch theme is fixed dark while the appearance switch is hidden;
+    // the first frame follows the effective style (runtime request first, then
+    // the hidden-switch pin or uiMode when enabled). A recreated Activity
+    // remembers a fixed dark surface instead of falling back.
     KeelSystemBars.attach(this)
-    // DayNight covers the launch window; the first frame follows the current
-    // uiMode, or the remembered runtime style when recreating inside a fixed
-    // dark surface such as the scanner overlay or full-screen viewer.
     applySystemBars(
-      KeelSystemBars.desiredDarkFor(resources.configuration.uiMode),
+      KeelSystemBars.desiredDarkFor(
+        uiMode = resources.configuration.uiMode,
+        appearanceEnabled = appearanceEnabled(),
+      ),
     )
     // Edge-to-edge delivers the IME inset instead of resizing the window;
     // KeelPlatform shrinks the content area by that inset. adjustResize keeps
@@ -94,8 +98,14 @@ class MainActivity : TauriActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     // uiMode is in configChanges, so the Activity is not recreated; resync the
-    // remembered runtime style or the new DayNight default.
-    applySystemBars(KeelSystemBars.desiredDarkFor(newConfig.uiMode))
+    // remembered runtime style, the hidden-switch dark pin, or the DayNight
+    // default when the appearance switch is enabled.
+    applySystemBars(
+      KeelSystemBars.desiredDarkFor(
+        uiMode = newConfig.uiMode,
+        appearanceEnabled = appearanceEnabled(),
+      ),
+    )
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -143,6 +153,9 @@ class MainActivity : TauriActivity() {
     webView.isHorizontalScrollBarEnabled = false
     webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
   }
+
+  private fun appearanceEnabled(): Boolean =
+    resources.getBoolean(R.bool.keel_appearance_enabled)
 
   /**
    * Applies the system-bar tone and window background on the main thread.

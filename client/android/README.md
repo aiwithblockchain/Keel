@@ -74,6 +74,19 @@
 - 仓库内不提交真实或占位凭据值；拿到 FCM 凭据后在构建机本地放置该 JSON 再出包。
 - 运行时：`KeelPush.kt` 的 `KeelPushService`（Manifest `exported=false`）接收 FCM 回调；前台消息抑制系统横幅且不建本地通知，后台使用 FCM 默认系统通知。token 仅存放于应用私有缓存并经无参 JNI 回调通知 Rust，经 `PushToken`/`Zeroizing` 进入内核，不入日志/事件/前端；`current_token` 必须 GMS 与 Firebase 同时就绪才返回缓存 token（fail-closed）；通知点击清标记并比对已消费 marker 后经 `nativePushWake()` 发出恒为 `{}` 的 `push-wake` 事件（冷启动无论保存态均处理未消费 marker，重建/历史重放不二次唤醒；首次 `core_init` 前缓冲一次）。无 GMS/Play 服务不可用或 Firebase 未初始化时 `push_set_enabled(true)` 返回 `PUSH_UNAVAILABLE`，不提示、不注册、不崩溃；无 `google-services.json` 时构建与启动仍正常。
 
+## 外观设置开关与待翻转清单（D32 C2）
+
+- 当前开关均关闭且须同步：`packages/ui/src/settingsSections.ts` 的 `APPEARANCE_SETTING_ENABLED=false`、`packages/ui/index.html` 与 `client/android/index.html` 首帧门控中的 `APPEARANCE_SETTING_ENABLED=false`，以及 Android `res/values/bools.xml` 的 `keel_appearance_enabled=false`。
+- 关闭期间行为：
+  - `client/android/index.html` 的 ES5 首帧门控同步写 `data-theme="dark"`、不写 `data-appearance`（不打开浅色媒体兜底），并在 head 内联 `html,body{background:#0B1220}` 深色基底（同时预留 `html[data-theme="light"]` 切到 `#F4F8F7`）；
+  - `res/values/themes.xml` 与 `res/values-night/themes.xml` 固定 `Theme.Material3.Dark.NoActionBar` + `windowBackground=@color/keel_navy`（#0B1220）+ `windowLightStatusBar/windowLightNavigationBar=false`，系统浅色下启动窗口仍为深色；
+  - `MainActivity` 在 `requestedDark == null` 时把 `keel_appearance_enabled` 传入 `effectiveSystemBarDark`，开关关闭固定初始 `dark=true`，不随 uiMode 翻浅；`requestedDark != null` 的运行时 `setSystemBars` 请求仍优先。颜色资源 `keel_background`/`keel_light_background`/`keel_navy` 与运行时 `setSystemBars`（dark=true → #0B1220，dark=false → #F4F8F7）保留。
+- 待翻转清单（外观开关打开同批一次完成，缺一不可）：
+  1. DayNight 主题切回：`res/values/themes.xml` 与 `res/values-night/themes.xml` 改为 `Theme.Material3.DayNight.NoActionBar`、`android:windowBackground=@color/keel_background`，并设置深浅 `windowLightStatusBar`/`windowLightNavigationBar`（values 为 `true`，values-night 为 `false`），恢复浅色启动窗口。
+  2. `res/values/bools.xml` 的 `keel_appearance_enabled` 改为 `true`（或移除开关分支并恢复 MainActivity 按 uiMode 初始；`effectiveSystemBarDark` 的开关开启分支即随 uiMode）。
+  3. C3 开启分支：同步把 `packages/ui/src/settingsSections.ts`、`packages/ui/index.html`、`client/android/index.html` 的 `APPEARANCE_SETTING_ENABLED` 改为 `true`；两处 `index.html` 首帧门控的 `data-appearance="on"` 预置（localStorage `keel.theme.v1` + matchMedia 解析 `data-theme`）均按 `packages/ui/index.html` 为准保持等价。
+  4. 确认 `client/android/index.html` 内联底色随 `html[data-theme="light"]` 切到 `#F4F8F7`（深色保持 `#0B1220`），与 `packages/ui/index.html`/首帧门控同步；`packages/ui/index.html` 无此内联底色（其样式走 CSS token），不需改 `packages/ui`。再核对 `packages/ui/index.html` 与 `client/android/index.html` 两处首帧门控及 `bools.xml`/`settingsSections.ts` 常量一致，并复核 `KeelScanner` 固定深色/透明契约与运行时 `setSystemBars` 回归。
+
 ## 支持面
 
 - Android 11（API 30）及以上、GMS 设备；minSdk 30。Android 8–10（API 26–29）不再支持，新包无法安装。

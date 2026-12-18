@@ -1,10 +1,10 @@
 <resources>
-    <!-- DayNight base theme: the launch window follows system uiMode. The
-         runtime window background and system bar icons are synced by
-         MainActivity from the effective theme and fixed dark surfaces. -->
-    <style name="Theme.keel_android" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="android:windowBackground">@color/keel_background</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+    <!-- Fixed dark launch window while the appearance setting is hidden
+         (keel_appearance_enabled=false). DayNight and the light launch
+         background return only in the appearance flip batch; see README. -->
+    <style name="Theme.keel_android" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/keel_navy</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>
