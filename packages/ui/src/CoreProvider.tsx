@@ -12,6 +12,7 @@ import {
   refreshMembership,
   shouldPokeMembershipSession,
   startMembershipRefreshLoop,
+  syncMembershipSession,
   type MembershipStore,
 } from "./membershipState.ts";
 import {
@@ -36,20 +37,21 @@ export function CoreProvider({
   // the same snapshot; it resets with the host's mount, like the session.
   const membership = useMemo(() => createMembershipStore(), []);
   const loopRef = useRef<{ poke(): void } | null>(null);
-  // The entitlement belongs to an address: drop the cache whenever the
-  // signed-in address changes. Logout resets the address to "" and clears
-  // too; the first mount starts from "" with an empty cache and stays quiet.
+  // The entitlement belongs to an address. Logged-out views clear the cache
+  // regardless of any stale address; signed-in views switch account. The first
+  // mount starts from "" with an empty cache and stays quiet.
   useEffect(() => {
     const view = getSessionView();
-    membership.switchAccount(view.address);
+    syncMembershipSession(membership, view);
     return subscribeSessionView(() => {
       const next = getSessionView();
-      // Clear first so an in-flight read for the previous address is
-      // discarded by its epoch check before the new address is read.
-      membership.switchAccount(next.address);
+      // Logout clears the cache, epoch and backoff even with a stale address;
+      // a login/address switch clears before poking so an in-flight read for
+      // the previous address is discarded by its epoch check.
+      syncMembershipSession(membership, next);
       // A locked mount can fail and leave a backoff behind; once the host
-      // unlocks/logs in, switchAccount cleared that backoff and the loop can
-      // read immediately without waiting for the next foreground tick.
+      // unlocks/logs in, the session sync cleared that backoff and the loop
+      // can read immediately without waiting for the next foreground tick.
       if (shouldPokeMembershipSession(next)) {
         loopRef.current?.poke();
       }
@@ -64,6 +66,7 @@ export function CoreProvider({
       store: membership,
       core: client,
       subscribeAppState: (listener) => platform.subscribeAppState(listener),
+      getAppState: () => platform.getAppState(),
     });
     loopRef.current = loop;
     // The loop's own mount pass already reads the current session (the

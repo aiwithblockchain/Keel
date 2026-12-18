@@ -125,12 +125,13 @@ export class MembershipStore {
   }
 
   /**
-   * Drops the cached entitlement; the next read starts from `unknown`.
-   * Called when the session address changes or on logout, so account A's
-   * membership can never gate account B. Subscribers are kept.
+   * Drops the cached entitlement and the tracked address; the next read starts
+   * from `unknown`. Called when the session address changes or on logout, so
+   * account A's membership can never gate account B. Subscribers are kept.
    */
   clear(): void {
     this.#epoch += 1;
+    this.#address = "";
     this.#snapshot = null;
     this.#failures = 0;
     this.#emit();
@@ -138,14 +139,16 @@ export class MembershipStore {
 
   /**
    * Clears the cache only when the session moves to a different address.
-   * The first mount starts from `""` with an empty cache, so it never emits.
+   * Re-selecting the same address keeps the cache; after a logged-out clear
+   * the tracker is `""`, so returning to the same address clears the
+   * lock-screen backoff again.
    */
   switchAccount(address: string): void {
     if (address === this.#address) {
       return;
     }
-    this.#address = address;
     this.clear();
+    this.#address = address;
   }
 
   /** Counts a failed refresh and returns how long to wait before the next. */
@@ -221,6 +224,22 @@ export async function refreshMembership(
 }
 
 /**
+ * Keeps the entitlement store in step with the session view. A logged-out
+ * view (including hard lock with a stale address) clears the cache, epoch and
+ * failure backoff; a signed-in view switches to its address.
+ */
+export function syncMembershipSession(
+  store: MembershipStore,
+  view: { loggedIn: boolean; address: string },
+): void {
+  if (!view.loggedIn) {
+    store.clear();
+  } else {
+    store.switchAccount(view.address);
+  }
+}
+
+/**
  * A session view may poke the refresh loop only after a real login/unlock;
  * logout and hard-lock views (including empty addresses) just clear the store.
  */
@@ -244,16 +263,18 @@ export function startMembershipRefreshLoop(input: {
   store: MembershipStore;
   core: MembershipCore;
   subscribeAppState: (listener: (state: AppState) => void) => () => void;
+  getAppState?: () => AppState;
   now?: () => number;
 }): { poke(): void; stop(): void } {
   const { store, core, subscribeAppState } = input;
   const now = input.now ?? Date.now;
+  let active = input.getAppState ? input.getAppState() === "active" : true;
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastAttemptAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
 
   const pass = (): void => {
-    if (stopped) {
+    if (stopped || !active) {
       return;
     }
     const at = now();
@@ -281,7 +302,8 @@ export function startMembershipRefreshLoop(input: {
   };
 
   const stopApp = subscribeAppState((state) => {
-    if (state === "active") {
+    active = state === "active";
+    if (active) {
       startTimer();
       pass();
     } else {
@@ -289,10 +311,12 @@ export function startMembershipRefreshLoop(input: {
     }
   });
   // The host is normally already active when this mounts and will not replay
-  // an "active" event, so read once here; the minimum interval makes a fresh
-  // cache a no-op.
-  startTimer();
-  pass();
+  // an "active" event, so read once here; a background mount stays idle until
+  // the host enters the foreground.
+  if (active) {
+    startTimer();
+    pass();
+  }
 
   return {
     poke: pass,
