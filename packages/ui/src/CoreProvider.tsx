@@ -3,12 +3,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   type ReactNode,
 } from "react";
 
 import {
   createMembershipStore,
   refreshMembership,
+  shouldPokeMembershipSession,
   startMembershipRefreshLoop,
   type MembershipStore,
 } from "./membershipState.ts";
@@ -33,13 +35,24 @@ export function CoreProvider({
   // One entitlement cache per provider so the paywall and settings page see
   // the same snapshot; it resets with the host's mount, like the session.
   const membership = useMemo(() => createMembershipStore(), []);
+  const loopRef = useRef<{ poke(): void } | null>(null);
   // The entitlement belongs to an address: drop the cache whenever the
   // signed-in address changes. Logout resets the address to "" and clears
   // too; the first mount starts from "" with an empty cache and stays quiet.
   useEffect(() => {
-    membership.switchAccount(getSessionView().address);
+    const view = getSessionView();
+    membership.switchAccount(view.address);
     return subscribeSessionView(() => {
-      membership.switchAccount(getSessionView().address);
+      const next = getSessionView();
+      // Clear first so an in-flight read for the previous address is
+      // discarded by its epoch check before the new address is read.
+      membership.switchAccount(next.address);
+      // A locked mount can fail and leave a backoff behind; once the host
+      // unlocks/logs in, switchAccount cleared that backoff and the loop can
+      // read immediately without waiting for the next foreground tick.
+      if (shouldPokeMembershipSession(next)) {
+        loopRef.current?.poke();
+      }
     });
   }, [membership]);
   // Runtime consumer for the foreground refresh: activation plus the
@@ -52,7 +65,13 @@ export function CoreProvider({
       core: client,
       subscribeAppState: (listener) => platform.subscribeAppState(listener),
     });
+    loopRef.current = loop;
+    // The loop's own mount pass already reads the current session (the
+    // session effect above switched the address before this effect ran);
+    // a second poke here could race that in-flight read, so only session
+    // changes poke it.
     return () => {
+      loopRef.current = null;
       loop.stop();
     };
   }, [client, membership, platform]);

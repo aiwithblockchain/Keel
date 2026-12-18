@@ -221,6 +221,17 @@ export async function refreshMembership(
 }
 
 /**
+ * A session view may poke the refresh loop only after a real login/unlock;
+ * logout and hard-lock views (including empty addresses) just clear the store.
+ */
+export function shouldPokeMembershipSession(view: {
+  loggedIn: boolean;
+  address: string;
+}): boolean {
+  return view.loggedIn && view.address !== "";
+}
+
+/**
  * Keeps the cached entitlement fresh while the app is in the foreground: one
  * read on activation, then one per `MEMBERSHIP_REFRESH_TICK_MS` until the app
  * goes to the background. Every pass goes through

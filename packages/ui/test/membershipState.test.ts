@@ -20,6 +20,7 @@ import {
   membershipRefreshFailed,
   preGateRefresh,
   refreshMembership,
+  shouldPokeMembershipSession,
   shouldRefreshOnForeground,
   startMembershipRefreshLoop,
 } from "../src/membershipState.ts";
@@ -460,6 +461,109 @@ test("a failed refresh backs off before the loop tries again", async (t) => {
   t.mock.timers.reset();
 });
 
+test("a locked mount backoff is cleared by switchAccount and an immediate poke reads", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const clock = 1_000_000;
+  const store = createMembershipStore();
+  const core = spyCore(["reject", status({ until: 2_000_000 })]);
+  const loop = startMembershipRefreshLoop({
+    store,
+    core,
+    subscribeAppState: fakeAppState().subscribe,
+    now: () => clock,
+  });
+  await flush();
+  assert.equal(core.calls(), 1);
+  assert.equal(store.retryDelayMs(), MEMBERSHIP_REFRESH_BACKOFF_MS[0]);
+
+  // Unlock/auto-login delivers a logged-in non-empty session view. The
+  // address switch resets the failure streak before the loop is poked.
+  store.switchAccount("kl1accounta");
+  loop.poke();
+  await flush();
+  assert.equal(
+    core.calls(),
+    2,
+    "the unlock poke reads immediately without waiting for the 30s backoff",
+  );
+  assert.equal(store.phase(clock), "active");
+  loop.stop();
+  t.mock.timers.reset();
+});
+
+test("only a logged-in non-empty session view pokes membership", () => {
+  assert.equal(
+    shouldPokeMembershipSession({ loggedIn: true, address: "kl1accounta" }),
+    true,
+  );
+  assert.equal(
+    shouldPokeMembershipSession({ loggedIn: true, address: "" }),
+    false,
+  );
+  assert.equal(
+    shouldPokeMembershipSession({ loggedIn: false, address: "kl1accounta" }),
+    false,
+  );
+  assert.equal(
+    shouldPokeMembershipSession({ loggedIn: false, address: "" }),
+    false,
+  );
+
+  // Logout/hard lock resets the session address to "" and clears both the
+  // cached snapshot and any failure backoff.
+  const store = createMembershipStore();
+  store.switchAccount("kl1accounta");
+  seeded(store, Date.now() + 60_000);
+  store.noteFailure();
+  assert.equal(store.retryDelayMs(), 30_000);
+  store.switchAccount("");
+  assert.equal(store.getSnapshot(), null);
+  assert.equal(store.retryDelayMs(), 0);
+});
+
+test("switching accounts clears, pokes the loop and discards the old read", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let clock = 1_000_000;
+  const store = createMembershipStore();
+  store.switchAccount("kl1accounta");
+  const pending: Array<(status: MembershipStatus) => void> = [];
+  const core = {
+    membershipStatus: () =>
+      new Promise<MembershipStatus>((resolve) => {
+        pending.push(resolve);
+      }),
+  };
+  const loop = startMembershipRefreshLoop({
+    store,
+    core,
+    subscribeAppState: fakeAppState().subscribe,
+    now: () => clock,
+  });
+  await flush();
+  assert.equal(pending.length, 1, "the mount read for account A is in flight");
+
+  store.switchAccount("kl1accountb");
+  assert.equal(store.getSnapshot(), null, "B starts from a clean cache");
+  loop.poke();
+  await flush();
+  assert.equal(pending.length, 2, "B is read immediately after the switch");
+
+  const bUntil = clock + 600_000;
+  const aUntil = clock + 100_000;
+  pending[1](status({ until: bUntil }));
+  await flush();
+  assert.equal(store.getSnapshot()?.status.until, bUntil);
+  pending[0](status({ until: aUntil }));
+  await flush();
+  assert.equal(
+    store.getSnapshot()?.status.until,
+    bUntil,
+    "A's late answer must not overwrite B",
+  );
+  loop.stop();
+  t.mock.timers.reset();
+});
+
 test("only successful reads notify subscribers", async () => {
   const store = createMembershipStore();
   let emitted = 0;
@@ -576,8 +680,8 @@ test("CoreProvider feeds the session address into switchAccount", () => {
   );
   assert.match(
     coreProvider,
-    /switchAccount\(\s*getSessionView\(\)\.address\s*\)/,
-    "every read of the session view is forwarded to switchAccount",
+    /const view = getSessionView\(\);\s*membership\.switchAccount\(view\.address\);/,
+    "the initial session address is forwarded to switchAccount",
   );
   assert.match(
     coreProvider,
@@ -601,6 +705,42 @@ test("CoreProvider runs the foreground membership refresh loop", () => {
     coreProvider,
     /usePlatform\(\)/,
     "the provider reads the adapter from PlatformProvider, not KeelApp",
+  );
+});
+
+test("CoreProvider pokes the loop only for a logged-in non-empty session", () => {
+  const subscription = sliceBetween(
+    coreProvider,
+    "return subscribeSessionView(() => {",
+    "});",
+  );
+  assert.match(subscription, /const next = getSessionView\(\);/);
+  assert.match(subscription, /membership\.switchAccount\(next\.address\);/);
+  assert.ok(
+    subscription.indexOf("membership.switchAccount(next.address)") <
+      subscription.indexOf("loopRef.current?.poke()"),
+    "the account switch clears the cache/epoch before the poke",
+  );
+  assert.match(
+    subscription,
+    /if \(shouldPokeMembershipSession\(next\)\) \{\s*loopRef\.current\?\.poke\(\);\s*\}/,
+    "the poke sits behind the loggedIn/non-empty-address guard",
+  );
+  assert.match(
+    coreProvider,
+    /const loopRef = useRef<\{ poke\(\): void \} \| null>\(null\);/,
+  );
+  const loopEffect = sliceBetween(
+    coreProvider,
+    "const loop = startMembershipRefreshLoop({",
+    "}, [client, membership, platform]);",
+  );
+  assert.match(loopEffect, /loopRef\.current = loop;/);
+  assert.match(loopEffect, /loopRef\.current = null;/);
+  assert.match(loopEffect, /loop\.stop\(\);/);
+  assert.match(
+    membershipSource,
+    /export function shouldPokeMembershipSession\(view: \{\s*loggedIn: boolean;\s*address: string;\s*\}\): boolean \{\s*return view\.loggedIn && view\.address !== "";\s*\}/,
   );
 });
 
