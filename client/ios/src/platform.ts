@@ -9,7 +9,10 @@ import type {
   PlatformAdapter,
 } from "@keel/contracts";
 
-import { liveSafeAreaInsets } from "./safeArea.ts";
+import {
+  liveSafeAreaInsets,
+  subscribeSafeAreaInsets as subscribeIosSafeAreaInsets,
+} from "./safeArea.ts";
 import {
   scanSetTorch,
   scanStart,
@@ -379,8 +382,8 @@ export function createIosPlatform(
     getSafeAreaInsets() {
       return liveSafeAreaInsets();
     },
-    subscribeSafeAreaInsets() {
-      return () => undefined;
+    subscribeSafeAreaInsets(listener) {
+      return subscribeIosSafeAreaInsets(listener);
     },
     async clearClipboard() {
       // Same native command as Android. WebKit refuses scripted clipboard

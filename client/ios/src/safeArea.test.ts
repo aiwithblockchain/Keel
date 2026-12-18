@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { SafeAreaInsets } from "@keel/contracts";
+
 import { createIosPlatform } from "./platform.ts";
 import {
   liveSafeAreaInsets,
@@ -14,9 +16,17 @@ interface FakeDom {
   paddingValues?: Record<string, string>;
 }
 
+interface FakeObserver {
+  target: unknown;
+  options: MutationObserverInit | undefined;
+  disconnected: boolean;
+  trigger(): void;
+}
+
 interface FakeCalls {
   declared: [string, string][];
   read: string[];
+  observers: FakeObserver[];
 }
 
 /**
@@ -25,7 +35,33 @@ interface FakeCalls {
  * Globals are restored even when the assertion throws.
  */
 function withFakeDom<T>(dom: FakeDom, run: (calls: FakeCalls) => T): T {
-  const calls: FakeCalls = { declared: [], read: [] };
+  const observers: FakeObserver[] = [];
+  const calls: FakeCalls = { declared: [], read: [], observers };
+  class FakeMutationObserver implements FakeObserver {
+    target: unknown = null;
+    options: MutationObserverInit | undefined;
+    disconnected = false;
+    handler: MutationCallback;
+    constructor(handler: MutationCallback) {
+      this.handler = handler;
+      observers.push(this);
+    }
+    observe(target: unknown, options?: MutationObserverInit) {
+      this.target = target;
+      this.options = options;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    takeRecords(): MutationRecord[] {
+      return [];
+    }
+    trigger() {
+      if (!this.disconnected) {
+        this.handler([], this as unknown as MutationObserver);
+      }
+    }
+  }
   const node = {
     style: {
       setProperty(name: string, value: string) {
@@ -54,13 +90,16 @@ function withFakeDom<T>(dom: FakeDom, run: (calls: FakeCalls) => T): T {
   const globals = globalThis as unknown as Record<string, unknown>;
   const savedDocument = globals.document;
   const savedComputed = globals.getComputedStyle;
+  const savedObserver = globals.MutationObserver;
   try {
     globals.document = doc;
     globals.getComputedStyle = computed;
+    globals.MutationObserver = FakeMutationObserver;
     return run(calls);
   } finally {
     globals.document = savedDocument;
     globals.getComputedStyle = savedComputed;
+    globals.MutationObserver = savedObserver;
   }
 }
 
@@ -167,4 +206,62 @@ test("a missing --keel-safe-bottom falls back to 0 (downgrade)", () => {
   // An old bundle or a non-iOS shell injects no variable; 0 is the previous
   // constant layout, a downgrade rather than an error.
   assert.deepEqual(insets, { top: 0, right: 0, bottom: 0, left: 0 });
+});
+
+test("the adapter re-reads insets when the shell injects a new bottom after resize", () => {
+  const platform = createIosPlatform();
+  const rootValues: Record<string, string> = {
+    [SAFE_BOTTOM_PROPERTY]: "34px",
+  };
+  const paddingValues: Record<string, string> = {
+    "padding-top": "47px",
+    "padding-right": "0px",
+    "padding-left": "0px",
+  };
+  const seen: SafeAreaInsets[] = [];
+  withFakeDom({ rootValues, paddingValues }, (calls) => {
+    const stop = platform.subscribeSafeAreaInsets((insets) => seen.push(insets));
+    const observer = calls.observers[0];
+    assert.ok(observer, "subscription installs a root style observer");
+    assert.deepEqual(observer.options, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+    assert.equal(seen.length, 0, "subscribe does not notify before an update");
+
+    // The resize handler can read before the shell's delayed injection lands.
+    assert.equal(platform.getSafeAreaInsets().bottom, 34);
+
+    // Rotation injection lands late: update bottom and top together.
+    rootValues[SAFE_BOTTOM_PROPERTY] = "21px";
+    paddingValues["padding-top"] = "0px";
+    observer.trigger();
+    assert.deepEqual(seen, [{ top: 0, right: 0, bottom: 21, left: 0 }]);
+    assert.deepEqual(platform.getSafeAreaInsets(), {
+      top: 0,
+      right: 0,
+      bottom: 21,
+      left: 0,
+    });
+
+    // Unrelated root style writes with the same insets are coalesced.
+    observer.trigger();
+    assert.equal(seen.length, 1);
+
+    stop();
+    assert.equal(observer.disconnected, true);
+    rootValues[SAFE_BOTTOM_PROPERTY] = "34px";
+    observer.trigger();
+    assert.equal(seen.length, 1, "a stopped subscription stays silent");
+  });
+});
+
+test("subscribeSafeAreaInsets is a safe no-op without a DOM observer", () => {
+  const platform = createIosPlatform();
+  let calls = 0;
+  const stop = platform.subscribeSafeAreaInsets(() => {
+    calls += 1;
+  });
+  stop();
+  assert.equal(calls, 0);
 });

@@ -6,11 +6,14 @@ import type {
   NotificationPermission,
   PermissionKind,
   PlatformAdapter,
-  SafeAreaInsets,
 } from "@keel/contracts";
 import { createBackRouter } from "@keel/ui/backRouter";
 
 import { permissionStatus } from "./permissionStatus.ts";
+import {
+  liveSafeAreaInsets,
+  subscribeSafeAreaInsets as subscribeAndroidSafeAreaInsets,
+} from "./safeArea.ts";
 import {
   scanSetTorch,
   scanStart,
@@ -38,8 +41,6 @@ declare global {
     __keelBack?: () => boolean;
   }
 }
-
-const insets: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 type PermissionStateShape = Awaited<
   ReturnType<PlatformAdapter["getPermission"]>
@@ -420,10 +421,10 @@ export function createAndroidPlatform(
       return () => undefined;
     },
     getSafeAreaInsets() {
-      return insets;
+      return liveSafeAreaInsets();
     },
-    subscribeSafeAreaInsets() {
-      return () => undefined;
+    subscribeSafeAreaInsets(listener) {
+      return subscribeAndroidSafeAreaInsets(listener);
     },
     async clearClipboard() {
       try {

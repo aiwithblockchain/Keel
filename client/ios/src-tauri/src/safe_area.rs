@@ -56,13 +56,20 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     });
 }
 
+/// Maps a native bottom-inset reading to the CSS pixel value to inject.
+/// `None` (no window yet or a timed-out read) keeps the previous value
+/// untouched; `Some(0.0)` is a real window reporting zero and must write
+/// `0px` (for example after rotation).
+fn bottom_px(bottom: Option<f64>) -> Option<i64> {
+    bottom.map(|value| value.round().max(0.0) as i64)
+}
+
 fn eval_now<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     // No scene/window yet or a timed-out read must not clobber a value a
     // previous pass already set; only a real window reporting 0 writes 0.
-    let Some(bottom) = bottom_inset() else {
+    let Some(px) = bottom_px(bottom_inset()) else {
         return;
     };
-    let px = bottom.round().max(0.0) as i64;
     let _ = window.eval(format!(
         "document.documentElement.style.setProperty('{VAR}', '{px}px')"
     ));
@@ -128,5 +135,22 @@ mod imp {
             }
         }
         fallback
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bottom_px;
+
+    #[test]
+    fn bottom_px_keeps_missing_readings_and_writes_real_zero() {
+        // No window / timed-out read must leave the existing CSS value alone.
+        assert_eq!(bottom_px(None), None);
+        // A real window reporting zero after rotation must overwrite the old
+        // portrait value with 0px.
+        assert_eq!(bottom_px(Some(0.0)), Some(0));
+        assert_eq!(bottom_px(Some(34.0)), Some(34));
+        assert_eq!(bottom_px(Some(20.6)), Some(21));
+        assert_eq!(bottom_px(Some(-3.0)), Some(0));
     }
 }

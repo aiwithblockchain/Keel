@@ -171,6 +171,40 @@ test("the viewfinder follows the available-height formula", () => {
   assert.equal(scanFrameSize(300, { top: 0, bottom: 0 }), 160);
 });
 
+test("the overlay re-reads viewport and insets and binds layout.frame", () => {
+  assert.deepEqual(
+    [375, 390, 360].map((height) =>
+      scanFrameSize(height, { top: 0, bottom: 21 }),
+    ),
+    [184, 199, 169],
+    "the three landscape frame tiers stay pinned",
+  );
+  const measure = slice(
+    overlay,
+    "const measure = () => {",
+    "// Backgrounding keeps the overlay",
+  );
+  assert.match(
+    measure,
+    /setViewport\(\{ width: window\.innerWidth, height: window\.innerHeight \}\);/,
+  );
+  assert.match(measure, /window\.addEventListener\("resize", measure\);/);
+  assert.match(
+    measure,
+    /const unsubscribe = platform\.subscribeSafeAreaInsets\(measure\);/,
+  );
+  assert.match(measure, /window\.removeEventListener\("resize", measure\);/);
+  assert.match(measure, /unsubscribe\(\);/);
+  assert.match(
+    overlay,
+    /const layout = scanLayout\(viewport, platform\.getSafeAreaInsets\(\)\);/,
+  );
+  assert.match(
+    overlay,
+    /style=\{\{ width: layout\.frame, height: layout\.frame \}\}/,
+  );
+});
+
 test("the hint hides once the available height runs out", () => {
   const at = (height: number) =>
     scanLayout({ width: 800, height }, { top: 0, bottom: 21 });

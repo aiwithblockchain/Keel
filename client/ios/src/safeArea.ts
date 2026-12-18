@@ -99,3 +99,53 @@ export function liveSafeAreaInsets(): SafeAreaInsets {
     return { top: 0, right: 0, bottom: 0, left: 0 };
   }
 }
+
+export type SafeAreaListener = (insets: SafeAreaInsets) => void;
+
+function sameInsets(a: SafeAreaInsets, b: SafeAreaInsets): boolean {
+  return (
+    a.top === b.top &&
+    a.right === b.right &&
+    a.bottom === b.bottom &&
+    a.left === b.left
+  );
+}
+
+/**
+ * Notifies the listener whenever the root's injected safe-area values change.
+ * The shell writes `--keel-safe-bottom` onto `document.documentElement.style`
+ * after rotation/resize, sometimes after the WebView's own resize event; a
+ * root style observer catches that delayed injection (and its retries) so
+ * consumers re-render with fresh insets. Returns a no-op unsubscribe without a
+ * DOM or MutationObserver.
+ */
+export function subscribeSafeAreaInsets(listener: SafeAreaListener): () => void {
+  if (
+    typeof document === "undefined" ||
+    typeof MutationObserver !== "function"
+  ) {
+    return () => undefined;
+  }
+  const root = document.documentElement;
+  if (!root) {
+    return () => undefined;
+  }
+  let active = true;
+  let last: SafeAreaInsets | null = null;
+  const observer = new MutationObserver(() => {
+    if (!active) {
+      return;
+    }
+    const next = liveSafeAreaInsets();
+    if (last !== null && sameInsets(last, next)) {
+      return;
+    }
+    last = next;
+    listener(next);
+  });
+  observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+  return () => {
+    active = false;
+    observer.disconnect();
+  };
+}
