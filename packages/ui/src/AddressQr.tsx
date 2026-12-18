@@ -42,7 +42,7 @@ export function AddressQr({ value }: { value: string }) {
     >
       <path
         d={modules.join("")}
-        fill="var(--navy)"
+        fill="var(--qr-fg)"
         shapeRendering="crispEdges"
       />
     </svg>

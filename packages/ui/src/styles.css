@@ -66,9 +66,19 @@
   --viewer-bg: rgba(4, 10, 14, 0.94);
   --viewer-notice-bg: rgba(10, 22, 30, 0.94);
   --viewer-fg: #e9f4f2;
+  --viewer-muted: rgba(233, 244, 242, 0.58);
+  --viewer-surface: rgba(233, 244, 242, 0.055);
+  --viewer-surface-hover: rgba(233, 244, 242, 0.095);
+  --viewer-border: rgba(233, 244, 242, 0.13);
+  --viewer-border-hover: rgba(233, 244, 242, 0.58);
+  --viewer-border-strong: rgba(233, 244, 242, 0.24);
+  --viewer-accent: #5eead4;
   --scan-fg: #e9f4f2;
   --scan-fg-muted: rgba(233, 244, 242, 0.72);
+  --scan-fg-subtle: rgba(233, 244, 242, 0.58);
   --scan-border: rgba(233, 244, 242, 0.18);
+  --scan-border-hover: rgba(233, 244, 242, 0.58);
+  --scan-surface-hover: rgba(233, 244, 242, 0.095);
   --scan-mask: rgba(5, 8, 15, 0.55);
   --scan-card-bg: rgba(5, 8, 15, 0.82);
   --scan-notice-bg: rgba(5, 8, 15, 0.86);
@@ -1635,7 +1645,7 @@ html.keel-keyboard-open .content.new-chat {
   height: 180px;
   margin: 12px auto;
   border-radius: 10px;
-  background: var(--ice);
+  background: var(--qr-bg);
 }
 
 .qr-address {
@@ -3138,7 +3148,7 @@ button.msg-voice-play:disabled {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(4, 10, 14, 0.94);
+  background: var(--viewer-bg);
   display: flex;
   flex-direction: column;
   padding: calc(10px + env(safe-area-inset-top)) 16px
@@ -3167,7 +3177,7 @@ button.msg-voice-play:disabled {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
-  color: var(--ice);
+  color: var(--viewer-fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3176,7 +3186,7 @@ button.msg-voice-play:disabled {
 .viewer-count {
   flex: 0 0 auto;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--viewer-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -3193,9 +3203,8 @@ button.msg-voice-play:disabled {
   max-width: calc(100vw - 32px);
   padding: 10px 14px;
   border-radius: 12px;
-  background: rgba(10, 22, 30, 0.94);
-  /* Fixed viewer surface: --text is theme-able now that it is defined, and
-     the phase A media fallback makes it dark on light systems. */
+  background: var(--viewer-notice-bg);
+  /* Fixed viewer surface: fixed tokens never flip in light. */
   color: var(--viewer-fg);
 }
 
@@ -3273,7 +3282,7 @@ button.msg-voice-play:disabled {
   gap: 12px;
   padding: 6px 2px 0;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--viewer-muted);
 }
 
 .viewer-meta > span:first-child {
@@ -3307,32 +3316,32 @@ button.msg-voice-play:disabled {
 }
 
 /* The viewer is a fixed dark surface. Shared controls below (.icon-btn,
-   .secondary, .hint) are theme-able for core pages, so keep the viewer's
-   controls on the fixed dark palette. */
+   .secondary, .hint) follow the semantic tokens on core pages, so keep the
+   viewer's controls on the fixed dark palette. */
 .viewer .hint {
-  color: rgba(233, 244, 242, 0.58);
+  color: var(--viewer-muted);
 }
 
 .viewer .icon-btn {
-  background: rgba(233, 244, 242, 0.055);
-  border-color: rgba(233, 244, 242, 0.13);
+  background: var(--viewer-surface);
+  border-color: var(--viewer-border);
   color: var(--viewer-fg);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .viewer .icon-btn:hover {
-    border-color: rgba(233, 244, 242, 0.58);
-    background: rgba(233, 244, 242, 0.095);
+    border-color: var(--viewer-border-hover);
+    background: var(--viewer-surface-hover);
   }
 }
 
 .viewer-notice .secondary {
-  border-color: rgba(233, 244, 242, 0.24);
+  border-color: var(--viewer-border-strong);
   color: var(--viewer-fg);
 }
 
 .viewer button:focus-visible {
-  outline-color: var(--scan-accent);
+  outline-color: var(--viewer-accent);
 }
 
 .viewer-hint {
@@ -3340,7 +3349,7 @@ button.msg-voice-play:disabled {
   margin: 6px 2px 0;
   font-size: 11px;
   line-height: 1.45;
-  color: var(--muted);
+  color: var(--viewer-muted);
 }
 
 .viewer-note {
@@ -3348,7 +3357,7 @@ button.msg-voice-play:disabled {
   margin: 8px 2px 0;
   font-size: 11px;
   line-height: 1.45;
-  color: var(--muted);
+  color: var(--viewer-muted);
 }
 
 /* CH-01 message requests. Filtered cards fold the preview behind Show / Block;
@@ -4529,7 +4538,7 @@ button.msg-voice-play:disabled {
   z-index: 32;
   display: flex;
   flex-direction: column;
-  color: var(--ice);
+  color: var(--scan-fg);
   background: transparent;
 }
 
@@ -4564,12 +4573,12 @@ html.scanning .tabbar {
 
 .scan-screen::before {
   top: 0;
-  background: linear-gradient(rgba(5, 8, 15, 0.6), rgba(5, 8, 15, 0));
+  background: linear-gradient(var(--scan-gradient), var(--scan-gradient-clear));
 }
 
 .scan-screen::after {
   bottom: 0;
-  background: linear-gradient(rgba(5, 8, 15, 0), rgba(5, 8, 15, 0.6));
+  background: linear-gradient(var(--scan-gradient-clear), var(--scan-gradient));
 }
 
 .scan-top {
@@ -4604,16 +4613,16 @@ html.scanning .tabbar {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: rgba(5, 8, 15, 0.55);
-  border: 1px solid rgba(233, 244, 242, 0.18);
+  background: var(--scan-mask);
+  border: 1px solid var(--scan-border);
   color: var(--scan-fg);
   pointer-events: auto;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .scan-screen .scan-close:hover {
-    border-color: rgba(233, 244, 242, 0.58);
-    background: rgba(233, 244, 242, 0.095);
+    border-color: var(--scan-border-hover);
+    background: var(--scan-surface-hover);
     color: var(--scan-fg);
   }
 }
@@ -4641,20 +4650,20 @@ html.scanning .tabbar {
 .scan-frame {
   position: relative;
   flex: none;
-  border: 1px solid rgba(233, 244, 242, 0.18);
+  border: 1px solid var(--scan-border);
   border-radius: 24px;
   /* The rim mask: the 100vmax spread dims everything outside the frame the
      way four overlay blocks would, and the radius shapes the hole. */
-  box-shadow: 0 0 0 100vmax rgba(5, 8, 15, 0.55);
+  box-shadow: 0 0 0 100vmax var(--scan-mask);
 }
 
 .scan-corner {
   position: absolute;
   width: 22px;
   height: 22px;
-  border: 2px solid var(--signal);
+  border: 2px solid var(--scan-accent);
   border-radius: 4px;
-  filter: drop-shadow(0 0 1px rgba(233, 244, 242, 0.7));
+  filter: drop-shadow(0 0 1px var(--scan-corner-glow));
 }
 
 .scan-corner-tl {
@@ -4694,9 +4703,9 @@ html.scanning .tabbar {
   margin: 0;
   font-size: 14px;
   line-height: 1.4;
-  color: rgba(233, 244, 242, 0.72);
+  color: var(--scan-fg-muted);
   text-align: center;
-  text-shadow: 0 0 8px rgba(5, 8, 15, 0.6);
+  text-shadow: 0 0 8px var(--scan-gradient);
 }
 
 /* One notice at a time, just under the top bar; it never takes touches. */
@@ -4709,8 +4718,8 @@ html.scanning .tabbar {
   margin: 0;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(5, 8, 15, 0.86);
-  color: var(--ice);
+  background: var(--scan-notice-bg);
+  color: var(--scan-fg);
   font-size: 13px;
   line-height: 1.4;
   text-align: center;
@@ -4736,9 +4745,9 @@ html.scanning .tabbar {
   flex-direction: column;
   gap: 12px;
   padding: 18px;
-  border: 1px solid rgba(233, 244, 242, 0.18);
+  border: 1px solid var(--scan-border);
   border-radius: 16px;
-  background: rgba(5, 8, 15, 0.82);
+  background: var(--scan-card-bg);
 }
 
 .scan-card strong {
@@ -4749,12 +4758,12 @@ html.scanning .tabbar {
   margin: 0;
   font-size: 13px;
   line-height: 1.55;
-  color: rgba(233, 244, 242, 0.72);
+  color: var(--scan-fg-muted);
 }
 
 /* Shared ghost/focus rules follow the theme; the scanner stays fixed dark. */
 .scan-card .ghost {
-  color: rgba(233, 244, 242, 0.58);
+  color: var(--scan-fg-subtle);
 }
 
 .scan-screen button:focus-visible {
@@ -4772,15 +4781,15 @@ html.scanning .tabbar {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: rgba(5, 8, 15, 0.55);
-  border: 1px solid rgba(233, 244, 242, 0.18);
-  color: var(--ice);
+  background: var(--scan-mask);
+  border: 1px solid var(--scan-border);
+  color: var(--scan-fg);
 }
 
 .scan-torch[aria-pressed="true"] {
-  background: var(--signal);
-  border-color: var(--signal);
-  color: var(--navy);
+  background: var(--scan-accent);
+  border-color: var(--scan-accent);
+  color: var(--scan-on-accent);
 }
 
 .scan-torch:disabled {
@@ -4794,7 +4803,7 @@ html.scanning .tabbar {
   align-self: stretch;
   margin: 0 16px calc(12px + var(--keel-safe-bottom, 0px));
   min-height: 44px;
-  color: var(--ice);
+  color: var(--scan-fg);
   font-size: 14px;
 }
 

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 const membershipCss = readFileSync(
@@ -132,9 +134,19 @@ const FIXED_TOKENS: Record<string, string> = {
   "--viewer-bg": "rgba(4, 10, 14, 0.94)",
   "--viewer-notice-bg": "rgba(10, 22, 30, 0.94)",
   "--viewer-fg": "#e9f4f2",
+  "--viewer-muted": "rgba(233, 244, 242, 0.58)",
+  "--viewer-surface": "rgba(233, 244, 242, 0.055)",
+  "--viewer-surface-hover": "rgba(233, 244, 242, 0.095)",
+  "--viewer-border": "rgba(233, 244, 242, 0.13)",
+  "--viewer-border-hover": "rgba(233, 244, 242, 0.58)",
+  "--viewer-border-strong": "rgba(233, 244, 242, 0.24)",
+  "--viewer-accent": "#5eead4",
   "--scan-fg": "#e9f4f2",
   "--scan-fg-muted": "rgba(233, 244, 242, 0.72)",
+  "--scan-fg-subtle": "rgba(233, 244, 242, 0.58)",
   "--scan-border": "rgba(233, 244, 242, 0.18)",
+  "--scan-border-hover": "rgba(233, 244, 242, 0.58)",
+  "--scan-surface-hover": "rgba(233, 244, 242, 0.095)",
   "--scan-mask": "rgba(5, 8, 15, 0.55)",
   "--scan-card-bg": "rgba(5, 8, 15, 0.82)",
   "--scan-notice-bg": "rgba(5, 8, 15, 0.86)",
@@ -495,6 +507,12 @@ function leafRules(source: string): { selector: string; body: string }[] {
 
 const FIXED_SURFACE_MARKERS = [".viewer", ".scan-", ".qr-frame"];
 
+const TOKEN_DEFINITION_SELECTORS = new Set([
+  ":root",
+  ':root[data-theme="light"]',
+  ':root[data-appearance="on"]:not([data-theme])',
+]);
+
 function isFixedSurfaceRule(selector: string): boolean {
   return FIXED_SURFACE_MARKERS.some((marker) => selector.includes(marker));
 }
@@ -503,12 +521,13 @@ function isThemeableRuleSelector(selector: string): boolean {
   if (selector.length === 0) {
     return false;
   }
-  // Keyframe steps, token blocks and the fixed dark surfaces never carry
-  // themeable core colors.
+  // Keyframe steps, exact token definition blocks and the fixed dark surfaces
+  // never carry themeable core colors. Component overrides scoped with
+  // :root[data-theme="light"] stay in the scan.
   if (/^(?:from|to|\d+%)$/.test(selector)) {
     return false;
   }
-  if (selector.startsWith(":root")) {
+  if (TOKEN_DEFINITION_SELECTORS.has(selector)) {
     return false;
   }
   if (isFixedSurfaceRule(selector)) {
@@ -579,6 +598,9 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".plan-card strong",
     ".membership-link",
     ".membership-voice-draft",
+    // Light-only component overrides (semantic tokens only).
+    ':root[data-theme="light"] .msg.me',
+    ':root[data-theme="light"] .tab[aria-selected="true"]',
   ]) {
     assert.ok(
       themeableRules.some((rule) => rule.selector === selector),
@@ -587,38 +609,159 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
   }
 });
 
-test("fixed dark surfaces keep their own control colors after core migration", () => {
+test("fixed dark surfaces use fixed tokens after phase B2a", () => {
   const findRule = (selector: string): string => {
     const rule = leafRules(css).find((entry) => entry.selector === selector);
     assert.ok(rule, `missing ${selector}`);
     return rule.body;
   };
-  const viewerButton = findRule(".viewer .icon-btn");
-  assert.match(viewerButton, /color:\s*var\(--viewer-fg\)/);
-  assert.doesNotMatch(viewerButton, /var\(--text\)/);
-  const viewerSecondary = findRule(".viewer-notice .secondary");
-  assert.match(viewerSecondary, /color:\s*var\(--viewer-fg\)/);
-  const scanClose = findRule(".scan-close");
-  assert.match(scanClose, /color:\s*var\(--scan-fg\)/);
-  const scanGhost = findRule(".scan-card .ghost");
-  assert.match(scanGhost, /color:\s*rgba\(233, 244, 242, 0\.58\)/);
-  const viewerHint = findRule(".viewer .hint");
-  assert.match(viewerHint, /color:\s*rgba\(233, 244, 242, 0\.58\)/);
-  assert.doesNotMatch(viewerHint, /var\(--text-muted\)/);
+  const expectations: Array<[string, RegExp]> = [
+    [".qr-frame", /background:\s*var\(--qr-bg\)/],
+    [".viewer", /background:\s*var\(--viewer-bg\)/],
+    [".viewer-title", /color:\s*var\(--viewer-fg\)/],
+    [".viewer-count", /color:\s*var\(--viewer-muted\)/],
+    [".viewer-notice", /background:\s*var\(--viewer-notice-bg\)/],
+    [".viewer-notice", /color:\s*var\(--viewer-fg\)/],
+    [".viewer-meta", /color:\s*var\(--viewer-muted\)/],
+    [".viewer .hint", /color:\s*var\(--viewer-muted\)/],
+    [".viewer .icon-btn", /background:\s*var\(--viewer-surface\)/],
+    [".viewer .icon-btn", /border-color:\s*var\(--viewer-border\)/],
+    [".viewer .icon-btn", /color:\s*var\(--viewer-fg\)/],
+    [".viewer .icon-btn:hover", /border-color:\s*var\(--viewer-border-hover\)/],
+    [".viewer .icon-btn:hover", /background:\s*var\(--viewer-surface-hover\)/],
+    [".viewer-notice .secondary", /border-color:\s*var\(--viewer-border-strong\)/],
+    [".viewer-notice .secondary", /color:\s*var\(--viewer-fg\)/],
+    [".viewer button:focus-visible", /outline-color:\s*var\(--viewer-accent\)/],
+    [".viewer-hint", /color:\s*var\(--viewer-muted\)/],
+    [".viewer-note", /color:\s*var\(--viewer-muted\)/],
+    [".scan-screen", /color:\s*var\(--scan-fg\)/],
+    [".scan-screen", /background:\s*transparent/],
+    [
+      ".scan-screen::before",
+      /linear-gradient\(var\(--scan-gradient\), var\(--scan-gradient-clear\)\)/,
+    ],
+    [
+      ".scan-screen::after",
+      /linear-gradient\(var\(--scan-gradient-clear\), var\(--scan-gradient\)\)/,
+    ],
+    [".scan-close", /background:\s*var\(--scan-mask\)/],
+    [".scan-close", /border:\s*1px solid var\(--scan-border\)/],
+    [".scan-close", /color:\s*var\(--scan-fg\)/],
+    [".scan-screen .scan-close:hover", /border-color:\s*var\(--scan-border-hover\)/],
+    [".scan-screen .scan-close:hover", /background:\s*var\(--scan-surface-hover\)/],
+    [".scan-frame", /border:\s*1px solid var\(--scan-border\)/],
+    [".scan-frame", /box-shadow:\s*0 0 0 100vmax var\(--scan-mask\)/],
+    [".scan-corner", /border:\s*2px solid var\(--scan-accent\)/],
+    [".scan-corner", /drop-shadow\(0 0 1px var\(--scan-corner-glow\)\)/],
+    [".scan-hint", /color:\s*var\(--scan-fg-muted\)/],
+    [".scan-hint", /text-shadow:\s*0 0 8px var\(--scan-gradient\)/],
+    [".scan-notice", /background:\s*var\(--scan-notice-bg\)/],
+    [".scan-notice", /color:\s*var\(--scan-fg\)/],
+    [".scan-card", /border:\s*1px solid var\(--scan-border\)/],
+    [".scan-card", /background:\s*var\(--scan-card-bg\)/],
+    [".scan-card p", /color:\s*var\(--scan-fg-muted\)/],
+    [".scan-card .ghost", /color:\s*var\(--scan-fg-subtle\)/],
+    [".scan-screen button:focus-visible", /outline-color:\s*var\(--scan-accent\)/],
+    [".scan-torch", /background:\s*var\(--scan-mask\)/],
+    [".scan-torch", /border:\s*1px solid var\(--scan-border\)/],
+    [".scan-torch", /color:\s*var\(--scan-fg\)/],
+    ['.scan-torch[aria-pressed="true"]', /background:\s*var\(--scan-accent\)/],
+    ['.scan-torch[aria-pressed="true"]', /border-color:\s*var\(--scan-accent\)/],
+    ['.scan-torch[aria-pressed="true"]', /color:\s*var\(--scan-on-accent\)/],
+    [".scan-manual", /color:\s*var\(--scan-fg\)/],
+  ];
+  for (const [selector, pattern] of expectations) {
+    assert.match(findRule(selector), pattern, `${selector} mapping`);
+  }
   for (const selector of [
+    ".viewer .icon-btn",
+    ".viewer-notice .secondary",
+    ".viewer .hint",
     ".viewer-count",
     ".viewer-meta",
     ".viewer-hint",
     ".viewer-note",
+    ".scan-card .ghost",
   ]) {
-    const rule = findRule(selector);
-    assert.match(rule, /color:\s*var\(--muted\)/, `${selector} stays legacy`);
     assert.doesNotMatch(
-      rule,
-      /var\(--text-muted\)/,
-      `${selector} must not flip before the fixed-surface phase`,
+      findRule(selector),
+      /var\(--text|var\(--muted|rgba\(/,
+      `${selector} must stay on fixed tokens`,
     );
   }
+});
+
+const FIXED_SURFACE_VARIABLE_ALLOWLIST = /^--(?:qr|viewer|scan|keel)-/;
+const FIXED_SURFACE_LEGACY_PATTERN =
+  /var\(--(?:navy|ice|signal(?:-dim)?|muted(?:-2)?|card(?:-2)?|brass(?:-dim)?|conn-[a-z-]+|line(?:-strong)?|danger)\)/;
+const HARDCODED_COLOR_PATTERN = /(?:#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\()/i;
+
+function fixedSurfaceViolations(
+  rules: { selector: string; body: string }[],
+): string[] {
+  const violations: string[] = [];
+  for (const rule of rules) {
+    if (!isFixedSurfaceRule(rule.selector)) {
+      continue;
+    }
+    if (FIXED_SURFACE_LEGACY_PATTERN.test(rule.body)) {
+      violations.push(`${rule.selector} still uses a legacy token`);
+    }
+    if (HARDCODED_COLOR_PATTERN.test(rule.body)) {
+      violations.push(`${rule.selector} still hardcodes a color`);
+    }
+    for (const match of rule.body.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)) {
+      if (!FIXED_SURFACE_VARIABLE_ALLOWLIST.test(match[1])) {
+        violations.push(
+          `${rule.selector} uses non-fixed variable ${match[1]}`,
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+test("fixed surfaces use only fixed or layout variables and no hardcoded colors", () => {
+  const rules = [...leafRules(css), ...leafRules(membershipCss)];
+  const fixedRules = rules.filter((rule) =>
+    isFixedSurfaceRule(rule.selector),
+  );
+  assert.ok(
+    fixedRules.length >= 20,
+    `only ${fixedRules.length} fixed-surface rules found`,
+  );
+  assert.deepEqual(fixedSurfaceViolations(rules), []);
+});
+
+test("fixed-surface variable allowlist rejects semantic tokens", () => {
+  const violations = fixedSurfaceViolations([
+    {
+      selector: ".viewer",
+      body: "color: var(--text); background: var(--surface);",
+    },
+  ]);
+  assert.ok(
+    violations.some((message) =>
+      message.includes("non-fixed variable --text"),
+    ),
+    "a semantic text token must be rejected on a fixed surface",
+  );
+  assert.ok(
+    violations.some((message) =>
+      message.includes("non-fixed variable --surface"),
+    ),
+    "a semantic surface token must be rejected on a fixed surface",
+  );
+  assert.deepEqual(
+    fixedSurfaceViolations([
+      {
+        selector: ".viewer",
+        body: "color: var(--viewer-fg); padding: calc(1px + var(--keel-safe-bottom, 0px));",
+      },
+    ]),
+    [],
+    "fixed tokens and layout variables remain allowed",
+  );
 });
 
 test("export intro follows the shared dialog surface after core migration", () => {
@@ -682,14 +825,13 @@ test("phase B1b surfaces keep their semantic mappings and fixed QR graphic", () 
     [".export-warning", /background:\s*var\(--danger-bg\)/],
     [".export-warning", /border-bottom:\s*1px solid var\(--danger-border\)/],
     [".export-warning", /color:\s*var\(--danger-ink\)/],
-    [".qr-frame", /background:\s*var\(--ice\)/],
   ];
   for (const [selector, pattern] of expectations) {
     assert.match(findRule(selector), pattern, `${selector} mapping`);
   }
   // .qr-address sits inside a .dialog as a <p>, so .dialog p's color wins the
   // cascade; the address rule must not keep a dead color declaration. The QR
-  // frame keeps its fixed ice backdrop and the SVG keeps --navy (B2a work).
+  // frame and SVG now use fixed tokens (phase B2a).
   assert.doesNotMatch(
     findRule(".qr-address"),
     /(?:^|[;\s])color\s*:/,
@@ -704,7 +846,7 @@ test("phase B1b surfaces keep their semantic mappings and fixed QR graphic", () 
     new URL("../src/AddressQr.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(qrSource, /fill="var\(--navy\)"/);
+  assert.match(qrSource, /fill="var\(--qr-fg\)"/);
 });
 
 test("membership styles use semantic tokens and keep light contrast", () => {
@@ -827,4 +969,87 @@ test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", 
   assert.ok(noticeRule, "missing .viewer-notice rule");
   assert.match(noticeRule, /color:\s*var\(--viewer-fg\);/);
   assert.doesNotMatch(noticeRule, /var\(--text\)/);
+});
+
+test("fixed surface tokens keep AA contrast on their dark backdrops", () => {
+  const pairs: readonly [string, string, number][] = [
+    ["--qr-fg", "--qr-bg", 4.5],
+    ["--viewer-fg", "--viewer-bg", 4.5],
+    ["--viewer-fg", "--viewer-notice-bg", 4.5],
+    ["--viewer-fg", "--viewer-surface", 4.5],
+    ["--viewer-fg", "--viewer-surface-hover", 4.5],
+    ["--viewer-muted", "--viewer-bg", 4.5],
+    ["--scan-fg", "--scan-mask", 4.5],
+    ["--scan-fg", "--scan-card-bg", 4.5],
+    ["--scan-fg", "--scan-notice-bg", 4.5],
+    ["--scan-fg-muted", "--scan-card-bg", 4.5],
+    ["--scan-fg-subtle", "--scan-card-bg", 4.5],
+    ["--scan-on-accent", "--scan-accent", 4.5],
+  ];
+  for (const [foreground, background, minimum] of pairs) {
+    const ratio = contrastIn(darkBlock, foreground, background);
+    assert.ok(
+      ratio >= minimum,
+      `${foreground} on ${background} = ${ratio.toFixed(2)} < ${minimum}`,
+    );
+  }
+  assert.equal(rounded(contrastIn(darkBlock, "--qr-fg", "--qr-bg")), 16.66);
+  assert.equal(
+    rounded(contrastIn(darkBlock, "--viewer-fg", "--viewer-bg")),
+    17.77,
+  );
+  assert.equal(
+    rounded(contrastIn(darkBlock, "--viewer-fg", "--viewer-notice-bg")),
+    16.48,
+  );
+  assert.equal(
+    rounded(contrastIn(darkBlock, "--scan-fg", "--scan-mask")),
+    18.21,
+  );
+  assert.equal(
+    rounded(contrastIn(darkBlock, "--scan-fg", "--scan-card-bg")),
+    17.98,
+  );
+  assert.equal(
+    rounded(contrastIn(darkBlock, "--scan-fg", "--scan-notice-bg")),
+    17.95,
+  );
+});
+
+const HARDCODED_COLOR_ALLOWLIST: Record<string, number> = {
+  // Dev-only synthetic media placeholder SVG used by the browser dev shell.
+  "devMediaAdapter.ts": 5,
+};
+
+function listFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFiles(full));
+    } else {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+test("packages/ui/src hardcoded colors are limited to the explicit allowlist", () => {
+  const srcRoot = fileURLToPath(new URL("../src/", import.meta.url));
+  const countColors = (source: string): number =>
+    (source.match(/#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\(/gi) ?? []).length;
+  const counts: Record<string, number> = {};
+  for (const file of listFiles(srcRoot)) {
+    const rel = relative(srcRoot, file).split(sep).join("/");
+    const source = readFileSync(file, "utf8");
+    const literals = rel.endsWith(".css")
+      ? leafRules(source)
+          .filter((rule) => !TOKEN_DEFINITION_SELECTORS.has(rule.selector))
+          .reduce((total, rule) => total + countColors(rule.body), 0)
+      : countColors(source);
+    if (literals > 0) {
+      counts[rel] = literals;
+    }
+  }
+  assert.deepEqual(counts, HARDCODED_COLOR_ALLOWLIST);
 });
