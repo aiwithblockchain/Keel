@@ -1458,6 +1458,86 @@ def without_comments(source):
         kept.append(line)
     return "\n".join(kept)
 
+def skip_string(source, index):
+    """Returns the index just past the string literal starting at `index`."""
+    index += 1
+    while index < len(source):
+        if source[index] == "\\":
+            index += 2
+        elif source[index] == '"':
+            return index + 1
+        else:
+            index += 1
+    return index
+
+
+def balanced_end(source, start, opening, closing):
+    """Index just past the delimiter matching `source[start]`, skipping strings."""
+    depth = 0
+    index = start
+    while index < len(source):
+        char = source[index]
+        if char == '"':
+            index = skip_string(source, index)
+            continue
+        if char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return -1
+
+
+def strip_cfg_test_modules(source):
+    """Drops `#[cfg(test)] mod ... { ... }` blocks from a Rust source."""
+    pattern = re.compile(
+        r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*"
+        r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*\{"
+    )
+    kept = []
+    position = 0
+    for match in pattern.finditer(source):
+        if match.start() < position:
+            continue
+        end = balanced_end(source, match.end() - 1, "{", "}")
+        if end == -1:
+            end = len(source)
+        kept.append(source[position : match.start()])
+        position = end
+    kept.append(source[position:])
+    return "".join(kept)
+
+
+def rust_function_body(source, name):
+    """Source of `fn name(...) { ... }`, found by balanced braces."""
+    match = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\(", source)
+    if not match:
+        return ""
+    brace = source.find("{", match.end())
+    if brace == -1:
+        return ""
+    end = balanced_end(source, brace, "{", "}")
+    return source[match.start() : end] if end != -1 else ""
+
+
+def kotlin_function_body(source, signature):
+    """Source of a Kotlin function/val starting at `signature` up to its brace end."""
+    start = source.find(signature)
+    if start == -1:
+        return ""
+    brace = source.find("{", start + len(signature))
+    if brace == -1:
+        return ""
+    end = balanced_end(source, brace, "{", "}")
+    return source[start:end] if end != -1 else ""
+
+
+kotlin = without_comments(kotlin)
+rust = without_comments(rust)
+rust_prod = strip_cfg_test_modules(rust)
+
 
 # Layer 1 (always): only dependency declaration lines are judged, so comments
 # that describe the ban stay legal while a real GMS coordinate is still caught.
@@ -1498,8 +1578,8 @@ for entry in ("external fun nativeScanResult(texts: Array<String>, token: Long)"
               "external fun nativeScanError(kind: String, token: Long)"):
     if entry not in kotlin:
         fail(f"KeelScanner.kt must declare {entry}")
-for call in ("nativeScanResult(texts.toTypedArray(), sessionToken)",
-             'nativeScanError("no_frames", sessionToken)'):
+for call in ("nativeScanResult(texts.toTypedArray(), token)",
+             'nativeScanError("no_frames", token)'):
     if call not in kotlin:
         fail(f"KeelScanner.kt must pass the session token at {call}")
 def call_sites(source, name):
@@ -1512,8 +1592,8 @@ def call_sites(source, name):
 
 
 for name, expected in (
-    ("nativeScanResult", "nativeScanResult(texts.toTypedArray(), sessionToken)"),
-    ("nativeScanError", 'nativeScanError("no_frames", sessionToken)'),
+    ("nativeScanResult", "nativeScanResult(texts.toTypedArray(), token)"),
+    ("nativeScanError", 'nativeScanError("no_frames", token)'),
 ):
     sites = call_sites(kotlin, name)
     if sites != [expected]:
@@ -1525,9 +1605,23 @@ if "private var sessionToken = 0L" not in kotlin:
     fail("KeelScanner.kt must initialise sessionToken to 0 (no session)")
 if "sessionToken = token" not in kotlin:
     fail("KeelScanner.kt must save the token start received")
-stop_body = re.search(r"fun stop\(\)\s*\{(.*?)\n    \}", kotlin, re.S)
-if not stop_body or "sessionToken = 0L" not in stop_body.group(1):
+stop_body = kotlin_function_body(kotlin, "fun stop()")
+if "sessionToken = 0L" not in stop_body:
     fail("KeelScanner.kt must clear sessionToken inside stop()")
+start_body = kotlin_function_body(
+    kotlin, "fun start(context: Context, token: Long): Boolean"
+)
+if "sessionToken = 0L" not in start_body:
+    fail("KeelScanner.kt must clear sessionToken on start failure paths")
+publish_body = kotlin_function_body(
+    kotlin, "private fun publish(texts: List<String>, token: Long)"
+)
+if "token != sessionToken" not in publish_body:
+    fail("KeelScanner.kt publish must reject a frame whose token is no longer current")
+if "nativeScanResult(texts.toTypedArray(), token)" not in publish_body:
+    fail("KeelScanner.kt publish must forward the session's own token")
+if "clearSessionTokenIf(token)" not in kotlin:
+    fail("KeelScanner.kt must clear the session token after reporting no_frames")
 
 class_match = re.search(r'SCANNER_CLASS\s*:\s*&str\s*=\s*"([^"]+)"', bridge)
 if not class_match:
@@ -1539,37 +1633,65 @@ for symbol in (prefix + "_nativeScanResult", prefix + "_nativeScanError"):
         fail(f"scanner.rs must export {symbol} (derived from SCANNER_CLASS)")
     if not re.search(r"\bfn\s+" + re.escape(symbol) + r"\s*\([^)]*token\s*:", rust):
         fail(f"scanner.rs {symbol} must take the session token (jlong)")
-def body_window(source, needle, size=1200):
-    start = source.find(needle)
-    return source[start:start + size] if start != -1 else ""
-
-
-if "if token == 0" not in body_window(rust, "fn publish_frame_if_current("):
+if "if token == 0" not in rust_function_body(rust_prod, "publish_frame_if_current"):
     fail("scanner.rs publish_frame_if_current must drop a zero token before the gate")
-if "if epoch == 0" not in body_window(rust, "fn route_error("):
+if "if epoch == 0" not in rust_function_body(rust_prod, "route_error"):
     fail("scanner.rs route_error must drop a zero token before queue or halt")
 for symbol in (prefix + "_nativeScanResult", prefix + "_nativeScanError"):
-    if "if token == 0" not in body_window(rust, "fn " + symbol + "("):
+    if "if token == 0" not in rust_function_body(rust_prod, symbol):
         fail(f"scanner.rs {symbol} must drop a zero token before anything else")
 # GATE 是普通 Mutex，不可重入：任何在 GATE 临界区内调用的函数都不能再取 GATE。
-# 事件投递因此只准用 emit_ungated；带门的 emit() 已删除，回归即 FAIL。
-if re.search(r"(?<![.\w])emit\(", rust):
+# 事件投递因此只准用 emit_ungated；带门的 emit() 已删除，回归即 FAIL。测试模块
+# 与注释都不计入（注释已剥、测试模块已剔除）。
+if re.search(r"(?<![.\w])emit\(", rust_prod):
     fail("scanner.rs must not call a gate-taking emit(); use emit_ungated inside GATE sections")
-if rust.count("emit_ungated(") < 3:
-    fail("scanner.rs must route the gated acts through emit_ungated")
-if "emit_ungated(" not in body_window(rust, "fn run_error_job("):
+if rust_prod.count("emit_ungated(") < 2:
+    fail("scanner.rs must route both gated acts through emit_ungated")
+if "emit_ungated(" not in rust_function_body(rust_prod, "run_error_job"):
     fail("scanner.rs run_error_job must use emit_ungated inside its GATE section")
 # 事件词表（docs/tech/device-log-events.md）：八类事件名必须在壳层源码里各至少
-# 有一个产生点。匹配 "name "（行内字段紧随其后）而不是裸名，`scan.stop` 因此不会
-# 被 `scan.stop_retry` 顶替；注释先剥掉，讨论这些名字的散文不能冒充产生点。
+# 有一个产生点。只认剥注释并剔除 #[cfg(test)] 模块后的 log_event(...)/log_line(...)
+# 调用实参里的字符串字面量，且字面量必须以 "name "（行内字段紧随其后）开头：注释、
+# 测试模块或普通字面量不能冒充产生点，`scan.stop` 也不会被 `scan.stop_retry` 顶替。
+def rust_call_arguments(source, names):
+    pattern = re.compile(
+        r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\s*\("
+    )
+    for match in pattern.finditer(source):
+        open_paren = source.find("(", match.start())
+        depth = 0
+        index = open_paren
+        while index < len(source):
+            char = source[index]
+            if char == '"':
+                index = skip_string(source, index)
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    yield source[open_paren + 1 : index]
+                    break
+            index += 1
+
+
+def string_literals(text):
+    return [match.group(1) for match in re.finditer(r'"((?:\\.|[^"\\])*)"', text, re.S)]
+
+
 shell_sources = {}
 for relative in ("scanner.rs", "core.rs", "platform/mod.rs", "platform/android/mod.rs"):
     path = os.path.join(os.path.dirname(sys.argv[4]), relative)
     try:
         with open(path, encoding="utf-8") as handle:
-            shell_sources[relative] = without_comments(handle.read())
-    except OSError:
-        fail(f"missing shell source for the event audit: {relative}")
+            shell_sources[relative] = strip_cfg_test_modules(without_comments(handle.read()))
+    except OSError as error:
+        fail(f"missing shell source for the event audit: {relative} ({error})")
+event_literals = []
+for source in shell_sources.values():
+    for arguments in rust_call_arguments(source, ("log_event", "log_line")):
+        event_literals.extend(string_literals(arguments))
 EVENTS = (
     "scan.start",
     "scan.stop",
@@ -1581,8 +1703,12 @@ EVENTS = (
     "permission.change",
 )
 for event in EVENTS:
-    if not any(event + " " in source for source in shell_sources.values()):
-        fail(f"event vocabulary: no producer for '{event}' in the shell sources")
+    prefix = event + " "
+    if not any(literal.startswith(prefix) for literal in event_literals):
+        fail(
+            f"event vocabulary: no log_event/log_line producer for '{event}' "
+            "in the shell sources"
+        )
 if failures:
     sys.exit(1)
 print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0, no GMS) and JNI symbols match")

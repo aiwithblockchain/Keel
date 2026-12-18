@@ -83,6 +83,26 @@ fn assert_gate_not_reentered() {
     debug_assert!(!gate_is_held_locally(), "GATE re-entered from its own critical section");
 }
 
+/// The only form in which `GATE` is held. Every acquisition (production and
+/// test) goes through [`await_gate`] or [`lock_gate`], which attach the
+/// debug-only re-entrancy marker to the lock guard itself; release builds carry
+/// no marker or per-lock bookkeeping.
+struct GateGuard<'a> {
+    #[cfg(debug_assertions)]
+    _reentry: GateReentryGuard,
+    _gate: MutexGuard<'a, ()>,
+}
+
+fn gate_guard(lock: MutexGuard<'_, ()>) -> GateGuard<'_> {
+    #[cfg(debug_assertions)]
+    let _reentry = GateReentryGuard::enter();
+    GateGuard {
+        #[cfg(debug_assertions)]
+        _reentry,
+        _gate: lock,
+    }
+}
+
 /// The Kotlin session's no-frame window, mirrored here for the event line
 /// (`scan.no_frames after_ms=`). Keep equal to `KeelScanner.NO_FRAMES_TIMEOUT_MS`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -383,10 +403,9 @@ fn with_current_epoch(
             if epoch.load(Ordering::SeqCst) != job_epoch {
                 return GateOutcome::EpochMoved;
             }
-            // Covers the act's whole run; a nested take through `await_gate` or
-            // `lock_gate` trips the debug assertion instead of deadlocking.
-            #[cfg(debug_assertions)]
-            let _reentry_guard = GateReentryGuard::enter();
+            // `await_gate` marks the thread as inside GATE for the guard's
+            // lifetime; a nested take through `await_gate` or `lock_gate` trips
+            // the debug assertion instead of deadlocking.
             act();
             GateOutcome::Done
         }
@@ -474,8 +493,6 @@ pub(crate) fn begin() -> Option<u64> {
         schedule_retry(epoch);
         return None;
     };
-    #[cfg(debug_assertions)]
-    let _reentry_guard = GateReentryGuard::enter();
     if VAULT_LOCKED.load(Ordering::SeqCst) {
         // Secondary guard, under the gate: the command layer already refused a
         // locked vault, but a lock that landed while this start was in flight
@@ -613,8 +630,6 @@ fn wait_for_previous_stop_state(
     active.store(false, Ordering::Release);
     match await_gate(gate, timeout) {
         Ok(_gate) => {
-            #[cfg(debug_assertions)]
-            let _reentry_guard = GateReentryGuard::enter();
             active.store(false, Ordering::Release);
             pending.store(false, Ordering::SeqCst);
             true
@@ -626,13 +641,14 @@ fn wait_for_previous_stop_state(
 /// Takes the gate, recovering a poisoned mutex instead of propagating it: the
 /// critical section must not be lost to an unrelated panic in a publish.
 #[cfg(test)]
-fn lock_gate(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
+fn lock_gate(gate: &Mutex<()>) -> GateGuard<'_> {
     #[cfg(debug_assertions)]
     assert_gate_not_reentered();
-    match gate.lock() {
+    let guard = match gate.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
-    }
+    };
+    gate_guard(guard)
 }
 
 /// Called before the Kotlin teardown runs; this is the halt barrier. Closes
@@ -732,8 +748,6 @@ fn close_barrier(
 ) -> Result<(), Duration> {
     active.store(false, Ordering::Release);
     let _gate = await_gate(gate, timeout)?;
-    #[cfg(debug_assertions)]
-    let _reentry_guard = GateReentryGuard::enter();
     // Idempotent: `begin` may have reopened the barrier between the store
     // above and this lock; close it again.
     active.store(false, Ordering::Release);
@@ -741,15 +755,19 @@ fn close_barrier(
 }
 
 /// Takes the gate within a bound, recovering a poisoned mutex instead of
-/// propagating it. `Err(waited)` reports how long the gate stayed busy.
-fn await_gate(gate: &Mutex<()>, timeout: Duration) -> Result<MutexGuard<'_, ()>, Duration> {
+/// propagating it. `Err(waited)` reports how long the gate stayed busy. The
+/// returned guard carries the debug-only re-entrancy marker for the whole
+/// critical section.
+fn await_gate(gate: &Mutex<()>, timeout: Duration) -> Result<GateGuard<'_>, Duration> {
     #[cfg(debug_assertions)]
     assert_gate_not_reentered();
     let started = Instant::now();
     loop {
         match gate.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Ok(guard) => return Ok(gate_guard(guard)),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                return Ok(gate_guard(poisoned.into_inner()));
+            }
             Err(TryLockError::WouldBlock) => {
                 let waited = started.elapsed();
                 if waited >= timeout {
@@ -787,8 +805,6 @@ fn emit_ungated<T: serde::Serialize + Clone>(event: &'static str, payload: T) {
 #[cfg(test)]
 fn publish<F: FnOnce()>(gate: &Mutex<()>, active: &AtomicBool, f: F) {
     let _gate = lock_gate(gate);
-    #[cfg(debug_assertions)]
-    let _reentry_guard = GateReentryGuard::enter();
     if !active.load(Ordering::Acquire) {
         return;
     }
@@ -1341,13 +1357,16 @@ mod tests {
             let _ = done_tx.send(());
         });
         let finished = done_rx.recv_timeout(Duration::from_millis(200)).is_ok();
-        let joined = worker.join();
         super::ACTIVE.store(false, Ordering::Release);
         super::SETTLE_PENDING.store(false, Ordering::SeqCst);
+        // Assert before join: in release the debug tripwire is compiled out, so
+        // a deadlocked worker would otherwise hang the suite instead of failing
+        // at the 200 ms bound.
         assert!(
-            finished && joined.is_ok(),
+            finished,
             "run_error_job's act already holds GATE and must not take it again",
         );
+        assert!(worker.join().is_ok(), "the worker thread must not panic");
     }
 
     #[test]
@@ -1369,12 +1388,14 @@ mod tests {
             let _ = done_tx.send(());
         });
         let finished = done_rx.recv_timeout(Duration::from_millis(200)).is_ok();
-        let joined = worker.join();
         super::ACTIVE.store(false, Ordering::Release);
+        // Assert before join so a release-mode regression fails at the 200 ms
+        // bound instead of waiting forever on the deadlocked worker.
         assert!(
-            finished && joined.is_ok(),
+            finished,
             "a frame publish must emit without taking GATE again",
         );
+        assert!(worker.join().is_ok(), "the worker thread must not panic");
     }
 
     #[test]

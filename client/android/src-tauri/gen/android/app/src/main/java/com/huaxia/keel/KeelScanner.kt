@@ -125,6 +125,20 @@ object KeelScanner {
     @Volatile
     private var sessionToken = 0L
 
+    /** Clears the token under the same lock `start`/`stop` use for it. */
+    private fun clearSessionToken() {
+        synchronized(lock) { sessionToken = 0L }
+    }
+
+    /** Clears the token only while it still belongs to [expected]. */
+    private fun clearSessionTokenIf(expected: Long) {
+        synchronized(lock) {
+            if (sessionToken == expected) {
+                sessionToken = 0L
+            }
+        }
+    }
+
     /**
      * Set before any teardown begins. An analysis frame that lost the race
      * with a stop drops instead of publishing, so a stop cannot be followed
@@ -159,11 +173,15 @@ object KeelScanner {
      * the same error channel as a start failure.
      */
     private val noFramesTimeout = Runnable {
-        if (shouldReportNoFrames(running, halted, frameSeen)) {
+        val token = sessionToken
+        if (token != 0L && shouldReportNoFrames(running, halted, frameSeen)) {
             Log.w(TAG, "scanner: no analysis frame within ${NO_FRAMES_TIMEOUT_MS}ms")
             // Report with the session's own token first: the teardown below
-            // must not be what decides whether this error is accepted.
-            nativeScanError("no_frames", sessionToken)
+            // must not be what decides whether this error is accepted. Clear it
+            // only after the error was sent and only if a new session has not
+            // replaced it meanwhile; frames racing the failure then fail closed.
+            nativeScanError("no_frames", token)
+            clearSessionTokenIf(token)
             teardown()
         }
     }
@@ -173,7 +191,7 @@ object KeelScanner {
         override fun onStart(owner: LifecycleOwner) {
             // The camera binds with the Activity again; give the stream a full
             // window instead of counting the time spent stopped.
-            if (running && !halted) {
+            if (running && !halted && sessionToken != 0L) {
                 frameSeen = false
                 mainHandler.removeCallbacks(noFramesTimeout)
                 mainHandler.postDelayed(noFramesTimeout, NO_FRAMES_TIMEOUT_MS)
@@ -189,7 +207,10 @@ object KeelScanner {
 
         override fun onDestroy(owner: LifecycleOwner) {
             halted = true
-            synchronized(lock) { running = false }
+            synchronized(lock) {
+                running = false
+                sessionToken = 0L
+            }
             // The camera dies with the Activity, so the torch is gone too.
             torchOn = false
             mainHandler.removeCallbacks(noFramesTimeout)
@@ -210,6 +231,7 @@ object KeelScanner {
         val activity = KeelPlatform.activity()
         if (activity == null) {
             Log.w(TAG, "scanner: start without an activity")
+            clearSessionToken()
             return false
         }
         // The overlay asks for the camera permission itself; a start that got
@@ -217,6 +239,7 @@ object KeelScanner {
         if (context.checkSelfPermission(Manifest.permission.CAMERA) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            clearSessionToken()
             return false
         }
         synchronized(lock) {
@@ -246,7 +269,10 @@ object KeelScanner {
                 .get(START_TIMEOUT_S, TimeUnit.SECONDS)
         } catch (failure: Throwable) {
             Log.e(TAG, "scanner: camera provider unavailable", failure)
-            synchronized(lock) { running = false }
+            synchronized(lock) {
+                running = false
+                sessionToken = 0L
+            }
             halted = true
             return false
         }
@@ -271,7 +297,10 @@ object KeelScanner {
         }
         if (!settled.await(START_TIMEOUT_S, TimeUnit.SECONDS) || !started || halted) {
             cancelled.set(true)
-            synchronized(lock) { running = false }
+            synchronized(lock) {
+                running = false
+                sessionToken = 0L
+            }
             halted = true
             return false
         }
@@ -320,7 +349,7 @@ object KeelScanner {
 
     @JvmStatic
     fun setTorch(on: Boolean): Boolean {
-        if (halted) {
+        if (halted || sessionToken == 0L) {
             return false
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -476,6 +505,13 @@ object KeelScanner {
             if (halted) {
                 return
             }
+            // Capture the session token once at entry and carry it through
+            // decoding: a stop clears it and a new start replaces it, so a
+            // frame can never borrow the next session's token.
+            val token = sessionToken
+            if (token == 0L) {
+                return
+            }
             if (!frameSeen) {
                 frameSeen = true
                 mainHandler.removeCallbacks(noFramesTimeout)
@@ -485,7 +521,7 @@ object KeelScanner {
                 return
             }
             lastDecodeAt = now
-            publish(decode(image))
+            publish(decode(image), token)
         } catch (failure: Throwable) {
             Log.w(TAG, "scanner: frame decode failed", failure)
         } finally {
@@ -525,8 +561,8 @@ object KeelScanner {
      * Publishes one frame's texts. Repeats are dropped: the UI tracks which
      * codes are in view and only needs a new frame when the set changes.
      */
-    private fun publish(texts: List<String>) {
-        if (halted) {
+    private fun publish(texts: List<String>, token: Long) {
+        if (halted || token == 0L || token != sessionToken) {
             return
         }
         val key = texts.joinToString("\u0000")
@@ -534,7 +570,7 @@ object KeelScanner {
             return
         }
         lastPublished = key
-        nativeScanResult(texts.toTypedArray(), sessionToken)
+        nativeScanResult(texts.toTypedArray(), token)
     }
 
     /** Main thread only. */
