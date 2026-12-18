@@ -77,7 +77,88 @@ pub fn cover_visible(shielded: bool, holding: bool, captured: bool, previewing: 
 /// current cycle and that cycle has not been kept after a failed decision.
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 fn may_release_hold(current_hold: u64, hold_id: u64, kept_hold: u64) -> bool {
-    current_hold == hold_id && kept_hold != hold_id
+    hold_id != 0 && current_hold == hold_id && kept_hold != hold_id
+}
+
+/// Single packed atomic state: bit 0 is the pin flag, the upper 63 bits hold
+/// the current cycle id (0 means no active hold). Packing both fields into one
+/// word lets keep/release/fallback claim a transition with one CAS, so a
+/// concurrent pin or a newer hold can never be clobbered by a stale decision.
+const HOLD_PIN_BIT: u64 = 1;
+const HOLD_ID_SHIFT: u32 = 1;
+const HOLD_ID_MASK: u64 = u64::MAX >> HOLD_ID_SHIFT;
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn arm_hold(hold_id: u64) -> u64 {
+    hold_id << HOLD_ID_SHIFT
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn hold_id_of(state: u64) -> u64 {
+    state >> HOLD_ID_SHIFT
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn is_hold_pinned(state: u64) -> bool {
+    state & HOLD_PIN_BIT != 0
+}
+
+/// Next state for a `keep(hold_id)` CAS attempt, or `None` when the hold is no
+/// longer current or is already pinned.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn keep_transition(current: u64, hold_id: u64) -> Option<u64> {
+    if hold_id != 0 && hold_id_of(current) == hold_id && !is_hold_pinned(current) {
+        Some(current | HOLD_PIN_BIT)
+    } else {
+        None
+    }
+}
+
+/// Next state for a `release`/fallback CAS attempt, or `None` when the hold
+/// was superseded, already released, or pinned after a failed decision.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn release_transition(current: u64, hold_id: u64) -> Option<u64> {
+    let current_hold = hold_id_of(current);
+    let kept_hold = if is_hold_pinned(current) {
+        current_hold
+    } else {
+        0
+    };
+    if may_release_hold(current_hold, hold_id, kept_hold) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Pins `hold_id` with a CAS loop on the packed state. Shared with tests so the
+/// settle logic exercised off-device is identical to the iOS runtime's.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn settle_keep(state: &std::sync::atomic::AtomicU64, hold_id: u64) {
+    use std::sync::atomic::Ordering;
+
+    let mut current = state.load(Ordering::SeqCst);
+    while let Some(next) = keep_transition(current, hold_id) {
+        match state.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// Releases `hold_id` with a single CAS on the packed state; returns whether
+/// this call won the transition and should re-evaluate the cover.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn settle_release(state: &std::sync::atomic::AtomicU64, hold_id: u64) -> bool {
+    use std::sync::atomic::Ordering;
+
+    let current = state.load(Ordering::SeqCst);
+    let Some(next) = release_transition(current, hold_id) else {
+        return false;
+    };
+    state
+        .compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
 }
 
 #[cfg(target_os = "ios")]
@@ -100,7 +181,10 @@ mod imp {
         UIScreenCapturedDidChangeNotification, UIView, UIViewAutoresizing, UIWindow,
     };
 
-    use super::{cover_visible, may_release_hold, previewing};
+    use super::{
+        arm_hold, cover_visible, hold_id_of, previewing, settle_keep, settle_release,
+        HOLD_ID_MASK,
+    };
     use crate::log::log_line;
 
     thread_local! {
@@ -118,13 +202,11 @@ mod imp {
         static CAPTURED: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// 0 while no foreground hold is active; otherwise the id of the cycle that
-    /// owns it. Atomic: the shell arms the hold from the lifecycle thread,
-    /// which may not be the main thread.
-    static HOLD_GEN: AtomicU64 = AtomicU64::new(0);
-    /// The hold pinned by a failed lock decision, if any. Pinned holds
-    /// outlive both `release` and the hold fallback.
-    static KEPT_HOLD: AtomicU64 = AtomicU64::new(0);
+    /// Packed hold state: 0 while no foreground hold is active; otherwise the
+    /// id of the cycle that owns it plus the keep pin bit. Atomic: the shell
+    /// arms the hold from the lifecycle thread, which may not be the main
+    /// thread, and keep/release/fallback settle against it with a single CAS.
+    static HOLD_STATE: AtomicU64 = AtomicU64::new(0);
     /// Monotonic source for hold ids; never 0.
     static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
 
@@ -162,9 +244,14 @@ mod imp {
     /// keep the cover past did-become-active; the fallback bounds a dropped
     /// release so a stuck cover can never trap the user.
     pub fn hold() -> u64 {
-        let hold_id = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
-        HOLD_GEN.store(hold_id, Ordering::SeqCst);
-        KEPT_HOLD.store(0, Ordering::SeqCst);
+        let hold_id = loop {
+            let candidate = NEXT_GEN.fetch_add(1, Ordering::SeqCst) & HOLD_ID_MASK;
+            if candidate != 0 {
+                break candidate;
+            }
+        };
+        // One store replaces both the previous cycle and any pin on it.
+        HOLD_STATE.store(arm_hold(hold_id), Ordering::SeqCst);
         schedule_hold_fallback(hold_id);
         // Show the cover here rather than relying on the become-active
         // observer: the two foreground sources are separate observers and
@@ -192,9 +279,7 @@ mod imp {
     }
 
     pub fn keep(hold_id: u64) {
-        if hold_id != 0 && HOLD_GEN.load(Ordering::SeqCst) == hold_id {
-            KEPT_HOLD.store(hold_id, Ordering::SeqCst);
-        }
+        settle_keep(&HOLD_STATE, hold_id);
     }
 
     fn queue_release(hold_id: u64) {
@@ -215,17 +300,9 @@ mod imp {
     }
 
     fn release_on_main(hold_id: u64) {
-        if !may_release_hold(
-            HOLD_GEN.load(Ordering::SeqCst),
-            hold_id,
-            KEPT_HOLD.load(Ordering::SeqCst),
-        ) {
-            // Superseded, already released, or pinned after a failed lock
-            // decision.
-            return;
+        if settle_release(&HOLD_STATE, hold_id) {
+            evaluate();
         }
-        HOLD_GEN.store(0, Ordering::SeqCst);
-        evaluate();
     }
 
     fn install_on_main() {
@@ -276,8 +353,7 @@ mod imp {
                 SHIELDED.with(|shielded| shielded.set(true));
                 // A new background interval supersedes any pending hold; the
                 // next foreground arms its own if a lock is due.
-                HOLD_GEN.store(0, Ordering::SeqCst);
-                KEPT_HOLD.store(0, Ordering::SeqCst);
+                HOLD_STATE.store(0, Ordering::SeqCst);
             }
             // The shell's foreground handler arms the hold (and owns the
             // release); this observer only drops the shield.
@@ -299,7 +375,7 @@ mod imp {
             return;
         };
         let shielded = SHIELDED.with(|shielded| shielded.get());
-        let holding = HOLD_GEN.load(Ordering::SeqCst) != 0;
+        let holding = hold_id_of(HOLD_STATE.load(Ordering::SeqCst)) != 0;
         let captured = UIScreen::mainScreen(mtm).isCaptured();
         if CAPTURED.replace(captured) != captured {
             log_line(&format!("keel: screen capture state changed to {captured}"));
@@ -394,7 +470,12 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_visible, may_release_hold};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{
+        arm_hold, cover_visible, hold_id_of, is_hold_pinned, keep_transition, may_release_hold,
+        release_transition, settle_keep, settle_release,
+    };
 
     #[test]
     fn the_cover_follows_the_shield_and_capture_rules() {
@@ -436,5 +517,131 @@ mod tests {
         assert!(cover_visible(false, true, true, false));
         // A capture of an ordinary page still does not cover on its own.
         assert!(!cover_visible(false, false, true, false));
+    }
+
+    #[test]
+    fn a_keep_that_wins_before_a_queued_release_cannot_be_clobbered_by_it() {
+        let state = AtomicU64::new(arm_hold(7));
+        // A queued release/fallback reads the unpinned hold and prepares its
+        // update. keep(7) then pins the hold before the release CAS runs.
+        let stale = state.load(Ordering::SeqCst);
+        let planned = release_transition(stale, 7).expect("unpinned hold was releasable");
+        settle_keep(&state, 7);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+
+        // The stale release update no longer matches the packed state, so its
+        // single CAS fails and the pinned cover stays up.
+        assert!(state
+            .compare_exchange(stale, planned, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err());
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 7);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+
+        // Both the delayed release and the bounded fallback go through
+        // settle_release and must also decline.
+        assert!(!settle_release(&state, 7));
+        assert!(!settle_release(&state, 7));
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 7);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+    }
+
+    #[test]
+    fn a_release_that_lands_first_is_not_re_pinned_by_keep() {
+        let state = AtomicU64::new(arm_hold(7));
+        assert!(settle_release(&state, 7));
+        assert_eq!(state.load(Ordering::SeqCst), 0);
+
+        // A late keep for the released hold is a no-op.
+        assert!(keep_transition(state.load(Ordering::SeqCst), 7).is_none());
+        settle_keep(&state, 7);
+        assert_eq!(state.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_new_hold_clears_the_pin_and_ignores_stale_release_and_keep() {
+        let state = AtomicU64::new(arm_hold(7));
+        let stale_unpinned = state.load(Ordering::SeqCst);
+        let stale_release = release_transition(stale_unpinned, 7).unwrap();
+        let stale_keep = keep_transition(stale_unpinned, 7).unwrap();
+
+        // A new hold replaces the whole packed state, clearing any old pin.
+        settle_keep(&state, 7);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+        state.store(arm_hold(8), Ordering::SeqCst);
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 8);
+        assert!(!is_hold_pinned(state.load(Ordering::SeqCst)));
+
+        // Neither a stale release/fallback nor a stale keep for hold 7 may
+        // touch the new hold 8.
+        assert!(state
+            .compare_exchange(
+                stale_unpinned,
+                stale_release,
+                Ordering::SeqCst,
+                Ordering::SeqCst
+            )
+            .is_err());
+        assert!(state
+            .compare_exchange(stale_unpinned, stale_keep, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err());
+        assert!(!settle_release(&state, 7));
+        settle_keep(&state, 7);
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 8);
+        assert!(!is_hold_pinned(state.load(Ordering::SeqCst)));
+
+        // The new hold can be kept and then protects itself from release; a
+        // following hold clears that pin.
+        settle_keep(&state, 8);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+        assert!(!settle_release(&state, 8));
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 8);
+        state.store(arm_hold(9), Ordering::SeqCst);
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 9);
+        assert!(!is_hold_pinned(state.load(Ordering::SeqCst)));
+        assert!(settle_release(&state, 9));
+        assert_eq!(state.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn resign_active_clears_the_pin_and_blocks_in_flight_keep_or_release() {
+        let state = AtomicU64::new(arm_hold(7));
+        let stale_unpinned = state.load(Ordering::SeqCst);
+        let stale_keep = keep_transition(stale_unpinned, 7).unwrap();
+        settle_keep(&state, 7);
+        assert!(is_hold_pinned(state.load(Ordering::SeqCst)));
+
+        // ResignActive clears the hold and its pin in one store.
+        state.store(0, Ordering::SeqCst);
+        assert!(state
+            .compare_exchange(
+                stale_unpinned,
+                stale_keep,
+                Ordering::SeqCst,
+                Ordering::SeqCst
+            )
+            .is_err());
+        assert!(!settle_release(&state, 7));
+        settle_keep(&state, 7);
+        assert_eq!(state.load(Ordering::SeqCst), 0);
+
+        // The next hold starts unpinned.
+        state.store(arm_hold(8), Ordering::SeqCst);
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 8);
+        assert!(!is_hold_pinned(state.load(Ordering::SeqCst)));
+    }
+
+    #[test]
+    fn a_keep_racing_a_new_hold_cannot_pin_the_new_cycle() {
+        let state = AtomicU64::new(arm_hold(7));
+        let stale = state.load(Ordering::SeqCst);
+        let keep_planned = keep_transition(stale, 7).unwrap();
+        state.store(arm_hold(8), Ordering::SeqCst);
+
+        assert!(state
+            .compare_exchange(stale, keep_planned, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err());
+        assert_eq!(hold_id_of(state.load(Ordering::SeqCst)), 8);
+        assert!(!is_hold_pinned(state.load(Ordering::SeqCst)));
+        assert!(keep_transition(state.load(Ordering::SeqCst), 7).is_none());
     }
 }
