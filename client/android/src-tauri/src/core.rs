@@ -57,7 +57,7 @@ use keel_session::messaging::tokens::RefreshTokenStore;
 #[cfg(target_os = "android")]
 use keel_session::messaging::tokens::TokenError;
 use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
-use keel_session::messaging::{http_base_url, MessagingService, ReadyOrigin};
+use keel_session::messaging::{http_base_url, LoginBoundary, MessagingService, ReadyOrigin};
 use keel_session::AccountDeleteMarker;
 use keel_session::{
     AppAccountTokenResponse, AppStoreVerifyRequest, BiometricSnapshot, BiometricTicket,
@@ -553,6 +553,22 @@ impl EventSink for TauriEventSink {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecordedSinkEvent {
+    MessagesExpired {
+        message_ids: Vec<String>,
+        media_ids: Vec<String>,
+    },
+    SessionUpdated {
+        logged_in: bool,
+    },
+    Other(&'static str),
+    CleanupEnqueued {
+        media_ids: Vec<String>,
+    },
+}
+
 /// Turns kernel messaging events into Tauri events. `emit` is a wake-up
 /// signal only and must never block the messaging loop; the WebView refetches
 /// state on receipt.
@@ -561,9 +577,43 @@ pub struct TauriMessagingSink {
     /// Weak back-reference so the sink can queue received-file cleanup without
     /// an `Arc` cycle; cleared if the core is already gone.
     core: OnceLock<Weak<CoreInner>>,
+    #[cfg(test)]
+    recorded: Mutex<Vec<RecordedSinkEvent>>,
 }
 
 impl TauriMessagingSink {
+    #[cfg(test)]
+    fn record_event(&self, event: &MessagingEvent) {
+        let record = match event {
+            MessagingEvent::MessagesExpired(payload) => RecordedSinkEvent::MessagesExpired {
+                message_ids: payload.message_ids.clone(),
+                media_ids: payload.media_ids.clone(),
+            },
+            MessagingEvent::SessionUpdated(payload) => RecordedSinkEvent::SessionUpdated {
+                logged_in: payload.logged_in,
+            },
+            other => RecordedSinkEvent::Other(other.name()),
+        };
+        lock(&self.recorded).push(record);
+    }
+
+    #[cfg(test)]
+    fn record_cleanup(&self, media_ids: &[String]) {
+        lock(&self.recorded).push(RecordedSinkEvent::CleanupEnqueued {
+            media_ids: media_ids.to_vec(),
+        });
+    }
+
+    #[cfg(test)]
+    fn recorded_events(&self) -> Vec<RecordedSinkEvent> {
+        lock(&self.recorded).clone()
+    }
+
+    #[cfg(test)]
+    fn clear_recorded_events(&self) {
+        lock(&self.recorded).clear();
+    }
+
     fn set_app(&self, app: tauri::AppHandle) {
         let _ = self.app.set(app);
     }
@@ -601,9 +651,21 @@ fn deliver_messages_expired(
 
 impl MessagingEventSink for TauriMessagingSink {
     fn emit(&self, event: MessagingEvent) {
-        let Some(app) = self.app.get() else {
-            return;
-        };
+        #[cfg(test)]
+        self.record_event(&event);
+        // A logout or forced invalidation invalidates the shell generation
+        // immediately, without taking the messaging slot lock or touching the
+        // database: the kernel emits this from `erase_credentials` while the
+        // shell's erase path already holds `messaging`. The cache-hit defense
+        // retires the old slot on the next service access.
+        if let MessagingEvent::SessionUpdated(payload) = &event {
+            if !payload.logged_in {
+                if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+                    core.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+                    core.stop_messaging_ws();
+                }
+            }
+        }
         match event {
             MessagingEvent::MessagesExpired(payload) => {
                 // UI callback first: raw payload only, never treated as a new
@@ -612,12 +674,21 @@ impl MessagingEventSink for TauriMessagingSink {
                 deliver_messages_expired(
                     payload,
                     |event_name, payload| {
-                        let _ = app.emit(event_name, payload);
+                        if let Some(app) = self.app.get() {
+                            let _ = app.emit(event_name, payload);
+                        }
                     },
-                    |media_ids| self.enqueue_expired_media_cleanup(media_ids),
+                    |media_ids| {
+                        #[cfg(test)]
+                        self.record_cleanup(&media_ids);
+                        self.enqueue_expired_media_cleanup(media_ids);
+                    },
                 );
             }
             other => {
+                let Some(app) = self.app.get() else {
+                    return;
+                };
                 let _ = match other {
                     MessagingEvent::MessageReceived(payload) => {
                         app.emit(MESSAGE_RECEIVED_EVENT, payload)
@@ -757,6 +828,10 @@ struct CoreInner {
     ws: Arc<Mutex<Option<MessagingWs>>>,
     /// Kernel messaging events → Tauri events.
     messaging_events: Arc<TauriMessagingSink>,
+    /// 0 = no pending login boundary; non-zero = generation waiting for a
+    /// NewLogin `open_ready` to consume. Monotonic across logout, forced
+    /// invalidation, account erase and import.
+    login_boundary_gen: AtomicU64,
     /// Whether a create-flow preview is live. The words exist only in the
     /// shared session and the WebView; this tracks the secure-screen reason.
     preview_active: AtomicBool,
@@ -813,6 +888,16 @@ struct CoreInner {
     /// production gate is a constant until B1 wires biometric enrollment.
     #[cfg(test)]
     soft_lock_gate_override: AtomicBool,
+    #[cfg(test)]
+    test_http: Mutex<Option<Arc<dyn HttpTransport>>>,
+    #[cfg(test)]
+    test_tokens: Mutex<Option<Arc<dyn RefreshTokenStore>>>,
+    #[cfg(test)]
+    test_ws: Mutex<Option<Arc<dyn keel_session::messaging::ws::conn::WsConnector>>>,
+    #[cfg(test)]
+    test_after_open_ready: Mutex<Option<Box<dyn FnOnce(&CoreInner) + Send>>>,
+    #[cfg(test)]
+    open_ready_boundaries: Mutex<Vec<LoginBoundary>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -1052,7 +1137,7 @@ impl CoreState {
             .await
             .map_err(|_| error::internal())
             .and_then(|result| result);
-        let result = finish_session_logout(outcome, || self.inner.stop_messaging_ws());
+        let result = finish_session_logout(outcome, || self.inner.retire_messaging_generation());
         if result.is_ok() {
             // Signing out ends the unlocked session; drafts stay for the next
             // session, only received display copies go. The deletion is a
@@ -2008,7 +2093,10 @@ impl CoreInner {
             messaging_events: Arc::new(TauriMessagingSink {
                 app: OnceLock::new(),
                 core: OnceLock::new(),
+                #[cfg(test)]
+                recorded: Mutex::new(Vec::new()),
             }),
+            login_boundary_gen: AtomicU64::new(1),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
             secure_ops: Mutex::new(()),
@@ -2028,7 +2116,25 @@ impl CoreInner {
             app: OnceLock::new(),
             #[cfg(test)]
             soft_lock_gate_override: AtomicBool::new(false),
+            #[cfg(test)]
+            test_http: Mutex::new(None),
+            #[cfg(test)]
+            test_tokens: Mutex::new(None),
+            #[cfg(test)]
+            test_ws: Mutex::new(None),
+            #[cfg(test)]
+            test_after_open_ready: Mutex::new(None),
+            #[cfg(test)]
+            open_ready_boundaries: Mutex::new(Vec::new()),
         }
+    }
+
+    fn token_store(&self) -> Arc<dyn RefreshTokenStore> {
+        #[cfg(test)]
+        if let Some(tokens) = lock(&self.test_tokens).clone() {
+            return tokens;
+        }
+        refresh_token_store()
     }
 
     /// Soft-lock gate. Biometrics must be enrolled in the vault, usable on
@@ -2163,6 +2269,17 @@ impl CoreInner {
     /// lazy one before `init` — re-arms the hard-lock threshold.
     fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
         self.ensure_erase_settled()?;
+        self.settings_store_unchecked()
+    }
+
+    /// Account-delete remediation runs with `erase_failed` set (it is the one
+    /// path meant to repair an incomplete erase); the storage fence still
+    /// refuses a build while the erase latch is held.
+    fn settings_store_for_remediation(&self) -> Result<Arc<SettingsStore>, CommandError> {
+        self.settings_store_unchecked()
+    }
+
+    fn settings_store_unchecked(&self) -> Result<Arc<SettingsStore>, CommandError> {
         let mut guard = lock(&self.settings);
         if let Some(store) = guard.as_ref() {
             return Ok(Arc::clone(store));
@@ -2527,7 +2644,7 @@ impl CoreInner {
     /// latch is set (`EraseLatched` fails closed); local-only deletion never
     /// needs a service.
     fn messaging_for_remediation(&self) -> Result<Arc<MessagingService>, CommandError> {
-        self.messaging_with_origin(ReadyOrigin::Unlock)
+        self.messaging_with_origin_internal(ReadyOrigin::Unlock, true)
     }
 
     /// The only service creation point (design v7.1): every path builds through
@@ -2545,9 +2662,27 @@ impl CoreInner {
         &self,
         origin: ReadyOrigin,
     ) -> Result<Arc<MessagingService>, CommandError> {
+        self.messaging_with_origin_internal(origin, false)
+    }
+
+    fn messaging_with_origin_internal(
+        &self,
+        origin: ReadyOrigin,
+        remediation: bool,
+    ) -> Result<Arc<MessagingService>, CommandError> {
         let unlocked = self.is_unlocked();
         let mut slot = lock(&self.messaging);
-        if let Some(service) = slot.as_ref() {
+        // Cache-hit defense (NL-2): a pending login boundary must never be
+        // hidden by a cached service, even while its database is still open or
+        // the vault is locked. Stop the old supervisor, retire the slot and
+        // close its database before rebuilding under NewLogin.
+        if self.login_boundary_gen.load(Ordering::SeqCst) != 0 {
+            self.stop_messaging_ws();
+            if let Some(old) = slot.take() {
+                old.db().close();
+                drop(old);
+            }
+        } else if let Some(service) = slot.as_ref() {
             if service.db().is_open() || !unlocked {
                 return Ok(Arc::clone(service));
             }
@@ -2563,20 +2698,31 @@ impl CoreInner {
             *slot = None;
             return Err(error::internal());
         }
-        let sink: Arc<dyn MessagingEventSink> = Arc::clone(&self.messaging_events) as _;
         // The kernel's lock hook keeps the refresh token on a lock and clears
         // it only on a duress wipe, so a rebuilt service reads the same
         // Keystore entry and reconnects without a fresh login; nothing to
         // carry over in memory.
-        let http: Arc<dyn HttpTransport> = match ReqwestTransport::new() {
-            Ok(http) => Arc::new(http),
-            Err(_) => {
-                log_warn("messaging HTTP transport unavailable; messaging stays closed");
-                *slot = None;
-                return Err(error::internal());
-            }
+        #[cfg(test)]
+        let injected_http = lock(&self.test_http).clone();
+        #[cfg(not(test))]
+        let injected_http: Option<Arc<dyn HttpTransport>> = None;
+        let http: Arc<dyn HttpTransport> = match injected_http {
+            Some(http) => http,
+            None => match ReqwestTransport::new() {
+                Ok(http) => Arc::new(http),
+                Err(_) => {
+                    log_warn("messaging HTTP transport unavailable; messaging stays closed");
+                    *slot = None;
+                    return Err(error::internal());
+                }
+            },
         };
-        let settings = match self.settings_store() {
+        let settings_result = if remediation {
+            self.settings_store_for_remediation()
+        } else {
+            self.settings_store()
+        };
+        let settings = match settings_result {
             Ok(settings) => settings,
             Err(error) => {
                 log_warn(&format!(
@@ -2587,18 +2733,58 @@ impl CoreInner {
                 return Err(error);
             }
         };
+        // Peek (never take) the boundary generation before open_ready. A
+        // concurrent invalidation after this point is preserved: only a CAS
+        // against this exact value may clear it back to Resume state.
+        let boundary_gen = self.login_boundary_gen.load(Ordering::SeqCst);
+        if boundary_gen != 0 {
+            self.stop_messaging_ws();
+            if let Some(old) = slot.take() {
+                old.db().close();
+                drop(old);
+            }
+        }
+        let boundary = if boundary_gen == 0 {
+            LoginBoundary::Resume
+        } else {
+            LoginBoundary::NewLogin
+        };
+        #[cfg(test)]
+        lock(&self.open_ready_boundaries).push(boundary);
+        let events: Arc<dyn MessagingEventSink> = Arc::clone(&self.messaging_events) as _;
         let service = match MessagingService::open_ready(
             session,
             db_path,
             base_url,
             http,
-            refresh_token_store(),
+            self.token_store(),
             Arc::new(SystemClock::new()),
             Arc::clone(&self.gate),
             origin,
+            boundary,
             settings,
+            events,
         ) {
-            Ok(service) => Arc::new(service.with_event_sink(sink)),
+            Ok(service) => {
+                #[cfg(test)]
+                let service = match lock(&self.test_ws).clone() {
+                    Some(ws) => service.with_ws_connector(ws),
+                    None => service,
+                };
+                #[cfg(test)]
+                if let Some(hook) = lock(&self.test_after_open_ready).take() {
+                    hook(self);
+                }
+                if boundary_gen != 0 {
+                    let _ = self.login_boundary_gen.compare_exchange(
+                        boundary_gen,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
+                }
+                Arc::new(service)
+            }
             Err(error) => {
                 log_warn(&format!(
                     "messaging service unavailable ({:?}); messaging stays closed",
@@ -2612,6 +2798,18 @@ impl CoreInner {
         self.stop_messaging_ws();
         *slot = Some(Arc::clone(&service));
         Ok(service)
+    }
+
+    /// Retires the current service generation after a successful logout:
+    /// stop the supervisor, drop and close the cached service, then advance
+    /// the login boundary so the next build runs the NewLogin path.
+    fn retire_messaging_generation(&self) {
+        self.stop_messaging_ws();
+        if let Some(old) = lock(&self.messaging).take() {
+            old.db().close();
+            drop(old);
+        }
+        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Starts the WS supervisor once per messaging generation. Without a
@@ -2899,6 +3097,9 @@ impl CoreInner {
             log_warn("account erase: keystore wipe failed; unlock stays closed");
         }
         *lock(&self.messaging) = None;
+        // The erased account must never reuse a cached generation: the next
+        // build is a NewLogin boundary that also retires any stale slot.
+        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         // Reset the threshold before dropping the settings cache. A resume
         // decision landing between the two statements judges against the new
         // default while the cache still reads the old tier — a brief "locks
@@ -2926,7 +3127,7 @@ impl CoreInner {
         // store and the biometric keystore are platform stores, not directory
         // operations, and a keystore write inside the lease is forbidden by the
         // lock order (design §5.1).
-        if refresh_token_store().clear().is_err() {
+        if self.token_store().clear().is_err() {
             log_warn("account erase: refresh token could not be cleared");
             complete = false;
         }
@@ -3124,7 +3325,7 @@ impl CoreInner {
         // writes): no session was built in this process, but a previous one
         // may have left the entry behind.
         let mut complete = true;
-        if refresh_token_store().clear().is_err() {
+        if self.token_store().clear().is_err() {
             log_warn("residual cleanup: refresh token could not be cleared");
             complete = false;
         }
@@ -3293,6 +3494,10 @@ impl CoreInner {
         {
             log_warn("messaging build after import failed; messaging stays closed");
         }
+        // A successful import leaves a fresh login boundary pending: the
+        // readiness build above may have consumed the previous one, and the
+        // next service access must still pass through NewLogin.
+        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.refresh_app_state(false);
         Ok(address)
     }
@@ -4172,12 +4377,16 @@ mod tests {
     use keel_contracts::CONTRACT_VERSION;
     use keel_core::{Mnemonic, Vault};
     use keel_session::messaging::clock::SystemClock;
-    use keel_session::messaging::error::TransportError;
+    use keel_session::messaging::db::MessageDb;
+    use keel_session::messaging::error::{TransportError, UnansweredKind};
     use keel_session::messaging::http::base64url_encode;
     #[cfg(not(target_os = "android"))]
     use keel_session::messaging::tokens::MemoryTokenStore;
+    use keel_session::messaging::tokens::TokenError;
     use keel_session::messaging::transport::{HttpTransport, MockHttp};
+    use keel_session::messaging::ws::conn::{WsConnection, WsConnector, WsEvent, WsFuture};
     use keel_session::messaging::MessagingService;
+    use zeroize::Zeroizing;
 
     use crate::clock::TestClock;
 
@@ -6970,11 +7179,13 @@ mod tests {
             db,
             "https://keel-dev-api.dessage.org",
             Arc::new(ReqwestTransport::new().expect("transport")),
-            refresh_token_store(),
+            inner.token_store(),
             Arc::new(SystemClock::new()),
             Arc::clone(&inner.gate),
             ReadyOrigin::Unlock,
+            LoginBoundary::NewLogin,
             inner.settings_store().expect("settings"),
+            Arc::clone(&inner.messaging_events) as Arc<dyn MessagingEventSink>,
         )
         .expect("messaging service");
         Arc::new(service)
@@ -7794,11 +8005,17 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 Arc::clone(&inner.gate),
                 ReadyOrigin::Unlock,
+                LoginBoundary::NewLogin,
                 inner.settings_store().expect("settings"),
+                Arc::clone(&inner.messaging_events) as Arc<dyn MessagingEventSink>,
             )
             .expect("service"),
         );
         *lock(&inner.messaging) = Some(Arc::clone(&service));
+        // This fixture replaces the production build path and its cached
+        // service directly; clear the boundary import left pending so the
+        // relations command continues to exercise the cached service.
+        inner.login_boundary_gen.store(0, Ordering::SeqCst);
         let address = vault.chat_address().expect("address");
         http.push(
             200,
@@ -7870,5 +8087,1006 @@ mod tests {
             assert_eq!(error.code, ErrorCode::Network);
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    const NL2_FAR_FUTURE: u64 = 4_000_000_000_000;
+    const NL2_CHALLENGE: [u8; 32] = [0x5A; 32];
+
+    #[derive(Default)]
+    struct Nl2TokenStore {
+        token: Mutex<Option<Zeroizing<String>>>,
+        fail_clear: AtomicBool,
+    }
+
+    impl Nl2TokenStore {
+        fn set_fail_clear(&self, fail: bool) {
+            self.fail_clear.store(fail, Ordering::SeqCst);
+        }
+    }
+
+    impl RefreshTokenStore for Nl2TokenStore {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            Ok(self
+                .token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .map(|token| Zeroizing::new(token.to_string())))
+        }
+
+        fn store(&self, token: &str) -> Result<(), TokenError> {
+            *self
+                .token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(Zeroizing::new(token.to_owned()));
+            Ok(())
+        }
+
+        fn clear(&self) -> Result<(), TokenError> {
+            if self.fail_clear.load(Ordering::SeqCst) {
+                return Err(TokenError::Storage);
+            }
+            *self
+                .token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            Ok(())
+        }
+    }
+
+    struct Nl2WsConnector {
+        connects: AtomicUsize,
+        closes: Arc<AtomicUsize>,
+    }
+
+    impl Nl2WsConnector {
+        fn new() -> Self {
+            Self {
+                connects: AtomicUsize::new(0),
+                closes: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn connects(&self) -> usize {
+            self.connects.load(Ordering::SeqCst)
+        }
+
+        fn closes(&self) -> usize {
+            self.closes.load(Ordering::SeqCst)
+        }
+    }
+
+    struct Nl2WsConnection {
+        closes: Arc<AtomicUsize>,
+        recv_step: usize,
+    }
+
+    impl WsConnection for Nl2WsConnection {
+        fn send_text<'a>(&'a mut self, _text: String) -> WsFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self) -> WsFuture<'a, Option<WsEvent>> {
+            let step = self.recv_step;
+            self.recv_step += 1;
+            Box::pin(async move {
+                match step {
+                    0 => Some(WsEvent::Text(
+                        r#"{"type":"auth_ok","v":1,"data":{"accessExpiresAt":4000000000000}}"#
+                            .to_owned(),
+                    )),
+                    1 => Some(WsEvent::Text(
+                        r#"{"type":"resume_done","v":1,"data":{"lastSeq":0,"hasMore":false}}"#
+                            .to_owned(),
+                    )),
+                    _ => std::future::pending::<Option<WsEvent>>().await,
+                }
+            })
+        }
+
+        fn close<'a>(&'a mut self, _code: u16) -> WsFuture<'a, ()> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+    }
+
+    impl WsConnector for Nl2WsConnector {
+        fn connect<'a>(
+            &'a self,
+            _url: String,
+        ) -> WsFuture<'a, Result<Box<dyn WsConnection>, TransportError>> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            let closes = Arc::clone(&self.closes);
+            Box::pin(async move {
+                Ok(Box::new(Nl2WsConnection {
+                    closes,
+                    recv_step: 0,
+                }) as Box<dyn WsConnection>)
+            })
+        }
+    }
+
+    struct Nl2Harness {
+        dir: PathBuf,
+        state: CoreState,
+        http: Arc<MockHttp>,
+        tokens: Arc<Nl2TokenStore>,
+        ws: Arc<Nl2WsConnector>,
+    }
+
+    fn nl2_state(
+        name: &str,
+    ) -> (
+        PathBuf,
+        CoreState,
+        Arc<MockHttp>,
+        Arc<Nl2TokenStore>,
+        Arc<Nl2WsConnector>,
+    ) {
+        let dir = temp_dir(name);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(Nl2TokenStore::default());
+        let ws = Arc::new(Nl2WsConnector::new());
+        *lock(&inner.test_http) = Some(Arc::clone(&http) as Arc<dyn HttpTransport>);
+        *lock(&inner.test_tokens) = Some(Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>);
+        *lock(&inner.test_ws) = Some(Arc::clone(&ws) as Arc<dyn WsConnector>);
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let state = CoreState { inner };
+        (dir, state, http, tokens, ws)
+    }
+
+    fn nl2_import(name: &str) -> Nl2Harness {
+        let (dir, state, http, tokens, ws) = nl2_state(name);
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        Nl2Harness {
+            dir,
+            state,
+            http,
+            tokens,
+            ws,
+        }
+    }
+
+    fn nl2_wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if condition() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn nl2_expiry_settings(secs: Option<u64>) -> SettingsUpdateRequest {
+        SettingsUpdateRequest {
+            patch: keel_contracts::settings::SettingsPatch {
+                auto_decrypt: None,
+                auto_lock_minutes: None,
+                message_expiry_secs: Some(secs),
+                cache_cleanup_interval: None,
+            },
+        }
+    }
+
+    fn nl2_push_login(http: &MockHttp, address: &str) {
+        http.push(
+            200,
+            format!(
+                "{{\"challengeId\":\"challenge-1\",\"challenge\":\"{}\",                 \"iat\":1700000000,\"expiresAt\":{NL2_FAR_FUTURE},\"purpose\":\"login\"}}",
+                base64url_encode(&NL2_CHALLENGE)
+            )
+            .into_bytes(),
+        );
+        http.push(
+            200,
+            format!(
+                "{{\"address\":\"{address}\",\"accessToken\":\"access-synthetic\",                 \"accessExpiresAt\":{NL2_FAR_FUTURE},\"refreshToken\":\"refresh-synthetic\",                 \"refreshExpiresAt\":{NL2_FAR_FUTURE},\"isNewAccount\":false}}"
+            )
+            .into_bytes(),
+        );
+    }
+
+    fn nl2_seed_message(
+        db: &MessageDb,
+        dir: &std::path::Path,
+        peer: &str,
+        message_id: &str,
+        media_id: Option<&str>,
+        local_seq: i64,
+        expire_at: Option<i64>,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let expires = expire_at
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "NULL".to_owned());
+        let messages_sql = format!(
+            "INSERT INTO messages              (id, client_id, direction, peer, kind, status, sent_at, received_at, created_at,               local_seq, envelope, local_blob, nonce, unread, expire_at, deleted_at, exp_checked)              VALUES ('{message_id}', 'client-{message_id}', 1, '{peer}', 1, 'received', 10, 10, 10,               {local_seq}, X'0102', NULL, X'0304', 1, {expires}, NULL, 1);"
+        );
+        db.with_connection(|connection| {
+            connection.execute_batch(&messages_sql)?;
+            Ok::<(), keel_session::messaging::db::DbError>(())
+        })
+        .expect("seed message");
+        let media_id = media_id?;
+        let relative = format!("recv/{media_id}.ct");
+        let media_sql = format!(
+            "INSERT INTO media_objects              (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime,               plaintext_size, key_sealed, key_nonce, header, ciphertext_path, ciphertext_size,               chunk_bytes, chunks, direction, created_at)              VALUES ('upload-{media_id}', '{media_id}', '{message_id}', '{peer}', 'att-1', 'media',               'image', 'image/jpeg', 3, X'00', X'00', X'00', '{relative}', 3, 3, 1, 1, 10);"
+        );
+        db.with_connection(|connection| {
+            connection.execute_batch(&media_sql)?;
+            Ok::<(), keel_session::messaging::db::DbError>(())
+        })
+        .expect("seed media");
+        let ciphertext = dir.join(MEDIA_OBJECTS_DIR).join(&relative);
+        write_file(&ciphertext, &[1, 2, 3]);
+        let received = dir
+            .join(MEDIA_ROOT_DIR)
+            .join(MEDIA_SHELL_DIR)
+            .join(MEDIA_RECEIVED_DIR)
+            .join(format!("received-{media_id}.jpg"));
+        write_file(&received, &[4, 5, 6]);
+        Some((ciphertext, received))
+    }
+
+    fn nl2_message_alive(db: &MessageDb, message_id: &str) -> bool {
+        let sql = format!(
+            "SELECT COUNT(*) FROM messages WHERE id = '{message_id}' AND deleted_at IS NULL"
+        );
+        let count: i64 = db
+            .with_connection(|connection| {
+                Ok::<i64, keel_session::messaging::db::DbError>(
+                    connection.query_row(&sql, [], |row| row.get(0))?,
+                )
+            })
+            .expect("count messages");
+        count > 0
+    }
+
+    fn nl2_message_content_cleared(db: &MessageDb, message_id: &str) -> bool {
+        let sql = format!(
+            "SELECT COUNT(*) FROM messages WHERE id = '{message_id}' AND deleted_at IS NOT NULL              AND envelope IS NULL AND local_blob IS NULL AND nonce IS NULL AND unread = 0"
+        );
+        let count: i64 = db
+            .with_connection(|connection| {
+                Ok::<i64, keel_session::messaging::db::DbError>(
+                    connection.query_row(&sql, [], |row| row.get(0))?,
+                )
+            })
+            .expect("count tombstones");
+        count == 1
+    }
+
+    fn nl2_media_object_count(db: &MessageDb) -> i64 {
+        db.with_connection(|connection| {
+            Ok::<i64, keel_session::messaging::db::DbError>(
+                connection.query_row("SELECT COUNT(*) FROM media_objects", [], |row| row.get(0))?,
+            )
+        })
+        .expect("count media")
+    }
+
+    fn nl2_shutdown(inner: &CoreInner) {
+        inner.stop_messaging_ws();
+        if let Some(old) = lock(&inner.messaging).take() {
+            old.db().close();
+            drop(old);
+        }
+    }
+
+    fn nl2_sink_events(inner: &CoreInner) -> Vec<RecordedSinkEvent> {
+        inner.messaging_events.recorded_events()
+    }
+
+    fn nl2_assert_expired_event(
+        events: &[RecordedSinkEvent],
+        message_id: &str,
+        media_id: &str,
+    ) {
+        let expired = events.iter().position(|event| {
+            matches!(
+                event,
+                RecordedSinkEvent::MessagesExpired { message_ids, media_ids }
+                    if message_ids == &vec![message_id.to_owned()]
+                        && media_ids == &vec![media_id.to_owned()]
+            )
+        });
+        let cleanup = events.iter().position(|event| {
+            matches!(
+                event,
+                RecordedSinkEvent::CleanupEnqueued { media_ids }
+                    if media_ids == &vec![media_id.to_owned()]
+            )
+        });
+        let expired = expired.expect("messages-expired delivered through real sink");
+        let cleanup = cleanup.expect("received cleanup enqueued after messages-expired");
+        assert!(
+            expired < cleanup,
+            "messages-expired must precede shell cleanup enqueue"
+        );
+    }
+
+    #[test]
+    fn nl2_core_state_new_starts_with_pending_generation() {
+        let dir = temp_dir("nl2-core-state-new");
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let state = CoreState::new(Arc::new(AndroidPlatform::new()), gate);
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        nl2_shutdown(&state.inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nl2_cold_start_consumes_new_login_with_real_sink_and_caches() {
+        let (dir, state, _http, _tokens, _ws) = nl2_state("nl2-cold-start");
+        let inner = Arc::clone(&state.inner);
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        let vault = inner.session().expect("session");
+        vault
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault import");
+        let peer = vault.chat_address().expect("address");
+        inner
+            .settings_update(nl2_expiry_settings(Some(0)))
+            .expect("settings");
+        let db_path = inner.messaging_db_path().expect("db path");
+        let db = MessageDb::open(&db_path).expect("pre-service db");
+        let (ciphertext, received) =
+            nl2_seed_message(&db, &dir, &peer, "m-old-1", Some("media-old-1"), 1, None)
+                .expect("seeded");
+        drop(db);
+
+        let service = inner.messaging().expect("first service");
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).as_slice(),
+            &[LoginBoundary::NewLogin]
+        );
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert!(service.db().is_open());
+        assert!(!ciphertext.exists(), "ciphertext removed by boundary Phase B");
+        assert!(nl2_wait_until(Duration::from_secs(2), || !received.exists()));
+        assert!(nl2_message_content_cleared(service.db(), "m-old-1"));
+        assert_eq!(nl2_media_object_count(service.db()), 0);
+        let events = nl2_sink_events(&inner);
+        nl2_assert_expired_event(&events, "m-old-1", "media-old-1");
+
+        let again = inner.messaging().expect("cached service");
+        assert!(Arc::ptr_eq(&service, &again));
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).len(),
+            1,
+            "cache hit must not re-run open_ready"
+        );
+        drop(again);
+        drop(service);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nl2_open_ready_failure_preserves_generation_and_retries_new_login() {
+        let (dir, state, _http, _tokens, _ws) = nl2_state("nl2-open-ready-fail");
+        let inner = Arc::clone(&state.inner);
+        inner
+            .session()
+            .expect("session")
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault import");
+        inner
+            .settings_update(nl2_expiry_settings(Some(0)))
+            .expect("settings");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+
+        let lease = inner.gate.maintenance_lease().expect("lease");
+        let error = match inner.messaging() {
+            Ok(_) => panic!("open_ready fails under lease"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        assert!(lock(&inner.messaging).is_none());
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).as_slice(),
+            &[LoginBoundary::NewLogin]
+        );
+        drop(lease);
+
+        let service = inner.messaging().expect("retry succeeds");
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).as_slice(),
+            &[LoginBoundary::NewLogin, LoginBoundary::NewLogin]
+        );
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert!(service.db().is_open());
+        drop(service);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nl2_cas_race_preserves_new_generation_and_rebuilds_new_login() {
+        let harness = nl2_import("nl2-cas-race");
+        let inner = Arc::clone(&harness.state.inner);
+        assert_ne!(
+            inner.login_boundary_gen.load(Ordering::SeqCst),
+            0,
+            "import leaves a pending boundary"
+        );
+        // Consume the import boundary first, then simulate a logout/invalid
+        // generation bump landing between open_ready peek and its success CAS.
+        let first = inner.messaging().expect("initial service");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        nl2_shutdown(&inner);
+        drop(first);
+        inner.login_boundary_gen.store(1, Ordering::SeqCst);
+        *lock(&inner.test_after_open_ready) = Some(Box::new(|core| {
+            core.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        }));
+        let raced = inner.messaging().expect("open_ready still returns service");
+        assert_eq!(
+            inner.login_boundary_gen.load(Ordering::SeqCst),
+            2,
+            "CAS failure must keep the newer generation"
+        );
+
+        let rebuilt = inner.messaging().expect("next access rebuilds");
+        assert!(!Arc::ptr_eq(&raced, &rebuilt));
+        assert!(!raced.db().is_open(), "stale service database closed");
+        assert!(rebuilt.db().is_open());
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        let boundaries = lock(&inner.open_ready_boundaries).clone();
+        assert!(
+            boundaries.len() >= 2 && boundaries.ends_with(&[LoginBoundary::NewLogin]),
+            "rebuild after failed CAS must be NewLogin: {boundaries:?}"
+        );
+        drop(raced);
+        drop(rebuilt);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&harness.dir);
+    }
+
+    #[test]
+    fn nl2_lock_and_background_do_not_advance_generation_and_unlock_resumes() {
+        let harness = nl2_import("nl2-lock-resume");
+        let inner = Arc::clone(&harness.state.inner);
+        let service = inner.messaging().expect("consume import boundary");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        drop(service);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+
+        inner.soft_lock_gate_override.store(true, Ordering::SeqCst);
+        inner.apply_resume(SOFT_LOCK_AFTER_MS);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+        inner.on_backgrounded(1);
+        inner.clear_soft_lock();
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(lock(&inner.open_ready_boundaries).len(), boundaries_before);
+
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        inner.unlock(PASSWORD).expect("unlock");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        let boundaries = lock(&inner.open_ready_boundaries).clone();
+        assert_eq!(boundaries.len(), boundaries_before + 1);
+        assert_eq!(boundaries.last(), Some(&LoginBoundary::Resume));
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&harness.dir);
+    }
+
+    #[test]
+    fn nl2_real_sink_receives_b1_wall_clock_phase_a_events() {
+        let harness = nl2_import("nl2-b1-sink");
+        let inner = Arc::clone(&harness.state.inner);
+        // Consume the import boundary and leave a ready cached service.
+        drop(inner.messaging().expect("initial consume"));
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        let peer = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        // Seed while no service generation is alive so the startup phase A
+        // pass under test is the only thing that can observe and emit the row.
+        nl2_shutdown(&inner);
+        let db_path = inner.messaging_db_path().expect("db path");
+        let db = MessageDb::open(&db_path).expect("db");
+        let (ciphertext, received) = nl2_seed_message(
+            &db,
+            &harness.dir,
+            &peer,
+            "m-expired-1",
+            Some("media-expired-1"),
+            1,
+            Some(1),
+        )
+        .expect("seeded");
+        drop(db);
+        inner.messaging_events.clear_recorded_events();
+
+        let resumed = inner.messaging().expect("resume build");
+        let boundaries = lock(&inner.open_ready_boundaries).clone();
+        assert_eq!(boundaries.last(), Some(&LoginBoundary::Resume));
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert!(!ciphertext.exists());
+        assert!(nl2_wait_until(Duration::from_secs(2), || !received.exists()));
+        assert!(nl2_message_content_cleared(resumed.db(), "m-expired-1"));
+        let events = nl2_sink_events(&inner);
+        nl2_assert_expired_event(&events, "m-expired-1", "media-expired-1");
+        drop(resumed);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&harness.dir);
+    }
+
+    async fn nl2_login(h: &Nl2Harness) -> String {
+        let address = h
+            .state
+            .inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        h.state.inner.network_enable().expect("network gate");
+        nl2_push_login(&h.http, &address);
+        let status = h.state.session_login().await.expect("login");
+        assert!(status.logged_in);
+        address
+    }
+
+    fn nl2_wait_for_ws_connect(h: &Nl2Harness, count: usize) {
+        assert!(
+            nl2_wait_until(Duration::from_secs(3), || h.ws.connects() >= count),
+            "WS connector should have been called {count} time(s)"
+        );
+    }
+
+    fn nl2_wait_for_ws_close(h: &Nl2Harness, count: usize) {
+        assert!(
+            nl2_wait_until(Duration::from_secs(3), || h.ws.closes() >= count),
+            "old WS task should have closed {count} time(s)"
+        );
+    }
+
+    #[test]
+    fn nl2_real_logout_success_retires_service_and_next_login_cleans_before_network() {
+        tauri::async_runtime::block_on(async {
+            let h = nl2_import("nl2-logout-success");
+            let inner = Arc::clone(&h.state.inner);
+            drop(inner.messaging().expect("consume import boundary"));
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            inner
+                .settings_update(nl2_expiry_settings(Some(0)))
+                .expect("settings");
+            let address = inner
+                .session()
+                .expect("session")
+                .chat_address()
+                .expect("address");
+            inner.network_enable().expect("network gate");
+            let service = inner.messaging().expect("cached service");
+            let (ciphertext, received) = nl2_seed_message(
+                service.db(),
+                &h.dir,
+                &address,
+                "m-logout-1",
+                Some("media-logout-1"),
+                1,
+                None,
+            )
+            .expect("seeded");
+            let temp_plain = write_file(
+                &h.dir.join(MEDIA_ROOT_DIR).join("kernel").join("plain.tmp"),
+                &[7, 8, 9],
+            );
+            drop(service);
+            nl2_push_login(&h.http, &address);
+            let status = h.state.session_login().await.expect("login");
+            assert!(status.logged_in);
+            nl2_wait_for_ws_connect(&h, 1);
+            assert!(nl2_message_alive(&service_db(&inner), "m-logout-1"));
+
+            let old = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("logged-in service");
+            inner.messaging_events.clear_recorded_events();
+            let response = h.state.session_logout().await.expect("logout");
+            assert!(response.logged_out);
+            assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert!(lock(&inner.messaging).is_none());
+            assert!(!old.db().is_open(), "old database closed on logout");
+            assert!(lock(&inner.ws).is_none(), "old WS supervisor stopped");
+            nl2_wait_for_ws_close(&h, 1);
+            assert!(nl2_wait_until(Duration::from_secs(3), || {
+                Arc::strong_count(&old) == 1
+            }));
+            assert!(nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: false }
+            )));
+            drop(old);
+
+            // The message survived logout; the next login's first messaging()
+            // runs NewLogin cleanup before the network call, and a failed
+            // network login still leaves local data cleared and gen consumed.
+            inner.messaging_events.clear_recorded_events();
+            h.http.push_error(TransportError::Offline);
+            let err = match h.state.session_login().await {
+                Ok(_) => panic!("offline login must fail"),
+                Err(error) => error,
+            };
+            assert_eq!(err.code, ErrorCode::Network);
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).last(),
+                Some(&LoginBoundary::NewLogin)
+            );
+            assert!(!ciphertext.exists(), "boundary cleanup removed ciphertext");
+            assert!(nl2_wait_until(Duration::from_secs(2), || {
+                !received.exists()
+            }));
+            assert!(!temp_plain.exists(), "kernel temp plaintext cleared");
+            let rebuilt = inner.messaging().expect("cached rebuilt service");
+            assert!(nl2_message_content_cleared(rebuilt.db(), "m-logout-1"));
+            assert_eq!(nl2_media_object_count(rebuilt.db()), 0);
+            let events = nl2_sink_events(&inner);
+            nl2_assert_expired_event(&events, "m-logout-1", "media-logout-1");
+            let boundaries_before_success = lock(&inner.open_ready_boundaries).len();
+            drop(rebuilt);
+            inner.messaging_events.clear_recorded_events();
+
+            nl2_push_login(&h.http, &address);
+            let status = h.state.session_login().await.expect("second login");
+            assert!(status.logged_in);
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).len(),
+                boundaries_before_success,
+                "successful login reuses the cached service"
+            );
+            assert!(nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: true }
+            )));
+            nl2_wait_for_ws_connect(&h, 2);
+            let _ = h.state.session_logout().await;
+            nl2_wait_for_ws_close(&h, 2);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&h.dir);
+        });
+    }
+
+    fn service_db(inner: &CoreInner) -> Arc<MessageDb> {
+        Arc::clone(lock(&inner.messaging).as_ref().expect("service").db())
+    }
+
+    #[test]
+    fn nl2_logout_failure_keeps_generation_ws_slot_and_db_until_retry() {
+        tauri::async_runtime::block_on(async {
+            let h = nl2_import("nl2-logout-failure");
+            let inner = Arc::clone(&h.state.inner);
+            drop(inner.messaging().expect("consume import boundary"));
+            inner
+                .settings_update(nl2_expiry_settings(Some(0)))
+                .expect("settings");
+            let _address = nl2_login(&h).await;
+            nl2_wait_for_ws_connect(&h, 1);
+            let old = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("logged-in service");
+            h.tokens.set_fail_clear(true);
+            inner.messaging_events.clear_recorded_events();
+
+            let err = match h.state.session_logout().await {
+                Ok(_) => panic!("token clear failure must fail logout"),
+                Err(error) => error,
+            };
+            assert_eq!(err.code, ErrorCode::Internal);
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            let cached = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("slot preserved");
+            assert!(Arc::ptr_eq(&old, &cached));
+            assert!(old.db().is_open());
+            assert!(lock(&inner.ws).is_some(), "WS supervisor stays running");
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(h.ws.closes(), 0, "WS must not be stopped on failed logout");
+            assert!(!nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: false }
+            )));
+            drop(cached);
+
+            h.tokens.set_fail_clear(false);
+            let response = h.state.session_logout().await.expect("retry logout");
+            assert!(response.logged_out);
+            assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert!(lock(&inner.messaging).is_none());
+            assert!(!old.db().is_open());
+            nl2_wait_for_ws_close(&h, 1);
+            drop(old);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&h.dir);
+        });
+    }
+
+    #[test]
+    fn nl2_forced_invalidation_via_refresh_401_is_rebuilt_with_new_login() {
+        tauri::async_runtime::block_on(async {
+            let h = nl2_import("nl2-forced-invalidation");
+            let inner = Arc::clone(&h.state.inner);
+            drop(inner.messaging().expect("consume import boundary"));
+            inner
+                .settings_update(nl2_expiry_settings(Some(0)))
+                .expect("settings");
+            let _address = nl2_login(&h).await;
+            nl2_wait_for_ws_connect(&h, 1);
+            let service = inner.messaging().expect("logged-in service");
+            let address = inner
+                .session()
+                .expect("session")
+                .chat_address()
+                .expect("address");
+            let (ciphertext, received) = nl2_seed_message(
+                service.db(),
+                &h.dir,
+                &address,
+                "m-invalidated-1",
+                Some("media-invalidated-1"),
+                1,
+                None,
+            )
+            .expect("seeded");
+            drop(service);
+            let old = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("cached service");
+            inner.messaging_events.clear_recorded_events();
+
+            // Authenticated request 401 -> refresh 401 -> end_session() emits
+            // SessionUpdated{logged_in:false} through the real sink.
+            h.http.push(401, b"{}".to_vec());
+            h.http.push(401, b"{}".to_vec());
+            let err = h
+                .state
+                .relations_sync(RelationsSyncRequest { cursor: None })
+                .await
+                .expect_err("refresh 401 ends the session");
+            assert_eq!(err.code, ErrorCode::AuthFailed);
+            assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert!(lock(&inner.ws).is_none(), "sink stopped the old WS");
+            nl2_wait_for_ws_close(&h, 1);
+            assert!(nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: false }
+            )));
+            // The synchronous sink callback must not lock messaging or close
+            // the database; the old service is retired by cache defense.
+            assert!(Arc::ptr_eq(
+                &old,
+                lock(&inner.messaging)
+                    .as_ref()
+                    .expect("old slot still cached")
+            ));
+            assert!(old.db().is_open());
+            inner.messaging_events.clear_recorded_events();
+
+            let rebuilt = inner.messaging().expect("rebuild NewLogin");
+            assert!(!Arc::ptr_eq(&old, &rebuilt));
+            assert!(!old.db().is_open(), "cache defense closed old database");
+            assert!(rebuilt.db().is_open());
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).last(),
+                Some(&LoginBoundary::NewLogin)
+            );
+            assert!(!ciphertext.exists());
+            assert!(nl2_wait_until(Duration::from_secs(2), || {
+                !received.exists()
+            }));
+            assert!(nl2_message_content_cleared(
+                rebuilt.db(),
+                "m-invalidated-1"
+            ));
+            assert_eq!(nl2_media_object_count(rebuilt.db()), 0);
+            let events = nl2_sink_events(&inner);
+            nl2_assert_expired_event(&events, "m-invalidated-1", "media-invalidated-1");
+            assert!(nl2_wait_until(Duration::from_secs(3), || {
+                Arc::strong_count(&old) == 1
+            }));
+            drop(old);
+            drop(rebuilt);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&h.dir);
+        });
+    }
+
+    #[test]
+    fn nl2_cache_defense_while_locked_never_returns_cached_service() {
+        let h = nl2_import("nl2-locked-defense");
+        let inner = Arc::clone(&h.state.inner);
+        drop(inner.messaging().expect("consume import boundary"));
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        let old = inner.messaging().expect("cached service");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        inner.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        let error = match inner.messaging() {
+            Ok(_) => panic!("locked vault must not return cached service"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(lock(&inner.messaging).is_none());
+        assert!(!old.db().is_open());
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).last(),
+            Some(&LoginBoundary::NewLogin)
+        );
+        drop(old);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn nl2_transient_refresh_failures_do_not_invalidate_or_cleanup() {
+        tauri::async_runtime::block_on(async {
+            let h = nl2_import("nl2-transient-failure");
+            let inner = Arc::clone(&h.state.inner);
+            drop(inner.messaging().expect("consume import boundary"));
+            inner
+                .settings_update(nl2_expiry_settings(Some(0)))
+                .expect("settings");
+            let _address = nl2_login(&h).await;
+            nl2_wait_for_ws_connect(&h, 1);
+            let service = inner.messaging().expect("logged-in service");
+            let address = inner
+                .session()
+                .expect("session")
+                .chat_address()
+                .expect("address");
+            let (ciphertext, received) = nl2_seed_message(
+                service.db(),
+                &h.dir,
+                &address,
+                "m-transient-1",
+                Some("media-transient-1"),
+                1,
+                None,
+            )
+            .expect("seeded");
+            drop(service);
+            let old = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("cached service");
+            inner.messaging_events.clear_recorded_events();
+
+            // Ordinary refresh 5xx.
+            h.http.push(401, b"{}".to_vec());
+            h.http.push(503, b"{}".to_vec());
+            assert!(h
+                .state
+                .relations_sync(RelationsSyncRequest { cursor: None })
+                .await
+                .is_err());
+            // Ordinary refresh timeout.
+            h.http.push(401, b"{}".to_vec());
+            h.http.push_error(TransportError::Unanswered {
+                kind: UnansweredKind::Timeout,
+            });
+            assert!(h
+                .state
+                .relations_sync(RelationsSyncRequest { cursor: None })
+                .await
+                .is_err());
+
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            let cached = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("cached service kept");
+            assert!(Arc::ptr_eq(&old, &cached));
+            assert!(old.db().is_open());
+            assert!(lock(&inner.ws).is_some(), "WS supervisor stays running");
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(h.ws.closes(), 0);
+            assert!(nl2_message_alive(old.db(), "m-transient-1"));
+            assert!(ciphertext.exists());
+            assert!(received.exists());
+            assert!(!nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: false }
+            )));
+            let boundaries = lock(&inner.open_ready_boundaries).len();
+            drop(cached);
+            drop(old);
+            // Cleanly end the session for teardown.
+            if h.state.session_logout().await.is_ok() {
+                assert!(lock(&inner.open_ready_boundaries).len() >= boundaries);
+            }
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&h.dir);
+        });
+    }
+
+    #[test]
+    fn nl2_erase_and_import_advance_generation_and_rebuild_new_login() {
+        let h = nl2_import("nl2-erase-import");
+        let inner = Arc::clone(&h.state.inner);
+        assert_ne!(
+            inner.login_boundary_gen.load(Ordering::SeqCst),
+            0,
+            "import success leaves a pending generation"
+        );
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).last(),
+            Some(&LoginBoundary::NewLogin),
+            "import readiness build consumes NewLogin"
+        );
+        inner.messaging_events.clear_recorded_events();
+
+        inner.erase_local_data().expect("erase succeeds");
+        assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert!(lock(&inner.messaging).is_none());
+        assert!(!h.dir.join(MESSAGES_DB_FILE).exists());
+        assert!(!h.dir.join(SETTINGS_FILE).exists());
+        assert!(!h.dir.join(MEDIA_OBJECTS_DIR).exists());
+        assert!(
+            nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::SessionUpdated { logged_in: false }
+            )),
+            "erase_credentials emitted through the real sink without deadlock"
+        );
+
+        // A new import after the complete erase rebuilds through NewLogin and
+        // leaves the next login boundary pending.
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import after erase");
+        assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).last(),
+            Some(&LoginBoundary::NewLogin)
+        );
+        let before = lock(&inner.open_ready_boundaries).len();
+        let rebuilt = inner.messaging().expect("first rebuild after import");
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).len(),
+            before + 1,
+            "pending import boundary forces one NewLogin rebuild"
+        );
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).last(),
+            Some(&LoginBoundary::NewLogin)
+        );
+        drop(rebuilt);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 }
