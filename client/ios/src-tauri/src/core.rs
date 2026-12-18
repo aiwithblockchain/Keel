@@ -36,6 +36,7 @@ use keel_contracts::messaging::{
     SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
+use keel_contracts::push::PushState;
 use keel_contracts::settings::{DEFAULT_AUTO_LOCK_MINUTES, Settings, SettingsUpdateRequest};
 use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
@@ -49,7 +50,7 @@ use keel_contracts::vault::{
 use keel_contracts::vault::BiometricAvailability;
 use keel_platform::{
     BioBlob, BioStatus, BiometricVault, LockAction, PlatformError, PlatformErrorCode,
-    SOFT_LOCK_AFTER_MS, evaluate_lock,
+    PushPermission, PushRegistrar, SOFT_LOCK_AFTER_MS, evaluate_lock,
 };
 use keel_platform_ios::{BIOMETRIC_KEYCHAIN_ACCOUNT, IosPlatform, should_cleanup};
 use keel_session::messaging::clock::{Clock as WallClock, SystemClock};
@@ -66,12 +67,13 @@ use keel_session::{
 use tauri::Emitter;
 use tauri::Manager;
 use tokio::sync::watch;
+use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
 use crate::error;
 use crate::media::cache::{ClearOutcome, DraftOrphans};
-use crate::session_env::IosSessionEnv;
+use crate::session_env::{IosSessionEnv, map_push_state};
 use crate::storage::SECURE_DIR;
 
 const KEYSTORE_FILE: &str = "keystore.v1";
@@ -789,6 +791,16 @@ struct CoreInner {
     /// Serializes lock transitions with init's soft-lock re-assert, so a hard
     /// lock's reset cannot be undone by a stale announcement.
     lock_ops: Mutex<()>,
+    /// Serializes every kernel push/HTTP sync and explicit push transition.
+    /// Platform permission prompting/intent landing for explicit enable runs
+    /// before this lock so an explicit disable can cancel an in-flight prompt;
+    /// the kernel-facing part (including the disable landing and unregister)
+    /// runs under it so enable/disable POSTs stay ordered.
+    push_lock: Arc<AsyncMutex<()>>,
+    /// Bumped by an explicit disable (under `push_lock`) and by erase/duress/
+    /// residual reset; a pending explicit enable compares it after its
+    /// permission prompt and skips the kernel enable path when a close won.
+    push_close_gen: AtomicU64,
     /// Serializes biometric key lifecycle commands (enable, disable and unlock)
     /// across the system prompt.
     bio_ops: Arc<BioOpsGate>,
@@ -895,6 +907,8 @@ impl CoreState {
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
             preview_reasons: AtomicU8::new(0),
             lock_ops: Mutex::new(()),
+            push_lock: Arc::new(AsyncMutex::new(())),
+            push_close_gen: AtomicU64::new(0),
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
             app_active: AtomicBool::new(false),
@@ -914,6 +928,14 @@ impl CoreState {
             webview_clear_calls: Mutex::new(Vec::new()),
         });
         messaging_events.attach_boundary(&inner);
+        let guard_inner = Arc::downgrade(&inner);
+        inner.platform.set_push_enable_guard(Arc::new(move || {
+            guard_inner.upgrade().is_some_and(|inner| {
+                inner.is_unlocked()
+                    && !inner.vault_wiped()
+                    && !inner.erase_failed.load(Ordering::SeqCst)
+            })
+        }));
         Self { inner }
     }
 
@@ -1208,7 +1230,7 @@ impl CoreState {
     /// Read-only biometric availability for the permission center.
     /// `canEvaluatePolicy` never prompts.
     pub fn permission_biometric(&self) -> BioStatus {
-        self.inner.platform.status()
+        BiometricVault::status(&*self.inner.platform)
     }
 
     /// Current authoritative AppState label for the shell-internal replay
@@ -1283,6 +1305,17 @@ impl CoreState {
             .map_err(|_| error::internal())??;
         if response.enabled {
             self.inner.resume_messaging();
+            // Gate just opened: retry any pending unregister first, then the
+            // idempotent registration sync while every condition holds. Run it
+            // off the command path so the gate-open response never waits on
+            // push HTTP; the push lock keeps it ordered with explicit commands.
+            if let Ok(service) = self.inner.messaging() {
+                let push_lock = Arc::clone(&self.inner.push_lock);
+                tauri::async_runtime::spawn(async move {
+                    let _guard = push_lock.lock().await;
+                    service.sync_push_registration().await;
+                });
+            }
             // The gate just opened; replay any membership submission staged
             // while it was closed.
             crate::purchases::request_replay(self.clone());
@@ -1454,7 +1487,12 @@ impl CoreState {
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
         let service = self.inner.messaging()?;
-        let status = service.session_login(SessionLoginRequest {}).await?;
+        let status = {
+            // Kernel login syncs push registration internally; serialize it
+            // with every other push command/sync.
+            let _push_guard = self.inner.push_lock.lock().await;
+            service.session_login(SessionLoginRequest {}).await?
+        };
         // Tokens are in place: start the supervisor for this generation.
         self.inner.start_messaging_ws(service);
         Ok(status)
@@ -1462,10 +1500,13 @@ impl CoreState {
 
     pub async fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         let service = self.inner.messaging()?;
-        let outcome = tauri::async_runtime::spawn_blocking(move || service.session_logout())
-            .await
-            .map_err(|_| error::internal())
-            .and_then(|result| result);
+        let outcome = {
+            let _push_guard = self.inner.push_lock.lock().await;
+            tauri::async_runtime::spawn_blocking(move || service.session_logout())
+                .await
+                .map_err(|_| error::internal())
+                .and_then(|result| result)
+        };
         let result =
             finish_session_logout(outcome, || self.inner.finish_successful_logout());
         if result.is_ok() {
@@ -1974,6 +2015,123 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    /// Read-only push state (`push_status`): persisted shell intent plus
+    /// cached OS permission/token availability. Never prompts or hits network.
+    pub fn push_state(&self) -> PushState {
+        self.inner.push_state()
+    }
+
+    pub async fn set_push_enabled(&self, enabled: bool) -> Result<PushState, CommandError> {
+        // Push settings are reachable only in an unlocked session; the vault
+        // check fails closed without touching the platform intent or building
+        // the messaging service. Enabling also requires the open network gate:
+        // while gated it fails immediately as NETWORK without prompting,
+        // persisting intent or sending HTTP.
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !inner.is_unlocked() {
+                return Err(CommandError::new(ErrorCode::VaultLocked));
+            }
+            if enabled
+                && !inner
+                    .session()
+                    .map(|session| session.network_enabled())
+                    .unwrap_or(false)
+            {
+                return Err(CommandError::new(ErrorCode::Network));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        let service = self.inner.messaging()?;
+        if !enabled {
+            // Explicit close lands first inside the serialized section: the
+            // kernel persists Disabled through the platform before its
+            // best-effort unregister, so no sync can slip an enable back in
+            // or send `{enabled:true}` afterwards.
+            let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.push_close_gen.fetch_add(1, Ordering::SeqCst);
+            return service.push_set_enabled(false).await;
+        }
+
+        let close_gen = self.inner.push_close_gen.load(Ordering::SeqCst);
+        let status = PushRegistrar::status(&*self.inner.platform);
+        if status.permission == PushPermission::Granted {
+            // Nothing can prompt here: the kernel's platform call is the one
+            // explicit intent landing, serialized with disable/auto sync.
+            let _push_guard = self.inner.push_lock.lock().await;
+            if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                return Ok(self.push_state());
+            }
+            return service.push_set_enabled(true).await;
+        }
+
+        // A permission request may open a system dialog. Land it outside the
+        // serialization lock so an explicit disable can persist Disabled and
+        // cancel the prompt while it is still open.
+        match PushRegistrar::set_enabled(&*self.inner.platform, true).await {
+            Ok(()) => {
+                let _push_guard = self.inner.push_lock.lock().await;
+                if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                    // Explicit close or wipe won while the prompt was in
+                    // flight: never call the kernel enable path, which would
+                    // write Enabled back through the platform.
+                    return Ok(self.push_state());
+                }
+                // The platform call above already persisted the granted
+                // intent and ensured OS registration once. Sync the completed
+                // registration through the kernel without invoking the
+                // platform `set_enabled` path a second time. If no token is
+                // available yet there is no HTTP registration to sync; the
+                // APNs token callback triggers it when the token arrives.
+                if self.push_state().token_available {
+                    service.sync_push_registration().await;
+                }
+                Ok(self.push_state())
+            }
+            Err(error) => {
+                let _push_guard = self.inner.push_lock.lock().await;
+                if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                    return Ok(self.push_state());
+                }
+                if error.code() == PlatformErrorCode::NotificationDenied {
+                    // Denial never flips the app-level intent; serialize the
+                    // best-effort unregister/pending decision without asking
+                    // the platform to prompt again.
+                    let _ = service.sync_push_registration().await;
+                }
+                Err(error::push_error(error))
+            }
+        }
+    }
+
+    /// Internal shell callback for an OS push token refresh (APNs). The token
+    /// never crosses this API: core reads it from the platform registrar only
+    /// after the vault, login, intent and network-gate checks hold.
+    pub(crate) async fn on_push_token_refreshed(&self) {
+        let inner = self.inner.clone();
+        let unlocked = tauri::async_runtime::spawn_blocking(move || inner.is_unlocked())
+            .await
+            .unwrap_or(false);
+        if !unlocked {
+            return;
+        }
+        if let Ok(service) = self.inner.messaging() {
+            let _push_guard = self.inner.push_lock.lock().await;
+            service.on_push_token_refreshed().await;
+        }
+    }
+
+    /// Shell callback after the native permission cache changes (including a
+    /// permission recovery observed asynchronously on foreground/activation).
+    /// Reuses the foreground reconcile gates and kernel sync; the kernel
+    /// never prompts and no-ops while locked, logged out, gated or without an
+    /// available token.
+    pub(crate) async fn on_push_permission_refreshed(&self) {
+        self.inner.reconcile_push_foreground().await;
+    }
+
     /// Exports the wallet private key as lowercase hex after the session
     /// verifies `password`. Like the mnemonic export, it does not need the
     /// session to be unlocked.
@@ -2118,30 +2276,77 @@ impl CoreInner {
         // same critical section as the lock transitions are serialized with.
         // The session call does not take `lock_ops`, so this cannot re-enter.
         let _ops = lock(&self.lock_ops);
+        let had_vault = self.data_dir.as_ref().is_ok_and(|dir| {
+            dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists()
+        });
         let result = self.session()?.unlock(password);
         if result.is_ok() {
             self.soft_locked.store(false, Ordering::SeqCst);
             self.app_locked_reported.store(false, Ordering::SeqCst);
         } else {
             // A duress unlock wipes the keystore inside the kernel; clear any
-            // staged StoreKit submissions so they can never replay under a
-            // later account/vault in this process.
+            // staged StoreKit submissions and push state so they can never
+            // replay or linger under a later account/vault in this process.
             self.clear_purchases_after_wipe();
+            if had_vault && self.vault_wiped() {
+                self.reset_push_after_wipe();
+            }
         }
         result
+    }
+
+    /// True when the keystore is gone or marked wipe-pending (duress wipe /
+    /// failed wipe).
+    fn vault_wiped(&self) -> bool {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return false;
+        };
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        !keystore.exists() || with_suffix(&keystore, ".wipe-pending").exists()
+    }
+
+    /// Clears the explicit push intent and kernel push bookkeeping after a
+    /// duress wipe or failed wipe. Never prompts, registers or sends HTTP.
+    fn reset_push_after_wipe(&self) {
+        self.push_close_gen.fetch_add(1, Ordering::SeqCst);
+        if self.platform.reset_push_intent().is_err() {
+            log_warn("duress wipe: push intent could not be cleared");
+            self.erase_failed.store(true, Ordering::SeqCst);
+        }
+        self.reset_kernel_push_bookkeeping();
+    }
+
+    fn reset_kernel_push_bookkeeping(&self) {
+        if let Some(service) = lock(&self.messaging).as_ref() {
+            service.reset_push_after_local_erase();
+        }
+        // When the messaging service was never built (or is being dropped),
+        // the kernel's state file would otherwise survive a duress/erase reset
+        // and be read back by the next PushStateStore::new. Remove it too;
+        // missing is the clean default state.
+        if let Ok(dir) = self.data_dir.as_ref() {
+            let path = dir.join(SECURE_DIR).join("push-state.json");
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log_warn("push bookkeeping reset: stale state file could not be removed");
+                }
+            }
+        }
+    }
+
+    fn push_state(&self) -> PushState {
+        map_push_state(PushRegistrar::status(&*self.platform))
     }
 
     /// Clears the pending-membership store and cancels replay when the
     /// keystore is gone or marked wipe-pending (duress wipe / failed wipe).
     fn clear_purchases_after_wipe(&self) {
+        if !self.vault_wiped() {
+            return;
+        }
         let Ok(dir) = self.data_dir.as_ref() else {
             return;
         };
-        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
-        let wiped = !keystore.exists() || with_suffix(&keystore, ".wipe-pending").exists();
-        if !wiped {
-            return;
-        }
         if crate::purchases::clear_pending_store(dir).is_err() {
             log_warn("account wipe: pending membership store could not be cleared");
         }
@@ -2630,6 +2835,10 @@ impl CoreInner {
             // Periodic cache cleanup keeps its main path on resume; the
             // startup pass already ran once for this process.
             self.cleanup_if_due(SystemClock::new().now_ms());
+            // Reconcile push permission/intent after the lock decision has
+            // applied (a hard lock leaves the vault locked, so the worker
+            // stays idle).
+            self.spawn_push_foreground_reconcile();
         }
     }
 
@@ -3106,7 +3315,49 @@ impl CoreInner {
                 return;
             }
         }
+        let push_service = Arc::clone(&service);
+        let push_lock = Arc::clone(&self.push_lock);
         self.start_messaging_ws(service);
+        tauri::async_runtime::spawn(async move {
+            let _push_guard = push_lock.lock().await;
+            push_service.sync_push_registration().await;
+        });
+    }
+
+    fn spawn_push_foreground_reconcile(self: &Arc<Self>) {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            inner.reconcile_push_foreground().await;
+        });
+    }
+
+    async fn reconcile_push_foreground(self: &Arc<Self>) {
+        if !self.is_unlocked() {
+            return;
+        }
+        if !self
+            .session()
+            .map(|session| session.network_enabled())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let Ok(service) = self.messaging() else {
+            return;
+        };
+        if !service
+            .session_status()
+            .map(|status| status.logged_in)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        // Re-read OS permission/status through the kernel sync. Permission loss
+        // or recovery never flips the app-level intent: the kernel decides
+        // unregister/re-register from the current gated state; any platform
+        // ensure only runs when permission is already granted and never prompts.
+        let _push_guard = self.push_lock.lock().await;
+        service.sync_push_registration().await;
     }
 
     fn messaging_db_path(&self) -> Result<PathBuf, CommandError> {
@@ -3381,6 +3632,14 @@ impl CoreInner {
             }));
         }
         if !request.delete_server || !session.network_enabled() {
+            if session.network_enabled() {
+                // Local-only erase still owes the same bounded best-effort push
+                // unregister as logout before the credentials disappear; a
+                // failure or closed gate never blocks the erase.
+                if let Ok(service) = self.messaging_for_remediation() {
+                    service.push_unregister_before_local_erase();
+                }
+            }
             self.erase_local_data()?;
             // A stale intent from an earlier failed attempt must not outlive
             // the local erase; an accepted marker would erase a future
@@ -3477,6 +3736,14 @@ impl CoreInner {
         if kernel.is_err() {
             log_warn("account erase: keystore wipe failed; unlock stays closed");
         }
+        self.push_close_gen.fetch_add(1, Ordering::SeqCst);
+        let push_intent_ok = if self.platform.reset_push_intent().is_err() {
+            log_warn("account erase: push intent could not be cleared");
+            false
+        } else {
+            true
+        };
+        self.reset_kernel_push_bookkeeping();
         *lock(&self.messaging) = None;
         // An account erase raises a fresh login-boundary generation. The
         // kernel's `erase_credentials` may also emit `SessionUpdated` (whose
@@ -3514,7 +3781,7 @@ impl CoreInner {
             return Err(error::internal());
         };
         lease.set_erase_latched();
-        let mut complete = kernel.is_ok();
+        let mut complete = kernel.is_ok() && push_intent_ok;
         {
             let _cleanup = lock(&self.cleanup_ops);
             let Ok(dir) = self.data_dir.as_ref() else {
@@ -3543,6 +3810,7 @@ impl CoreInner {
                 with_suffix(&db, "-shm"),
                 with_suffix(&db, "-journal"),
                 dir.join(SECURE_DIR).join(SETTINGS_FILE),
+                dir.join(SECURE_DIR).join("push-state.json"),
             ] {
                 if !remove_file_best_effort(&path) {
                     complete = false;
@@ -3684,6 +3952,13 @@ impl CoreInner {
         // Retrying it here is the only force-delete entry outside the account
         // flow; regular vault operations keep refusing to load that keystore.
         if with_suffix(&keystore, ".wipe-pending").exists() {
+            // A wipe attempt starts the next vault from default push state even
+            // if the retry fails closed.
+            self.push_close_gen.fetch_add(1, Ordering::SeqCst);
+            if self.platform.reset_push_intent().is_err() {
+                log_warn("residual cleanup: push intent could not be cleared");
+                self.erase_failed.store(true, Ordering::SeqCst);
+            }
             let retried = match self.session_arc() {
                 Ok(session) => session.erase_vault_credentials().is_ok(),
                 Err(_) => false,
@@ -3695,7 +3970,17 @@ impl CoreInner {
             }
         }
         match std::fs::symlink_metadata(&keystore) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The keystore is absent (first run or interrupted erase):
+                // no vault may inherit an earlier push intent, pending
+                // unregister marker or registered hint.
+                self.push_close_gen.fetch_add(1, Ordering::SeqCst);
+                if self.platform.reset_push_intent().is_err() {
+                    log_warn("residual cleanup: push intent could not be cleared");
+                    self.erase_failed.store(true, Ordering::SeqCst);
+                }
+                self.reset_kernel_push_bookkeeping();
+            }
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
                     log_warn("residual cleanup skipped: keystore path is a symlink");
@@ -3743,6 +4028,7 @@ impl CoreInner {
             with_suffix(&db, "-shm"),
             with_suffix(&db, "-journal"),
             dir.join(SECURE_DIR).join(SETTINGS_FILE),
+            dir.join(SECURE_DIR).join("push-state.json"),
         ] {
             let existed = path.exists();
             if remove_file_best_effort(&path) {
@@ -4402,6 +4688,8 @@ mod tests {
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_SETTING_MS),
             preview_reasons: AtomicU8::new(0),
             lock_ops: Mutex::new(()),
+            push_lock: Arc::new(AsyncMutex::new(())),
+            push_close_gen: AtomicU64::new(0),
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
             app_active: AtomicBool::new(false),
@@ -8777,6 +9065,293 @@ mod tests {
         let inner = test_core(dir.clone());
         inner.clear_webview_data("logout");
         assert_eq!(inner.webview_clear_calls(), vec!["logout"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn push_set_enabled_gates_unlocked_and_open_network_gate() {
+        let dir = temp_dir("push-core-gate");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        let initial = state.push_state();
+        assert!(initial.enabled);
+        assert_eq!(
+            initial.permission,
+            keel_contracts::push::NotificationPermission::Undetermined
+        );
+        assert!(!initial.token_available);
+
+        let locked = state
+            .set_push_enabled(true)
+            .await
+            .expect_err("no vault yet");
+        assert_eq!(locked.code, ErrorCode::VaultLocked);
+
+        state
+            .inner
+            .session()
+            .expect("session")
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+
+        let gated = state
+            .set_push_enabled(true)
+            .await
+            .expect_err("gate closed must fail before prompting");
+        assert_eq!(gated.code, ErrorCode::Network);
+        assert!(state.push_state().enabled, "gated call must not change intent");
+
+        state.network_enable().await.expect("open gate");
+        let disabled = state.set_push_enabled(false).await.expect("explicit off");
+        assert!(!disabled.enabled);
+
+        let enabled = state.set_push_enabled(true).await.expect("explicit on");
+        assert!(enabled.enabled);
+        assert_eq!(
+            enabled.permission,
+            keel_contracts::push::NotificationPermission::Granted
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_permission_refresh_from_denied_to_granted_registers() {
+        let (dir, state) = imported_shell_state("push-permission-recovery");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        state.inner.platform.set_host_push_state(
+            PushPermission::Granted,
+            PushPermission::Denied,
+            Some("aabbcc"),
+        );
+
+        let push_requests = || -> Vec<_> {
+            http.requests()
+                .into_iter()
+                .filter(|request| request.url.ends_with("/v1/devices/push"))
+                .collect()
+        };
+
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        assert!(
+            push_requests().is_empty(),
+            "cached Denied permission must not register during login"
+        );
+        // The foreground reconcile can run before the async native refresh
+        // lands; with the stale cached Denied it must stay a no-op.
+        state.inner.reconcile_push_foreground().await;
+        assert!(
+            push_requests().is_empty(),
+            "stale Denied reconcile must not register before the fresh read"
+        );
+
+        // Fresh native read completes (Granted) and notifies the shell hook.
+        state.inner.platform.refresh_push_permission();
+        assert_eq!(
+            state.push_state().permission,
+            keel_contracts::push::NotificationPermission::Granted
+        );
+        http.push(200, br#"{"ok":true}"#.to_vec());
+        state.on_push_permission_refreshed().await;
+
+        let requests = push_requests();
+        assert_eq!(requests.len(), 1, "recovery must register once");
+        let request = &requests[0];
+        assert_eq!(
+            request.method,
+            keel_session::messaging::transport::HttpMethod::Post
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body.as_deref().expect("json body")).expect("json");
+        assert_eq!(body["platform"], "ios");
+        assert_eq!(body["token"], "aabbcc");
+        assert_eq!(body["enabled"], true);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_permission_refresh_from_granted_to_denied_unregisters_after_stale_reconcile()
+    {
+        let (dir, state) = imported_shell_state("push-permission-revoke");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        state.inner.platform.set_host_push_state(
+            PushPermission::Granted,
+            PushPermission::Granted,
+            Some("aabbcc"),
+        );
+        let push_requests = || -> Vec<_> {
+            http.requests()
+                .into_iter()
+                .filter(|request| request.url.ends_with("/v1/devices/push"))
+                .collect()
+        };
+
+        push_login_responses(&http, &address);
+        http.push(200, br#"{"ok":true}"#.to_vec());
+        state.session_login().await.expect("login");
+        assert_eq!(push_requests().len(), 1, "login registers enabled true");
+
+        // Fresh OS state is Denied but the synchronous cache is still Granted:
+        // the first foreground reconcile must not send anything (last_success
+        // dedupe would hide the stale read).
+        state.inner.platform.set_host_push_state(
+            PushPermission::Denied,
+            PushPermission::Granted,
+            Some("aabbcc"),
+        );
+        state.inner.reconcile_push_foreground().await;
+        assert_eq!(
+            push_requests().len(),
+            1,
+            "stale Granted reconcile must not unregister before the fresh read"
+        );
+
+        // The async refresh lands Denied and the permission hook reconciles
+        // again, this time unregistering the device.
+        state.inner.platform.refresh_push_permission();
+        assert_eq!(
+            state.push_state().permission,
+            keel_contracts::push::NotificationPermission::Denied
+        );
+        http.push(200, br#"{"ok":true}"#.to_vec());
+        state.on_push_permission_refreshed().await;
+        let requests = push_requests();
+        assert_eq!(requests.len(), 2, "revocation must unregister once");
+        let body: serde_json::Value =
+            serde_json::from_slice(requests[1].body.as_deref().expect("json body")).expect("json");
+        assert_eq!(body["platform"], "ios");
+        assert_eq!(body["token"], "aabbcc");
+        assert_eq!(body["enabled"], false);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn duress_wipe_without_messaging_removes_stale_push_state_file() {
+        let (dir, inner, _clock, _events) = imported_core("push-core-duress-file");
+        *lock(&inner.messaging) = None;
+        let push_state_file = dir.join(SECURE_DIR).join("push-state.json");
+        write_file(
+            &push_state_file,
+            br#"{"pendingUnregister":true,"registered":true}"#,
+        );
+        assert!(lock(&inner.messaging).is_none(), "no service built yet");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        let error = inner.unlock(DURESS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(
+            !push_state_file.exists(),
+            "duress reset must remove stale kernel push state without a service"
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn erase_blocks_direct_platform_enable_after_vault_wipe() {
+        let (dir, state) = imported_shell_state("push-guard-core");
+        state.inner.platform.set_host_push_state(
+            PushPermission::Granted,
+            PushPermission::Granted,
+            Some("aabbcc"),
+        );
+        PushRegistrar::set_enabled(&*state.inner.platform, true)
+            .await
+            .expect("unlocked vault allows platform enable");
+
+        state.inner.erase_local_data().expect("erase");
+        let error = PushRegistrar::set_enabled(&*state.inner.platform, true)
+            .await
+            .expect_err("erased vault must block a late platform enable");
+        assert_eq!(error.code(), PlatformErrorCode::Internal);
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn erase_resets_push_intent_and_removes_kernel_push_state() {
+        let dir = temp_dir("push-core-erase");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        state
+            .inner
+            .session()
+            .expect("session")
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .expect("import");
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*state.inner.platform, false))
+            .expect("persist explicit disabled");
+        assert!(!state.push_state().enabled);
+        let push_state_file = dir.join(SECURE_DIR).join("push-state.json");
+
+        state.inner.erase_local_data().expect("erase");
+        assert!(state.push_state().enabled, "erase clears back to Unset/true");
+        assert!(!push_state_file.exists(), "kernel push state file removed");
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn duress_wipe_resets_push_intent() {
+        let (dir, inner, _clock, _events) = imported_core("push-core-duress");
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*inner.platform, false))
+            .expect("persist explicit disabled");
+        assert!(!inner.push_state().enabled);
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        let error = inner.unlock(DURESS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(inner.push_state().enabled, "duress clears back to Unset/true");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_resets_push_intent_and_removes_kernel_push_state() {
+        let dir = temp_dir("push-core-residual");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let inner = test_core(dir.clone());
+        tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*inner.platform, false))
+            .expect("persist explicit disabled");
+        let push_state_file = dir.join(SECURE_DIR).join("push-state.json");
+        write_file(
+            &push_state_file,
+            br#"{"pendingUnregister":true,"registered":true}"#,
+        );
+        inner.cleanup_residual_account_data();
+        assert!(inner.push_state().enabled, "residual clears back to Unset/true");
+        assert!(!push_state_file.exists());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

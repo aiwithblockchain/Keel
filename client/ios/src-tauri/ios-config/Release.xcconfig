@@ -5,3 +5,6 @@
 // only for the release configuration (staging/debug archives fail even when
 // their base URL is production), and the generated Info.plist must agree.
 KEEL_MESSAGING_BASE_URL = $(KEEL_MESSAGING_PROD_URL)
+
+// Release/store builds must carry the production APNs entitlement (production Worker).
+KEEL_APS_ENVIRONMENT = production

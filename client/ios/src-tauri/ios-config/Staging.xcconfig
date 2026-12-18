@@ -6,3 +6,6 @@
 // release 配置 + 生产地址，staging 不得归档、不得上传 TestFlight/App Store，
 // 即使此处被改成生产地址也不行。
 KEEL_MESSAGING_BASE_URL = https:/$()/keel-dev-api.dessage.org
+
+// Staging builds are debug-signed/sandbox APNs for local internal debugging only.
+KEEL_APS_ENVIRONMENT = development

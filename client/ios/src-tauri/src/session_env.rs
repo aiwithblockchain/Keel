@@ -2,11 +2,16 @@ use std::sync::Arc;
 
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::vault::BiometricAvailability;
-use keel_platform::{BioStatus, BiometricVault};
-use keel_platform_ios::IosPlatform;
+use keel_platform::{
+    BioStatus, BiometricVault, PushPermission, PushRegistrar, PushStatus,
+};
 #[cfg(target_os = "ios")]
 use keel_platform_ios::BIOMETRIC_KEYCHAIN_SERVICE;
-use keel_session::{BiometricSnapshot, PushRegistration, SessionEnv};
+use keel_platform_ios::IosPlatform;
+use keel_session::{
+    BiometricSnapshot, PushEnableFuture, PushPlatform, PushRegistration, SessionEnv,
+};
+use zeroize::Zeroizing;
 
 /// Maps the platform availability to the contract's snapshot.
 ///
@@ -30,13 +35,30 @@ fn map_biometric(status: BioStatus) -> BiometricSnapshot {
     }
 }
 
-/// Stage A1 platform facts plus the iOS Keychain deletion primitive.
+/// Maps the platform push status onto the frozen contract shape.
+pub(crate) fn map_push_state(status: PushStatus) -> PushState {
+    let permission = match status.permission {
+        PushPermission::Granted => NotificationPermission::Granted,
+        PushPermission::Denied => NotificationPermission::Denied,
+        PushPermission::Undetermined => NotificationPermission::Undetermined,
+        // Non-exhaustive future states stay read-only and cannot register.
+        _ => NotificationPermission::Undetermined,
+    };
+    PushState {
+        enabled: status.enabled,
+        permission,
+        token_available: status.token_available,
+    }
+}
+
+/// Platform facts plus the iOS Keychain deletion primitive and push bridge.
 ///
 /// Biometric availability comes from the platform's LocalAuthentication check;
-/// push is still a fixed value.
+/// push state, registration and token reads come from `IosPlatform`'s
+/// `PushRegistrar` (the shell's single push source of truth).
 pub struct IosSessionEnv {
     // Off iOS the field is only a constructor argument; the host stub does not
-    // touch Keychain, so silence the never-read warning there.
+    // touch Keychain, so silence the never-read warning there where applicable.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     platform: Arc<IosPlatform>,
 }
@@ -53,21 +75,22 @@ impl SessionEnv for IosSessionEnv {
     }
 
     fn push_state(&self) -> PushState {
-        // Phase A has no iOS push persistence or OS permission bridge yet;
-        // with no explicit disabled record the contract default is Unset ->
-        // enabled=true, permission is read-only undetermined and no OS token
-        // exists yet. Phase B replaces this with PushRegistrar::status.
-        PushState {
-            enabled: true,
-            permission: NotificationPermission::Undetermined,
-            token_available: false,
-        }
+        map_push_state(PushRegistrar::status(&*self.platform))
     }
 
     fn push_registration(&self) -> Option<PushRegistration> {
-        // Phase A has no APNs bridge yet; returning None keeps kernel sync
-        // read-only until the phase B PushRegistrar supplies the OS token.
-        None
+        PushRegistrar::current_token(&*self.platform).map(|token| PushRegistration {
+            platform: PushPlatform::Ios,
+            token: Zeroizing::new(token.as_str().to_owned()),
+        })
+    }
+
+    fn push_set_enabled<'a>(&'a self, enabled: bool) -> PushEnableFuture<'a> {
+        Box::pin(async move {
+            PushRegistrar::set_enabled(&*self.platform, enabled)
+                .await
+                .map_err(crate::error::push_error)
+        })
     }
 
     fn delete_biometric(&self, blob_ref: &str) -> bool {
@@ -99,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn stage_a1_reports_fixed_platform_facts() {
+    fn push_state_and_registration_come_from_platform_registrar() {
         let env = env();
         // Host builds have no LocalAuthentication; the platform reports
         // unsupported, which maps to the contract's unsupported snapshot.
@@ -119,6 +142,64 @@ mod tests {
             }
         );
         assert!(env.push_registration().is_none());
+    }
+
+    #[tokio::test]
+    async fn push_set_enabled_goes_through_platform_registrar() {
+        let env = env();
+        env.push_set_enabled(false).await.expect("disable");
+        assert!(!env.push_state().enabled);
+        env.push_set_enabled(true).await.expect("enable");
+        let state = env.push_state();
+        assert!(state.enabled);
+        assert_eq!(state.permission, NotificationPermission::Granted);
+    }
+
+    #[test]
+    fn maps_platform_push_permissions_and_errors() {
+        use keel_contracts::error::ErrorCode;
+        use keel_platform::{PlatformError, PlatformErrorCode};
+
+        for (raw, expected) in [
+            (PushPermission::Granted, NotificationPermission::Granted),
+            (PushPermission::Denied, NotificationPermission::Denied),
+            (
+                PushPermission::Undetermined,
+                NotificationPermission::Undetermined,
+            ),
+        ] {
+            let mapped = map_push_state(PushStatus {
+                enabled: false,
+                permission: raw,
+                token_available: true,
+            });
+            assert_eq!(
+                mapped,
+                PushState {
+                    enabled: false,
+                    permission: expected,
+                    token_available: true,
+                }
+            );
+        }
+
+        assert_eq!(
+            crate::error::push_error(PlatformError::new(PlatformErrorCode::NotificationDenied))
+                .code,
+            ErrorCode::NotificationDenied
+        );
+        assert_eq!(
+            crate::error::push_error(PlatformError::new(PlatformErrorCode::NotConfigured)).code,
+            ErrorCode::PushUnavailable
+        );
+        assert_eq!(
+            crate::error::push_error(PlatformError::new(PlatformErrorCode::Unsupported)).code,
+            ErrorCode::PushUnavailable
+        );
+        assert_eq!(
+            crate::error::push_error(PlatformError::new(PlatformErrorCode::Internal)).code,
+            ErrorCode::Internal
+        );
     }
 
     #[test]

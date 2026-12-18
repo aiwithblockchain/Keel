@@ -12,6 +12,7 @@ mod media;
 mod messaging;
 mod permissions;
 mod purchases;
+mod push_bridge;
 mod safe_area;
 mod scanner;
 mod screen_guard;
@@ -61,6 +62,24 @@ pub fn run() {
             // Attach first: an accepted account-delete erase during residual
             // cleanup also clears WebView storage when a window exists.
             state.attach_app(app.handle().clone());
+            // Push bridge: wake/token signals from the native delegate into
+            // the WebView/core. The token hook only spawns async work so the
+            // native main-thread callback never blocks or re-enters the kernel.
+            crate::push_bridge::attach(app.handle().clone());
+            let push_state = state.clone();
+            crate::push_bridge::set_token_refresh_hook(Some(std::sync::Arc::new(move || {
+                let state = push_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    state.on_push_token_refreshed().await;
+                });
+            })));
+            let permission_state = state.clone();
+            crate::push_bridge::set_permission_change_hook(Some(std::sync::Arc::new(move || {
+                let state = permission_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    state.on_push_permission_refreshed().await;
+                });
+            })));
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
             // whitelisted residue before the first paint.
@@ -107,8 +126,14 @@ pub fn run() {
         // the window becomes key (scene activation) and on every layout change
         // (rotation/resize).
         .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                // A reload/new document has no "push-wake" subscriber yet:
+                // buffer wakes again until core_init reports JS listeners ready.
+                crate::push_bridge::on_page_unload();
+            }
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let app = webview.app_handle().clone();
+                crate::push_bridge::on_page_ready(&app);
                 if let Some(window) = app.get_webview_window(webview.label()) {
                     safe_area::apply(&window);
                 }
@@ -199,6 +224,8 @@ pub fn run() {
         commands::vault_unlock_biometric,
         commands::permission_get,
         commands::permission_request,
+        commands::push_status,
+        commands::push_set_enabled,
         commands::biometry_kind,
         scanner::scan_capabilities,
         scanner::scan_start,
@@ -292,6 +319,8 @@ pub fn run() {
         commands::vault_unlock_biometric,
         commands::permission_get,
         commands::permission_request,
+        commands::push_status,
+        commands::push_set_enabled,
         commands::biometry_kind,
         scanner::scan_capabilities,
         scanner::scan_start,

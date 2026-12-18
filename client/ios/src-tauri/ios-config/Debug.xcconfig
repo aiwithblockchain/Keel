@@ -8,3 +8,6 @@
 // only (禁外发): archives are allowed solely for the release configuration
 // with the production address.
 KEEL_MESSAGING_BASE_URL = https:/$()/keel-dev-api.dessage.org
+
+// Debug builds are sandbox APNs (staging Worker uses APNS_ENVIRONMENT=sandbox).
+KEEL_APS_ENVIRONMENT = development

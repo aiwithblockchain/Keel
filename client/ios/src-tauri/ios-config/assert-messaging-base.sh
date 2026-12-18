@@ -31,7 +31,25 @@
 #    is fine; a staging literal or a missing key fails closed).
 set -u
 
-echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>} SDK_NAME=${SDK_NAME:-<unset>} PLATFORM_NAME=${PLATFORM_NAME:-<unset>} EXPANDED_CODE_SIGN_IDENTITY=${EXPANDED_CODE_SIGN_IDENTITY:-<unset>} CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:-<unset>}" >&2
+echo "keel gate: CONFIGURATION=${CONFIGURATION:-<unset>} ACTION=${ACTION:-<unset>} BUILD_DIR=${BUILD_DIR:-<unset>} OBJROOT=${OBJROOT:-<unset>} ARCHIVE_PATH=${ARCHIVE_PATH:-<unset>} SDK_NAME=${SDK_NAME:-<unset>} PLATFORM_NAME=${PLATFORM_NAME:-<unset>} EXPANDED_CODE_SIGN_IDENTITY=${EXPANDED_CODE_SIGN_IDENTITY:-<unset>} CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY:-<unset>} KEEL_APS_ENVIRONMENT=${KEEL_APS_ENVIRONMENT:-<unset>}" >&2
+
+# APNs entitlement environment must match the configuration: debug/staging
+# builds use sandbox APNs (development), release builds use production. Fail
+# closed on a missing/unrecognised value so an xcconfig mistake cannot ship a
+# release build whose aps-environment is development (or a debug package that
+# talks to production APNs).
+case "${CONFIGURATION:-}" in
+  [Dd]ebug|[Ss]taging) aps_expected=development ;;
+  [Rr]elease) aps_expected=production ;;
+  *)
+    echo "error: unsupported CONFIGURATION for KEEL_APS_ENVIRONMENT gate: ${CONFIGURATION:-<unset>} (expected debug/staging/release; see src-tauri/ios-config)" >&2
+    exit 1
+    ;;
+esac
+if [ "${KEEL_APS_ENVIRONMENT:-}" != "$aps_expected" ]; then
+  echo "error: ${CONFIGURATION} build requires KEEL_APS_ENVIRONMENT=${aps_expected}, got ${KEEL_APS_ENVIRONMENT:-<unset>} (see src-tauri/ios-config)" >&2
+  exit 1
+fi
 
 case "${KEEL_MESSAGING_BASE_URL:-}" in
   https://*) ;;

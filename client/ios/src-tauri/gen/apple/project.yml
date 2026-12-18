@@ -60,6 +60,8 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
         UIUserInterfaceStyle: Dark
+        UIBackgroundModes:
+          - remote-notification
         NSFaceIDUsageDescription: Keel uses Face ID to unlock your vault.
         UIRequiredDeviceCapabilities: [arm64, metal]
         UIRequiresFullScreen: true
@@ -80,6 +82,7 @@ targets:
       path: keel-ios_iOS/keel-ios_iOS.entitlements
       properties:
         com.apple.developer.default-data-protection: NSFileProtectionComplete
+        aps-environment: "$(KEEL_APS_ENVIRONMENT)"
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -113,10 +116,11 @@ targets:
       - sdk: Security.framework
       - sdk: StoreKit.framework
       - sdk: UIKit.framework
+      - sdk: UserNotifications.framework
       - sdk: WebKit.framework
     preBuildScripts:
       - script: |
-          SCRIPT="${SRCROOT}/../../ios-config/assert-messaging-base.sh"; [ -f "$SCRIPT" ] || { echo "error: gate script missing: $SCRIPT" >&2; exit 1; }; CONFIGURATION="${CONFIGURATION:-}" ACTION="${ACTION:-}" ARCHIVE_PATH="${ARCHIVE_PATH:-}" KEEL_MESSAGING_BASE_URL="${KEEL_MESSAGING_BASE_URL:-}" KEEL_MESSAGING_PROD_URL="${KEEL_MESSAGING_PROD_URL:-}" SRCROOT="${SRCROOT:-}" bash "$SCRIPT"
+          SCRIPT="${SRCROOT}/../../ios-config/assert-messaging-base.sh"; [ -f "$SCRIPT" ] || { echo "error: gate script missing: $SCRIPT" >&2; exit 1; }; CONFIGURATION="${CONFIGURATION:-}" ACTION="${ACTION:-}" ARCHIVE_PATH="${ARCHIVE_PATH:-}" KEEL_MESSAGING_BASE_URL="${KEEL_MESSAGING_BASE_URL:-}" KEEL_MESSAGING_PROD_URL="${KEEL_MESSAGING_PROD_URL:-}" KEEL_APS_ENVIRONMENT="${KEEL_APS_ENVIRONMENT:-}" SRCROOT="${SRCROOT:-}" bash "$SCRIPT"
         name: Assert Messaging Base URL
         basedOnDependencyAnalysis: false
       - script: |

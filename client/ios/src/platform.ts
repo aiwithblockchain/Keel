@@ -6,6 +6,7 @@ import type {
   NotificationPermission,
   PermissionKind,
   PermissionState,
+  PushState,
   PlatformAdapter,
 } from "@keel/contracts";
 
@@ -136,6 +137,17 @@ async function fetchPermission(
 async function requestPermissionState(
   kind: PermissionKind,
 ): Promise<PermissionState> {
+  if (kind === "notifications") {
+    // Notifications have one gated prompt entry: core checks vault unlock and
+    // the open network gate before the platform may ask the OS. Denial or a
+    // gated refusal still returns the current read-only permission state.
+    try {
+      await invoke<PushState>("push_set_enabled", { enabled: true });
+    } catch {
+      // The read-back below reports whatever OS state remains.
+    }
+    return fetchPermission("notifications");
+  }
   try {
     const [stateKind, status, supported, canRequest] = await invoke<
       [string, string, boolean, boolean]

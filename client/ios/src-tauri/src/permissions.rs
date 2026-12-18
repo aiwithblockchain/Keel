@@ -106,12 +106,11 @@ fn log_change(permission: &PermissionState) {
     }
 }
 
-/// Asks the OS. Only notifications and the camera can prompt; `faceId` is
-/// settings-managed and never requested here.
+/// Asks the OS. Only the camera can prompt here; notifications are requested
+/// exclusively through the gated `push_set_enabled(true)` entry in the core
+/// command, and `faceId` is settings-managed and never requested here. A call
+/// for notifications at this layer only re-reads the current state.
 pub fn request_permission(kind: &str, biometric: BioStatus) -> PermissionState {
-    if kind == "notifications" {
-        imp::request_notifications();
-    }
     if kind == "camera" {
         imp::request_camera();
     }
@@ -254,7 +253,7 @@ mod imp {
         UIApplication, UIApplicationOpenExternalURLOptionsKey, UIApplicationOpenSettingsURLString,
     };
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
+        UNNotificationSettings, UNUserNotificationCenter,
     };
 
     const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -289,23 +288,6 @@ mod imp {
         UNUserNotificationCenter::currentNotificationCenter()
             .getNotificationSettingsWithCompletionHandler(&block);
         rx.recv_timeout(STATUS_TIMEOUT).ok()
-    }
-
-    pub(super) fn request_notifications() {
-        let (tx, rx) = mpsc::channel();
-        let block = RcBlock::new(
-            move |granted: Bool, _error: *mut objc2_foundation::NSError| {
-                let _ = tx.send(granted.as_bool());
-            },
-        );
-        let options = UNAuthorizationOptions::Alert
-            | UNAuthorizationOptions::Badge
-            | UNAuthorizationOptions::Sound;
-        UNUserNotificationCenter::currentNotificationCenter()
-            .requestAuthorizationWithOptions_completionHandler(options, &block);
-        // The caller re-reads the settings; waiting here only keeps the
-        // command from returning while the prompt is still on screen.
-        let _ = rx.recv_timeout(REQUEST_TIMEOUT);
     }
 
     /// Reads `AVCaptureDevice.authorizationStatus(for: .video)`. Synchronous and
@@ -447,8 +429,6 @@ mod imp {
     pub(super) fn cellular_data_restricted_state() -> Option<usize> {
         None
     }
-
-    pub(super) fn request_notifications() {}
 
     pub(super) fn camera_status() -> Option<isize> {
         None

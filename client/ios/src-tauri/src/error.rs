@@ -60,6 +60,21 @@ pub fn biometric_error(error: PlatformError) -> CommandError {
     }
 }
 
+pub fn push_error(error: PlatformError) -> CommandError {
+    let code = match error.code() {
+        PlatformErrorCode::NotificationDenied => ErrorCode::NotificationDenied,
+        PlatformErrorCode::NotConfigured
+        | PlatformErrorCode::Unsupported
+        | PlatformErrorCode::NoHardware => ErrorCode::PushUnavailable,
+        _ => ErrorCode::Internal,
+    };
+    CommandError {
+        code,
+        message: None,
+        retry_after_ms: error.retry_after_ms(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +85,28 @@ mod tests {
         assert_eq!(invalid_input().code, ErrorCode::InvalidInput);
         assert!(internal().message.is_none());
         assert!(invalid_input().retry_after_ms.is_none());
+    }
+
+    #[test]
+    fn maps_push_errors() {
+        assert_eq!(
+            push_error(PlatformError::new(PlatformErrorCode::NotificationDenied)).code,
+            ErrorCode::NotificationDenied
+        );
+        for code in [
+            PlatformErrorCode::NotConfigured,
+            PlatformErrorCode::Unsupported,
+            PlatformErrorCode::NoHardware,
+        ] {
+            assert_eq!(
+                push_error(PlatformError::new(code)).code,
+                ErrorCode::PushUnavailable
+            );
+        }
+        let internal =
+            push_error(PlatformError::new(PlatformErrorCode::Internal).with_retry_after_ms(1_000));
+        assert_eq!(internal.code, ErrorCode::Internal);
+        assert_eq!(internal.retry_after_ms, Some(1_000));
     }
 
     #[test]

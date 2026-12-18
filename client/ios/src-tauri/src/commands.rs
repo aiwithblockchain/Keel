@@ -19,6 +19,7 @@ use keel_contracts::messaging::{
     SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
+use keel_contracts::push::PushState;
 use keel_contracts::settings::{Settings, SettingsUpdateRequest};
 use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
@@ -47,7 +48,13 @@ pub async fn core_init(
     locale: String,
     app_version: String,
 ) -> Result<CoreInitResponse, CommandError> {
-    state.init(locale, app_version).await
+    let response = state.init(locale, app_version).await?;
+    // JS init is ready (its event listeners, including the push-wake bridge,
+    // are attached): let the shell flush any buffered cold-start wake.
+    if let Some(app) = state.app_handle() {
+        crate::push_bridge::on_consumer_ready(&app);
+    }
+    Ok(response)
 }
 
 #[tauri::command]
@@ -567,7 +574,9 @@ pub async fn permission_get(
     .map_err(|_| crate::error::internal())
 }
 
-/// Prompts for the kinds that can ask (notifications only); every other kind
+/// Prompts only for the camera here; notifications have one gated prompt
+/// entry through `push_set_enabled(true)` (the TS adapter calls that directly),
+/// so this command never duplicates or swallows that path. Every other kind
 /// returns its read-only state.
 #[tauri::command]
 pub async fn permission_request(
@@ -580,6 +589,19 @@ pub async fn permission_request(
     })
     .await
     .map_err(|_| crate::error::internal())
+}
+
+#[tauri::command]
+pub async fn push_status(state: State<'_, CoreState>) -> Result<PushState, CommandError> {
+    Ok(state.push_state())
+}
+
+#[tauri::command]
+pub async fn push_set_enabled(
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<PushState, CommandError> {
+    state.set_push_enabled(enabled).await
 }
 
 /// Upper bound for the read-only biometry probe; a wedged LocalAuthentication

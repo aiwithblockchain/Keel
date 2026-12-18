@@ -41,6 +41,7 @@ import type {
   ProfileGetResponse,
   ProfileSetRequest,
   ProfileSetResponse,
+  PushState,
   ReportSubmitRequest,
   ReportSubmitResponse,
   RelationsSyncResponse,
@@ -75,11 +76,11 @@ import type { VaultCoreClient } from "@keel/ui";
 /**
  * The Rust core surface exposed by the iOS shell.
  *
- * Every command registered by `src-tauri/src/lib.rs` — the core and vault
- * surface iOS exposes — is bridged; push stays unwired until its commands
- * exist, while settings and cache use the kernel JSON store and view-cache
- * helpers. Command arguments mirror the frozen request DTOs; the Rust side
- * owns validation and returns `CommandError` payloads on rejection.
+ * Every command registered by `src-tauri/src/lib.rs` — the core, vault and
+ * push surface iOS exposes — is bridged; settings and cache use the kernel
+ * JSON store and view-cache helpers. Command arguments mirror the frozen
+ * request DTOs; the Rust side owns validation and returns `CommandError`
+ * payloads on rejection.
  */
 export interface IosCoreClient extends VaultCoreClient {
   coreInit(request: CoreInitRequest): Promise<CoreInitResponse>;
@@ -93,6 +94,10 @@ export interface IosCoreClient extends VaultCoreClient {
   sessionStatus(): Promise<SessionStatus>;
   sessionLogin(): Promise<SessionStatus>;
   sessionLogout(): Promise<SessionLogoutResponse>;
+  /** Read-only push state; never prompts or touches the network. */
+  pushStatus(): Promise<PushState>;
+  /** Changes app-level push intent; enable is the sole OS prompt entry. */
+  pushSetEnabled(enabled: boolean): Promise<PushState>;
   /** Local terms-acceptance record; no network. */
   termsStatus(): Promise<TermsStatus>;
   termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
@@ -212,6 +217,8 @@ type OptionalVaultMember = {
 export const IOS_CLIENT_CAPABILITIES = [
   "networkEnable",
   "networkProbe",
+  "pushStatus",
+  "pushSetEnabled",
   "openExternal",
   "vaultEnableBiometric",
   "vaultDisableBiometric",
@@ -267,12 +274,71 @@ export function createIosCoreClient(): IosCoreClient {
   // for these before the core replays lock events, or the replay is dropped.
   const pendingUiEventListens: Promise<unknown>[] = [];
   const teardowns = new Set<() => void>();
+  // The native push-wake bridge listener is registered eagerly so a cold-start
+  // wake flushed by `core_init` is never emitted before JS can hear it. A wake
+  // that arrives before a screen subscribes is buffered and replayed once.
+  const pushWakeSubscribers = new Set<
+    (payload: UiEventPayloads["push-wake"]) => void
+  >();
+  let pendingPushWake = false;
+  let pushWakeBridgeActive = true;
+  let pushWakeBridgeUnlisten: UnlistenFn | null = null;
+  const stopPushWakeBridge = () => {
+    pushWakeBridgeActive = false;
+    pushWakeBridgeUnlisten?.();
+    pushWakeBridgeUnlisten = null;
+  };
+  teardowns.add(stopPushWakeBridge);
+  const pushWakeBridge = listen<UiEventPayloads["push-wake"]>(
+    "push-wake",
+    (event) => {
+      if (pushWakeSubscribers.size === 0) {
+        pendingPushWake = true;
+        return;
+      }
+      for (const handler of [...pushWakeSubscribers]) {
+        handler(event.payload);
+      }
+    },
+  ).then((stop) => {
+    if (pushWakeBridgeActive) {
+      pushWakeBridgeUnlisten = stop;
+    } else {
+      stop();
+    }
+  });
+  void pushWakeBridge.catch(() => undefined);
+  pendingUiEventListens.push(pushWakeBridge);
 
   const client: IosCoreClient = {
     subscribeUiEvent<K extends UiEventName>(
       name: K,
       handler: (payload: UiEventPayloads[K]) => void,
     ): () => void {
+      if (name === "push-wake") {
+        const wakeHandler = handler as (
+          payload: UiEventPayloads["push-wake"],
+        ) => void;
+        let active = true;
+        pushWakeSubscribers.add(wakeHandler);
+        if (pendingPushWake) {
+          pendingPushWake = false;
+          queueMicrotask(() => {
+            if (active) {
+              wakeHandler({});
+            }
+          });
+        }
+        const teardown = () => {
+          active = false;
+          pushWakeSubscribers.delete(wakeHandler);
+        };
+        teardowns.add(teardown);
+        return () => {
+          teardown();
+          teardowns.delete(teardown);
+        };
+      }
       let active = true;
       let unlisten: UnlistenFn | null = null;
 
@@ -350,6 +416,14 @@ export function createIosCoreClient(): IosCoreClient {
 
     sessionLogout() {
       return invoke<SessionLogoutResponse>("session_logout");
+    },
+
+    pushStatus() {
+      return invoke<PushState>("push_status");
+    },
+
+    pushSetEnabled(enabled) {
+      return invoke<PushState>("push_set_enabled", { enabled });
     },
 
     termsStatus() {
