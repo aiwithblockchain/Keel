@@ -995,9 +995,9 @@ impl CoreState {
         self.inner.messaging_events.set_app(app);
     }
 
-    /// Replays the current authoritative AppState after a page load, so the
-    /// fresh WebView starts from the real state instead of waiting for the
-    /// next lifecycle transition. Payload is always null.
+    /// Replays the current authoritative AppState after a page load or after
+    /// the WebView's AppState listeners finish attaching. Payload is always
+    /// null.
     pub(crate) fn replay_app_state(&self) {
         self.inner.refresh_app_state(true);
     }
@@ -4998,6 +4998,59 @@ mod tests {
         );
         inner.apply_resume_tracked(1_000, generation, true);
         assert_eq!(events.app_active.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cold_start_early_resume_replays_active_for_late_listeners_past_dedupe() {
+        let (dir, inner, _clock, events) = imported_core("cold-early-resume");
+        let inner = Arc::new(inner);
+        events.clear();
+        // The cold-start resume buffered before setup is applied once the
+        // native state is registered.
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(events.order(), vec!["app-active"]);
+
+        // Page-load/init replays before the JS AppState listeners attach still
+        // record the dedupe state even if the emission was dropped.
+        events.clear();
+        inner.refresh_app_state(true);
+        assert_eq!(events.order(), vec!["app-active"]);
+        inner.refresh_app_state(false);
+        assert_eq!(
+            events.order(),
+            vec!["app-active"],
+            "non-forced refresh remains deduped"
+        );
+
+        // The listener-attach replay is forced and resends active past dedupe.
+        inner.refresh_app_state(true);
+        assert_eq!(events.order(), vec!["app-active", "app-active"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn early_resume_then_background_sequence_fails_closed() {
+        let (dir, inner, _clock, events) = imported_core("early-resume-background");
+        let inner = Arc::new(inner);
+        events.clear();
+        inner.on_native_app_lifecycle("resume");
+        inner.on_native_app_lifecycle("background");
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert!(state.native_observed);
+            assert!(!state.native_foreground);
+            assert_eq!(state.foreground_authorized, None);
+        }
+        events.clear();
+        inner.refresh_app_state(true);
+        assert_eq!(events.order(), vec!["app-background"]);
+        inner.refresh_app_state(false);
+        assert_eq!(
+            events.order(),
+            vec!["app-background"],
+            "a later non-forced refresh cannot revive active"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

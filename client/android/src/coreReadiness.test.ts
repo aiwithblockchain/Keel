@@ -240,3 +240,47 @@ test("a rejected readiness is caught by the KeelApp watchdog without blocking bo
     }
   });
 });
+
+test("late AppState attach after readiness timeout requests an authoritative replay", async (t) => {
+  await captureWarnings(async () => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let replays = 0;
+      const releases: Array<() => void> = [];
+      const platform = createAndroidPlatform({
+        listen<T>(_event: string, _handler: (event: { payload: T }) => void) {
+          return new Promise<() => void>((resolve) => {
+            releases.push(() => resolve(() => undefined));
+          });
+        },
+        requestReplay: () => {
+          replays += 1;
+          return Promise.resolve();
+        },
+      });
+      const client = createAndroidCoreClient();
+      const firstOutcome = client.whenUiEventsReady().then(
+        () => "ready",
+        () => "failed",
+      );
+      await flush();
+      t.mock.timers.tick(900);
+      assert.equal(await firstOutcome, "failed");
+      assert.equal(replays, 0, "no replay while listeners are still attaching");
+      assert.equal(releases.length, 2);
+      for (const release of releases) {
+        release();
+      }
+      await flush();
+      await flush();
+      assert.equal(
+        replays,
+        1,
+        "late listener registration requests the kernel replay",
+      );
+      assert.equal(platform.getAppState(), "background");
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+});

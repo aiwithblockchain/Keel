@@ -3,6 +3,8 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+#[cfg(any(target_os = "android", test))]
+mod lifecycle_queue;
 mod log;
 mod media;
 mod platform;
@@ -46,9 +48,22 @@ pub fn run() {
             // the same epoch and latch (design v7 §5.1).
             let gate = core::CoreState::new_storage_gate(&platform);
             let state = core::CoreState::new(platform.clone(), gate);
-            #[cfg(target_os = "android")]
-            platform::android::bridge::set_lifecycle_state(state.clone());
             state.attach_app(app.handle().clone());
+            #[cfg(target_os = "android")]
+            {
+                // A cold start can resume the Activity before Rust reaches
+                // setup; the bridge buffers that early signal and drains it
+                // here in order. If nothing arrived early, ask Kotlin to
+                // replay the authoritative foreground state on the main
+                // thread as a fail-closed catch-up.
+                let had_early_lifecycle =
+                    platform::android::bridge::set_lifecycle_state(state.clone());
+                if !had_early_lifecycle {
+                    // Failure keeps AppState fail-closed background; later
+                    // real lifecycle callbacks still deliver once registered.
+                    let _ = platform::android::bridge::request_initial_lifecycle_replay();
+                }
+            }
             scanner::attach(app.handle().clone());
             voice_route::attach(app.handle().clone());
             // A previous account erase may have died after the keystore went
@@ -75,6 +90,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        commands::app_state_replay,
         commands::vault_preview_mnemonic,
         commands::vault_cancel_preview,
         commands::vault_secret_preview_begin,
@@ -163,6 +179,7 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
+        commands::app_state_replay,
         commands::vault_preview_mnemonic,
         commands::vault_cancel_preview,
         commands::vault_secret_preview_begin,

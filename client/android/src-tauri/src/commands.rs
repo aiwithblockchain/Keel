@@ -42,6 +42,16 @@ pub async fn core_init(
     state.init(locale, app_version).await
 }
 
+/// Read-only recovery: re-emits the current authoritative AppState after the
+/// WebView's AppState listeners have attached. Forced replay bypasses the
+/// last-emitted dedupe so an active signal sent before listeners attached is
+/// never lost.
+#[tauri::command]
+pub fn app_state_replay(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.replay_app_state();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn vault_preview_mnemonic(
     state: State<'_, CoreState>,

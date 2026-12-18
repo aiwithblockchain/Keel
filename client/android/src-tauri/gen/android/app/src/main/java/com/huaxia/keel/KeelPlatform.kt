@@ -247,6 +247,21 @@ object KeelPlatform {
     @JvmStatic
     fun isForeground(): Boolean = activityForeground
 
+    /**
+     * Cold-start catch-up called by Rust after it registers its lifecycle
+     * state. Posting to the main thread keeps this ordered with the live
+     * Activity's resume/pause callbacks; it announces foreground only while
+     * the Activity is still resumed and never relaxes fail-closed background.
+     */
+    @JvmStatic
+    fun replayInitialLifecycle() {
+        mainHandler.post {
+            if (activityForeground) {
+                notifyNativeLifecycle("resume")
+            }
+        }
+    }
+
     @JvmStatic
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)

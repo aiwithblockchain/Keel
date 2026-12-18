@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
 
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::JavaVM;
 use keel_platform::{BioStatus, PlatformError, PlatformErrorCode};
 use zeroize::Zeroizing;
+
+use crate::lifecycle_queue::{EnqueueOutcome, LifecycleEventQueue};
 
 const PLATFORM_CLASS: &str = "com.huaxia.keel.KeelPlatform";
 
@@ -668,14 +670,100 @@ pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeComplete(
     let _ = sender.send(reply);
 }
 
-/// The `CoreState` lifecycle callbacks talk to. Stored separately from Tauri's
-/// managed state so a Kotlin callback that races app setup cannot panic; a
-/// missing entry simply drops the signal (page-load replay still sends the
-/// current authoritative state).
-static LIFECYCLE_STATE: OnceLock<crate::core::CoreState> = OnceLock::new();
+struct LifecycleBridge {
+    state: Option<crate::core::CoreState>,
+    queue: LifecycleEventQueue,
+}
 
-pub(crate) fn set_lifecycle_state(state: crate::core::CoreState) {
-    let _ = LIFECYCLE_STATE.set(state);
+/// The `CoreState` lifecycle callbacks talk to. Stored separately from Tauri's
+/// managed state so a Kotlin callback that races app setup cannot panic; early
+/// signals are buffered until `set_lifecycle_state` and then drained in order.
+static LIFECYCLE_BRIDGE: OnceLock<Mutex<LifecycleBridge>> = OnceLock::new();
+
+fn lifecycle_bridge() -> MutexGuard<'static, LifecycleBridge> {
+    match LIFECYCLE_BRIDGE
+        .get_or_init(|| {
+            Mutex::new(LifecycleBridge {
+                state: None,
+                queue: LifecycleEventQueue::new(),
+            })
+        })
+        .lock()
+    {
+        Ok(bridge) => bridge,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn drain_lifecycle_events(state: crate::core::CoreState) {
+    loop {
+        let next = {
+            let mut bridge = lifecycle_bridge();
+            bridge.queue.next()
+        };
+        let Some(kind) = next else {
+            break;
+        };
+        state.on_native_app_lifecycle(&kind);
+    }
+}
+
+/// Registers the core state and drains any early Kotlin lifecycle signals in
+/// their original order. Returns true when at least one early event was
+/// buffered, so setup can skip the Kotlin foreground catch-up and avoid a
+/// duplicate resume signal.
+pub(crate) fn set_lifecycle_state(state: crate::core::CoreState) -> bool {
+    let (should_drain, had_pending) = {
+        let mut bridge = lifecycle_bridge();
+        if bridge.state.is_some() {
+            return false;
+        }
+        bridge.state = Some(state.clone());
+        let had_pending = bridge.queue.has_pending();
+        let should_drain = bridge.queue.mark_ready();
+        (should_drain, had_pending)
+    };
+    if should_drain {
+        drain_lifecycle_events(state);
+    }
+    had_pending
+}
+
+fn enqueue_lifecycle_event(kind: String) {
+    let outcome = {
+        let mut bridge = lifecycle_bridge();
+        bridge.queue.enqueue(kind)
+    };
+    if outcome == EnqueueOutcome::Deliver {
+        let state = {
+            let bridge = lifecycle_bridge();
+            bridge.state.clone()
+        };
+        if let Some(state) = state {
+            drain_lifecycle_events(state);
+        }
+    }
+}
+
+/// Asks Kotlin to post a main-thread foreground replay after setup. The
+/// runnable is serialized with `onActivityResumed`/`onActivityPaused`, so it
+/// can only send `resume` while the live Activity is still resumed; JNI or
+/// Kotlin failures leave AppState fail-closed.
+pub(crate) fn request_initial_lifecycle_replay() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let result = (|| -> Result<(), PlatformError> {
+            let class = platform_class(env, &context)?;
+            env.call_static_method(&class, "replayInitialLifecycle", "()V", &[])
+                .map(|_| ())
+                .map_err(|_| jni_failure())
+        })();
+        if result.is_err() {
+            // Any failed class lookup or call may leave a pending Java
+            // exception; clear it before the setup thread does further JNI.
+            let _ = env.exception_clear();
+        }
+        result
+    })
 }
 
 // Called by Kotlin on the main thread from the live Activity's
@@ -697,8 +785,5 @@ pub extern "system" fn Java_com_huaxia_keel_KeelPlatform_nativeLifecycleEvent(
             "background".to_owned()
         }
     };
-    let Some(state) = LIFECYCLE_STATE.get() else {
-        return;
-    };
-    state.on_native_app_lifecycle(&kind);
+    enqueue_lifecycle_event(kind);
 }

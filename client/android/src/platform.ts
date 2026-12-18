@@ -83,17 +83,25 @@ function toNotificationPermission(
 const APP_ACTIVE_EVENT = "keel:app-active";
 const APP_BACKGROUND_EVENT = "keel:app-background";
 
-/** The two Tauri calls the AppState subscription needs; injectable for tests. */
+/** The Tauri calls the AppState subscription needs; injectable for tests. */
 export interface AppStateEvents {
   listen<T>(
     event: string,
     handler: (event: { payload: T }) => void,
   ): Promise<UnlistenFn>;
+  /**
+   * Asks the core to re-emit the current authoritative AppState after both
+   * listeners have attached. Closes the late-listener window where an active
+   * signal was emitted before registration and dedupe would otherwise swallow
+   * later non-forced refreshes.
+   */
+  requestReplay?: () => Promise<unknown>;
 }
 
 const defaultAppStateEvents: AppStateEvents = {
   listen: <T>(event: string, handler: (event: { payload: T }) => void) =>
     listen<T>(event, (received) => handler({ payload: received.payload })),
+  requestReplay: () => invoke("app_state_replay"),
 };
 
 let latestAppStateReady: (() => Promise<void>) | null = null;
@@ -143,6 +151,18 @@ export function createAndroidPlatform(
     const background = releaseAppBackground;
     releaseAppBackground = null;
     background?.();
+  };
+
+  const requestAppStateReplay = () => {
+    const request = appStateEvents.requestReplay;
+    if (!request) {
+      return;
+    }
+    try {
+      void Promise.resolve(request()).catch(() => undefined);
+    } catch {
+      // Best effort: normal AppState events still drive later transitions.
+    }
   };
 
   const attachAppState = () => {
@@ -226,6 +246,11 @@ export function createAndroidPlatform(
           remaining -= 1;
           if (remaining <= 0) {
             finish();
+            if (appStateAttached && generation === appStateGeneration) {
+              // Both real listeners are registered now: recover any
+              // authoritative state emitted before they attached.
+              requestAppStateReplay();
+            }
           }
         });
     };

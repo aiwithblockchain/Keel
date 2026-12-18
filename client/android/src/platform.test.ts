@@ -409,3 +409,62 @@ test("repeated keel:app-background notifications are idempotent", async () => {
   assert.equal(fake.unlistened.length, 0);
   unsubscribe();
 });
+
+test("AppState listeners request an authoritative replay only after both attach", async () => {
+  const fake = createFakeEvents();
+  let replays = 0;
+  const platform = createAndroidPlatform({
+    listen: fake.events.listen,
+    requestReplay: () => {
+      replays += 1;
+      fake.emit("keel:app-active", null);
+      return Promise.resolve();
+    },
+  });
+  const seen: string[] = [];
+  const unsubscribe = platform.subscribeAppState((state) => seen.push(state));
+  await flush();
+  assert.equal(replays, 0, "no replay before registration settles");
+  fake.resolveAll();
+  await flush();
+  assert.equal(replays, 1, "attach completion triggers the kernel replay");
+  assert.equal(platform.getAppState(), "active");
+  assert.deepEqual(seen, ["active"]);
+  fake.emit("keel:app-active", null);
+  assert.equal(replays, 1, "later events do not re-request replay");
+  unsubscribe();
+});
+
+test("AppState replay is not requested after a failed registration", async () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    let attempts = 0;
+    let replays = 0;
+    const events: AppStateEvents = {
+      listen<T>() {
+        attempts += 1;
+        if (attempts <= 2) {
+          return Promise.reject(new Error("listen unavailable"));
+        }
+        return Promise.resolve(() => undefined);
+      },
+      requestReplay: () => {
+        replays += 1;
+        return Promise.resolve();
+      },
+    };
+    createAndroidPlatform(events);
+    await flush();
+    await flush();
+    assert.equal(replays, 0);
+    await whenAppStateReady();
+    await flush();
+    assert.equal(replays, 1, "retry success requests the replay");
+  } finally {
+    console.warn = originalWarn;
+  }
+});
