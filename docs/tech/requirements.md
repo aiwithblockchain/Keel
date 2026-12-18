@@ -742,7 +742,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 1. 固定 BIP-39 熵/助记词 → 钱包地址、通信公钥、聊天地址。
 2. 固定 `from/to/id/ts/eph` + 固定明文 → 内层 CBOR、AAD、密文（固定 nonce 仅测试用）。
-3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词内联向量：`crates/keel-core/src/keystore.rs` 未开启自毁 `FIXED_KEYSTORE_HEX` 与开启自毁 `FIXED_DURESS_KEYSTORE_HEX` 各一组，含同形同长断言；24 词（32 字节熵）开启/未开启自毁两组向量待补；是否另建独立向量文件由内核线按现状约定决定）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
+3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词与 24 词内联向量：`crates/keel-core/src/keystore.rs` 未开启自毁 `FIXED_KEYSTORE_HEX`/`FIXED_KEYSTORE_24_HEX` 与开启自毁 `FIXED_DURESS_KEYSTORE_HEX`/`FIXED_DURESS_KEYSTORE_24_HEX` 各两组，含同形同长断言；是否另建独立向量文件由内核线按现状约定决定）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
 4. 固定媒体流 → secretstream header、分块 tag、截断/重排拒绝。
 5. bech32m 地址 → 编码/解码/校验和错误位置。
 6. 登录签名与账号删除签名：固定私钥/挑战/`iat`/`nonce` → 64B `r||s` low-S、base64url 无填充；ECDSA nonce 按 RFC 6979/HMAC-SHA256 派生；拒绝 high-S、DER、`r`/`s` 越界；两个域（`keel/auth/v1`、`keel/account/v1`）各一组。
