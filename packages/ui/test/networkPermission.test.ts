@@ -560,7 +560,7 @@ test("the network dialog keeps platform shape, button order and back handling", 
   );
   assert.match(
     styles,
-    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;[^}]*border-radius:\s*16px;[^}]*border:\s*1px solid var\(--line-strong\);/,
+    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;[^}]*border-radius:\s*16px;[^}]*border:\s*1px solid var\(--border-control\);/,
   );
   // The button block clears the single effective bottom safe area.
   assert.match(

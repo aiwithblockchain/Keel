@@ -1718,15 +1718,15 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   );
   assert.match(
     styles,
-    /\.connection-banner \{[^}]*gap: 10px;[^}]*min-height: 52px;[^}]*color: var\(--conn-text\);/s,
+    /\.connection-banner \{[^}]*gap: 10px;[^}]*min-height: 52px;[^}]*color: var\(--danger-ink\);/s,
   );
   assert.match(
     styles,
-    /\.connection-banner\.is-armed \{\s*background: var\(--conn-bg-armed\);\s*\}/,
+    /\.connection-banner\.is-armed \{\s*background: var\(--danger-bg-armed\);\s*\}/,
   );
   assert.match(
     styles,
-    /\.connection-banner\.is-terminal \{\s*background: var\(--conn-bg\);\s*\}/,
+    /\.connection-banner\.is-terminal \{\s*background: var\(--danger-bg\);\s*\}/,
   );
   assert.match(
     styles,

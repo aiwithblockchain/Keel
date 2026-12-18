@@ -98,8 +98,9 @@ import "./styles.css";
 
 // Apply the saved/system theme before React's first render so every entry
 // state (onboarding, lock, signed-out) paints with the right tokens. While
-// the appearance setting is hidden, pin data-theme="dark" so the CSS
-// prefers-color-scheme fallback cannot mix light tokens into the dark UI.
+// the appearance setting is hidden, pin data-theme="dark" and leave the
+// data-appearance gate unset so the CSS prefers-color-scheme fallback cannot
+// match even on the first frame before script start.
 if (APPEARANCE_SETTING_ENABLED && typeof window !== "undefined") {
   initTheme();
 } else if (typeof window !== "undefined") {

@@ -136,11 +136,11 @@ test("Settings renders structured docs in a focus-managed sheet", () => {
 test("doc reader typography and sticky header follow the design spec", () => {
   assert.match(
     styles,
-    /\.sheet\.doc \.sheet-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*2;[^}]*background:\s*var\(--navy\);[^}]*border-bottom:\s*1px solid var\(--line\);/,
+    /\.sheet\.doc \.sheet-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*2;[^}]*background:\s*var\(--sheet-bg\);[^}]*border-bottom:\s*1px solid var\(--line\);/,
   );
   assert.match(
     styles,
-    /\.doc-body\s*\{[^}]*max-width:\s*68ch;[^}]*margin:\s*0 auto;[^}]*font-size:\s*14px;[^}]*line-height:\s*1\.7;[^}]*color:\s*rgba\(233,\s*244,\s*242,\s*0\.82\);/,
+    /\.doc-body\s*\{[^}]*max-width:\s*68ch;[^}]*margin:\s*0 auto;[^}]*font-size:\s*14px;[^}]*line-height:\s*1\.7;[^}]*color:\s*var\(--doc-text\);/,
   );
   assert.match(
     styles,
@@ -148,13 +148,13 @@ test("doc reader typography and sticky header follow the design spec", () => {
   );
   assert.match(
     styles,
-    /\.doc-body h3\s*\{[^}]*font-size:\s*15px;[^}]*font-weight:\s*650;[^}]*color:\s*var\(--ice\);/,
+    /\.doc-body h3\s*\{[^}]*font-size:\s*15px;[^}]*font-weight:\s*650;[^}]*color:\s*var\(--text\);/,
   );
   assert.match(styles, /\.doc-body ul\s*\{[^}]*padding-left:\s*18px;/);
   assert.match(styles, /\.doc-body li\s*\{\s*margin-bottom:\s*4px;\s*\}/);
   assert.match(
     styles,
-    /\.doc-body \.doc-meta\s*\{[^}]*margin:\s*0 0 16px;[^}]*font-size:\s*12px;[^}]*color:\s*var\(--muted\);/,
+    /\.doc-body \.doc-meta\s*\{[^}]*margin:\s*0 0 16px;[^}]*font-size:\s*12px;[^}]*color:\s*var\(--text-muted\);/,
   );
   assert.match(
     styles,

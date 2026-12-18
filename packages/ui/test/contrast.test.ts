@@ -58,7 +58,7 @@ const darkBlock = declarations(blockAt(css, ":root {"));
 const lightBlock = declarations(blockAt(css, ':root[data-theme="light"]'));
 const mediaContent = blockAt(css, "@media (prefers-color-scheme: light)");
 const mediaFallback = declarations(
-  blockAt(mediaContent, ":root:not([data-theme])"),
+  blockAt(mediaContent, ':root[data-appearance="on"]:not([data-theme])'),
 );
 
 const LEGACY_DARK_TOKENS: Record<string, string> = {
@@ -89,10 +89,13 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--text-muted": "#52616B",
   "--text-faint": "#5F6E78",
   "--border-control": "#7A8791",
+  "--control-border": "var(--border-control)",
   "--accent": "#5EEAD4",
   "--accent-ink": "#0B6E66",
   "--on-accent": "#0B1220",
   "--accent-dim": "#E3F3F0",
+  "--accent-border": "rgba(11, 110, 102, 0.35)",
+  "--accent-border-strong": "rgba(11, 110, 102, 0.5)",
   "--focus-ring": "#0B6E66",
   "--warn": "#E8B86D",
   "--warn-ink": "#8A5A0B",
@@ -101,8 +104,12 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--danger-soft": "#B42318",
   "--danger-bg": "#FDECEA",
   "--danger-bg-armed": "#F9DAD6",
+  "--danger-bg-soft": "#FDECEA",
   "--danger-border": "rgba(180, 35, 24, 0.35)",
+  "--danger-border-strong": "rgba(180, 35, 24, 0.5)",
+  "--track-bg": "rgba(11, 18, 32, 0.12)",
   "--scrim": "rgba(11, 18, 32, 0.32)",
+  "--scrim-dialog": "rgba(11, 18, 32, 0.32)",
   "--scrim-strong": "rgba(11, 18, 32, 0.55)",
   "--sheet-bg": "#FFFFFF",
   "--dialog-bg": "#FFFFFF",
@@ -269,8 +276,15 @@ test("legacy dark tokens keep their original values and dark semantics match the
 
   const expectedDarkSemantics: Record<string, string> = {
     "--border-control": "var(--line-strong)",
+    "--control-border": "var(--line)",
+    "--accent-border": "rgba(94, 234, 212, 0.28)",
+    "--accent-border-strong": "rgba(94, 234, 212, 0.42)",
     "--danger-soft": "#f4a3a3",
+    "--danger-bg-soft": "rgba(248, 113, 113, 0.1)",
+    "--danger-border-strong": "rgba(248, 113, 113, 0.5)",
+    "--track-bg": "rgba(233, 244, 242, 0.12)",
     "--scrim": "rgba(11, 18, 32, 0.72)",
+    "--scrim-dialog": "rgba(11, 18, 32, 0.76)",
     "--scrim-strong": "rgba(11, 18, 32, 0.94)",
     "--notice-bg": "rgba(127, 127, 127, 0.14)",
     "--doc-text": "rgba(233, 244, 242, 0.82)",
@@ -302,13 +316,16 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
   const aaPairs: readonly [string, string, number][] = [
     ["--text", "--bg", 4.5],
     ["--text", "--surface", 4.5],
+    ["--text", "--surface-2", 4.5],
     ["--text-muted", "--bg", 4.5],
     ["--text-muted", "--surface", 4.5],
+    ["--text-muted", "--surface-2", 4.5],
     ["--text-faint", "--bg", 4.5],
     ["--text-faint", "--surface", 4.5],
     ["--text-faint", "--surface-2", 4.5],
     ["--accent-ink", "--bg", 4.5],
     ["--accent-ink", "--surface", 4.5],
+    ["--accent-ink", "--surface-2", 4.5],
     ["--accent-ink", "--accent-dim", 4.5],
     ["--on-accent", "--accent", 4.5],
     ["--on-accent", "--warn", 4.5],
@@ -319,6 +336,7 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--danger-ink", "--surface", 4.5],
     ["--danger-ink", "--danger-bg", 4.5],
     ["--danger-ink", "--danger-bg-armed", 4.5],
+    ["--danger-ink", "--surface-2", 4.5],
     ["--doc-text", "--bg", 4.5],
     ["--border-control", "--surface", 3],
     ["--focus-ring", "--surface", 3],
@@ -363,6 +381,11 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
 });
 
 test("the pre-script media fallback carries the exact same light semantic tokens", () => {
+  assert.match(
+    mediaContent,
+    /:root\[data-appearance="on"\]:not\(\[data-theme\]\)/,
+    "the media fallback must stay gated behind the enabled appearance attribute",
+  );
   assert.ok(
     !mediaFallback.has("color-scheme"),
     "the media fallback must not switch UA controls/scrollbars to light",
@@ -382,12 +405,22 @@ test("the pre-script media fallback carries the exact same light semantic tokens
   }
 });
 
-test("phase A light blocks do not override legacy line or danger tokens", () => {
-  for (const name of ["--line", "--line-strong", "--danger"]) {
-    assert.ok(!lightBlock.has(name), `${name} must stay dark in phase A`);
-    assert.ok(
-      !mediaFallback.has(name),
-      `${name} must stay dark in the media fallback`,
+test("phase B light blocks override legacy line and danger tokens", () => {
+  const expectedLight: Record<string, string> = {
+    "--line": "rgba(11, 18, 32, 0.12)",
+    "--line-strong": "rgba(11, 18, 32, 0.24)",
+    "--danger": "#B42318",
+  };
+  for (const [name, value] of Object.entries(expectedLight)) {
+    assert.equal(
+      normalize(declarationValue(lightBlock, name)),
+      normalize(value),
+      `${name} light value`,
+    );
+    assert.equal(
+      normalize(declarationValue(mediaFallback, name)),
+      normalize(value),
+      `${name} media fallback value`,
     );
     assert.equal(
       normalize(declarationValue(darkBlock, name)),
@@ -395,6 +428,207 @@ test("phase A light blocks do not override legacy line or danger tokens", () => 
       `${name} keeps its original dark root value`,
     );
   }
+  assert.equal(
+    normalize(declarationValue(lightBlock, "--danger")),
+    normalize(declarationValue(lightBlock, "--danger-ink")),
+    "--danger shares the light danger ink",
+  );
+  assert.equal(
+    normalize(declarationValue(lightBlock, "--control-border")),
+    normalize("var(--border-control)"),
+    "--control-border uses the light control border",
+  );
+});
+
+function leafRules(source: string): { selector: string; body: string }[] {
+  const clean = source.replace(/\/\*[\s\S]*?\*\//g, " ");
+  const result: { selector: string; body: string }[] = [];
+  let pos = 0;
+  const stack: { head: string; open: number }[] = [];
+  for (let index = 0; index < clean.length; index += 1) {
+    const char = clean[index];
+    if (char === "{") {
+      stack.push({ head: clean.slice(pos, index).trim(), open: index });
+      pos = index + 1;
+    } else if (char === "}") {
+      const block = stack.pop();
+      if (block) {
+        const body = clean.slice(block.open + 1, index);
+        if (
+          !block.head.startsWith("@") &&
+          !body.includes("{") &&
+          body.includes(":")
+        ) {
+          result.push({
+            selector: block.head.replace(/\s+/g, " ").trim(),
+            body,
+          });
+        }
+      }
+      pos = index + 1;
+    } else if (char === ";" && stack.length > 0) {
+      pos = index + 1;
+    }
+  }
+  return result;
+}
+
+const B1B_OR_FIXED_SELECTOR_PREFIXES = [
+  ":root",
+  ".brand-mark",
+  ".progress",
+  ".ob-step",
+  ".ob-actions",
+  ".choice",
+  ".word",
+  ".confirm-row",
+  ".consent",
+  ".age",
+  ".data-note",
+  ".gate-hint",
+  ".identity-",
+  ".lock-head",
+  ".lock-block",
+  ".settings-",
+  ".switch",
+  ".auto-lock-",
+  ".tier-",
+  ".account-",
+  ".storage-",
+  ".seg",
+  ".perm-status",
+  ".blocked-",
+  ".profile-",
+  ".avatar-",
+  ".export-",
+  ".scan-",
+  ".viewer",
+  ".qr-",
+  ".demo-",
+  ".membership-",
+];
+
+function isCoreRuleSelector(selector: string): boolean {
+  if (selector.length === 0) {
+    return false;
+  }
+  // Keyframe steps and fixed surfaces never carry themeable core colors.
+  if (/^(?:from|to|\d+%)$/.test(selector)) {
+    return false;
+  }
+  if (
+    selector.includes(".viewer") ||
+    selector.includes(".scan-") ||
+    selector.includes(".qr-")
+  ) {
+    return false;
+  }
+  if (
+    B1B_OR_FIXED_SELECTOR_PREFIXES.some((prefix) =>
+      selector.startsWith(prefix),
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+test("migrated core rules use semantic tokens and contain no hardcoded colors", () => {
+  const rules = leafRules(css);
+  const coreRules = rules.filter((rule) => isCoreRuleSelector(rule.selector));
+  assert.ok(coreRules.length >= 80, `only ${coreRules.length} core rules found`);
+  const legacyPattern =
+    /var\(--(?:signal|navy|ice|muted|muted-2|card|card-2|brass|brass-dim|conn-[a-z-]+)\)/;
+  const hardcodedPattern = /(?:#[0-9a-f]{3,8}\b|rgba?\()/i;
+  for (const rule of coreRules) {
+    assert.doesNotMatch(
+      rule.body,
+      legacyPattern,
+      `${rule.selector} still uses a legacy token`,
+    );
+    assert.doesNotMatch(
+      rule.body,
+      hardcodedPattern,
+      `${rule.selector} still hardcodes a color`,
+    );
+  }
+  for (const selector of [
+    "body",
+    ".msg.me",
+    ".composer-pill",
+    ".tabbar",
+    ".dock-option",
+    ".connection-banner",
+    ".new-messages",
+    ".rec-panel",
+    ".new-chat-share svg",
+  ]) {
+    assert.ok(
+      coreRules.some((rule) => rule.selector === selector),
+      `expected migrated core rule ${selector}`,
+    );
+  }
+});
+
+test("fixed dark surfaces keep their own control colors after core migration", () => {
+  const findRule = (selector: string): string => {
+    const rule = leafRules(css).find((entry) => entry.selector === selector);
+    assert.ok(rule, `missing ${selector}`);
+    return rule.body;
+  };
+  const viewerButton = findRule(".viewer .icon-btn");
+  assert.match(viewerButton, /color:\s*var\(--viewer-fg\)/);
+  assert.doesNotMatch(viewerButton, /var\(--text\)/);
+  const viewerSecondary = findRule(".viewer-notice .secondary");
+  assert.match(viewerSecondary, /color:\s*var\(--viewer-fg\)/);
+  const scanClose = findRule(".scan-close");
+  assert.match(scanClose, /color:\s*var\(--scan-fg\)/);
+  const scanGhost = findRule(".scan-card .ghost");
+  assert.match(scanGhost, /color:\s*rgba\(233, 244, 242, 0\.58\)/);
+  const viewerHint = findRule(".viewer .hint");
+  assert.match(viewerHint, /color:\s*rgba\(233, 244, 242, 0\.58\)/);
+  assert.doesNotMatch(viewerHint, /var\(--text-muted\)/);
+  for (const selector of [
+    ".viewer-count",
+    ".viewer-meta",
+    ".viewer-hint",
+    ".viewer-note",
+  ]) {
+    const rule = findRule(selector);
+    assert.match(rule, /color:\s*var\(--muted\)/, `${selector} stays legacy`);
+    assert.doesNotMatch(
+      rule,
+      /var\(--text-muted\)/,
+      `${selector} must not flip before the fixed-surface phase`,
+    );
+  }
+});
+
+test("export intro follows the shared dialog surface after core migration", () => {
+  const rule = leafRules(css).find((entry) => entry.selector === ".export-intro");
+  assert.ok(rule, "missing .export-intro");
+  assert.match(rule.body, /color:\s*var\(--text-muted\)/);
+  assert.doesNotMatch(rule.body, /var\(--muted\)/);
+  const dialog = leafRules(css).find((entry) => entry.selector === ".dialog");
+  assert.ok(dialog, "missing .dialog");
+  assert.match(dialog.body, /background:\s*var\(--dialog-bg\)/);
+});
+
+test("light-only selected tab and own-bubble cues leave dark values unchanged", () => {
+  const baseMe = leafRules(css).find((entry) => entry.selector === ".msg.me");
+  assert.ok(baseMe, "missing .msg.me");
+  assert.match(baseMe.body, /border:\s*1px solid var\(--accent-border\)/);
+  const lightMe = leafRules(css).find(
+    (entry) => entry.selector === ':root[data-theme="light"] .msg.me',
+  );
+  assert.ok(lightMe, "missing light-only .msg.me override");
+  assert.match(lightMe.body, /border-color:\s*var\(--accent-border-strong\)/);
+  const lightTab = leafRules(css).find(
+    (entry) =>
+      entry.selector === ':root[data-theme="light"] .tab[aria-selected="true"]',
+  );
+  assert.ok(lightTab, "missing light-only selected tab override");
+  assert.match(lightTab.body, /font-weight:\s*600/);
 });
 
 test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", () => {

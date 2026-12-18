@@ -171,8 +171,8 @@ test("stage 2 report and viewer styling follows Quiet Dock tokens", () => {
   assert.match(cssRule(".report-categories"), /grid-template-columns: 1fr 1fr/);
   assert.match(cssRule(".report-check"), /min-height: 44px/);
   assert.match(cssRule(".report-category"), /min-height: 44px/);
-  assert.match(cssRule(".report-error"), /color: var\(--danger\)/);
-  assert.match(cssRule(".report-block-failed"), /color: var\(--danger\)/);
+  assert.match(cssRule(".report-error"), /color: var\(--danger-ink\)/);
+  assert.match(cssRule(".report-block-failed"), /color: var\(--danger-ink\)/);
 });
 
 test("ChatScreen closes the two stage 1 P2 gaps", () => {

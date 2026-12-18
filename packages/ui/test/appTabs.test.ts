@@ -114,7 +114,7 @@ test("the mobile bar stacks icon over label without a card block", () => {
   const selected = css.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
   assert.ok(selected);
   assert.ok(!selected![0].includes("background"));
-  assert.match(selected![0], /color:\s*var\(--signal\)/);
+  assert.match(selected![0], /color:\s*var\(--accent-ink\)/);
   // Two equal-width mobile tabs sit in one row.
   assert.match(css, /\.tablist \{[^}]*flex: 1;[^}]*flex-direction: row/);
   // Desktop switches to a row and keeps a shallow selected tint.
@@ -122,7 +122,7 @@ test("the mobile bar stacks icon over label without a card block", () => {
   assert.match(desktop, /\.tab \{[^}]*flex-direction: row/);
   assert.match(
     desktop,
-    /\.tab\[aria-selected="true"\] \{\s*background: var\(--card-2\)/,
+    /\.tab\[aria-selected="true"\] \{\s*background: var\(--surface-2\)/,
   );
 });
 
@@ -136,10 +136,10 @@ test("hidden pages cannot take the back key or input focus", () => {
   // Covered surfaces are inert while a page sits on top of them.
   assert.match(appTabs, /inert=\{stack\.length > 0\}/);
   assert.match(appTabs, /inert=\{index < top\}/);
-  // A stacked page covers the root opaquely; `--bg` never existed.
+  // A stacked page covers the root opaquely with the page background token.
   assert.match(
     source("../src/styles.css"),
-    /\.tab-overlay \{[^}]*background: var\(--navy\)/,
+    /\.tab-overlay \{[^}]*background: var\(--bg\)/,
   );
 });
 

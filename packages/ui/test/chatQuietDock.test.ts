@@ -137,30 +137,30 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   assert.match(msg, /border-radius: 16px/);
   assert.match(msg, /padding: 10px 12px 8px/);
   assert.match(msg, /line-height: 1\.45/);
-  assert.match(cssRule(".msg.them"), /background: var\(--card-2\)/);
+  assert.match(cssRule(".msg.them"), /background: var\(--surface-2\)/);
   assert.match(cssRule(".msg.them"), /border: 1px solid var\(--line\)/);
   assert.match(
     cssRule(".msg.me"),
-    /background: var\(--signal-dim\)/,
+    /background: var\(--accent-dim\)/,
   );
   assert.match(cssRule(".msg.them.tail"), /border-bottom-left-radius: 6px/);
   assert.match(cssRule(".msg.me.tail"), /border-bottom-right-radius: 6px/);
   assert.match(cssRule(".msg.grouped"), /margin-top: -8px/);
   const foot = cssRule(".msg .foot");
   assert.match(foot, /font-size: 10\.5px/);
-  assert.match(foot, /color: var\(--muted\)/);
+  assert.match(foot, /color: var\(--text-muted\)/);
   assert.match(foot, /margin-top: 4px/);
-  assert.match(cssRule(".msg-status.failed"), /color: var\(--danger\)/);
+  assert.match(cssRule(".msg-status.failed"), /color: var\(--danger-ink\)/);
   assert.match(cssRule(".msg-retry"), /min-height: 44px/);
   assert.match(cssRule(".messages"), /gap: 12px/);
 });
 
 test("notices and report status use Signal/danger tokens, not Brass", () => {
-  assert.match(cssRule(".notice.pending"), /color: var\(--signal\)/);
-  assert.match(cssRule(".notice.pending"), /background: var\(--signal-dim\)/);
-  assert.match(cssRule(".report-block-failed"), /color: var\(--danger\)/);
-  assert.match(cssRule(".compose-hint.over"), /color: var\(--danger\)/);
-  assert.doesNotMatch(cssRule(".composer-plus.members-only"), /--brass/);
+  assert.match(cssRule(".notice.pending"), /color: var\(--accent-ink\)/);
+  assert.match(cssRule(".notice.pending"), /background: var\(--accent-dim\)/);
+  assert.match(cssRule(".report-block-failed"), /color: var\(--danger-ink\)/);
+  assert.match(cssRule(".compose-hint.over"), /color: var\(--danger-ink\)/);
+  assert.doesNotMatch(cssRule(".composer-plus.members-only"), /--(?:brass|warn)/);
 });
 
 test("composer uses the Quiet Dock pill with left plus, embedded mic and 44px send", () => {
@@ -196,7 +196,8 @@ test("composer uses the Quiet Dock pill with left plus, embedded mic and 44px se
   assert.match(cssRule(".composer .send"), /height: 44px/);
   assert.match(cssRule(".composer-plus.members-only"), /border-style: dashed/);
   assert.match(cssRule(".composer-pill .composer-mic.members-only"), /outline: 1px dashed/);
-  assert.match(cssRule(".member-dot"), /background: var\(--brass\)/);
+  assert.match(cssRule(".member-dot"), /background: var\(--warn-ink\)/);
+  assert.match(cssRule(".member-dot"), /box-shadow: 0 0 0 2px var\(--surface\)/);
   assert.ok(!chat.includes("composer-icon"));
   assert.ok(!chat.includes("attach-menu"));
   assert.ok(!chat.includes("voice-recording"));
@@ -230,8 +231,8 @@ test("recording uses the rec-panel with gesture copy, Cancel and reduced motion"
   assert.match(cssRule(".rec-panel"), /border-radius: 16px/);
   assert.match(cssRule(".rec-cancel"), /min-height: 44px/);
   assert.match(cssRule(".rec-track"), /height: 2px/);
-  assert.match(cssRule(".rec-dot"), /background: var\(--signal\)/);
-  assert.match(cssRule(".composer.recording.cancel .rec-dot"), /background: var\(--danger\)/);
+  assert.match(cssRule(".rec-dot"), /background: var\(--accent-ink\)/);
+  assert.match(cssRule(".composer.recording.cancel .rec-dot"), /background: var\(--danger-ink\)/);
   assert.match(
     cssRule(".composer.recording.cancel .rec-dot"),
     /animation: none/,

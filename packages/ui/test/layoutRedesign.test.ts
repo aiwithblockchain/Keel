@@ -81,7 +81,7 @@ test("mobile keeps exactly two equal destinations and hides the bar on subpages"
   assert.match(styles, /\.tab-label \{[^}]*font-size: 11px/);
   const selected = styles.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
   assert.ok(selected);
-  assert.match(selected![0], /color: var\(--signal\)/);
+  assert.match(selected![0], /color: var\(--accent-ink\)/);
   assert.ok(!selected![0].includes("background"));
   assert.match(appTabs, /\{!desktop && !fullScreen \? tabbar : null\}/);
   assert.match(appTabs, /const fullScreen = pageHidesTabs\(tabs\)/);
@@ -97,14 +97,14 @@ test("desktop sidebar is 220px with New chat on top and address at the bottom", 
   assert.ok(mobileBarAt > panelsAt);
   assert.match(desktopCss, /\.tabbar \{[^}]*width: 220px/);
   assert.match(desktopCss, /\.tabbar-new \{[^}]*min-height: 44px/);
-  assert.match(desktopCss, /\.tabbar-new \{[^}]*background: var\(--signal\)/);
-  assert.match(desktopCss, /\.tabbar-new \{[^}]*color: var\(--navy\)/);
+  assert.match(desktopCss, /\.tabbar-new \{[^}]*background: var\(--accent\)/);
+  assert.match(desktopCss, /\.tabbar-new \{[^}]*color: var\(--on-accent\)/);
   assert.match(desktopCss, /\.tabbar-address \{[^}]*margin-top: auto/);
   assert.match(desktopCss, /\.tab \{[^}]*min-height: 44px/);
   assert.match(desktopCss, /\.tab \{[^}]*flex-direction: row/);
   assert.match(
     desktopCss,
-    /\.tab\[aria-selected="true"\] \{[^}]*background: var\(--card-2\)/,
+    /\.tab\[aria-selected="true"\] \{[^}]*background: var\(--surface-2\)/,
   );
   assert.match(appTabs, /className="tabbar-new"/);
   assert.match(appTabs, /aria-label=\{t\.chats\.newChat\}/);
@@ -159,9 +159,9 @@ test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   const cta = styles.match(/\.header-cta \{[^}]*\}/);
   assert.ok(cta);
   assert.match(cta![0], /height: 32px/);
-  assert.match(cta![0], /border: 1px solid var\(--signal\)/);
-  assert.match(cta![0], /background: var\(--signal-dim\)/);
-  assert.match(cta![0], /color: var\(--signal\)/);
+  assert.match(cta![0], /border: 1px solid var\(--accent-ink\)/);
+  assert.match(cta![0], /background: var\(--accent-dim\)/);
+  assert.match(cta![0], /color: var\(--accent-ink\)/);
   assert.match(cta![0], /white-space: nowrap/);
   assert.match(cta![0], /flex: 0 0 auto/);
   assert.match(styles, /\.header-cta::after \{[^}]*inset: -6px/);
@@ -331,36 +331,36 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.doesNotMatch(styles, /\.convo:first-child/);
   assert.match(styles, /\.convo-name \{[^}]*font-size: 13px;[^}]*font-weight: 600;/);
   assert.match(styles, /\.convo-preview \{[^}]*font-size: 12px;/);
-  assert.match(styles, /\.convo\.unread \.convo-preview \{[^}]*color: var\(--ice\);/);
+  assert.match(styles, /\.convo\.unread \.convo-preview \{[^}]*color: var\(--text\);/);
   assert.match(styles, /\.chats-empty \.hint \{[^}]*font-size: 14px;/);
   assert.match(styles, /\.badge \{[^}]*padding: 2px 6px;[^}]*font-size: 9px;[^}]*font-weight: 600;[^}]*letter-spacing: 0\.06em;/);
   const pending = styles.match(/\.badge\.pending \{[^}]*\}/);
   assert.ok(pending);
-  assert.match(pending![0], /color: var\(--signal\);/);
-  assert.match(pending![0], /border-color: rgba\(94, 234, 212, 0\.42\);/);
-  assert.match(pending![0], /background: var\(--signal-dim\);/);
+  assert.match(pending![0], /color: var\(--accent-ink\);/);
+  assert.match(pending![0], /border-color: var\(--accent-border-strong\);/);
+  assert.match(pending![0], /background: var\(--accent-dim\);/);
   assert.doesNotMatch(pending![0], /--brass/);
   const signalBadge = styles.match(/\.badge\.signal \{[^}]*\}/);
   assert.ok(signalBadge);
-  assert.match(signalBadge![0], /border-color: var\(--signal\);/);
+  assert.match(signalBadge![0], /border-color: var\(--accent-ink\);/);
   assert.match(signalBadge![0], /background: transparent;/);
-  assert.match(signalBadge![0], /color: var\(--signal\);/);
-  assert.doesNotMatch(signalBadge![0], /--signal-dim/);
+  assert.match(signalBadge![0], /color: var\(--accent-ink\);/);
+  assert.doesNotMatch(signalBadge![0], /--accent-dim/);
   assert.match(styles, /\.unread-badge \{[^}]*min-width: 18px;[^}]*height: 18px;[^}]*padding: 0 5px;[^}]*font-size: 10px;[^}]*font-weight: 700;/);
   const tabBadge = styles.match(/\.badge\.tab-badge \{[^}]*\}/);
   assert.ok(tabBadge);
-  assert.match(tabBadge![0], /background: var\(--signal\);/);
-  assert.match(tabBadge![0], /color: var\(--navy\);/);
+  assert.match(tabBadge![0], /background: var\(--accent\);/);
+  assert.match(tabBadge![0], /color: var\(--on-accent\);/);
   assert.match(tabBadge![0], /border-color: transparent;/);
   assert.match(tabBadge![0], /font-weight: 700;/);
   assert.match(styles, /\.field label \{[^}]*font-size: 12px;/);
   assert.match(styles, /\.chats-loading \{[^}]*gap: 12px;/);
   assert.match(styles, /\.skeleton \{[^}]*height: 64px;[^}]*border-radius: 12px;/);
-  assert.match(styles, /\.chats-error \{[^}]*padding: 16px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--card\);/);
+  assert.match(styles, /\.chats-error \{[^}]*padding: 16px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
   assert.match(styles, /\.chats-error-ref \{[^}]*font-size: 10px;/);
-  assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--card\);[^}]*font-size: 11px;/);
-  assert.match(styles, /\.request-banner \{[^}]*padding: 12px 14px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--card\);/);
-  assert.match(styles, /\.request-banner \.tiny \{[^}]*color: var\(--ice\);/);
+  assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 11px;/);
+  assert.match(styles, /\.request-banner \{[^}]*padding: 12px 14px;[^}]*border: 1px solid var\(--control-border\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
+  assert.match(styles, /\.request-banner \.tiny \{[^}]*color: var\(--text\);/);
   const avatar = styles.match(/^\.avatar \{[^}]*\}/m);
   assert.ok(avatar);
   assert.match(avatar![0], /width: 40px;/);
@@ -371,13 +371,13 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   );
   assert.match(styles, /\.new-chat \{[^}]*gap: 16px;/);
   assert.match(styles, /\.new-chat-steps \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 8px;/);
-  assert.match(styles, /\.new-chat-step\.active \.num \{[^}]*background: var\(--signal\);/);
-  assert.match(styles, /\.new-chat-step\.done \.num \{[^}]*color: var\(--signal\);/);
+  assert.match(styles, /\.new-chat-step\.active \.num \{[^}]*background: var\(--accent\);/);
+  assert.match(styles, /\.new-chat-step\.done \.num \{[^}]*color: var\(--accent-ink\);/);
   assert.match(styles, /\.new-chat-cta-hint \{[^}]*min-height: 18px;/);
   assert.match(styles, /\.new-chat-cta-hint\[hidden\] \{[^}]*display: block;\s*visibility: hidden;/);
   assert.match(styles, /\.new-chat-recipient \{[^}]*display: flex;[^}]*gap: 12px;[^}]*min-height: 56px;/);
-  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--card\);[^}]*font-size: 13px;/);
-  assert.match(styles, /\.new-chat-share svg \{[^}]*width: 16px;[^}]*height: 16px;[^}]*stroke: var\(--signal\);/);
+  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 13px;/);
+  assert.match(styles, /\.new-chat-share svg \{[^}]*width: 16px;[^}]*height: 16px;[^}]*stroke: var\(--accent-ink\);/);
   assert.match(styles, /\.new-chat-send \{\s*scroll-margin-bottom: 16px;/);
 });
 

@@ -75,9 +75,9 @@ test("C-9: Disappearing sheet uses the Quiet Dock card, rows and check styling",
   );
   assert.match(
     cssRule('.dock-row[aria-checked="true"] .label'),
-    /color: var\(--signal\)/,
+    /color: var\(--accent-ink\)/,
   );
-  assert.match(cssRule(".expiry-check"), /color: var\(--signal\)/);
+  assert.match(cssRule(".expiry-check"), /color: var\(--accent-ink\)/);
   assert.match(cssRule(".expiry-check"), /font-weight: 700/);
   assert.ok(!styles.includes(".expiry-options"));
   assert.ok(!styles.includes(".pick-mark"));

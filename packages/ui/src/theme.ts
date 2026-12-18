@@ -12,7 +12,7 @@ export interface ThemeStorage {
 
 export interface ThemeDocument {
   documentElement: {
-    dataset: { theme?: string };
+    dataset: { theme?: string; appearance?: string };
   };
 }
 
@@ -141,6 +141,21 @@ export function applyTheme(
   element.dataset.theme = effective;
 }
 
+function markAppearanceGate(
+  doc: ThemeDocument | null | undefined,
+  enabled: boolean,
+): void {
+  const dataset = doc?.documentElement?.dataset;
+  if (!dataset) {
+    return;
+  }
+  if (enabled) {
+    dataset.appearance = "on";
+  } else {
+    delete dataset.appearance;
+  }
+}
+
 /**
  * While the appearance setting is hidden, pin the root to dark so the
  * prefers-color-scheme light fallback cannot mix light tokens into the
@@ -148,6 +163,7 @@ export function applyTheme(
  */
 export function forceDarkAppearance(env?: ThemeEnvironment): void {
   const resolved = resolveEnvironment(env);
+  markAppearanceGate(resolved.document, false);
   applyTheme(resolved.document, "dark");
 }
 
@@ -216,6 +232,9 @@ function applyAndSubscribe(
 export function initTheme(env?: ThemeEnvironment): void {
   const resolved = resolveEnvironment(env);
   activeEnvironment = resolved;
+  // Opening the media fallback only on the enabled path keeps the first
+  // frame dark while the appearance switch is off (no light flash).
+  markAppearanceGate(resolved.document, true);
   const preference = readThemePreference(resolved.storage);
   applyAndSubscribe(resolved, preference);
 }

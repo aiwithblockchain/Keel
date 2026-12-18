@@ -91,10 +91,10 @@ test("textareas cannot be resized and composer keeps its metrics", () => {
   assert.match(composer, /overflow-x:\s*hidden;/);
 });
 
-test("autofill keeps the dark field background and text color", () => {
+test("autofill uses the input background and text tokens", () => {
   assert.match(
     styles,
-    /input:-webkit-autofill,\s*input:-webkit-autofill:hover,\s*input:-webkit-autofill:focus,\s*textarea:-webkit-autofill\s*\{[^}]*-webkit-box-shadow:\s*0 0 0 1000px var\(--card\) inset;[^}]*-webkit-text-fill-color:\s*var\(--ice\);[^}]*caret-color:\s*var\(--ice\);[^}]*transition:\s*background-color 99999s ease-out;/,
+    /input:-webkit-autofill,\s*input:-webkit-autofill:hover,\s*input:-webkit-autofill:focus,\s*textarea:-webkit-autofill\s*\{[^}]*-webkit-box-shadow:\s*0 0 0 1000px var\(--input-bg\) inset;[^}]*-webkit-text-fill-color:\s*var\(--text\);[^}]*caret-color:\s*var\(--text\);[^}]*transition:\s*background-color 99999s ease-out;/,
   );
 });
 
@@ -108,7 +108,7 @@ test("touch active state gives controls immediate pressed feedback", () => {
 test("keyboard focus shows a ring and pointer focus stays quiet", () => {
   assert.match(
     styles,
-    /button:focus-visible,\s*a:focus-visible,\s*\[role="button"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--signal\);[^}]*outline-offset:\s*2px;/,
+    /button:focus-visible,\s*a:focus-visible,\s*\[role="button"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*2px;/,
   );
   assert.match(
     styles,

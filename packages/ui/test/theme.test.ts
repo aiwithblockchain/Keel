@@ -22,7 +22,7 @@ import {
 } from "../src/theme.ts";
 
 function fakeDocument(): ThemeDocument & {
-  documentElement: { dataset: { theme?: string } };
+  documentElement: { dataset: { theme?: string; appearance?: string } };
 } {
   return { documentElement: { dataset: {} } };
 }
@@ -194,6 +194,7 @@ test("system preference applies the current system theme and follows changes", (
 
   initTheme(env);
   assert.deepEqual(queries, [SYSTEM_THEME_QUERY]);
+  assert.equal(doc.documentElement.dataset.appearance, "on");
   assert.equal(doc.documentElement.dataset.theme, "light");
   assert.equal(media.listenerCount(), 1);
 
@@ -407,6 +408,7 @@ test("the hidden appearance switch gates initTheme and forces dark on system-lig
   // Flipping the switch off must still pin data-theme=dark so the CSS
   // prefers-color-scheme fallback never mixes light tokens into the dark UI.
   const doc = fakeDocument();
+  doc.documentElement.dataset.appearance = "on";
   let mediaCalls = 0;
   forceDarkAppearance({
     document: doc,
@@ -416,6 +418,7 @@ test("the hidden appearance switch gates initTheme and forces dark on system-lig
       return { matches: true };
     },
   });
+  assert.equal(doc.documentElement.dataset.appearance, undefined);
   assert.equal(doc.documentElement.dataset.theme, "dark");
   assert.equal(mediaCalls, 0, "forced dark must not consult system appearance");
 

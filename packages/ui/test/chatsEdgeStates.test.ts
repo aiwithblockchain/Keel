@@ -39,7 +39,7 @@ test("filtered request quotes stay muted and quotes clamp at six lines", () => {
   assert.match(quote, /white-space: pre-wrap;/);
   assert.match(quote, /line-height: 1\.45;/);
   const filtered = styles.match(/\.req-quote\.filtered \{[^}]*\}/)?.[0] ?? "";
-  assert.match(filtered, /color: var\(--muted\);/);
+  assert.match(filtered, /color: var\(--text-muted\);/);
   assert.doesNotMatch(filtered, /--brass/);
   assert.doesNotMatch(requests, /requests\.expand|showMore|Read more/i);
 });

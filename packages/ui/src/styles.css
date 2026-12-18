@@ -18,8 +18,8 @@
   --conn-text: #f87171;
   /* Danger copy shares the connection banner red (destructive rows, S2). */
   --danger: #f87171;
-  /* Semantic theme tokens (phase A). Dark values equal the shipped theme;
-     legacy tokens above stay untouched until the phase B migration. */
+  /* Semantic theme tokens. Dark values equal the shipped theme; legacy
+     tokens above stay untouched until the phase B migration finishes. */
   --bg: #0b1220;
   --surface: rgba(233, 244, 242, 0.055);
   --surface-2: rgba(233, 244, 242, 0.095);
@@ -27,10 +27,15 @@
   --text-muted: rgba(233, 244, 242, 0.58);
   --text-faint: rgba(233, 244, 242, 0.4);
   --border-control: var(--line-strong);
+  /* Inputs and controls that originally used --line keep its dark value and
+     take the stronger --border-control value in light. */
+  --control-border: var(--line);
   --accent: #5eead4;
   --accent-ink: #5eead4;
   --on-accent: #0b1220;
   --accent-dim: rgba(94, 234, 212, 0.14);
+  --accent-border: rgba(94, 234, 212, 0.28);
+  --accent-border-strong: rgba(94, 234, 212, 0.42);
   --focus-ring: #5eead4;
   --warn: #e8b86d;
   --warn-ink: #e8b86d;
@@ -39,8 +44,12 @@
   --danger-soft: #f4a3a3;
   --danger-bg: rgba(248, 113, 113, 0.12);
   --danger-bg-armed: rgba(248, 113, 113, 0.18);
+  --danger-bg-soft: rgba(248, 113, 113, 0.1);
   --danger-border: rgba(248, 113, 113, 0.35);
+  --danger-border-strong: rgba(248, 113, 113, 0.5);
+  --track-bg: rgba(233, 244, 242, 0.12);
   --scrim: rgba(11, 18, 32, 0.72);
+  --scrim-dialog: rgba(11, 18, 32, 0.76);
   --scrim-strong: rgba(11, 18, 32, 0.94);
   --sheet-bg: #0b1220;
   --dialog-bg: #0b1220;
@@ -77,9 +86,9 @@
   color-scheme: dark;
 }
 
-/* Light theme token overrides (phase A): only the new semantic tokens flip.
-   Legacy --line/--line-strong/--danger stay dark until phase B migrates their
-   existing usages, and fixed QR/scanner/viewer tokens never flip. */
+/* Light theme token overrides (phase B1a): the semantic tokens and the
+   legacy --line/--line-strong/--danger tokens carry light values for the
+   migrated core rules; fixed QR/scanner/viewer tokens never flip. */
 :root[data-theme="light"] {
   --bg: #F4F8F7;
   --surface: #FFFFFF;
@@ -87,11 +96,17 @@
   --text: #0B1220;
   --text-muted: #52616B;
   --text-faint: #5F6E78;
+  --line: rgba(11, 18, 32, 0.12);
+  --line-strong: rgba(11, 18, 32, 0.24);
+  --danger: #B42318;
   --border-control: #7A8791;
+  --control-border: var(--border-control);
   --accent: #5EEAD4;
   --accent-ink: #0B6E66;
   --on-accent: #0B1220;
   --accent-dim: #E3F3F0;
+  --accent-border: rgba(11, 110, 102, 0.35);
+  --accent-border-strong: rgba(11, 110, 102, 0.5);
   --focus-ring: #0B6E66;
   --warn: #E8B86D;
   --warn-ink: #8A5A0B;
@@ -100,8 +115,12 @@
   --danger-soft: #B42318;
   --danger-bg: #FDECEA;
   --danger-bg-armed: #F9DAD6;
+  --danger-bg-soft: #FDECEA;
   --danger-border: rgba(180, 35, 24, 0.35);
+  --danger-border-strong: rgba(180, 35, 24, 0.5);
+  --track-bg: rgba(11, 18, 32, 0.12);
   --scrim: rgba(11, 18, 32, 0.32);
+  --scrim-dialog: rgba(11, 18, 32, 0.32);
   --scrim-strong: rgba(11, 18, 32, 0.55);
   --sheet-bg: #FFFFFF;
   --dialog-bg: #FFFFFF;
@@ -112,24 +131,31 @@
   color-scheme: light;
 }
 
-/* Pre-script fallback: system-light users must not see a dark first frame
-   before theme.ts writes data-theme on the root element. Keep the semantic
-   token values in exact sync with the light override above; it deliberately
-   carries no color-scheme and no legacy token overrides, so with the
-   appearance switch off the existing dark UI stays visually unchanged. */
+/* Opt-in pre-script fallback: initTheme marks the root data-appearance="on"
+   only when the appearance setting is enabled. While the switch is off the
+   attribute is absent, so a system-light host paints the dark root on the
+   first frame and never flashes light before forceDarkAppearance() runs. Keep
+   every token value in exact sync with the light override above except
+   color-scheme. */
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
+  :root[data-appearance="on"]:not([data-theme]) {
     --bg: #F4F8F7;
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
     --text: #0B1220;
     --text-muted: #52616B;
     --text-faint: #5F6E78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --danger: #B42318;
     --border-control: #7A8791;
+    --control-border: var(--border-control);
     --accent: #5EEAD4;
     --accent-ink: #0B6E66;
     --on-accent: #0B1220;
     --accent-dim: #E3F3F0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --accent-border-strong: rgba(11, 110, 102, 0.5);
     --focus-ring: #0B6E66;
     --warn: #E8B86D;
     --warn-ink: #8A5A0B;
@@ -138,8 +164,12 @@
     --danger-soft: #B42318;
     --danger-bg: #FDECEA;
     --danger-bg-armed: #F9DAD6;
+    --danger-bg-soft: #FDECEA;
     --danger-border: rgba(180, 35, 24, 0.35);
+    --danger-border-strong: rgba(180, 35, 24, 0.5);
+    --track-bg: rgba(11, 18, 32, 0.12);
     --scrim: rgba(11, 18, 32, 0.32);
+    --scrim-dialog: rgba(11, 18, 32, 0.32);
     --scrim-strong: rgba(11, 18, 32, 0.55);
     --sheet-bg: #FFFFFF;
     --dialog-bg: #FFFFFF;
@@ -220,8 +250,8 @@ body,
 
 body {
   margin: 0;
-  background: var(--navy);
-  color: var(--ice);
+  background: var(--bg);
+  color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
   font-size: 14px;
@@ -255,7 +285,7 @@ button:not(:disabled):active,
 button:focus-visible,
 a:focus-visible,
 [role="button"]:focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -268,9 +298,9 @@ a:focus:not(:focus-visible),
 input,
 textarea {
   font: inherit;
-  color: var(--ice);
-  background: var(--card);
-  border: 1px solid var(--line);
+  color: var(--text);
+  background: var(--input-bg);
+  border: 1px solid var(--control-border);
   border-radius: 12px;
   padding: 12px 14px;
   width: 100%;
@@ -288,9 +318,9 @@ input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:focus,
 textarea:-webkit-autofill {
-  -webkit-box-shadow: 0 0 0 1000px var(--card) inset;
-  -webkit-text-fill-color: var(--ice);
-  caret-color: var(--ice);
+  -webkit-box-shadow: 0 0 0 1000px var(--input-bg) inset;
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
   transition: background-color 99999s ease-out;
 }
 
@@ -302,18 +332,18 @@ input:where([type="checkbox"], [type="radio"]) {
   border: 0;
   border-radius: 0;
   background: none;
-  accent-color: var(--signal);
+  accent-color: var(--accent);
 }
 
 /* The cleared frame can no longer show focus, so draw a ring for keyboard users. */
 input:where([type="checkbox"], [type="radio"]):focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 input:focus,
 textarea:focus {
-  border-color: var(--signal);
+  border-color: var(--focus-ring);
 }
 
 textarea {
@@ -371,8 +401,8 @@ html.keel-keyboard-open .content.new-chat {
   gap: 10px;
   padding: 8px 14px;
   font-size: 12.5px;
-  color: var(--muted);
-  background: var(--card-2);
+  color: var(--text-muted);
+  background: var(--surface-2);
   border-bottom: 1px solid var(--line-strong);
 }
 
@@ -389,20 +419,20 @@ html.keel-keyboard-open .content.new-chat {
   gap: 10px;
   min-height: 52px;
   padding: 10px 16px;
-  background: var(--conn-bg);
-  border-bottom: 1px solid var(--conn-border);
-  color: var(--conn-text);
+  background: var(--danger-bg);
+  border-bottom: 1px solid var(--danger-border);
+  color: var(--danger-ink);
   font-size: 14.5px;
   font-weight: 600;
   line-height: 1.25;
 }
 
 .connection-banner.is-armed {
-  background: var(--conn-bg-armed);
+  background: var(--danger-bg-armed);
 }
 
 .connection-banner.is-terminal {
-  background: var(--conn-bg);
+  background: var(--danger-bg);
 }
 
 .connection-banner svg {
@@ -468,18 +498,18 @@ html.keel-keyboard-open .content.new-chat {
 
 .tiny {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .hint {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.5;
 }
 
 .hint.ok,
 .hint.bad {
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 .mono {
@@ -603,7 +633,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-lede {
-  color: var(--muted);
+  color: var(--text-muted);
   margin-bottom: 20px;
   font-size: 13px;
 }
@@ -656,15 +686,15 @@ html.keel-keyboard-open .content.new-chat {
   width: 100%;
   padding: 13px 16px;
   border-radius: 12px;
-  background: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 700;
   font-size: 14px;
 }
 
 .primary.disabled {
-  background: var(--card-2);
-  color: var(--muted);
+  background: var(--surface-2);
+  color: var(--text-muted);
   pointer-events: none;
 }
 
@@ -682,8 +712,8 @@ html.keel-keyboard-open .content.new-chat {
   width: 100%;
   padding: 12px 16px;
   border-radius: 12px;
-  border: 1px solid var(--line-strong);
-  color: var(--ice);
+  border: 1px solid var(--border-control);
+  color: var(--text);
   font-size: 13px;
 }
 
@@ -691,7 +721,7 @@ html.keel-keyboard-open .content.new-chat {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
   padding: 8px;
 }
@@ -715,7 +745,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .field label {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .word-grid {
@@ -829,7 +859,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .link {
-  color: var(--signal);
+  color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
   display: inline;
@@ -837,7 +867,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .keel-error-hint {
   font-size: 11px;
-  color: var(--signal);
+  color: var(--accent-ink);
   line-height: 1.5;
   margin: 4px 0 0;
 }
@@ -927,7 +957,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .lock-error {
   font-size: 12px;
-  color: var(--signal);
+  color: var(--accent-ink);
   line-height: 1.5;
 }
 
@@ -942,14 +972,14 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(11, 18, 32, 0.76);
+  background: var(--scrim-dialog);
 }
 
 .dialog {
   width: 100%;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 16px;
-  background: var(--navy);
+  background: var(--dialog-bg);
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -966,7 +996,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .dialog p {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.55;
 }
 
@@ -982,7 +1012,7 @@ html.keel-keyboard-open .content.new-chat {
   z-index: 30;
   display: flex;
   align-items: flex-end;
-  background: rgba(11, 18, 32, 0.72);
+  background: var(--scrim);
 }
 
 .sheet {
@@ -990,8 +1020,8 @@ html.keel-keyboard-open .content.new-chat {
   max-height: 82%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--navy);
-  border-top: 1px solid var(--line-strong);
+  background: var(--sheet-bg);
+  border-top: 1px solid var(--border-control);
   border-radius: 20px 20px 0 0;
   /* The sheet reaches the screen edge now that the layer is viewport-sized;
      keep its last action clear of the effective bottom safe area. */
@@ -1029,7 +1059,7 @@ html.keel-keyboard-open .content.new-chat {
 .network-dialog.is-ios {
   max-width: 320px;
   border-radius: 16px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
 }
 
 .sheet-head {
@@ -1064,7 +1094,7 @@ html.keel-keyboard-open .content.new-chat {
   width: 100%;
   min-height: 44px;
   padding: 10px 8px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 11px;
   font-size: 12px;
   line-height: 1.3;
@@ -1092,32 +1122,32 @@ html.keel-keyboard-open .content.new-chat {
   width: 100%;
   min-height: 44px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 12px;
-  background: var(--card);
+  background: var(--surface);
   font-size: 12px;
   line-height: 1.4;
-  color: var(--ice);
+  color: var(--text);
   text-align: left;
 }
 
 .report-check .box {
   width: 18px;
   height: 18px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 5px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--navy);
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 700;
 }
 
 .report-check.on .box {
-  background: var(--signal);
-  border-color: var(--signal);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .report-submitting {
@@ -1136,7 +1166,7 @@ html.keel-keyboard-open .content.new-chat {
 
 /* The report landed; only the optional block failed. Advisory, not an error. */
 .report-block-failed {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 /* A long press opens the Copy/Report menu; the OS callout must not compete. */
@@ -1152,7 +1182,7 @@ html.keel-keyboard-open .content.new-chat {
   z-index: 2;
   margin: -16px -16px 10px;
   padding: 16px 16px 10px;
-  background: var(--navy);
+  background: var(--sheet-bg);
   border-bottom: 1px solid var(--line);
 }
 
@@ -1161,7 +1191,7 @@ html.keel-keyboard-open .content.new-chat {
   margin: 0 auto;
   font-size: 14px;
   line-height: 1.7;
-  color: rgba(233, 244, 242, 0.82);
+  color: var(--doc-text);
 }
 
 .doc-body p {
@@ -1175,7 +1205,7 @@ html.keel-keyboard-open .content.new-chat {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: 0;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .doc-body ul {
@@ -1191,7 +1221,7 @@ html.keel-keyboard-open .content.new-chat {
   margin: 0 0 16px;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .ob-toast {
@@ -1202,9 +1232,9 @@ html.keel-keyboard-open .content.new-chat {
   max-width: 320px;
   padding: 9px 13px;
   border-radius: 10px;
-  background: var(--card-2);
+  background: var(--surface-2);
   border: 1px solid var(--line-strong);
-  color: var(--ice);
+  color: var(--text);
   font-size: 12px;
   line-height: 1.45;
   text-align: center;
@@ -1214,7 +1244,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-toast.failed {
-  border-color: var(--signal);
+  border-color: var(--accent-ink);
 }
 
 @keyframes ob-toast-in {
@@ -1237,6 +1267,14 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
+}
+
+.chats-head {
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.settings-head {
   border-bottom: 1px solid var(--line);
   background: var(--navy);
 }
@@ -1264,9 +1302,9 @@ html.keel-keyboard-open .content.new-chat {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--signal);
-  background: var(--signal-dim);
-  color: var(--signal);
+  border: 1px solid var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
@@ -1297,9 +1335,9 @@ html.keel-keyboard-open .content.new-chat {
   width: 32px;
   height: 32px;
   border-radius: 10px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  color: var(--ice);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  color: var(--text);
   font-size: 16px;
   line-height: 1;
 }
@@ -1312,8 +1350,8 @@ html.keel-keyboard-open .content.new-chat {
 
 @media (hover: hover) and (pointer: fine) {
   .icon-btn:hover {
-    border-color: var(--muted);
-    background: var(--card-2);
+    border-color: var(--text-muted);
+    background: var(--surface-2);
   }
 }
 
@@ -2013,9 +2051,9 @@ html.keel-keyboard-open .content.new-chat {
   border-radius: 12px;
   background: linear-gradient(
     100deg,
-    var(--card) 30%,
-    var(--card-2) 50%,
-    var(--card) 70%
+    var(--surface) 30%,
+    var(--surface-2) 50%,
+    var(--surface) 70%
   );
   background-size: 240% 100%;
   animation: skeleton-wave 1.4s ease-in-out infinite;
@@ -2038,7 +2076,7 @@ html.keel-keyboard-open .content.new-chat {
   gap: 10px;
   padding: 48px 20px;
   text-align: center;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .chats-error {
@@ -2048,7 +2086,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .chats-empty strong,
@@ -2058,7 +2096,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .chats-empty strong {
-  color: var(--ice);
+  color: var(--text);
 }
 
 .chats-empty .hint {
@@ -2082,7 +2120,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .chats-error-ref {
   font-size: 10px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .refresh-strip {
@@ -2092,8 +2130,8 @@ html.keel-keyboard-open .content.new-chat {
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--card);
-  color: var(--muted);
+  background: var(--surface);
+  color: var(--text-muted);
   font-size: 11px;
 }
 
@@ -2101,7 +2139,7 @@ html.keel-keyboard-open .content.new-chat {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--signal);
+  background: var(--accent-ink);
   animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
@@ -2121,9 +2159,9 @@ html.keel-keyboard-open .content.new-chat {
   gap: 10px;
   width: 100%;
   padding: 12px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .request-banner strong {
@@ -2132,7 +2170,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .request-banner .tiny {
-  color: var(--ice);
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -2147,31 +2185,31 @@ html.keel-keyboard-open .content.new-chat {
   padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.06em;
 }
 
 .badge.signal {
-  border-color: var(--signal);
+  border-color: var(--accent-ink);
   background: transparent;
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 .badge.pending {
   margin-left: 6px;
-  color: var(--signal);
-  border-color: rgba(94, 234, 212, 0.42);
-  background: var(--signal-dim);
+  color: var(--accent-ink);
+  border-color: var(--accent-border-strong);
+  background: var(--accent-dim);
 }
 
 /* Same weight as Pending, but muted: the request is gone, not actionable. */
 .badge.expired {
   margin-left: 6px;
-  color: var(--muted);
+  color: var(--text-muted);
   border-color: var(--line-strong);
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .chats-list {
@@ -2198,9 +2236,9 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--card-2);
+  background: var(--surface-2);
   border: 1px solid var(--line);
-  color: var(--ice);
+  color: var(--text);
   font-size: 16px;
   font-weight: 650;
   overflow: hidden;
@@ -2222,7 +2260,7 @@ html.keel-keyboard-open .content.new-chat {
   height: 32px;
   border-radius: 50%;
   overflow: hidden;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .chat-avatar img,
@@ -2262,7 +2300,7 @@ html.keel-keyboard-open .content.new-chat {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -2286,8 +2324,8 @@ html.keel-keyboard-open .content.new-chat {
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -2298,7 +2336,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .convo.unread .convo-preview {
-  color: var(--ice);
+  color: var(--text);
 }
 
 /* CH-02 one-to-one chat. Outgoing bubbles carry the delivery status; failed
@@ -2347,7 +2385,7 @@ html.keel-keyboard-open .content.new-chat {
 .chat-title .sub {
   font-size: 11px;
   line-height: 1.3;
-  color: var(--muted);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2355,7 +2393,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .chat-address {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2366,15 +2404,15 @@ html.keel-keyboard-open .content.new-chat {
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: var(--card);
-  color: var(--muted);
+  background: var(--surface);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
 .notice.pending {
-  border-color: var(--signal);
-  background: var(--signal-dim);
-  color: var(--signal);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
 }
 
 .messages-wrap {
@@ -2404,10 +2442,10 @@ html.keel-keyboard-open .content.new-chat {
   padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  background: var(--card-2);
-  color: var(--signal);
+  background: var(--surface-2);
+  color: var(--accent-ink);
   font-size: 12.5px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 4px 14px var(--shadow);
 }
 
 .messages {
@@ -2431,7 +2469,7 @@ html.keel-keyboard-open .content.new-chat {
   max-width: 78%;
   padding: 10px 12px 8px;
   border-radius: 16px;
-  background: var(--card-2);
+  background: var(--surface-2);
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -2441,7 +2479,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .msg.them {
   align-self: flex-start;
-  background: var(--card-2);
+  background: var(--surface-2);
   border: 1px solid var(--line);
 }
 
@@ -2459,21 +2497,27 @@ html.keel-keyboard-open .content.new-chat {
 
 /* Deep-link/notification target: a static ring, no animation. */
 .msg.msg-target {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 /* Keyboard entry into the message menu (Context Menu / Shift+F10). */
 .msg.them:focus-visible,
 .msg.me:focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 .msg.me {
   align-self: flex-end;
-  background: var(--signal-dim);
-  border: 1px solid rgba(94, 234, 212, 0.28);
+  background: var(--accent-dim);
+  border: 1px solid var(--accent-border);
+}
+
+/* Light fills for own/other bubbles are close in value; a stronger accent
+   border keeps ownership legible without changing dark values. */
+:root[data-theme="light"] .msg.me {
+  border-color: var(--accent-border-strong);
 }
 
 /* System rows (e.g. a message from a newer client): centered, muted, inert. */
@@ -2484,7 +2528,7 @@ html.keel-keyboard-open .content.new-chat {
   background: transparent;
   border: none;
   text-align: center;
-  color: var(--muted-2);
+  color: var(--text-faint);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -2514,19 +2558,19 @@ html.keel-keyboard-open .content.new-chat {
   margin-top: 4px;
   font-size: 10.5px;
   line-height: 1.2;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .msg-status {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .msg-status.failed {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .msg-status.expired {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .msg-retry {
@@ -2538,7 +2582,7 @@ html.keel-keyboard-open .content.new-chat {
   margin: 0 0 0 auto;
   align-self: flex-end;
   font-size: 12px;
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 .composer {
@@ -2551,7 +2595,7 @@ html.keel-keyboard-open .content.new-chat {
      the plain 10px back, since the IME covers the nav area. */
   padding: 10px 12px;
   border-top: 1px solid var(--line);
-  background: var(--navy);
+  background: var(--bg);
 }
 
 /* The IME covers the navigation area and the shell already ends at its top,
@@ -2566,11 +2610,11 @@ html.keel-keyboard-open .composer {
   order: -1;
   padding: 0 6px 2px;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .compose-hint.over {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .composer-pill {
@@ -2579,14 +2623,14 @@ html.keel-keyboard-open .composer {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 24px;
-  background: var(--card);
+  background: var(--input-bg);
   transition: border-color 0.15s;
 }
 
 .composer-pill:focus-within {
-  border-color: var(--signal);
+  border-color: var(--focus-ring);
 }
 
 .composer-pill.disabled {
@@ -2623,10 +2667,10 @@ html.keel-keyboard-open .composer {
   flex: 0 0 auto;
   width: 38px;
   height: 38px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 999px;
-  background: var(--card);
-  color: var(--muted);
+  background: var(--surface);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2651,7 +2695,7 @@ html.keel-keyboard-open .composer {
   font-size: 21px;
   line-height: 1;
   font-weight: 400;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .composer-mic svg {
@@ -2671,7 +2715,7 @@ html.keel-keyboard-open .composer {
 
 .composer-plus.disabled,
 .composer-mic.disabled {
-  color: var(--muted);
+  color: var(--text-muted);
   opacity: 0.4;
   pointer-events: none;
 }
@@ -2684,7 +2728,7 @@ html.keel-keyboard-open .composer {
 
 .composer-pill .composer-mic.members-only {
   border-radius: 999px;
-  outline: 1px dashed var(--line-strong);
+  outline: 1px dashed var(--border-control);
   outline-offset: -4px;
 }
 
@@ -2702,8 +2746,8 @@ html.keel-keyboard-open .composer {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--brass);
-  box-shadow: 0 0 0 2px var(--card);
+  background: var(--warn-ink);
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
 .composer .send {
@@ -2711,8 +2755,8 @@ html.keel-keyboard-open .composer {
   width: 44px;
   height: 44px;
   border-radius: 999px;
-  background: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 20px;
   font-weight: 700;
   display: flex;
@@ -2725,8 +2769,8 @@ html.keel-keyboard-open .composer {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 20px;
   font-weight: 700;
   display: flex;
@@ -2736,8 +2780,8 @@ html.keel-keyboard-open .composer {
 
 .send.disabled,
 .composer .send.disabled {
-  background: var(--card-2);
-  color: var(--muted);
+  background: var(--surface-2);
+  color: var(--text-muted);
   pointer-events: none;
 }
 
@@ -2751,16 +2795,16 @@ html.keel-keyboard-open .composer {
   gap: 12px;
   min-height: 52px;
   padding: 8px 8px 8px 14px;
-  border: 1px solid rgba(94, 234, 212, 0.42);
+  border: 1px solid var(--accent-border-strong);
   border-radius: 16px;
-  background: var(--signal-dim);
+  background: var(--accent-dim);
 }
 
 .rec-dot {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--signal);
+  background: var(--accent-ink);
   flex: 0 0 auto;
   animation: recpulse 1s ease-in-out infinite;
 }
@@ -2775,7 +2819,7 @@ html.keel-keyboard-open .composer {
   font-size: 15px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  color: var(--ice);
+  color: var(--text);
   flex: 0 0 auto;
 }
 
@@ -2793,13 +2837,13 @@ html.keel-keyboard-open .composer {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.3;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .rec-sub {
   font-size: 11px;
   line-height: 1.35;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .rec-cancel {
@@ -2809,13 +2853,13 @@ html.keel-keyboard-open .composer {
   border-radius: 10px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .rec-track {
   height: 2px;
   border-radius: 999px;
-  background: rgba(233, 244, 242, 0.12);
+  background: var(--track-bg);
   overflow: hidden;
   margin-top: 8px;
 }
@@ -2824,26 +2868,26 @@ html.keel-keyboard-open .composer {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--signal);
+  background: var(--accent-ink);
   transition: width 0.3s linear;
 }
 
 .composer.recording.cancel .rec-panel {
-  border-color: rgba(248, 113, 113, 0.5);
-  background: rgba(248, 113, 113, 0.1);
+  border-color: var(--danger-border-strong);
+  background: var(--danger-bg-soft);
 }
 
 .composer.recording.cancel .rec-dot {
-  background: var(--danger);
+  background: var(--danger-ink);
   animation: none;
 }
 
 .composer.recording.cancel .rec-main {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .composer.recording.cancel .rec-track i {
-  background: var(--danger);
+  background: var(--danger-ink);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2863,8 +2907,8 @@ html.keel-keyboard-open .composer {
 
 .notice.blocked {
   border-color: var(--line-strong);
-  background: var(--card-2);
-  color: var(--muted);
+  background: var(--surface-2);
+  color: var(--text-muted);
 }
 
 .chat-send-error {
@@ -2891,7 +2935,7 @@ html.keel-keyboard-open .composer {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .media-draft-image {
@@ -2899,7 +2943,7 @@ html.keel-keyboard-open .composer {
   max-height: 180px;
   object-fit: contain;
   border-radius: 10px;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .media-draft-actions {
@@ -2911,7 +2955,7 @@ html.keel-keyboard-open .composer {
 
 .voice-time {
   font-size: 14px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 /* Local image and voice bubbles (batch 1b placeholder send). */
@@ -2955,7 +2999,7 @@ html.keel-keyboard-open .composer {
   max-height: 320px;
   object-fit: cover;
   border-radius: 12px;
-  background: var(--card-2);
+  background: var(--surface-2);
   cursor: zoom-in;
 }
 
@@ -2966,7 +3010,7 @@ html.keel-keyboard-open .composer {
 .msg-media-skeleton {
   height: 150px;
   border-radius: 12px;
-  background: linear-gradient(100deg, var(--card-2), var(--card), var(--card-2));
+  background: linear-gradient(100deg, var(--surface-2), var(--surface), var(--surface-2));
   background-size: 200% 100%;
   animation: media-shimmer 1.2s linear infinite;
 }
@@ -2987,7 +3031,7 @@ html.keel-keyboard-open .composer {
   gap: 6px;
   padding: 10px;
   border-radius: 12px;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .msg-voice {
@@ -3014,7 +3058,7 @@ button.msg-voice {
 }
 
 .msg-voice-play {
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 14px;
   background: none;
   border: none;
@@ -3047,7 +3091,7 @@ button.msg-voice-play:disabled {
   height: 14px;
   border-radius: 50%;
   border: 2px solid var(--line-strong);
-  border-top-color: var(--signal);
+  border-top-color: var(--accent-ink);
   animation: keel-banner-spin 0.9s linear infinite;
 }
 
@@ -3069,12 +3113,12 @@ button.msg-voice-play:disabled {
   display: block;
   height: 100%;
   border-radius: 2px;
-  background: var(--signal);
+  background: var(--accent-ink);
 }
 
 .msg-voice-time {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .msg-voice-soon {
@@ -3254,6 +3298,35 @@ button.msg-voice-play:disabled {
   margin: 0;
 }
 
+/* The viewer is a fixed dark surface. Shared controls below (.icon-btn,
+   .secondary, .hint) are theme-able for core pages, so keep the viewer's
+   controls on the fixed dark palette. */
+.viewer .hint {
+  color: rgba(233, 244, 242, 0.58);
+}
+
+.viewer .icon-btn {
+  background: rgba(233, 244, 242, 0.055);
+  border-color: rgba(233, 244, 242, 0.13);
+  color: var(--viewer-fg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .viewer .icon-btn:hover {
+    border-color: rgba(233, 244, 242, 0.58);
+    background: rgba(233, 244, 242, 0.095);
+  }
+}
+
+.viewer-notice .secondary {
+  border-color: rgba(233, 244, 242, 0.24);
+  color: var(--viewer-fg);
+}
+
+.viewer button:focus-visible {
+  outline-color: var(--scan-accent);
+}
+
 .viewer-hint {
   flex: 0 0 auto;
   margin: 6px 2px 0;
@@ -3297,7 +3370,7 @@ button.msg-voice-play:disabled {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .req-top {
@@ -3322,7 +3395,7 @@ button.msg-voice-play:disabled {
 
 .req-addr {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   /* Short addresses are still one unbreakable token under nowrap; allowing
      breaks keeps the row's min-content at one glyph on narrow widths and in
      the shared blocked-row layout, so the action stays reachable (WKWebView
@@ -3339,15 +3412,15 @@ button.msg-voice-play:disabled {
   font-size: 13px;
   line-height: 1.45;
   white-space: pre-wrap;
-  color: var(--ice);
-  background: var(--card-2);
+  color: var(--text);
+  background: var(--surface-2);
   border-radius: 10px;
   padding: 10px 12px;
   overflow-wrap: anywhere;
 }
 
 .req-quote.filtered {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .req-actions {
@@ -3404,7 +3477,7 @@ button.msg-voice-play:disabled {
   align-items: center;
   gap: 7px;
   min-height: 24px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -3414,7 +3487,7 @@ button.msg-voice-play:disabled {
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3425,24 +3498,24 @@ button.msg-voice-play:disabled {
 }
 
 .new-chat-step.active {
-  color: var(--ice);
+  color: var(--text);
   font-weight: 600;
 }
 
 .new-chat-step.active .num {
-  background: var(--signal);
-  border-color: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .new-chat-step.done {
-  color: var(--ice);
+  color: var(--text);
 }
 
 .new-chat-step.done .num {
-  border-color: var(--signal);
-  background: var(--signal-dim);
-  color: var(--signal);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
 }
 
 .new-chat-steps .line {
@@ -3461,7 +3534,7 @@ button.msg-voice-play:disabled {
 
 .new-chat-req {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-weight: 400;
 }
 
@@ -3501,7 +3574,7 @@ button.msg-voice-play:disabled {
   margin: 0;
   min-height: 18px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.5;
 }
 
@@ -3518,7 +3591,7 @@ button.msg-voice-play:disabled {
   padding: 10px 12px 10px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .new-chat-recipient-text {
@@ -3531,14 +3604,14 @@ button.msg-voice-play:disabled {
 
 .new-chat-recipient .k {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.4;
 }
 
 .new-chat-recipient .addr {
   font-size: 13px;
   font-weight: 600;
-  color: var(--ice);
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3551,7 +3624,7 @@ button.msg-voice-play:disabled {
   align-items: center;
   font-size: 13px;
   font-weight: 600;
-  color: var(--signal);
+  color: var(--accent-ink);
   flex: 0 0 auto;
 }
 
@@ -3575,7 +3648,7 @@ button.msg-voice-play:disabled {
 .new-chat-share-prompt {
   font-size: 13px;
   font-weight: 600;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .new-chat-share-hint {
@@ -3589,9 +3662,9 @@ button.msg-voice-play:disabled {
   margin-top: 2px;
   padding: 10px 16px;
   border-radius: 12px;
-  border: 1px solid var(--line-strong);
-  background: var(--card);
-  color: var(--ice);
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--text);
   font-size: 13px;
   font-weight: 500;
   gap: 8px;
@@ -3603,7 +3676,7 @@ button.msg-voice-play:disabled {
   display: block;
   flex: 0 0 auto;
   fill: none;
-  stroke: var(--signal);
+  stroke: var(--accent-ink);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -3713,7 +3786,7 @@ button.msg-voice-play:disabled {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--navy);
+  background: var(--bg);
   z-index: 5;
   overflow: hidden;
 }
@@ -3725,7 +3798,7 @@ button.msg-voice-play:disabled {
   flex-direction: row;
   gap: 4px;
   border-top: 1px solid var(--line);
-  background: var(--navy);
+  background: var(--bg);
   /* The shell's bottom safe area already clears the system navigation/gesture
      area, so the bar keeps only its own 5px inset here. */
   padding: 5px 0;
@@ -3761,20 +3834,26 @@ button.msg-voice-play:disabled {
   gap: 3px;
   padding: 6px 4px;
   border-radius: 10px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 11px;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tab:hover {
-    color: var(--ice);
+    color: var(--text);
   }
 }
 
 /* The selected tab is told by icon and label colour — both Signal — not a
    card block (§1.1.1). */
 .tab[aria-selected="true"] {
-  color: var(--signal);
+  color: var(--accent-ink);
+}
+
+/* Light-only non-colour cue for the mobile selected tab; dark keeps its
+   original weight. */
+:root[data-theme="light"] .tab[aria-selected="true"] {
+  font-weight: 600;
 }
 
 .tab-icon {
@@ -3803,7 +3882,7 @@ button.msg-voice-play:disabled {
 }
 
 .tab:focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -3817,8 +3896,8 @@ button.msg-voice-play:disabled {
   right: -12px;
   min-width: 16px;
   padding: 0 5px;
-  background: var(--signal);
-  color: var(--navy);
+  background: var(--accent);
+  color: var(--on-accent);
   border-color: transparent;
   font-weight: 700;
   line-height: 1.5;
@@ -3829,8 +3908,8 @@ button.msg-voice-play:disabled {
   left: 50%;
   bottom: calc(76px + var(--keel-safe-bottom, 0px));
   transform: translateX(-50%);
-  background: var(--card-2);
-  color: var(--ice);
+  background: var(--surface-2);
+  color: var(--text);
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 8px 14px;
@@ -3870,8 +3949,8 @@ button.msg-voice-play:disabled {
     min-height: 44px;
     padding: 10px 12px;
     border-radius: 12px;
-    background: var(--signal);
-    color: var(--navy);
+    background: var(--accent);
+    color: var(--on-accent);
     font-size: 13px;
     font-weight: 700;
     margin-bottom: 6px;
@@ -3906,7 +3985,7 @@ button.msg-voice-play:disabled {
 
   /* The sidebar keeps a shallow selected-row tint next to the icon colour. */
   .tab[aria-selected="true"] {
-    background: var(--card-2);
+    background: var(--surface-2);
   }
 
   .tab-label {
@@ -3917,7 +3996,7 @@ button.msg-voice-play:disabled {
     display: block;
     margin-top: auto;
     padding: 12px 8px 2px;
-    color: var(--muted);
+    color: var(--text-muted);
     font-size: 11px;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -4062,7 +4141,7 @@ button.msg-voice-play:disabled {
 }
 
 .media-bubble-image:focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -4320,7 +4399,7 @@ button.msg-voice-play:disabled {
   gap: 8px;
   font-size: 12.5px;
   line-height: 1.55;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .export-warning {
@@ -4519,7 +4598,16 @@ html.scanning .tabbar {
   border-radius: 50%;
   background: rgba(5, 8, 15, 0.55);
   border: 1px solid rgba(233, 244, 242, 0.18);
+  color: var(--scan-fg);
   pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .scan-screen .scan-close:hover {
+    border-color: rgba(233, 244, 242, 0.58);
+    background: rgba(233, 244, 242, 0.095);
+    color: var(--scan-fg);
+  }
 }
 
 /* 44px touch target without growing the painted circle. */
@@ -4656,6 +4744,15 @@ html.scanning .tabbar {
   color: rgba(233, 244, 242, 0.72);
 }
 
+/* Shared ghost/focus rules follow the theme; the scanner stays fixed dark. */
+.scan-card .ghost {
+  color: rgba(233, 244, 242, 0.58);
+}
+
+.scan-screen button:focus-visible {
+  outline-color: var(--scan-accent);
+}
+
 .scan-torch {
   flex: none;
   /* The stage gap puts the hint 24 below the frame; the torch sits 28 below
@@ -4764,8 +4861,8 @@ html.scanning .tabbar {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 2px var(--navy);
+  background: var(--accent-ink);
+  box-shadow: 0 0 0 2px var(--bg);
   pointer-events: none;
 }
 
@@ -4782,10 +4879,10 @@ html.scanning .tabbar {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 50%;
-  background: var(--card);
-  color: var(--muted);
+  background: var(--surface);
+  color: var(--text-muted);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -4797,9 +4894,9 @@ html.scanning .tabbar {
 }
 
 .voice-route[aria-pressed="true"] {
-  color: var(--signal);
-  border-color: var(--signal);
-  background: var(--signal-dim);
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
 }
 
 .voice-route svg {
@@ -4817,7 +4914,7 @@ html.scanning .tabbar {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: var(--navy);
+  background: var(--bg);
   pointer-events: none;
 }
 
@@ -4830,7 +4927,7 @@ html.scanning .tabbar {
   text-overflow: ellipsis;
   font-size: 11px;
   line-height: 1.3;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 /* Quiet Dock sheets (Attach photo / Conversation / Disappearing) and compact
@@ -4873,7 +4970,7 @@ html.scanning .tabbar {
 .dock-group-card {
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   overflow: hidden;
   margin-bottom: 10px;
 }
@@ -4885,20 +4982,20 @@ html.scanning .tabbar {
   width: 100%;
   min-height: 60px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .dock-option .dock-icon {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: var(--card-2);
+  background: var(--surface-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ice);
+  color: var(--text);
   flex: 0 0 auto;
 }
 
@@ -4920,18 +5017,18 @@ html.scanning .tabbar {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.25;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .dock-option .sub {
   font-size: 12px;
   line-height: 1.35;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .dock-option .chev {
   flex: 0 0 auto;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 18px;
   line-height: 1;
 }
@@ -4940,7 +5037,7 @@ html.scanning .tabbar {
   margin: 12px 2px 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 
@@ -4951,7 +5048,7 @@ html.scanning .tabbar {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   margin-bottom: 12px;
 }
 
@@ -4968,7 +5065,7 @@ html.scanning .tabbar {
 .dock-identity .name {
   font-size: 15px;
   font-weight: 650;
-  color: var(--ice);
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4976,7 +5073,7 @@ html.scanning .tabbar {
 
 .dock-identity .addr {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5004,20 +5101,20 @@ html.scanning .tabbar {
 .dock-row .label {
   font-size: 14px;
   line-height: 1.3;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .dock-row .value {
   flex: 0 0 auto;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .dock-row .chev {
   flex: 0 0 auto;
   font-size: 18px;
   line-height: 1;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .dock-row .dock-row-icon {
@@ -5027,7 +5124,7 @@ html.scanning .tabbar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .dock-row .dock-row-icon svg {
@@ -5038,7 +5135,7 @@ html.scanning .tabbar {
 
 .dock-row.danger .label,
 .dock-row.danger .chev {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .dock-row:disabled,
@@ -5053,11 +5150,11 @@ html.scanning .tabbar {
 }
 
 .dock-row[aria-checked="true"] .label {
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 .expiry-check {
-  color: var(--signal);
+  color: var(--accent-ink);
   font-weight: 700;
 }
 
@@ -5069,7 +5166,7 @@ html.scanning .tabbar {
   margin: 10px 2px 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 /* Compact controls keep a 44px touch height (Android 48dp guidance). */

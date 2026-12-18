@@ -401,7 +401,7 @@ test("hint modifiers live in styles.css and the dead keyboard CSS is gone", () =
   const styles = source("../src/styles.css");
   assert.match(
     styles,
-    /\.hint\.ok,\s*\.hint\.bad\s*\{\s*color:\s*var\(--signal\);\s*\}/,
+    /\.hint\.ok,\s*\.hint\.bad\s*\{\s*color:\s*var\(--accent-ink\);\s*\}/,
   );
   assert.doesNotMatch(styles, /\.mn-/);
   assert.doesNotMatch(styles, /\.done-hint/);
