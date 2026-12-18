@@ -4203,6 +4203,38 @@ mod tests {
         test_core_ports(data_dir).0
     }
 
+    /// CoreState over the recording ports so tests can drive the public
+    /// command surface with the debug clock and inspect emitted lock events.
+    #[cfg(debug_assertions)]
+    fn test_shell_state_ports(
+        name: &str,
+    ) -> (PathBuf, CoreState, Arc<TestClock>, Arc<RecordingSink>) {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let (inner, clock, events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        inner.messaging_events.attach_boundary(&inner);
+        (dir, CoreState { inner }, clock, events)
+    }
+
+    /// Runs one real background→foreground lifecycle pair through the native
+    /// hooks and advances the debug sampling clock by `elapsed_ms` while the
+    /// app is in the background. The underlying test clock never moves.
+    #[cfg(debug_assertions)]
+    fn run_lifecycle_cycle(state: &CoreState, events: &Arc<RecordingSink>, elapsed_ms: u64) {
+        state.inner.handle_native_will_resign_active_with(|| {});
+        state.advance_debug_clock(elapsed_ms as i64);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let events_for_emit = Arc::clone(events);
+        state.inner.handle_native_became_active_with(move || {
+            events_for_emit.record_active();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("foreground lifecycle decision completed");
+    }
+
     /// CoreState over a fresh fence for `dir` (the shell creates one per data
     /// directory before the state; tests mirror that).
     fn test_state(dir: PathBuf) -> CoreState {
@@ -4771,6 +4803,221 @@ mod tests {
         assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
         assert_eq!(events.soft_locked(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_clock_offset_shifts_sampling_only() {
+        let (inner, clock, _events) = test_core_ports(std::env::temp_dir());
+        let base = inner.sample_clock().unwrap();
+        assert_eq!(base, clock.now_ms());
+
+        inner.advance_debug_clock(130_000);
+        assert_eq!(inner.sample_clock().unwrap(), base + 130_000);
+        assert_eq!(clock.now_ms(), base, "the underlying clock must not move");
+
+        inner.advance_debug_clock(-130_000);
+        assert_eq!(inner.sample_clock().unwrap(), base);
+
+        inner.advance_debug_clock(i64::MIN);
+        assert_eq!(inner.sample_clock().unwrap(), 0, "offset saturates at zero");
+    }
+
+    /// End-to-end through the debug clock and the native lifecycle hooks for
+    /// every offered hard-lock interval: `threshold - 1` stays unlocked,
+    /// `threshold` hard-locks once with `timeout` before `app-active`, the
+    /// locked surface returns the exact error codes, and the correct password
+    /// recovers the vault and starts a fresh interval.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn debug_clock_hard_lock_e2e_covers_every_interval_boundary_and_recovery() {
+        for minutes in AUTO_LOCK_MINUTES_OPTIONS {
+            let threshold = u64::from(minutes) * 60_000;
+            let (dir, state, clock, events) =
+                test_shell_state_ports(&format!("debug-clock-hard-{minutes}"));
+            state
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_owned(),
+                })
+                .await
+                .expect("import");
+            state.network_enable().await.expect("network enable");
+            state
+                .settings_update(SettingsUpdateRequest {
+                    patch: SettingsPatch {
+                        auto_lock_minutes: Some(minutes),
+                        ..settings_patch(None)
+                    },
+                })
+                .await
+                .expect("settings update");
+            assert_eq!(
+                state.inner.hard_lock_ms.load(Ordering::SeqCst),
+                threshold,
+                "{minutes}m: the lifecycle decision must use the persisted interval"
+            );
+
+            run_lifecycle_cycle(&state, &events, threshold - 1);
+            assert_eq!(clock.now_ms(), 0, "the underlying clock never moves");
+            assert!(
+                events.app_locked().is_empty(),
+                "{minutes}m: threshold-1 must not hard lock"
+            );
+            assert_eq!(events.soft_locked(), 0);
+            assert_eq!(events.order(), vec!["app-active"]);
+            assert_eq!(state.inner.app_state_name(), "active");
+            assert_eq!(
+                state.status().await.expect("status").state,
+                VaultState::Unlocked
+            );
+            assert!(state.vault_unlocked());
+            assert!(state.ensure_unlocked().is_ok());
+            assert!(state.inner.session().expect("session").network_enabled());
+
+            run_lifecycle_cycle(&state, &events, threshold);
+            assert_eq!(clock.now_ms(), 0);
+            assert_eq!(
+                events.app_locked(),
+                vec![VaultLockReason::Timeout],
+                "{minutes}m: the exact boundary emits one timeout hard lock"
+            );
+            assert_eq!(events.soft_locked(), 0);
+            assert_eq!(
+                events.order(),
+                vec!["app-active", "app-locked", "app-active"],
+                "{minutes}m: app-locked must precede the post-lock app-active"
+            );
+            assert_eq!(state.inner.app_state_name(), "active");
+            assert_eq!(
+                state.status().await.expect("status").state,
+                VaultState::Locked
+            );
+            assert!(!state.vault_unlocked());
+            assert_eq!(
+                state.ensure_unlocked().unwrap_err().code,
+                ErrorCode::VaultLocked
+            );
+            assert_eq!(
+                state
+                    .guard_unlocked(Ok::<(), CommandError>(()))
+                    .unwrap_err()
+                    .code,
+                ErrorCode::VaultLocked
+            );
+
+            // Still unlocked-state bookkeeping cannot emit a second hard lock
+            // while the vault is already locked.
+            run_lifecycle_cycle(&state, &events, threshold + 1);
+            assert_eq!(
+                events.app_locked(),
+                vec![VaultLockReason::Timeout],
+                "{minutes}m: an already locked vault must not re-emit app-locked"
+            );
+            assert_eq!(
+                state.status().await.expect("status").state,
+                VaultState::Locked
+            );
+
+            let wrong = state
+                .unlock("wrong-password".to_owned())
+                .await
+                .unwrap_err();
+            assert_eq!(wrong.code, ErrorCode::AuthFailed);
+            assert_eq!(
+                state.status().await.expect("status").state,
+                VaultState::Locked,
+                "{minutes}m: a wrong password must leave the vault locked"
+            );
+            assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+
+            let unlocked = state.unlock(PASSWORD.to_owned()).await.expect("unlock");
+            assert_eq!(unlocked.state, VaultState::Unlocked);
+            assert!(state.vault_unlocked());
+            assert!(state.ensure_unlocked().is_ok());
+            assert!(state.inner.session().expect("session").network_enabled());
+            assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+            run_lifecycle_cycle(&state, &events, 1_000);
+            assert_eq!(
+                state.status().await.expect("status").state,
+                VaultState::Unlocked,
+                "{minutes}m: a post-unlock foreground starts a fresh interval"
+            );
+            assert_eq!(events.app_locked().len(), 1);
+            teardown_shell_state(&state, &dir);
+        }
+    }
+
+    /// With the biometric gate open, the soft lock holds through
+    /// `threshold - 1` without repeating, and the exact hard boundary escalates
+    /// once with `timeout`, closing the gate and locking the vault.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn debug_clock_soft_lock_escalates_to_hard_lock_at_exact_boundary() {
+        let (dir, state, _clock, events) = test_shell_state_ports("debug-clock-soft-hard");
+        state
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            })
+            .await
+            .expect("import");
+        state.network_enable().await.expect("network enable");
+        state
+            .settings_update(SettingsUpdateRequest {
+                patch: SettingsPatch {
+                    auto_lock_minutes: Some(15),
+                    ..settings_patch(None)
+                },
+            })
+            .await
+            .expect("settings update");
+        state.inner.set_soft_lock_gate_for_test(true);
+        let threshold = 15 * 60_000;
+
+        run_lifecycle_cycle(&state, &events, SOFT_LOCK_AFTER_MS - 1);
+        assert_eq!(events.soft_locked(), 0);
+        assert!(events.app_locked().is_empty());
+        assert_eq!(events.order(), vec!["app-active"]);
+
+        run_lifecycle_cycle(&state, &events, SOFT_LOCK_AFTER_MS);
+        assert_eq!(events.soft_locked(), 1);
+        assert!(events.app_locked().is_empty());
+        assert_eq!(events.order(), vec!["app-active", "soft-locked", "app-active"]);
+        assert_eq!(
+            state.status().await.expect("status").state,
+            VaultState::Unlocked,
+            "a soft lock masks the UI without locking the vault"
+        );
+
+        run_lifecycle_cycle(&state, &events, threshold - 1);
+        assert_eq!(events.soft_locked(), 1, "held soft lock must not repeat");
+        assert!(events.app_locked().is_empty());
+        assert!(state.ensure_unlocked().is_ok());
+
+        run_lifecycle_cycle(&state, &events, threshold);
+        assert_eq!(events.app_locked(), vec![VaultLockReason::Timeout]);
+        assert_eq!(events.soft_locked(), 1);
+        assert_eq!(
+            events.order().as_slice(),
+            &[
+                "app-active",
+                "soft-locked",
+                "app-active",
+                "app-active",
+                "app-locked",
+                "app-active"
+            ]
+        );
+        assert_eq!(
+            state.status().await.expect("status").state,
+            VaultState::Locked
+        );
+        assert_eq!(
+            state.ensure_unlocked().unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        teardown_shell_state(&state, &dir);
     }
 
     #[test]
