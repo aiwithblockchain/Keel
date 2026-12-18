@@ -623,3 +623,18 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - 开关：staging 部署后保持 `MEDIA_MEMBERSHIP_ENFORCED=false`，媒体上传行为不变、`enforced` 恒 false；翻 true 前按 §10.12 部署硬检查走。
 - 客户端影响：0.1.x 不调用新端点、无感知；0.2.0 的 `/v1/membership` 由 404 变 200（会话列表由内核本地库组装，不依赖服务端列表端点）。
 - 审批：部署由用户统一安排；`.p8`、Issuer ID、Key ID、App Apple ID 为用户外部材料。
+
+## 10.13 推送服务端上线（D31 P2，待评审/授权）
+
+- 范围：迁移 `0017_push_tokens.sql`（纯新增 `push_tokens` 表，不动既有 `devices`）；`POST /v1/devices/push`（仅接受该地址最新签发 access token；`enabled=true` upsert + 同 batch 删同地址同平台旧 token；`enabled=false` 幂等置 0；按地址 30 次/60 秒限流）；`POST /v1/messages` 首次 inserted 后 `waitUntil` 通用推送（APNs/FCM）；verify 同批清该地址 `push_tokens`；账号删除清 `push_tokens`。
+- 配置（非敏感 vars，按环境）：`APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_ENVIRONMENT`（staging 必须 `sandbox`，production 必须 `production`）、`FCM_PROJECT_ID`、`FCM_CLIENT_EMAIL`。
+  - 已配（staging）：`APNS_KEY_ID=WM576R5PAL`、`APNS_TEAM_ID=2XYK8RBB6M`、`APNS_TOPIC=com.huaxia.keel`、`APNS_ENVIRONMENT=sandbox`（已写入 `wrangler.jsonc` env.staging.vars；Key Name `keelpush`，Environment Sandbox & Production）。
+  - 待配：production 的 `APNS_KEY_ID`/`APNS_TEAM_ID`/`APNS_TOPIC`（及 `APNS_ENVIRONMENT` 已为 `production`）；staging 与 production 的 `FCM_PROJECT_ID`/`FCM_CLIENT_EMAIL`。
+- secret（仅 `wrangler secret put`，不进仓库/日志）：`APNS_P8`（APNs Auth Key `.p8` PEM）、`FCM_PRIVATE_KEY`（FCM 服务账号私钥 PEM）。
+  - 已配（staging）：`APNS_P8`（`wrangler secret put APNS_P8 --env staging < ~/.keel-secrets/AuthKey_WM576R5PAL.p8`，值不入库/日志）。
+  - 待配：production `APNS_P8`；staging 与 production `FCM_PRIVATE_KEY`。
+  - 凭据缺失时对应服务商投递跳过并记脱敏配置告警（按 isolate/5 分钟窗去重）；注册/关闭端点仍正常 200。
+- **部署顺序（红线：先迁移后部署）**：① staging 记 Time Travel bookmark → `npx wrangler d1 migrations apply DB --env staging --remote`（应用 0017）→ `npx wrangler deploy --env staging`；② staging 验证通过且获用户授权后 production 同序。禁止先部署后迁移（旧表缺 `push_tokens` 会让 verify/删号/推送查询 5xx）。
+- staging 联调：配 staging 的 APNs 沙箱凭据/测试设备 token；本地 `wrangler dev` 出站为 HTTP/1.1，不能验证 APNs 线上连通性（见 `poc/apns-workers/README.md`）；端到端投递需在部署后的 staging/production Worker 验证。
+- 校验：`POST /v1/devices/push` 无 token 401、旧 access 401、带最新 access 200 `{ok:true}`；`/v1/health` 200；cron 无 `no such table: push_tokens`；`wrangler d1 execute` 核对 `push_tokens` 行与 `push_enabled`。
+- 回滚：代码回滚到上一 Worker 版本；`0017` 纯新增，回滚代码后 `push_tokens` 表闲置无害（无需回滚 D1）；D1 回滚须用户确认。

@@ -14,7 +14,7 @@
 import { handleAck } from "./ack";
 import { handleAccountDelete } from "./account-delete";
 import { runAccountDeletionJobs } from "./account-delete-worker";
-import { handleChallenge, handleRefresh, handleVerify, resolveAccessToken } from "./auth";
+import { handleChallenge, handleRefresh, handleVerify, resolveAccessToken, resolveLatestAccessToken } from "./auth";
 import type { AccessContext } from "./auth";
 import {
   AUTH_RECORD_RETENTION_MS,
@@ -45,6 +45,7 @@ import {
   handleSubmitAppStoreTransaction,
 } from "./membership";
 import { pushReceiptBatch } from "./push";
+import { handleRegisterPushDevice } from "./push-devices";
 import { cleanupRateCounters, clientIp, enforceRateLimit } from "./ratelimit";
 import {
   expiredMessagesReceiptsStatement,
@@ -87,6 +88,8 @@ interface Route {
   pattern: RegExp;
   /** 冻结稿 §1：除公开路由（auth 三条、`/m/*`、`/v1/ws`、`/v1/health`）外均要求 access token。 */
   requiresAccess: boolean;
+  /** D31：仅接受该地址当前最新签发的 access token（旧 access 401）。 */
+  latestAccess?: boolean;
   handler: Handler;
 }
 
@@ -144,7 +147,8 @@ const routes: Route[] = [
     method: "POST",
     pattern: /^\/v1\/messages$/,
     requiresAccess: true,
-    handler: ({ request, env, auth }) => handleSendMessage(request, env, auth!),
+    handler: ({ request, env, ctx, auth }) =>
+      handleSendMessage(request, env, auth!, ctx),
   },
   {
     method: "POST",
@@ -294,6 +298,13 @@ const routes: Route[] = [
     requiresAccess: true,
     handler: ({ request, env, auth }) => handleAccountDelete(request, env, auth!),
   },
+  {
+    method: "POST",
+    pattern: /^\/v1\/devices\/push$/,
+    requiresAccess: true,
+    latestAccess: true,
+    handler: ({ request, env, auth }) => handleRegisterPushDevice(request, env, auth!),
+  },
 ];
 
 function extractParams(route: Route, pathname: string): Record<string, string> {
@@ -326,7 +337,9 @@ async function dispatch(
   }
 
   const auth = route.requiresAccess
-    ? await resolveAccessToken(request, env)
+    ? await (route.latestAccess === true
+        ? resolveLatestAccessToken(request, env)
+        : resolveAccessToken(request, env))
     : undefined;
 
   return route.handler({

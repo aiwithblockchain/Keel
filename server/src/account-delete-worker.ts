@@ -195,6 +195,9 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
   await env.DB.prepare("DELETE FROM devices WHERE address = ?")
     .bind(address)
     .run();
+  await env.DB.prepare("DELETE FROM push_tokens WHERE address = ?")
+    .bind(address)
+    .run();
   await env.DB.prepare("DELETE FROM app_store_transactions WHERE address = ?")
     .bind(address)
     .run();
@@ -210,11 +213,14 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
     .bind(address)
     .run();
 
-  // 删除期间若有新登录写入 token/challenge，补扫一次（幂等、低成本）。
+  // 删除期间若有新登录写入 token/challenge 或新注册推送 token，补扫一次（幂等、低成本）。
   await env.DB.prepare("DELETE FROM access_tokens WHERE address = ?")
     .bind(address)
     .run();
   await env.DB.prepare("DELETE FROM challenges WHERE address = ?")
+    .bind(address)
+    .run();
+  await env.DB.prepare("DELETE FROM push_tokens WHERE address = ?")
     .bind(address)
     .run();
 }

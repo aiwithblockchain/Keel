@@ -127,6 +127,11 @@ export const MEDIA_SIGN_RATE_LIMIT = 60;
 export const REPORT_RATE_LIMIT = 10;
 export const REPORT_DAILY_RATE_LIMIT = 50;
 
+/** ---------- D31 推送（push-v1 草案） ---------- */
+
+/** 设备推送注册/关闭限流：按地址 30 次/60 秒（含注册与关闭）。 */
+export const PUSH_DEVICE_RATE_LIMIT = 30;
+
 /** 举报可选明文：解码后上限 16 KiB（base64url 编码后约 21.9 KiB）。 */
 export const REPORT_PLAINTEXT_MAX_BYTES = 16 * 1024;
 
@@ -334,6 +339,22 @@ export interface Env {
    * 用于 App Store Server API 的 ES256 JWT；缺失/非法时失败关闭（503）。
    */
   APPSTORE_API_KEY?: string;
+  /** APNs Auth Key `.p8` PEM（PKCS8；`wrangler secret put`）。缺失时跳过 APNs 投递并告警。 */
+  APNS_P8?: string;
+  /** APNs Key ID（vars），JWT `kid`。 */
+  APNS_KEY_ID?: string;
+  /** Apple Team ID（vars），JWT `iss`。 */
+  APNS_TEAM_ID?: string;
+  /** App Bundle ID（vars），`apns-topic`。 */
+  APNS_TOPIC?: string;
+  /** 仅 `sandbox` 或 `production`（vars；staging=sandbox、production=production）。 */
+  APNS_ENVIRONMENT?: string;
+  /** Firebase/Google Cloud 项目 ID（vars）。 */
+  FCM_PROJECT_ID?: string;
+  /** FCM 服务账号 client_email（vars）。 */
+  FCM_CLIENT_EMAIL?: string;
+  /** FCM 服务账号私钥 PEM（RS256；`wrangler secret put`）。缺失时跳过 FCM 投递并告警。 */
+  FCM_PRIVATE_KEY?: string;
 }
 
 /** 解析开发 TTL：未设置/非法/<=0 回退默认；大于 7 天钳到 7 天。 */

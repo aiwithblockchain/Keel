@@ -23,7 +23,12 @@
     // 会员/IAP 落地后再改回 "true"。上传已有账号级限流（30/min、100/day）。
     "MEDIA_MEMBERSHIP_ENFORCED": "false",
     // 会员门禁平台集合（§2.4.7）：当前仅 iOS；网页购买上线后改 "all"。
-    "MEDIA_MEMBERSHIP_PLATFORMS": "ios"
+    "MEDIA_MEMBERSHIP_PLATFORMS": "ios",
+    // D31 推送：APNs 环境（生产 Worker 必须 production；staging 见 env.staging）。
+    // staging 已配 APNs 非敏感 vars（APNS_KEY_ID/APNS_TEAM_ID/APNS_TOPIC）与 secret APNS_P8；
+    // production 的 APNS_KEY_ID/APNS_TEAM_ID/APNS_TOPIC 及两环境 FCM_* 待授权/凭据到位后配置；
+    // secret（APNS_P8/FCM_PRIVATE_KEY）只经 wrangler secret put。
+    "APNS_ENVIRONMENT": "production"
   },
   "d1_databases": [
     {
@@ -72,7 +77,13 @@
         "DEV_REQUEST_TTL_SECONDS": "604800",
         // 预发放开会员校验，便于联调；生产为 true。
         "MEDIA_MEMBERSHIP_ENFORCED": "false",
-        "MEDIA_MEMBERSHIP_PLATFORMS": "ios"
+        "MEDIA_MEMBERSHIP_PLATFORMS": "ios",
+        // D31 推送：staging 必须 sandbox（不得与 production 凭据/环境混用）。
+        // APNs 测试凭据（Key Name keelpush；.p8 仅经 wrangler secret put APNS_P8 --env staging）。
+        "APNS_ENVIRONMENT": "sandbox",
+        "APNS_KEY_ID": "WM576R5PAL",
+        "APNS_TEAM_ID": "2XYK8RBB6M",
+        "APNS_TOPIC": "com.huaxia.keel"
       },
       "d1_databases": [
         {

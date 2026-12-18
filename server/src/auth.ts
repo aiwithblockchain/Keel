@@ -296,6 +296,8 @@ export async function handleVerify(
       `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
        VALUES (?, ?, ?, ?)`,
     ).bind(accessTokenHash, address, accessIssuedAt, accessExpiresAt),
+    // D31：新登录（顶号/重登）同批清空该地址全部推送登记。
+    env.DB.prepare("DELETE FROM push_tokens WHERE address = ?").bind(address),
   ]);
 
   // 顶号失败日志要能在日志里定位到地址又不泄露原文：只记 SHA-256 前 16 位。
@@ -583,6 +585,30 @@ export async function resolveAccessToken(
     tokenHash,
     platform: parseClientPlatform(request.headers.get("x-keel-platform")),
   };
+}
+
+/**
+ * 与 `resolveAccessToken` 相同，但只接受该地址当前最新签发的 access token
+ * （`issued_at == MAX(issued_at)`；verify/refresh 保证同地址 `issued_at` 严格递增）。
+ * 用于 `/v1/devices/push`：顶号或 refresh 后的旧 access 不能重新登记推送。
+ */
+export async function resolveLatestAccessToken(
+  request: Request,
+  env: Env,
+): Promise<AccessContext> {
+  const auth = await resolveAccessToken(request, env);
+  const row = await env.DB.prepare(
+    `SELECT a1.issued_at = (
+              SELECT MAX(a2.issued_at) FROM access_tokens a2 WHERE a2.address = a1.address
+            ) AS is_latest
+       FROM access_tokens a1 WHERE a1.token_hash = ?`,
+  )
+    .bind(auth.tokenHash)
+    .first<{ is_latest: number | null }>();
+  if (row === null || row.is_latest !== 1) {
+    throw unauthorized();
+  }
+  return auth;
 }
 
 /**

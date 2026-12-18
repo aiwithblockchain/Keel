@@ -70,6 +70,7 @@ import {
 import { enforceRateLimit } from "./ratelimit";
 import { enforceOutboundPolicy } from "./enforcement";
 import { deliverMailboxEvent } from "./push";
+import { deliverGenericPush } from "./push-delivery";
 import { requireMediaMembership } from "./media";
 import { sha256Hex } from "./tokens";
 import {
@@ -606,6 +607,7 @@ export async function handleSendMessage(
   request: Request,
   env: Env,
   auth: AccessContext,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const body = await parseJsonObject(request, MESSAGE_JSON_BODY_LIMIT_BYTES);
   assertOnlyKeys(body, ["envelope", "mediaIds"]);
@@ -959,6 +961,13 @@ export async function handleSendMessage(
       to: header.to,
       envelope: envelopeB64,
     });
+  }
+
+  // D31 通用推送：仅首次插入且 D1 已提交后 best-effort 触发，不影响 202。
+  if (inserted) {
+    const delivery = deliverGenericPush(env, header.to);
+    if (ctx !== undefined) ctx.waitUntil(delivery);
+    else void delivery;
   }
 
   return jsonResponse(
