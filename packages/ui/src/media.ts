@@ -25,6 +25,9 @@ export interface PickedImage {
   mime: string;
   width: number;
   height: number;
+  /** Display filename, provided only by the library picker. Camera, unnamed
+   *  or older shell results omit it. Never used as a path. */
+  filename?: string;
 }
 
 export interface Recording {
@@ -102,6 +105,9 @@ export interface MediaFileSource {
   durationMs?: number;
   width?: number;
   height?: number;
+  /** Display filename; passed through only for library-picked images.
+   *  Voice and camera sources omit it. */
+  filename?: string;
 }
 
 export interface MediaSendIds {
@@ -687,6 +693,7 @@ export class MediaSession {
           kind: "image",
           width: converted.width,
           height: converted.height,
+          ...(image.filename ? { filename: image.filename } : {}),
         },
         onTask: (taskId) => {
           this.activeTaskId = taskId;

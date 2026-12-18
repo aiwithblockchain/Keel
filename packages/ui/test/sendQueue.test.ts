@@ -195,7 +195,7 @@ function harness(
 }
 
 let imageCount = 0;
-function img(to: string) {
+function img(to: string, filename?: string) {
   imageCount += 1;
   return {
     to,
@@ -205,6 +205,7 @@ function img(to: string) {
     width: 640,
     height: 480,
     sizeBytes: 100,
+    ...(filename !== undefined ? { filename } : {}),
   };
 }
 
@@ -309,6 +310,48 @@ test("an image caption travels from enqueue to send_media", async () => {
   await flush();
   assert.equal(plain.text, undefined);
   assert.equal(h.sendFor(plain.clientId).options.text, undefined);
+});
+
+test("queued images keep each item's filename through send and retry", async () => {
+  const h = harness();
+  const first = h.queue.enqueueImage(img("alice", "第一张 照片.jpg"));
+  const second = h.queue.enqueueImage(img("alice", "第二张.png"));
+  await flush();
+  assert.equal(h.calls.send, 1);
+  assert.equal(h.sends[0].options.main.filename, "第一张 照片.jpg");
+  h.sendFor(first.clientId).settle("sent", "m1");
+  await flush();
+  assert.equal(h.calls.send, 2);
+  assert.equal(h.sends[1].options.main.filename, "第二张.png");
+  h.sendFor(second.clientId).settle("sent", "m2");
+  await flush();
+
+  const retriedItem = h.queue.enqueueImage(img("bob", "重复 失败.jpg"));
+  await flush();
+  assert.equal(h.sends[2].options.main.filename, "重复 失败.jpg");
+  h.sendFor(retriedItem.clientId).reject("INTERNAL");
+  await flush();
+  await h.queue.retry(retriedItem.id);
+  await flush();
+  assert.equal(h.calls.send, 4);
+  assert.equal(h.sends[3].options.main.filename, "重复 失败.jpg");
+  assert.equal(h.sends[3].options.main.path, h.sends[2].options.main.path);
+});
+
+test("queued images omit empty or missing filenames and voice never sets one", async () => {
+  const h = harness();
+  const empty = h.queue.enqueueImage({ ...img("alice"), filename: "" });
+  const plain = h.queue.enqueueImage(img("carol"));
+  const clip = h.queue.enqueueVoice(voiceClip("dave"));
+  assert.equal("filename" in (empty.source ?? {}), false);
+  assert.equal("filename" in (plain.source ?? {}), false);
+  assert.equal("filename" in (clip.source ?? {}), false);
+  await flush();
+  assert.equal("filename" in h.sends[0].options.main, false);
+  assert.equal("filename" in h.sends[1].options.main, false);
+  h.sends[0].settle("sent", "m1");
+  await flush();
+  assert.equal("filename" in h.sendFor(clip.clientId).options.main, false);
 });
 
 test("retrying an image returns it to the conversation tail", async () => {

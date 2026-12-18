@@ -71,6 +71,21 @@ test("picks beyond the ninth are dropped, never counted failed", () => {
   assert.equal(plan.kind === "queue" ? plan.failed : -1, 0);
 });
 
+test("picked filenames survive both preview and queue plans untouched", () => {
+  const first = { ...picked(1), filename: "a photo.jpg" };
+  const second = { ...picked(2), filename: "b.png" };
+  const preview = planPickedImages({ picks: [first], failed: 0 });
+  assert.equal(
+    preview.kind === "preview" ? preview.image.filename : undefined,
+    "a photo.jpg",
+  );
+  const queue = planPickedImages({ picks: [first, second], failed: 0 });
+  assert.deepEqual(
+    queue.kind === "queue" ? queue.images.map((image) => image.filename) : [],
+    ["a photo.jpg", "b.png"],
+  );
+});
+
 test("the composer keeps its text only when the first image failed", () => {
   assert.equal(newDraftAfterEnqueue(true, "hello"), "");
   assert.equal(newDraftAfterEnqueue(false, "hello"), "hello");
@@ -90,6 +105,14 @@ test("screen wiring: multi-pick, caption and bubble caption", () => {
   // for the Choose photos panel and must not be rendered there again.
   assert.doesNotMatch(chats, /t\.media\.pick\.max/);
   assert.match(chats, /sizeBytes: 0,\s*\n\s*\.\.\.\(caption \? \{ text: caption \} : \{\}\)/);
+  const filenamePasses = chats.match(
+    /\.\.\.\(image\.filename \? \{ filename: image\.filename \} : \{\}\)/g,
+  );
+  assert.equal(
+    filenamePasses?.length,
+    2,
+    "both single and multi-pick enqueue paths pass the library filename",
+  );
   const bubble = read("OutboxBubble.tsx");
   assert.match(
     bubble,

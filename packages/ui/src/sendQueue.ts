@@ -236,6 +236,8 @@ export class SendQueue {
     width: number;
     height: number;
     sizeBytes: number;
+    /** Display filename from the library picker; omitted for camera/empty. */
+    filename?: string;
     /** Caption for the image message; the first of a multi-pick carries it. */
     text?: string;
   }): OutboxItem {
@@ -256,6 +258,7 @@ export class SendQueue {
         kind: "image",
         width: input.width,
         height: input.height,
+        ...(input.filename ? { filename: input.filename } : {}),
       },
       previewPath: input.previewPath ?? null,
       text: input.text,
@@ -757,6 +760,7 @@ export class SendQueue {
         kind: "image",
         width: cached.width,
         height: cached.height,
+        ...(item.source.filename ? { filename: item.source.filename } : {}),
       };
     }
     try {
@@ -769,6 +773,7 @@ export class SendQueue {
         kind: "image",
         width: converted.width,
         height: converted.height,
+        ...(item.source.filename ? { filename: item.source.filename } : {}),
       };
     } catch (failure) {
       if (this.items.has(item.id)) {

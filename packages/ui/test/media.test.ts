@@ -471,6 +471,56 @@ test("a confirmed send converts, uploads and emits a bubble", async () => {
   assert.equal(calls.cleanup, 0);
 });
 
+test("single image send passes the library filename through and keeps it on retry", async () => {
+  const { adapter, state, sent } = fakeMedia();
+  const filename = "旅行 日落 (1).HEIC";
+  state.pickResult = { ...PICKED, filename };
+  state.sendError = "NETWORK";
+  const session = new MediaSession(adapter);
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].main.filename, filename);
+  state.sendError = "";
+  await session.retry();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].main.filename, filename);
+  assert.deepEqual(session.flow, { phase: "idle" });
+});
+
+test("camera, unnamed and empty filename picks omit the filename field", async () => {
+  const { adapter, state, sent } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.pick("camera");
+  await session.sendImage({ to: "alice" });
+  assert.equal("filename" in sent[0].main, false);
+  state.pickResult = { ...PICKED, filename: "" };
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal("filename" in sent[1].main, false);
+  state.pickResult = { ...PICKED, filename: undefined };
+  await session.pick("library");
+  await session.sendImage({ to: "alice" });
+  assert.equal("filename" in sent[2].main, false);
+});
+
+test("adopted preview images carry their filename into the queue draft", async () => {
+  const { adapter } = fakeMedia();
+  const session = new MediaSession(adapter);
+  const image = { ...PICKED, filename: "多选一张.png" };
+  await session.adoptImage(image);
+  assert.deepEqual(session.takeImageDraft(), image);
+});
+
+test("voice sends never carry a filename", async () => {
+  const { adapter, sent } = fakeMedia();
+  const session = new MediaSession(adapter);
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(sent.length, 1);
+  assert.equal("filename" in sent[0].main, false);
+});
+
 test("a failed conversion keeps the image for retry", async () => {
   const { adapter, calls, state } = fakeMedia();
   state.convertError = true;

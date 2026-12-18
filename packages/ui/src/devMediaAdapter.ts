@@ -203,6 +203,7 @@ export function createDevMediaAdapter(): DevMediaAdapter {
         mime: "image/jpeg",
         width: 1280,
         height: 960,
+        ...(source === "library" ? { filename: `photo-${id}.jpg` } : {}),
       };
     },
 
