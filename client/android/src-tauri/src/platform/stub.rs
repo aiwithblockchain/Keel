@@ -20,6 +20,7 @@ struct StubPush {
     enabled: bool,
     permission: PushPermission,
     token: Option<String>,
+    generation: u64,
     #[cfg(test)]
     set_enabled_calls: Vec<bool>,
 }
@@ -30,6 +31,7 @@ impl Default for StubPush {
             enabled: true,
             permission: PushPermission::Undetermined,
             token: None,
+            generation: 0,
             #[cfg(test)]
             set_enabled_calls: Vec::new(),
         }
@@ -40,6 +42,8 @@ impl Default for StubPush {
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
     push: Mutex<StubPush>,
+    #[cfg(test)]
+    set_enabled_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
 }
 
 impl AndroidPlatform {
@@ -63,6 +67,17 @@ impl AndroidPlatform {
 
     pub(crate) fn push_set_enabled_calls(&self) -> Vec<bool> {
         self.lock_push().set_enabled_calls.clone()
+    }
+
+    pub(crate) fn set_push_set_enabled_hook_for_test(
+        &self,
+        hook: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    ) {
+        let mut slot = match self.set_enabled_hook.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = hook;
     }
 }
 
@@ -138,7 +153,9 @@ impl AndroidPlatform {
     }
 
     pub fn reset_push_intent(&self) -> Result<(), PlatformError> {
-        self.lock_push().enabled = true;
+        let mut push = self.lock_push();
+        push.enabled = true;
+        push.generation = push.generation.wrapping_add(1);
         Ok(())
     }
 
@@ -199,11 +216,31 @@ impl PushRegistrar for AndroidPlatform {
     }
 
     async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError> {
+        let started_generation = self.lock_push().generation;
+        #[cfg(test)]
+        let hook = match self.set_enabled_hook.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        #[cfg(test)]
+        if let Some(hook) = hook {
+            hook(enabled);
+        }
         let mut push = self.lock_push();
         #[cfg(test)]
         push.set_enabled_calls.push(enabled);
         if !enabled {
             push.enabled = false;
+            push.generation = push.generation.wrapping_add(1);
+            return Ok(());
+        }
+        if push.generation != started_generation {
+            // Model the platform controller's late-callback rule: an explicit
+            // close landed while the prompt was open, so the callback must not
+            // write Enabled back even if the user granted permission.
+            if push.permission == PushPermission::Undetermined {
+                push.permission = PushPermission::Granted;
+            }
             return Ok(());
         }
         match push.permission {

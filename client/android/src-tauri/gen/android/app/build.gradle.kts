@@ -7,6 +7,12 @@ plugins {
     id("rust")
 }
 
+// Same condition as the root buildscript classpath: only a machine that
+// placed a real app/google-services.json (git-ignored) loads the plugin.
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
     if (propFile.exists()) {
@@ -113,9 +119,17 @@ dependencies {
     // Periodic cache cleanup (S7 §6.1): Doze-aware scheduling that survives
     // process death; the worker itself does not touch the vault.
     implementation("androidx.work:work-runtime:2.10.0")
+    // Android push is FCM-only on GMS devices (docs/tech/android-gms-scope.md).
+    // This is the only direct Firebase/GMS declaration; check-android.sh
+    // allowlists the exact resolved transitive closure and rejects extras.
+    implementation("com.google.firebase:firebase-messaging:26.0.3") {
+        // FCM's POM pulls the optional Analytics connector; push-only builds
+        // must not ship measurement/analytics artifacts (guard allowlist enforces).
+        exclude(group = "com.google.firebase", module = "firebase-measurement-connector")
+    }
     // QR scanning stays fully on-device: CameraX captures, ZXing decodes.
-    // Devices without GMS must be able to scan, so no mlkit / play-services /
-    // gms artifact may enter this graph; check-android.sh pins the versions.
+    // Scanner code must stay GMS-free (no ML Kit / play-services reference);
+    // the separate FCM closure is exact-allowlisted by check-android.sh.
     implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.camera:camera-core:1.7.0")
     implementation("androidx.camera:camera-camera2:1.7.0")

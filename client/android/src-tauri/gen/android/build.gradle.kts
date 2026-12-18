@@ -6,6 +6,11 @@ buildscript {
     dependencies {
         classpath("com.android.tools.build:gradle:9.5.2")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10")
+        // FCM configuration is opt-in per build machine: without a real
+        // app/google-services.json the plugin is neither loaded nor needed.
+        if (file("app/google-services.json").isFile) {
+            classpath("com.google.gms:google-services:4.6.0")
+        }
     }
 }
 

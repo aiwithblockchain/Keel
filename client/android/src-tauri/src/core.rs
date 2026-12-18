@@ -66,7 +66,7 @@ use keel_session::{
 };
 use tauri::Emitter;
 use tauri::Manager;
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::Zeroizing;
 
 use crate::clock::{Clock, PlatformClock};
@@ -850,6 +850,16 @@ struct CoreInner {
     /// `unlock` and write the flag; taking this lock around all of it keeps a
     /// concurrent lock's flag from being overwritten by a stale unlock result.
     lock_ops: Mutex<()>,
+    /// Serializes every kernel push/HTTP sync and explicit push transition.
+    /// Platform permission prompting/intent landing for explicit enable runs
+    /// before this lock so an explicit disable can cancel an in-flight prompt;
+    /// the kernel-facing part (including the disable landing and unregister)
+    /// runs under it so enable/disable POSTs stay ordered.
+    push_lock: Arc<AsyncMutex<()>>,
+    /// Bumped by an explicit disable (under `push_lock`); a pending explicit
+    /// enable compares it after its permission prompt and skips the kernel
+    /// enable path when a close won the race.
+    push_close_gen: AtomicU64,
     /// Serializes biometric key lifecycle commands (enable, disable, unlock and
     /// vault mutations that clear the key) across the system prompt.
     bio_ops: Arc<BioOpsGate>,
@@ -1102,9 +1112,15 @@ impl CoreState {
         if response.enabled {
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
-            // idempotent registration sync while every condition holds.
+            // idempotent registration sync while every condition holds. Run it
+            // off the command path so the gate-open response never waits on
+            // push HTTP; the push lock keeps it ordered with explicit commands.
             if let Ok(service) = self.inner.messaging() {
-                service.sync_push_registration().await;
+                let push_lock = Arc::clone(&self.inner.push_lock);
+                tauri::async_runtime::spawn(async move {
+                    let _guard = push_lock.lock().await;
+                    service.sync_push_registration().await;
+                });
             }
         }
         Ok(response)
@@ -1134,7 +1150,12 @@ impl CoreState {
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
         let service = self.inner.messaging()?;
-        let status = service.session_login(SessionLoginRequest {}).await?;
+        let status = {
+            // Kernel login syncs push registration internally; serialize it
+            // with every other push command/sync.
+            let _push_guard = self.inner.push_lock.lock().await;
+            service.session_login(SessionLoginRequest {}).await?
+        };
         // Tokens are in place: start the supervisor for this generation.
         self.inner.start_messaging_ws(service);
         Ok(status)
@@ -1142,10 +1163,13 @@ impl CoreState {
 
     pub async fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
         let service = self.inner.messaging()?;
-        let outcome = tauri::async_runtime::spawn_blocking(move || service.session_logout())
-            .await
-            .map_err(|_| error::internal())
-            .and_then(|result| result);
+        let outcome = {
+            let _push_guard = self.inner.push_lock.lock().await;
+            tauri::async_runtime::spawn_blocking(move || service.session_logout())
+                .await
+                .map_err(|_| error::internal())
+                .and_then(|result| result)
+        };
         let result = finish_session_logout(outcome, || self.inner.retire_messaging_generation());
         if result.is_ok() {
             // Signing out ends the unlocked session; drafts stay for the next
@@ -2090,7 +2114,56 @@ impl CoreState {
         .await
         .map_err(|_| error::internal())??;
         let service = self.inner.messaging()?;
-        service.push_set_enabled(enabled).await
+        if !enabled {
+            // Explicit close lands first inside the serialized section: the
+            // kernel persists Disabled through the platform before its
+            // best-effort unregister, so no sync can slip an enable back in
+            // or send `{enabled:true}` afterwards.
+            let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.push_close_gen.fetch_add(1, Ordering::SeqCst);
+            return service.push_set_enabled(false).await;
+        }
+
+        let close_gen = self.inner.push_close_gen.load(Ordering::SeqCst);
+        let status = PushRegistrar::status(&*self.inner.platform);
+        if status.permission == PushPermission::Granted {
+            // Nothing can prompt here: the kernel's platform call is the one
+            // explicit intent landing, serialized with disable/auto sync.
+            let _push_guard = self.inner.push_lock.lock().await;
+            if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                return Ok(self.push_state());
+            }
+            return service.push_set_enabled(true).await;
+        }
+
+        // A permission request may open a system dialog. Land it outside the
+        // serialization lock so an explicit disable can persist Disabled and
+        // cancel the prompt while it is still open.
+        match PushRegistrar::set_enabled(&*self.inner.platform, true).await {
+            Ok(()) => {
+                let _push_guard = self.inner.push_lock.lock().await;
+                if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                    // Explicit close won while the prompt was in flight: never
+                    // call the kernel enable path, which would write Enabled
+                    // back through the platform.
+                    return Ok(self.push_state());
+                }
+                service.push_set_enabled(true).await
+            }
+            Err(error) => {
+                let _push_guard = self.inner.push_lock.lock().await;
+                if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+                    return Ok(self.push_state());
+                }
+                if error.code() == PlatformErrorCode::NotificationDenied {
+                    // Denial never flips the app-level intent; serialize the
+                    // best-effort unregister/pending decision without asking
+                    // the platform to prompt again.
+                    let _ = service.sync_push_registration().await;
+                }
+                Err(crate::error::push_error(error))
+            }
+        }
     }
 
     /// Internal shell callback for an OS push token refresh (APNs/FCM). The
@@ -2106,6 +2179,7 @@ impl CoreState {
             return;
         }
         if let Ok(service) = self.inner.messaging() {
+            let _push_guard = self.inner.push_lock.lock().await;
             service.on_push_token_refreshed().await;
         }
     }
@@ -2147,6 +2221,8 @@ impl CoreInner {
             preview_ops: Mutex::new(()),
             secure_ops: Mutex::new(()),
             lock_ops: Mutex::new(()),
+            push_lock: Arc::new(AsyncMutex::new(())),
+            push_close_gen: AtomicU64::new(0),
             bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
             preview_reasons: AtomicU8::new(0),
@@ -3726,8 +3802,10 @@ impl CoreInner {
             Ok(service) => match self.network_enable() {
                 Ok(response) if response.enabled => {
                     let push_service = Arc::clone(&service);
+                    let push_lock = Arc::clone(&self.push_lock);
                     self.start_messaging_ws(service);
                     tauri::async_runtime::spawn(async move {
+                        let _push_guard = push_lock.lock().await;
                         push_service.sync_push_registration().await;
                     });
                 }
@@ -4051,6 +4129,7 @@ impl CoreInner {
         // or recovery never flips the app-level intent and never calls the
         // platform's set_enabled: the kernel decides unregister/re-register
         // from the current gated state.
+        let _push_guard = self.push_lock.lock().await;
         service.sync_push_registration().await;
     }
 
@@ -4521,7 +4600,7 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     use keel_session::messaging::tokens::MemoryTokenStore;
     use keel_session::messaging::tokens::TokenError;
-    use keel_session::messaging::transport::{HttpTransport, MockHttp};
+    use keel_session::messaging::transport::{HttpResponse, HttpTransport, MockHttp};
     use keel_session::messaging::ws::conn::{WsConnection, WsConnector, WsEvent, WsFuture};
     use keel_session::messaging::MessagingService;
     use zeroize::Zeroizing;
@@ -6557,6 +6636,259 @@ mod tests {
         assert!(!state.push_state().enabled);
         assert_eq!(platform.push_set_enabled_calls(), vec![true, false]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn push_test_login(h: &Nl2Harness) -> String {
+        let address = h
+            .state
+            .inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        h.state.inner.network_enable().expect("network gate");
+        nl2_push_login(&h.http, &address);
+        let status = tauri::async_runtime::block_on(h.state.session_login()).expect("login");
+        assert!(status.logged_in);
+        address
+    }
+
+    fn push_requests_of(http: &MockHttp) -> Vec<String> {
+        http.requests()
+            .into_iter()
+            .filter(|request| request.url.ends_with("/v1/devices/push"))
+            .map(|request| {
+                String::from_utf8_lossy(request.body.as_deref().unwrap_or(&[])).into_owned()
+            })
+            .collect()
+    }
+
+    fn ok_push_response() -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            body: br#"{"ok":true}"#.to_vec(),
+            retry_after_ms: None,
+        }
+    }
+
+    #[test]
+    fn network_enable_does_not_wait_for_push_sync() {
+        let h = nl2_import("push-network-enable-async");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        push_test_login(&h);
+        platform.set_push_token_for_test(Some("synthetic-async-token"));
+
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_http = Arc::clone(&gate);
+        h.http.push_fn(move |request| {
+            let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or(&[]));
+            assert!(body.contains(r#""enabled":true"#), "push body: {body}");
+            let (lock, wake) = &*gate_for_http;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.0 = true;
+            wake.notify_all();
+            while !state.1 {
+                state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            ok_push_response()
+        });
+
+        let release_gate = || {
+            let (lock, wake) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.1 = true;
+            wake.notify_all();
+        };
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let enable_state = h.state.clone();
+        let enable_thread = std::thread::spawn(move || {
+            let result = tauri::async_runtime::block_on(enable_state.network_enable());
+            let _ = tx.send(result);
+        });
+        let response = match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(result) => result.expect("enable"),
+            Err(_) => {
+                release_gate();
+                let _ = enable_thread.join();
+                panic!("network_enable waited for the background push sync");
+            }
+        };
+        let elapsed = started.elapsed();
+        assert!(response.enabled);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "network_enable must return without awaiting push sync, took {elapsed:?}"
+        );
+        enable_thread.join().expect("enable thread");
+
+        let entered = nl2_wait_until(Duration::from_secs(1), || {
+            let (lock, _) = &*gate;
+            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0
+        });
+        if !entered {
+            release_gate();
+            panic!("background push sync should have started");
+        }
+        release_gate();
+        let persisted = nl2_wait_until(Duration::from_secs(2), || {
+            std::fs::read_to_string(h.dir.join("push-state.json"))
+                .map(|text| text.contains(r#""registered":true"#))
+                .unwrap_or(false)
+        });
+        assert!(persisted, "background push sync should complete");
+        let bodies = push_requests_of(&h.http);
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains("synthetic-async-token"));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn explicit_disable_wins_over_in_flight_push_permission_prompt() {
+        let h = nl2_import("push-disable-prompt-race");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        push_test_login(&h);
+        platform.set_push_token_for_test(Some("synthetic-race-token"));
+        platform.set_push_permission_for_test(PushPermission::Undetermined);
+
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_hook = Arc::clone(&gate);
+        platform.set_push_set_enabled_hook_for_test(Some(Arc::new(move |enabled| {
+            if !enabled {
+                return;
+            }
+            let (lock, wake) = &*gate_for_hook;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.0 = true;
+            wake.notify_all();
+            while !state.1 {
+                state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        })));
+        // The unregister request from the explicit close.
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+
+        let enable_state = h.state.clone();
+        let enable_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(enable_state.set_push_enabled(true))
+        });
+        let entered = nl2_wait_until(Duration::from_secs(1), || {
+            let (lock, _) = &*gate;
+            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0
+        });
+        assert!(entered, "enable should enter the permission prompt");
+
+        let disable_result = tauri::async_runtime::block_on(h.state.set_push_enabled(false));
+        let disabled_while_prompt_open = disable_result
+            .as_ref()
+            .is_ok_and(|state| !state.enabled)
+            && !h.state.push_state().enabled;
+
+        {
+            let (lock, wake) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.1 = true;
+            wake.notify_all();
+        }
+        let late = enable_thread
+            .join()
+            .expect("enable thread")
+            .expect("late prompt result returns current state");
+        platform.set_push_set_enabled_hook_for_test(None);
+        let disabled = disable_result.expect("explicit close during prompt");
+
+        assert!(!disabled.enabled, "explicit close must persist Disabled");
+        assert!(
+            disabled_while_prompt_open,
+            "platform intent must stay Disabled while prompt is open"
+        );
+        assert!(
+            !late.enabled,
+            "late prompt callback must not revive an explicitly closed toggle"
+        );
+        assert!(!h.state.push_state().enabled);
+        let bodies = push_requests_of(&h.http);
+        assert_eq!(bodies.len(), 1, "only the unregister request may leave: {bodies:?}");
+        assert!(bodies[0].contains(r#""enabled":false"#));
+        assert!(bodies.iter().all(|body| !body.contains(r#""enabled":true"#)));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn explicit_disable_waits_for_in_flight_auto_push_sync_and_posts_last() {
+        let h = nl2_import("push-disable-auto-race");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        push_test_login(&h);
+        platform.set_push_token_for_test(Some("synthetic-token-2"));
+
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_http = Arc::clone(&gate);
+        h.http.push_fn(move |request| {
+            let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or(&[]));
+            assert!(body.contains(r#""enabled":true"#), "push body: {body}");
+            let (lock, wake) = &*gate_for_http;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.0 = true;
+            wake.notify_all();
+            while !state.1 {
+                state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            ok_push_response()
+        });
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+
+        let refresh_state = h.state.clone();
+        let refresh_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(refresh_state.on_push_token_refreshed());
+        });
+        let entered = nl2_wait_until(Duration::from_secs(1), || {
+            let (lock, _) = &*gate;
+            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0
+        });
+        assert!(entered, "auto token-refresh sync should reach the push request");
+
+        let disable_state = h.state.clone();
+        let disable_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(disable_state.set_push_enabled(false))
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let blocked_bodies = push_requests_of(&h.http);
+        let only_auto_in_flight = blocked_bodies.len() == 1
+            && blocked_bodies[0].contains(r#""enabled":true"#)
+            && platform.push_set_enabled_calls().iter().all(|call| *call);
+
+        {
+            let (lock, wake) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.1 = true;
+            wake.notify_all();
+        }
+        refresh_thread.join().expect("refresh thread");
+        assert!(
+            only_auto_in_flight,
+            "explicit close must wait for the in-flight auto sync (observed {blocked_bodies:?})"
+        );
+        let disabled = disable_thread
+            .join()
+            .expect("disable thread")
+            .expect("explicit close");
+        assert!(!disabled.enabled);
+
+        let bodies = push_requests_of(&h.http);
+        assert_eq!(
+            bodies.len(),
+            2,
+            "auto registration then explicit unregister, oldest first: {bodies:?}"
+        );
+        assert!(bodies[0].contains(r#""enabled":true"#));
+        assert!(bodies[1].contains(r#""enabled":false"#));
+        assert!(bodies.iter().all(|body| body.contains("synthetic-token-2")));
+        assert!(!h.state.push_state().enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![true, false]);
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 
     #[test]

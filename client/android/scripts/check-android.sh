@@ -11,8 +11,9 @@
 #             文本层 = 本脚本中全部 grep/awk/python3 文本断言（含扫码 JNI/Kotlin
 #             签名与依赖声明扫描、vendored AAR 的 XML 比对）；非文本层 = tsc 类型
 #             检查、Gradle 依赖树、APK/dex/zipalign 二进制检查。
-#   --gradle-audit  显式开启 Gradle 依赖树审计（releaseRuntimeClasspath），断言
-#                   解析结果无 GMS / Play Services / ML Kit。默认开启。
+#   --gradle-audit  显式开启 Gradle 依赖树审计（releaseRuntimeClasspath），精确
+#                   校验 Firebase/GMS allowlist（仅 firebase-messaging 闭包与批准
+#                   的 play-services 传递项；禁 ML Kit / journeyapps / 其他）。默认开启。
 #   --force-gradle-audit  无视 KEEL_GRADLE_AUDIT=0 强制审计（发布路径用）。
 #   环境变量：KEEL_GRADLE_AUDIT=0 是本地唯一关闭方式；KEEL_GATE_ENFORCE=1
 #   等价于 --force-gradle-audit，由 build-android.sh 的 release 路径传入。
@@ -1711,16 +1712,38 @@ for event in EVENTS:
         )
 if failures:
     sys.exit(1)
-print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0, no GMS) and JNI symbols match")
+print("OK: scanner pinned (ZXing 3.5.4, CameraX 1.7.0) and JNI symbols match")
 PY
 then
   fail "scanner checks failed"
 fi
 ok "scanner dependencies pinned and JNI wired"
 
-# Layer 2 (default on): the authoritative zero-GMS audit. Layer 1 only reads
-# declarations; this resolves the real releaseRuntimeClasspath and asserts no
-# GMS/Play Services/ML Kit entry — the transitive graph is what ships.
+# Layer 1 (GMS guard): build.gradle.kts may add only the pinned
+# firebase-messaging declaration; direct ML Kit / Play Services / GMS /
+# journeyapps / other Firebase remains forbidden. The helper also runs a
+# pure-text mutation self-check so fixture regressions fail closed.
+GMS_GUARD="$ROOT/scripts/gms_guard.py"
+if [[ ! -f "$GMS_GUARD" ]]; then
+  fail "missing $GMS_GUARD"
+fi
+if [[ -f "$GMS_GUARD" ]]; then
+  if python3 -I "$GMS_GUARD" declarations "$GRADLE"; then
+    ok "GMS guard Layer 1: only pinned firebase-messaging direct declaration"
+  else
+    fail "GMS guard Layer 1: dependency declaration allowlist failed"
+  fi
+  if python3 -I "$GMS_GUARD" self-check; then
+    ok "GMS guard mutation self-check (declarations + resolved graph fixtures)"
+  else
+    fail "GMS guard mutation self-check failed (a required FAIL fixture passed)"
+  fi
+fi
+
+# Layer 2 (default on): the authoritative Firebase/GMS allowlist audit. Layer 1
+# only reads declarations; this resolves the real releaseRuntimeClasspath and
+# enforces the exact Firebase/GMS allowlist (firebase-messaging required; any
+# extra GMS/Firebase/mlkit/journeyapps fails) — the transitive graph ships.
 if [[ "$GRADLE_AUDIT" -eq 1 ]]; then
   if [[ "$GRADLE_AUDIT_FORCED" -eq 1 && "${KEEL_GRADLE_AUDIT:-1}" == "0" ]]; then
     printf '[gate] gradle audit: forced on (release)\n'
@@ -1749,16 +1772,12 @@ if [[ "$GRADLE_AUDIT" -eq 1 ]]; then
     else
       printf '[gate] gradle audit: release configurations: %s\n' \
         "${RELEASE_CONFIGS//$'\n'/ }"
-      # grep exit 1 means "no match", which is the passing case; only its
-      # output decides the gate. A gradle failure was handled above.
-      hits="$(grep -Ei 'gms|play-services|mlkit' "$AUDIT_LOG" || true)"
-      if [[ -n "$hits" ]]; then
-        printf '%s\n' "$hits" >&2
-        printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
-        fail "resolved dependencies contain GMS / Play Services / ML Kit entries; log kept at $AUDIT_LOG"
-      else
+      if python3 -I "$GMS_GUARD" graph "$AUDIT_LOG"; then
         rm -f "$AUDIT_LOG"
-        ok "Gradle dependency audit: no GMS / Play Services / ML Kit"
+        ok "Gradle dependency audit: exact Firebase/GMS allowlist (firebase-messaging 26.0.3)"
+      else
+        printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
+        fail "resolved dependencies violate the Firebase/GMS allowlist; log kept at $AUDIT_LOG"
       fi
     fi
   fi

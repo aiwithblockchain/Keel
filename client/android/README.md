@@ -67,6 +67,12 @@
 - 会员只由服务端判定（`MEDIA_MEMBERSHIP_ENFORCED`），客户端不放开关；服务端 403 由内核映射为 `MEMBERSHIP_REQUIRED` 透传给 UI，聊天页显示会员提示并停用附件入口。
 - 未做（下批）：preview 对象上传——本批气泡缩略图直接拉原图，发送后本地气泡按发送结果展示；预览上传与缩略图区分留待后续批次，不在本批扩展范围。
 
+## 推送依赖守卫与 google-services.json（D31 P1）
+
+- 推送仅支持 GMS 设备、仅 FCM；直接依赖只允许 `com.google.firebase:firebase-messaging:26.0.3`（并排除 `firebase-measurement-connector`），GMS/Firebase 传递项由 `scripts/check-android.sh` 的 `scripts/gms_guard.py` Layer 1（文本声明）与 Layer 2（Gradle release runtime classpath）精确 allowlist 校验，附纯文本变异自检；扫码 ZXing/CameraX 路径保持零 GMS。
+- 真实 FCM 配置文件约定路径：`client/android/src-tauri/gen/android/app/google-services.json`（已被 `.gitignore` 的 `**/google-services.json` 忽略，**不得入库**）。仅当该文件存在时，根 `build.gradle.kts` 才加载 `com.google.gms:google-services:4.6.0` classpath，`app/build.gradle.kts` 以同一条件 apply 插件；文件不存在时不加载、不报错，构建照常。
+- 仓库内不提交真实或占位凭据值；拿到 FCM 凭据后在构建机本地放置该 JSON 再出包。
+
 ## 支持面
 
 - Android 11（API 30）及以上、GMS 设备；minSdk 30。Android 8–10（API 26–29）不再支持，新包无法安装。
