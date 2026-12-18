@@ -15,7 +15,6 @@
         "title": "Keel",
         "width": 800,
         "height": 600,
-        "backgroundColor": "#0B1220",
         "disableInputAccessoryView": true,
         "allowLinkPreview": false
       }

@@ -266,18 +266,18 @@
 			path = "keel-ios";
 			sourceTree = "<group>";
 		};
-		"TEMP_2776B87F-169A-479F-A6D5-513D00AD83DE" /* arm64 */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = arm64;
-			sourceTree = "<group>";
-		};
-		"TEMP_EA0452DD-C1FA-489E-8E45-C18CA68CDCCB" /* x86_64 */ = {
+		"TEMP_2DA163AF-093B-42DC-A689-31489C471958" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = x86_64;
+			sourceTree = "<group>";
+		};
+		"TEMP_F5BB4A3A-1292-4D1F-BB18-3A73F127AFF9" /* arm64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = arm64;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */

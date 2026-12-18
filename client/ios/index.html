@@ -11,17 +11,55 @@
       content="telephone=no, email=no, address=no, date=no"
     />
     <title>Keel</title>
+    <script>
+      // Classic first-frame theme gate; must run before any stylesheet paints.
+      // Keep APPEARANCE_SETTING_ENABLED in sync with @keel/ui settingsSections.ts.
+      (function () {
+        var APPEARANCE_SETTING_ENABLED = true;
+        var root = document.documentElement;
+
+        if (!APPEARANCE_SETTING_ENABLED) {
+          // Appearance is hidden: pin dark and avoid opening the media fallback.
+          root.dataset.theme = "dark";
+          return;
+        }
+
+        root.dataset.appearance = "on";
+        var preference = "system";
+        try {
+          var stored = window.localStorage.getItem("keel.theme.v1");
+          if (stored === "system" || stored === "light" || stored === "dark") {
+            preference = stored;
+          }
+        } catch (error) {
+          preference = "system";
+        }
+
+        var effective = preference;
+        if (preference === "system") {
+          var prefersLight = false;
+          try {
+            prefersLight =
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: light)").matches ===
+                true;
+          } catch (error) {
+            prefersLight = false;
+          }
+          effective = prefersLight ? "light" : "dark";
+        }
+        root.dataset.theme = effective;
+      })();
+    </script>
     <style>
       /* Match the launch screen so the first webview paint is not white. */
       html,
       body {
         background: #0b1220;
       }
-      @media (prefers-color-scheme: light) {
-        html[data-appearance="on"]:not([data-theme]),
-        html[data-appearance="on"]:not([data-theme]) body {
-          background: #f4f8f7;
-        }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background: #f4f8f7;
       }
     </style>
   </head>

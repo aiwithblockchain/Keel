@@ -59,7 +59,7 @@ targets:
       properties:
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
-        UIUserInterfaceStyle: Dark
+        UIUserInterfaceStyle: Automatic
         UIBackgroundModes:
           - remote-notification
         NSFaceIDUsageDescription: Keel uses Face ID to unlock your vault.
