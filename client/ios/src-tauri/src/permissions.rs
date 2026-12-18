@@ -21,6 +21,11 @@ const UNKNOWN: &str = "unknown";
 const CAMERA_NOT_DETERMINED: isize = 0;
 const CAMERA_AUTHORIZED: isize = 3;
 
+/// `LABiometryType` raw values. Only Face ID and Touch ID have a distinct
+/// Settings label; Optic ID and unknown/future types degrade to `"none"`.
+const BIOMETRY_TYPE_TOUCH_ID: isize = 1;
+const BIOMETRY_TYPE_FACE_ID: isize = 2;
+
 /// Contract-shaped permission state, kept free of serde like the Android
 /// shell: it crosses the bridge as a tuple.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +58,21 @@ fn state(kind: &str, status: &'static str, supported: bool, can_request: bool) -
 
 fn unsupported(kind: &str) -> PermissionState {
     state(kind, UNKNOWN, false, false)
+}
+
+/// Maps the native biometry probe to the contract's modality string.
+pub fn biometry_kind_from_type(raw: Option<isize>) -> &'static str {
+    match raw {
+        Some(BIOMETRY_TYPE_FACE_ID) => "face",
+        Some(BIOMETRY_TYPE_TOUCH_ID) => "touch",
+        _ => "none",
+    }
+}
+
+/// Reads the device's biometry modality without prompting. Any failure or
+/// unsupported device degrades to `"none"`.
+pub fn biometry_kind() -> &'static str {
+    biometry_kind_from_type(imp::biometry_type())
 }
 
 /// Reads OS permission state. Never prompts.
@@ -345,6 +365,10 @@ mod imp {
         rx.recv_timeout(STATUS_TIMEOUT).unwrap_or(false)
     }
 
+    pub(super) fn biometry_type() -> Option<isize> {
+        keel_platform_ios::IosPlatform::default().biometry_type()
+    }
+
     pub(super) fn open_external(url: &str) -> bool {
         let (tx, rx) = mpsc::channel();
         let url = url.to_owned();
@@ -427,6 +451,10 @@ mod imp {
     pub(super) fn request_notifications() {}
 
     pub(super) fn camera_status() -> Option<isize> {
+        None
+    }
+
+    pub(super) fn biometry_type() -> Option<isize> {
         None
     }
 
@@ -537,6 +565,34 @@ mod tests {
             request_permission("faceId", BioStatus::Available { strong: true }).status,
             GRANTED
         );
+    }
+
+    #[test]
+    fn biometry_type_maps_to_the_contract_kind() {
+        // LABiometryType: 1 Touch ID, 2 Face ID, 4 Optic ID, 0 none.
+        let cases = [
+            (Some(BIOMETRY_TYPE_FACE_ID), "face"),
+            (Some(BIOMETRY_TYPE_TOUCH_ID), "touch"),
+            (Some(0), "none"),
+            (Some(4), "none"),
+            (Some(3), "none"),
+            (Some(99), "none"),
+            (Some(-1), "none"),
+            (None, "none"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(
+                biometry_kind_from_type(raw),
+                expected,
+                "raw {raw:?} should map to {expected}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    fn biometry_kind_is_none_on_host() {
+        assert_eq!(biometry_kind(), "none");
     }
 
     #[test]

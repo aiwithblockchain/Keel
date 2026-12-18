@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppState,
+  BiometryKind,
   NotificationPermission,
   PermissionKind,
   PermissionState,
@@ -82,6 +83,14 @@ export function permissionState(
     supported: supported && known,
     canRequest,
   };
+}
+
+/**
+ * Normalizes the shell's biometry result at the IPC boundary. Only the fixed
+ * contract literals pass through; anything else degrades to `"none"`.
+ */
+export function toBiometryKind(value: unknown): BiometryKind {
+  return value === "face" || value === "touch" ? value : "none";
 }
 
 const permissionFallback = (kind: PermissionKind): PermissionState => ({
@@ -314,6 +323,13 @@ export function createIosPlatform(
     },
     async requestPermission(kind) {
       return requestPermissionState(kind);
+    },
+    async getBiometryKind(): Promise<BiometryKind> {
+      try {
+        return toBiometryKind(await invoke<unknown>("biometry_kind"));
+      } catch {
+        return "none";
+      }
     },
     async openAppSettings(target) {
       try {

@@ -60,6 +60,31 @@ impl Drop for PromptGuard {
     }
 }
 
+impl crate::IosPlatform {
+    /// Read-only `LABiometryType` lookup for the Settings biometry label.
+    ///
+    /// Returns `None` unless `canEvaluatePolicy` succeeds (not enrolled,
+    /// passcode not set, unsupported hardware and other errors all yield
+    /// `None`), so callers degrade to `"none"`/the default platform copy.
+    /// `canEvaluatePolicy` never prompts. A fresh context is invalidated
+    /// before release so no evaluation state outlives the probe. Raw values
+    /// are `LABiometryType` (1 Touch ID, 2 Face ID, 4 Optic ID; 0 none).
+    pub fn biometry_type(&self) -> Option<isize> {
+        // SAFETY: `LAContext::new` returns a valid retained Objective-C
+        // object. Both calls below run on that live context on this thread,
+        // and the context is invalidated before it is released at the end of
+        // scope.
+        unsafe {
+            let context = LAContext::new();
+            let result =
+                context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics);
+            let biometry_type = result.ok().map(|()| context.biometryType().0);
+            context.invalidate();
+            biometry_type
+        }
+    }
+}
+
 /// LocalAuthentication-backed biometric availability check.
 ///
 /// `canEvaluatePolicy:error:` never prompts. A fresh context is invalidated

@@ -491,6 +491,26 @@ pub async fn permission_request(
     .map_err(|_| crate::error::internal())
 }
 
+/// Upper bound for the read-only biometry probe; a wedged LocalAuthentication
+/// call must not leave Settings waiting. Failure and timeout both return
+/// `"none"`.
+const BIOMETRY_KIND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Reads the device's biometric modality without prompting. Never fails:
+/// unsupported, failed and timed-out probes return `"none"`.
+#[tauri::command]
+pub async fn biometry_kind() -> Result<String, CommandError> {
+    let kind = tokio::time::timeout(
+        BIOMETRY_KIND_TIMEOUT,
+        tauri::async_runtime::spawn_blocking(permissions::biometry_kind),
+    )
+    .await
+    .ok()
+    .and_then(|joined| joined.ok())
+    .unwrap_or("none");
+    Ok(kind.to_owned())
+}
+
 /// Opens the app's page in system Settings. `true` means the page opened, not
 /// that the permission changed.
 #[tauri::command]
@@ -546,6 +566,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Internal);
+    }
+
+    #[tokio::test]
+    async fn biometry_kind_defaults_to_none_when_unavailable() {
+        assert_eq!(super::biometry_kind().await.unwrap(), "none");
     }
 }
 

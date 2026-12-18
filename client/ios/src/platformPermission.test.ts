@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   permissionState,
+  toBiometryKind,
   toPermissionKind,
   toPermissionStatus,
 } from "./platform.ts";
@@ -51,4 +52,22 @@ test("an unrecognised kind is forced unsupported so no row renders", () => {
   assert.equal(unknown.kind, "camera");
   assert.equal(unknown.supported, false);
   assert.equal(unknown.status, "granted");
+});
+
+test("biometry kind passes only the contract literals", () => {
+  assert.equal(toBiometryKind("face"), "face");
+  assert.equal(toBiometryKind("touch"), "touch");
+  assert.equal(toBiometryKind("none"), "none");
+  for (const raw of [
+    "Face",
+    "optic",
+    "Touch ID",
+    "",
+    null,
+    undefined,
+    42,
+    {},
+  ]) {
+    assert.equal(toBiometryKind(raw), "none");
+  }
 });
