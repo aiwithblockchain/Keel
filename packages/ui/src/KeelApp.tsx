@@ -61,7 +61,17 @@ import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
 import { clearVoicePlayed } from "./voicePlayed.ts";
 import { useVisualViewportLayout } from "./viewport.ts";
+import { initTheme } from "./theme.ts";
+import { APPEARANCE_SETTING_ENABLED } from "./settingsSections.ts";
 import "./styles.css";
+
+// Apply the saved/system theme before React's first render so every entry
+// state (onboarding, lock, signed-out) paints with the right tokens. While
+// the appearance setting is hidden, never write data-theme: the existing dark
+// UI must stay untouched on system-light devices until phase B migrates it.
+if (APPEARANCE_SETTING_ENABLED && typeof window !== "undefined") {
+  initTheme();
+}
 
 type Boot = "loading" | "ready" | "failed";
 

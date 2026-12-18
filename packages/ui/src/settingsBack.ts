@@ -13,6 +13,7 @@ export type SettingsPage =
   | "blocked"
   | "storage"
   | "notifications"
+  | "appearance"
   | "account"
   | "membership"
   | "about"
@@ -28,6 +29,7 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
       return { type: "home" };
     case "storage":
     case "notifications":
+    case "appearance":
       return { type: "page", page: "root" };
     case "account":
       return { type: "page", page: "root" };

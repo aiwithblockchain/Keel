@@ -9,6 +9,7 @@ import {
 
 import type { Strings } from "./i18n.ts";
 import type { SettingsPage } from "./settingsBack.ts";
+import type { ThemePreference } from "./theme.ts";
 
 /**
  * Operator contact points, finalized 2026-12-14. Keep the canonical values in
@@ -71,6 +72,27 @@ export interface SettingsSection {
   entries: readonly SettingsEntry[];
 }
 
+/** Appearance is implemented end-to-end but hidden until phase B passes. */
+export const APPEARANCE_SETTING_ENABLED = false;
+
+export interface AppearanceOption {
+  value: ThemePreference;
+  label: (t: Strings) => string;
+}
+
+export const APPEARANCE_OPTIONS: readonly AppearanceOption[] = [
+  { value: "system", label: (t) => t.settings.appearance.system },
+  { value: "light", label: (t) => t.settings.appearance.light },
+  { value: "dark", label: (t) => t.settings.appearance.dark },
+];
+
+const APPEARANCE_ENTRY: SettingsEntry = {
+  kind: "page",
+  id: "appearance",
+  label: (t) => t.settings.appearance.title,
+  page: "appearance",
+};
+
 /**
  * Settings root registry (design §6.2, 2026-12-16 four groups). The order is
  * fixed — Membership → General → Security → Help & legal — with no collapse
@@ -78,7 +100,7 @@ export interface SettingsSection {
  * registry entirely (「未实现不占位」) and are added by the stage that lands
  * them.
  */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+const BASE_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: "membership",
     title: (t) => t.settings.groups.membership,
@@ -187,6 +209,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     ],
   },
 ];
+
+/** The shipped registry; Appearance joins General once its switch is open. */
+export function buildSettingsSections(
+  appearanceEnabled: boolean = APPEARANCE_SETTING_ENABLED,
+): readonly SettingsSection[] {
+  if (!appearanceEnabled) {
+    return BASE_SETTINGS_SECTIONS;
+  }
+  return BASE_SETTINGS_SECTIONS.map((section) =>
+    section.id === "general"
+      ? { ...section, entries: [APPEARANCE_ENTRY, ...section.entries] }
+      : section,
+  );
+}
+
+export const SETTINGS_SECTIONS: readonly SettingsSection[] =
+  buildSettingsSections();
 
 /** Supported `messageExpirySecs` values; other values are unknown. */
 export const MESSAGE_EXPIRY_NEXT_LOGIN_SECS = MESSAGE_EXPIRY_NEXT_LOGIN;

@@ -562,6 +562,19 @@
 
 ---
 
+### 2.16 浅色主题与外观切换（2026-12-18 拍板，阶段 A 已实现）
+
+> 方案全文见 `docs/design/light-theme-proposal-20261218.md`（Vera 评审 PASS）。首期只做简体中文 + English 的浅色主题；繁体中文/其它语言、RTL 放二期。
+
+- **默认策略（用户 2026-12-18 拍板）**：默认**跟随系统**（`System`）；设置 → 通用 → 外观（Appearance）提供三态单选：跟随系统 / 浅色 / 深色（`System / Light / Dark`），选择即时生效并持久化到设备本地 `localStorage` 键 `keel.theme.v1`；不写账号、不上服务端、不跨设备同步。登出/删除账号/清理缓存按阶段 A 口径回退 `System`（D39 清理 WebKit 数据会清 localStorage）。
+- **生效方式**：`theme.ts` 解析偏好（`system` 时读 `matchMedia("(prefers-color-scheme: light)")` 并监听 change；手动 `light`/`dark` 忽略系统变化），把有效主题写到 `<html data-theme="light|dark">`；CSS `:root` 深色默认 + `:root[data-theme="light"]` 浅色覆盖 + `color-scheme: light`；另加 `@media (prefers-color-scheme: light) { :root:not([data-theme]) { … } }` 防脚本前闪深色兜底（兜底块不含 `color-scheme` 与旧 token 覆盖）。首启、锁屏、登录前、导出等共用同一 `data-theme`。
+- **token 分层**：`styles.css` 现有 17 个深色 token 在阶段 A 保持原值不动；新增语义 token（`--bg/--surface/--surface-2/--text/--text-muted/--text-faint/--border-control/--accent/--accent-ink/--on-accent/--accent-dim/--focus-ring/--warn/--warn-ink/--warn-dim/--danger-*/--scrim*/--sheet-bg/--dialog-bg/--input-bg/--notice-bg/--doc-text/--shadow` 等）及浅色值。浅色主色：bg `#F4F8F7`、surface `#FFFFFF`、text `#0B1220`、muted `#52616B`、faint `#5F6E78`、accent 填充 `#5EEAD4`、accent-ink `#0B6E66`、on-accent `#0B1220`、warn-ink `#8A5A0B`、danger `#B42318`、border-control `#7A8791`、focus-ring `#0B6E66`；对比度按 WCAG AA（文字 ≥4.5:1、UI ≥3:1，`contrast.test.ts` 断言）。`#5EEAD4`/`#E8B86D` 在浅色只作填充不作文字/描边。
+- **固定深色面**：扫码叠层、全屏媒体查看器、地址二维码（固定深海军蓝模块 + 冰色静区）不随主题翻转，使用固定 token（`--qr-*`/`--scan-*`/`--viewer-*`）；其余页面（含锁屏、首启、登录前、导出）跟随主题。
+- **阶段 A 状态**：语义 token + `theme.ts` + 启动门控 + 外观子页 + i18n + 单测已落码；因旧 token 用法迁移在阶段 B，入口由单一开关 `APPEARANCE_SETTING_ENABLED = false` 隐藏（`KeelApp` 的 `initTheme()` 同步门控，开关关闭时不写 `data-theme`，浅色系统设备上的现有深色 UI 零变化）。阶段 B 迁移 `--signal/--navy/--ice` 一色多用、收敛 33 处硬编码色并覆盖旧 `--line/--line-strong/--danger` 后 flip 开关；阶段 C 做 iOS/Android 壳（`UIUserInterfaceStyle`、启动屏/窗口背景、状态栏/导航栏图标随有效主题及扫码/查看器切换，允许最小 `PlatformAdapter.setSystemBars?` 扩展单列评审）。A+B+C 全通过后一次对外可见；B2b 同步 `prototype/index.html` 浅色预览。
+- **文案**：`settings.appearance.title/system/light/dark` = Appearance/System/Light/Dark、外观/跟随系统/浅色/深色。
+
+---
+
 ## 3. 列表与行内操作
 
 | 对象 | 点击 | 长按 | 滑动 | 更多菜单 |
@@ -765,7 +778,7 @@
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
 | Membership | Membership | 1 | 非会员行值显示 `Free`（中性色，不显示价格）；有效会员显示 `Member until YYYY-MM-DD`（到期前 7 天内改为 `Ends in N days`）；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；会员关键值可用 Brass，整行不加暖色底；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
-| General | Notifications、Storage & data、App permissions | 3 | **Notifications 按当前无推送能力如实处置**：根页行值只反映系统通知权限状态（未请求 / 已允许 / 已拒绝 / 系统关闭；未决定显示 “Not asked”，允许显示 “On”），通知页只有一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；**不渲染应用级 Push / Preview / Sound 假开关**（当前无推送能力，不造假功能），待推送能力落地后另立批次再加。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。`App permissions` 行无行值，页面只读展示系统状态与 Open Settings（Media / Notifications 两组，见 6.4），行名与页面标题一致；原 `System permissions` 更名并移入本组。语言跟随系统，不在此组 |
+| General | Notifications、Storage & data、App permissions（浅色主题阶段 B 通过后新增首行 Appearance，见 §2.16；阶段 A 入口开关关闭） | 3 | **Notifications 按当前无推送能力如实处置**：根页行值只反映系统通知权限状态（未请求 / 已允许 / 已拒绝 / 系统关闭；未决定显示 “Not asked”，允许显示 “On”），通知页只有一行系统权限状态（未请求 / 已允许 / 已拒绝 / 不可用）+ 一句说明，点按按状态请求系统权限或打开系统设置；**不渲染应用级 Push / Preview / Sound 假开关**（当前无推送能力，不造假功能），待推送能力落地后另立批次再加。存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存；说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。`App permissions` 行无行值，页面只读展示系统状态与 Open Settings（Media / Notifications 两组，见 6.4），行名与页面标题一致；原 `System permissions` 更名并移入本组。语言跟随系统，不在此组 |
 | Security | Lock & password、Blocked accounts | 2 | 两行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组，顺序为：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）→ Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）→ Change password（三级整页，见下）→ Duress password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0） |
 | Help & legal | Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel | 6 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；Terms of Service / Privacy Policy 直接在本组打开（从 About 移出，会员页仍保留 Terms/Privacy 链接）；About Keel 行右侧显示版本号，关于页保留只读版本（版本 (build) 格式）、Licenses、What Keel is 三篇/项，不再放 Terms/Privacy；说明 E2E 与举报需主动附明文；演示模式不进入最终设计，设置内无 Demo 分组或行。**条款入口可达性作为 0.3.10 同批复核项**：Settings 重排后 Terms / Privacy / Community guidelines / About 入口必须与新分组一致（首启第 1 步仍可直达 Terms/Privacy/Community guidelines）；法务正文本身 Android 0.3.9 已 PASS，不重验 |
 
@@ -941,7 +954,7 @@
 - 公开资料页、个人简介（待产品确认）；头像取随包预置池 id（服务端按账号存所选 id），不引用外部图片 URL；昵称与头像联系人可见（2026-12-07 已确认）。
 - 已读回执、在线状态、正在输入。
 - 贴纸/GIF 商店、表情包市场。
-- 主题皮肤、浅色主题、会话壁纸。
+- 主题皮肤、会话壁纸（浅色主题见 §2.16，2026-12-18 拍板首期实现）。
 - 群聊、频道、实时音视频。
 - 消息搜索、通讯录上传、手机号/邮箱匹配、用户名搜索。
 - iOS 站外购买引导、网页购买入口、隐藏功能、远程下发 UI 或代码。
@@ -1077,7 +1090,8 @@
 | 英文/简体中文文案 | 部分 | en / zh-Hans 文案已齐全；130% 文案膨胀/布局验收以溢出不截断、操作位置不位移为准；系统字胀缩放（Dynamic Type/accessibility-large）未覆盖（固定 px + `text-size-adjust:100%` 为既有实现，记为 iOS 已知可访问性债务，不在本批修）；无障碍审计未做 |
 | 审核演示模式 | 已实现（仅演示包） | `KEEL_DEMO=1` 演示包可见与可重置；正式包隐藏 |
 | 商店截图 | 未开始 | 依赖 UI 完成 |
-| RTL / 浅色主题 | 未开始（backlog） | 首期不做 |
+| RTL | 未开始（backlog） | 二期 |
+| 浅色主题 | 阶段 A 已实现（内核，入口开关关闭；B/C 排期见 `docs/design/light-theme-proposal-20261218.md`） | 2026-12-18 拍板默认跟随系统；设置 → 通用 → 外观三态；扫码/查看器/二维码固定深色；A+B+C 全通过后一次对外可见（§2.16） |
 
 ### 13.1 验收清单：页头与返回一致性（2026-12-16 新增，PM 要求）
 

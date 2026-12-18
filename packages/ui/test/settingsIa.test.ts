@@ -5,13 +5,17 @@ import test from "node:test";
 import type { PermissionState, PermissionStatus } from "@keel/contracts";
 
 import {
+  APPEARANCE_OPTIONS,
+  APPEARANCE_SETTING_ENABLED,
   SETTINGS_SECTIONS,
   biometryLabel,
+  buildSettingsSections,
   normalizeBiometryKind,
   notificationRootValue,
   notificationRowKind,
   readBiometryKind,
 } from "../src/settingsSections.ts";
+import { settingsBackAction } from "../src/settingsBack.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 function source(path: string): string {
@@ -19,6 +23,7 @@ function source(path: string): string {
 }
 
 const settings = source("../src/SettingsScreen.tsx");
+const keelApp = source("../src/KeelApp.tsx");
 const account = source("../src/AccountPage.tsx");
 const sections = source("../src/settingsSections.ts");
 const appTabs = source("../src/AppTabs.tsx");
@@ -65,7 +70,12 @@ test("placeholder rows and the storage off-cut section are gone", () => {
       assert.notEqual(kind, "pending");
     }
   }
-  assert.ok(!sections.includes('id: "appearance"'));
+  assert.equal(APPEARANCE_SETTING_ENABLED, false);
+  assert.ok(
+    !SETTINGS_SECTIONS.some((section) =>
+      section.entries.some((entry) => entry.id === "appearance"),
+    ),
+  );
   assert.ok(!SETTINGS_SECTIONS.some((section) => (section.id as string) === "disappearing"));
   assert.ok(!sections.includes('id: "push"'));
   assert.ok(!sections.includes('id: "preview"'));
@@ -862,6 +872,117 @@ test("page action rows use a full-width secondary Cancel", () => {
     deletion,
     /className="secondary" type="button" onClick=\{onBack\}/,
   );
+});
+
+test("Appearance is implemented end-to-end but hidden until phase B opens the switch", () => {
+  assert.equal(APPEARANCE_SETTING_ENABLED, false);
+  assert.match(
+    sections,
+    /export const APPEARANCE_SETTING_ENABLED = false;/,
+  );
+  assert.match(
+    sections,
+    /appearanceEnabled: boolean = APPEARANCE_SETTING_ENABLED/,
+  );
+
+  const generalIds = (list: readonly (typeof SETTINGS_SECTIONS)[number][]) =>
+    list
+      .find((section) => section.id === "general")!
+      .entries.map((entry) => entry.id);
+
+  // Switch off: the shipped registry has no Appearance row.
+  assert.deepEqual(generalIds(SETTINGS_SECTIONS), [
+    "notifications",
+    "storage",
+    "permissions",
+  ]);
+
+  // Switch on: General leads with Appearance and keeps the existing order.
+  const enabled = buildSettingsSections(true);
+  assert.deepEqual(
+    enabled.map((section) => section.id),
+    ["membership", "general", "security", "help"],
+  );
+  assert.deepEqual(generalIds(enabled), [
+    "appearance",
+    "notifications",
+    "storage",
+    "permissions",
+  ]);
+  const general = enabled.find((section) => section.id === "general")!;
+  const row = general.entries.find((entry) => entry.id === "appearance")!;
+  assert.equal(row.kind, "page");
+  if (row.kind === "page") {
+    assert.equal(row.page, "appearance");
+    assert.equal(row.label(STRINGS.en), "Appearance");
+    assert.equal(row.label(STRINGS["zh-Hans"]), "外观");
+  }
+  assert.deepEqual(settingsBackAction("appearance"), {
+    type: "page",
+    page: "root",
+  });
+
+  // Three states, default system, both locales.
+  assert.deepEqual(
+    APPEARANCE_OPTIONS.map((option) => option.value),
+    ["system", "light", "dark"],
+  );
+  assert.deepEqual(
+    APPEARANCE_OPTIONS.map((option) => option.label(STRINGS.en)),
+    ["System", "Light", "Dark"],
+  );
+  assert.deepEqual(
+    APPEARANCE_OPTIONS.map((option) =>
+      option.label(STRINGS["zh-Hans"]),
+    ),
+    ["跟随系统", "浅色", "深色"],
+  );
+  assert.equal(STRINGS.en.settings.appearance.title, "Appearance");
+  assert.equal(STRINGS.en.settings.appearance.system, "System");
+  assert.equal(STRINGS.en.settings.appearance.light, "Light");
+  assert.equal(STRINGS.en.settings.appearance.dark, "Dark");
+  assert.equal(STRINGS["zh-Hans"].settings.appearance.title, "外观");
+  assert.equal(STRINGS["zh-Hans"].settings.appearance.system, "跟随系统");
+  assert.equal(STRINGS["zh-Hans"].settings.appearance.light, "浅色");
+  assert.equal(STRINGS["zh-Hans"].settings.appearance.dark, "深色");
+
+  // Screen wiring: title, root-child back branch, radio group and immediate
+  // persist/apply through theme.ts (state initializes from stored preference).
+  assert.match(
+    settings,
+    /case "appearance":\s*return t\.settings\.appearance\.title;/,
+  );
+  assert.ok(
+    (settings.match(/page === "appearance"/g) ?? []).length >= 2,
+    "appearance has both the header back branch and the page render",
+  );
+  assert.match(settings, /role="radiogroup"/);
+  assert.match(settings, /aria-label=\{t\.settings\.appearance\.title\}/);
+  assert.match(settings, /role="radio"/);
+  assert.match(settings, /aria-checked=\{selected\}/);
+  assert.match(settings, /APPEARANCE_OPTIONS\.map/);
+  assert.match(settings, /readThemePreference\(\)/);
+  assert.match(
+    settings,
+    /setThemePreferenceState\(setThemePreference\(next\)\)/,
+  );
+  // The root renders the registry, so the flag hides the only entry to the
+  // page without deleting the implementation.
+  assert.match(settings, /SETTINGS_SECTIONS/);
+  // With the switch off, startup must not write data-theme (dark zero
+  // regression on system-light devices); flipping the single constant turns
+  // it on automatically.
+  assert.match(
+    keelApp,
+    /import \{ APPEARANCE_SETTING_ENABLED \} from "\.\/settingsSections\.ts";/,
+  );
+  assert.match(
+    keelApp,
+    /if \(APPEARANCE_SETTING_ENABLED && typeof window !== "undefined"\) \{\s*initTheme\(\);\s*\}/,
+  );
+  assert.equal((keelApp.match(/\binitTheme\(\)/g) ?? []).length, 1);
+  // Only one definition of the switch exists in the UI sources.
+  assert.equal((sections.match(/export const APPEARANCE_SETTING_ENABLED\b/g) ?? []).length, 1);
 });
 
 

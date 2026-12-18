@@ -18,6 +18,53 @@
   --conn-text: #f87171;
   /* Danger copy shares the connection banner red (destructive rows, S2). */
   --danger: #f87171;
+  /* Semantic theme tokens (phase A). Dark values equal the shipped theme;
+     legacy tokens above stay untouched until the phase B migration. */
+  --bg: #0b1220;
+  --surface: rgba(233, 244, 242, 0.055);
+  --surface-2: rgba(233, 244, 242, 0.095);
+  --text: #e9f4f2;
+  --text-muted: rgba(233, 244, 242, 0.58);
+  --text-faint: rgba(233, 244, 242, 0.4);
+  --border-control: var(--line-strong);
+  --accent: #5eead4;
+  --accent-ink: #5eead4;
+  --on-accent: #0b1220;
+  --accent-dim: rgba(94, 234, 212, 0.14);
+  --focus-ring: #5eead4;
+  --warn: #e8b86d;
+  --warn-ink: #e8b86d;
+  --warn-dim: rgba(232, 184, 109, 0.14);
+  --danger-ink: #f87171;
+  --danger-soft: #f4a3a3;
+  --danger-bg: rgba(248, 113, 113, 0.12);
+  --danger-bg-armed: rgba(248, 113, 113, 0.18);
+  --danger-border: rgba(248, 113, 113, 0.35);
+  --scrim: rgba(11, 18, 32, 0.72);
+  --scrim-strong: rgba(11, 18, 32, 0.94);
+  --sheet-bg: #0b1220;
+  --dialog-bg: #0b1220;
+  --input-bg: rgba(233, 244, 242, 0.055);
+  --notice-bg: rgba(127, 127, 127, 0.14);
+  --doc-text: rgba(233, 244, 242, 0.82);
+  --shadow: rgba(0, 0, 0, 0.35);
+  /* Fixed surfaces: QR, scanner overlay and full-screen viewer never flip. */
+  --qr-fg: #0B1220;
+  --qr-bg: #E9F4F2;
+  --viewer-bg: rgba(4, 10, 14, 0.94);
+  --viewer-notice-bg: rgba(10, 22, 30, 0.94);
+  --viewer-fg: #e9f4f2;
+  --scan-fg: #e9f4f2;
+  --scan-fg-muted: rgba(233, 244, 242, 0.72);
+  --scan-border: rgba(233, 244, 242, 0.18);
+  --scan-mask: rgba(5, 8, 15, 0.55);
+  --scan-card-bg: rgba(5, 8, 15, 0.82);
+  --scan-notice-bg: rgba(5, 8, 15, 0.86);
+  --scan-gradient: rgba(5, 8, 15, 0.6);
+  --scan-gradient-clear: rgba(5, 8, 15, 0);
+  --scan-corner-glow: rgba(233, 244, 242, 0.7);
+  --scan-accent: #5eead4;
+  --scan-on-accent: #0b1220;
   /* Bottom safe area: --keel-env-bottom is the env() input and
      --keel-nav-safe-bottom is the Android viewport/document-start input.
      --keel-safe-bottom is the single effective variable every consumer reads;
@@ -28,6 +75,79 @@
     var(--keel-nav-safe-bottom, 0px)
   );
   color-scheme: dark;
+}
+
+/* Light theme token overrides (phase A): only the new semantic tokens flip.
+   Legacy --line/--line-strong/--danger stay dark until phase B migrates their
+   existing usages, and fixed QR/scanner/viewer tokens never flip. */
+:root[data-theme="light"] {
+  --bg: #F4F8F7;
+  --surface: #FFFFFF;
+  --surface-2: #E9F1EF;
+  --text: #0B1220;
+  --text-muted: #52616B;
+  --text-faint: #5F6E78;
+  --border-control: #7A8791;
+  --accent: #5EEAD4;
+  --accent-ink: #0B6E66;
+  --on-accent: #0B1220;
+  --accent-dim: #E3F3F0;
+  --focus-ring: #0B6E66;
+  --warn: #E8B86D;
+  --warn-ink: #8A5A0B;
+  --warn-dim: #F7EBD6;
+  --danger-ink: #B42318;
+  --danger-soft: #B42318;
+  --danger-bg: #FDECEA;
+  --danger-bg-armed: #F9DAD6;
+  --danger-border: rgba(180, 35, 24, 0.35);
+  --scrim: rgba(11, 18, 32, 0.32);
+  --scrim-strong: rgba(11, 18, 32, 0.55);
+  --sheet-bg: #FFFFFF;
+  --dialog-bg: #FFFFFF;
+  --input-bg: #FFFFFF;
+  --notice-bg: rgba(11, 18, 32, 0.06);
+  --doc-text: #1F2A33;
+  --shadow: rgba(11, 18, 32, 0.12);
+  color-scheme: light;
+}
+
+/* Pre-script fallback: system-light users must not see a dark first frame
+   before theme.ts writes data-theme on the root element. Keep the semantic
+   token values in exact sync with the light override above; it deliberately
+   carries no color-scheme and no legacy token overrides, so with the
+   appearance switch off the existing dark UI stays visually unchanged. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --text: #0B1220;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --border-control: #7A8791;
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --focus-ring: #0B6E66;
+    --warn: #E8B86D;
+    --warn-ink: #8A5A0B;
+    --warn-dim: #F7EBD6;
+    --danger-ink: #B42318;
+    --danger-soft: #B42318;
+    --danger-bg: #FDECEA;
+    --danger-bg-armed: #F9DAD6;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --scrim: rgba(11, 18, 32, 0.32);
+    --scrim-strong: rgba(11, 18, 32, 0.55);
+    --sheet-bg: #FFFFFF;
+    --dialog-bg: #FFFFFF;
+    --input-bg: #FFFFFF;
+    --notice-bg: rgba(11, 18, 32, 0.06);
+    --doc-text: #1F2A33;
+    --shadow: rgba(11, 18, 32, 0.12);
+  }
 }
 
 * {
@@ -1261,6 +1381,21 @@ html.keel-keyboard-open .content.new-chat {
 
 .auto-lock-check {
   color: var(--signal);
+}
+
+/* Appearance page (phase A): semantic tokens only, so the page is ready for
+   the light theme as soon as the entry is enabled. */
+.appearance-option {
+  text-align: left;
+}
+
+.appearance-option.selected {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.appearance-check {
+  color: var(--accent-ink);
 }
 
 /* The label takes the free width; the value and chevron keep theirs. */
@@ -3007,7 +3142,9 @@ button.msg-voice-play:disabled {
   padding: 10px 14px;
   border-radius: 12px;
   background: rgba(10, 22, 30, 0.94);
-  color: var(--text);
+  /* Fixed viewer surface: --text is theme-able now that it is defined, and
+     the phase A media fallback makes it dark on light systems. */
+  color: var(--viewer-fg);
 }
 
 .viewer-stage {

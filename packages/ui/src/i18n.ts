@@ -629,6 +629,12 @@ export interface Strings {
     securityGroups: {
       lock: string;
     };
+    appearance: {
+      title: string;
+      system: string;
+      light: string;
+      dark: string;
+    };
     lockPassword: string;
     autoLock: {
       title: string;
@@ -1504,6 +1510,12 @@ const en: Strings = {
     securityGroups: {
       lock: "Lock",
     },
+    appearance: {
+      title: "Appearance",
+      system: "System",
+      light: "Light",
+      dark: "Dark",
+    },
     lockPassword: "Lock & password",
     autoLock: {
       title: "Auto-lock",
@@ -2375,6 +2387,12 @@ const zhHans: Strings = {
     },
     securityGroups: {
       lock: "锁定",
+    },
+    appearance: {
+      title: "外观",
+      system: "跟随系统",
+      light: "浅色",
+      dark: "深色",
     },
     lockPassword: "锁定与密码",
     autoLock: {

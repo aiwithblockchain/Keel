@@ -47,6 +47,7 @@ import {
 import { copyAddressText } from "./settingsAddress.ts";
 import { formatVersionLabel } from "./versionLabel.ts";
 import {
+  APPEARANCE_OPTIONS,
   biometryLabel,
   MESSAGE_EXPIRY_OPTIONS,
   readBiometryKind,
@@ -60,6 +61,11 @@ import {
 } from "./settingsSections.ts";
 import { useSessionView } from "./sessionState.ts";
 import { StoragePage } from "./StoragePage.tsx";
+import {
+  readThemePreference,
+  setThemePreference,
+  type ThemePreference,
+} from "./theme.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
   validateDuressEnable,
@@ -118,6 +124,8 @@ export function SettingsScreen({
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
+  const [themePreference, setThemePreferenceState] =
+    useState<ThemePreference>(() => readThemePreference());
   const [exportKind, setExportKind] = useState<ExportKind | null>(null);
   const exportOpenRef = useRef(false);
   exportOpenRef.current = exportKind !== null;
@@ -816,6 +824,10 @@ export function SettingsScreen({
     setPage(next);
   }
 
+  function chooseThemePreference(next: ThemePreference) {
+    setThemePreferenceState(setThemePreference(next));
+  }
+
   // The confirmation is a dialog (design §5.1): closing it, by button, Escape
   // or system back, returns focus to the switch.
   function closeBiometricDialog() {
@@ -1103,6 +1115,8 @@ export function SettingsScreen({
         return t.settings.permissions;
       case "notifications":
         return t.settings.notificationsPage.title;
+      case "appearance":
+        return t.settings.appearance.title;
       case "password":
         return t.settings.changePassword;
       case "blocked":
@@ -1285,7 +1299,8 @@ export function SettingsScreen({
                 } else if (
                   page === "blocked" ||
                   page === "permissions" ||
-                  page === "notifications"
+                  page === "notifications" ||
+                  page === "appearance"
                 ) {
                   // Direct children of the root after the §5/S4 splits.
                   setPage("root");
@@ -1453,6 +1468,35 @@ export function SettingsScreen({
               </section>
             ))}
           </>
+        ) : null}
+
+        {page === "appearance" ? (
+          <div
+            className="settings-card appearance-options"
+            role="radiogroup"
+            aria-label={t.settings.appearance.title}
+          >
+            {APPEARANCE_OPTIONS.map((option) => {
+              const selected = themePreference === option.value;
+              return (
+                <button
+                  key={option.value}
+                  className={`settings-row appearance-option${selected ? " selected" : ""}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => chooseThemePreference(option.value)}
+                >
+                  <span>{option.label(t)}</span>
+                  {selected ? (
+                    <span className="appearance-check" aria-hidden="true">
+                      ✓
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         ) : null}
 
         {page === "about" ? (
