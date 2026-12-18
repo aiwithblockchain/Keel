@@ -12,6 +12,10 @@ use keel_platform::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+#[path = "android/push_intent.rs"]
+mod push_intent;
+
 struct StubPush {
     enabled: bool,
     permission: PushPermission,

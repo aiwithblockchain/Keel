@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,6 +9,11 @@ use keel_platform::{
     PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, PushToken, SecureScreen,
 };
 use zeroize::Zeroizing;
+
+mod push_intent;
+use push_intent::{parse_permission, PushBackend, PushIntentController};
+
+const PUSH_PREFS: &str = "keel.push";
 
 pub(crate) mod bridge;
 pub(crate) mod tls;
@@ -20,15 +25,6 @@ pub const BIO_BLOB_REF: &str = bridge::BIO_BLOB_REF;
 /// answering busy. The command worker can afford this; a main-thread wait could
 /// not.
 const START_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Splits the Kotlin `"status|canRequest"` encoding returned by the
-/// notification permission bridge.
-fn parse_permission(raw: &str) -> (String, bool) {
-    let mut parts = raw.split('|');
-    let status = parts.next().unwrap_or("unknown").to_string();
-    let can_request = parts.next() == Some("1");
-    (status, can_request)
-}
 
 /// Why Kotlin refused `start` before a session existed. A missing camera
 /// permission is `denied` (an unreadable status fails closed into the same
@@ -42,31 +38,6 @@ fn start_refusal() -> &'static str {
         "denied"
     } else {
         "no_camera"
-    }
-}
-
-const PUSH_PREFS: &str = "keel.push";
-/// Tri-state intent stored as a string: missing = Unset (resolves enabled),
-/// `"enabled"` = Enabled, `"disabled"` = Disabled. The unpublished dev build's
-/// boolean `enabled` key is ignored on read and removed on write/reset: its
-/// `false` could not prove an explicit user close, so it migrates to Unset.
-const PUSH_INTENT_KEY: &str = "intent";
-const PUSH_INTENT_ENABLED: &str = "enabled";
-const PUSH_INTENT_DISABLED: &str = "disabled";
-const PUSH_LEGACY_ENABLED_KEY: &str = "enabled";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PushIntent {
-    Unset,
-    Enabled,
-    Disabled,
-}
-
-fn push_intent_value(intent: PushIntent) -> Option<&'static str> {
-    match intent {
-        PushIntent::Unset => None,
-        PushIntent::Enabled => Some(PUSH_INTENT_ENABLED),
-        PushIntent::Disabled => Some(PUSH_INTENT_DISABLED),
     }
 }
 
@@ -96,107 +67,91 @@ fn push_enabled_prefs<'local>(
     Ok(prefs)
 }
 
-fn load_push_intent() -> Result<PushIntent, PlatformError> {
-    bridge::with_env(|env, context| {
-        let prefs = push_enabled_prefs(env, &context)?;
-        let key = env
-            .new_string(PUSH_INTENT_KEY)
-            .map_err(|_| push_jni_failure())?;
-        let null = JObject::null();
-        let raw = env
-            .call_method(
-                &prefs,
-                "getString",
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&key), JValue::Object(&null)],
-            )
-            .and_then(|value| value.l())
-            .map_err(|_| push_jni_failure())?;
-        if raw.is_null() {
-            return Ok(PushIntent::Unset);
-        }
-        let intent: String = env
-            .get_string(&JString::from(raw))
-            .map_err(|_| push_jni_failure())?
-            .into();
-        match intent.as_str() {
-            PUSH_INTENT_ENABLED => Ok(PushIntent::Enabled),
-            PUSH_INTENT_DISABLED => Ok(PushIntent::Disabled),
-            // Only a missing key is Unset; any other stored value is corrupt
-            // and fails closed rather than defaulting to enabled.
-            _ => Err(push_jni_failure()),
-        }
-    })
-}
+struct AndroidPushBackend;
 
-fn load_push_enabled() -> Result<bool, PlatformError> {
-    Ok(!matches!(load_push_intent()?, PushIntent::Disabled))
-}
-
-fn store_push_intent(intent: PushIntent) -> Result<(), PlatformError> {
-    bridge::with_env(|env, context| {
-        let prefs = push_enabled_prefs(env, &context)?;
-        let editor = env
-            .call_method(
-                &prefs,
-                "edit",
-                "()Landroid/content/SharedPreferences$Editor;",
-                &[],
-            )
-            .and_then(|value| value.l())
-            .map_err(|_| push_jni_failure())?;
-        let legacy_key = env
-            .new_string(PUSH_LEGACY_ENABLED_KEY)
-            .map_err(|_| push_jni_failure())?;
-        let editor = env
-            .call_method(
-                &editor,
-                "remove",
-                "(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
-                &[JValue::Object(&legacy_key)],
-            )
-            .and_then(|value| value.l())
-            .map_err(|_| push_jni_failure())?;
-        let key = env
-            .new_string(PUSH_INTENT_KEY)
-            .map_err(|_| push_jni_failure())?;
-        let editor = match push_intent_value(intent) {
-            Some(value) => {
-                let value = env.new_string(value).map_err(|_| push_jni_failure())?;
-                env.call_method(
-                    &editor,
-                    "putString",
-                    "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
-                    &[JValue::Object(&key), JValue::Object(&value)],
-                )
-                .and_then(|value| value.l())
-                .map_err(|_| push_jni_failure())?
-            }
-            None => env
+impl PushBackend for AndroidPushBackend {
+    fn get_string(&self, key: &str) -> Result<Option<String>, PlatformError> {
+        bridge::with_env(|env, context| {
+            let prefs = push_enabled_prefs(env, &context)?;
+            let key = env.new_string(key).map_err(|_| push_jni_failure())?;
+            let null = JObject::null();
+            let raw = env
                 .call_method(
-                    &editor,
-                    "remove",
-                    "(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
-                    &[JValue::Object(&key)],
+                    &prefs,
+                    "getString",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&key), JValue::Object(&null)],
                 )
                 .and_then(|value| value.l())
-                .map_err(|_| push_jni_failure())?,
-        };
-        let committed = env
-            .call_method(&editor, "commit", "()Z", &[])
-            .map_err(|_| push_jni_failure())?
-            .z()
-            .map_err(|_| push_jni_failure())?;
-        if committed {
-            Ok(())
-        } else {
-            Err(push_jni_failure())
-        }
-    })
-}
+                .map_err(|_| push_jni_failure())?;
+            if raw.is_null() {
+                return Ok(None);
+            }
+            let value: String = env
+                .get_string(&JString::from(raw))
+                .map_err(|_| push_jni_failure())?
+                .into();
+            Ok(Some(value))
+        })
+    }
 
-fn clear_push_enabled() -> Result<(), PlatformError> {
-    store_push_intent(PushIntent::Unset)
+    fn apply(&self, removes: &[&str], puts: &[(&str, &str)]) -> Result<(), PlatformError> {
+        bridge::with_env(|env, context| {
+            let prefs = push_enabled_prefs(env, &context)?;
+            let mut editor = env
+                .call_method(
+                    &prefs,
+                    "edit",
+                    "()Landroid/content/SharedPreferences$Editor;",
+                    &[],
+                )
+                .and_then(|value| value.l())
+                .map_err(|_| push_jni_failure())?;
+            for key in removes {
+                let key = env.new_string(*key).map_err(|_| push_jni_failure())?;
+                editor = env
+                    .call_method(
+                        &editor,
+                        "remove",
+                        "(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
+                        &[JValue::Object(&key)],
+                    )
+                    .and_then(|value| value.l())
+                    .map_err(|_| push_jni_failure())?;
+            }
+            for (key, value) in puts {
+                let key = env.new_string(*key).map_err(|_| push_jni_failure())?;
+                let value = env.new_string(*value).map_err(|_| push_jni_failure())?;
+                editor = env
+                    .call_method(
+                        &editor,
+                        "putString",
+                        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
+                        &[JValue::Object(&key), JValue::Object(&value)],
+                    )
+                    .and_then(|value| value.l())
+                    .map_err(|_| push_jni_failure())?;
+            }
+            let committed = env
+                .call_method(&editor, "commit", "()Z", &[])
+                .map_err(|_| push_jni_failure())?
+                .z()
+                .map_err(|_| push_jni_failure())?;
+            if committed {
+                Ok(())
+            } else {
+                Err(push_jni_failure())
+            }
+        })
+    }
+
+    fn permission_raw(&self) -> Result<String, PlatformError> {
+        bridge::notification_permission()
+    }
+
+    fn request_permission_raw(&self) -> Result<String, PlatformError> {
+        bridge::request_notification_permission()
+    }
 }
 
 fn os_push_permission() -> PushPermission {
@@ -210,159 +165,18 @@ fn os_push_permission() -> PushPermission {
     }
 }
 
-#[derive(Default)]
-struct PushOps {
-    generation: u64,
-    next_prompt_id: u64,
-    active_prompt: Option<ActivePushPrompt>,
-}
-
-struct ActivePushPrompt {
-    id: u64,
-    waiters: usize,
-    result: Option<Result<(), PlatformError>>,
-}
-
-struct PushOpsState {
-    ops: Mutex<PushOps>,
-    wake: Condvar,
-}
-
-impl Default for PushOpsState {
-    fn default() -> Self {
-        Self {
-            ops: Mutex::new(PushOps::default()),
-            wake: Condvar::new(),
-        }
-    }
-}
-
-impl PushOpsState {
-    fn lock(&self) -> std::sync::MutexGuard<'_, PushOps> {
-        match self.ops.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-}
-
-fn disable_push_intent(push_ops: &PushOpsState) -> Result<(), PlatformError> {
-    // Explicit close lands immediately, even while an OS prompt is in flight:
-    // bumping the generation makes that late callback skip writing Enabled.
-    let mut ops = push_ops.lock();
-    ops.generation = ops.generation.wrapping_add(1);
-    let result = store_push_intent(PushIntent::Disabled);
-    drop(ops);
-    result
-}
-
-fn request_push_permission_blocking(push_ops: &PushOpsState) -> Result<(), PlatformError> {
-    let mut ops = push_ops.lock();
-
-    if let Some(active) = ops.active_prompt.as_mut() {
-        if let Some(result) = active.result {
-            return result;
-        }
-        // A system prompt is already in flight: coalesce this duplicate call
-        // into its outcome instead of opening a second dialog.
-        active.waiters += 1;
-        let prompt_id = active.id;
-        loop {
-            let Some(active) = ops.active_prompt.as_mut() else {
-                return Err(push_jni_failure());
-            };
-            if active.id != prompt_id {
-                return Err(push_jni_failure());
-            }
-            if let Some(result) = active.result {
-                active.waiters -= 1;
-                let result = result;
-                if active.waiters == 0 {
-                    ops.active_prompt = None;
-                }
-                drop(ops);
-                push_ops.wake.notify_all();
-                return result;
-            }
-            ops = match push_ops.wake.wait(ops) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-        }
-    }
-
-    let generation = ops.generation;
-    let intent = load_push_intent()?;
-    let raw = bridge::notification_permission()?;
-    let (status, can_request) = parse_permission(&raw);
-    match status.as_str() {
-        "granted" => {
-            // Disabled -> Enabled only after OS permission is actually held.
-            return if matches!(intent, PushIntent::Disabled) {
-                store_push_intent(PushIntent::Enabled)
-            } else {
-                Ok(())
-            };
-        }
-        // Android 13+ user-initiated retry while the system still offers a
-        // dialog (UI enforces the >=7-day cooldown); permanent denial never
-        // prompts again.
-        "notDetermined" | "denied" if can_request => {}
-        "denied" => return Err(PlatformError::new(PlatformErrorCode::NotificationDenied)),
-        _ => return Err(push_jni_failure()),
-    }
-
-    let prompt_id = ops.next_prompt_id.wrapping_add(1);
-    ops.next_prompt_id = prompt_id;
-    ops.active_prompt = Some(ActivePushPrompt {
-        id: prompt_id,
-        waiters: 0,
-        result: None,
-    });
-    let was_disabled = matches!(intent, PushIntent::Disabled);
-    drop(ops);
-
-    let prompt_result = (|| -> Result<(), PlatformError> {
-        let raw = bridge::request_notification_permission()?;
-        let (status, _) = parse_permission(&raw);
-        match status.as_str() {
-            "granted" => Ok(()),
-            "denied" => Err(PlatformError::new(PlatformErrorCode::NotificationDenied)),
-            _ => Err(push_jni_failure()),
-        }
-    })();
-
-    let mut ops = push_ops.lock();
-    let explicit_change_won = ops.generation != generation;
-    let mut final_result = prompt_result;
-    if !explicit_change_won && final_result.is_ok() && was_disabled {
-        // The user explicitly re-enabled from Disabled: only a granted OS
-        // prompt writes Enabled. Denial keeps Disabled.
-        final_result = store_push_intent(PushIntent::Enabled);
-    }
-    if let Some(active) = ops.active_prompt.as_mut() {
-        if active.id == prompt_id {
-            active.result = Some(final_result);
-            if active.waiters == 0 {
-                ops.active_prompt = None;
-            }
-        }
-    }
-    push_ops.wake.notify_all();
-    drop(ops);
-    final_result
-}
-
 pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
-    push_ops: Arc<PushOpsState>,
+    push_ops: Arc<PushIntentController>,
 }
 
 impl Default for AndroidPlatform {
     fn default() -> Self {
         Self {
             sink: Mutex::new(None),
-            push_ops: Arc::new(PushOpsState::default()),
+            push_ops: Arc::new(PushIntentController::new(Arc::new(
+                AndroidPushBackend,
+            ))),
         }
     }
 }
@@ -409,11 +223,7 @@ impl AndroidPlatform {
     /// goes through `PushRegistrar::set_enabled`; this synchronous path keeps
     /// the OS permission and token intact and invalidates any in-flight prompt.
     pub fn reset_push_intent(&self) -> Result<(), PlatformError> {
-        let mut ops = self.push_ops.lock();
-        ops.generation = ops.generation.wrapping_add(1);
-        let result = clear_push_enabled();
-        drop(ops);
-        result
+        self.push_ops.reset_intent()
     }
 
     /// Reads OS permission state without prompting. Only notifications and the
@@ -646,7 +456,7 @@ impl PushRegistrar for AndroidPlatform {
         // before P1, so `current_token` reports None and `token_available` is
         // false.
         PushStatus {
-            enabled: load_push_enabled().unwrap_or(false),
+            enabled: self.push_ops.status_enabled(),
             permission: os_push_permission(),
             token_available: self.current_token().is_some(),
         }
@@ -670,15 +480,9 @@ impl PushRegistrar for AndroidPlatform {
         // wins over any late permission callback. P1 keeps FCM registration
         // behind the same gate.
         let push_ops = Arc::clone(&self.push_ops);
-        tauri::async_runtime::spawn_blocking(move || {
-            if enabled {
-                request_push_permission_blocking(&push_ops)
-            } else {
-                disable_push_intent(&push_ops)
-            }
-        })
-        .await
-        .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?
+        tauri::async_runtime::spawn_blocking(move || push_ops.set_enabled(enabled))
+            .await
+            .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?
     }
 }
 

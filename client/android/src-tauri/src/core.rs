@@ -3371,9 +3371,18 @@ impl CoreInner {
         match std::fs::symlink_metadata(&keystore) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // The keystore is absent (first run or interrupted erase):
-                // no vault may inherit an earlier push intent.
+                // no vault may inherit an earlier push intent, pending
+                // unregister marker or registered hint.
                 if self.platform.reset_push_intent().is_err() {
                     log_warn("residual cleanup: push intent could not be cleared");
+                    self.erase_failed.store(true, Ordering::SeqCst);
+                }
+                let cleared = match self.session_arc() {
+                    Ok(session) => session.erase_vault_credentials().is_ok(),
+                    Err(_) => false,
+                };
+                if !cleared {
+                    log_warn("residual cleanup: kernel push state could not be cleared");
                     self.erase_failed.store(true, Ordering::SeqCst);
                 }
             }
@@ -6453,6 +6462,11 @@ mod tests {
     #[test]
     fn residual_cleanup_resets_the_push_intent_when_the_keystore_is_absent() {
         let (dir, platform, state) = push_core("push-residual");
+        std::fs::write(
+            dir.join("push-state.json"),
+            r#"{"pendingUnregister":true,"registered":true}"#,
+        )
+        .expect("seed push state");
         state
             .inner
             .import(VaultImportRequest {
@@ -6478,6 +6492,18 @@ mod tests {
             keel_contracts::push::NotificationPermission::Granted
         );
         assert!(after.token_available);
+        assert_eq!(
+            platform.push_set_enabled_calls(),
+            vec![false],
+            "residual cleanup neither prompts nor registers through set_enabled"
+        );
+        let push_state = std::fs::read_to_string(dir.join("push-state.json"))
+            .expect("kernel push state persisted");
+        assert!(
+            push_state.contains(r#""pendingUnregister":false"#)
+                && push_state.contains(r#""registered":false"#),
+            "residual cleanup clears kernel pending/registered markers: {push_state}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
