@@ -40,8 +40,8 @@ pub(crate) const SEP: char = '\u{1f}';
 pub const VOICE_MIME_M4A: &str = "audio/mp4";
 
 /// Positional form the shell command layer hands to the TS adapter:
-/// `(path, previewPath, mime, width, height)`.
-pub type PickedMediaTuple = (String, String, String, u32, u32);
+/// `(path, previewPath, mime, width, height, filename)`.
+pub type PickedMediaTuple = (String, String, String, u32, u32, Option<String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedImage {
@@ -50,6 +50,9 @@ pub struct PickedImage {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+    /// Display filename from the library picker (C-17); metadata only, never
+    /// a path component, log field or upload field.
+    pub filename: Option<String>,
 }
 
 impl PickedImage {
@@ -60,8 +63,34 @@ impl PickedImage {
             self.mime,
             self.width,
             self.height,
+            self.filename,
         )
     }
+}
+
+/// Normalizes the display filename returned to the UI: missing, empty or
+/// whitespace-only values collapse to `None`, and surrounding whitespace is
+/// trimmed. This is display metadata only and must not feed any draft path,
+/// log or upload field.
+pub(crate) fn display_name_or_none(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// Chooses whether a picked reference contributes a display filename. Only a
+/// library content URI is queried; the camera placeholder and any other
+/// reference stay unnamed. A failed query is omitted rather than failing the
+/// pick.
+fn display_name_for_reference(
+    source: &str,
+    reference: &str,
+    query: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if source != "library" || !reference.starts_with("content://") {
+        return None;
+    }
+    display_name_or_none(query(reference).as_deref())
 }
 
 /// Ordered multi-select result; `failed` counts images whose read/copy failed.
@@ -153,6 +182,7 @@ pub fn pick_image(
         let Some(reference) = android::pick_image(source)? else {
             return Ok(None);
         };
+        let filename = display_name_for_reference(source, &reference, android::display_name);
         let prefix = if source == "camera" { "capture" } else { "import" };
         let committed = adopt_staged_pair(
             gate,
@@ -185,6 +215,7 @@ pub fn pick_image(
             mime: info.mime,
             width: info.width,
             height: info.height,
+            filename,
         }))
     }
     #[cfg(not(target_os = "android"))]
@@ -213,6 +244,8 @@ pub fn pick_images(
         let mut picks = Vec::new();
         let mut failed = 0u32;
         for reference in references {
+            let filename =
+                display_name_for_reference("library", &reference, android::display_name);
             let adopted = adopt_staged_pair(
                 gate,
                 drafts,
@@ -246,6 +279,7 @@ pub fn pick_images(
                     mime: info.mime,
                     width: info.width,
                     height: info.height,
+                    filename,
                 }),
                 Ok(None) => failed += 1,
                 Err(failure) => {
@@ -1103,6 +1137,140 @@ mod tests {
             ErrorCode::InvalidInput
         );
         assert!(parse_picked_refs("OK\u{1f}2\u{1f}only-one").is_err());
+    }
+
+    #[test]
+    fn picked_tuples_carry_filename_in_the_sixth_slot() {
+        let named = PickedImage {
+            path: "/tmp/a.jpg".into(),
+            preview_path: "/tmp/ap.jpg".into(),
+            mime: "image/jpeg".into(),
+            width: 1600,
+            height: 1200,
+            filename: display_name_or_none(Some("holiday.jpg")),
+        };
+        let tuple = named.into_tuple();
+        assert_eq!(tuple.0, "/tmp/a.jpg");
+        assert_eq!(tuple.1, "/tmp/ap.jpg");
+        assert_eq!(tuple.2, "image/jpeg");
+        assert_eq!(tuple.3, 1600);
+        assert_eq!(tuple.4, 1200);
+        assert_eq!(tuple.5.as_deref(), Some("holiday.jpg"));
+
+        let camera = PickedImage {
+            path: "/tmp/capture.jpg".into(),
+            preview_path: "/tmp/capturep.jpg".into(),
+            mime: "image/jpeg".into(),
+            width: 1600,
+            height: 1200,
+            filename: None,
+        };
+        let tuple = camera.into_tuple();
+        assert_eq!(tuple.0, "/tmp/capture.jpg");
+        assert_eq!(tuple.5, None);
+    }
+
+    #[test]
+    fn display_name_normalizes_missing_empty_and_whitespace() {
+        assert_eq!(
+            display_name_or_none(Some("holiday.jpg")).as_deref(),
+            Some("holiday.jpg")
+        );
+        assert_eq!(
+            display_name_or_none(Some("  holiday.jpg \t")).as_deref(),
+            Some("holiday.jpg")
+        );
+        assert_eq!(display_name_or_none(None), None);
+        for blank in ["", " ", "   ", "\t\n"] {
+            assert_eq!(
+                display_name_or_none(Some(blank)),
+                None,
+                "blank display name must be omitted"
+            );
+        }
+    }
+
+    #[test]
+    fn display_name_only_queries_library_content_uris() {
+        let mut queries = Vec::new();
+        let camera = display_name_for_reference("camera", "content://media/1", |reference| {
+            queries.push(reference.to_owned());
+            Some("camera.jpg".into())
+        });
+        assert_eq!(camera, None);
+        let absolute = display_name_for_reference("library", "/tmp/capture.jpg", |reference| {
+            queries.push(reference.to_owned());
+            Some("capture.jpg".into())
+        });
+        assert_eq!(absolute, None);
+        let other = display_name_for_reference("other", "content://media/1", |reference| {
+            queries.push(reference.to_owned());
+            Some("other.jpg".into())
+        });
+        assert_eq!(other, None);
+        assert!(queries.is_empty());
+
+        let named = display_name_for_reference("library", "content://media/1", |reference| {
+            queries.push(reference.to_owned());
+            Some("  holiday.jpg  ".into())
+        });
+        assert_eq!(named.as_deref(), Some("holiday.jpg"));
+        assert_eq!(queries, vec!["content://media/1".to_string()]);
+
+        let failed = display_name_for_reference("library", "content://media/2", |_| None);
+        assert_eq!(failed, None);
+    }
+
+    #[test]
+    fn multi_select_keeps_each_picks_own_filename() {
+        let picked = PickedImages {
+            picks: vec![
+                PickedImage {
+                    path: "/tmp/1.jpg".into(),
+                    preview_path: "/tmp/1p.jpg".into(),
+                    mime: "image/jpeg".into(),
+                    width: 10,
+                    height: 10,
+                    filename: display_name_or_none(Some("first.jpg")),
+                },
+                PickedImage {
+                    path: "/tmp/2.png".into(),
+                    preview_path: "/tmp/2p.jpg".into(),
+                    mime: "image/jpeg".into(),
+                    width: 20,
+                    height: 20,
+                    filename: display_name_or_none(Some("second.png")),
+                },
+                PickedImage {
+                    path: "/tmp/3.jpg".into(),
+                    preview_path: "/tmp/3p.jpg".into(),
+                    mime: "image/jpeg".into(),
+                    width: 30,
+                    height: 30,
+                    filename: display_name_or_none(Some("   ")),
+                },
+                PickedImage {
+                    path: "/tmp/4.jpg".into(),
+                    preview_path: "/tmp/4p.jpg".into(),
+                    mime: "image/jpeg".into(),
+                    width: 40,
+                    height: 40,
+                    filename: None,
+                },
+            ],
+            failed: 1,
+        };
+        let (tuples, failed) = picked.into_tuple();
+        assert_eq!(failed, 1);
+        assert_eq!(tuples.len(), 4);
+        assert_eq!(tuples[0].0, "/tmp/1.jpg");
+        assert_eq!(tuples[0].5.as_deref(), Some("first.jpg"));
+        assert_eq!(tuples[1].0, "/tmp/2.png");
+        assert_eq!(tuples[1].5.as_deref(), Some("second.png"));
+        assert_eq!(tuples[2].0, "/tmp/3.jpg");
+        assert_eq!(tuples[2].5, None);
+        assert_eq!(tuples[3].0, "/tmp/4.jpg");
+        assert_eq!(tuples[3].5, None);
     }
 
     #[test]

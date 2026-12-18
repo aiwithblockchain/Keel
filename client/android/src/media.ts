@@ -35,37 +35,67 @@ import type {
  * ever handles opaque handles (temp paths) — content keys stay in the core.
  */
 
+/** Fixed bridge tuple: path, preview path, mime, width, height, filename.
+ *  Older shells omit the 6th element; camera/unnamed picks send `null`. */
+type PickedImageTuple = [
+  string,
+  string,
+  string,
+  number,
+  number,
+  (string | null)?,
+];
+
+/** Display filename metadata only; missing/empty/whitespace collapses to
+ *  `undefined` so it is omitted from the pick result and attachment. */
+function displayFilename(
+  value: string | null | undefined,
+): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Rebuilds one picked image from the shell's 6-tuple (C-17). */
+export function parsePickedImageTuple(raw: PickedImageTuple): PickedImage {
+  const [path, previewPath, mime, width, height, rawFilename] = raw;
+  const filename = displayFilename(rawFilename);
+  return {
+    path,
+    previewPath,
+    mime,
+    width,
+    height,
+    ...(filename ? { filename } : {}),
+  };
+}
+
 /** Opens the system picker or camera; `null` means the user cancelled. */
 export async function pickImage(
   source: MediaSource,
 ): Promise<PickedImage | null> {
-  const raw = await invoke<
-    | [string, string, string, number, number]
-    | null
-  >("media_pick_image", { source });
+  const raw = await invoke<PickedImageTuple | null>("media_pick_image", {
+    source,
+  });
   if (!raw) {
     return null;
   }
-  const [path, previewPath, mime, width, height] = raw;
-  return { path, previewPath, mime, width, height };
+  return parsePickedImageTuple(raw);
 }
 
 /** Library multi-select: ordered picks plus the failed-read count. */
 export async function pickImages(
   source: MediaSource,
 ): Promise<PickedImages> {
-  const raw = await invoke<
-    [[string, string, string, number, number][], number]
-  >("media_pick_images", { source });
+  const raw = await invoke<[PickedImageTuple[], number]>(
+    "media_pick_images",
+    { source },
+  );
   const [entries, failed] = raw;
   return {
-    picks: entries.map(([path, previewPath, mime, width, height]) => ({
-      path,
-      previewPath,
-      mime,
-      width,
-      height,
-    })),
+    picks: entries.map(parsePickedImageTuple),
     failed,
   };
 }
@@ -158,13 +188,15 @@ function newId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idSequence.toString(36)}`;
 }
 
-async function uploadObject(
+/** Builds the upload request; the display filename never enters upload
+ *  fields, extraMeta or headers. */
+export function buildMediaUploadRequest(
   options: MediaSendOptions,
   uploadId: string,
   taskId: string,
-): Promise<MediaUploadResponse> {
+): MediaUploadRequest {
   const source = options.main;
-  return uploadMedia({
+  return {
     taskId,
     uploadId,
     messageId: options.ids.messageId,
@@ -184,7 +216,35 @@ async function uploadObject(
       width: source.width,
       height: source.height,
     },
-  });
+  };
+}
+
+/** Builds the `message_send` attachment; attaches `filename` only when the
+ *  picker supplied a non-empty display name (library images only). */
+export function buildMessageAttachment(
+  options: MediaSendOptions,
+  mediaId: string,
+): MessageAttachment {
+  const filename = displayFilename(options.main.filename);
+  return {
+    attachmentId: options.ids.attachmentId,
+    kind: options.main.kind,
+    mime: options.main.mime,
+    plaintextSize: options.main.sizeBytes,
+    mediaId,
+    durationMs: options.main.durationMs,
+    width: options.main.width,
+    height: options.main.height,
+    ...(filename ? { filename } : {}),
+  };
+}
+
+async function uploadObject(
+  options: MediaSendOptions,
+  uploadId: string,
+  taskId: string,
+): Promise<MediaUploadResponse> {
+  return uploadMedia(buildMediaUploadRequest(options, uploadId, taskId));
 }
 
 /**
@@ -202,16 +262,7 @@ export async function sendMediaMessage(
   const taskId = newId("task");
   options.onTask?.(taskId);
   const main = await uploadObject(options, uploadId, taskId);
-  const attachment: MessageAttachment = {
-    attachmentId: options.ids.attachmentId,
-    kind: options.main.kind,
-    mime: options.main.mime,
-    plaintextSize: options.main.sizeBytes,
-    mediaId: main.mediaId,
-    durationMs: options.main.durationMs,
-    width: options.main.width,
-    height: options.main.height,
-  };
+  const attachment = buildMessageAttachment(options, main.mediaId);
   const response = await invoke<MessageSendResponse>("message_send", {
     request: {
       to: options.to,

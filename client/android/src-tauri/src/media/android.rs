@@ -1,7 +1,7 @@
 //! JNI calls into `KeelMedia.kt`. Every call blocks the worker thread until
 //! the Kotlin side answers; command handlers run these on blocking tasks.
 
-use jni::objects::{JString, JValue};
+use jni::objects::{JObject, JString, JValue};
 use jni::JNIEnv;
 use std::path::PathBuf;
 
@@ -16,6 +16,10 @@ use crate::error;
 use crate::platform::android::bridge::{class_by_name, with_env};
 
 const MEDIA_CLASS: &str = "com.huaxia.keel.KeelMedia";
+const URI_CLASS: &str = "android/net/Uri";
+const STRING_CLASS: &str = "java/lang/String";
+/// `android.provider.OpenableColumns.DISPLAY_NAME`.
+const DISPLAY_NAME_COLUMN: &str = "_display_name";
 
 fn jni_failure() -> PlatformError {
     PlatformError::new(keel_platform::PlatformErrorCode::Internal)
@@ -89,6 +93,139 @@ pub fn pick_images() -> Result<Vec<String>, CommandError> {
         &["library"],
     )?;
     parse_picked_refs(&raw)
+}
+
+/// Queries `OpenableColumns.DISPLAY_NAME` on a picked library content URI.
+/// Every JNI/ContentResolver failure is swallowed after clearing the pending
+/// Java exception so a display-name lookup can never fail the pick.
+pub fn display_name(reference: &str) -> Option<String> {
+    if !reference.starts_with("content://") {
+        return None;
+    }
+    with_env(|env, context| {
+        let result = query_display_name(env, &context, reference);
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        Ok(result.unwrap_or(None))
+    })
+    .ok()
+    .flatten()
+}
+
+fn query_display_name<'local>(
+    env: &mut JNIEnv<'local>,
+    context: &JObject<'local>,
+    reference: &str,
+) -> Result<Option<String>, PlatformError> {
+    let resolver = env
+        .call_method(
+            context,
+            "getContentResolver",
+            "()Landroid/content/ContentResolver;",
+            &[],
+        )
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    if resolver.is_null() {
+        return Ok(None);
+    }
+
+    let uri_class = class_by_name(env, context, URI_CLASS)?;
+    let reference_string = env.new_string(reference).map_err(|_| jni_failure())?;
+    let uri = env
+        .call_static_method(
+            &uri_class,
+            "parse",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[JValue::Object(&reference_string)],
+        )
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    if uri.is_null() {
+        return Ok(None);
+    }
+
+    let string_class = class_by_name(env, context, STRING_CLASS)?;
+    let projection = env
+        .new_object_array(1, &string_class, JObject::null())
+        .map_err(|_| jni_failure())?;
+    let column: JObject = env
+        .new_string(DISPLAY_NAME_COLUMN)
+        .map_err(|_| jni_failure())?
+        .into();
+    env.set_object_array_element(&projection, 0, &column)
+        .map_err(|_| jni_failure())?;
+    let projection: JObject = projection.into();
+
+    let null = JObject::null();
+    let cursor = env
+        .call_method(
+            &resolver,
+            "query",
+            "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+            &[
+                JValue::Object(&uri),
+                JValue::Object(&projection),
+                JValue::Object(&null),
+                JValue::Object(&null),
+                JValue::Object(&null),
+            ],
+        )
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    if cursor.is_null() {
+        return Ok(None);
+    }
+
+    let value = read_cursor_display_name(env, &cursor, &column);
+    if value.is_err() {
+        let _ = env.exception_clear();
+    }
+    if env.call_method(&cursor, "close", "()V", &[]).is_err() {
+        let _ = env.exception_clear();
+    }
+    value
+}
+
+fn read_cursor_display_name<'local>(
+    env: &mut JNIEnv<'local>,
+    cursor: &JObject<'local>,
+    column: &JObject<'local>,
+) -> Result<Option<String>, PlatformError> {
+    let index = env
+        .call_method(
+            cursor,
+            "getColumnIndex",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(column)],
+        )
+        .and_then(|value| value.i())
+        .map_err(|_| jni_failure())?;
+    if index < 0 {
+        return Ok(None);
+    }
+    let has_row = env
+        .call_method(cursor, "moveToFirst", "()Z", &[])
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())?;
+    if !has_row {
+        return Ok(None);
+    }
+    let value = env
+        .call_method(
+            cursor,
+            "getString",
+            "(I)Ljava/lang/String;",
+            &[JValue::Int(index)],
+        )
+        .and_then(|value| value.l())
+        .map_err(|_| jni_failure())?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = read_string(env, &JString::from(value))?;
+    Ok(Some(text))
 }
 
 /// Copies one picked reference into the staging files the adopt helper made,
