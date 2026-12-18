@@ -363,7 +363,7 @@ describe("POST /v1/report", () => {
     expect(limited.status).toBe(429);
     expect(await errorCode(limited)).toBe("rate_limited");
 
-    // 日限：直接预置当天计数到上限，非 csam → 429，csam 不受日限 → 200。
+    // 日限：直接预置当天计数到上限（key 为举报人哈希），非 csam → 429，csam 不受日限 → 200。
     await env.DB.prepare("DELETE FROM rate_counters").run();
     const windowStart =
       Math.floor(Date.now() / RATE_LIMIT_DAY_WINDOW_MS) * RATE_LIMIT_DAY_WINDOW_MS;
@@ -371,7 +371,7 @@ describe("POST /v1/report", () => {
       `INSERT INTO rate_counters (dimension, key, window_start, count)
        VALUES ('report_sender_day', ?, ?, 50)`,
     )
-      .bind(reporter.address, windowStart)
+      .bind(await hashedAddress(reporter.address), windowStart)
       .run();
     const dailyLimited = await reportWithToken(reporter.accessToken, {
       target: { peer: peer.address },
@@ -616,6 +616,34 @@ describe("reporter address hashing", () => {
 
     const row = await reportRow(reportId);
     expect(row?.reporter_hash).toBe(await hashedAddress(reporter.address));
+  });
+
+  it("uses the reporter hash as the rate limit key without persisting the plaintext address", async () => {
+    const reporter = await login(0x92);
+    const peer = await login(0x93);
+    const expectedHash = await hashedAddress(reporter.address);
+
+    const response = await reportWithToken(reporter.accessToken, {
+      target: { peer: peer.address },
+      category: "spam",
+    });
+    expect(response.status).toBe(200);
+
+    const rows = await env.DB.prepare(
+      `SELECT dimension, key, count FROM rate_counters
+        WHERE dimension IN ('report_sender', 'report_sender_day')
+        ORDER BY dimension`,
+    ).all<{ dimension: string; key: string; count: number }>();
+    expect(rows.results).toEqual([
+      { dimension: "report_sender", key: expectedHash, count: 1 },
+      { dimension: "report_sender_day", key: expectedHash, count: 1 },
+    ]);
+    const plaintextRows = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM rate_counters WHERE key = ?",
+    )
+      .bind(reporter.address)
+      .first<{ count: number }>();
+    expect(plaintextRows?.count).toBe(0);
   });
 
   it("fails closed when the hash secret is missing", async () => {

@@ -14,6 +14,7 @@
  *   （base64url，解码后 ≤16 KiB），写 R2 `reports/{reportId}/plaintext`。
  * - `csam` 直接进入 `escalated`；其余 `received`。
  * - 响应/日志不含举报人地址；存储只保留 `reporter_hash`（HMAC，0015 起明文列已删除）；
+ *   限流 key（`report_sender` / `report_sender_day`）同样用该 HMAC 派生，不落明文地址；
  *   重复请求按每次独立举报处理，不建立客户端可查询的关联。
  */
 import { parseAddress } from "./address";
@@ -172,11 +173,14 @@ export async function handleReport(
   env: Env,
   auth: AccessContext,
 ): Promise<Response> {
+  // 限流 key 与落库统一用 HMAC 派生的举报人哈希，不把明文地址写入 rate_counters；
+  // secret 缺失/非法时在限流与任何写库前失败关闭。
+  const reporterHash = await reporterAddressHash(env, auth.address);
   // 分钟限流先于解析：非法请求同样消耗配额。
   await enforceRateLimit(
     env,
     "report_sender",
-    auth.address,
+    reporterHash,
     REPORT_RATE_LIMIT,
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
@@ -241,7 +245,7 @@ export async function handleReport(
     await enforceRateLimit(
       env,
       "report_sender_day",
-      auth.address,
+      reporterHash,
       REPORT_DAILY_RATE_LIMIT,
       RATE_LIMIT_DAY_WINDOW_MS,
     );
@@ -328,8 +332,6 @@ export async function handleReport(
 
   const reportId = crypto.randomUUID();
   const createdAt = Date.now();
-  // 先算哈希：secret 缺失时在写证据前失败关闭。
-  const reporterHash = await reporterAddressHash(env, auth.address);
 
   let evidenceKey: string | null = null;
   let envelopeSha256: string | null = null;
