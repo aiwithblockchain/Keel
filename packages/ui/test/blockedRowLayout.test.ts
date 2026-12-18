@@ -38,9 +38,9 @@ test("a long address can never push the Unblock button out of the row", () => {
 
 test("Unblock wears the brand outline instead of the plain secondary frame", () => {
   const button = cssRule(".blocked-unblock");
-  assert.match(button, /border-color: var\(--signal\);/);
-  assert.match(button, /color: var\(--signal\);/);
-  assert.match(button, /background: var\(--signal-dim\);/);
+  assert.match(button, /border-color: var\(--accent-ink\);/);
+  assert.match(button, /color: var\(--accent-ink\);/);
+  assert.match(button, /background: var\(--accent-dim\);/);
   assert.match(button, /border-radius: 10px;/);
   assert.match(button, /min-height: 36px;/);
 });

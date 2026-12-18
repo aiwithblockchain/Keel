@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+const membershipCss = readFileSync(
+  new URL("../src/membership.css", import.meta.url),
+  "utf8",
+);
 
 function blockAt(source: string, selector: string): string {
   const selectorIndex = source.indexOf(selector);
@@ -106,6 +110,7 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--danger-bg-armed": "#F9DAD6",
   "--danger-bg-soft": "#FDECEA",
   "--danger-border": "rgba(180, 35, 24, 0.35)",
+  "--danger-border-soft": "rgba(180, 35, 24, 0.35)",
   "--danger-border-strong": "rgba(180, 35, 24, 0.5)",
   "--track-bg": "rgba(11, 18, 32, 0.12)",
   "--scrim": "rgba(11, 18, 32, 0.32)",
@@ -114,8 +119,10 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--sheet-bg": "#FFFFFF",
   "--dialog-bg": "#FFFFFF",
   "--input-bg": "#FFFFFF",
+  "--input-bg-strong": "#FFFFFF",
   "--notice-bg": "rgba(11, 18, 32, 0.06)",
   "--doc-text": "#1F2A33",
+  "--text-body": "#1F2A33",
   "--shadow": "rgba(11, 18, 32, 0.12)",
 };
 
@@ -265,6 +272,7 @@ test("legacy dark tokens keep their original values and dark semantics match the
     ["--sheet-bg", "--navy"],
     ["--dialog-bg", "--navy"],
     ["--input-bg", "--card"],
+    ["--input-bg-strong", "--card-2"],
   ];
   for (const [semantic, legacy] of equivalentToLegacy) {
     assert.equal(
@@ -281,6 +289,7 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--accent-border-strong": "rgba(94, 234, 212, 0.42)",
     "--danger-soft": "#f4a3a3",
     "--danger-bg-soft": "rgba(248, 113, 113, 0.1)",
+    "--danger-border-soft": "rgba(244, 163, 163, 0.45)",
     "--danger-border-strong": "rgba(248, 113, 113, 0.5)",
     "--track-bg": "rgba(233, 244, 242, 0.12)",
     "--scrim": "rgba(11, 18, 32, 0.72)",
@@ -288,6 +297,7 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--scrim-strong": "rgba(11, 18, 32, 0.94)",
     "--notice-bg": "rgba(127, 127, 127, 0.14)",
     "--doc-text": "rgba(233, 244, 242, 0.82)",
+    "--text-body": "rgba(233, 244, 242, 0.84)",
     "--shadow": "rgba(0, 0, 0, 0.35)",
   };
   for (const [name, expected] of Object.entries(expectedDarkSemantics)) {
@@ -337,6 +347,14 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--danger-ink", "--danger-bg", 4.5],
     ["--danger-ink", "--danger-bg-armed", 4.5],
     ["--danger-ink", "--surface-2", 4.5],
+    ["--danger-soft", "--surface", 4.5],
+    ["--text", "--dialog-bg", 4.5],
+    ["--text-muted", "--sheet-bg", 4.5],
+    ["--text", "--warn-dim", 4.5],
+    ["--text-muted", "--warn-dim", 4.5],
+    ["--text-body", "--bg", 4.5],
+    ["--text-body", "--surface", 4.5],
+    ["--text-body", "--warn-dim", 4.5],
     ["--doc-text", "--bg", 4.5],
     ["--border-control", "--surface", 3],
     ["--focus-ring", "--surface", 3],
@@ -373,6 +391,8 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     5.02,
   );
   assert.ok(contrastIn(lightBlock, "--doc-text", "--bg") >= 12);
+  assert.ok(contrastIn(lightBlock, "--text-body", "--bg") >= 12);
+  assert.ok(contrastIn(lightBlock, "--text-body", "--surface") >= 12);
   assert.equal(
     rounded(contrastIn(lightBlock, "--border-control", "--surface")),
     3.68,
@@ -473,74 +493,43 @@ function leafRules(source: string): { selector: string; body: string }[] {
   return result;
 }
 
-const B1B_OR_FIXED_SELECTOR_PREFIXES = [
-  ":root",
-  ".brand-mark",
-  ".progress",
-  ".ob-step",
-  ".ob-actions",
-  ".choice",
-  ".word",
-  ".confirm-row",
-  ".consent",
-  ".age",
-  ".data-note",
-  ".gate-hint",
-  ".identity-",
-  ".lock-head",
-  ".lock-block",
-  ".settings-",
-  ".switch",
-  ".auto-lock-",
-  ".tier-",
-  ".account-",
-  ".storage-",
-  ".seg",
-  ".perm-status",
-  ".blocked-",
-  ".profile-",
-  ".avatar-",
-  ".export-",
-  ".scan-",
-  ".viewer",
-  ".qr-",
-  ".demo-",
-  ".membership-",
-];
+const FIXED_SURFACE_MARKERS = [".viewer", ".scan-", ".qr-frame"];
 
-function isCoreRuleSelector(selector: string): boolean {
+function isFixedSurfaceRule(selector: string): boolean {
+  return FIXED_SURFACE_MARKERS.some((marker) => selector.includes(marker));
+}
+
+function isThemeableRuleSelector(selector: string): boolean {
   if (selector.length === 0) {
     return false;
   }
-  // Keyframe steps and fixed surfaces never carry themeable core colors.
+  // Keyframe steps, token blocks and the fixed dark surfaces never carry
+  // themeable core colors.
   if (/^(?:from|to|\d+%)$/.test(selector)) {
     return false;
   }
-  if (
-    selector.includes(".viewer") ||
-    selector.includes(".scan-") ||
-    selector.includes(".qr-")
-  ) {
+  if (selector.startsWith(":root")) {
     return false;
   }
-  if (
-    B1B_OR_FIXED_SELECTOR_PREFIXES.some((prefix) =>
-      selector.startsWith(prefix),
-    )
-  ) {
+  if (isFixedSurfaceRule(selector)) {
     return false;
   }
   return true;
 }
 
-test("migrated core rules use semantic tokens and contain no hardcoded colors", () => {
-  const rules = leafRules(css);
-  const coreRules = rules.filter((rule) => isCoreRuleSelector(rule.selector));
-  assert.ok(coreRules.length >= 80, `only ${coreRules.length} core rules found`);
+test("all non-fixed rules in styles.css and membership.css use semantic tokens and contain no hardcoded colors", () => {
+  const rules = [...leafRules(css), ...leafRules(membershipCss)];
+  const themeableRules = rules.filter((rule) =>
+    isThemeableRuleSelector(rule.selector),
+  );
+  assert.ok(
+    themeableRules.length >= 250,
+    `only ${themeableRules.length} themeable rules found`,
+  );
   const legacyPattern =
-    /var\(--(?:signal|navy|ice|muted|muted-2|card|card-2|brass|brass-dim|conn-[a-z-]+)\)/;
+    /var\(--(?:signal(?:-dim)?|navy|ice|muted(?:-2)?|card(?:-2)?|brass(?:-dim)?|conn-[a-z-]+)\)/;
   const hardcodedPattern = /(?:#[0-9a-f]{3,8}\b|rgba?\()/i;
-  for (const rule of coreRules) {
+  for (const rule of themeableRules) {
     assert.doesNotMatch(
       rule.body,
       legacyPattern,
@@ -562,10 +551,38 @@ test("migrated core rules use semantic tokens and contain no hardcoded colors", 
     ".new-messages",
     ".rec-panel",
     ".new-chat-share svg",
+    // Phase B1b surfaces.
+    ".brand-mark",
+    ".ob-actions",
+    ".settings-head",
+    ".settings-card",
+    ".switch",
+    ".storage-clear",
+    ".lock-block",
+    ".lock-block-card",
+    ".demo-notice",
+    ".profile-input",
+    ".avatar-tab",
+    ".export-screen",
+    ".export-screen.revealed",
+    ".export-warning",
+    ".qr-address",
+    // Membership surfaces (membership.css).
+    ".membership-card",
+    ".membership-card.plus",
+    ".membership-title",
+    ".membership-lede",
+    ".membership-checking",
+    ".membership-notice",
+    ".plan-card",
+    ".plan-card.selected",
+    ".plan-card strong",
+    ".membership-link",
+    ".membership-voice-draft",
   ]) {
     assert.ok(
-      coreRules.some((rule) => rule.selector === selector),
-      `expected migrated core rule ${selector}`,
+      themeableRules.some((rule) => rule.selector === selector),
+      `expected migrated themeable rule ${selector}`,
     );
   }
 });
@@ -629,6 +646,165 @@ test("light-only selected tab and own-bubble cues leave dark values unchanged", 
   );
   assert.ok(lightTab, "missing light-only selected tab override");
   assert.match(lightTab.body, /font-weight:\s*600/);
+});
+
+test("phase B1b surfaces keep their semantic mappings and fixed QR graphic", () => {
+  const findRule = (selector: string): string => {
+    const rule = leafRules(css).find((entry) => entry.selector === selector);
+    assert.ok(rule, `missing ${selector}`);
+    return rule.body;
+  };
+  const expectations: Array<[string, RegExp]> = [
+    [".progress i", /background:\s*var\(--accent-ink\)/],
+    [".ob-actions", /background:\s*var\(--bg\)/],
+    [".choice.selected", /border-color:\s*var\(--accent-ink\)/],
+    [".choice.selected", /background:\s*var\(--accent-dim\)/],
+    [".consent.on .box", /background:\s*var\(--accent\)/],
+    [".consent .box", /border:\s*1px solid var\(--border-control\)/],
+    [".consent .box", /color:\s*var\(--on-accent\)/],
+    [".identity-addr", /background:\s*var\(--bg\)/],
+    [".identity-addr", /color:\s*var\(--text\)/],
+    [".settings-head", /background:\s*var\(--bg\)/],
+    [".switch", /border:\s*1px solid var\(--border-control\)/],
+    [".switch.on", /background:\s*var\(--accent\)/],
+    [".switch-knob", /background:\s*var\(--text\)/],
+    [".switch.on .switch-knob", /background:\s*var\(--on-accent\)/],
+    [".storage-clear", /color:\s*var\(--danger-soft\)/],
+    [".storage-clear", /border-color:\s*var\(--danger-border-soft\)/],
+    [".lock-block", /background:\s*var\(--scrim-strong\)/],
+    [".lock-block-card", /background:\s*var\(--dialog-bg\)/],
+    [".profile-input", /border:\s*1px solid var\(--border-control\)/],
+    [".profile-input", /background:\s*var\(--input-bg-strong\)/],
+    [".profile-input:focus", /border-color:\s*var\(--focus-ring\)/],
+    [".avatar-cell:focus-within", /border-color:\s*var\(--focus-ring\)/],
+    [".export-screen", /background:\s*var\(--scrim-dialog\)/],
+    [".export-screen.revealed", /background:\s*var\(--bg\)/],
+    [".export-warning", /background:\s*var\(--danger-bg\)/],
+    [".export-warning", /border-bottom:\s*1px solid var\(--danger-border\)/],
+    [".export-warning", /color:\s*var\(--danger-ink\)/],
+    [".qr-frame", /background:\s*var\(--ice\)/],
+  ];
+  for (const [selector, pattern] of expectations) {
+    assert.match(findRule(selector), pattern, `${selector} mapping`);
+  }
+  // .qr-address sits inside a .dialog as a <p>, so .dialog p's color wins the
+  // cascade; the address rule must not keep a dead color declaration. The QR
+  // frame keeps its fixed ice backdrop and the SVG keeps --navy (B2a work).
+  assert.doesNotMatch(
+    findRule(".qr-address"),
+    /(?:^|[;\s])color\s*:/,
+    ".qr-address must not declare a shadowed color",
+  );
+  assert.match(
+    findRule(".dialog p"),
+    /color:\s*var\(--text-muted\)/,
+    "dialog paragraphs provide the address copy color in both themes",
+  );
+  const qrSource = readFileSync(
+    new URL("../src/AddressQr.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(qrSource, /fill="var\(--navy\)"/);
+});
+
+test("membership styles use semantic tokens and keep light contrast", () => {
+  const rules = leafRules(membershipCss);
+  const findRule = (selector: string): string => {
+    const rule = rules.find((entry) => entry.selector === selector);
+    assert.ok(rule, `missing ${selector}`);
+    return rule.body;
+  };
+  const expectations: Array<[string, RegExp]> = [
+    [".membership-card", /border:\s*1px solid var\(--line\)/],
+    [".membership-card", /background:\s*var\(--surface\)/],
+    [".membership-card.plus", /border-color:\s*var\(--warn-ink\)/],
+    [".membership-card.plus", /background:\s*var\(--warn-dim\)/],
+    [".membership-badge", /color:\s*var\(--text-muted\)/],
+    [".membership-badge.plus", /border-color:\s*var\(--warn-ink\)/],
+    [".membership-badge.plus", /background:\s*var\(--warn-dim\)/],
+    [".membership-badge.plus", /color:\s*var\(--warn-ink\)/],
+    [".membership-renew", /color:\s*var\(--warn-ink\)/],
+    [".membership-title", /color:\s*var\(--warn-ink\)/],
+    [".membership-lede", /color:\s*var\(--text-body\)/],
+    [".membership-checking", /color:\s*var\(--text-muted\)/],
+    [".membership-manage-plan", /color:\s*var\(--text\)/],
+    [".membership-notice", /border:\s*1px solid var\(--line-strong\)/],
+    [".membership-notice", /background:\s*var\(--surface\)/],
+    [".membership-notice", /color:\s*var\(--text\)/],
+    [".plan-card", /border:\s*1px solid var\(--line\)/],
+    [".plan-card", /background:\s*var\(--surface\)/],
+    [".plan-card.selected", /border-color:\s*var\(--warn-ink\)/],
+    [".plan-card.selected", /background:\s*var\(--warn-dim\)/],
+    [".plan-card:hover:not(:disabled)", /background:\s*var\(--surface-2\)/],
+    [
+      ".plan-card.selected:hover:not(:disabled)",
+      /border-color:\s*var\(--warn-ink\)/,
+    ],
+    [
+      ".plan-card.selected:hover:not(:disabled)",
+      /background:\s*var\(--warn-dim\)/,
+    ],
+    [".plan-card strong", /color:\s*var\(--text\)/],
+    [".plan-sub", /color:\s*var\(--text-muted\)/],
+    [".plan-price", /color:\s*var\(--warn-ink\)/],
+    [".plan-tag", /color:\s*var\(--warn-ink\)/],
+    [".plan-tag", /border:\s*1px solid var\(--warn-ink\)/],
+    [".membership-note", /color:\s*var\(--text-muted\)/],
+    [".membership-link", /color:\s*var\(--accent-ink\)/],
+    [".membership-paywall-status", /color:\s*var\(--text-muted\)/],
+    [".membership-voice-draft", /border:\s*1px solid var\(--line\)/],
+    [".membership-voice-draft", /background:\s*var\(--surface\)/],
+  ];
+  for (const [selector, pattern] of expectations) {
+    assert.match(findRule(selector), pattern, `${selector} mapping`);
+  }
+  assert.doesNotMatch(
+    findRule(".membership-lede"),
+    /rgba\(/,
+    "the lede uses the semantic text-body token, not a hardcoded light color",
+  );
+
+  const ruleToken = (body: string, property: string): string => {
+    const match = new RegExp(
+      `(?:^|;)\\s*${property}:\\s*var\\((--[a-z0-9-]+)\\)`,
+    ).exec(body);
+    assert.ok(match, `missing ${property} token in rule: ${body}`);
+    return match[1];
+  };
+  const contrastPairs: Array<[string, string, string, number]> = [
+    [".membership-title", "color", "--surface", 4.5],
+    [".membership-title", "color", "--warn-dim", 4.5],
+    [".membership-lede", "color", "--surface", 4.5],
+    [".membership-lede", "color", "--warn-dim", 4.5],
+    [".membership-checking", "color", "--surface", 4.5],
+    [".membership-badge", "color", "--surface", 4.5],
+    [".membership-badge.plus", "color", "--warn-dim", 4.5],
+    [".membership-renew", "color", "--surface", 4.5],
+    [".membership-renew", "color", "--warn-dim", 4.5],
+    [".plan-card strong", "color", "--surface", 4.5],
+    [".plan-card strong", "color", "--warn-dim", 4.5],
+    [".plan-sub", "color", "--surface", 4.5],
+    [".plan-sub", "color", "--warn-dim", 4.5],
+    [".plan-price", "color", "--surface", 4.5],
+    [".plan-price", "color", "--warn-dim", 4.5],
+    [".plan-tag", "color", "--surface", 4.5],
+    [".plan-tag", "color", "--warn-dim", 4.5],
+    [".membership-notice", "color", "--surface", 4.5],
+    [".membership-note", "color", "--surface", 4.5],
+    [".membership-link", "color", "--bg", 4.5],
+    [".membership-link", "color", "--surface", 4.5],
+    [".membership-manage-plan", "color", "--dialog-bg", 4.5],
+    [".membership-paywall-status", "color", "--dialog-bg", 4.5],
+  ];
+  for (const [selector, property, background, minimum] of contrastPairs) {
+    const foreground = ruleToken(findRule(selector), property);
+    const ratio = contrastIn(lightBlock, foreground, background);
+    assert.ok(
+      ratio >= minimum,
+      `${selector} ${foreground} on ${background} = ${ratio.toFixed(2)} < ${minimum}`,
+    );
+  }
+  assert.ok(contrastIn(lightBlock, "--text", "--surface") >= 4.5);
 });
 
 test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", () => {

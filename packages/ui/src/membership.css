@@ -1,7 +1,7 @@
 /* Membership page and paywall. Scoped classes only; shared tokens come from
    styles.css (:root variables). This file is imported by the two components so
    the main stylesheet stays untouched. Membership key values (grade, date,
-   price) use Brass; Signal is reserved for the footer doc links. */
+   price) use the warn tokens; footer doc links use accent ink. */
 
 .membership-page {
   display: flex;
@@ -15,13 +15,13 @@
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   padding: 15px;
 }
 
 .membership-card.plus {
-  border-color: var(--brass);
-  background: var(--brass-dim);
+  border-color: var(--warn-ink);
+  background: var(--warn-dim);
 }
 
 .membership-badge-row {
@@ -34,7 +34,7 @@
   padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -43,9 +43,9 @@
 }
 
 .membership-badge.plus {
-  border-color: var(--brass);
-  background: var(--brass-dim);
-  color: var(--brass);
+  border-color: var(--warn-ink);
+  background: var(--warn-dim);
+  color: var(--warn-ink);
   font-weight: 700;
   letter-spacing: 0.08em;
 }
@@ -53,42 +53,42 @@
 .membership-renew {
   font-size: 11px;
   font-weight: 600;
-  color: var(--brass);
+  color: var(--warn-ink);
 }
 
 .membership-title {
   margin: 10px 0 0;
   font-size: 22px;
   font-weight: 600;
-  color: var(--brass);
+  color: var(--warn-ink);
 }
 
 .membership-lede {
   margin: 8px 0 0;
   font-size: 14px;
   line-height: 1.5;
-  color: rgba(233, 244, 242, 0.84);
+  color: var(--text-body);
 }
 
 .membership-checking {
   margin: 10px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .membership-manage-plan {
   margin: 0 0 6px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .membership-notice {
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  background: var(--card);
+  background: var(--surface);
   padding: 10px 12px;
   font-size: 12px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .membership-notice p {
@@ -112,23 +112,23 @@
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .plan-card.selected {
-  border-color: var(--brass);
-  background: var(--brass-dim);
+  border-color: var(--warn-ink);
+  background: var(--warn-dim);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .plan-card:hover:not(:disabled) {
     border-color: var(--line-strong);
-    background: var(--card-2);
+    background: var(--surface-2);
   }
 
   .plan-card.selected:hover:not(:disabled) {
-    border-color: var(--brass);
-    background: var(--brass-dim);
+    border-color: var(--warn-ink);
+    background: var(--warn-dim);
   }
 }
 
@@ -137,18 +137,18 @@
   font-size: 15px;
   font-weight: 600;
   margin-bottom: 2px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .plan-sub {
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 13px;
 }
 
 .plan-price {
   font-size: 18px;
   font-weight: 700;
-  color: var(--brass);
+  color: var(--warn-ink);
   white-space: nowrap;
 }
 
@@ -156,8 +156,8 @@
   display: inline-block;
   font-size: 11px;
   font-weight: 600;
-  color: var(--brass);
-  border: 1px solid var(--brass);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-ink);
   border-radius: 999px;
   padding: 0 8px;
   margin-left: 8px;
@@ -192,7 +192,7 @@
 .membership-note {
   margin: 0;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.55;
 }
 
@@ -218,7 +218,7 @@
   padding: 0 4px;
   border: 0;
   background: none;
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 11px;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -247,7 +247,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 
 .membership-paywall-status {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .membership-voice-draft {
@@ -257,7 +257,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   gap: 8px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   padding: 10px 12px;
   margin: 0 12px 8px;
 }

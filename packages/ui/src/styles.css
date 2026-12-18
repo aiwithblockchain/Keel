@@ -47,6 +47,7 @@
   --danger-bg-soft: rgba(248, 113, 113, 0.1);
   --danger-border: rgba(248, 113, 113, 0.35);
   --danger-border-strong: rgba(248, 113, 113, 0.5);
+  --danger-border-soft: rgba(244, 163, 163, 0.45);
   --track-bg: rgba(233, 244, 242, 0.12);
   --scrim: rgba(11, 18, 32, 0.72);
   --scrim-dialog: rgba(11, 18, 32, 0.76);
@@ -54,8 +55,10 @@
   --sheet-bg: #0b1220;
   --dialog-bg: #0b1220;
   --input-bg: rgba(233, 244, 242, 0.055);
+  --input-bg-strong: rgba(233, 244, 242, 0.095);
   --notice-bg: rgba(127, 127, 127, 0.14);
   --doc-text: rgba(233, 244, 242, 0.82);
+  --text-body: rgba(233, 244, 242, 0.84);
   --shadow: rgba(0, 0, 0, 0.35);
   /* Fixed surfaces: QR, scanner overlay and full-screen viewer never flip. */
   --qr-fg: #0B1220;
@@ -118,6 +121,7 @@
   --danger-bg-soft: #FDECEA;
   --danger-border: rgba(180, 35, 24, 0.35);
   --danger-border-strong: rgba(180, 35, 24, 0.5);
+  --danger-border-soft: rgba(180, 35, 24, 0.35);
   --track-bg: rgba(11, 18, 32, 0.12);
   --scrim: rgba(11, 18, 32, 0.32);
   --scrim-dialog: rgba(11, 18, 32, 0.32);
@@ -125,8 +129,10 @@
   --sheet-bg: #FFFFFF;
   --dialog-bg: #FFFFFF;
   --input-bg: #FFFFFF;
+  --input-bg-strong: #FFFFFF;
   --notice-bg: rgba(11, 18, 32, 0.06);
   --doc-text: #1F2A33;
+  --text-body: #1F2A33;
   --shadow: rgba(11, 18, 32, 0.12);
   color-scheme: light;
 }
@@ -167,6 +173,7 @@
     --danger-bg-soft: #FDECEA;
     --danger-border: rgba(180, 35, 24, 0.35);
     --danger-border-strong: rgba(180, 35, 24, 0.5);
+    --danger-border-soft: rgba(180, 35, 24, 0.35);
     --track-bg: rgba(11, 18, 32, 0.12);
     --scrim: rgba(11, 18, 32, 0.32);
     --scrim-dialog: rgba(11, 18, 32, 0.32);
@@ -174,8 +181,10 @@
     --sheet-bg: #FFFFFF;
     --dialog-bg: #FFFFFF;
     --input-bg: #FFFFFF;
+    --input-bg-strong: #FFFFFF;
     --notice-bg: rgba(11, 18, 32, 0.06);
     --doc-text: #1F2A33;
+    --text-body: #1F2A33;
     --shadow: rgba(11, 18, 32, 0.12);
   }
 }
@@ -543,13 +552,13 @@ html.keel-keyboard-open .content.new-chat {
 .brand-mark {
   width: 26px;
   height: 26px;
-  border: 2px solid var(--signal);
+  border: 2px solid var(--accent-ink);
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 13px;
   flex: 0 0 auto;
 }
@@ -588,12 +597,12 @@ html.keel-keyboard-open .content.new-chat {
 .progress i {
   display: block;
   height: 100%;
-  background: var(--signal);
+  background: var(--accent-ink);
 }
 
 .ob-step {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .ob-content {
@@ -609,7 +618,7 @@ html.keel-keyboard-open .content.new-chat {
   gap: 8px;
   flex: 0 0 auto;
   padding: 10px 16px;
-  background: var(--navy);
+  background: var(--bg);
   border-top: 1px solid var(--line);
 }
 
@@ -652,28 +661,28 @@ html.keel-keyboard-open .content.new-chat {
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .choice:active {
   border-color: var(--line-strong);
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .choice.selected {
-  border-color: var(--signal);
-  background: var(--signal-dim);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
 }
 
 .choice strong {
   display: block;
   font-size: 15px;
   margin-bottom: 2px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .choice span {
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 13px;
   line-height: 1.45;
 }
@@ -761,11 +770,11 @@ html.keel-keyboard-open .content.new-chat {
   padding: 8px 6px;
   font-size: 11px;
   text-align: center;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .word b {
-  color: var(--muted-2);
+  color: var(--text-faint);
   font-weight: 600;
   margin-right: 3px;
 }
@@ -790,8 +799,8 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .confirm-row .word.selected {
-  border-color: var(--signal);
-  background: var(--signal-dim);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
 }
 
 .consent {
@@ -801,8 +810,8 @@ html.keel-keyboard-open .content.new-chat {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--card);
-  color: var(--ice);
+  background: var(--surface);
+  color: var(--text);
   font-size: 13px;
   line-height: 1.55;
 }
@@ -810,20 +819,20 @@ html.keel-keyboard-open .content.new-chat {
 .consent .box {
   width: 18px;
   height: 18px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 5px;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--navy);
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 700;
 }
 
 .consent.on .box {
-  background: var(--signal);
-  border-color: var(--signal);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .cbox {
@@ -834,26 +843,26 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .consent.nudge {
-  border-color: var(--signal);
+  border-color: var(--accent-ink);
 }
 
 .age {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   margin: 12px 0 0;
   line-height: 1.5;
 }
 
 .data-note {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.55;
   margin: 0 2px 10px;
 }
 
 .gate-hint {
   font-size: 12px;
-  color: var(--signal);
+  color: var(--accent-ink);
   margin: 10px 2px 0;
   line-height: 1.5;
 }
@@ -873,9 +882,9 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .identity-card {
-  border: 1px solid var(--signal);
+  border: 1px solid var(--accent-ink);
   border-radius: 16px;
-  background: var(--card);
+  background: var(--surface);
   padding: 16px;
   margin-bottom: 16px;
   text-align: center;
@@ -885,8 +894,8 @@ html.keel-keyboard-open .content.new-chat {
   font-size: 13px;
   line-height: 1.55;
   word-break: break-all;
-  color: var(--ice);
-  background: var(--navy);
+  color: var(--text);
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px 12px;
@@ -923,7 +932,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .lock-head .lede {
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 13px;
   margin-top: 8px;
   line-height: 1.5;
@@ -1276,7 +1285,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-head {
   border-bottom: 1px solid var(--line);
-  background: var(--navy);
+  background: var(--bg);
 }
 
 .chats-head h1,
@@ -1360,7 +1369,7 @@ html.keel-keyboard-open .content.new-chat {
 .settings-card {
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   overflow: hidden;
   margin-bottom: 14px;
 }
@@ -1402,14 +1411,14 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .auto-lock-option-description {
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 11px;
   font-weight: 400;
   line-height: 1.4;
 }
 
 .auto-lock-option.selected {
-  color: var(--signal);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -1418,7 +1427,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .auto-lock-check {
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 /* Appearance page (phase A): semantic tokens only, so the page is ready for
@@ -1445,7 +1454,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-value {
   flex: 0 0 auto;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 11px;
   text-align: right;
   max-width: 150px;
@@ -1456,13 +1465,13 @@ html.keel-keyboard-open .content.new-chat {
 
 /* An external row names where the link goes, so the value is the affordance. */
 .settings-value.link {
-  color: var(--signal);
+  color: var(--accent-ink);
   text-decoration: none;
 }
 
 /* An active membership date is Brass; free/unknown values stay muted. */
 .settings-value.brass {
-  color: var(--brass);
+  color: var(--warn-ink);
   font-weight: 600;
 }
 
@@ -1473,14 +1482,14 @@ html.keel-keyboard-open .content.new-chat {
   width: 44px;
   height: 26px;
   border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: var(--card-2);
+  border: 1px solid var(--border-control);
+  background: var(--surface-2);
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 
 .switch.on {
-  border-color: var(--signal);
-  background: var(--signal);
+  border-color: var(--accent-ink);
+  background: var(--accent);
 }
 
 .switch-knob {
@@ -1490,19 +1499,19 @@ html.keel-keyboard-open .content.new-chat {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--ice);
+  background: var(--text);
   transition: transform 180ms ease, background-color 180ms ease;
 }
 
 .switch.on .switch-knob {
   transform: translateX(18px);
-  background: var(--navy);
+  background: var(--on-accent);
 }
 
 /* Chevrons are the one affordance colour on a row: Signal, never the value. */
 .settings-chevron {
   flex: 0 0 auto;
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 11px;
   line-height: 1;
   text-align: right;
@@ -1539,7 +1548,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 15px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .account-identity-avatar {
@@ -1548,7 +1557,7 @@ html.keel-keyboard-open .content.new-chat {
   height: 56px;
   border-radius: 50%;
   overflow: hidden;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .account-identity-avatar img,
@@ -1571,7 +1580,7 @@ html.keel-keyboard-open .content.new-chat {
 .account-identity-name {
   max-width: 100%;
   text-align: left;
-  color: var(--ice);
+  color: var(--text);
   font-size: 18px;
   font-weight: 600;
   overflow: hidden;
@@ -1586,7 +1595,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .account-link {
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 12px;
 }
 
@@ -1631,7 +1640,6 @@ html.keel-keyboard-open .content.new-chat {
 
 .qr-address {
   margin: 0;
-  color: var(--ice);
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;
@@ -1651,7 +1659,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 15px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   margin-bottom: 14px;
 }
 
@@ -1671,9 +1679,9 @@ html.keel-keyboard-open .content.new-chat {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: var(--card-2);
+  background: var(--surface-2);
   border: 1px solid var(--line);
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .settings-avatar svg {
@@ -1712,7 +1720,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 2px 6px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 9px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1720,16 +1728,16 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .tier-badge.plus {
-  color: var(--brass);
-  border-color: var(--brass-dim);
-  background: var(--brass-dim);
+  color: var(--warn-ink);
+  border-color: var(--warn-dim);
+  background: var(--warn-dim);
   font-weight: 700;
 }
 
 .settings-group-head {
   margin: 0;
   padding: 0 4px 8px;
-  color: var(--signal);
+  color: var(--accent-ink);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
@@ -1737,7 +1745,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .settings-row:disabled {
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: default;
 }
 
@@ -1806,7 +1814,7 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 14px;
 }
 
@@ -1822,7 +1830,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .account-choice legend {
   padding: 0 6px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -1850,11 +1858,11 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .account-step.done {
-  color: var(--ice);
+  color: var(--text);
 }
 
 /* Storage & cache (S7 §7.1): totals, muted zero rows, danger clear entry. */
@@ -1872,7 +1880,7 @@ html.keel-keyboard-open .content.new-chat {
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 /* Section spacing comes from the section itself. */
@@ -1892,7 +1900,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .storage-muted {
-  color: var(--muted-2);
+  color: var(--text-faint);
 }
 
 .settings-card .storage-sub {
@@ -1910,7 +1918,7 @@ html.keel-keyboard-open .content.new-chat {
 .storage-sub {
   margin: 0 0 4px;
   font-size: 11.5px;
-  color: var(--muted-2);
+  color: var(--text-faint);
 }
 
 /* Single-row segmented control (prototype .seg): Daily / Weekly / Monthly. */
@@ -1922,16 +1930,16 @@ html.keel-keyboard-open .content.new-chat {
 .seg > button {
   flex: 1;
   padding: 9px 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   border-radius: 10px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .seg > button.on {
-  border-color: var(--signal);
-  background: var(--signal-dim);
-  color: var(--ice);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--text);
 }
 
 .storage-clear {
@@ -1940,13 +1948,13 @@ html.keel-keyboard-open .content.new-chat {
   width: auto;
   padding: 8px 14px;
   font-size: 13px;
-  color: #f4a3a3;
-  border-color: rgba(244, 163, 163, 0.45);
+  color: var(--danger-soft);
+  border-color: var(--danger-border-soft);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .storage-clear:hover:not(:disabled) {
-    border-color: #f4a3a3;
+    border-color: var(--danger-soft);
   }
 }
 
@@ -1963,7 +1971,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 2px 7px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 10px;
   line-height: 1.6;
   white-space: nowrap;
@@ -1978,9 +1986,9 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .perm-status.allowed {
-  border-color: var(--signal);
-  background: var(--signal-dim);
-  color: var(--signal);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
 }
 
 /* CH-00 conversation list. Rows are read-only except click-to-open; unread is
@@ -2014,7 +2022,7 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(11, 18, 32, 0.94);
+  background: var(--scrim-strong);
 }
 
 .lock-block-card {
@@ -2025,7 +2033,7 @@ html.keel-keyboard-open .content.new-chat {
   padding: 18px;
   border: 1px solid var(--line-strong);
   border-radius: 16px;
-  background: var(--navy);
+  background: var(--dialog-bg);
 }
 
 .lock-block-card h2 {
@@ -2035,7 +2043,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .lock-block-card p {
   margin: 0;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -3712,9 +3720,9 @@ button.msg-voice-play:disabled {
   width: auto;
   padding: 8px 12px;
   border-radius: 10px;
-  border-color: var(--signal);
-  color: var(--signal);
-  background: var(--signal-dim);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
+  background: var(--accent-dim);
   font-size: 12px;
   font-weight: 600;
   min-height: 36px;
@@ -4054,7 +4062,7 @@ button.msg-voice-play:disabled {
   margin: 8px 12px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(127, 127, 127, 0.14);
+  background: var(--notice-bg);
   font-size: 12px;
 }
 
@@ -4090,14 +4098,14 @@ button.msg-voice-play:disabled {
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
 }
 
 .profile-row-label {
   flex: none;
   white-space: nowrap;
   font-size: 14px;
-  color: var(--ice);
+  color: var(--text);
 }
 
 .profile-row-value {
@@ -4105,7 +4113,7 @@ button.msg-voice-play:disabled {
   min-width: 0;
   text-align: right;
   font-size: 14px;
-  color: var(--muted);
+  color: var(--text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -4132,7 +4140,7 @@ button.msg-voice-play:disabled {
 
 .profile-contact-addr {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -4152,7 +4160,7 @@ button.msg-voice-play:disabled {
   height: 56px;
   border-radius: 50%;
   overflow: hidden;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 .profile-avatar img {
@@ -4176,20 +4184,20 @@ button.msg-voice-play:disabled {
   width: 100%;
   padding: 11px 12px;
   border-radius: 12px;
-  border: 1px solid var(--line-strong);
-  background: var(--card-2);
-  color: var(--ice);
+  border: 1px solid var(--border-control);
+  background: var(--input-bg-strong);
+  color: var(--text);
   font-size: 16px;
 }
 
 .profile-input:focus {
-  border-color: var(--signal);
+  border-color: var(--focus-ring);
   outline: none;
 }
 
 .profile-count {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   text-align: right;
 }
 
@@ -4212,16 +4220,16 @@ button.msg-voice-play:disabled {
 }
 
 .profile-actions > .primary {
-  border: 1px solid var(--signal);
-  background: var(--signal-dim);
-  color: var(--signal);
+  border: 1px solid var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
   font-weight: 400;
 }
 
 .profile-note {
   margin: 0;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   line-height: 1.5;
 }
 
@@ -4263,16 +4271,16 @@ button.msg-voice-play:disabled {
   flex: 1;
   padding: 9px 10px;
   border-radius: 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--border-control);
   background: none;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
 .avatar-tab.selected {
-  border-color: var(--signal);
-  background: var(--signal-dim);
-  color: var(--ice);
+  border-color: var(--accent-ink);
+  background: var(--accent-dim);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -4293,14 +4301,14 @@ button.msg-voice-play:disabled {
   padding: 0;
   border: 2px solid transparent;
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   overflow: hidden;
   line-height: 0;
   cursor: pointer;
 }
 
 .avatar-cell:focus-within {
-  border-color: var(--signal);
+  border-color: var(--focus-ring);
 }
 
 /* The inactive tab stays in the DOM so the radio group always has a checked
@@ -4324,7 +4332,7 @@ button.msg-voice-play:disabled {
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  background: var(--card-2);
+  background: var(--surface-2);
 }
 
 /* ST-05: preset avatar in a blocked row, image or placeholder alike. */
@@ -4350,7 +4358,7 @@ button.msg-voice-play:disabled {
 }
 
 .avatar-cell.selected {
-  border-color: var(--signal);
+  border-color: var(--accent-ink);
 }
 
 .avatar-picker-actions {
@@ -4376,14 +4384,14 @@ button.msg-voice-play:disabled {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(11, 18, 32, 0.76);
+  background: var(--scrim-dialog);
 }
 
 .export-screen.revealed {
   align-items: stretch;
   justify-content: flex-start;
   padding: 0;
-  background: var(--navy);
+  background: var(--bg);
 }
 
 .export-screen > .dialog {
@@ -4410,9 +4418,9 @@ button.msg-voice-play:disabled {
   min-height: 52px;
   padding: 10px 16px;
   padding-top: calc(10px + env(safe-area-inset-top));
-  background: var(--conn-bg);
-  border-bottom: 1px solid var(--conn-border);
-  color: var(--conn-text);
+  background: var(--danger-bg);
+  border-bottom: 1px solid var(--danger-border);
+  color: var(--danger-ink);
   font-size: 13px;
   line-height: 1.35;
 }
@@ -4468,7 +4476,7 @@ button.msg-voice-play:disabled {
   gap: 6px;
   padding: 8px;
   border-radius: 10px;
-  background: var(--card);
+  background: var(--surface);
   overflow: hidden;
 }
 
@@ -4477,7 +4485,7 @@ button.msg-voice-play:disabled {
   min-width: 14px;
   text-align: right;
   font-size: 11px;
-  color: var(--muted-2);
+  color: var(--text-faint);
 }
 
 .export-word {
@@ -4489,7 +4497,7 @@ button.msg-voice-play:disabled {
   margin: 0 0 12px;
   padding: 12px;
   border-radius: 10px;
-  background: var(--card);
+  background: var(--surface);
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;
@@ -4508,7 +4516,7 @@ button.msg-voice-play:disabled {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--signal);
+  color: var(--accent-ink);
 }
 
 /* E3 scan overlay. The camera preview is a native view under this WebView, so

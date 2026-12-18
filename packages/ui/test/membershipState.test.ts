@@ -1274,7 +1274,7 @@ test("the membership page shows CHECKING, Manage subscription and platform modes
   assert.match(page, /t\.autoRenewNote/);
 });
 
-test("membership styles keep brass for values and 44/48 doc link targets", () => {
+test("membership styles keep warn tokens for values and 44/48 doc link targets", () => {
   const css = readFileSync(
     new URL("../src/membership.css", import.meta.url),
     "utf8",
@@ -1284,14 +1284,14 @@ test("membership styles keep brass for values and 44/48 doc link targets", () =>
     "utf8",
   );
   assert.equal(
-    css.match(/--signal/g)?.length,
+    css.match(/--accent-ink/g)?.length,
     1,
-    "Signal appears only on the footer doc links",
+    "Accent ink appears only on the footer doc links",
   );
   assert.match(
     css,
-    /\.membership-link\s*\{[^}]*color:\s*var\(--signal\);/,
-    "the footer links keep the Signal link color",
+    /\.membership-link\s*\{[^}]*color:\s*var\(--accent-ink\);/,
+    "the footer links keep the accent link color",
   );
   assert.match(css, /\.membership-link\s*\{[^}]*min-height:\s*44px;/);
   assert.match(
@@ -1300,18 +1300,18 @@ test("membership styles keep brass for values and 44/48 doc link targets", () =>
   );
   assert.match(
     css,
-    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--brass\);\s*background:\s*var\(--brass-dim\);/,
-    "the Plus card takes the brass border and tint",
+    /\.membership-card\.plus\s*\{\s*border-color:\s*var\(--warn-ink\);\s*background:\s*var\(--warn-dim\);/,
+    "the Plus card takes the warn border and tint",
   );
   assert.match(
     css,
-    /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--brass\);/,
-    "the PLUS badge is brass",
+    /\.membership-badge\.plus\s*\{[^}]*color:\s*var\(--warn-ink\);/,
+    "the PLUS badge uses warn ink",
   );
   assert.match(
     css,
-    /\.plan-card\.selected\s*\{\s*border-color:\s*var\(--brass\);/,
-    "the selected plan takes the brass border",
+    /\.plan-card\.selected\s*\{\s*border-color:\s*var\(--warn-ink\);/,
+    "the selected plan takes the warn border",
   );
   assert.doesNotMatch(
     page,
