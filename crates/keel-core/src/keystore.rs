@@ -1269,9 +1269,15 @@ mod tests {
     const PASSWORD: &str = "correct horse battery staple";
     const DURESS: &str = "a different secret phrase";
     const COMM_ADDRESS: &str = "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
+    const COMM_ADDRESS_24: &str =
+        "kl1qypsfxwusjzge6za4ztp3tkj2z45jtq92zm6wzkwww35m2c7qz4zkhsxgv9p0";
 
     fn test_mnemonic() -> Mnemonic {
         Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic")
+    }
+
+    fn test_mnemonic_24() -> Mnemonic {
+        Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic")
     }
 
     fn material() -> Material {
@@ -1303,6 +1309,110 @@ mod tests {
     const FIXED_KEYSTORE_HEX: &str = "a5617601636b6466a563616c67686172676f6e326964616d1a000100006174036170016473616c745001010101010101010101010101010101677061796c6f6164a363616c6771786368616368613230706f6c7931333035656e6f6e63655818040404040404040404040404040404040404040404040404626374585f3fa4a87128a3e8f4e5a58d7b05da0e9648a5e039514a0cbe2c58babb6b97a3f003d097b26483123c5b2a080906312544e947b3754e5ff681f3e90c0eb938d18a4c23b7b98cfcbe75e73ce981166cf4f2709f1c9407fe5355b01b07099f7f4865777261707382a363616c6771786368616368613230706f6c7931333035656e6f6e6365581805050505050505050505050505050505050505050505050562637458305484c64914a9e7148397181dfa31446f3dcb090fef484955910d2ea59902512051437056ea201ae4f5221af2f47c284ea363616c6771786368616368613230706f6c7931333035656e6f6e636558180606060606060606060606060606060606060606060606066263745830b19afebe5ede0c1d8c15be1b60dc8ff0217f4d14511a0a34ec37628e9440ff65580547a073cace6784ee24a15f5a4955646d657461a36a637265617465645f61741a6553f1006b6b64665f76657273696f6e0168776f72646c69737467656e676c697368";
 
     const FIXED_DURESS_KEYSTORE_HEX: &str = "a5617601636b6466a563616c67686172676f6e326964616d1a000100006174036170016473616c745001010101010101010101010101010101677061796c6f6164a363616c6771786368616368613230706f6c7931333035656e6f6e63655818040404040404040404040404040404040404040404040404626374585f3fa4a87128a3e8f4e5a58d7b05da0e9648a5e039514a0cbe2c58babb6b97a3f003d097b26483123c5b2a080906312544e947b3754e5ff681f3e90c0eb938d18a4c23b7b98cfcbe75e73ce981166cf55395a61f5de37cfa120f40345026ce3f65777261707382a363616c6771786368616368613230706f6c7931333035656e6f6e6365581805050505050505050505050505050505050505050505050562637458305484c64914a9e7148397181dfa31446f3dcb090fef484955910d2ea59902512051437056ea201ae4f5221af2f47c284ea363616c6771786368616368613230706f6c7931333035656e6f6e6365581806060606060606060606060606060606060606060606060662637458304c802f957d5c0c3b589ff0d543f150a4c0b41fed1aa72e74ffd0e547dbebbb3102087b1da7becef5340662de29a00506646d657461a36a637265617465645f61741a6553f1006b6b64665f76657273696f6e0168776f72646c69737467656e676c697368";
+
+    const FIXED_KEYSTORE_24_HEX: &str = "a5617601636b6466a563616c67686172676f6e326964616d1a000100006174036170016473616c745001010101010101010101010101010101677061796c6f6164a363616c6771786368616368613230706f6c7931333035656e6f6e6365581804040404040404040404040404040404040404040404040462637458703fa4a87128a3e8f4e5adad5927f82cb46a87c21b73682e9c0e7afbf53aded9f222f1b69345a2331d7a0b296969414d1fca47b3754e5ff681f3e90c0eb938d18a2244c1c8ea8cce338a5e88ee700b03a26afecd3b1fa8a9f8feed97b4f8f3248d750f5b1d3d64dd5290626e52eb492db365777261707382a363616c6771786368616368613230706f6c7931333035656e6f6e6365581805050505050505050505050505050505050505050505050562637458305484c64914a9e7148397181dfa31446f3dcb090fef484955910d2ea59902512051437056ea201ae4f5221af2f47c284ea363616c6771786368616368613230706f6c7931333035656e6f6e636558180606060606060606060606060606060606060606060606066263745830b19afebe5ede0c1d8c15be1b60dc8ff0217f4d14511a0a34ec37628e9440ff65580547a073cace6784ee24a15f5a4955646d657461a36a637265617465645f61741a6553f1006b6b64665f76657273696f6e0168776f72646c69737467656e676c697368";
+
+    const FIXED_DURESS_KEYSTORE_24_HEX: &str = "a5617601636b6466a563616c67686172676f6e326964616d1a000100006174036170016473616c745001010101010101010101010101010101677061796c6f6164a363616c6771786368616368613230706f6c7931333035656e6f6e6365581804040404040404040404040404040404040404040404040462637458703fa4a87128a3e8f4e5adad5927f82cb46a87c21b73682e9c0e7afbf53aded9f222f1b69345a2331d7a0b296969414d1fca47b3754e5ff681f3e90c0eb938d18a2244c1c8ea8cce338a5e88ee700b03a26afecd3b1fa8a9f8feed97b4f8f3248c3fad36163a9b01d4e9a40f2ebe02a66465777261707382a363616c6771786368616368613230706f6c7931333035656e6f6e6365581805050505050505050505050505050505050505050505050562637458305484c64914a9e7148397181dfa31446f3dcb090fef484955910d2ea59902512051437056ea201ae4f5221af2f47c284ea363616c6771786368616368613230706f6c7931333035656e6f6e6365581806060606060606060606060606060606060606060606060662637458304c802f957d5c0c3b589ff0d543f150a4c0b41fed1aa72e74ffd0e547dbebbb3102087b1da7becef5340662de29a00506646d657461a36a637265617465645f61741a6553f1006b6b64665f76657273696f6e0168776f72646c69737467656e676c697368";
+
+    #[test]
+    fn matches_the_fixed_24_word_keystore_vector() {
+        let mnemonic = test_mnemonic_24();
+        assert_eq!(mnemonic.word_count(), 24);
+
+        let bytes = hex::decode(FIXED_KEYSTORE_24_HEX).expect("hex");
+        let mut vault = Vault::from_bytes(&bytes).expect("parse");
+        assert_eq!(vault.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(vault.has_duress(), Ok(false));
+        assert_eq!(vault.address().expect("address"), COMM_ADDRESS_24);
+        assert_eq!(vault.lsk().expect("lsk"), &[0x03; LSK_LEN]);
+        let phrase = vault.export_mnemonic(PASSWORD).expect("mnemonic");
+        assert_eq!(
+            phrase.as_str(),
+            mnemonic.phrase().expect("phrase").as_str()
+        );
+
+        let created =
+            Vault::create_with_material(&mnemonic, PASSWORD, &material()).expect("create");
+        assert_eq!(
+            hex::encode(created.to_bytes().expect("bytes")),
+            FIXED_KEYSTORE_24_HEX
+        );
+
+        let keystore = decode(FIXED_KEYSTORE_24_HEX);
+        assert_eq!(keystore.wraps.len(), 2);
+        assert!(keystore.wraps.iter().all(|wrap| wrap.id.is_none()));
+    }
+
+    #[test]
+    fn matches_the_fixed_24_word_duress_keystore_vector() {
+        let mnemonic = test_mnemonic_24();
+        let bytes = hex::decode(FIXED_DURESS_KEYSTORE_24_HEX).expect("hex");
+        let mut vault = Vault::from_bytes(&bytes).expect("parse");
+        assert_eq!(vault.unlock(DURESS), Ok(UnlockOutcome::Duress));
+        assert_eq!(
+            vault.unlock(PASSWORD).unwrap_err(),
+            KeystoreError::Destroyed
+        );
+        assert_eq!(vault.has_duress().unwrap_err(), KeystoreError::Destroyed);
+        assert_eq!(
+            vault.export_mnemonic(PASSWORD).unwrap_err(),
+            KeystoreError::Destroyed
+        );
+        assert_eq!(vault.to_bytes().unwrap_err(), KeystoreError::Destroyed);
+
+        let mut untouched = Vault::from_bytes(&bytes).expect("parse again");
+        assert_eq!(untouched.unlock(PASSWORD), Ok(UnlockOutcome::Unlocked));
+        assert_eq!(untouched.has_duress(), Ok(true));
+        assert_eq!(untouched.address().expect("address"), COMM_ADDRESS_24);
+        assert_eq!(untouched.lsk().expect("lsk"), &[0x03; LSK_LEN]);
+        let phrase = untouched.export_mnemonic(PASSWORD).expect("mnemonic");
+        assert_eq!(
+            phrase.as_str(),
+            mnemonic.phrase().expect("phrase").as_str()
+        );
+
+        let created = Vault::create_with_material(&mnemonic, PASSWORD, &duress_material())
+            .expect("create");
+        assert_eq!(
+            hex::encode(created.to_bytes().expect("bytes")),
+            FIXED_DURESS_KEYSTORE_24_HEX
+        );
+
+        assert_eq!(
+            FIXED_KEYSTORE_24_HEX.len(),
+            FIXED_DURESS_KEYSTORE_24_HEX.len(),
+            "enabled and disabled 24-word keystores must have the same encoded length"
+        );
+        let keystore = decode(FIXED_DURESS_KEYSTORE_24_HEX);
+        let lengths: Vec<usize> = keystore.wraps.iter().map(|wrap| wrap.ct.len()).collect();
+        assert_eq!(lengths, vec![MWK_LEN + 16, SENTINEL_LEN + 16]);
+        assert_eq!(keystore.wraps.len(), 2);
+        assert!(keystore.wraps.iter().all(|wrap| wrap.id.is_none()));
+    }
+
+    #[test]
+    fn enabled_and_disabled_24_word_keystores_have_the_same_shape() {
+        let disabled = Vault::create_with_material(&test_mnemonic_24(), PASSWORD, &material())
+            .expect("create");
+        let enabled = Vault::create_with_material(&test_mnemonic_24(), PASSWORD, &duress_material())
+            .expect("create");
+
+        assert_eq!(
+            disabled.to_bytes().expect("bytes").len(),
+            enabled.to_bytes().expect("bytes").len()
+        );
+
+        let disabled = decode(&hex::encode(disabled.to_bytes().expect("bytes")));
+        let enabled = decode(&hex::encode(enabled.to_bytes().expect("bytes")));
+        assert_eq!(disabled.wraps.len(), 2);
+        assert_eq!(enabled.wraps.len(), 2);
+        assert_eq!(disabled.payload.ct.len(), enabled.payload.ct.len());
+        for (left, right) in disabled.wraps.iter().zip(&enabled.wraps) {
+            assert_eq!(left.ct.len(), right.ct.len());
+            assert_eq!(left.nonce.len(), right.nonce.len());
+            assert!(left.id.is_none() && right.id.is_none());
+        }
+    }
 
     #[test]
     fn matches_the_fixed_keystore_vector() {
@@ -1571,7 +1681,7 @@ mod tests {
 
     #[test]
     fn disable_duress_works_for_a_24_word_vault() {
-        let mnemonic = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
+        let mnemonic = test_mnemonic_24();
         let mut vault =
             Vault::create_with_material(&mnemonic, PASSWORD, &duress_material()).expect("create");
         vault.disable_duress(PASSWORD).expect("disable duress");
@@ -1894,7 +2004,7 @@ mod tests {
 
     #[test]
     fn unlocks_a_24_word_mnemonic() {
-        let mnemonic = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
+        let mnemonic = test_mnemonic_24();
         let mut vault =
             Vault::create_with_material(&mnemonic, PASSWORD, &material()).expect("create");
 
