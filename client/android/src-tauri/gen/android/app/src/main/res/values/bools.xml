@@ -1,7 +1,8 @@
 <resources>
-    <!-- Appearance setting switch. Keep in sync with APPEARANCE_SETTING_ENABLED
-         in packages/ui/src/settingsSections.ts, packages/ui/index.html and
-         client/android/index.html. Flip to true only together with the DayNight
-         launch theme and the first-frame gate (see README flip checklist). -->
-    <bool name="keel_appearance_enabled">false</bool>
+    <!-- Appearance setting switch: enabled in the C4 flip. Keep in sync with
+         APPEARANCE_SETTING_ENABLED in packages/ui/src/settingsSections.ts,
+         packages/ui/index.html and client/android/index.html. With the switch
+         on, the initial system-bar style follows uiMode; a runtime
+         setSystemBars request still wins. -->
+    <bool name="keel_appearance_enabled">true</bool>
 </resources>

@@ -1,8 +1,8 @@
 <resources>
-    <!-- Night variant of the fixed dark launch theme. Both resource
-         configurations stay dark while the appearance switch is off. -->
-    <style name="Theme.keel_android" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">@color/keel_navy</item>
+    <!-- DayNight night variant: dark launch background (#0B1220) and light
+         system bar icons until MainActivity applies the runtime style. -->
+    <style name="Theme.keel_android" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/keel_background</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>

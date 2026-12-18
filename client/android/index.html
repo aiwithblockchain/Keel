@@ -21,16 +21,17 @@
       }
     </style>
     <script>
-      // Classic first-frame theme gate; must run before any stylesheet paints.
-      // Keep APPEARANCE_SETTING_ENABLED in sync with packages/ui/index.html and
+      // Classic first-frame theme gate; enabled for the appearance setting
+      // flip and must run before any stylesheet paints. Keep
+      // APPEARANCE_SETTING_ENABLED in sync with packages/ui/index.html and
       // packages/ui/src/settingsSections.ts. ES5 only (same WebView floor as
       // the startup guard below).
       (function () {
-        var APPEARANCE_SETTING_ENABLED = false;
+        var APPEARANCE_SETTING_ENABLED = true;
         var root = document.documentElement;
 
         if (!APPEARANCE_SETTING_ENABLED) {
-          // Appearance is hidden: pin dark and avoid opening the media fallback.
+          // Rollback branch: pin dark and avoid opening the media fallback.
           root.dataset.theme = "dark";
           return;
         }

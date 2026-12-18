@@ -53,10 +53,10 @@ class MainActivity : TauriActivity() {
     // Draft cleanup is not this Activity's job: the shell's startup
     // maintenance runs it under the storage fence before the command channel
     // opens (design v7 §5.4), and onDestroy hands the rest to RunEvent::Exit.
-    // The launch theme is fixed dark while the appearance switch is hidden;
-    // the first frame follows the effective style (runtime request first, then
-    // the hidden-switch pin or uiMode when enabled). A recreated Activity
-    // remembers a fixed dark surface instead of falling back.
+    // The launch theme follows DayNight; the first frame follows the
+    // effective style (runtime request first, then the appearance switch's
+    // uiMode selection while enabled). A recreated Activity remembers a fixed
+    // dark surface instead of falling back.
     KeelSystemBars.attach(this)
     applySystemBars(
       KeelSystemBars.desiredDarkFor(
@@ -98,8 +98,8 @@ class MainActivity : TauriActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     // uiMode is in configChanges, so the Activity is not recreated; resync the
-    // remembered runtime style, the hidden-switch dark pin, or the DayNight
-    // default when the appearance switch is enabled.
+    // remembered runtime style, or the DayNight default driven by the
+    // appearance switch.
     applySystemBars(
       KeelSystemBars.desiredDarkFor(
         uiMode = newConfig.uiMode,

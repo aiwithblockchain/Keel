@@ -27,11 +27,11 @@ internal fun isNightUiMode(uiMode: Int): Boolean =
 
 /**
  * A runtime request from the shared UI (effective theme or fixed dark surface)
- * wins over everything. Without one, the hidden appearance switch pins dark so
- * a system-light launch cannot flash light chrome against the dark UI; only
- * when the switch is enabled does DayNight (uiMode) pick the initial surface.
- * A remembered request is also used by a recreated Activity so a fixed dark
- * surface does not fall back to light.
+ * wins over everything. Without one, the appearance switch enabled (the
+ * current flipped state) lets DayNight (uiMode) pick the initial surface;
+ * while disabled it pins dark so a system-light launch cannot flash light
+ * chrome against the dark UI. A remembered request is also used by a
+ * recreated Activity so a fixed dark surface does not fall back to light.
  */
 internal fun effectiveSystemBarDark(
     requestedDark: Boolean?,
@@ -104,7 +104,8 @@ object KeelSystemBars {
 
     /**
      * Initial or recreated Activity style: a runtime request wins; without
-     * one the appearance switch pins dark while hidden, else DayNight (uiMode).
+     * one the appearance switch selects DayNight (uiMode) when enabled, or
+     * pins dark while disabled.
      */
     @JvmStatic
     fun desiredDarkFor(uiMode: Int, appearanceEnabled: Boolean): Boolean =
