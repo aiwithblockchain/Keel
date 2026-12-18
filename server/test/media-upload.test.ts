@@ -235,6 +235,44 @@ describe("POST /v1/media", () => {
     );
   });
 
+  it("accepts the exact ciphertext size for a 10 MiB plaintext (10,485,944 bytes)", async () => {
+    const uploader = await member(0xf3);
+    const recipient = await login(0xf4);
+    // Custom chunked XChaCha20-Poly1305: 24 B header + 10 chunks × 16 B tag + 10 MiB plaintext.
+    const body = new Uint8Array(
+      10 * 1024 * 1024 + 24 + 10 * 16,
+    );
+    const sha = await sha256Hex(body);
+
+    const response = await uploadRaw(
+      uploader.accessToken,
+      body,
+      uploadHeaders("upload-exact-10mib", sha, recipient.address),
+    );
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as UploadBody;
+    expect(json.ciphertextSize).toBe(10_485_944);
+    expect(json.ciphertextSha256).toBe(sha);
+  });
+
+  it("accepts ciphertext exactly at the hard limit (10,616,832 bytes)", async () => {
+    expect(MEDIA_MAX_CIPHERTEXT_BYTES).toBe(10_616_832);
+    const uploader = await member(0xf5);
+    const recipient = await login(0xf6);
+    const body = new Uint8Array(MEDIA_MAX_CIPHERTEXT_BYTES);
+    const sha = await sha256Hex(body);
+
+    const response = await uploadRaw(
+      uploader.accessToken,
+      body,
+      uploadHeaders("upload-at-cap", sha, recipient.address),
+    );
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as UploadBody;
+    expect(json.ciphertextSize).toBe(MEDIA_MAX_CIPHERTEXT_BYTES);
+    expect(json.ciphertextSha256).toBe(sha);
+  });
+
   it("rejects uppercase sha256, missing headers, and an invalid recipient", async () => {
     const uploader = await member(0xd9);
     const recipient = await login(0xda);

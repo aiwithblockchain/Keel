@@ -20,7 +20,7 @@
 6. **R2 部署**：bucket 名称/区域/生命周期由 Cloudflare PM 出方案，创建前向用户确认；`media_ack` 即删 + 消息 TTL 7 天清理；tombstone 保留按契约（expired 最长 14 天）。
 7. **上传格式（R2）**：`media_upload` 请求体用**原始字节**（`application/octet-stream`），`uploadId`、`sha256` 放请求头，不用 base64 包一层。
 8. **收件人绑定（R2）**：上传请求新增 `to` 字段；媒体对象记录 owner + recipient；sign / ack 只允许会话双方操作。
-9. **上限口径（R2）**：10 MB 按明文计量；服务端密文上限 10 MiB + 128 KiB（覆盖加密与分块开销）。
+9. **上限口径（R2）**：10 MB 按明文计量；标准密文精确长度 `C(n) = 24 + n + 16 × max(1, ceil(n / 1,048,576))`（24 B header + 1 MiB 分块 XChaCha20-Poly1305、每块 16 B tag），10 MiB（10,485,760 B）→ 10,485,944 B（开销 184 B）；服务端密文上限 10 MiB + 128 KiB（10,616,832 B，宽松兜底：含 130,888 B 余量、只计原始密文 body 字节、不反推明文；2026-12-18 D11 核定）。
 10. **R2 删除兜底**：R2 删除失败不阻断 ack/cancel 主流程，只靠 cron 兜底清理。
 
 ## 2. 工作拆分（预计 4–5 人天）
@@ -28,7 +28,7 @@
 | 块 | 负责人 | 状态（2026-12-12） | 内容 |
 |---|---|---|---|
 | 契约 + 内核 | 总架构师（david 评审） | 已落地（main） | 契约补齐 `media_upload` 的 `to`、上传头部名与错误码（`CONTRACT_VERSION` 保持 4）；media 四命令、内容密钥与加密（套件 1 扩展）、分片上传/下载与进度事件、受保护临时文件、取消、幂等重试（同 uploadId 同密文）、先传后发与消息关联 |
-| 服务端 / R2 | Cloudflare PM（elon 评审） | 已落地（main）；预发已上线，生产待 S6 收口 | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB 与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
+| 服务端 / R2 | Cloudflare PM（elon 评审） | 已落地（main）；预发已上线，生产待 S6 收口 | R2 绑定；上传/下载/sign/ack/cancel 路由；owner+recipient 校验；密文上限 10 MiB + 128 KiB（10,616,832 B，宽松兜底，见 D11）与限流；`MEDIA_MEMBERSHIP_ENFORCED`；`media_tombstones`；cron 清理与删除兜底；固定向量与 R2 集成测试（miniflare 本地 R2） |
 | 共享 UI + Android 壳 | Android PM，先实现并验收再交 iOS（bob 评审） | 已落地（main）；模拟器验收进行中（Marry：1/3/4/5） | 图片选择/拍照与统一转 JPEG、语音按住录音与取消、上传/下载进度、失败重试、图片预览与全屏、媒体气泡、按需权限请求；Android 权限、MediaStore、录音、前台服务、锁屏与退出清理 |
 | iOS 壳 | iOS PM（clark 评审） | 已落地（main）；模拟器验收进行中（kavin：P1–P4/P6/P9） | PHPicker/相机/麦克风/AVFoundation/受保护临时文件/后台上传策略、锁屏与退出清理；同步共享 UI |
 | 设备操作 | Merria / kavin | 模拟器批次进行中；真机/权限项待用户发令 | 真机与模拟器安装、系统权限弹窗应答、录屏/logcat 与证据归档 |

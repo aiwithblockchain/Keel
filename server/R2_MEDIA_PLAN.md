@@ -74,7 +74,7 @@ CREATE INDEX media_tombstones_expires ON media_tombstones(expires_at);
 - 请求体：**原始字节**（`Content-Type: application/octet-stream`），不用 JSON/base64。
   头部（名称以契约补齐为准）：`X-Keel-Upload-Id`（幂等键）、
   `X-Keel-Ciphertext-Sha256`（64 hex）、`X-Keel-To`（收件人地址）。
-- 计量：10 MB 按**明文**计；服务端密文上限 = 10 MiB + 128 KiB（加密/封装开销兜底）。
+- 计量：10 MB 按**明文**计；标准密文精确长度 `C(n) = 24 + n + 16 × max(1, ceil(n / 1,048,576))`（24 B header + 1 MiB 分块 XChaCha20-Poly1305、每块 16 B tag），10 MiB（10,485,760 B）→ 10,485,944 B（开销 184 B）；服务端密文上限 = 10 MiB + 128 KiB（10,616,832 B，宽松兜底：含 130,888 B 余量、只计原始密文 body 字节、不解密/不反推明文）。服务端日限 100 × 10,616,832 = 1,061,683,200 B（≈1.061 GB ≈1 GiB/天）。
 - 流程：鉴权 → 会员校验（见 §4.5）→ 限流 → 校验 `to` 地址格式（不查目录，避免探测）
   → 幂等查 `media_objects(owner, uploadId)`（同 owner 同 uploadId 同 `to` 返回原结果；
   同 uploadId 不同 `to` → 409）→ 流式读体（超上限 413）→ 校验 sha256 → R2 `put` →
@@ -202,7 +202,7 @@ vars（非 secret）：`MEDIA_MEMBERSHIP_ENFORCED` — 生产 `"true"`、预发/
 2. **下载授权**：`POST /v1/media` 新增 `to` 收件人；`media_objects` 记录 owner 与
    recipient；`sign` 与 `ack` 只允许这两方，其他调用按 404/静默忽略处理。契约做加法，
    `CONTRACT_VERSION` 仍为 4；以总架构师补齐后的契约为实现依据。
-3. **大小计量**：10 MB 按明文计；服务端密文上限 10 MiB + 128 KiB。
+3. **大小计量**：10 MB 按明文计；标准密文精确长度 `C(n) = 24 + n + 16 × max(1, ceil(n / 1,048,576))`，10 MiB（10,485,760 B）→ 10,485,944 B（开销 184 B）；服务端密文上限 10 MiB + 128 KiB（10,616,832 B，宽松兜底、余量 130,888 B、不反推明文）；100 × 上限 = 1,061,683,200 B ≈1.061 GB ≈1 GiB/天（2026-12-18 D11 核定）。
 4. **会员校验**：`MEDIA_MEMBERSHIP_ENFORCED` 环境变量开关，生产强制、本地/预发可放开，
    默认生产开；**只作用于上传入口**（sign/ack 只做 owner/recipient 归属鉴权）。
 5. **R2 删除失败**：即时删除 best-effort，失败只靠 cron 兜底，不加重试队列。

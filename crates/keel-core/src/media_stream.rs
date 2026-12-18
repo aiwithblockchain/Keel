@@ -386,4 +386,50 @@ mod tests {
         assert_eq!(seen, vec![(CHUNK_BYTES as u64, total), (total, total)]);
         assert_eq!(sealed.plaintext_size(), plaintext.len() as u64);
     }
+
+    fn expected_ciphertext_len(plaintext_len: usize) -> usize {
+        let chunks = plaintext_len.div_ceil(CHUNK_BYTES).max(1);
+        HEADER_BYTES + plaintext_len + chunks * TAG_BYTES
+    }
+
+    #[test]
+    fn ciphertext_length_matches_overhead_formula_at_chunk_boundaries() {
+        for size in [
+            0,
+            1,
+            1024,
+            CHUNK_BYTES - 1,
+            CHUNK_BYTES,
+            CHUNK_BYTES + 1,
+            2 * CHUNK_BYTES,
+        ] {
+            let sealed = encrypt(&key(), &vec![0u8; size], |_, _| {}).expect("encrypt");
+            assert_eq!(sealed.chunks, size.div_ceil(CHUNK_BYTES).max(1) as u32);
+            assert_eq!(
+                sealed.ciphertext.len(),
+                expected_ciphertext_len(size),
+                "size={size}"
+            );
+        }
+    }
+
+    #[test]
+    fn ten_mib_plaintext_has_exact_overhead_and_fits_server_cap() {
+        const MAX_PLAINTEXT: usize = 10 * 1024 * 1024;
+        const EXPECTED_CIPHERTEXT: usize = 10_485_944;
+        const SERVER_CIPHERTEXT_CAP: usize = 10_616_832;
+
+        let plaintext = vec![0u8; MAX_PLAINTEXT];
+        let sealed = encrypt(&key(), &plaintext, |_, _| {}).expect("encrypt");
+
+        assert_eq!(sealed.chunks, 10u32);
+        assert_eq!(
+            sealed.ciphertext.len(),
+            expected_ciphertext_len(MAX_PLAINTEXT)
+        );
+        assert_eq!(sealed.ciphertext.len(), EXPECTED_CIPHERTEXT);
+        assert_eq!(EXPECTED_CIPHERTEXT - MAX_PLAINTEXT, 184);
+        assert!(sealed.ciphertext.len() <= SERVER_CIPHERTEXT_CAP);
+        assert_eq!(SERVER_CIPHERTEXT_CAP - sealed.ciphertext.len(), 130_888);
+    }
 }

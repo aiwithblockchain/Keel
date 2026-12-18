@@ -8,8 +8,15 @@ import type {
   MessageStatus,
 } from "@keel/contracts";
 
+import { STRINGS } from "../src/i18n.ts";
 import type { MediaAdapter, MediaSendOptions, SentMedia } from "../src/media.ts";
-import { SendQueue, submitTextToQueue, type OutboxItem } from "../src/sendQueue.ts";
+import { mediaFailureCopy, outboxBubbleModel } from "../src/outbox.ts";
+import {
+  MAX_MEDIA_PLAINTEXT_BYTES,
+  SendQueue,
+  submitTextToQueue,
+  type OutboxItem,
+} from "../src/sendQueue.ts";
 
 interface PendingSend {
   options: MediaSendOptions;
@@ -888,6 +895,31 @@ test("unlock only resumes the account that was paused", async () => {
   assert.equal(fresh.state, "sending");
 });
 
+test("exactly 10 MiB of plaintext is accepted at the media boundary", async () => {
+  const h = harness();
+  h.adapter.imageToJpeg = async (path: string) => ({
+    path: `${path}.jpg`,
+    mime: "image/jpeg",
+    width: 640,
+    height: 480,
+    sizeBytes: 10 * 1024 * 1024,
+  });
+  const image = h.queue.enqueueImage({ ...img("boundary"), sizeBytes: 0 });
+  await flush();
+  assert.equal(MAX_MEDIA_PLAINTEXT_BYTES, 10_485_760);
+  assert.equal(h.calls.send, 1, "exactly 10 MiB reaches the shell");
+  assert.equal(
+    h.sends[0].options.main.sizeBytes,
+    10_485_760,
+    "the shell receives the boundary plaintext size",
+  );
+  assert.equal(image.errorCode, null);
+  assert.notEqual(image.state, "failed");
+  h.sendFor(image.clientId).settle("sent", "m-boundary");
+  await flush();
+  assert.equal(image.state, "sent", "an accepted media send advances to sent");
+});
+
 test("the converted plaintext size is capped even when enqueue carried zero", async () => {
   const h = harness();
   h.adapter.imageToJpeg = async (path: string) => ({
@@ -899,9 +931,18 @@ test("the converted plaintext size is capped even when enqueue carried zero", as
   });
   const image = h.queue.enqueueImage({ ...img("x"), sizeBytes: 0 });
   await flush();
+  assert.equal(10 * 1024 * 1024 + 1, 10_485_761);
   assert.equal(image.state, "failed");
   assert.equal(image.errorCode, "MEDIA_TOO_LARGE");
   assert.equal(h.calls.send, 0, "nothing reaches the shell");
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const copy = STRINGS[locale].chat;
+    assert.equal(outboxBubbleModel(image, copy).label, copy.mediaTooLarge);
+    assert.equal(
+      mediaFailureCopy(image.errorCode, copy.attachFailed, copy),
+      copy.mediaTooLarge,
+    );
+  }
 });
 
 test("a pre-persist auth failure keeps a retryable local bubble", async () => {

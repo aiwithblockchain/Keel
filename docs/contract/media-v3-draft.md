@@ -1,7 +1,7 @@
 # 媒体契约增量（v3，2026-12-07 冻结）
 
 > 状态：**已冻结并已进契约（2026-12-07）**。命令、DTO 与 2 个进度事件已落在 `crates/keel-contracts` 与 `packages/contracts`；core 与服务端未实现，文档冻结不等于已实现。
-> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。同日对齐 §2.4：`media-tmp/` 拆为内核独占的 `kernel/` 与壳草稿 `shell/` 两个子树，上传明文 handle 由壳在 `shell/` 产生。同日定稿接收侧持久化：下载成功即把密文持久化到受保护文件（DB 只存元数据与路径），锁屏只清查看缓存，ack 语义改为「已被接收方持久保存」。
+> 2026-12-11 修订（S6）：`media_upload` 增加必填 `to`；上传改为原始密文字节 + `X-Keel-*` 头部；补充 owner/recipient 鉴权、409 幂等规则与密文上限 10 MiB + 128 KiB（宽松兜底；加密开销精确公式见 §1.2/§8）。同日补媒体消息形状（`message_send` `kind:"media"`、`Message` 附件 DTO、`media_download` 受保护临时文件 handle、`POST /v1/messages` 的 `mediaIds` 关联）。`CONTRACT_VERSION` 保持 4。同日对齐 §2.4：`media-tmp/` 拆为内核独占的 `kernel/` 与壳草稿 `shell/` 两个子树，上传明文 handle 由壳在 `shell/` 产生。同日定稿接收侧持久化：下载成功即把密文持久化到受保护文件（DB 只存元数据与路径），锁屏只清查看缓存，ack 语义改为「已被接收方持久保存」。
 > 2026-12-14 修订（问题 8 阶段 2/5）：本地持久存储明确为「DB 元数据 + 受保护密文文件」——密文文件位于 `<db 同级>/media-objects/`（iOS 继承 `secure/` 的 FileProtection），DB 仅存相对路径、密文大小与 SHA-256；v7 起删除 DB 内遗留的 `ciphertext` BLOB 列。
 > 产品约束见 [产品需求 4.3](../product/requirements.md)，加密与保留期见 [技术要求 2.3.5](../tech/requirements.md)，页面映射见 [IPC 矩阵](ipc-matrix.md)，v3 总草案见 [v3 草案](v3-draft.md)。
 > 命名：命令 `snake_case`；JSON 字段 `camelCase`；UI 事件 `kebab-case`。
@@ -78,7 +78,7 @@ type MediaPlaintextSource =
 - `(owner, uploadId)` 是幂等键：同一上传者名下的同一对象（主媒体或预览图）跨重试保持不变；同一 `(owner, uploadId)` 重试必须复用同一密文；若 core 重新加密，使用新的 `uploadId`，旧对象按 TTL 清理。不同 owner 使用相同 `uploadId` 互不影响。
 - `messageId`、`attachmentId`、`variant` 只做关联；多附件各自独立 `uploadId`，预览图也有独立 `uploadId`，不会因同一条消息产生幂等冲突。
 - `kind` 首期只接受 `image` / `voice`；`video` / `file` 为阶段二扩展，当前发送返回 `MEDIA_FORMAT_UNSUPPORTED`。
-- 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（按明文计量；服务端按“10 MB + 加密开销”的密文上限兜底，开销值待定；视频另按产品上限，首期不实现）。
+- 上传前 core 必须校验：vault 已解锁、会员状态、`kind`/`mime` 组合、`plaintextSize` ≤ 10 MB（按明文计量，10 MiB = 10,485,760 字节；媒体加密为 24 B header + 1 MiB 分块 XChaCha20-Poly1305、每块 16 B tag，标准密文精确长度 `C(n) = 24 + n + 16 × max(1, ceil(n / 1,048,576))`，`n = 10,485,760` 时为 10 块、**10,485,944 B**（开销 184 B）；服务端按“明文上限 + 128 KiB”的密文上限 **10,616,832 B（10 MiB + 128 KiB）** 宽松兜底，含 130,888 B 余量、不反推明文/chunk 形状，仅按原始密文 body 字节计；视频另按产品上限，首期不实现）。
 - `bytes` 只用于小文件（建议 ≤256 KiB），元素必须是 0–255 的整数；更大文件必须走 `handle`；元素越界或超限由 core 校验并返回 `INVALID_INPUT`。契约不使用 base64。
 - `extraMeta.durationMs` 对语音必填，由 core 在命令边界强制校验；图片的 `width` / `height` 为可选。
 - 上传中按第 3 节发送 `media-upload-progress`。
@@ -117,7 +117,7 @@ interface MediaUploadResponse {
   - `X-Keel-Upload-Id`：`uploadId`，幂等键。
   - `X-Keel-Ciphertext-Sha256`：密文 SHA-256，小写 hex。
   - `X-Keel-To`：收件人聊天地址（与请求 DTO 的 `to` 一致）。
-- 服务端校验：access token（与其它 `/v1/*` 相同）；`uploadId` 与 `to` 合法；密文字节数 ≤ 10 MiB + 128 KiB（10,616,832），超限返回 `MEDIA_TOO_LARGE`；`X-Keel-Ciphertext-Sha256` 必须与实际字节一致，不一致返回 `INVALID_INPUT`。
+- 服务端校验：access token（与其它 `/v1/*` 相同）；`uploadId` 与 `to` 合法；密文字节数 ≤ 10 MiB + 128 KiB（10,616,832；宽松兜底：10 MiB 明文标准密文为 10,485,944 B，余量 130,888 B；只计原始密文 body 字节、不含 HTTP 头，不解密也不反推明文/chunk 形状），超限返回 `MEDIA_TOO_LARGE`；`X-Keel-Ciphertext-Sha256` 必须与实际字节一致，不一致返回 `INVALID_INPUT`。
 - 幂等：以 `(owner, uploadId)` 为作用域。同 `(owner, uploadId)` + 同 `to` + 同密文 SHA-256 → 返回既有 `mediaId`，不重复写入；同 `(owner, uploadId)` 但 `to` 或 SHA-256 不一致 → 409 `CONFLICT`，不覆盖旧对象；不同 owner 使用相同 `uploadId` 相互独立，不判冲突。
 - 鉴权：服务端 `media_objects` 记录 owner（上传者）与 recipient（`X-Keel-To`）。下载、ack 以及服务端内部的 sign 只允许 owner 或 recipient；其他主体一律按 404 处理（或静默无结果），不得返回 403 或暴露对象是否存在。
 - 消息关联：上传请求不携带也不认证 `messageId`；对象与消息的关联在 `POST /v1/messages` 受理时由不透明 `mediaIds` 建立（§2.5），未列出的对象保留孤儿 TTL。
@@ -447,7 +447,7 @@ interface MediaCancelResponse {
 本轮已确认：
 
 - 首期语音格式：**M4A / AAC**（`audio/mp4`）。
-- **10 MB 按明文计量**：客户端加密前校验；服务端按密文上限 **10 MiB + 128 KiB（10,616,832 字节）** 兜底（2026-12-11 定稿）。
+- **10 MB 按明文计量**：客户端加密前校验；标准密文精确长度 `C(n) = 24 + n + 16 × max(1, ceil(n / 1,048,576))`，10 MiB（10,485,760 B）→ 10,485,944 B（开销 184 B）；服务端按密文上限 **10 MiB + 128 KiB（10,616,832 字节，宽松兜底、含 130,888 B 余量、不反推明文）** 兜底（2026-12-11 定稿；2026-12-18 D11 核定开销公式）。
 - **Q2 取消信令**：新增 `media_cancel` 控制命令，按 `taskId` 取消；不使用绑定层自定义取消协议。
 - **Q4 元数据可见性**：中继只暴露 `kind=media` 与密文大小；mime、时长、尺寸全部放在加密内层，由内层 `t` 区分 image/voice。
 - **Q5 tombstone 与错误码粒度**：采用本文方案——`acked` 保留至原 TTL，`expired` 再保留 7 天（最长 14 天）；acked/unknown 返回 `NOT_FOUND`，expired（tombstone 仍在）返回 `MEDIA_EXPIRED`；重复 ack 幂等成功。
