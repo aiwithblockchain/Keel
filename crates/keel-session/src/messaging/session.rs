@@ -368,6 +368,16 @@ impl MessagingService {
     /// Delete-only and leaseless by design: it never creates anything, so it
     /// is safe on the erase path (a no-op once the deletion segment removed
     /// the tree) and is not one of the 23 fenced write points.
+    ///
+    /// Known older race (B1-1 review, kept by design): this path does not take
+    /// the storage gate read side or `media_ops`, unlike the new fenced
+    /// materialization/cleanup paths (lock order gate -> media_ops -> DB). A
+    /// concurrent materialization may therefore write and register a temp
+    /// view after this directory scan has finished, leaving an orphan
+    /// plaintext until the next lock hook, startup prepare, or cache clear.
+    /// That view is regenerable with no durable state change, and the lock
+    /// hook/erase deletion segment still removes the directory, so unifying the
+    /// lock order here is not required for correctness.
     fn clear_media_temp(&self) {
         super::media::clear_temp_dir(&self.media_temp_dir);
         self.media_handles

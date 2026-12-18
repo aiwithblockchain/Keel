@@ -159,15 +159,18 @@ fn checkpoint_wal_guarded(db: &MessageDb, gate: &Arc<StorageGate>, epoch: u64) {
 
 fn log_cleanup_failure(stage: &'static str, count: usize) {
     #[cfg(debug_assertions)]
-    eprintln!("{{\"m\":\"cleanup\",\"stage\":\"{stage}\",\"count\":{count}}}");
+    keel_core::log::write(format_args!(
+        "{{\"m\":\"cleanup\",\"stage\":\"{stage}\",\"count\":{count}}}"
+    ));
     #[cfg(not(debug_assertions))]
     let _ = (stage, count);
 }
 
-/// Removes detached kernel temp views and logs only a failure count when one
-/// cannot be unlinked. Leftovers stay unreferenced in the kernel temp dir and
-/// are cleared by the next lock hook or startup `prepare_temp_dir`.
-fn remove_temp_paths(paths: &[PathBuf]) {
+/// Removes detached kernel temp views and returns the failure count. Callers
+/// log failures only after releasing any storage gate/media locks. Leftovers
+/// stay unreferenced in the kernel temp dir and are cleared by the next lock
+/// hook or startup `prepare_temp_dir`.
+fn remove_temp_paths(paths: &[PathBuf]) -> usize {
     let mut failed = 0usize;
     for path in paths {
         match std::fs::remove_file(path) {
@@ -176,6 +179,10 @@ fn remove_temp_paths(paths: &[PathBuf]) {
             Err(_) => failed += 1,
         }
     }
+    failed
+}
+
+fn log_temp_delete_failures(failed: usize) {
     if failed > 0 {
         log_cleanup_failure("temp_delete_failed", failed);
     }
@@ -185,6 +192,40 @@ fn remove_temp_paths(paths: &[PathBuf]) {
 thread_local! {
     static FORCE_BOUNDARY_POST_VERIFY_EPOCH_FAIL: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    static CLEANUP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BACKPARSE_DECRYPT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) static LOG_SINK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn run_cleanup_test_hook() {
+    let hook = CLEANUP_TEST_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn arm_cleanup_test_hook(hook: impl FnOnce() + 'static) {
+    CLEANUP_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn note_backparse_decrypt() {
+    BACKPARSE_DECRYPT_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_backparse_decrypt_count() {
+    BACKPARSE_DECRYPT_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn backparse_decrypt_count() -> usize {
+    BACKPARSE_DECRYPT_COUNT.with(std::cell::Cell::get)
 }
 
 #[derive(Default)]
@@ -460,13 +501,15 @@ impl MessagingService {
                 log_cleanup_failure("startup_b_gate_failed", 1);
                 // Phase A already detached these plaintext views in memory;
                 // never leave them behind on an early exit.
-                remove_temp_paths(&batch.temp_paths);
+                log_temp_delete_failures(remove_temp_paths(&batch.temp_paths));
                 return;
             }
         };
         if guard.check_epoch(epoch).is_err() {
+            let temp_failed = remove_temp_paths(&batch.temp_paths);
+            drop(guard);
             log_cleanup_failure("startup_b_epoch_failed", 1);
-            remove_temp_paths(&batch.temp_paths);
+            log_temp_delete_failures(temp_failed);
             return;
         }
         let media_guard = lock_media_ops(&self.media_ops);
@@ -489,20 +532,22 @@ impl MessagingService {
                 Ok(())
             });
         if verified.is_err() {
-            log_cleanup_failure("startup_b_verify_failed", 1);
             // Phase A already detached these temp views from `media_handles`;
             // remove the plaintext even though the verification write failed.
-            remove_temp_paths(&batch.temp_paths);
+            let temp_failed = remove_temp_paths(&batch.temp_paths);
             drop(media_guard);
             drop(guard);
+            log_cleanup_failure("startup_b_verify_failed", 1);
+            log_temp_delete_failures(temp_failed);
             return;
         }
         if guard.check_epoch(epoch).is_err() {
             // Epoch moved while the read guard was held: leave ciphertext
             // alone, but still drop the plaintext temp views phase A detached.
-            remove_temp_paths(&batch.temp_paths);
+            let temp_failed = remove_temp_paths(&batch.temp_paths);
             drop(media_guard);
             drop(guard);
+            log_temp_delete_failures(temp_failed);
             return;
         }
         let mut temp_paths = batch.temp_paths.clone();
@@ -522,9 +567,10 @@ impl MessagingService {
         for relative in &batch.media_paths {
             self.media_files.remove(relative);
         }
-        remove_temp_paths(&temp_paths);
+        let temp_failed = remove_temp_paths(&temp_paths);
         drop(media_guard);
         drop(guard);
+        log_temp_delete_failures(temp_failed);
         if self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
             checkpoint_wal_guarded(&self.db, &self.gate, epoch);
             self.emit_expired_batch(&batch);
@@ -563,21 +609,22 @@ impl MessagingService {
                 // Without a read guard there is no safe fence to re-check
                 // handles under; mirror B1 and only drop the batch's own temp
                 // views.
-                remove_temp_paths(&batch.temp_paths);
+                log_temp_delete_failures(remove_temp_paths(&batch.temp_paths));
                 return false;
             }
         };
         if guard.check_epoch(epoch).is_err() {
-            log_cleanup_failure("startup_b_epoch_failed", 1);
             // The read guard is held, so read → media_ops is the legal order
             // to re-check and drain any residual handles registered between
             // Phase A and Phase B.
             let media_guard = lock_media_ops(&self.media_ops);
             let mut temp_paths = batch.temp_paths.clone();
             self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
-            remove_temp_paths(&temp_paths);
+            let temp_failed = remove_temp_paths(&temp_paths);
             drop(media_guard);
             drop(guard);
+            log_cleanup_failure("startup_b_epoch_failed", 1);
+            log_temp_delete_failures(temp_failed);
             return false;
         }
         let media_guard = lock_media_ops(&self.media_ops);
@@ -600,12 +647,13 @@ impl MessagingService {
                 Ok(())
             });
         if verified.is_err() {
-            log_cleanup_failure("startup_b_verify_failed", 1);
             let mut temp_paths = batch.temp_paths.clone();
             self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
-            remove_temp_paths(&temp_paths);
+            let temp_failed = remove_temp_paths(&temp_paths);
             drop(media_guard);
             drop(guard);
+            log_cleanup_failure("startup_b_verify_failed", 1);
+            log_temp_delete_failures(temp_failed);
             return false;
         }
         let post_verify_epoch_ok = guard.check_epoch(epoch).is_ok() && {
@@ -619,12 +667,13 @@ impl MessagingService {
             }
         };
         if !post_verify_epoch_ok {
-            log_cleanup_failure("startup_b_epoch_failed", 1);
             let mut temp_paths = batch.temp_paths.clone();
             self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
-            remove_temp_paths(&temp_paths);
+            let temp_failed = remove_temp_paths(&temp_paths);
             drop(media_guard);
             drop(guard);
+            log_cleanup_failure("startup_b_epoch_failed", 1);
+            log_temp_delete_failures(temp_failed);
             return false;
         }
         let mut temp_paths = batch.temp_paths.clone();
@@ -632,9 +681,10 @@ impl MessagingService {
         for relative in &batch.media_paths {
             self.media_files.remove(relative);
         }
-        remove_temp_paths(&temp_paths);
+        let temp_failed = remove_temp_paths(&temp_paths);
         drop(media_guard);
         drop(guard);
+        log_temp_delete_failures(temp_failed);
         true
     }
 
@@ -672,6 +722,10 @@ impl MessagingService {
     fn run_boundary_phase_a(&self, watermark: &mut Option<i64>) -> Result<CleanupBatch, DbError> {
         let media_guard = lock_media_ops(&self.media_ops);
         let now = self.clock.now_ms();
+        // Documented exception: Phase A runs under the caller's storage write
+        // lease, so re-acquiring the fence read side here would be
+        // `NestedLock`; this is the `*_locked` plain-connection transaction
+        // path for the lease, with no fence re-acquisition.
         let result = self.db.with_connection(|connection| {
             let transaction = connection.transaction()?;
             let batch =
@@ -756,16 +810,29 @@ enum CleanupStep {
     Stop,
 }
 
-fn cleanup_batch_guarded(
-    db: &MessageDb,
-    media_files: &media_files::MediaFiles,
-    gate: &Arc<StorageGate>,
+struct ExpiryCleanupContext<'a> {
+    db: &'a MessageDb,
+    media_files: &'a media_files::MediaFiles,
+    gate: &'a Arc<StorageGate>,
     epoch: u64,
-    media_ops: &Arc<Mutex<MediaOps>>,
-    media_handles: &Arc<Mutex<HashMap<String, PathBuf>>>,
-    clock: &Arc<dyn Clock>,
-    cancel: &Arc<ExpiryCancel>,
-) -> CleanupStep {
+    media_ops: &'a Arc<Mutex<MediaOps>>,
+    media_handles: &'a Arc<Mutex<HashMap<String, PathBuf>>>,
+    clock: &'a Arc<dyn Clock>,
+    cancel: &'a Arc<ExpiryCancel>,
+}
+
+fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
+    let ExpiryCleanupContext {
+        db,
+        media_files,
+        gate,
+        epoch,
+        media_ops,
+        media_handles,
+        clock,
+        cancel,
+    } = ctx;
+    let epoch = *epoch;
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
     }
@@ -777,6 +844,8 @@ fn cleanup_batch_guarded(
         return CleanupStep::Stop;
     }
     let media_guard = lock_media_ops(media_ops);
+    #[cfg(test)]
+    run_cleanup_test_hook();
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
     }
@@ -815,9 +884,10 @@ fn cleanup_batch_guarded(
     for relative in &batch.media_paths {
         media_files.remove(relative);
     }
-    remove_temp_paths(&batch.temp_paths);
+    let temp_failed = remove_temp_paths(&batch.temp_paths);
     drop(media_guard);
     drop(guard);
+    log_temp_delete_failures(temp_failed);
     if !cancel.is_cancelled() {
         checkpoint_wal_guarded(db, gate, epoch);
     }
@@ -827,6 +897,8 @@ fn cleanup_batch_guarded(
 fn decrypt_inbound_exp(vault: &Arc<VaultSession>, row: &db::StoredMessage) -> Option<u64> {
     let bytes = row.envelope.as_ref()?;
     let (key, canonical) = rows::peer_key(&row.peer).ok()?;
+    #[cfg(test)]
+    note_backparse_decrypt();
     let opened = vault.open_envelope(&canonical, &key, bytes).ok()?;
     keel_core::envelope::parse_inner_with_meta(&opened.inner)
         .ok()
@@ -895,7 +967,7 @@ fn worker_backparse_batch(
     });
 }
 
-fn run_expiry_worker(
+struct ExpiryWorkerContext {
     db: Arc<MessageDb>,
     files: media_files::MediaFiles,
     gate: Arc<StorageGate>,
@@ -906,67 +978,64 @@ fn run_expiry_worker(
     cancel: Arc<ExpiryCancel>,
     events: Arc<Mutex<Arc<dyn MessagingEventSink>>>,
     vault: Arc<VaultSession>,
-) {
+}
+
+fn run_expiry_worker(ctx: ExpiryWorkerContext) {
     'worker: loop {
-        if cancel.is_cancelled() {
+        if ctx.cancel.is_cancelled() {
             break;
         }
-        worker_backparse_batch(&db, &gate, epoch, &vault, &cancel);
+        worker_backparse_batch(&ctx.db, &ctx.gate, ctx.epoch, &ctx.vault, &ctx.cancel);
         for _ in 0..EXPIRY_PASS_MAX_BATCHES {
-            if cancel.is_cancelled() {
+            if ctx.cancel.is_cancelled() {
                 break 'worker;
             }
-            match cleanup_batch_guarded(
-                &db,
-                &files,
-                &gate,
-                epoch,
-                &media_ops,
-                &media_handles,
-                &clock,
-                &cancel,
-            ) {
+            let cleanup_ctx = ExpiryCleanupContext {
+                db: &ctx.db,
+                media_files: &ctx.files,
+                gate: &ctx.gate,
+                epoch: ctx.epoch,
+                media_ops: &ctx.media_ops,
+                media_handles: &ctx.media_handles,
+                clock: &ctx.clock,
+                cancel: &ctx.cancel,
+            };
+            match cleanup_batch_guarded(&cleanup_ctx) {
                 CleanupStep::Committed(batch) => {
-                    if !batch.is_empty() && !cancel.is_cancelled() && gate.epoch() == epoch {
-                        emit_expired_batch_shared(&events, &batch);
+                    if !batch.is_empty()
+                        && !ctx.cancel.is_cancelled()
+                        && ctx.gate.epoch() == ctx.epoch
+                    {
+                        emit_expired_batch_shared(&ctx.events, &batch);
                     }
                 }
                 CleanupStep::Empty | CleanupStep::Retry => break,
                 CleanupStep::Stop => break 'worker,
             }
         }
-        if cancel.wait_timeout(EXPIRY_TICK) {
+        if ctx.cancel.wait_timeout(EXPIRY_TICK) {
             break;
         }
     }
 }
 
 fn spawn_expiry_worker(service: &MessagingService) {
-    let db = Arc::clone(&service.db);
-    let files = service.media_files.clone();
-    let gate = Arc::clone(&service.gate);
-    let epoch = service.storage_epoch();
-    let media_ops = Arc::clone(&service.media_ops);
-    let media_handles = Arc::clone(&service.media_handles);
-    let clock = Arc::clone(&service.clock);
-    let cancel = Arc::clone(&service.expiry_cancel);
-    let events = Arc::clone(&service.events);
-    let vault = Arc::clone(&service.vault);
+    let ctx = ExpiryWorkerContext {
+        db: Arc::clone(&service.db),
+        files: service.media_files.clone(),
+        gate: Arc::clone(&service.gate),
+        epoch: service.storage_epoch(),
+        media_ops: Arc::clone(&service.media_ops),
+        media_handles: Arc::clone(&service.media_handles),
+        clock: Arc::clone(&service.clock),
+        cancel: Arc::clone(&service.expiry_cancel),
+        events: Arc::clone(&service.events),
+        vault: Arc::clone(&service.vault),
+    };
     let _ = std::thread::Builder::new()
         .name("keel-msg-expiry".to_owned())
         .spawn(move || {
-            run_expiry_worker(
-                db,
-                files,
-                gate,
-                epoch,
-                media_ops,
-                media_handles,
-                clock,
-                cancel,
-                events,
-                vault,
-            );
+            run_expiry_worker(ctx);
         });
 }
 
@@ -995,10 +1064,10 @@ fn sweep_media_objects_guarded(
     let stats = files.sweep_orphans_batched(gate, now_ms, &referenced);
     #[cfg(debug_assertions)]
     if stats.deleted > 0 || stats.skipped > 0 || stats.aborted_epoch {
-        eprintln!(
+        keel_core::log::write(format_args!(
             "{{\"m\":\"media.sweep\",\"deleted\":{},\"skipped\":{},\"aborted\":{}}}",
             stats.deleted, stats.skipped, stats.aborted_epoch as u8
-        );
+        ));
     }
     Some(stats)
 }
@@ -1035,6 +1104,8 @@ fn register_messaging_lock_hook(
         // close one atomic boundary for late writers (design §5.3①/§5.4).
         // A nested acquisition would mean this thread already holds the
         // fence while locking — a bug; fail closed and keep going.
+        #[cfg(debug_assertions)]
+        let mut lock_diag: Option<&'static str> = None;
         let lease = match gate.maintenance_lease() {
             Ok(lease) => Some(lease),
             // Under the v7.1 order the erase's own hook ran before the
@@ -1043,7 +1114,10 @@ fn register_messaging_lock_hook(
             // which serializes it.
             Err(crate::storage::GateError::EraseLatched) => {
                 #[cfg(debug_assertions)]
-                eprintln!("{{\"m\":\"lock.hook\",\"note\":\"erase_deletion_in_progress\"}}");
+                {
+                    lock_diag =
+                        Some("{\"m\":\"lock.hook\",\"note\":\"erase_deletion_in_progress\"}");
+                }
                 None
             }
             Err(_) => {
@@ -1053,7 +1127,9 @@ fn register_messaging_lock_hook(
                 // going.
                 #[cfg(debug_assertions)]
                 {
-                    eprintln!("{{\"m\":\"lock.hook\",\"error\":\"nested_lease\"}}");
+                    keel_core::log::write(format_args!(
+                        "{{\"m\":\"lock.hook\",\"error\":\"nested_lease\"}}"
+                    ));
                     panic!("lock hook acquired the fence while this thread already held it")
                 }
                 #[cfg(not(debug_assertions))]
@@ -1073,16 +1149,20 @@ fn register_messaging_lock_hook(
             Ok(guard) => Some(guard),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                 #[cfg(debug_assertions)]
-                eprintln!("{{\"m\":\"lock.hook\",\"error\":\"media_ops_poisoned\"}}");
+                {
+                    lock_diag = Some("{\"m\":\"lock.hook\",\"error\":\"media_ops_poisoned\"}");
+                }
                 Some(poisoned.into_inner())
             }
             Err(std::sync::TryLockError::WouldBlock) => {
                 #[cfg(debug_assertions)]
-                eprintln!("{{\"m\":\"lock.hook\",\"error\":\"media_ops_contended\"}}");
+                {
+                    lock_diag = Some("{\"m\":\"lock.hook\",\"error\":\"media_ops_contended\"}");
+                }
                 None
             }
         };
-        if let Some(_media_guard) = media_guard {
+        if media_guard.is_some() {
             db.close();
             let drained: Vec<PathBuf> = {
                 let mut handles = media_handles
@@ -1107,6 +1187,7 @@ fn register_messaging_lock_hook(
             }
             media::clear_temp_dir(&media_temp_dir);
         }
+        drop(media_guard);
         if matches!(signal, LockSignal::Wiped) {
             let _ = tokens.clear();
         }
@@ -1114,6 +1195,11 @@ fn register_messaging_lock_hook(
         *session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionState::default();
+        drop(lease);
+        #[cfg(debug_assertions)]
+        if let Some(line) = lock_diag {
+            keel_core::log::write(format_args!("{line}"));
+        }
     }));
 }
 
@@ -1431,9 +1517,9 @@ impl MessagingService {
             let startup_batch = match service.run_startup_phase_a() {
                 Ok(batch) => batch,
                 Err(_) => {
-                    log_cleanup_failure("startup_a_failed", 1);
                     service.db().close();
                     drop(lease);
+                    log_cleanup_failure("startup_a_failed", 1);
                     return Err(internal_error());
                 }
             };
@@ -1556,16 +1642,17 @@ impl MessagingService {
 #[cfg(test)]
 impl MessagingService {
     pub(crate) fn expiry_cleanup_batch_for_test(&self) -> bool {
-        match cleanup_batch_guarded(
-            &self.db,
-            &self.media_files,
-            &self.gate,
-            self.storage_epoch(),
-            &self.media_ops,
-            &self.media_handles,
-            &self.clock,
-            &self.expiry_cancel,
-        ) {
+        let ctx = ExpiryCleanupContext {
+            db: &self.db,
+            media_files: &self.media_files,
+            gate: &self.gate,
+            epoch: self.storage_epoch(),
+            media_ops: &self.media_ops,
+            media_handles: &self.media_handles,
+            clock: &self.clock,
+            cancel: &self.expiry_cancel,
+        };
+        match cleanup_batch_guarded(&ctx) {
             CleanupStep::Committed(batch) => {
                 if !batch.is_empty()
                     && self.gate.epoch() == self.storage_epoch()

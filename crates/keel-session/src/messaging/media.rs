@@ -58,7 +58,7 @@ fn guarded_command_error(site: &'static str, error: GuardedError<CommandError>) 
                     GateError::EraseLatched => "erase_latched",
                     GateError::EpochChanged { .. } => "epoch_changed",
                 };
-                eprintln!("{}", fs_guard_line(site, kind));
+                keel_core::log::write(format_args!("{}", fs_guard_line(site, kind)));
             }
             #[cfg(not(debug_assertions))]
             {
@@ -252,7 +252,7 @@ fn profile_stage(op: &str, stage: &str, ms: f64, bytes: Option<u64>) {
         "ms": (ms * 10.0).round() / 10.0,
         "bytes": bytes,
     });
-    eprintln!("{line}");
+    keel_core::log::write(format_args!("{line}"));
 }
 
 #[cfg(not(debug_assertions))]
@@ -360,7 +360,9 @@ fn settle_stored_object(
             // A lease is already held on this thread: the caller is wrong,
             // the file is not. Keep it for the sweep.
             #[cfg(debug_assertions)]
-            eprintln!("{{\"m\":\"media.settle\",\"error\":\"nested_lease\"}}");
+            keel_core::log::write(format_args!(
+                "{{\"m\":\"media.settle\",\"error\":\"nested_lease\"}}"
+            ));
         }
         // `read()` cannot report an epoch change today; if it ever does, the
         // file belongs to no live generation, so drop it like the stale case.
@@ -1562,6 +1564,8 @@ impl MessagingService {
             guarded_command_error("materialize_temp_media", GuardedError::Gate(error))
         })?;
         let media_guard = lock_media_ops(&self.media_ops);
+        #[cfg(test)]
+        run_materialize_test_hook();
         let media_id = stored.media_id.as_deref().ok_or_else(internal_error)?;
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let alive = self
@@ -1656,6 +1660,21 @@ impl MessagingService {
                 already_acked: true,
             });
         }
+        // An expired-but-uncleaned or tombstoned row is already gone for
+        // ack purposes: report it locally without the network or any write so
+        // cleanup ordering (before/after this check) cannot resurrect it.
+        let now_i = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let alive = self
+            .db
+            .with_connection(|connection| Ok(media_object_alive(connection, &media_id, now_i)?))
+            .map_err(CommandError::from)?;
+        if !alive {
+            return Ok(MediaAckResponse {
+                media_id,
+                acked_at: None,
+                already_acked: true,
+            });
+        }
         let persisted = stored
             .ciphertext_path
             .as_deref()
@@ -1716,6 +1735,36 @@ impl MessagingService {
             acked_at: Some(now),
             already_acked: false,
         })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static MATERIALIZE_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_materialize_test_hook() {
+    let hook = MATERIALIZE_TEST_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn arm_materialize_test_hook(hook: impl FnOnce() + 'static) {
+    MATERIALIZE_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+impl MessagingService {
+    pub(crate) fn materialize_temp_media_for_test(
+        &self,
+        stored: &StoredMedia,
+        plaintext: &[u8],
+    ) -> Result<String, CommandError> {
+        self.materialize_temp_media(stored, plaintext)
     }
 }
 
@@ -1840,6 +1889,76 @@ mod tests {
         assert!(
             files.exists(&relative),
             "a call-site bug must not delete the object"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn kernel_log_sink_receives_exact_redacted_line_and_replaces_cleanly() {
+        // The sink is process-wide. Serialize sink tests; unrelated parallel
+        // tests may log during this short window, their lines are ignored by
+        // the filter below and the previous sink is restored on drop.
+        let _serial = crate::messaging::LOG_SINK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        struct Restore(Option<keel_core::log::LogSink>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(sink) => {
+                        keel_core::log::set_sink(sink);
+                    }
+                    None => {
+                        keel_core::log::clear_sink();
+                    }
+                }
+            }
+        }
+
+        let first_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&first_lines);
+        let previous = keel_core::log::set_sink(Arc::new(move |line: &str| {
+            if line.contains("\"site\":\"log_sink_probe\"") {
+                captured
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line.to_owned());
+            }
+        }));
+        let _restore = Restore(previous);
+        let _ = guarded_command_error("log_sink_probe", GuardedError::Gate(GateError::NestedLock));
+        {
+            let lines = first_lines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(
+                lines.as_slice(),
+                [r#"{"m":"fs.guard","site":"log_sink_probe","kind":"nested_lease"}"#],
+                "sink sees the exact already-redacted line without added fields"
+            );
+        }
+
+        let second_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_second = Arc::clone(&second_lines);
+        let replaced = keel_core::log::set_sink(Arc::new(move |line: &str| {
+            if line.contains("\"site\":\"log_sink_probe_2\"") {
+                captured_second
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line.to_owned());
+            }
+        }));
+        assert!(replaced.is_some(), "set_sink returns the previous sink");
+        let _ = guarded_command_error(
+            "log_sink_probe_2",
+            GuardedError::Gate(GateError::EraseLatched),
+        );
+        let second = second_lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(
+            second.as_slice(),
+            [r#"{"m":"fs.guard","site":"log_sink_probe_2","kind":"erase_latched"}"#]
         );
     }
 }

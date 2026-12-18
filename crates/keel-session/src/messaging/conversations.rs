@@ -22,16 +22,22 @@ pub(crate) fn derived_avatar_id(address: &str) -> u32 {
     (u64::from_be_bytes(head) % u64::from(AVATAR_POOL_SIZE)) as u32
 }
 
+const MARK_READ_BACKPARSE_BATCH_ROWS: i64 = 200;
+const MARK_READ_BACKPARSE_MAX_BATCHES: usize = 5;
+
 impl MessagingService {
     pub fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
         self.vault.chat_address()?;
         // A conversation belongs in the main list when the user initiated it
         // (an outbound message exists) or when it is accepted. An inbound-only
         // pending request stays in `request_list`; accepted peers without any
-        // local message still show up and sort last. An expired outbound keeps
-        // the row so `lastMessageStatus` can show that the request expired.
-        // A locally blocked peer is hidden entirely (Apple 1.2); the messages
-        // stay in the local database and only the list view drops them.
+        // local message still show up and sort last. An expired or tombstoned
+        // outbound keeps the peer row here, but `conversation_summary` filters
+        // it out of last-message selection, so the summary reports
+        // `lastMessageStatus = None` (B1-3 tolerated fallback) rather than an
+        // expired status. A locally blocked peer is hidden entirely (Apple
+        // 1.2); the messages stay in the local database and only the list view
+        // drops them.
         let peers: Vec<String> = self
             .db
             .with_connection(|connection| {
@@ -82,10 +88,13 @@ impl MessagingService {
         // Lazy backparse runs only here (or in the expiry worker's explicit
         // batch): pure readers such as message_list never write. Read
         // candidates and decrypt outside the database lock in bounded batches,
-        // then persist every attempted row plus unread/anchor atomically.
+        // capped at `MARK_READ_BACKPARSE_MAX_BATCHES` per call so one read
+        // cannot hold an unbounded transaction; any remaining old rows stay
+        // `exp_checked = 0` for the next mark_read or the worker. Persist every
+        // attempted row plus unread/anchor atomically.
         let mut attempted: Vec<(String, Option<u64>)> = Vec::new();
         let mut cursor: Option<i64> = None;
-        loop {
+        for _ in 0..MARK_READ_BACKPARSE_MAX_BATCHES {
             let candidates = self
                 .db
                 .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
@@ -95,7 +104,7 @@ impl MessagingService {
                          AND envelope IS NOT NULL AND exp_secs IS NULL \
                          AND expire_at IS NULL AND exp_checked = 0 \
                          AND (?3 IS NULL OR local_seq < ?3) \
-                         ORDER BY local_seq DESC LIMIT 200"
+                         ORDER BY local_seq DESC LIMIT {MARK_READ_BACKPARSE_BATCH_ROWS}"
                     );
                     let mut statement = connection.prepare(&sql)?;
                     let iter = statement.query_map(
@@ -172,6 +181,8 @@ impl MessagingService {
     fn extract_inbound_exp(&self, row: &StoredMessage) -> Option<u64> {
         let bytes = row.envelope.as_ref()?;
         let (key, canonical) = rows::peer_key(&row.peer).ok()?;
+        #[cfg(test)]
+        super::note_backparse_decrypt();
         let opened = self.vault.open_envelope(&canonical, &key, bytes).ok()?;
         keel_core::envelope::parse_inner_with_meta(&opened.inner)
             .ok()

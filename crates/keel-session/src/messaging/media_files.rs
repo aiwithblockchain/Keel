@@ -342,7 +342,9 @@ impl MediaFiles {
                 // being indistinguishable from a fence-blocked one, under the
                 // same debug-only switch as the sweep family's other lines.
                 #[cfg(debug_assertions)]
-                eprintln!("{{\"m\":\"media.sweep\",\"error\":\"lease_timeout\"}}");
+                keel_core::log::write(format_args!(
+                    "{{\"m\":\"media.sweep\",\"error\":\"lease_timeout\"}}"
+                ));
                 return self.skip_batch(gate, batch, round_epoch, now_ms, referenced, stats);
             }
             Err(GateError::NestedLock) => {
@@ -350,7 +352,9 @@ impl MediaFiles {
                 // the files are not. Keep them for the next sweep, the same
                 // rule `settle_stored_object` applies.
                 #[cfg(debug_assertions)]
-                eprintln!("{{\"m\":\"media.sweep\",\"error\":\"nested_lease\"}}");
+                keel_core::log::write(format_args!(
+                    "{{\"m\":\"media.sweep\",\"error\":\"nested_lease\"}}"
+                ));
                 return self.skip_batch(gate, batch, round_epoch, now_ms, referenced, stats);
             }
             Err(GateError::EraseLatched) => {

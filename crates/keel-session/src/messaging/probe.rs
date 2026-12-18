@@ -51,10 +51,10 @@ async fn probe_with(transport: &dyn HttpTransport, base_url: &str) -> NetworkPro
     };
     // Diagnostics only; the URL, headers and body are never logged.
     #[cfg(debug_assertions)]
-    eprintln!(
+    keel_core::log::write(format_args!(
         "[keel-net-probe] reachable={} latency_ms={:?}",
         response.reachable, response.latency_ms
-    );
+    ));
     response
 }
 

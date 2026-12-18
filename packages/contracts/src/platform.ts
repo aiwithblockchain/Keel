@@ -229,7 +229,9 @@ export interface PlatformAdapter {
    * manual route to default on external changes), `interruption {phase}`
    * (`began` pauses while keeping progress
    * and never auto-resumes, next resume uses the default earpiece; `ended`
-   * only clears the interruption flag), `audibility {audible}` (best effort;
+   * only clears the interruption flag; iOS-only today — Android keeps
+   * `interruption` in its legacy callback whitelist but emits none because
+   * Chromium owns audio focus), `audibility {audible}` (best effort;
    * only speaker output with `audible: false` blocks playback and shows the
    * muted hint; earpiece/headphones/Bluetooth are never blocked),
    * `suspended` (the shell has already released audio; the UI stops and

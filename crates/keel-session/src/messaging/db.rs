@@ -456,9 +456,11 @@ impl MessageDb {
     /// or the fence read side inside the closure: the message database is
     /// last in the fixed lock order, so any acquisition here would invert it.
     ///
-    /// Documented exception: the build's `purge_quarantine` runs inside the
-    /// storage write lease (`open_ready`), where taking the fence again would
-    /// be `NestedLock`; that is the `*_locked` form and is safe.
+    /// Documented exceptions: the build's `purge_quarantine` and the expiry
+    /// cleanup Phase A transactions (startup and NextLogin boundary) run
+    /// inside a storage write lease (`open_ready` / the maintenance lease),
+    /// where taking the fence again would be `NestedLock`; those are the
+    /// `*_locked` forms and are safe.
     pub fn with_connection<T>(
         &self,
         read: impl FnOnce(&mut Connection) -> Result<T, DbError>,
@@ -547,7 +549,9 @@ pub(crate) fn guarded_db_error(site: &'static str, error: GuardedError<DbError>)
                     GateError::EraseLatched => "erase_latched",
                     GateError::EpochChanged { .. } => "epoch_changed",
                 };
-                eprintln!("{{\"m\":\"db.guard\",\"site\":\"{site}\",\"kind\":\"{kind}\"}}");
+                keel_core::log::write(format_args!(
+                    "{{\"m\":\"db.guard\",\"site\":\"{site}\",\"kind\":\"{kind}\"}}"
+                ));
             }
             #[cfg(not(debug_assertions))]
             {

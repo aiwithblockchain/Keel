@@ -207,7 +207,7 @@ fn log_transport_error(context: &str, error: &reqwest::Error) {
     }
     #[cfg(debug_assertions)]
     {
-        eprintln!(
+        keel_core::log::write(format_args!(
             "[keel-net-diag] {context}: timeout={} connect={} request={} body={} decode={} redirect={} status={} builder={}",
             error.is_timeout(),
             error.is_connect(),
@@ -217,19 +217,21 @@ fn log_transport_error(context: &str, error: &reqwest::Error) {
             error.is_redirect(),
             error.is_status(),
             error.is_builder(),
-        );
+        ));
         let mut cause = std::error::Error::source(error);
         let mut depth = 0u32;
         while let Some(source) = cause {
             depth += 1;
             let message = redact_urls(&source.to_string());
             if let Some(io) = source.downcast_ref::<std::io::Error>() {
-                eprintln!(
+                keel_core::log::write(format_args!(
                     "[keel-net-diag] {context} cause[{depth}] io kind={:?}: {message}",
                     io.kind()
-                );
+                ));
             } else {
-                eprintln!("[keel-net-diag] {context} cause[{depth}]: {message}");
+                keel_core::log::write(format_args!(
+                    "[keel-net-diag] {context} cause[{depth}]: {message}"
+                ));
             }
             cause = std::error::Error::source(source);
         }

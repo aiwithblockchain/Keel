@@ -70,27 +70,36 @@ impl MessagingService {
         })
     }
 
-    /// Evidence body for a stored message the local address received. The
-    /// server only accepts messages this address is the recipient of, so an
-    /// outbound or unknown id is rejected locally without a request.
+    /// Evidence body for a live stored message the local address received.
+    /// The server only accepts messages this address is the recipient of, so
+    /// an outbound or unknown id is rejected locally without a request.
+    /// Tombstoned rows and expired-but-uncleaned rows are treated as gone:
+    /// they fail closed as `NotFound` before plaintext, envelope or network
+    /// handling.
     fn message_report_body(
         &self,
         message_id: &str,
         request: &ReportSubmitRequest,
     ) -> Result<Value, CommandError> {
         let row = self.message_row(message_id)?.ok_or_else(not_found)?;
+        let now = self.clock.now_ms();
+        if row.deleted_at.is_some() || row.expire_at.is_some_and(|expire_at| expire_at <= now) {
+            return Err(not_found());
+        }
+        // Only inbound rows are reportable; outbound rows the server would
+        // reject, so refuse them locally.
         if row.direction != rows::DIRECTION_IN {
             return Err(not_found());
         }
-        // A plaintext request is invalid for anything but a text row before
-        // evidence is even considered.
+        // A plaintext request is invalid for anything but a live text row
+        // before evidence is even considered.
         if request.include_plaintext && row.kind != rows::KIND_TEXT {
             return Err(invalid());
         }
         // The local outer envelope is the evidence the server needs once it
-        // has dropped its own copy on ack. It is always sent; a row without
-        // one cannot be reported (fail closed as invalid input rather than
-        // degrade the target).
+        // has dropped its own copy on ack. It is always sent; a live row
+        // without one cannot be reported (fail closed as invalid input rather
+        // than degrade the target).
         let envelope = row
             .envelope
             .as_deref()
@@ -107,7 +116,7 @@ impl MessagingService {
         });
 
         if request.include_plaintext {
-            // The row is text (checked above); plaintext is attached only when
+            // Only live text rows reach here; plaintext is attached only when
             // it decrypts locally.
             let text = Zeroizing::new(self.decrypt_row(&row).ok_or_else(invalid)?);
             if text.len() > PLAINTEXT_MAX_BYTES {

@@ -16,6 +16,10 @@ pub mod address;
 pub mod messaging;
 pub mod storage;
 
+/// Shared kernel log sink API, re-exported for shells that depend on this
+/// crate (`keel_session::log::set_sink`).
+pub use keel_core::log;
+
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};

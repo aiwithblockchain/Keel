@@ -4767,6 +4767,63 @@ async fn report_unknown_or_outbound_message_is_not_found_without_a_request() {
 }
 
 #[tokio::test]
+async fn report_tombstoned_or_expired_uncleaned_message_is_not_found_without_a_request() {
+    let harness = harness("report-dead", true);
+    let (_, peer_address) = peer();
+    let expired_id = http::base64url_encode(&[0x58u8; 16]);
+    let tomb_id = http::base64url_encode(&[0x59u8; 16]);
+    insert_test_message_row(
+        &harness,
+        &expired_id,
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(1),
+        true,
+    );
+    insert_test_message_row(
+        &harness,
+        &tomb_id,
+        &peer_address,
+        rows::DIRECTION_IN,
+        2,
+        None,
+        true,
+    );
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = 1 WHERE id = ?1",
+                [&tomb_id],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone");
+    let before = harness.mock.requests().len();
+    for message_id in [&expired_id, &tomb_id] {
+        let error = harness
+            .service
+            .report_submit(keel_contracts::report::ReportSubmitRequest {
+                target: keel_contracts::report::ReportTarget::Message {
+                    message_id: message_id.clone(),
+                },
+                category: keel_contracts::report::ReportCategory::Spam,
+                include_plaintext: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound, "{message_id} is gone");
+    }
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "dead rows never reach the network"
+    );
+}
+
+#[tokio::test]
 async fn report_network_failure_leaves_no_local_state() {
     let harness = harness("report-offline", true);
     login(&harness).await;
@@ -6406,6 +6463,182 @@ async fn lazy_backparse_once_covers_old_rows_failures_and_worker_without_anchor(
     assert_eq!(after.4, 1);
 }
 
+#[tokio::test]
+async fn mark_read_backparse_caps_batches_per_call_and_finishes_on_next_calls() {
+    let harness = harness("expiry-backparse-cap", false);
+    let (_, peer_address) = peer();
+    let total = 1002i64;
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            for index in 0..total {
+                transaction.execute(
+                    "INSERT INTO messages \
+                     (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                      envelope, unread, exp_checked) \
+                     VALUES (?1, 1, ?2, 1, 'delivered', 100, 100, ?3, X'00', 1, 0)",
+                    rusqlite::params![
+                        format!("cap-{index}"),
+                        &peer_address,
+                        index + 1
+                    ],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(())
+        })
+        .expect("seed cap rows");
+    let checked_counts = |harness: &Harness| -> (i64, i64) {
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT COALESCE(SUM(CASE WHEN exp_checked = 1 THEN 1 ELSE 0 END), 0), \
+                     COALESCE(SUM(CASE WHEN exp_checked = 0 THEN 1 ELSE 0 END), 0) \
+                     FROM messages",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .expect("checked counts")
+    };
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("first mark read");
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        1000,
+        "at most five 200-row batches decrypt per call"
+    );
+    assert_eq!(checked_counts(&harness), (1000, 2));
+
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("second mark read");
+    assert_eq!(super::backparse_decrypt_count(), 2);
+    assert_eq!(checked_counts(&harness), (1002, 0));
+
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("third mark read");
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        0,
+        "fully checked rows trigger no decrypt"
+    );
+    let unread: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COALESCE(SUM(unread), 0) FROM messages",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("unread");
+    assert_eq!(unread, 0);
+}
+
+#[tokio::test]
+async fn mark_read_backparse_m7_decrypts_no_exp_or_corrupt_rows_once() {
+    let harness = harness("expiry-backparse-m7", false);
+    let (peer_key, peer_address) = peer();
+    let no_exp = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xE7; 16],
+        1_000,
+        "no expiry once",
+        None,
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&no_exp, 5)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET exp_checked = 0, exp_secs = NULL, read_at = NULL, \
+                 expire_at = NULL, unread = 1 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("downgrade no-exp row");
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("first mark read");
+    assert_eq!(super::backparse_decrypt_count(), 1);
+    let first = expiry_row(&harness, &applied.message_id);
+    assert_eq!(first.0, None);
+    assert_eq!(first.2, None);
+    assert_eq!(first.4, 1);
+    assert_eq!(first.5, 0);
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("second mark read");
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        0,
+        "no-exp row is not decrypted again"
+    );
+
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let seq: i64 = connection.query_row(
+                "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
+                [],
+                |row| row.get(0),
+            )?;
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                  envelope, unread, exp_checked) \
+                 VALUES ('m7-corrupt', 1, ?1, 1, 'delivered', 10, 10, ?2, X'00', 1, 0)",
+                rusqlite::params![&peer_address, seq],
+            )?;
+            Ok(())
+        })
+        .expect("corrupt row");
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("corrupt mark read");
+    assert_eq!(super::backparse_decrypt_count(), 1);
+    assert_eq!(expiry_row(&harness, "m7-corrupt").4, 1);
+    super::reset_backparse_decrypt_count();
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("repeat corrupt mark read");
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        0,
+        "failed parse stays checked and is not retried"
+    );
+}
+
 fn insert_test_message_row(
     harness: &Harness,
     id: &str,
@@ -6905,6 +7138,76 @@ async fn late_media_ack_after_expiry_is_already_acked_without_resurrection() {
 }
 
 #[tokio::test]
+async fn media_ack_expired_uncleaned_or_tombstoned_row_is_already_acked_without_network() {
+    let harness = harness("expiry-uncleaned-media-ack", false);
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    let before = harness.mock.requests().len();
+    let ack_row = |harness: &Harness| -> Option<i64> {
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT acked_at FROM media_objects WHERE media_id = 'media-in'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("ack row")
+    };
+    let expired_ack = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("expired-uncleaned ack");
+    assert!(expired_ack.already_acked);
+    assert_eq!(expired_ack.acked_at, None);
+    assert_eq!(harness.mock.requests().len(), before);
+    assert_eq!(ack_row(&harness), None, "early already_acked never writes acked_at");
+
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = NULL, deleted_at = 1 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone");
+    let tomb_ack = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("tombstoned ack");
+    assert!(tomb_ack.already_acked);
+    assert_eq!(tomb_ack.acked_at, None);
+    assert_eq!(harness.mock.requests().len(), before);
+    assert_eq!(ack_row(&harness), None);
+}
+
+#[tokio::test]
 async fn cleanup_batch_is_capped_at_200_and_emits_only_when_rows_were_deleted() {
     let clock = ManualClock::new(1_700_000_000_000);
     let harness = harness_with_clock(
@@ -7218,6 +7521,61 @@ async fn lock_hook_media_ops_contention_fails_closed_without_blocking() {
     assert!(!temp_file.exists(), "kernel temp is still cleared");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn lock_hook_contention_diagnostic_is_logged_after_lease_release() {
+    struct Restore(Option<keel_core::log::LogSink>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(sink) => {
+                    keel_core::log::set_sink(sink);
+                }
+                None => {
+                    keel_core::log::clear_sink();
+                }
+            }
+        }
+    }
+
+    let _serial = super::LOG_SINK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let harness = harness("expiry-lockhook-log-outside-lock", false);
+    harness.service.expiry_cancel.cancel();
+    drop(harness.gate.maintenance_lease().expect("worker stopped"));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<(bool, String)>::new()));
+    let sink_observed = Arc::clone(&observed);
+    let gate = Arc::clone(&harness.gate);
+    let previous = keel_core::log::set_sink(Arc::new(move |line: &str| {
+        if line.contains("\"error\":\"media_ops_contended\"") {
+            let lease = gate.maintenance_lease();
+            let lease_free = lease.is_ok();
+            drop(lease);
+            sink_observed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((lease_free, line.to_owned()));
+        }
+    }));
+    let _restore = Restore(previous);
+    let media_guard = super::lock_media_ops(&harness.service.media_ops);
+    harness.vault.lock().expect("lock");
+    drop(media_guard);
+    let observed = observed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(observed.len(), 1, "one contention diagnostic emitted");
+    assert_eq!(
+        observed[0].1, r#"{"m":"lock.hook","error":"media_ops_contended"}"#,
+        "the diagnostic text is unchanged"
+    );
+    assert!(
+        observed[0].0,
+        "the sink must run after the lock hook releases its write lease"
+    );
+}
+
 #[tokio::test]
 async fn lock_hook_waits_for_media_guard_then_completes_within_deadline() {
     let harness = harness("expiry-lockhook-deadline", false);
@@ -7260,6 +7618,267 @@ async fn startup_cleanup_and_lock_hook_complete_concurrently_within_deadline() {
         .expect("lock hook completed within deadline");
     assert!(done);
     lock_thread.join().expect("join lock thread");
+}
+
+#[test]
+fn worker_cleanup_holding_read_and_media_ops_completes_with_lock_hook_without_deadlock() {
+    let harness = harness("expiry-real-worker-lock", false);
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    let stored = harness
+        .service
+        .load_media_by_id("media-in")
+        .expect("load")
+        .expect("stored");
+    let temp_path = harness
+        .service
+        .materialize_temp_media_for_test(&stored, b"live view")
+        .expect("materialize");
+    assert!(std::path::Path::new(&temp_path).is_file());
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = 1, exp_secs = 86400 WHERE id = ?1",
+                [&applied.message_id],
+            )?;
+            Ok(())
+        })
+        .expect("expire");
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let cleaned = std::thread::scope(|scope| {
+        let service = &harness.service;
+        let cleanup = scope.spawn(move || {
+            super::arm_cleanup_test_hook(move || {
+                entered_tx.send(()).expect("hook entered");
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("hook released");
+            });
+            service.expiry_cleanup_batch_for_test()
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("cleanup reached hook holding read guard + media_ops");
+        let vault = Arc::clone(&harness.vault);
+        let (lock_tx, lock_rx) = std::sync::mpsc::channel::<bool>();
+        let lock_thread = std::thread::spawn(move || {
+            let locked = vault.lock().is_ok();
+            let _ = lock_tx.send(locked);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            lock_rx.try_recv().is_err(),
+            "lock hook must wait for the worker's read guard + media_ops"
+        );
+        release_tx.send(()).expect("release cleanup");
+        let cleaned = cleanup.join().expect("join cleanup");
+        assert!(cleaned);
+        let locked = lock_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("lock hook completed within deadline");
+        assert!(locked);
+        lock_thread.join().expect("join lock hook");
+        cleaned
+    });
+    assert!(cleaned);
+    assert!(!harness.service.db().is_open(), "lock hook still closes db");
+    assert!(
+        !std::path::Path::new(&temp_path).exists(),
+        "cleanup removed the temp view"
+    );
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).expect("temp dir").count(),
+        0,
+        "no kernel temp residue"
+    );
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "no handle residue"
+    );
+    let connection =
+        rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let (deleted_at, media_count): (Option<i64>, i64) = connection
+        .query_row(
+            "SELECT (SELECT deleted_at FROM messages WHERE id = ?1), \
+             (SELECT count(*) FROM media_objects WHERE media_id = 'media-in')",
+            [&applied.message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("raw row");
+    assert!(deleted_at.is_some());
+    assert_eq!(media_count, 0);
+}
+
+#[test]
+fn materialize_holding_locks_completes_with_startup_cleanup_without_deadlock_or_residue() {
+    let harness = harness("expiry-real-materialize-startup", false);
+    harness.service.expiry_cancel.cancel();
+    drop(harness.gate.maintenance_lease().expect("worker stopped"));
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    let live = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    let stored = harness
+        .service
+        .load_media_by_id("media-in")
+        .expect("load")
+        .expect("stored");
+    let (_, peer_address) = peer();
+    insert_test_message_row(
+        &harness,
+        "startup-expired",
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        Some(1),
+        true,
+    );
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let path = std::thread::scope(|scope| {
+        let service = &harness.service;
+        let materialize = scope.spawn(move || {
+            super::media::arm_materialize_test_hook(move || {
+                entered_tx.send(()).expect("hook entered");
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("hook released");
+            });
+            service.materialize_temp_media_for_test(&stored, b"live")
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("materialize reached hook holding read guard + media_ops");
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let cleanup = scope.spawn(move || {
+            let cleaned = service.startup_cleanup_once_for_test();
+            let _ = done_tx.send(cleaned);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "startup cleanup must wait for the materialize read guard"
+        );
+        release_tx.send(()).expect("release materialize");
+        let path = materialize
+            .join()
+            .expect("join materialize")
+            .expect("materialize succeeds");
+        let cleaned = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("startup cleanup completed within deadline");
+        assert!(cleaned);
+        cleanup.join().expect("join startup cleanup");
+        path
+    });
+    assert!(
+        expiry_row(&harness, "startup-expired").3.is_some(),
+        "startup cleanup tombstoned the expired row"
+    );
+    assert!(
+        expiry_row(&harness, &live.message_id).3.is_none(),
+        "live row stays untouched"
+    );
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "live temp view remains registered"
+    );
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).expect("temp dir").count(),
+        1
+    );
+    let handles = harness
+        .service
+        .media_handles
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(handles.get("media-in"), Some(&PathBuf::from(&path)));
+}
+
+#[test]
+fn materialize_holding_locks_completes_with_lock_hook_without_deadlock_or_residue() {
+    let harness = harness("expiry-real-materialize-lock", false);
+    harness.service.expiry_cancel.cancel();
+    drop(harness.gate.maintenance_lease().expect("worker stopped"));
+    let (bytes, _ciphertext) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 5).expect("apply");
+    let stored = harness
+        .service
+        .load_media_by_id("media-in")
+        .expect("load")
+        .expect("stored");
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let path = std::thread::scope(|scope| {
+        let service = &harness.service;
+        let materialize = scope.spawn(move || {
+            super::media::arm_materialize_test_hook(move || {
+                entered_tx.send(()).expect("hook entered");
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("hook released");
+            });
+            service.materialize_temp_media_for_test(&stored, b"live")
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("materialize reached hook holding read guard + media_ops");
+        let vault = Arc::clone(&harness.vault);
+        let (lock_tx, lock_rx) = std::sync::mpsc::channel::<bool>();
+        let lock_thread = std::thread::spawn(move || {
+            let locked = vault.lock().is_ok();
+            let _ = lock_tx.send(locked);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            lock_rx.try_recv().is_err(),
+            "lock hook must wait for the materialize read guard + media_ops"
+        );
+        release_tx.send(()).expect("release materialize");
+        let path = materialize
+            .join()
+            .expect("join materialize")
+            .expect("materialize succeeds");
+        let locked = lock_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("lock hook completed within deadline");
+        assert!(locked);
+        lock_thread.join().expect("join lock hook");
+        path
+    });
+    assert!(!std::path::Path::new(&path).exists());
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).expect("temp dir").count(),
+        0,
+        "no kernel temp residue after lock hook"
+    );
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "no handle residue after lock hook"
+    );
+    assert!(!harness.service.db().is_open());
 }
 
 #[tokio::test]

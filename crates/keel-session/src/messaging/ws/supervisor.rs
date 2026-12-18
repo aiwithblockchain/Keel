@@ -189,9 +189,9 @@ impl MessagingService {
                     // of stopping for good: the supervisor must recover on
                     // its own once the network returns.
                     slow_retry = true;
-                    eprintln!(
+                    keel_core::log::write(format_args!(
                         "keel-messaging: supervisor entering slow retry after {failed_sessions} sessions without progress"
-                    );
+                    ));
                 }
             }
             if slow_retry {
@@ -205,10 +205,10 @@ impl MessagingService {
                     _ => slow,
                 };
             }
-            eprintln!(
+            keel_core::log::write(format_args!(
                 "keel-messaging: reconnect attempt={attempt} delay_ms={} progressed={progressed}",
                 delay.as_millis()
-            );
+            ));
             let status = WsStatusPayload {
                 state: WsConnectionState::Disconnected,
                 attempt: Some(u32::try_from(attempt).unwrap_or(u32::MAX)),
@@ -245,10 +245,10 @@ impl MessagingService {
                 return (SessionEnd::StopNotified(WS_CLOSE_AUTH_FAILED), false);
             }
             Err(error) => {
-                eprintln!(
+                keel_core::log::write(format_args!(
                     "keel-messaging: no ws access token ({:?}); retrying",
                     error.code
-                );
+                ));
                 return (SessionEnd::Retry, false);
             }
         };
@@ -262,7 +262,9 @@ impl MessagingService {
         let mut connection = match connector.connect(url).await {
             Ok(connection) => connection,
             Err(error) => {
-                eprintln!("keel-messaging: ws connect failed ({error:?}); retrying");
+                keel_core::log::write(format_args!(
+                    "keel-messaging: ws connect failed ({error:?}); retrying"
+                ));
                 return (SessionEnd::Retry, false);
             }
         };
@@ -299,7 +301,7 @@ impl MessagingService {
                 }
                 WsEvent::Text(text) => match frame::parse_server(text.as_bytes()) {
                     Ok(WsServerFrame::AuthOk { .. }) => {
-                        eprintln!("keel-messaging: auth_ok");
+                        keel_core::log::write(format_args!("keel-messaging: auth_ok"));
                         // A live connection proves the last recorded failure
                         // no longer applies.
                         self.clear_connection_error();
@@ -345,10 +347,10 @@ impl MessagingService {
             Err(error) => {
                 // No cursor, no resume: log it, since this looks identical to
                 // "never sent a resume" from the server side.
-                eprintln!(
+                keel_core::log::write(format_args!(
                     "keel-messaging: cursor read failed ({:?}); resume skipped",
                     error.code
-                );
+                ));
                 return (SessionEnd::Retry, false);
             }
         };
@@ -420,7 +422,9 @@ impl MessagingService {
         let mut buffered: Vec<WsMessageData> = Vec::new();
         loop {
             if self.require_network().is_err() {
-                eprintln!("keel-messaging: network gate closed; session ends before resume");
+                keel_core::log::write(format_args!(
+                    "keel-messaging: network gate closed; session ends before resume"
+                ));
                 let _ = connection.close(WS_CLOSE_NORMAL).await;
                 return Err(SessionEnd::Stop(WS_CLOSE_NORMAL));
             }
@@ -475,10 +479,10 @@ impl MessagingService {
                             }
                         }
                         Ok(WsServerFrame::ResumeDone { data, .. }) => {
-                            eprintln!(
+                            keel_core::log::write(format_args!(
                                 "keel-messaging: resume_done lastSeq={} hasMore={}",
                                 data.last_seq, data.has_more
-                            );
+                            ));
                             // A final page whose upper bound sits below the
                             // persisted cursor means the server's sequence
                             // space was replaced (fresh database). Detach the
@@ -897,7 +901,9 @@ impl MessagingService {
             }
             _ => retry_after_ms.map_or(SessionEnd::Retry, SessionEnd::RetryAfter),
         };
-        eprintln!("keel-messaging: ws close code={code} -> {end:?}");
+        keel_core::log::write(format_args!(
+            "keel-messaging: ws close code={code} -> {end:?}"
+        ));
         end
     }
 }
@@ -944,12 +950,20 @@ async fn send(connection: &mut dyn WsConnection, frame: &WsClientFrame) -> Resul
     // Minimal wire diagnostics: the frame type, plus afterSeq for resume.
     // Pings are skipped to keep the steady-state log quiet.
     match frame {
-        WsClientFrame::Auth { .. } => eprintln!("keel-messaging: send auth"),
+        WsClientFrame::Auth { .. } => {
+            keel_core::log::write(format_args!("keel-messaging: send auth"));
+        }
         WsClientFrame::Resume { data, .. } => {
-            eprintln!("keel-messaging: send resume afterSeq={}", data.after_seq);
+            keel_core::log::write(format_args!(
+                "keel-messaging: send resume afterSeq={}",
+                data.after_seq
+            ));
         }
         WsClientFrame::Ack { data, .. } => {
-            eprintln!("keel-messaging: send ack count={}", data.ids.len());
+            keel_core::log::write(format_args!(
+                "keel-messaging: send ack count={}",
+                data.ids.len()
+            ));
         }
         WsClientFrame::Ping { .. } => {}
     }
@@ -976,13 +990,13 @@ fn reconcile_interval() -> Duration {
 }
 
 /// Diagnostics without plaintext: frame id, sequence and a coarse reason. The
-/// kernel has no logging dependency, so these go to stderr like the shells'
-/// own warnings.
+/// kernel has no logging dependency, so these go through the injected sink
+/// (`keel_core::log`) and fall back to stderr like the shells' own warnings.
 fn log_inbound_failure(data: &WsMessageData, reason: &str) {
-    eprintln!(
+    keel_core::log::write(format_args!(
         "keel-messaging: inbound frame failed id={} seq={} reason={reason}",
         data.message_id, data.server_seq
-    );
+    ));
 }
 
 /// A failed quarantine write: a transient or frame-shaped failure keeps the
