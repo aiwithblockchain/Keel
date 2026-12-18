@@ -4,6 +4,7 @@ import type { PermissionState } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import {
   SCAN_FAILED_PHASE,
   SCAN_SUSPENDED_PHASE,
@@ -66,6 +67,7 @@ export function ScanOverlay({
   onScanned: (address: string) => void;
 }) {
   const platform = usePlatform();
+  useSystemBarsSurface("scan");
   const [phase, setPhaseState] = useState<Phase>({ kind: "starting" });
   const phaseRef = useRef<Phase>(phase);
   const setPhase = useCallback((next: Phase) => {

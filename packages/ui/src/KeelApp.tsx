@@ -40,6 +40,7 @@ import {
   subscribeNetworkFailure,
 } from "./networkPermission.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { SystemBarsProvider } from "./SystemBarsProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import {
   acknowledgeWeakPrompt as acknowledgeWeakPromptState,
@@ -1474,34 +1475,38 @@ export function KeelApp({
 
   if (boot === "failed") {
     return (
-      <div className="keel-app">
-        <div className="page">
-          <div className="content">
-            <p className="hint">{t.onboarding.startupFailed}</p>
-            <div className="divider" />
-            <button
-              className="primary"
-              type="button"
-              onClick={() => {
-                setBoot("loading");
-                setBootAttempt((attempt) => attempt + 1);
-              }}
-            >
-              {t.retry}
-            </button>
+      <SystemBarsProvider>
+        <div className="keel-app">
+          <div className="page">
+            <div className="content">
+              <p className="hint">{t.onboarding.startupFailed}</p>
+              <div className="divider" />
+              <button
+                className="primary"
+                type="button"
+                onClick={() => {
+                  setBoot("loading");
+                  setBootAttempt((attempt) => attempt + 1);
+                }}
+              >
+                {t.retry}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      </SystemBarsProvider>
     );
   }
 
   if (boot === "loading") {
     return (
-      <div className="keel-app">
-        <div className="page">
-          <div className="content" />
+      <SystemBarsProvider>
+        <div className="keel-app">
+          <div className="page">
+            <div className="content" />
+          </div>
         </div>
-      </div>
+      </SystemBarsProvider>
     );
   }
 
@@ -1532,7 +1537,8 @@ export function KeelApp({
   }
 
   return (
-    <div
+    <SystemBarsProvider>
+      <div
       className="keel-app"
       ref={appRootRef}
       onPointerDown={(event) => {
@@ -1941,6 +1947,7 @@ export function KeelApp({
           </div>
         </div>
       ) : null}
-    </div>
+      </div>
+    </SystemBarsProvider>
   );
 }

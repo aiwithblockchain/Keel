@@ -13,6 +13,7 @@ import {
   readThemePreference,
   resolveTheme,
   setThemePreference,
+  subscribeThemeChange,
   writeThemePreference,
   type ThemeDocument,
   type ThemeEnvironment,
@@ -402,6 +403,65 @@ test("theme functions stay safe without window, document or storage", () => {
   assert.doesNotThrow(() => initTheme());
   // Leave the module with no system listener after the Node-only run.
   initTheme({ storage: null, document: null, matchMedia: null });
+});
+
+test("theme changes notify subscribers and one listener failure does not block others", (t) => {
+  cleanup(t);
+  const calls: string[] = [];
+  const offFirst = subscribeThemeChange(() => calls.push("first"));
+  const offBad = subscribeThemeChange(() => {
+    calls.push("bad");
+    throw new Error("listener failed");
+  });
+  const offLast = subscribeThemeChange(() => calls.push("last"));
+  const offAll = () => {
+    offFirst();
+    offBad();
+    offLast();
+  };
+  t.after(offAll);
+
+  applyTheme(fakeDocument(), "light");
+  assert.deepEqual(calls, ["first", "bad", "last"]);
+
+  calls.length = 0;
+  const doc = fakeDocument();
+  const storage = fakeStorage({ [THEME_STORAGE_KEY]: "system" });
+  const media = fakeMedia(false);
+  initTheme({
+    storage,
+    document: doc,
+    matchMedia: () => media,
+  });
+  assert.deepEqual(calls, ["first", "bad", "last"]);
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+
+  calls.length = 0;
+  setThemePreference("light");
+  assert.equal(doc.documentElement.dataset.theme, "light");
+  assert.deepEqual(calls, ["first", "bad", "last"]);
+
+  calls.length = 0;
+  setThemePreference("system");
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  media.matches = true;
+  media.emit();
+  assert.equal(doc.documentElement.dataset.theme, "light");
+  assert.equal(calls.length, 6);
+
+  calls.length = 0;
+  forceDarkAppearance({
+    document: doc,
+    storage: null,
+    matchMedia: () => media,
+  });
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.deepEqual(calls, ["first", "bad", "last"]);
+
+  calls.length = 0;
+  offAll();
+  applyTheme(fakeDocument(), "light");
+  assert.deepEqual(calls, []);
 });
 
 test("the hidden appearance switch gates initTheme and forces dark on system-light hosts", () => {

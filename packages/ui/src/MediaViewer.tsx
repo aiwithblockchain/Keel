@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import { formatBytes } from "./storage.ts";
 import { stepIndex } from "./viewerPaging.ts";
 import {
@@ -76,6 +77,7 @@ export function MediaViewer({
 }) {
   const count = typeof total === "number" && total > 0 ? total : 1;
   const current = Math.min(count, Math.max(1, position ?? 1));
+  useSystemBarsSurface("viewer");
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });

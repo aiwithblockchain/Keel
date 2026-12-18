@@ -15,6 +15,7 @@ import {
   type UnlockGesture,
 } from "./lockGesture.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 export function LockScreen({
@@ -42,6 +43,7 @@ export function LockScreen({
 }) {
   const copy = t.lock;
   const platform = usePlatform();
+  useSystemBarsSurface("lock");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);

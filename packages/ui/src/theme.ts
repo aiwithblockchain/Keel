@@ -32,6 +32,31 @@ export interface ThemeEnvironment {
   matchMedia?: ThemeMatchMedia | null;
 }
 
+export type ThemeChangeListener = () => void;
+const themeChangeListeners = new Set<ThemeChangeListener>();
+
+/**
+ * Notified after applyTheme writes an effective theme onto the document.
+ * Listeners are best-effort and must not throw; one failing listener does not
+ * block the others.
+ */
+export function subscribeThemeChange(listener: ThemeChangeListener): () => void {
+  themeChangeListeners.add(listener);
+  return () => {
+    themeChangeListeners.delete(listener);
+  };
+}
+
+function notifyThemeChange(): void {
+  for (const listener of [...themeChangeListeners]) {
+    try {
+      listener();
+    } catch {
+      // Keep other subscribers and the theme change itself unaffected.
+    }
+  }
+}
+
 interface ResolvedThemeEnvironment {
   storage: ThemeStorage | null;
   document: ThemeDocument | null;
@@ -139,6 +164,7 @@ export function applyTheme(
     return;
   }
   element.dataset.theme = effective;
+  notifyThemeChange();
 }
 
 function markAppearanceGate(
