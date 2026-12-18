@@ -843,6 +843,10 @@ impl CoreState {
     /// caller *before* this (design §5.7): the startup residual cleanup and
     /// every later lazy build share the same lock and epoch.
     pub fn new(data_dir: Result<PathBuf, PlatformError>, gate: Arc<StorageGate>) -> Self {
+        // Forward shared-kernel log lines to the device log before any kernel
+        // service can be built; the one-time guard keeps repeated state
+        // construction (tests included) idempotent.
+        crate::log::install_kernel_sink();
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new());
         let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
             app: OnceLock::new(),
