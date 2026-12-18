@@ -301,6 +301,13 @@ fn dedupe_scopes(scopes: Vec<CacheCategory>) -> Vec<CacheCategory> {
     deduped
 }
 
+/// Whether a successful NewLogin build should sweep the WebView's browsing
+/// data: only when a boundary was pending at peek time and the settings
+/// snapshot used for `open_ready` selected the next-login message expiry.
+fn should_clear_webkit_on_login(boundary_gen: u64, message_expiry_secs: Option<u64>) -> bool {
+    boundary_gen != 0 && message_expiry_secs == Some(0)
+}
+
 /// Clears the requested classes once each. Classes are independent: a
 /// failing class reports `ok = false` and keeps its bytes out of the total,
 /// while the other classes still run.
@@ -814,6 +821,9 @@ struct CoreInner {
     /// generation CAS, for deterministic race tests.
     #[cfg(test)]
     after_ready_before_cas: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only trace of every best-effort WebView browsing-data clear reason.
+    #[cfg(test)]
+    webview_clear_calls: Mutex<Vec<&'static str>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -900,6 +910,8 @@ impl CoreState {
             open_ready_calls: Mutex::new(Vec::new()),
             #[cfg(test)]
             after_ready_before_cas: Mutex::new(None),
+            #[cfg(test)]
+            webview_clear_calls: Mutex::new(Vec::new()),
         });
         messaging_events.attach_boundary(&inner);
         Self { inner }
@@ -1437,6 +1449,10 @@ impl CoreState {
                     crate::media::cleanup_received_best_effort(&dir);
                 }
             }
+            // Best effort outside the lease/cleanup guards: WebKit browsing
+            // data is regenerable shell-side cache, so even a busy fence must
+            // not skip it or block logout.
+            self.inner.clear_webview_data("logout");
         }
         result
     }
@@ -2041,6 +2057,12 @@ impl CoreInner {
     #[cfg(test)]
     fn cover_actions(&self) -> Vec<&'static str> {
         lock(&self.cover_actions).clone()
+    }
+
+    /// Test-only view of best-effort WebView clear reasons.
+    #[cfg(test)]
+    fn webview_clear_calls(&self) -> Vec<&'static str> {
+        lock(&self.webview_clear_calls).clone()
     }
 
     /// Test-only gate override, matching the seam production will use.
@@ -2848,13 +2870,17 @@ impl CoreInner {
         } else {
             LoginBoundary::NewLogin
         };
+        // Snapshot the same setting before `settings` is moved into
+        // `open_ready`; the WebKit clear decision must use the value this
+        // build actually saw, never a later re-read.
+        let message_expiry_secs = settings.settings_get().message_expiry_secs;
         #[cfg(test)]
         lock(&self.open_ready_calls).push(login_boundary);
         // The lazy origin only labels the caller's next step; `open_ready`
         // itself never opens the gate or starts the supervisor. The real
         // Tauri sink is wired before the build so B1 Phase A and login-boundary
         // batch events reach the shell; there is no post-build sink swap.
-        let service = match MessagingService::open_ready(
+        let (service, clear_webkit_on_next_login) = match MessagingService::open_ready(
             session,
             db_path,
             base_url,
@@ -2884,12 +2910,14 @@ impl CoreInner {
                         Ordering::SeqCst,
                     );
                 }
+                let clear_webkit =
+                    should_clear_webkit_on_login(boundary_gen, message_expiry_secs);
                 #[cfg(test)]
                 let service = match test_ws {
                     Some(ws) => service.with_ws_connector(ws),
                     None => service,
                 };
-                Arc::new(service)
+                (Arc::new(service), clear_webkit)
             }
             Err(error) => {
                 log_warn(&format!(
@@ -2903,6 +2931,11 @@ impl CoreInner {
         // A rebuilt service supersedes the previous generation's supervisor.
         self.stop_messaging_ws();
         *slot = Some(Arc::clone(&service));
+        // Never hold the messaging lock while dispatching the WebView clear.
+        drop(slot);
+        if clear_webkit_on_next_login {
+            self.clear_webview_data("next-login");
+        }
         Ok(service)
     }
 
@@ -3109,6 +3142,11 @@ impl CoreInner {
     }
 
     fn cache_clear(&self, request: CacheClearRequest) -> Result<CacheClearResponse, CommandError> {
+        let wants_view = request.scopes.is_none()
+            || request
+                .scopes
+                .as_ref()
+                .is_some_and(|scopes| scopes.contains(&CacheCategory::ViewCache));
         // Fixed order: maintenance lease → cleanup_ops (design §5.4). A busy
         // fence skips the pass instead of stalling the command; the kernel
         // view cache and received copies are regenerable either way.
@@ -3119,9 +3157,20 @@ impl CoreInner {
         };
         let db = self.messaging_db_path()?;
         let dir = self.data_dir.as_ref().map_err(|_| error::internal())?;
-        let _cleanup = lock(&self.cleanup_ops);
-        let mut orphans = lock(&self.startup_orphans);
-        cache_clear_response(&lease, &db, dir, &mut orphans, request.scopes)
+        let response = {
+            let _cleanup = lock(&self.cleanup_ops);
+            let mut orphans = lock(&self.startup_orphans);
+            cache_clear_response(&lease, &db, dir, &mut orphans, request.scopes)
+        };
+        drop(lease);
+        let response = response?;
+        if wants_view {
+            // Independent best-effort sweep: even a `ViewCache.ok == false`
+            // result does not skip the WebView browsing-data clear. The
+            // response shape and byte/file counts stay exactly as computed.
+            self.clear_webview_data("cache-clear");
+        }
+        Ok(response)
     }
 
     /// `media_cleanup_temp`: discards unfinished drafts. The lease is taken at
@@ -3470,7 +3519,7 @@ impl CoreInner {
                 log_warn("account erase: biometric Keychain item could not be cleared");
                 complete = false;
             }
-            self.clear_webview_data();
+            self.clear_webview_data("account-erase");
         }
         // A complete erase lifts the latch. A failed one keeps it set: the
         // process stays fail-closed (no erase retry, service build or write is
@@ -3492,18 +3541,31 @@ impl CoreInner {
         }
     }
 
-    /// Best-effort WebView storage clear; a missing app handle (host tests) or
-    /// a platform failure is logged, never fatal.
-    fn clear_webview_data(&self) {
+    /// Best-effort WebView storage clear; a missing app handle (host tests),
+    /// a missing window or a platform failure is logged with the static reason
+    /// label, never fatal. The test trace is recorded before the early return
+    /// so host tests observe every call.
+    fn clear_webview_data(&self, reason: &'static str) {
+        #[cfg(test)]
+        lock(&self.webview_clear_calls).push(reason);
         let Some(app) = self.messaging_events.app.get() else {
+            log_warn(&format!(
+                "webview browsing-data clear skipped ({reason}): no app handle"
+            ));
             return;
         };
         let Some(window) = app.get_webview_window("main") else {
-            log_warn("account erase: no webview window for browsing-data clear");
+            log_warn(&format!(
+                "webview browsing-data clear skipped ({reason}): no webview window"
+            ));
             return;
         };
         if window.clear_all_browsing_data().is_err() {
-            log_warn("account erase: WebView browsing data could not be cleared");
+            log_warn(&format!("webview browsing-data clear failed ({reason})"));
+        } else {
+            crate::log::log_line(&format!(
+                "keel: webview browsing-data clear dispatched ({reason})"
+            ));
         }
     }
 
@@ -4287,6 +4349,7 @@ mod tests {
             test_messaging_ports: Mutex::new(None),
             open_ready_calls: Mutex::new(Vec::new()),
             after_ready_before_cas: Mutex::new(None),
+            webview_clear_calls: Mutex::new(Vec::new()),
         };
         (inner, clock, events)
     }
@@ -8122,6 +8185,11 @@ mod tests {
             0,
             "erase raises a pending generation"
         );
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["account-erase"],
+            "erase keeps its best-effort browsing-data clear with its own reason"
+        );
         assert!(lock(&state.inner.messaging).is_none());
         assert!(!old.db().is_open());
         assert_eq!(
@@ -8264,6 +8332,315 @@ mod tests {
         assert_eq!(media_row_count(service.db(), "wall-media-1"), 0);
         wait_for_removal(&received);
         teardown_shell_state(&state, &dir);
+    }
+
+    // --- D39: best-effort WebKit browsing-data clear on login boundary,
+    // logout, cache clear and account erase. Host tests have no app handle, so
+    // the test-only trace records the reason before the early return.
+
+    #[test]
+    fn webkit_clear_predicate_requires_pending_generation_and_zero_expiry() {
+        for gen in [0u64, 1, 2] {
+            for expiry in [
+                None,
+                Some(0),
+                Some(86_400),
+                Some(259_200),
+                Some(604_800),
+            ] {
+                assert_eq!(
+                    should_clear_webkit_on_login(gen, expiry),
+                    gen != 0 && expiry == Some(0),
+                    "gen={gen} expiry={expiry:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn next_login_clear_runs_once_on_empty_batch_when_expiry_is_next_login() {
+        let (dir, state) = imported_shell_state("d39-next-login-zero");
+        set_message_expiry(&state.inner, Some(0));
+        let first = state.inner.messaging().expect("empty new-login build");
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin]
+        );
+        assert_eq!(state.inner.webview_clear_calls(), vec!["next-login"]);
+
+        let cached = state.inner.messaging().expect("cached access");
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["next-login"],
+            "a later cache hit does not clear again"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn next_login_clear_skips_nonzero_expiry_settings() {
+        for (index, expiry) in [None, Some(86_400), Some(259_200), Some(604_800)]
+            .into_iter()
+            .enumerate()
+        {
+            let (dir, state) =
+                imported_shell_state(&format!("d39-next-login-nonzero-{index}"));
+            set_message_expiry(&state.inner, expiry);
+            let service = state.inner.messaging().expect("new-login build");
+            assert!(service.db().is_open());
+            assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                lock(&state.inner.open_ready_calls).as_slice(),
+                &[LoginBoundary::NewLogin]
+            );
+            assert!(
+                state.inner.webview_clear_calls().is_empty(),
+                "expiry {expiry:?} must not trigger a WebView clear"
+            );
+            teardown_shell_state(&state, &dir);
+        }
+    }
+
+    #[test]
+    fn next_login_clear_skips_resume_cache_hit_and_resume_rebuild() {
+        let (dir, state) = imported_shell_state("d39-next-login-resume");
+        set_message_expiry(&state.inner, Some(0));
+        let first = state.inner.messaging().expect("new-login build");
+        assert_eq!(state.inner.webview_clear_calls(), vec!["next-login"]);
+
+        let cached = state.inner.messaging().expect("cache hit");
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["next-login"],
+            "a cache hit at generation zero must not clear again"
+        );
+
+        first.db().close();
+        let resumed = state.inner.messaging().expect("resume rebuild");
+        assert!(!Arc::ptr_eq(&first, &resumed));
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin, LoginBoundary::Resume]
+        );
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["next-login"],
+            "a Resume rebuild must not clear WebView data"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn next_login_clear_still_runs_when_generation_cas_fails() {
+        let (dir, state) = imported_shell_state("d39-next-login-cas-fail");
+        set_message_expiry(&state.inner, Some(0));
+        let sink = Arc::clone(&state.inner.messaging_events);
+        *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
+            sink.emit(MessagingEvent::SessionUpdated(
+                keel_contracts::events::SessionUpdatedPayload {
+                    logged_in: false,
+                    access_expires_at: None,
+                },
+            ));
+        }));
+
+        let service = state.inner.messaging().expect("build despite invalidation");
+        assert!(service.db().is_open());
+        assert_eq!(
+            state.inner.login_boundary_gen.load(Ordering::SeqCst),
+            2,
+            "the concurrent invalidation generation survives the failed CAS"
+        );
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin]
+        );
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["next-login"],
+            "the NewLogin build already ran boundary cleanup; CAS failure must not skip the WebView sweep"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn next_login_clear_skips_failed_open_ready_and_runs_on_retry() {
+        let (dir, state) = imported_shell_state("d39-next-login-open-err");
+        set_message_expiry(&state.inner, Some(0));
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+
+        let error = state.inner.messaging().err().expect("locked vault refuses");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        assert!(
+            state.inner.webview_clear_calls().is_empty(),
+            "an open_ready error must not clear WebView data"
+        );
+
+        state.inner.unlock(PASSWORD).expect("unlock");
+        let service = state.inner.messaging().expect("retry succeeds");
+        assert!(service.db().is_open());
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(state.inner.webview_clear_calls(), vec!["next-login"]);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn logout_clear_runs_only_after_successful_logout() {
+        let (dir, state) = imported_shell_state("d39-logout-ok");
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            None,
+        );
+        state.inner.messaging().expect("build");
+        assert!(state.inner.webview_clear_calls().is_empty());
+        state.session_logout().await.expect("logout");
+        assert_eq!(state.inner.webview_clear_calls(), vec!["logout"]);
+        teardown_shell_state(&state, &dir);
+
+        let (dir, state) = imported_shell_state("d39-logout-err");
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(FlakyTokenStore::new());
+        tokens.fail_next_clear();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            None,
+        );
+        state.inner.messaging().expect("build");
+        let error = state.session_logout().await.expect_err("logout fails");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            state.inner.webview_clear_calls().is_empty(),
+            "a failed logout must not clear WebView data"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn cache_clear_webview_clear_matches_requested_scopes() {
+        let dir = temp_dir("d39-cache-clear-scopes");
+        let inner = test_core(dir.clone());
+
+        let full = inner
+            .cache_clear(CacheClearRequest { scopes: None })
+            .expect("full clear");
+        assert_eq!(full.results.len(), 5);
+        assert_eq!(inner.webview_clear_calls(), vec!["cache-clear"]);
+
+        let view = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![CacheCategory::ViewCache, CacheCategory::ViewCache]),
+            })
+            .expect("view clear");
+        assert_eq!(view.results.len(), 1);
+        assert_eq!(view.results[0].id, CacheCategory::ViewCache);
+        assert_eq!(
+            inner.webview_clear_calls(),
+            vec!["cache-clear", "cache-clear"]
+        );
+
+        for scopes in [
+            Some(vec![CacheCategory::OrphanTemp]),
+            Some(vec![CacheCategory::Thumbnails]),
+            Some(vec![CacheCategory::Logs]),
+            Some(vec![CacheCategory::Other]),
+            Some(vec![]),
+        ] {
+            let response = inner
+                .cache_clear(CacheClearRequest { scopes })
+                .expect("non-view clear");
+            assert!(response
+                .results
+                .iter()
+                .all(|result| result.id != CacheCategory::ViewCache));
+            assert_eq!(
+                inner.webview_clear_calls(),
+                vec!["cache-clear", "cache-clear"],
+                "a scope set without ViewCache must not clear WebView data"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_clear_webview_clear_runs_even_when_view_cache_reports_failure() {
+        let dir = temp_dir("d39-cache-clear-view-fail");
+        let inner = test_core(dir.clone());
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(secure.join("media-tmp/shell")).expect("shell dir");
+        let outside = temp_dir("d39-cache-clear-outside");
+        std::os::unix::fs::symlink(&outside, secure.join("media-tmp/shell/received"))
+            .expect("symlink");
+
+        let response = inner
+            .cache_clear(CacheClearRequest {
+                scopes: Some(vec![CacheCategory::ViewCache]),
+            })
+            .expect("command still succeeds");
+        let view = response
+            .results
+            .iter()
+            .find(|result| result.id == CacheCategory::ViewCache)
+            .expect("view cache row");
+        assert!(!view.ok, "symlinked received dir makes ViewCache report failure");
+        assert_eq!(response.freed_bytes, 0);
+        assert_eq!(inner.webview_clear_calls(), vec!["cache-clear"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn cache_clear_busy_fence_returns_error_without_webview_clear() {
+        let dir = temp_dir("d39-cache-clear-busy");
+        let inner = test_core(dir.clone());
+        let gate = Arc::clone(&inner.gate);
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let lease = gate.maintenance_lease().expect("outer lease");
+            acquired_tx.send(()).expect("signal acquired");
+            release_rx.recv().expect("wait release");
+            drop(lease);
+        });
+        acquired_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("lease acquired");
+
+        let error = inner
+            .cache_clear(CacheClearRequest { scopes: None })
+            .expect_err("busy fence must fail the command");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            inner.webview_clear_calls().is_empty(),
+            "a busy-fence error must not clear WebView data"
+        );
+
+        release_tx.send(()).expect("release lease");
+        holder.join().expect("holder thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_webview_data_without_app_traces_reason_and_does_not_panic() {
+        let dir = temp_dir("d39-clear-no-app");
+        let inner = test_core(dir.clone());
+        inner.clear_webview_data("logout");
+        assert_eq!(inner.webview_clear_calls(), vec!["logout"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
