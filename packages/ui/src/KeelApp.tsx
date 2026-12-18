@@ -98,10 +98,11 @@ import { APPEARANCE_SETTING_ENABLED } from "./settingsSections.ts";
 import "./styles.css";
 
 // Apply the saved/system theme before React's first render so every entry
-// state (onboarding, lock, signed-out) paints with the right tokens. While
-// the appearance setting is hidden, pin data-theme="dark" and leave the
-// data-appearance gate unset so the CSS prefers-color-scheme fallback cannot
-// match even on the first frame before script start.
+// state (onboarding, lock, signed-out) paints with the right tokens. When the
+// switch is enabled (normal path), initTheme applies the stored/system
+// preference; only the defensive off/rollback branch pins data-theme="dark"
+// and leaves the data-appearance gate unset so the CSS prefers-color-scheme
+// fallback cannot match even on the first frame before script start.
 if (APPEARANCE_SETTING_ENABLED && typeof window !== "undefined") {
   initTheme();
 } else if (typeof window !== "undefined") {

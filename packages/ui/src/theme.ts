@@ -183,9 +183,10 @@ function markAppearanceGate(
 }
 
 /**
- * While the appearance setting is hidden, pin the root to dark so the
- * prefers-color-scheme light fallback cannot mix light tokens into the
- * existing dark UI on system-light hosts.
+ * Defensive off/rollback branch: the appearance entry is enabled and normally
+ * starts through initTheme(). Only when the switch is disabled, pin the root
+ * to dark so the prefers-color-scheme light fallback cannot mix light tokens
+ * into the existing dark UI on system-light hosts.
  */
 export function forceDarkAppearance(env?: ThemeEnvironment): void {
   const resolved = resolveEnvironment(env);
@@ -258,8 +259,8 @@ function applyAndSubscribe(
 export function initTheme(env?: ThemeEnvironment): void {
   const resolved = resolveEnvironment(env);
   activeEnvironment = resolved;
-  // Opening the media fallback only on the enabled path keeps the first
-  // frame dark while the appearance switch is off (no light flash).
+  // Opening the media fallback only on the enabled path; only the defensive
+  // switch-off/rollback branch leaves the gate unset and pins dark first.
   markAppearanceGate(resolved.document, true);
   const preference = readThemePreference(resolved.storage);
   applyAndSubscribe(resolved, preference);

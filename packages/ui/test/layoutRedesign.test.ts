@@ -507,6 +507,7 @@ test("Settings groups stay in fixed order with Help & legal direct entries", () 
     );
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), [
+    "appearance",
     "notifications",
     "storage",
     "permissions",

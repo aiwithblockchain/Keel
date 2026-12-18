@@ -15,11 +15,11 @@
       // Classic first-frame theme gate; must run before any stylesheet paints.
       // Keep APPEARANCE_SETTING_ENABLED in sync with src/settingsSections.ts.
       (function () {
-        var APPEARANCE_SETTING_ENABLED = false;
+        var APPEARANCE_SETTING_ENABLED = true;
         var root = document.documentElement;
 
         if (!APPEARANCE_SETTING_ENABLED) {
-          // Appearance is hidden: pin dark and avoid opening the media fallback.
+          // Defensive off branch: pin dark and avoid opening the media fallback.
           root.dataset.theme = "dark";
           return;
         }

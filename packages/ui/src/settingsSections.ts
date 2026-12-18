@@ -73,8 +73,8 @@ export interface SettingsSection {
   entries: readonly SettingsEntry[];
 }
 
-/** Appearance is implemented end-to-end but hidden until phase B passes. */
-export const APPEARANCE_SETTING_ENABLED = false;
+/** Appearance entry, theme bootstrap, and shell chrome ship together in phase C4. */
+export const APPEARANCE_SETTING_ENABLED = true;
 
 export interface AppearanceOption {
   value: ThemePreference;

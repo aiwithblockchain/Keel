@@ -59,14 +59,26 @@ function runBootstrap(
   return { dataset, storageReads, mediaReads };
 }
 
-function enabledScript(): string {
-  const replacement =
-    script.replace(
-      "var APPEARANCE_SETTING_ENABLED = false;",
-      "var APPEARANCE_SETTING_ENABLED = true;",
-    );
+function disabledScript(): string {
+  const replacement = script.replace(
+    "var APPEARANCE_SETTING_ENABLED = true;",
+    "var APPEARANCE_SETTING_ENABLED = false;",
+  );
   assert.notEqual(replacement, script);
   return replacement;
+}
+
+function repoFile(path: string): string {
+  return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+}
+
+function scriptSwitch(source: string, path: string): boolean {
+  const match =
+    /(?:var|let|const)\s+APPEARANCE_SETTING_ENABLED\s*=\s*(true|false)\s*;/.exec(
+      source,
+    );
+  assert.ok(match, `${path} must declare the appearance switch literal`);
+  return match[1] === "true";
 }
 
 test("index.html carries one classic first-frame gate script in head", () => {
@@ -97,12 +109,86 @@ test("the inline switch stays in sync with APPEARANCE_SETTING_ENABLED", () => {
   const match = /var APPEARANCE_SETTING_ENABLED = (true|false);/.exec(script);
   assert.ok(match, "bootstrap must declare the flag literal");
   assert.equal(match[1] === "true", APPEARANCE_SETTING_ENABLED);
-  assert.equal(APPEARANCE_SETTING_ENABLED, false);
+  assert.equal(APPEARANCE_SETTING_ENABLED, true);
 });
 
-test("switch off pins dark on the first frame without opening the appearance gate", () => {
-  assert.equal(APPEARANCE_SETTING_ENABLED, false);
-  const { dataset, storageReads, mediaReads } = runBootstrap(script, {
+test("runtime and shell appearance switches stay in sync", () => {
+  assert.equal(APPEARANCE_SETTING_ENABLED, true);
+  assert.equal(
+    scriptSwitch(repoFile("packages/ui/index.html"), "packages/ui/index.html"),
+    APPEARANCE_SETTING_ENABLED,
+  );
+  assert.equal(
+    scriptSwitch(
+      repoFile("client/android/index.html"),
+      "client/android/index.html",
+    ),
+    APPEARANCE_SETTING_ENABLED,
+  );
+  assert.equal(
+    scriptSwitch(repoFile("client/ios/index.html"), "client/ios/index.html"),
+    APPEARANCE_SETTING_ENABLED,
+  );
+
+  const bools = repoFile(
+    "client/android/src-tauri/gen/android/app/src/main/res/values/bools.xml",
+  );
+  const boolMatch =
+    /<bool\s+name=["']keel_appearance_enabled["']\s*>\s*(true|false)\s*<\/bool>/.exec(
+      bools,
+    );
+  assert.ok(
+    boolMatch,
+    "client/android bools.xml must declare keel_appearance_enabled",
+  );
+  assert.equal(boolMatch[1] === "true", APPEARANCE_SETTING_ENABLED);
+});
+
+test("iOS shell static items follow the automatic first-frame theme", () => {
+  const projectYml = repoFile("client/ios/src-tauri/gen/apple/project.yml");
+  assert.match(projectYml, /UIUserInterfaceStyle:\s*Automatic\b/);
+
+  const infoPlist = repoFile(
+    "client/ios/src-tauri/gen/apple/keel-ios_iOS/Info.plist",
+  );
+  assert.match(
+    infoPlist,
+    /<key>UIUserInterfaceStyle<\/key>\s*<string>Automatic<\/string>/,
+  );
+
+  interface LaunchColor {
+    appearances?: readonly { appearance?: string; value?: string }[];
+    color?: { components?: Record<string, string> };
+  }
+  const launch = JSON.parse(
+    repoFile(
+      "client/ios/src-tauri/gen/apple/Assets.xcassets/LaunchBackground.colorset/Contents.json",
+    ),
+  ) as { colors?: readonly LaunchColor[] };
+  const anyColor = launch.colors?.find(
+    (entry) => (entry.appearances?.length ?? 0) === 0,
+  );
+  const darkColor = launch.colors?.find((entry) =>
+    entry.appearances?.some(
+      (appearance) =>
+        appearance.appearance === "luminosity" &&
+        appearance.value === "dark",
+    ),
+  );
+  assert.equal(anyColor?.color?.components?.red?.toUpperCase(), "0XF4");
+  assert.equal(anyColor?.color?.components?.green?.toUpperCase(), "0XF8");
+  assert.equal(anyColor?.color?.components?.blue?.toUpperCase(), "0XF7");
+  assert.equal(darkColor?.color?.components?.red?.toUpperCase(), "0X0B");
+  assert.equal(darkColor?.color?.components?.green?.toUpperCase(), "0X12");
+  assert.equal(darkColor?.color?.components?.blue?.toUpperCase(), "0X20");
+
+  const tauriConf = repoFile("client/ios/src-tauri/tauri.conf.json");
+  assert.doesNotMatch(tauriConf, /"backgroundColor"/);
+});
+
+test("the disabled defensive branch pins dark without opening the appearance gate", () => {
+  assert.equal(APPEARANCE_SETTING_ENABLED, true);
+  const { dataset, storageReads, mediaReads } = runBootstrap(disabledScript(), {
     strictNoAccess: true,
     stored: "light",
     systemLight: true,
@@ -115,7 +201,7 @@ test("switch off pins dark on the first frame without opening the appearance gat
 });
 
 test("switch on applies stored manual themes and the system fallback on the first frame", () => {
-  const source = enabledScript();
+  const source = script;
 
   for (const [stored, systemLight, expected] of [
     ["light", false, "light"],
@@ -146,7 +232,7 @@ test("switch on applies stored manual themes and the system fallback on the firs
 });
 
 test("switch on fails safely when storage or matchMedia throws", () => {
-  const source = enabledScript();
+  const source = script;
 
   const storageFailed = runBootstrap(source, {
     stored: "dark",

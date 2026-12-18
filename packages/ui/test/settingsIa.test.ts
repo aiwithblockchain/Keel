@@ -17,6 +17,7 @@ import {
   readBiometryKind,
 } from "../src/settingsSections.ts";
 import { settingsBackAction } from "../src/settingsBack.ts";
+import { DEFAULT_THEME_PREFERENCE } from "../src/theme.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 function source(path: string): string {
@@ -42,6 +43,7 @@ test("the root keeps four blocks in the fixed order with their rows", () => {
 
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), [
+    "appearance",
     "notifications",
     "storage",
     "permissions",
@@ -71,9 +73,9 @@ test("placeholder rows and the storage off-cut section are gone", () => {
       assert.notEqual(kind, "pending");
     }
   }
-  assert.equal(APPEARANCE_SETTING_ENABLED, false);
+  assert.equal(APPEARANCE_SETTING_ENABLED, true);
   assert.ok(
-    !SETTINGS_SECTIONS.some((section) =>
+    SETTINGS_SECTIONS.some((section) =>
       section.entries.some((entry) => entry.id === "appearance"),
     ),
   );
@@ -342,15 +344,19 @@ test("notifications is one state row on General and in its own page", () => {
   const general = SETTINGS_SECTIONS.find(
     (section) => section.id === "general",
   )!;
-  const [notifications, storage, permissions] = general.entries;
+  const [appearance, notifications, storage, permissions] = general.entries;
+  assert.equal(appearance.kind, "page");
   assert.equal(notifications.kind, "page");
   assert.equal(storage.kind, "page");
   assert.equal(permissions.kind, "page");
   if (
+    appearance.kind === "page" &&
     notifications.kind === "page" &&
     storage.kind === "page" &&
     permissions.kind === "page"
   ) {
+    assert.equal(appearance.page, "appearance");
+    assert.equal(appearance.id, "appearance");
     assert.equal(notifications.page, "notifications");
     assert.equal(notifications.value, "notifications");
     assert.equal(storage.page, "storage");
@@ -939,11 +945,11 @@ test("page action rows use a full-width secondary Cancel", () => {
   );
 });
 
-test("Appearance is implemented end-to-end but hidden until phase B opens the switch", () => {
-  assert.equal(APPEARANCE_SETTING_ENABLED, false);
+test("Appearance is enabled end-to-end with the switch on by default", () => {
+  assert.equal(APPEARANCE_SETTING_ENABLED, true);
   assert.match(
     sections,
-    /export const APPEARANCE_SETTING_ENABLED = false;/,
+    /export const APPEARANCE_SETTING_ENABLED = true;/,
   );
   assert.match(
     sections,
@@ -955,14 +961,28 @@ test("Appearance is implemented end-to-end but hidden until phase B opens the sw
       .find((section) => section.id === "general")!
       .entries.map((entry) => entry.id);
 
-  // Switch off: the shipped registry has no Appearance row.
+  // Default registry: General leads with Appearance and keeps the existing order.
   assert.deepEqual(generalIds(SETTINGS_SECTIONS), [
+    "appearance",
     "notifications",
     "storage",
     "permissions",
   ]);
 
-  // Switch on: General leads with Appearance and keeps the existing order.
+  // Explicit switch-off remains as a defensive regression path only.
+  const hidden = buildSettingsSections(false);
+  assert.deepEqual(hidden.map((section) => section.id), [
+    "membership",
+    "general",
+    "security",
+    "help",
+  ]);
+  assert.deepEqual(generalIds(hidden), [
+    "notifications",
+    "storage",
+    "permissions",
+  ]);
+
   const enabled = buildSettingsSections(true);
   assert.deepEqual(
     enabled.map((section) => section.id),
@@ -988,6 +1008,7 @@ test("Appearance is implemented end-to-end but hidden until phase B opens the sw
   });
 
   // Three states, default system, both locales.
+  assert.equal(DEFAULT_THEME_PREFERENCE, "system");
   assert.deepEqual(
     APPEARANCE_OPTIONS.map((option) => option.value),
     ["system", "light", "dark"],
@@ -1031,12 +1052,16 @@ test("Appearance is implemented end-to-end but hidden until phase B opens the sw
     settings,
     /setThemePreferenceState\(setThemePreference\(next\)\)/,
   );
-  // The root renders the registry, so the flag hides the only entry to the
-  // page without deleting the implementation.
+  assert.match(
+    settings,
+    /onClick=\{\(\) => chooseThemePreference\(option\.value\)\}/,
+  );
+  // The root renders the enabled registry, so General exposes the Appearance
+  // row as its first entry.
   assert.match(settings, /SETTINGS_SECTIONS/);
-  // With the switch off, startup forces data-theme="dark" (so the system-light
-  // media fallback never mixes light tokens into the dark UI); flipping the
-  // single constant turns initTheme on automatically.
+  // With the switch on, startup applies the stored/system theme through
+  // initTheme(); the false branch stays only as a defensive fallback for the
+  // explicit switch-off test path.
   assert.match(
     keelApp,
     /import \{ APPEARANCE_SETTING_ENABLED \} from "\.\/settingsSections\.ts";/,

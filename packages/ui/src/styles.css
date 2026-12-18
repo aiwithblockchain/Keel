@@ -148,8 +148,8 @@
 }
 
 /* Opt-in pre-script fallback: initTheme marks the root data-appearance="on"
-   only when the appearance setting is enabled. While the switch is off the
-   attribute is absent, so a system-light host paints the dark root on the
+   only when the appearance setting is enabled. Only the defensive off branch
+   leaves the gate unset, so a system-light host paints the dark root on the
    first frame and never flashes light before forceDarkAppearance() runs. Keep
    every token value in exact sync with the light override above except
    color-scheme. */

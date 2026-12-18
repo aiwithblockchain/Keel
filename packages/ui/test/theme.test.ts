@@ -464,9 +464,10 @@ test("theme changes notify subscribers and one listener failure does not block o
   assert.deepEqual(calls, []);
 });
 
-test("the hidden appearance switch gates initTheme and forces dark on system-light hosts", () => {
-  // Flipping the switch off must still pin data-theme=dark so the CSS
-  // prefers-color-scheme fallback never mixes light tokens into the dark UI.
+test("the defensive appearance-off branch gates initTheme and forces dark on system-light hosts", () => {
+  // Appearance is enabled (C4); flipping the switch off remains a defensive
+  // path and must still pin data-theme=dark so the CSS prefers-color-scheme
+  // fallback never mixes light tokens into the dark UI.
   const doc = fakeDocument();
   doc.documentElement.dataset.appearance = "on";
   let mediaCalls = 0;

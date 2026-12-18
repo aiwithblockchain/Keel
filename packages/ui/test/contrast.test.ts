@@ -963,8 +963,8 @@ test("fixed QR, scanner and viewer tokens stay defined in dark and never flip", 
     );
   }
 
-  // The viewer notice keeps its dark text token even when the light media
-  // fallback changes --text on system-light devices with the switch off.
+  // The viewer notice keeps its dark text token even when the gated media
+  // fallback applies and changes --text on system-light devices.
   const noticeRule = /\.viewer-notice\s*\{[^}]*\}/.exec(css)?.[0];
   assert.ok(noticeRule, "missing .viewer-notice rule");
   assert.match(noticeRule, /color:\s*var\(--viewer-fg\);/);
