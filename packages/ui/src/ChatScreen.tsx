@@ -49,6 +49,14 @@ import {
   shortAddress,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
+import {
+  PENDING_SEND_COMMIT_TIMEOUT_MS,
+  sendButtonAction,
+  shouldActivateOnClick,
+  shouldActivateOnPointerUp,
+  startPressGesture,
+  type PressGesture,
+} from "./clickGuard.ts";
 import { ContactPage } from "./ContactPage.tsx";
 import { useMembership } from "./CoreProvider.tsx";
 import { isEditableElement } from "./keyboardDismiss.ts";
@@ -74,6 +82,7 @@ import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocat
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
+import { mediaFailureCopy } from "./outbox.ts";
 import {
   MediaSession,
   downloadAndAck,
@@ -286,6 +295,12 @@ export function ChatScreen({
   const addressRef = useRef(address);
   addressRef.current = address;
   const textInFlight = useRef(false);
+  const sendGesture = useRef<PressGesture | null>(null);
+  const lastSendPointerUp = useRef<number | null>(null);
+  const pendingSend = useRef(false);
+  const pendingSendTimer = useRef<number | null>(null);
+  const pendingCompositionValue = useRef("");
+  const committedSendText = useRef<string | null>(null);
   const acked = useRef(new Set<string>());
   // The list and its tab badge keep their own mount-only reads; one
   // notification per mount is enough to make them refetch after this thread
@@ -754,7 +769,9 @@ export function ChatScreen({
       onError: (code) => {
         if (mounted.current) {
           setSendError(
-            isMediaBusyCode(code) ? t.media.busy : t.chat.attachFailed,
+            isMediaBusyCode(code)
+              ? t.media.busy
+              : mediaFailureCopy(code, t.chat.attachFailed, t.chat),
           );
         }
       },
@@ -1804,6 +1821,7 @@ export function ChatScreen({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      clearPendingSend();
     };
   }, []);
 
@@ -2661,7 +2679,47 @@ export function ChatScreen({
   const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
   const canSend =
     draft.trim().length > 0 && !locked && !overLimit && online;
+  function clearPendingSend() {
+    pendingSend.current = false;
+    pendingCompositionValue.current = "";
+    if (pendingSendTimer.current !== null) {
+      window.clearTimeout(pendingSendTimer.current);
+      pendingSendTimer.current = null;
+    }
+  }
+
+  function armPendingSend(initialValue: string) {
+    clearPendingSend();
+    pendingSend.current = true;
+    pendingCompositionValue.current = initialValue;
+    pendingSendTimer.current = window.setTimeout(() => {
+      pendingSendTimer.current = null;
+      const initial = pendingCompositionValue.current;
+      if (!takePendingSend()) {
+        return;
+      }
+      // Fail closed: only send when blur replaced the marked value with
+      // committed text (compositionend was merely lost). An unchanged DOM
+      // value means composition is still uncommitted: never send raw pinyin.
+      const current = draftRef.current?.value ?? "";
+      if (!current.trim() || current === initial) {
+        return;
+      }
+      setDraft(current);
+      committedSendText.current = current;
+      send();
+    }, PENDING_SEND_COMMIT_TIMEOUT_MS);
+  }
+
+  function takePendingSend(): boolean {
+    const pending = pendingSend.current;
+    clearPendingSend();
+    return pending;
+  }
+
   function send() {
+    const committed = committedSendText.current;
+    committedSendText.current = null;
     // Synchronous ref guard: the state update from clearing the draft may not
     // have rendered yet when a second Enter arrives.
     if (textInFlight.current || locked || overLimit) {
@@ -2670,8 +2728,12 @@ export function ChatScreen({
     if (!online) {
       return;
     }
-    const text = draft;
+    const text = committed ?? draft;
     if (!text.trim()) {
+      return;
+    }
+    if (composerTextState(textByteLength(text)) === "over") {
+      setDraft(text);
       return;
     }
     textInFlight.current = true;
@@ -2689,6 +2751,78 @@ export function ChatScreen({
     followSuppressedUntil.current = 0;
     outboxQueue.resumeProbe();
     textInFlight.current = false;
+  }
+
+  // A compose-in-progress tap must commit marked text before sending: blur
+  // ends the IME composition (closing the keyboard), and compositionend sends
+  // the committed DOM value once. Without composition, send immediately.
+  function activateSend() {
+    const action = sendButtonAction(composingRef.current, pendingSend.current);
+    if (action === "ignore") {
+      return;
+    }
+    if (action === "commit") {
+      const element = draftRef.current;
+      if (!element) {
+        return;
+      }
+      armPendingSend(element.value);
+      element.blur();
+      return;
+    }
+    send();
+  }
+
+  // Keep the composer focused: cancelling pointerdown stops the send button
+  // from taking focus and closing the IME under the finger. The iOS shell was
+  // measured to drop the click after a cancelled pointerdown (LockScreen
+  // 1703832), so a valid pointerup inside the press rect sends; click stays as
+  // the keyboard/assistive fallback and a trailing click is suppressed.
+  function onSendPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!canSend) {
+      return;
+    }
+    event.preventDefault();
+    sendGesture.current = startPressGesture(
+      event.pointerId,
+      event.currentTarget.getBoundingClientRect(),
+    );
+  }
+
+  function onSendPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!canSend) {
+      sendGesture.current = null;
+      return;
+    }
+    const gesture = sendGesture.current;
+    sendGesture.current = null;
+    if (
+      !gesture ||
+      !shouldActivateOnPointerUp(
+        gesture,
+        event.pointerId,
+        event.clientX,
+        event.clientY,
+      )
+    ) {
+      return;
+    }
+    lastSendPointerUp.current = performance.now();
+    activateSend();
+  }
+
+  function clearSendGesture() {
+    sendGesture.current = null;
+  }
+
+  function onSendClick() {
+    if (!canSend) {
+      return;
+    }
+    if (!shouldActivateOnClick(lastSendPointerUp.current, performance.now())) {
+      return;
+    }
+    activateSend();
   }
 
   async function retry(id: string) {
@@ -3260,7 +3394,7 @@ export function ChatScreen({
             ) : null}
             {mediaFlow.phase === "failed" ? (
               <p className="lock-error" role="alert">
-                {t.chat.attachFailed}
+                {mediaFailureCopy(mediaFlow.code, t.chat.attachFailed, t.chat)}
               </p>
             ) : null}
             <div className="media-draft-actions">
@@ -3532,13 +3666,22 @@ export function ChatScreen({
                 disabled={locked}
                 onChange={(event) => setDraft(event.target.value)}
                 onCompositionStart={() => {
+                  clearPendingSend();
                   composingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(event) => {
                   composingRef.current = false;
+                  if (!takePendingSend()) {
+                    return;
+                  }
+                  const committed = event.currentTarget.value;
+                  setDraft(committed);
+                  committedSendText.current = committed;
+                  send();
                 }}
                 onBlur={() => {
                   // A compositionend lost to focus changes must not strand the flag.
+                  // Do not clear pendingSend here: compositionend can follow blur.
                   composingRef.current = false;
                 }}
                 onKeyDown={(event) => {
@@ -3657,7 +3800,10 @@ export function ChatScreen({
               aria-label={t.chat.send}
               aria-disabled={!canSend ? "true" : undefined}
               disabled={!canSend}
-              onClick={() => send()}
+              onPointerDown={onSendPointerDown}
+              onPointerUp={onSendPointerUp}
+              onPointerCancel={clearSendGesture}
+              onClick={onSendClick}
             >
               ↑
             </button>

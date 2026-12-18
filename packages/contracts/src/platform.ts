@@ -12,6 +12,9 @@ import type {
 
 export type PlatformKind = "ios" | "android" | "macos" | "windows";
 
+/** Biometric modality reported by the shell for Settings copy. */
+export type BiometryKind = "face" | "touch" | "none";
+
 /**
  * OS application state only. Vault lock state comes from VaultStatus and the
  * app-locked / soft-locked UI events.
@@ -63,6 +66,15 @@ export interface PlatformAdapter {
    * so callers must treat anything but `true` as false.
    */
   readonly demoMode?: boolean;
+
+  /**
+   * Biometric modality on this device. Optional so existing shells keep
+   * compiling; a missing method, a rejection, `"none"` and `"face"` all fall
+   * back to the platform default copy (`"face"` = iOS Face ID), while only
+   * `"touch"` switches iOS to Touch ID. The literal values are fixed:
+   * `"face" | "touch" | "none"`.
+   */
+  getBiometryKind?(): Promise<BiometryKind>;
 
   getNotificationPermission(): Promise<NotificationPermission>;
   requestNotificationPermission(): Promise<NotificationPermission>;

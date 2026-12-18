@@ -298,28 +298,28 @@ test("the shell is fixed to the visual viewport, not 100dvh", () => {
 });
 
 test("the open keyboard leaves exactly one bottom inset", () => {
-  // Closed: the shell owns every safe-area inset once through
-  // --keel-env-bottom (top/right/left still read env() inline); the bar adds
-  // its own 5px pad plus the Android-only navigation inset the shell
-  // publishes. iOS never sets either variable, so its env() inset is not
-  // counted twice.
+  // Closed: :root combines the env and Android inputs into the single
+  // effective variable, and the shell owns it once (top/right/left still read
+  // env() inline); the bar adds only its own 5px pad.
   assert.match(
     styles,
     /\.keel-app \{[^}]*env\(safe-area-inset-top\)[^}]*env\(safe-area-inset-right\)/,
   );
   assert.match(
     styles,
-    /padding-bottom: max\(var\(--keel-env-bottom\), var\(--keel-safe-bottom, 0px\)\)/,
+    /\.keel-app \{[^}]*padding-bottom: var\(--keel-safe-bottom, 0px\);/,
   );
   const tabbar = styles.match(/^\.tabbar \{[^}]*\}/m);
   assert.ok(tabbar, "the base tab bar rule exists");
-  assert.match(
-    tabbar![0],
-    /padding: 5px 0 calc\(5px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
-  );
+  assert.match(tabbar![0], /min-height: 58px;/);
+  assert.match(tabbar![0], /padding: 5px 0;/);
   assert.doesNotMatch(
     tabbar![0].replace(/\/\*[\s\S]*?\*\//g, ""),
     /env\(safe-area-inset-/,
+  );
+  assert.doesNotMatch(
+    tabbar![0].replace(/\/\*[\s\S]*?\*\//g, ""),
+    /--keel-(env|nav-safe|safe)-/,
   );
   // Open: the shell already ends at the keyboard; no second inset.
   assert.match(
@@ -487,7 +487,7 @@ test("a negative hidden band counts as zero", () => {
   );
 });
 
-test("the shell's own inset variables drive the safe-bottom variable", () => {
+test("the shell's navigation inset drives the Android input variable", () => {
   assert.match(viewport, /--keel-nav-inset/);
   assert.match(viewport, /--keel-view-height/);
   assert.match(viewport, /setProperty\("--keel-nav-safe-bottom"/);

@@ -514,8 +514,9 @@ test("touch targets and safe areas follow the P2 implementation notes", () => {
     );
   }
   const dock = cssRule(".sheet.sheet-dock");
-  assert.match(dock, /max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/);
+  assert.match(dock, /calc\(22px \+ var\(--keel-safe-bottom, 0px\)\)/);
   assert.ok(!dock.includes("env(safe-area-inset-"));
+  assert.doesNotMatch(dock, /--keel-(env|nav-safe)-/);
 });
 
 test("all existing chat states and entry points remain wired", () => {

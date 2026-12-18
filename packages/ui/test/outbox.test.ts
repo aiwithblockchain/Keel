@@ -6,6 +6,7 @@ import type { Message } from "@keel/contracts";
 
 import { STRINGS } from "../src/i18n.ts";
 import {
+  mediaFailureCopy,
   outboxBubbleModel,
   visibleOutboxItems,
 } from "../src/outbox.ts";
@@ -193,6 +194,81 @@ test("failures use per-kind copy and offer Retry", () => {
   assert.equal(expired.label, STRINGS.en.chat.expired);
   assert.equal(expired.failed, true);
   assert.equal(expired.retryable, true);
+});
+
+test("image failures map size and format codes to dedicated copy", () => {
+  const en = STRINGS.en.chat;
+  const zh = STRINGS["zh-Hans"].chat;
+  assert.equal(en.mediaTooLarge, "This photo is over the 10 MB limit.");
+  assert.equal(
+    en.mediaFormatUnsupported,
+    "This format isn’t supported. Use JPEG, PNG or WebP.",
+  );
+  assert.equal(zh.mediaTooLarge, "照片超过 10 MB 上限。");
+  assert.equal(
+    zh.mediaFormatUnsupported,
+    "不支持此格式，请使用 JPEG、PNG 或 WebP。",
+  );
+  for (const [errorCode, label, retryable] of [
+    ["MEDIA_TOO_LARGE", en.mediaTooLarge, true],
+    ["MEDIA_FORMAT_UNSUPPORTED", en.mediaFormatUnsupported, true],
+    ["NETWORK", en.mediaSendFailed, true],
+    [null, en.mediaSendFailed, true],
+  ] as const) {
+    const model = outboxBubbleModel(
+      outboxItem({
+        to: "kl1a",
+        kind: "image",
+        state: "failed",
+        errorCode,
+      }),
+      en,
+    );
+    assert.equal(model.label, label);
+    assert.equal(model.failed, true);
+    assert.equal(model.retryable, retryable);
+  }
+  // Voice and text keep their original failure copy.
+  for (const kind of ["text", "voice"] as const) {
+    const model = outboxBubbleModel(
+      outboxItem({
+        to: "kl1a",
+        kind,
+        state: "failed",
+        errorCode: "MEDIA_TOO_LARGE",
+      }),
+      en,
+    );
+    assert.equal(
+      model.label,
+      kind === "text" ? en.sendFailed : en.voiceSendFailed,
+    );
+  }
+  assert.equal(
+    mediaFailureCopy("MEDIA_TOO_LARGE", en.attachFailed, zh),
+    zh.mediaTooLarge,
+  );
+  assert.equal(
+    mediaFailureCopy("MEDIA_FORMAT_UNSUPPORTED", en.attachFailed, en),
+    en.mediaFormatUnsupported,
+  );
+  assert.equal(mediaFailureCopy("NETWORK", en.attachFailed, en), en.attachFailed);
+  assert.equal(mediaFailureCopy(null, en.attachFailed, en), en.attachFailed);
+});
+
+test("ChatScreen wires dedicated media copy at attach and draft errors", () => {
+  const chatScreen = readFileSync(
+    new URL("../src/ChatScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    chatScreen,
+    /isMediaBusyCode\(code\)\s*\? t\.media\.busy\s*: mediaFailureCopy\(code, t\.chat\.attachFailed, t\.chat\)/,
+  );
+  assert.match(
+    chatScreen,
+    /mediaFlow\.phase === "failed" \? \(\s*<p className="lock-error" role="alert">\s*\{mediaFailureCopy\(mediaFlow\.code, t\.chat\.attachFailed, t\.chat\)\}/,
+  );
 });
 
 test("the Chinese copy follows the same states", () => {

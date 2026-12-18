@@ -56,9 +56,9 @@ let cooldownUntilMemory: number | null = null;
 declare const __KEEL_DEMO__: boolean;
 
 /**
- * CH-00 conversation list. Rows are read-only except for opening; requests and
- * new-chat entries follow the design matrix, and their destination pages
- * (CH-01/CH-03) land in later work items.
+ * CH-00 conversation list. Rows open the conversation; the requests banner and
+ * new-chat entries navigate to CH-01 Requests and CH-03 New chat through the
+ * callbacks supplied by AppTabs.
  */
 export function ChatsScreen({
   core,

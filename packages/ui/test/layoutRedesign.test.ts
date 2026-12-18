@@ -30,6 +30,46 @@ const i18n = source("../src/i18n.ts");
 
 const desktopCss = styles.slice(styles.indexOf("@media (min-width: 900px)"));
 
+test("tab panels and long settings names shrink within the viewport", () => {
+  const rule = (selector: string) => {
+    const match = styles.match(
+      new RegExp(`(?:^|\n)${selector.replace(/\./g, "\\.")} \{([^}]*)\}`),
+    );
+    assert.ok(match, `missing rule ${selector}`);
+    return match![1];
+  };
+
+  // Flex items default to min-width: min-content. Without an explicit zero,
+  // a long unbreakable nickname raises the settings panel to 432px at 390px
+  // and clips the right edge (D40).
+  for (const selector of [".tab-panels", ".tab-panel", ".tab-root", ".page"]) {
+    assert.match(rule(selector), /min-width:\s*0;/, selector);
+  }
+  // The header title and account row already truncate; keep their chain.
+  const headTitle = rule(".chats-head h1,\n.settings-head h1");
+  assert.match(headTitle, /min-width:\s*0/);
+  assert.match(headTitle, /overflow:\s*hidden/);
+  assert.match(headTitle, /text-overflow:\s*ellipsis/);
+  assert.match(headTitle, /white-space:\s*nowrap/);
+  const accountText = rule(".settings-account-text");
+  assert.match(accountText, /flex:\s*1/);
+  assert.match(accountText, /min-width:\s*0/);
+  const accountName = rule(".settings-account-name");
+  assert.match(accountName, /overflow:\s*hidden/);
+  assert.match(accountName, /text-overflow:\s*ellipsis/);
+  assert.match(accountName, /white-space:\s*nowrap/);
+  assert.match(rule(".tier-badge"), /flex:\s*none/);
+  assert.match(rule(".settings-chevron"), /flex:\s*0 0 auto/);
+  // Narrow phone and desktop/tablet share the same shrink rules.
+  assert.match(styles, /\.settings-account \{[^}]*display: flex/);
+  assert.match(desktopCss, /\.app-tabs \{[^}]*flex-direction: row/);
+  assert.match(desktopCss, /\.tabbar \{[^}]*width: 220px/);
+  assert.doesNotMatch(
+    desktopCss,
+    /\.tab-(?:panels|panel|root)\s*\{[^}]*min-width:\s*(?!0)/,
+  );
+});
+
 test("mobile keeps exactly two equal destinations and hides the bar on subpages", () => {
   assert.deepEqual(TAB_IDS, ["chats", "settings"]);
   assert.match(appTabs, /TAB_IDS\.map\(\(tab\) => \(/);

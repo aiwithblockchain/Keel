@@ -184,6 +184,7 @@ export interface Strings {
     unreachable: {
       title: string;
       body: string;
+      iosFirstUse: string;
       iosPath: string;
       androidPath: string;
     };
@@ -282,6 +283,8 @@ export interface Strings {
     voicePlaybackFailed: string;
     voiceSendFailed: string;
     mediaSendFailed: string;
+    mediaTooLarge: string;
+    mediaFormatUnsupported: string;
     downloadProgress: (percent: string) => string;
     membersOnlyTitle: string;
     membersOnlyBody: string;
@@ -662,6 +665,7 @@ export interface Strings {
     biometricsHint: string;
     biometry: string;
     biometryIos: string;
+    biometryTouchId: string;
     biometryAndroid: string;
     biometryMacos: string;
     biometryWindows: string;
@@ -1016,7 +1020,9 @@ const en: Strings = {
   network: {
     unreachable: {
       title: "Can't connect",
-      body: "Check your connection and try again. If wireless data is turned off for Keel, allow it in Settings. On first use, allow Keel to use wireless data in the system prompt.",
+      body: "Check your connection and try again. If wireless data is turned off for Keel, allow it in Settings.",
+      iosFirstUse:
+        "On first use, allow Keel to use wireless data in the system prompt.",
       iosPath:
         "Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data",
       androidPath:
@@ -1120,6 +1126,9 @@ const en: Strings = {
     voicePlaybackFailed: "Couldn’t play this voice message.",
     voiceSendFailed: "Couldn’t send the voice message. Try again.",
     mediaSendFailed: "Couldn’t send the photo. Try again.",
+    mediaTooLarge: "This photo is over the 10 MB limit.",
+    mediaFormatUnsupported:
+      "This format isn’t supported. Use JPEG, PNG or WebP.",
     downloadProgress: (percent) => `Downloading ${percent}…`,
     membersOnlyTitle: "Media is for members",
     membersOnlyBody: "This build can’t send photos or voice messages for this account. Text messages still work.",
@@ -1547,6 +1556,7 @@ const en: Strings = {
       "Soft lock uses biometrics; if biometrics are off, the app stays unlocked when backgrounded. If biometrics change on this device, the app asks for your password.",
     biometry: "Biometrics",
     biometryIos: "Face ID",
+    biometryTouchId: "Touch ID",
     biometryAndroid: "Fingerprint",
     biometryMacos: "Touch ID",
     biometryWindows: "Windows Hello",
@@ -1902,7 +1912,8 @@ const zhHans: Strings = {
   network: {
     unreachable: {
       title: "无法连接网络",
-      body: "请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。首次使用时请在系统弹窗中允许 Keel 使用无线数据。",
+      body: "请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。",
+      iosFirstUse: "首次使用时请在系统弹窗中允许 Keel 使用无线数据。",
       iosPath: "设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络",
       androidPath: "设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）",
     },
@@ -2000,6 +2011,8 @@ const zhHans: Strings = {
     voicePlaybackFailed: "语音播放失败。",
     voiceSendFailed: "语音发送失败，请重试。",
     mediaSendFailed: "图片发送失败，请重试。",
+    mediaTooLarge: "照片超过 10 MB 上限。",
+    mediaFormatUnsupported: "不支持此格式，请使用 JPEG、PNG 或 WebP。",
     downloadProgress: (percent) => `正在下载 ${percent}…`,
     membersOnlyTitle: "媒体功能仅限会员",
     membersOnlyBody: "当前账号暂时无法发送图片或语音，文字消息不受影响。",
@@ -2413,6 +2426,7 @@ const zhHans: Strings = {
       "软锁使用生物识别；未开启时，应用在后台后仍保持解锁。设备生物识别发生变化时，应用会要求输入密码。",
     biometry: "生物识别",
     biometryIos: "Face ID",
+    biometryTouchId: "Touch ID",
     biometryAndroid: "指纹",
     biometryMacos: "Touch ID",
     biometryWindows: "Windows Hello",

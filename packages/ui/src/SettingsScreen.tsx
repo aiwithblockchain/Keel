@@ -4,6 +4,7 @@ import {
   AUTO_LOCK_MINUTES_OPTIONS,
   type AppSettingsTarget,
   type AutoLockMinutes,
+  type BiometryKind,
   type CommandError,
   type PermissionKind,
   type PermissionState,
@@ -48,6 +49,7 @@ import { formatVersionLabel } from "./versionLabel.ts";
 import {
   biometryLabel,
   MESSAGE_EXPIRY_OPTIONS,
+  readBiometryKind,
   messageExpiryLabel,
   normalizeMessageExpirySetting,
   notificationRootValue,
@@ -248,6 +250,28 @@ export function SettingsScreen({
   useDialogFocus(link !== null, linkDialogRef, closeLink);
 
   const platform = usePlatform();
+  // Default to Face ID (the existing iOS copy) until the shell answers, so a
+  // missing/failed read never flashes a different label. Late results after
+  // unmount or a platform change are ignored.
+  const [biometryKind, setBiometryKind] = useState<BiometryKind>("none");
+  useEffect(() => {
+    let alive = true;
+    setBiometryKind("none");
+    void readBiometryKind(platform)
+      .then((kind) => {
+        if (alive) {
+          setBiometryKind(kind);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setBiometryKind("none");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [platform]);
   const pageRef = useRef<SettingsPage>(page);
   useEffect(() => {
     pageRef.current = page;
@@ -621,7 +645,7 @@ export function SettingsScreen({
 
   // §5.1: the row is named after the device's own unlock feature and carries
   // a switch; unavailable and not-enrolled states show text instead.
-  const bioName = biometryLabel(platform.kind, t);
+  const bioName = biometryLabel(platform.kind, t, biometryKind);
   const bioState =
     !commandsAvailable
       ? t.settings.biometryUnavailable

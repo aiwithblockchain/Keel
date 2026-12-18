@@ -59,6 +59,9 @@ export function NetworkUnreachableDialog({
           <h2 id="network-dialog-title">{t.network.unreachable.title}</h2>
         </div>
         <p className="hint">{t.network.unreachable.body}</p>
+        {ios ? (
+          <p className="hint">{t.network.unreachable.iosFirstUse}</p>
+        ) : null}
         <p className="hint network-dialog-path">{path}</p>
         <div className="divider" />
         <div className="network-dialog-actions">

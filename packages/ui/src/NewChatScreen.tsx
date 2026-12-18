@@ -1,8 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 import type { CommandError, Relation } from "@keel/contracts";
 
 import { newClientId, shortAddress } from "./chats.ts";
+import {
+  PENDING_SEND_COMMIT_TIMEOUT_MS,
+  sendButtonAction,
+  shouldActivateOnClick,
+  shouldActivateOnPointerUp,
+  startPressGesture,
+  type PressGesture,
+} from "./clickGuard.ts";
 import {
   MAX_FIRST_REQUEST_TEXT_BYTES,
   composerEnterAction,
@@ -60,6 +73,12 @@ export function NewChatScreen({
   const addressRef = useRef<HTMLInputElement | null>(null);
   const messageRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const sendGesture = useRef<PressGesture | null>(null);
+  const lastSendPointerUp = useRef<number | null>(null);
+  const pendingSend = useRef(false);
+  const pendingSendTimer = useRef<number | null>(null);
+  const pendingCompositionValue = useRef("");
+  const committedTextRef = useRef<string | null>(null);
 
   const platform = usePlatform();
   const mounted = useRef(true);
@@ -67,6 +86,7 @@ export function NewChatScreen({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      clearPendingSend();
     };
   }, []);
 
@@ -242,17 +262,24 @@ export function NewChatScreen({
   }
 
   async function start() {
+    const committed = committedTextRef.current;
+    committedTextRef.current = null;
+    const body = committed ?? text;
+    const bodyOverLimit =
+      composerTextState(
+        textByteLength(body),
+        MAX_FIRST_REQUEST_TEXT_BYTES,
+      ) === "over";
     if (
       busy ||
       step !== 2 ||
       !resolvedAddress ||
-      !ready ||
-      overLimit
+      body.trim().length === 0 ||
+      bodyOverLimit
     ) {
       return;
     }
     const to = resolvedAddress;
-    const body = text;
     setBusy("sending");
     setError("");
 
@@ -313,6 +340,114 @@ export function NewChatScreen({
         setBusy(null);
       }
     }
+  }
+
+  const canSendRequest = busy === null && ready;
+
+  function clearPendingSend() {
+    pendingSend.current = false;
+    pendingCompositionValue.current = "";
+    if (pendingSendTimer.current !== null) {
+      window.clearTimeout(pendingSendTimer.current);
+      pendingSendTimer.current = null;
+    }
+  }
+
+  function armPendingSend(initialValue: string) {
+    clearPendingSend();
+    pendingSend.current = true;
+    pendingCompositionValue.current = initialValue;
+    pendingSendTimer.current = window.setTimeout(() => {
+      pendingSendTimer.current = null;
+      const initial = pendingCompositionValue.current;
+      if (!takePendingSend()) {
+        return;
+      }
+      // Fail closed: only send when blur replaced the marked value with
+      // committed text (compositionend was merely lost). An unchanged DOM
+      // value means composition is still uncommitted: never send raw pinyin.
+      const current = messageRef.current?.value ?? "";
+      if (!current.trim() || current === initial) {
+        return;
+      }
+      setText(current);
+      setError("");
+      committedTextRef.current = current;
+      void start();
+    }, PENDING_SEND_COMMIT_TIMEOUT_MS);
+  }
+
+  function takePendingSend(): boolean {
+    const pending = pendingSend.current;
+    clearPendingSend();
+    return pending;
+  }
+
+  function activateSend() {
+    const action = sendButtonAction(composingRef.current, pendingSend.current);
+    if (action === "ignore") {
+      return;
+    }
+    if (action === "commit") {
+      const element = messageRef.current;
+      if (!element) {
+        return;
+      }
+      armPendingSend(element.value);
+      element.blur();
+      return;
+    }
+    void start();
+  }
+
+  // Same first-tap guard as ChatScreen's send button and LockScreen's unlock:
+  // keep the field focused so the IME does not close and shift the layout;
+  // activate on a valid pointerup, keep click for keyboard/assistive use.
+  function onSendPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!canSendRequest) {
+      return;
+    }
+    event.preventDefault();
+    sendGesture.current = startPressGesture(
+      event.pointerId,
+      event.currentTarget.getBoundingClientRect(),
+    );
+  }
+
+  function onSendPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!canSendRequest) {
+      sendGesture.current = null;
+      return;
+    }
+    const gesture = sendGesture.current;
+    sendGesture.current = null;
+    if (
+      !gesture ||
+      !shouldActivateOnPointerUp(
+        gesture,
+        event.pointerId,
+        event.clientX,
+        event.clientY,
+      )
+    ) {
+      return;
+    }
+    lastSendPointerUp.current = performance.now();
+    activateSend();
+  }
+
+  function clearSendGesture() {
+    sendGesture.current = null;
+  }
+
+  function onSendClick() {
+    if (!canSendRequest) {
+      return;
+    }
+    if (!shouldActivateOnClick(lastSendPointerUp.current, performance.now())) {
+      return;
+    }
+    activateSend();
   }
 
   const steps = (
@@ -551,13 +686,23 @@ export function NewChatScreen({
                     setError("");
                   }}
                   onCompositionStart={() => {
+                    clearPendingSend();
                     composingRef.current = true;
                   }}
-                  onCompositionEnd={() => {
+                  onCompositionEnd={(event) => {
                     composingRef.current = false;
+                    if (!takePendingSend()) {
+                      return;
+                    }
+                    const committed = event.currentTarget.value;
+                    setText(committed);
+                    setError("");
+                    committedTextRef.current = committed;
+                    void start();
                   }}
                   onBlur={() => {
                     // A compositionend lost to focus changes must not strand the flag.
+                    // Do not clear pendingSend here: compositionend can follow blur.
                     composingRef.current = false;
                   }}
                   onKeyDown={(event) => {
@@ -610,7 +755,10 @@ export function NewChatScreen({
                 type="button"
                 disabled={busy !== null || !ready}
                 aria-describedby="keel-new-send-hint"
-                onClick={() => void start()}
+                onPointerDown={onSendPointerDown}
+                onPointerUp={onSendPointerUp}
+                onPointerCancel={clearSendGesture}
+                onClick={onSendClick}
               >
                 {busy === "sending"
                   ? t.newChat.sending

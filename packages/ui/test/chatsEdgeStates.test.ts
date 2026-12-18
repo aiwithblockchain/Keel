@@ -61,9 +61,8 @@ test("requests loading, error and empty states follow the design spec", () => {
   assert.match(content, /display: flex;/);
   assert.match(content, /flex-direction: column;/);
   assert.match(content, /gap: 12px;/);
-  assert.match(content, /padding-bottom: calc\(/);
-  assert.match(content, /var\(--keel-env-bottom\)/);
-  assert.match(content, /var\(--keel-nav-safe-bottom, 0px\)/);
+  assert.match(content, /padding-bottom: 24px;/);
+  assert.doesNotMatch(content, /--keel-(env|nav-safe|safe)-/);
 });
 
 test("requests offline disables writes but Show stays available", () => {

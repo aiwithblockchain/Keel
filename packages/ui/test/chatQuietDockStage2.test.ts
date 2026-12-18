@@ -55,7 +55,8 @@ test("ContactPage shows nickname plus short address, never the full address", ()
   // The page form stays; keyboard/safe-area padding and 44px targets apply.
   assert.match(contact, /className="profile-page contact-page"/);
   assert.match(contact, /noteSaveError \|\| hint/);
-  assert.match(cssRule(".contact-page"), /max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/);
+  assert.match(cssRule(".contact-page"), /padding-bottom: 16px;/);
+  assert.doesNotMatch(cssRule(".contact-page"), /--keel-(env|nav-safe|safe)-/);
   assert.match(cssRule(".profile-row > .secondary"), /min-height: 44px/);
   assert.match(cssRule(".profile-actions > button"), /min-height: 44px/);
 });
@@ -159,8 +160,9 @@ test("MediaViewer uses dialog focus and the Quiet Dock controls", () => {
   assert.match(cssRule(".viewer-actions .icon-btn"), /height: 44px/);
   assert.match(
     cssRule(".viewer-notice"),
-    /max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/,
+    /calc\(24px \+ var\(--keel-safe-bottom, 0px\)\)/,
   );
+  assert.doesNotMatch(cssRule(".viewer-notice"), /--keel-(env|nav-safe)-/);
   assert.match(cssRule(".icon-btn::after"), /inset: -7px/);
 });
 

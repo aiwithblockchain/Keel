@@ -12,8 +12,31 @@ export interface OutboxCopy {
   mediaUploadedWaiting: string;
   sendFailed: string;
   mediaSendFailed: string;
+  mediaTooLarge: string;
+  mediaFormatUnsupported: string;
   voiceSendFailed: string;
   expired: string;
+}
+
+export interface MediaFailureCopy {
+  mediaTooLarge: string;
+  mediaFormatUnsupported: string;
+}
+
+/** Size/format failures get dedicated copy; every other code keeps its fallback. */
+export function mediaFailureCopy(
+  errorCode: string | null,
+  fallback: string,
+  copy: MediaFailureCopy,
+): string {
+  switch (errorCode) {
+    case "MEDIA_TOO_LARGE":
+      return copy.mediaTooLarge;
+    case "MEDIA_FORMAT_UNSUPPORTED":
+      return copy.mediaFormatUnsupported;
+    default:
+      return fallback;
+  }
 }
 
 export interface OutboxBubbleModel {
@@ -59,7 +82,7 @@ export function outboxBubbleModel(
           item.kind === "text"
             ? copy.sendFailed
             : item.kind === "image"
-              ? copy.mediaSendFailed
+              ? mediaFailureCopy(item.errorCode, copy.mediaSendFailed, copy)
               : copy.voiceSendFailed,
         failed: true,
         retryable: true,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
+import { STRINGS } from "../src/i18n.ts";
 import {
   APP_ACTIVE_DEBOUNCE_MS,
   createNetworkPermission,
@@ -479,6 +480,35 @@ test("the neutral dialog is mounted once and copies both locales", () => {
   assert.match(i18n, /"Can't connect"/);
   assert.match(i18n, /"无法连接网络"/);
   assert.equal((i18n.match(/network: \{/g) ?? []).length, 3);
+  assert.match(
+    dialog,
+    /ios \? \(\s*<p className="hint">\{t\.network\.unreachable\.iosFirstUse\}<\/p>\s*\) : null/,
+    "the iOS first-use sentence is its own paragraph and is not evaluated on Android",
+  );
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const unreachable = STRINGS[locale].network.unreachable;
+    assert.ok(unreachable.body.trim().length > 0, locale);
+    assert.ok(unreachable.iosFirstUse.trim().length > 0, locale);
+    assert.doesNotMatch(
+      `${unreachable.body} ${unreachable.iosFirstUse}`,
+      /权限|permission/i,
+      `${locale} stays neutral about permission`,
+    );
+  }
+  const enUnreachable = STRINGS.en.network.unreachable;
+  const zhUnreachable = STRINGS["zh-Hans"].network.unreachable;
+  assert.equal(enUnreachable.title, "Can't connect");
+  assert.equal(zhUnreachable.title, "无法连接网络");
+  assert.equal(STRINGS.en.network.openSettings, "Open Settings");
+  assert.equal(STRINGS.en.network.retry, "Retry");
+  assert.equal(STRINGS.en.network.later, "Later");
+  assert.equal(STRINGS["zh-Hans"].network.openSettings, "前往设置");
+  assert.equal(STRINGS["zh-Hans"].network.retry, "重试");
+  assert.equal(STRINGS["zh-Hans"].network.later, "稍后");
+  assert.doesNotMatch(enUnreachable.body, /first use|system prompt/i);
+  assert.doesNotMatch(zhUnreachable.body, /首次使用|系统弹窗/);
+  assert.match(enUnreachable.iosFirstUse, /first use/i);
+  assert.match(zhUnreachable.iosFirstUse, /首次使用/);
   // A real NETWORK code is preserved by the screen.
   const chats = read("ChatsScreen.tsx");
   assert.match(chats, /setErrorCode\(outcome\.code \?\? "AUTH_FAILED"\)/);
@@ -532,11 +562,14 @@ test("the network dialog keeps platform shape, button order and back handling", 
     styles,
     /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;[^}]*border-radius:\s*16px;[^}]*border:\s*1px solid var\(--line-strong\);/,
   );
-  // The button block clears the navigation strip the page publishes
-  // (0/absent when there is none, hence the fallback).
+  // The button block clears the single effective bottom safe area.
   assert.match(
     styles,
-    /\.network-dialog\s*\{[^}]*padding-bottom:\s*calc\(22px \+ var\(--keel-nav-safe-bottom, 0px\)\);/,
+    /\.network-dialog\s*\{[^}]*padding-bottom:\s*calc\(22px \+ var\(--keel-safe-bottom, 0px\)\);/,
+  );
+  assert.doesNotMatch(
+    styles.match(/\.network-dialog\s*\{[^}]*\}/)?.[0] ?? "",
+    /--keel-(env|nav-safe)-/,
   );
   // No new copy: the dialog uses only the existing network keys.
   const used = [...dialog.matchAll(/t\.network(?:\.unreachable)?\.(\w+)/g)].map(
@@ -545,6 +578,7 @@ test("the network dialog keeps platform shape, button order and back handling", 
   assert.deepEqual([...new Set(used)].sort(), [
     "androidPath",
     "body",
+    "iosFirstUse",
     "iosPath",
     "later",
     "openSettings",
@@ -578,7 +612,15 @@ test("both locales carry every network dialog key", () => {
     new URL("../src/i18n.ts", import.meta.url),
     "utf8",
   );
-  for (const key of ["unreachable: {", "iosPath:", "androidPath:", "openSettings:", "later:"]) {
+  for (const key of [
+    "unreachable: {",
+    "body:",
+    "iosFirstUse:",
+    "iosPath:",
+    "androidPath:",
+    "openSettings:",
+    "later:",
+  ]) {
     assert.ok(
       (i18n.match(new RegExp(key.replace("{", "\\{"), "g")) ?? []).length >= 2,
       key,

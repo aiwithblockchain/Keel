@@ -7,8 +7,10 @@ import type { PermissionState, PermissionStatus } from "@keel/contracts";
 import {
   SETTINGS_SECTIONS,
   biometryLabel,
+  normalizeBiometryKind,
   notificationRootValue,
   notificationRowKind,
+  readBiometryKind,
 } from "../src/settingsSections.ts";
 import { STRINGS } from "../src/i18n.ts";
 
@@ -531,6 +533,78 @@ test("biometry names follow the platform", () => {
   }
 });
 
+test("only iOS touch switches to Touch ID; missing/failed reads keep Face ID", async () => {
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const t = STRINGS[locale];
+    assert.equal(t.settings.biometryTouchId, "Touch ID");
+    assert.equal(t.settings.biometryTouchId, t.settings.biometryMacos);
+    assert.equal(
+      t.settings.biometryAndroid,
+      locale === "en" ? "Fingerprint" : "指纹",
+    );
+    // iOS: face / none / missing all keep the existing Face ID copy.
+    assert.equal(biometryLabel("ios", t, "face"), t.settings.biometryIos);
+    assert.equal(biometryLabel("ios", t, "none"), t.settings.biometryIos);
+    assert.equal(biometryLabel("ios", t, null), t.settings.biometryIos);
+    assert.equal(biometryLabel("ios", t), t.settings.biometryIos);
+    assert.equal(biometryLabel("ios", t, "touch"), t.settings.biometryTouchId);
+    // Android and desktop labels do not change with the reported modality.
+    for (const kind of ["face", "touch", "none"] as const) {
+      assert.equal(biometryLabel("android", t, kind), t.settings.biometryAndroid);
+      assert.equal(biometryLabel("macos", t, kind), t.settings.biometryMacos);
+      assert.equal(biometryLabel("windows", t, kind), t.settings.biometryWindows);
+    }
+  }
+
+  // Async read: valid kinds pass; missing, throwing and rejecting reads fall
+  // back to "none" without an unhandled rejection.
+  assert.equal(await readBiometryKind({ getBiometryKind: async () => "face" }), "face");
+  assert.equal(await readBiometryKind({ getBiometryKind: async () => "touch" }), "touch");
+  assert.equal(await readBiometryKind({ getBiometryKind: async () => "none" }), "none");
+  assert.equal(await readBiometryKind({}), "none");
+  assert.equal(
+    await readBiometryKind({
+      getBiometryKind: async () => {
+        throw new Error("rejected");
+      },
+    }),
+    "none",
+  );
+  assert.equal(
+    await readBiometryKind({
+      getBiometryKind: () => {
+        throw new Error("sync throw");
+      },
+    }),
+    "none",
+  );
+  assert.equal(normalizeBiometryKind(undefined), "none");
+  assert.equal(normalizeBiometryKind(null), "none");
+  assert.equal(normalizeBiometryKind("unknown"), "none");
+  assert.equal(normalizeBiometryKind("face"), "face");
+  assert.equal(normalizeBiometryKind("touch"), "touch");
+
+  // SettingsScreen reads the modality in an effect, guards late results on
+  // unmount/platform changes, and starts from the existing Face ID default.
+  assert.match(sections, /platform\.getBiometryKind\?\.\(\)/);
+  assert.match(
+    settings,
+    /const \[biometryKind, setBiometryKind\] = useState<BiometryKind>\("none"\)/,
+  );
+  assert.match(settings, /readBiometryKind\(platform\)/);
+  assert.match(settings, /let alive = true;/);
+  assert.match(
+    settings,
+    /\.then\(\(kind\) => \{\s*if \(alive\) \{\s*setBiometryKind\(kind\);\s*\}\s*\}\)/,
+  );
+  assert.match(
+    settings,
+    /\.catch\(\(\) => \{\s*if \(alive\) \{\s*setBiometryKind\("none"\);\s*\}\s*\}\)/,
+  );
+  assert.match(settings, /return \(\) => \{\s*alive = false;\s*\};/);
+  assert.match(settings, /biometryLabel\(platform\.kind, t, biometryKind\)/);
+});
+
 test("the four groups and their labels exist in both locales", () => {
   for (const locale of ["en", "zh-Hans"] as const) {
     const t = STRINGS[locale];
@@ -569,6 +643,7 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.permissionsMedia,
       t.settings.biometry,
       t.settings.biometryIos,
+      t.settings.biometryTouchId,
       t.settings.biometryAndroid,
       t.settings.biometryMacos,
       t.settings.biometryWindows,

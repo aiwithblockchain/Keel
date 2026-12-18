@@ -18,10 +18,15 @@
   --conn-text: #f87171;
   /* Danger copy shares the connection banner red (destructive rows, S2). */
   --danger: #f87171;
-  /* Bottom safe area: one variable so the shell can neutralise it (Android
-     three-button padding consumes the strip and publishes 0px here). Top and
-     side env() values keep their own inline sites. */
+  /* Bottom safe area: --keel-env-bottom is the env() input and
+     --keel-nav-safe-bottom is the Android viewport/document-start input.
+     --keel-safe-bottom is the single effective variable every consumer reads;
+     the iOS shell may write it inline on documentElement to override this. */
   --keel-env-bottom: env(safe-area-inset-bottom);
+  --keel-safe-bottom: max(
+    var(--keel-env-bottom),
+    var(--keel-nav-safe-bottom, 0px)
+  );
   color-scheme: dark;
 }
 
@@ -216,8 +221,8 @@ p {
   height: var(--keel-vv-height, 100dvh);
   overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    var(--keel-env-bottom) env(safe-area-inset-left);
-  padding-bottom: max(var(--keel-env-bottom), var(--keel-safe-bottom, 0px));
+    var(--keel-safe-bottom, 0px) env(safe-area-inset-left);
+  padding-bottom: var(--keel-safe-bottom, 0px);
 }
 
 /* With the keyboard open the shell already ends at the keyboard, so the home
@@ -326,6 +331,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .page {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -452,13 +458,7 @@ html.keel-keyboard-open .content.new-chat {
   flex-direction: column;
   gap: 8px;
   flex: 0 0 auto;
-  padding: 10px 16px
-    calc(
-      10px + max(
-        var(--keel-env-bottom),
-        var(--keel-safe-bottom, 0px)
-      )
-    );
+  padding: 10px 16px;
   background: var(--navy);
   border-top: 1px solid var(--line);
 }
@@ -874,9 +874,8 @@ html.keel-keyboard-open .content.new-chat {
   border-top: 1px solid var(--line-strong);
   border-radius: 20px 20px 0 0;
   /* The sheet reaches the screen edge now that the layer is viewport-sized;
-     keep its last action clear of the system navigation/gesture area. */
-  padding: 16px 16px
-    calc(22px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px)));
+     keep its last action clear of the effective bottom safe area. */
+  padding: 16px 16px calc(22px + var(--keel-safe-bottom, 0px));
 }
 
 .network-dialog-actions {
@@ -889,7 +888,7 @@ html.keel-keyboard-open .content.new-chat {
    when there is none); the dialog's buttons must end above the bar on
    three-button navigation and keep their spacing under gesture navigation. */
 .network-dialog {
-  padding-bottom: calc(22px + var(--keel-nav-safe-bottom, 0px));
+  padding-bottom: calc(22px + var(--keel-safe-bottom, 0px));
 }
 
 .network-dialog-actions > button {
@@ -1078,9 +1077,7 @@ html.keel-keyboard-open .content.new-chat {
 .ob-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(
-    74px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-  );
+  bottom: calc(74px + var(--keel-safe-bottom, 0px));
   transform: translateX(-50%);
   max-width: 320px;
   padding: 9px 13px;
@@ -2415,10 +2412,9 @@ html.keel-keyboard-open .content.new-chat {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
-  /* Same Android navigation inset as the tab bar: env() is 0 for system bars
-     in the Android WebView, so the shell publishes it. The keyboard-open rule
-     below takes the plain 10px back, since the IME covers the nav area. */
-  padding: 10px 12px calc(10px + var(--keel-nav-safe-bottom, 0px));
+  /* The shell owns the bottom safe area; the keyboard-open rule below takes
+     the plain 10px back, since the IME covers the nav area. */
+  padding: 10px 12px;
   border-top: 1px solid var(--line);
   background: var(--navy);
 }
@@ -2959,9 +2955,7 @@ button.msg-voice-play:disabled {
   display: flex;
   flex-direction: column;
   padding: calc(10px + env(safe-area-inset-top)) 16px
-    calc(
-      14px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-    );
+    calc(14px + var(--keel-safe-bottom, 0px));
   touch-action: none;
 }
 
@@ -3003,9 +2997,7 @@ button.msg-voice-play:disabled {
 .viewer-notice {
   position: fixed;
   left: 50%;
-  bottom: calc(
-    24px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-  );
+  bottom: calc(24px + var(--keel-safe-bottom, 0px));
   transform: translateX(-50%);
   z-index: 61;
   display: flex;
@@ -3147,9 +3139,7 @@ button.msg-voice-play:disabled {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-bottom: calc(
-    24px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-  );
+  padding-bottom: 24px;
 }
 
 .req-skeleton {
@@ -3544,6 +3534,7 @@ button.msg-voice-play:disabled {
 
 .tab-panels {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   position: relative;
   display: flex;
@@ -3551,6 +3542,7 @@ button.msg-voice-play:disabled {
 
 .tab-panel {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3568,6 +3560,7 @@ button.msg-voice-play:disabled {
 
 .tab-root {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3590,19 +3583,15 @@ button.msg-voice-play:disabled {
 
 .tabbar {
   flex: 0 0 auto;
-  min-height: calc(58px + var(--keel-nav-safe-bottom, 0px));
+  min-height: 58px;
   display: flex;
   flex-direction: row;
   gap: 4px;
   border-top: 1px solid var(--line);
   background: var(--navy);
-  /* Android's shell publishes the system navigation/gesture inset here
-     because env(safe-area-inset-bottom) is 0 for system bars in its WebView.
-     The bar background then reaches the screen edge while its buttons clear
-     the gesture area. iOS leaves this variable unset on purpose: its env()
-     inset is 0 as well, and the home indicator is already cleared by the
-     root padding on `.keel-app`, so adding it here would double the gap. */
-  padding: 5px 0 calc(5px + var(--keel-nav-safe-bottom, 0px));
+  /* The shell's bottom safe area already clears the system navigation/gesture
+     area, so the bar keeps only its own 5px inset here. */
+  padding: 5px 0;
 }
 
 .tablist {
@@ -3701,9 +3690,7 @@ button.msg-voice-play:disabled {
 .tab-exit-hint {
   position: fixed;
   left: 50%;
-  bottom: calc(
-    76px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-  );
+  bottom: calc(76px + var(--keel-safe-bottom, 0px));
   transform: translateX(-50%);
   background: var(--card-2);
   color: var(--ice);
@@ -3934,9 +3921,7 @@ button.msg-voice-play:disabled {
 }
 
 .contact-page {
-  padding-bottom: calc(
-    16px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-  );
+  padding-bottom: 16px;
 }
 
 .media-bubble-image:focus-visible {
@@ -4299,14 +4284,7 @@ button.msg-voice-play:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px
-    calc(
-      16px + max(
-        var(--keel-env-bottom),
-        var(--keel-safe-bottom, 0px),
-        var(--keel-nav-safe-bottom, 0px)
-      )
-    );
+  padding: 12px 16px 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -4568,14 +4546,7 @@ html.scanning .tabbar {
   z-index: 2;
   flex: none;
   align-self: stretch;
-  margin: 0 16px
-    calc(
-      12px + max(
-        var(--keel-env-bottom),
-        var(--keel-safe-bottom, 0px),
-        var(--keel-nav-safe-bottom, 0px)
-      )
-    );
+  margin: 0 16px calc(12px + var(--keel-safe-bottom, 0px));
   min-height: 44px;
   color: var(--ice);
   font-size: 14px;
@@ -4698,10 +4669,7 @@ html.scanning .tabbar {
    touch targets. The dock sheets reach the safe area through the shared
    variables so Android's published inset matches iOS env(). */
 .sheet.sheet-dock {
-  padding: 10px 16px
-    calc(
-      22px + max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))
-    );
+  padding: 10px 16px calc(22px + var(--keel-safe-bottom, 0px));
   transition: transform 0.18s ease-out;
 }
 

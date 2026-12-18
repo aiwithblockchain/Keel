@@ -1,7 +1,9 @@
 import {
   MESSAGE_EXPIRY_3D_SECS as CONTRACT_MESSAGE_EXPIRY_3D_SECS,
   MESSAGE_EXPIRY_NEXT_LOGIN,
+  type BiometryKind,
   type PermissionState,
+  type PlatformAdapter,
   type PlatformKind,
 } from "@keel/contracts";
 
@@ -248,13 +250,45 @@ export function messageExpiryLabel(
 }
 
 /**
- * The biometric row names the device's own unlock feature (design §6.3);
- * Touch ID and Windows Hello machines get their own copy.
+ * Normalize the shell's optional biometric modality. Missing, failed, unknown
+ * and `"none"` values all become `"none"`; only the fixed contract literals
+ * `"face"` and `"touch"` pass through.
  */
-export function biometryLabel(kind: PlatformKind, t: Strings): string {
+export function normalizeBiometryKind(value: unknown): BiometryKind {
+  return value === "face" || value === "touch" ? value : "none";
+}
+
+/**
+ * Reads the shell's biometric modality without ever rejecting: a missing
+ * method, a synchronous throw or a rejected promise falls back to `"none"`.
+ */
+export async function readBiometryKind(
+  platform: Pick<PlatformAdapter, "getBiometryKind">,
+): Promise<BiometryKind> {
+  try {
+    return normalizeBiometryKind(await platform.getBiometryKind?.());
+  } catch {
+    return "none";
+  }
+}
+
+/**
+ * The biometric row names the device's own unlock feature (design §6.3);
+ * Touch ID and Windows Hello machines get their own copy. On iOS only an
+ * explicit `"touch"` switches away from Face ID; missing, failed, `"none"` and
+ * `"face"` all keep the existing iOS Face ID copy. Android and desktop keep
+ * their existing labels regardless of the reported modality.
+ */
+export function biometryLabel(
+  kind: PlatformKind,
+  t: Strings,
+  biometry: BiometryKind | null = null,
+): string {
   switch (kind) {
     case "ios":
-      return t.settings.biometryIos;
+      return normalizeBiometryKind(biometry) === "touch"
+        ? t.settings.biometryTouchId
+        : t.settings.biometryIos;
     case "android":
       return t.settings.biometryAndroid;
     case "macos":

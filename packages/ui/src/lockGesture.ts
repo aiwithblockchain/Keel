@@ -23,42 +23,10 @@ export {
   shouldActivateOnClick as shouldUnlockOnClick,
 } from "./clickGuard.ts";
 
-export interface UnlockGesture {
-  pointerId: number;
-  rect: UnlockButtonRect;
-}
-
-export interface UnlockButtonRect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
-export function startUnlockGesture(
-  pointerId: number,
-  rect: UnlockButtonRect,
-): UnlockGesture {
-  return { pointerId, rect };
-}
-
-export function isPointInRect(
-  rect: UnlockButtonRect,
-  x: number,
-  y: number,
-): boolean {
-  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-}
-
-export function shouldUnlockOnPointerUp(
-  gesture: UnlockGesture | null,
-  pointerId: number,
-  x: number,
-  y: number,
-): boolean {
-  return (
-    gesture !== null &&
-    gesture.pointerId === pointerId &&
-    isPointInRect(gesture.rect, x, y)
-  );
-}
+export {
+  isPointInRect,
+  shouldActivateOnPointerUp as shouldUnlockOnPointerUp,
+  startPressGesture as startUnlockGesture,
+  type PressGesture as UnlockGesture,
+  type PressRect as UnlockButtonRect,
+} from "./clickGuard.ts";

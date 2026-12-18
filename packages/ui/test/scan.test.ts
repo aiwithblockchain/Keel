@@ -219,14 +219,15 @@ test("the layer mounts at the app root and lets the camera through", () => {
   );
 });
 
-test("the manual row clears the shell-injected safe-area inset", () => {
+test("the manual row reads the effective safe area; export actions leave it to the shell", () => {
   const manual = /\.scan-manual \{[^}]*\}/.exec(styles);
   assert.ok(manual, ".scan-manual exists");
-  assert.match(manual[0], /var\(--keel-safe-bottom, 0px\)/);
-  assert.match(manual[0], /var\(--keel-nav-safe-bottom, 0px\)/);
+  assert.match(manual[0], /calc\(12px \+ var\(--keel-safe-bottom, 0px\)\)/);
+  assert.doesNotMatch(manual[0], /--keel-(env|nav-safe)-/);
   const actions = /\.export-actions \{[^}]*\}/.exec(styles);
   assert.ok(actions, ".export-actions exists");
-  assert.match(actions[0], /var\(--keel-safe-bottom, 0px\)/);
+  assert.match(actions[0], /padding: 12px 16px 16px;/);
+  assert.doesNotMatch(actions[0], /--keel-(env|nav-safe|safe)-/);
 });
 
 test("leaving the visible state stops the camera before anything else", () => {

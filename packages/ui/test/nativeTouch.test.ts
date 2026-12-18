@@ -152,10 +152,15 @@ test("scroll containers contain overscroll without duplicate declarations", () =
     ".composer-input",
     ".avatar-picker .avatar-grid",
   ]) {
-    assert.match(ruleBody(styles, selector), /overscroll-behavior:\s*contain;/);
+    const body = ruleBody(styles, selector);
+    assert.match(body, /overscroll-behavior:\s*contain;/, selector);
+    const declarations = body.match(/overscroll-behavior\s*:/g) ?? [];
+    assert.equal(
+      declarations.length,
+      1,
+      `${selector} must declare overscroll-behavior once`,
+    );
   }
-  const declarations = styles.match(/overscroll-behavior:\s*contain/g) ?? [];
-  assert.equal(declarations.length, 7);
 });
 
 test("document suppresses WebKit context menu and drag outside editable fields", () => {
@@ -169,9 +174,29 @@ test("document suppresses WebKit context menu and drag outside editable fields",
     effect,
     /target\.closest\('input,textarea,\[contenteditable="true"\]'\)/,
   );
-  assert.match(effect, /document\.addEventListener\("dragstart"/);
-  assert.match(effect, /document\.removeEventListener\("contextmenu"/);
-  assert.match(effect, /document\.removeEventListener\("dragstart"/);
+  // contextmenu is allowed in editable fields and in copyable text; dragstart
+  // is allowed only in editable fields.
+  assert.match(
+    effect,
+    /const isSelectableText = \(target: EventTarget \| null\) =>\s*target instanceof Element &&\s*target\.closest\(\s*"\.settings-address-value,\.settings-url,\.qr-address,\.export-key",?\s*\) !== null;/,
+  );
+  assert.match(
+    effect,
+    /const onContextMenu = \(event: MouseEvent\) => \{\s*if \(!isEditable\(event\.target\) && !isSelectableText\(event\.target\)\) \{\s*event\.preventDefault\(\);\s*\}\s*\};/,
+  );
+  assert.match(
+    effect,
+    /const onDragStart = \(event: DragEvent\) => \{\s*if \(!isEditable\(event\.target\)\) \{\s*event\.preventDefault\(\);\s*\}\s*\};/,
+  );
+  assert.doesNotMatch(
+    effect.slice(effect.indexOf("const onDragStart")),
+    /isSelectableText/,
+    "dragging copyable text stays blocked",
+  );
+  assert.match(effect, /document\.addEventListener\("contextmenu", onContextMenu\)/);
+  assert.match(effect, /document\.addEventListener\("dragstart", onDragStart\)/);
+  assert.match(effect, /document\.removeEventListener\("contextmenu", onContextMenu\)/);
+  assert.match(effect, /document\.removeEventListener\("dragstart", onDragStart\)/);
   assert.match(effect, /event\.preventDefault\(\)/);
   assert.doesNotMatch(effect, /stopPropagation/);
 });

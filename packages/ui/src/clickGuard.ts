@@ -25,3 +25,69 @@ export function shouldActivateOnClick(
     now - lastPointerUpAt >= POINTER_UP_CLICK_SUPPRESS_MS
   );
 }
+
+export interface PressRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PressGesture {
+  pointerId: number;
+  rect: PressRect;
+}
+
+/**
+ * Capture the control's rect when a press begins. With the keyboard open, the
+ * first tap can dismiss it and shift the layout before the finger lifts, so
+ * the pointerup is matched against where the press started.
+ */
+export function startPressGesture(
+  pointerId: number,
+  rect: PressRect,
+): PressGesture {
+  return { pointerId, rect };
+}
+
+export function isPointInRect(
+  rect: PressRect,
+  x: number,
+  y: number,
+): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+export function shouldActivateOnPointerUp(
+  gesture: PressGesture | null,
+  pointerId: number,
+  x: number,
+  y: number,
+): boolean {
+  return (
+    gesture !== null &&
+    gesture.pointerId === pointerId &&
+    isPointInRect(gesture.rect, x, y)
+  );
+}
+
+export type SendButtonAction = "send" | "commit" | "ignore";
+
+/** Drop a pending composition commit if blur never emits compositionend. */
+export const PENDING_SEND_COMMIT_TIMEOUT_MS = 500;
+
+/**
+ * Decides what a send-button activation does. While an IME composition is
+ * active the button must commit marked text first (blur, then send on
+ * compositionend) instead of sending the raw pinyin or dropping the tap. A
+ * pending commit owns the next activation, so duplicate taps are ignored.
+ */
+export function sendButtonAction(
+  composing: boolean,
+  pendingCommit: boolean,
+): SendButtonAction {
+  if (pendingCommit) {
+    return "ignore";
+  }
+  return composing ? "commit" : "send";
+}

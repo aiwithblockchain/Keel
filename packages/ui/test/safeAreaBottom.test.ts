@@ -29,13 +29,16 @@ const mainActivity = readFileSync(
  * - three-button navigation: the shell pads the content view by
  *   max(IME, navigation bar) and publishes `--keel-nav-inset = 0`;
  * - gesture navigation: the shell pads by the IME only and publishes the real
- *   strip (`--keel-nav-inset`), which the shared UI turns into
- *   `--keel-nav-safe-bottom` via the hidden-visual-viewport rule.
+ *   strip (`--keel-nav-inset`), which the shared UI turns into the
+ *   `--keel-nav-safe-bottom` Android input via the hidden-visual-viewport
+ *   rule. `:root` combines that input with `--keel-env-bottom` into the one
+ *   effective `--keel-safe-bottom` consumed by CSS.
  *
  * `--keel-view-height` is the WebView height after that padding. The
  * document-start script writes a first-frame fallback from the published
- * values only; `--keel-safe-bottom` (which lifts `.keel-app`) is never fed by
- * the shell, so the tab bar's own inset cannot double-count.
+ * values only; the Android shell never writes the effective
+ * `--keel-safe-bottom`, so only iOS can override it inline and the tab bar
+ * cannot double-count.
  */
 function cssRule(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -52,24 +55,21 @@ function functionSlice(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test("the tab bar itself consumes the Android navigation inset", () => {
+test("the tab bar no longer stacks a second bottom inset", () => {
   const tabbar = cssRule(".tabbar").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.match(
-    tabbar,
-    /padding: 5px 0 calc\(5px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
-  );
-  // The variable is Android-only; consuming env() here would double the
-  // shell-level inset on iOS.
+  assert.match(tabbar, /min-height: 58px;/);
+  assert.match(tabbar, /padding: 5px 0;/);
+  // The shell owns the bottom safe area; adding env()/var() here would double
+  // it on iOS and Android.
   assert.doesNotMatch(tabbar, /env\(safe-area-inset-/);
+  assert.doesNotMatch(tabbar, /--keel-(env|nav-safe|safe)-/);
 });
 
-test("the chat composer consumes the Android navigation inset", () => {
+test("the chat composer leaves the bottom safe area to the shell", () => {
   const composer = cssRule(".composer").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.match(
-    composer,
-    /padding: 10px 12px calc\(10px \+ var\(--keel-nav-safe-bottom, 0px\)\)/,
-  );
+  assert.match(composer, /padding: 10px 12px;/);
   assert.doesNotMatch(composer, /env\(safe-area-inset-/);
+  assert.doesNotMatch(composer, /--keel-(env|nav-safe|safe)-/);
 });
 
 test("the open keyboard owns the composer bottom, not the per-bar inset", () => {
@@ -82,33 +82,72 @@ test("the open keyboard owns the composer bottom, not the per-bar inset", () => 
 });
 
 test("the floating hints keep clear of the gesture area", () => {
-  for (const selector of [".ob-toast", ".tab-exit-hint"]) {
+  for (const selector of [
+    ".ob-toast",
+    ".tab-exit-hint",
+    ".viewer",
+    ".viewer-notice",
+    ".sheet",
+    ".sheet.sheet-dock",
+    ".network-dialog",
+    ".scan-manual",
+  ]) {
     const block = cssRule(selector);
     assert.match(
       block,
-      /max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/,
-      `${selector} keeps the bottom safe area and the Android inset`,
+      /var\(--keel-safe-bottom, 0px\)/,
+      `${selector} reads the single effective bottom safe area`,
+    );
+    assert.doesNotMatch(
+      block,
+      /--keel-(env|nav-safe)-/,
+      `${selector} must not read a raw input`,
     );
   }
 });
 
-test("the bottom safe area is one variable the shell can neutralise", () => {
-  // Every bottom site reads --keel-env-bottom, and :root is its only source
-  // of env(safe-area-inset-bottom); the Android shell overwrites the variable
-  // with 0px, which must reach every site through that single hop.
+test("the bottom safe area is one effective variable with inputs only in :root", () => {
+  // :root owns both inputs and derives the one effective variable every
+  // consumer reads; iOS may override the effective variable inline.
   const root = cssRule(":root");
   assert.match(root, /--keel-env-bottom: env\(safe-area-inset-bottom\);/);
+  assert.match(
+    root,
+    /--keel-safe-bottom:\s*max\(\s*var\(--keel-env-bottom\),\s*var\(--keel-nav-safe-bottom, 0px\)\s*\);/,
+  );
   const rules = styles.replace(/\/\*[\s\S]*?\*\//g, "");
   assert.equal(
     (rules.match(/env\(safe-area-inset-bottom\)/g) ?? []).length,
     1,
     "the bottom env() appears only in the :root definition",
   );
-  for (const selector of [".keel-app", ".ob-toast", ".tab-exit-hint"]) {
+  const withoutRoot = rules.replace(/^:root \{[\s\S]*?\}\s*/m, "");
+  assert.ok(withoutRoot.length < rules.length, "the :root block is removed");
+  assert.doesNotMatch(
+    withoutRoot,
+    /--keel-env-bottom/,
+    "no CSS consumer reads the raw env input outside :root",
+  );
+  assert.doesNotMatch(
+    withoutRoot,
+    /--keel-nav-safe-bottom/,
+    "no CSS consumer reads the Android input outside :root",
+  );
+  for (const selector of [
+    ".keel-app",
+    ".ob-toast",
+    ".tab-exit-hint",
+    ".sheet",
+    ".sheet.sheet-dock",
+    ".network-dialog",
+    ".viewer",
+    ".viewer-notice",
+    ".scan-manual",
+  ]) {
     assert.match(
       cssRule(selector),
-      /var\(--keel-env-bottom/,
-      `${selector} consumes --keel-env-bottom`,
+      /var\(--keel-safe-bottom, 0px\)/,
+      `${selector} consumes the effective --keel-safe-bottom`,
     );
   }
 });
@@ -148,12 +187,13 @@ test("the Android shell pins the bottom env fallback to zero", () => {
   assert.match(script, /DOMContentLoaded/);
 });
 
-test("the Android shell never feeds the shell-level hook", () => {
-  // `.keel-app` still consumes --keel-safe-bottom; the shell writing that
-  // name as well would lift the shell and the bar (double count).
+test("the Android shell never feeds the effective shell-level variable", () => {
+  // `.keel-app` consumes the effective variable; the Android shell supplies
+  // only the raw nav input, never the effective name (which would double count
+  // or bypass the :root combination).
   assert.match(
     styles,
-    /padding-bottom: max\(var\(--keel-env-bottom\), var\(--keel-safe-bottom, 0px\)\)/,
+    /\.keel-app \{[^}]*padding-bottom: var\(--keel-safe-bottom, 0px\);/,
   );
   assert.doesNotMatch(keelPlatform, /--keel-safe-bottom/);
   assert.match(keelPlatform, /--keel-nav-safe-bottom/);

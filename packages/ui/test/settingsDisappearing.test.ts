@@ -199,7 +199,7 @@ test("Settings Disappearing panel has options, ARIA, focus trap, back and safe-a
   assert.match(sheet, /className="ghost"/);
   // Dock rows are 52px tall (>=48dp) and the sheet respects bottom safe area.
   assert.match(styles, /\.dock-row \{[^}]*min-height: 52px;/);
-  assert.match(styles, /\.sheet\.sheet-dock \{[^}]*max\(var\(--keel-env-bottom\), var\(--keel-nav-safe-bottom, 0px\)\)/);
+  assert.match(styles, /\.sheet\.sheet-dock \{[^}]*calc\(22px \+ var\(--keel-safe-bottom, 0px\)\)/);
   assert.match(styles, /\.ghost \{[^}]*min-height: 44px;/);
   assert.match(
     styles,

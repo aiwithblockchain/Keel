@@ -16,6 +16,10 @@ import {
   textByteLength,
   type ComposerKeyEvent,
 } from "../src/chatText.ts";
+import {
+  PENDING_SEND_COMMIT_TIMEOUT_MS,
+  sendButtonAction,
+} from "../src/clickGuard.ts";
 import { STRINGS } from "../src/i18n.ts";
 
 const chatScreen = readFileSync(
@@ -75,8 +79,9 @@ test("New starts at the stricter first-request limit", () => {
   assert.match(newChat, /text\.trim\(\)\.length > 0 && !overLimit/);
   assert.match(
     newChat,
-    /if \(\s*busy \|\|\s*step !== 2 \|\|\s*!resolvedAddress \|\|\s*!ready \|\|\s*overLimit\s*\)/,
+    /if \(\s*busy \|\|\s*step !== 2 \|\|\s*!resolvedAddress \|\|\s*body\.trim\(\)\.length === 0 \|\|\s*bodyOverLimit\s*\)/,
   );
+  assert.match(newChat, /const body = committed \?\? text;/);
   assert.match(newChat, /t\.chat\.textNearLimit/);
   assert.match(newChat, /t\.chat\.textTooLong/);
   // A too-long draft is reported, never truncated.
@@ -123,8 +128,8 @@ test("Enter sends and the shared send path clears the draft", () => {
   assert.match(chatScreen, /event\.preventDefault\(\);\s*void send\(\);/);
   assert.match(
     chatScreen,
-    /const text = draft;[\s\S]*?setDraft\(""\);/,
-    "the draft is cleared by send(), not by the key handler",
+    /const text = committed \?\? draft;[\s\S]*?setDraft\(""\);/,
+    "the draft (or the committed IME text) is cleared by send(), not by the key handler",
   );
 });
 
@@ -320,8 +325,204 @@ test("the new-chat composer shares the same decision and reset path", () => {
 // 7) The send button keeps its own path and never consults the key decision.
 test("the send button bypasses the Enter decision", () => {
   assert.match(chatScreen, /aria-label=\{t\.chat\.send\}/);
-  assert.match(chatScreen, /onClick=\{\(\) => send\(\)\}/);
+  assert.match(chatScreen, /onClick=\{onSendClick\}/);
+  assert.match(chatScreen, /function onSendClick\(\)[\s\S]*?activateSend\(\);/);
   assert.doesNotMatch(chatScreen, /onClick=\{[^}]*composerEnterAction/);
+});
+
+// 7b) First tap with the IME open: the send button must not take focus from
+// the composer (blur closes the IME, shifts layout and WKWebView drops the
+// click, same mechanism as LockScreen 9b8eeac/1703832). Cancel pointerdown,
+// send from a valid pointerup inside the press rect captured at pointerdown,
+// and keep click as the keyboard/assistive fallback with trailing-click guard.
+test("ChatScreen send activates on pointerup and keeps the composer focused", () => {
+  for (const pattern of [
+    /onPointerDown=\{onSendPointerDown\}/,
+    /onPointerUp=\{onSendPointerUp\}/,
+    /onPointerCancel=\{clearSendGesture\}/,
+    /onClick=\{onSendClick\}/,
+  ]) {
+    assert.match(chatScreen, pattern);
+  }
+  assert.doesNotMatch(chatScreen, /onPointerLeave=\{clearSendGesture\}/);
+  assert.match(
+    chatScreen,
+    /function onSendPointerDown\(event:[\s\S]*?\) \{[\s\S]*?event\.preventDefault\(\);[\s\S]*?startPressGesture\(\s*event\.pointerId,\s*event\.currentTarget\.getBoundingClientRect\(\),\s*\);/,
+  );
+  assert.match(
+    chatScreen,
+    /function onSendPointerUp\(event:[\s\S]*?\) \{[\s\S]*?shouldActivateOnPointerUp\(\s*gesture,\s*event\.pointerId,\s*event\.clientX,\s*event\.clientY,\s*\)[\s\S]*?lastSendPointerUp\.current = performance\.now\(\);\s*activateSend\(\);/,
+  );
+  assert.match(
+    chatScreen,
+    /function onSendClick\(\) \{[\s\S]*?shouldActivateOnClick\(lastSendPointerUp\.current, performance\.now\(\)\)[\s\S]*?activateSend\(\);/,
+  );
+  const downAt = chatScreen.indexOf("function onSendPointerDown");
+  const upAt = chatScreen.indexOf("function onSendPointerUp");
+  const clickAt = chatScreen.indexOf("function onSendClick");
+  const handlers = chatScreen.slice(downAt, clickAt);
+  assert.ok(downAt > 0 && upAt > downAt && clickAt > upAt);
+  assert.doesNotMatch(handlers, /composerEnterAction/);
+  // Disabled and ARIA state stay on the button.
+  assert.match(chatScreen, /disabled=\{!canSend\}/);
+  assert.match(chatScreen, /aria-disabled=\{!canSend \? "true" : undefined\}/);
+  // One gesture, one send: send() still has its synchronous ref guard.
+  assert.match(
+    chatScreen,
+    /if \(textInFlight\.current \|\| locked \|\| overLimit\) \{\s*return;/,
+  );
+});
+
+test("NewChatScreen send uses the same first-tap pointerup activation", () => {
+  for (const pattern of [
+    /onPointerDown=\{onSendPointerDown\}/,
+    /onPointerUp=\{onSendPointerUp\}/,
+    /onPointerCancel=\{clearSendGesture\}/,
+    /onClick=\{onSendClick\}/,
+  ]) {
+    assert.match(newChatScreen, pattern);
+  }
+  assert.doesNotMatch(newChatScreen, /onPointerLeave=\{clearSendGesture\}/);
+  assert.match(
+    newChatScreen,
+    /function onSendPointerDown\(event:[\s\S]*?\) \{[\s\S]*?event\.preventDefault\(\);[\s\S]*?startPressGesture\(\s*event\.pointerId,\s*event\.currentTarget\.getBoundingClientRect\(\),\s*\);/,
+  );
+  assert.match(
+    newChatScreen,
+    /function onSendPointerUp\(event:[\s\S]*?\) \{[\s\S]*?shouldActivateOnPointerUp\(\s*gesture,\s*event\.pointerId,\s*event\.clientX,\s*event\.clientY,\s*\)[\s\S]*?lastSendPointerUp\.current = performance\.now\(\);\s*activateSend\(\);/,
+  );
+  assert.match(
+    newChatScreen,
+    /function onSendClick\(\) \{[\s\S]*?shouldActivateOnClick\(lastSendPointerUp\.current, performance\.now\(\)\)[\s\S]*?activateSend\(\);/,
+  );
+  const downAt = newChatScreen.indexOf("function onSendPointerDown");
+  const upAt = newChatScreen.indexOf("function onSendPointerUp");
+  const clickAt = newChatScreen.indexOf("function onSendClick");
+  const handlers = newChatScreen.slice(downAt, clickAt);
+  assert.ok(downAt > 0 && upAt > downAt && clickAt > upAt);
+  assert.doesNotMatch(handlers, /composerEnterAction/);
+  assert.match(newChatScreen, /disabled=\{busy !== null \|\| !ready\}/);
+  assert.match(newChatScreen, /const canSendRequest = busy === null && ready;/);
+});
+
+test("a composing send commits marked text before sending once", () => {
+  // Pure decision: composing -> commit first, normal -> immediate send,
+  // duplicate tap while a commit is pending -> ignored.
+  assert.equal(sendButtonAction(true, false), "commit");
+  assert.equal(sendButtonAction(false, false), "send");
+  assert.equal(sendButtonAction(false, true), "ignore");
+  assert.equal(sendButtonAction(true, true), "ignore");
+  assert.ok(
+    PENDING_SEND_COMMIT_TIMEOUT_MS > 0 &&
+      PENDING_SEND_COMMIT_TIMEOUT_MS <= 1_000,
+  );
+
+  // Both pointerup and the keyboard/assistive click fallback route through
+  // activateSend, so composing takes the commit branch on both paths.
+  for (const [screen, commitBranch] of [
+    [
+      chatScreen,
+      /if \(action === "commit"\) \{\s*const element = draftRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*element\.blur\(\);\s*return;\s*\}\s*send\(\);/,
+    ],
+    [
+      newChatScreen,
+      /if \(action === "commit"\) \{\s*const element = messageRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*element\.blur\(\);\s*return;\s*\}\s*void start\(\);/,
+    ],
+  ] as const) {
+    assert.match(
+      screen,
+      /function onSendPointerUp[\s\S]*?lastSendPointerUp\.current = performance\.now\(\);\s*activateSend\(\);/,
+    );
+    assert.match(
+      screen,
+      /function onSendClick\(\) \{[\s\S]*?shouldActivateOnClick\(lastSendPointerUp\.current, performance\.now\(\)\)[\s\S]*?activateSend\(\);/,
+    );
+    const activateAt = screen.indexOf("function activateSend()");
+    const downAt = screen.indexOf("function onSendPointerDown");
+    assert.ok(activateAt > 0 && downAt > activateAt);
+    const activate = screen.slice(activateAt, downAt);
+    assert.match(
+      activate,
+      /sendButtonAction\(composingRef\.current, pendingSend\.current\)/,
+    );
+    assert.match(activate, commitBranch);
+    // Pending state is bounded: clear on cancel/unmount, and a timeout drops
+    // a commit when blur never emits compositionend.
+    assert.match(
+      screen,
+      /function clearPendingSend\(\) \{\s*pendingSend\.current = false;\s*pendingCompositionValue\.current = "";\s*if \(pendingSendTimer\.current !== null\) \{\s*window\.clearTimeout\(pendingSendTimer\.current\);\s*pendingSendTimer\.current = null;\s*\}\s*\}/,
+    );
+    assert.match(
+      screen,
+      /function armPendingSend\(initialValue: string\) \{\s*clearPendingSend\(\);\s*pendingSend\.current = true;\s*pendingCompositionValue\.current = initialValue;\s*pendingSendTimer\.current = window\.setTimeout\(\(\) => \{\s*pendingSendTimer\.current = null;\s*const initial = pendingCompositionValue\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}/,
+    );
+    assert.match(activate, /armPendingSend\(element\.value\);/);
+    assert.match(
+      screen,
+      /function takePendingSend\(\): boolean \{\s*const pending = pendingSend\.current;\s*clearPendingSend\(\);\s*return pending;\s*\}/,
+    );
+    // A new composition cancels any stale pending send.
+    assert.match(
+      screen,
+      /onCompositionStart=\{\(\) => \{\s*clearPendingSend\(\);\s*composingRef\.current = true;\s*\}\}/,
+    );
+    // compositionend consumes the pending marker once, reads the committed DOM
+    // value, and only then sends.
+    assert.match(
+      screen,
+      /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*const committed = event\.currentTarget\.value;/,
+    );
+    // Both completion paths consume the same pending bit: compositionend and
+    // the timeout fallback are mutually exclusive, so at most one send happens.
+    assert.equal(
+      (screen.match(/if \(!takePendingSend\(\)\) \{\s*return;\s*\}/g) ?? [])
+        .length,
+      2,
+    );
+    // onBlur resets the composition flag but never clears pendingSend.
+    const blurStart = screen.indexOf("onBlur={() => {", screen.indexOf("onCompositionEnd="));
+    const blurEnd = screen.indexOf("}}", blurStart);
+    assert.ok(blurStart > 0 && blurEnd > blurStart);
+    const blur = screen.slice(blurStart, blurEnd);
+    assert.match(blur, /composingRef\.current = false;/);
+    assert.doesNotMatch(
+      blur,
+      /(?:clearPendingSend|takePendingSend)\(|pendingSend\.current\s*=/,
+    );
+    // Unmount drops any timer/flag.
+    assert.match(screen, /mounted\.current = false;\s*clearPendingSend\(\);/);
+  }
+
+  // ChatScreen sends the committed DOM value through a one-shot ref, never
+  // through the possibly lagging draft state.
+  assert.match(
+    chatScreen,
+    /const committed = committedSendText\.current;\s*committedSendText\.current = null;/,
+  );
+  assert.match(
+    chatScreen,
+    /const committed = event\.currentTarget\.value;\s*setDraft\(committed\);\s*committedSendText\.current = committed;\s*send\(\);/,
+  );
+  // The timeout fallback is fail-closed: it sends the current DOM value only
+  // when blur changed it from the marked composition value; unchanged DOM text
+  // (raw pinyin) or empty text clears pending without sending.
+  assert.match(
+    chatScreen,
+    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = draftRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*return;\s*\}\s*setDraft\(current\);\s*committedSendText\.current = current;\s*send\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
+  );
+  // NewChatScreen does the same with its input ref and start().
+  assert.match(
+    newChatScreen,
+    /const committed = event\.currentTarget\.value;\s*setText\(committed\);\s*setError\(""\);\s*committedTextRef\.current = committed;\s*void start\(\);/,
+  );
+  assert.match(
+    newChatScreen,
+    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = messageRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*return;\s*\}\s*setText\(current\);\s*setError\(""\);\s*committedTextRef\.current = current;\s*void start\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
+  );
+  assert.match(
+    newChatScreen,
+    /async function start\(\) \{\s*const committed = committedTextRef\.current;\s*committedTextRef\.current = null;\s*const body = committed \?\? text;/,
+  );
 });
 
 test("over the limit the send button is disabled and a hint shows", () => {

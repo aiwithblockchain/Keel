@@ -7,9 +7,9 @@ import { validateNote, type NoteReason } from "./note.ts";
 import { copyAddressText } from "./settingsAddress.ts";
 
 /**
- * Contact profile: big avatar, nickname, address and a private note. Props
- * carry every value and the save callback; the settings wiring lands later.
- * An empty note is valid and deletes the stored row.
+ * Contact profile: big avatar, nickname, address and a private note. The
+ * conversation entry in ChatScreen supplies the profile values and the save
+ * callback; an empty note is valid and deletes the stored row.
  */
 export function ContactPage({
   t,

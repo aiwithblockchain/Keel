@@ -220,9 +220,10 @@ export function useVisualViewportLayout(): void {
       return Number.isFinite(value) ? value : null;
     };
     /**
-     * What CSS consumes (`--keel-nav-safe-bottom`) is derived here, not in the
-     * platform: the raw inset is measured against the resting window, and any
-     * part the visual viewport already hides must not be padded again.
+     * The `--keel-nav-safe-bottom` input combined by `:root` is derived here,
+     * not in the platform: the raw inset is measured against the resting
+     * window, and any part the visual viewport already hides must not be
+     * padded again.
      */
     const writeSafeBottom = (keyboardOpen: boolean): void => {
       const effective = effectiveNavInset({
